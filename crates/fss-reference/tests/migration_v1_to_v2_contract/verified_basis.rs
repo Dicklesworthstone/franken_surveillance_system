@@ -1,0 +1,372 @@
+#![forbid(unsafe_code)]
+//! Retained migration compatibility is exact-prefix proof, not a receipt-checksum bypass.
+
+use std::cell::Cell;
+use std::sync::Arc;
+
+use fss_core::{LedgerAnchor, ObjectId};
+use fss_projection_store::is_projected_family;
+use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
+use fss_reference::deletion::{
+    DeletionError, DeletionPublicationLimits, ReferenceDeletionAuthority,
+};
+use fss_reference::doctor::DoctorVerdict;
+use fss_reference::migration::{MigrationEquivalenceReceipt, VerifiedMigrationBasis};
+use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+
+use super::*;
+
+fn history(root: &Path) -> TestResult<DeploymentHistory> {
+    Ok(DeploymentHistory::read_decoupled_cancellable(
+        root,
+        &OrientLimits::default(),
+        DoctorVerdict::AttentionRequired,
+        false,
+        &|| false,
+    )?)
+}
+
+#[test]
+fn immutable_migrated_history_reconstructs_deletions_without_source_directory() -> TestResult {
+    let ws = TempWorkspace::new("immutable-migration")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-immutable");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    fs::rename(&fixture.v1_root, ws.0.join("source-offline"))?;
+    let retained = history(&destination)?;
+    let migration = retained
+        .verified_migration_basis()
+        .ok_or("missing migration witness")?;
+    assert_eq!(migration.receipt_digest(), receipt.receipt_digest);
+    assert_eq!(migration.migration_anchor(), &receipt.dest_v2_anchor);
+    let snapshot = retained.snapshot_at(retained.head())?;
+    assert!(snapshot.deletions.import(fixture.deleted_import).is_some());
+    assert!(snapshot.deletions.import(fixture.held_import).is_none());
+    assert!(
+        snapshot
+            .events
+            .iter()
+            .any(|event| event.event.event_id == fixture.event_id)
+    );
+    assert!(
+        snapshot
+            .deletions
+            .entries()
+            .iter()
+            .all(|entry| entry.is_complete())
+    );
+    let deleted = snapshot
+        .deletions
+        .entries()
+        .first()
+        .ok_or("missing deletion")?;
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    let header = inspected
+        .batches
+        .iter()
+        .find(|batch| {
+            batch
+                .deltas
+                .iter()
+                .any(|delta| delta.family == "deletion_record")
+        })
+        .ok_or("missing deletion header")?;
+    assert_ne!(
+        header.basis_anchor.state_root,
+        deleted.plan.basis_anchor.state_root
+    );
+    assert!(migration.matches_basis(&header.basis_anchor, &deleted.plan.basis_anchor));
+    let mut fork = header.basis_anchor.clone();
+    fork.state_root = ContentDigest::sha256(b"another v2 fork at the same sequence");
+    assert!(!migration.matches_basis(&fork, &deleted.plan.basis_anchor));
+    Ok(())
+}
+
+#[test]
+fn migration_witness_never_admits_relabelled_or_later_projected_deltas() -> TestResult {
+    let ws = TempWorkspace::new("migration-delta-scope")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-delta-scope");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    let migration = VerifiedMigrationBasis::verify_batches(
+        &inspected.genesis_anchor,
+        &inspected.batches,
+        &receipt,
+        &|| false,
+    )?;
+    let delta = inspected
+        .batches
+        .iter()
+        .flat_map(|batch| &batch.deltas)
+        .find(|delta| is_projected_family(&delta.family))
+        .ok_or("missing projected delta")?;
+    assert!(migration.admits_delta(delta));
+    assert!(migration.admits_metadata(delta.payload_digest));
+    let mut relabelled = delta.clone();
+    relabelled.family = "event_revision".to_owned();
+    relabelled.object_id = ObjectId::parse("obj:migration:transplanted")?;
+    assert!(!migration.admits_delta(&relabelled));
+    let mut later = delta.clone();
+    later.prior_generation = Some(later.new_generation);
+    later.new_generation += 1;
+    assert!(!migration.admits_delta(&later));
+    let mut changed = delta.clone();
+    changed.witness_digest = Some(ContentDigest::sha256(b"different producing witness"));
+    assert!(!migration.admits_delta(&changed));
+    assert!(!migration.admits_metadata(ContentDigest::sha256(b"unretained metadata")));
+    // Equality is ordinary current-basis semantics, while a fabricated legacy root after the
+    // migration boundary never inherits compatibility from a matching commit number alone.
+    let mut future = receipt.dest_v2_anchor.clone();
+    future.commit_sequence += 1;
+    let mut fabricated_legacy = future.clone();
+    fabricated_legacy.state_root = receipt.source_v1_anchor.state_root;
+    assert!(migration.matches_basis(&future, &future));
+    assert!(!migration.matches_basis(&future, &fabricated_legacy));
+    Ok(())
+}
+
+#[test]
+fn migration_witness_rejects_truncated_changed_and_self_consistent_forged_prefixes() -> TestResult {
+    let ws = TempWorkspace::new("migration-prefix-proof")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-prefix-proof");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    let verify = |batches: &[fss_core::EvidenceDeltaBatch],
+                  receipt: &MigrationEquivalenceReceipt| {
+        VerifiedMigrationBasis::verify_batches(&inspected.genesis_anchor, batches, receipt, &|| {
+            false
+        })
+    };
+    assert!(verify(&inspected.batches[..inspected.batches.len() - 1], &receipt).is_err());
+    let mut changed = inspected.batches.clone();
+    changed[0].deltas[0].payload_digest = ContentDigest::sha256(b"changed immutable metadata");
+    changed[0].batch_digest = changed[0].computed_digest();
+    assert!(verify(&changed, &receipt).is_err());
+    let mut forged = receipt.clone();
+    forged.dest_v2_history_root = ContentDigest::sha256(b"self-consistent forged receipt");
+    forged.receipt_digest = forged.compute_digest()?;
+    forged.verify_self_digest()?;
+    assert!(verify(&inspected.batches, &forged).is_err());
+    forged = receipt.clone();
+    forged.source_v1_anchor.state_root = ContentDigest::sha256(b"another source universe");
+    forged.receipt_digest = forged.compute_digest()?;
+    assert!(verify(&inspected.batches, &forged).is_err());
+    let v1_genesis = LedgerAnchor::genesis(SITE);
+    assert!(
+        VerifiedMigrationBasis::verify_batches(&v1_genesis, &inspected.batches, &receipt, &|| {
+            false
+        },)
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn migration_witness_checks_cancellation_through_the_final_proof_boundary() -> TestResult {
+    let ws = TempWorkspace::new("migration-prefix-cancel")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-prefix-cancel");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    let calls = Cell::new(0_usize);
+    VerifiedMigrationBasis::verify_batches(
+        &inspected.genesis_anchor,
+        &inspected.batches,
+        &receipt,
+        &|| {
+            calls.set(calls.get() + 1);
+            false
+        },
+    )?;
+    assert!(calls.get() > inspected.batches.len());
+    for cancel_at in [1, calls.get() / 2, calls.get()] {
+        let observed = Cell::new(0_usize);
+        let error = VerifiedMigrationBasis::verify_batches(
+            &inspected.genesis_anchor,
+            &inspected.batches,
+            &receipt,
+            &|| {
+                observed.set(observed.get() + 1);
+                observed.get() >= cancel_at
+            },
+        )
+        .err()
+        .ok_or("cancelled prefix was accepted")?;
+        assert!(matches!(
+            error,
+            MigrationError::Cancelled {
+                stage: "migration_prefix"
+            }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn immutable_migration_receipt_is_budgeted_and_revalidated_after_open() -> TestResult {
+    let ws = TempWorkspace::new("immutable-migration-receipt")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-receipt");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let authority = make_authority()?;
+    let cx = ReplayCx::from_context_authority(&authority, destination.clone())?;
+    let limits = ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: 64 * 1024 * 1024,
+        max_read_objects: 16_384,
+    };
+    let owner = ImmutableRetainedSource::open(&destination, limits, &cx)?;
+    assert!(
+        owner
+            .snapshot()
+            .deletions
+            .import(fixture.deleted_import)
+            .is_some()
+    );
+    owner.revalidate()?;
+    let receipt_path = destination.join(MIGRATION_RECEIPT_FILENAME);
+    let original = fs::read(&receipt_path)?;
+    let mut changed = receipt.clone();
+    // This field does not affect the reconstructed authority prefix. Recompute the checksum
+    // so the final failure proves dependency identity, not simply malformed receipt bytes.
+    changed.effects_verified = !changed.effects_verified;
+    changed.receipt_digest = changed.compute_digest()?;
+    fs::write(&receipt_path, changed.to_json())?;
+    assert!(owner.revalidate().is_err());
+    fs::write(&receipt_path, original)?;
+    let bounded = ImmutableRetainedReadLimits {
+        max_read_objects: 1,
+        ..limits
+    };
+    assert!(ImmutableRetainedSource::open(&destination, bounded, &cx).is_err());
+    drop(owner);
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn immutable_migrated_snapshot_refuses_missing_or_corrupt_receipts() -> TestResult {
+    let ws = TempWorkspace::new("immutable-migration-refusal")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-refusal");
+    migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let path = destination.join(MIGRATION_RECEIPT_FILENAME);
+    let original = fs::read(&path)?;
+    fs::write(&path, b"{}")?;
+    assert!(history(&destination).is_err());
+    fs::remove_file(&path)?;
+    let without_receipt = history(&destination)?;
+    assert!(without_receipt.snapshot_at(without_receipt.head()).is_err());
+    fs::write(path, original)?;
+    let restored = history(&destination)?;
+    assert!(restored.snapshot_at(restored.head()).is_ok());
+    Ok(())
+}
+
+#[test]
+fn migrated_deletion_authority_keeps_its_basis_through_prospective_replay() -> TestResult {
+    let ws = TempWorkspace::new("migration-prospective-deletion")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-prospective-deletion");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    let migration = Arc::new(VerifiedMigrationBasis::verify_batches(
+        &inspected.genesis_anchor,
+        &inspected.batches,
+        &receipt,
+        &|| false,
+    )?);
+    let pack = PackStore::open(&destination, PackConfig::default())?;
+    let read = |digest: ContentDigest, maximum: usize| -> TestResult<Vec<u8>> {
+        let location = pack.lookup(&digest)?.ok_or("missing deletion metadata")?;
+        if location.len > maximum as u64 {
+            return Err(DeletionError::RecordMismatch.into());
+        }
+        Ok(pack.read_verified(&digest)?)
+    };
+    let completion_index = inspected
+        .batches
+        .iter()
+        .position(|batch| {
+            batch
+                .deltas
+                .iter()
+                .any(|delta| delta.family == "deletion_completion")
+        })
+        .ok_or("missing deletion completion")?;
+    let completion = &inspected.batches[completion_index];
+    let retained = history(&destination)?;
+    let snapshot = retained.snapshot_at(retained.head())?;
+    let denied = snapshot
+        .deletions
+        .entries()
+        .first()
+        .and_then(|entry| entry.plan.deletable.first())
+        .ok_or("missing deleted object")?
+        .digest;
+    let unrelated = ContentDigest::sha256(b"unrelated future publication");
+    let mut authority = ReferenceDeletionAuthority::with_migration_basis(
+        DeletionPublicationLimits::default(),
+        migration,
+    );
+    for batch in &inspected.batches[..completion_index] {
+        authority.observe_verified_batch(batch, read, || Ok::<_, Box<dyn Error>>(()))?;
+    }
+    assert!(authority.is_verified());
+    assert!(!authority.is_available(denied));
+    assert!(authority.is_available(unrelated));
+    let prior_usage = authority.usage();
+    {
+        let prepared =
+            authority.prepare_verified_batch(completion, read, || Ok::<_, Box<dyn Error>>(()))?;
+        assert!(prepared.matches_batch(completion));
+        assert!(prepared.is_reference_control());
+        // No append took place: dropping the preparation must leave current authority intact.
+    }
+    assert_eq!(authority.usage(), prior_usage);
+    assert!(authority.is_verified());
+    assert!(!authority.is_available(denied));
+    authority.observe_verified_batch(completion, read, || Ok::<_, Box<dyn Error>>(()))?;
+    assert!(authority.is_verified());
+    assert!(!authority.is_available(denied));
+    assert!(authority.is_available(unrelated));
+    let completion_payload = completion
+        .deltas
+        .iter()
+        .find(|delta| delta.family == "deletion_completion")
+        .ok_or("missing completion payload")?
+        .payload_digest;
+    assert!(authority.admits_migrated_metadata(completion_payload));
+    assert!(!authority.admits_migrated_metadata(unrelated));
+
+    let mut unverified = ReferenceDeletionAuthority::default();
+    let replay = inspected.batches.iter().try_for_each(|batch| {
+        unverified.observe_verified_batch(batch, read, || Ok::<_, Box<dyn Error>>(()))
+    });
+    assert!(replay.is_err());
+    assert!(!unverified.is_verified());
+    Ok(())
+}

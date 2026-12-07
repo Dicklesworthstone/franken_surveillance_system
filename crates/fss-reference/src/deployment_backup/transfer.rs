@@ -12,8 +12,10 @@ use fss_ledger::{DurableReferenceLedger, IncompleteTailPolicy};
 use fss_object::SpoolIo;
 use fss_publication::{AuthorityPublisher, LocalRootPublisher};
 
-use super::io::{PinnedSpoolIo, ReadIo, WriteTree, directory, fresh_path, source_locks};
-use super::manifest::{BackupManifest, RestoreFence};
+use super::io::{
+    BLOCK_BYTES, PinnedSpoolIo, ReadIo, WriteTree, admit_root_directory, fresh_path, source_locks,
+};
+use super::manifest::{BackupFile, BackupManifest, RestoreFence};
 use super::snapshot::{DIRECTORIES, PAYLOAD_GUARD, SnapshotKind, snapshot, snapshot_with_agent};
 use super::{
     BACKUP_MANIFEST_FILENAME, BACKUP_PAYLOAD_DIRECTORY, BackupAccess, BackupAuthority, BackupError,
@@ -39,7 +41,7 @@ pub fn prepare_backup(
     limits.validate()?;
     let gate = || authorize(authority, BackupAccess::ReadDeployment { source }, cx);
     gate()?;
-    let root = directory(source)?;
+    let root = admit_root_directory(source)?;
     let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
     let io = ReadIo::new(cx, &gate, limits);
     snapshot(
@@ -63,7 +65,7 @@ pub fn inspect_agent_state(
     limits.validate()?;
     let gate = || authorize(authority, BackupAccess::ReadDeployment { source }, cx);
     gate()?;
-    let root = directory(source)?;
+    let root = admit_root_directory(source)?;
     let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
     let io = ReadIo::new(cx, &gate, limits);
     let (_, agent) = snapshot_with_agent(
@@ -93,6 +95,51 @@ fn create_tree(
     Ok(())
 }
 
+/// Verify each large file before disclosing any original bytes. The second pass reads the
+/// same descriptor and checks each block against the first pass before writing it. These
+/// transient block digests do not change the canonical manifest or either on-disk layout.
+fn copy_approved(
+    source: &Path,
+    destination: &Path,
+    file: &BackupFile,
+    io: &ReadIo<'_>,
+    writer: &WriteTree,
+    gate: &dyn Fn() -> Result<()>,
+) -> Result<fs::File> {
+    if file.byte_len() <= BLOCK_BYTES as u64 {
+        let bytes = io.read_exact(source, file.byte_len())?;
+        if bytes.len() as u64 != file.byte_len() || ContentDigest::sha256(&bytes) != file.digest() {
+            return Err(BackupError::Changed);
+        }
+        return writer.write_new(destination, &bytes, gate);
+    }
+
+    let opened = SpoolIo::open_read(io, source);
+    io.check()?;
+    let mut source_file = opened?;
+    let mut blocks = Vec::new();
+    let digest = io.digest_blocks(&mut source_file, file.byte_len(), |block| {
+        blocks.push(ContentDigest::sha256(block).bytes());
+        Ok(())
+    })?;
+    if digest != file.digest() {
+        return Err(BackupError::Changed);
+    }
+    let mut expected = blocks.into_iter();
+    writer.write_stream(destination, gate, |write| {
+        io.visit_exact(&mut source_file, file.byte_len(), |block| {
+            if expected.next() != Some(ContentDigest::sha256(block).bytes()) {
+                return Err(BackupError::Changed);
+            }
+            write(block)
+        })?;
+        if expected.next().is_some() {
+            return Err(BackupError::Changed);
+        }
+        Ok(())
+    })
+}
+
 struct CopyOptions<'a> {
     source: &'a Path,
     destination: &'a Path,
@@ -120,14 +167,17 @@ fn copy_files(
         checkpoint(cx, STAGE_BACKUP_COPY)?;
         gate()?;
         writer.check()?;
-        let bytes = io.read_exact(&source.join(file.relative_path()), file.byte_len())?;
-        if bytes.len() as u64 != file.byte_len() || ContentDigest::sha256(&bytes) != file.digest() {
-            return Err(BackupError::Changed);
-        }
-        let mut opened = writer.write_new(&destination.join(file.relative_path()), &bytes, gate)?;
-        let copied = io.read_owned(&mut opened, file.byte_len())?;
+        let mut opened = copy_approved(
+            &source.join(file.relative_path()),
+            &destination.join(file.relative_path()),
+            file,
+            io,
+            writer,
+            gate,
+        )?;
+        let copied = io.digest_owned(&mut opened, file.byte_len())?;
         writer.check()?;
-        if copied != bytes {
+        if copied != file.digest() {
             return Err(BackupError::Changed);
         }
     }
@@ -159,7 +209,7 @@ pub fn create_backup(
         )
     };
     gate()?;
-    let source_root = directory(source)?;
+    let source_root = admit_root_directory(source)?;
     let bundle_root = fresh_path(bundle, &[&source_root])?;
     let (_locks, with_agent) = source_locks(&source_root, cx, &gate)?;
     let io = ReadIo::new(cx, &gate, limits);
@@ -254,8 +304,8 @@ fn read_bundle_inner(
     limits: BackupLimits,
     io: &ReadIo<'_>,
 ) -> Result<BackupManifest> {
-    directory(bundle)?;
-    let mut entries = SpoolIo::read_dir(io, bundle)?;
+    let bundle = admit_root_directory(bundle)?;
+    let mut entries = SpoolIo::read_dir(io, &bundle)?;
     let mut count = 0;
     while let Some(entry) = SpoolIo::next_dir_entry(io, &mut entries) {
         io.check()?;
@@ -394,7 +444,7 @@ fn append_fence(
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     let mut ledger = DurableReferenceLedger::open(
-        writer.held_file_path(&journal_pin)?,
+        writer.held_file_path_for(&journal_pin, &destination.join("ledger/journal.fssj"))?,
         manifest.site(),
         IncompleteTailPolicy::Reject,
     )
@@ -508,7 +558,7 @@ pub fn restore_backup(
         )
     };
     gate()?;
-    let bundle_root = directory(bundle)?;
+    let bundle_root = admit_root_directory(bundle)?;
     let destination_root = fresh_path(destination, &[&bundle_root])?;
     let io = ReadIo::new(cx, &gate, limits);
     let manifest = read_bundle(&bundle_root, expected_manifest, limits, &io)?;
@@ -581,11 +631,11 @@ pub fn restore_backup(
     for file in manifest.files().iter().filter(|file| {
         file.relative_path() != "LAYOUT" && file.relative_path() != "ledger/journal.fssj"
     }) {
-        let bytes = io.read_owned(
+        let digest = io.digest_owned(
             &mut writer.open_read(&destination_root.join(file.relative_path()))?,
             file.byte_len(),
         )?;
-        if ContentDigest::sha256(&bytes) != file.digest() {
+        if digest != file.digest() {
             return Err(BackupError::Changed);
         }
     }

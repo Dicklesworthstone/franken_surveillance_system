@@ -31,7 +31,7 @@ use std::time::Instant;
 use fss_core::media_kernel::{DecodeSourceSpan, DecodedFrameLineage, H264_CONTRACT, MediaKernelId};
 use fss_core::{ContentDigest, DigestAlgorithm, Generation};
 use fss_tensor::accounting::{BufferClass, BufferOwnerId, BufferPressureBand};
-use fss_tensor::frame_pool::{FramePoolPolicy, FramePublishSpec, GenerationFramePool, PixelLayout};
+use fss_tensor::frame_pool::generation_pool::{FramePoolPolicy, FramePublishSpec, GenerationFramePool, PixelLayout};
 use fss_tensor::lineage::{SourceToTensorPipeline, TransformOp};
 use fss_tensor::mechanical_sympathy::{
     BenchmarkDistribution, BenchmarkProvenance, BenchmarkRegime, BoundedFlatCombiner,

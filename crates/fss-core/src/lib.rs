@@ -8,6 +8,7 @@
 
 pub mod abstraction;
 pub mod acquisition;
+pub mod adapter_compatibility_certificate;
 /// Audio opt-in and hard-off governance contract (DOC-010, §12.8, §22.3, PRIV-009, RISK-028).
 pub mod audio_governance;
 mod agent;
@@ -24,7 +25,11 @@ pub mod agent_view;
 pub mod agent_workspace;
 pub mod belief;
 pub mod belief_verification;
+pub mod calibration_certificate;
+pub mod cancellation_drain_certificate;
 mod canonical;
+/// Deterministic public claim scope, evidence, exclusion, and expiry evaluator (FSS-195).
+pub mod claim_evaluator;
 mod compression;
 pub mod config_lifecycle;
 mod context_binding;
@@ -33,6 +38,7 @@ mod continuation;
 mod contract;
 pub mod contract_basis;
 pub mod decision_card;
+pub mod decision_card_v1;
 mod delta;
 mod digest;
 pub mod durable;
@@ -40,7 +46,9 @@ pub mod effect;
 pub mod event;
 pub mod event_store;
 mod evidence;
+pub mod evidence_bundle;
 pub mod experiment;
+pub mod familiarity;
 pub mod graph_witness;
 pub mod hydration;
 pub mod identity;
@@ -53,12 +61,17 @@ pub mod media_kernel;
 pub mod media_derivative;
 /// Registered media pressure degradation ladder (FSS-121 / INV-040).
 pub mod media_pressure;
+pub mod model_execution_receipt;
+pub mod model_package_manifest;
 pub mod negative_evidence;
 pub mod network_zones;
 mod outcome;
 pub mod pricing;
 mod projection;
 pub mod region;
+pub mod release_build_receipt;
+pub mod release_qualification_receipt;
+pub mod release_stage_verification;
 pub mod secret_vault;
 pub mod sensor_capsule;
 /// Deterministic `SLO-AGENT-ACCRETION-001` held-out memory/procedure accretion qualification & `GATE-115` verifier (`fss-x4a.30.78`).
@@ -77,10 +90,13 @@ pub mod slo_cost_001;
 pub mod slo_cost_002;
 /// Deterministic `SLO-QUERY-001` bounded event-status query qualification & `GATE-110` verifier (`fss-x4a.30.61`).
 pub mod slo_query_001;
+pub mod source_manifest;
 pub mod telemetry;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
+pub mod transfer_manifest;
+pub mod transfer_receipt;
 
 pub use abstraction::{
     AGENT_ABSTRACTION_FREEZE_DIGEST, AGENT_ABSTRACTION_GENERATION,
@@ -107,9 +123,14 @@ pub use agent_cognitive::{
 };
 pub use agent_cognitive_context::AgentCognitiveEnvelopeV2;
 pub use agent_contracts::{
-    AgentSession, AgentSessionParams, MissionContract, MissionContractParams, MissionState,
-    ObjectiveContract, ObjectiveContractParams, ObjectiveScope, SessionCapsule,
-    SessionCapsuleParams,
+    AGENT_SESSION_FORMAT_VERSION, AGENT_SESSION_WIRE_MAGIC, AgentContractCodecError, AgentSession,
+    AgentSessionParams, MAX_AGENT_SESSION_CAPABILITIES, MAX_AGENT_SESSION_CONTINUATIONS,
+    MAX_AGENT_SESSION_PRIVACY_SCOPES, MAX_AGENT_SESSION_SUBSCRIPTIONS, MAX_AGENT_SESSION_SYMBOLS,
+    MAX_AGENT_SESSION_TOKEN_BUDGET, MAX_AGENT_SESSION_WIRE_BYTES, MAX_CAPSULE_EPISTEMIC_DEBT,
+    MAX_CAPSULE_ITEM_BYTES, MAX_CAPSULE_LIST_ITEMS, MAX_SESSION_CAPSULE_WIRE_BYTES,
+    MissionContract, MissionContractParams, MissionState, NO_ACKNOWLEDGED_SITUATION_REASON,
+    ObjectiveContract, ObjectiveContractParams, ObjectiveScope, SESSION_CAPSULE_FORMAT_VERSION,
+    SESSION_CAPSULE_WIRE_MAGIC, SessionCapsule, SessionCapsuleParams,
 };
 pub use agent_investigation::{
     CaseDiscriminator, CaseHypothesis, INVESTIGATION_STATE_DIGEST_DOMAIN, InvestigationLifecycle,
@@ -130,7 +151,11 @@ pub use agent_operation::{
     admit_follow_read, admit_handoff, admit_query_read, advance_follow_cursor,
     classify_session_resume, orient_projection, require_reconciliation_before_retry,
 };
-pub use agent_query_plan::{AgentQueryPlan, QueryCompletenessRequested, QueryInterpretation};
+pub use agent_query_plan::{
+    AGENT_QUERY_PLAN_FORMAT_VERSION, AGENT_QUERY_PLAN_WIRE_MAGIC, AgentQueryPlan,
+    AgentQueryPlanCodecError, MAX_AGENT_QUERY_PLAN_WIRE_BYTES, QueryCompletenessRequested,
+    QueryInterpretation,
+};
 pub use agent_records::{
     AgentFinding, AttributionCauseClass, AttributionHypothesis, EpisodeOutcome,
     EpisodeOutcomeState, EpisodePrediction, EvidenceStrength, ExecutionEpisode, ExperienceCapsule,
@@ -156,6 +181,23 @@ pub use belief::{
     ContradictionParams, MAX_CLAIM_ID_LEN, MAX_CONFLICTING_EVIDENCE, MAX_CONTRADICTION_ID_LEN,
     MAX_FAILURE_DOMAINS, MAX_STATEMENT_LEN, MAX_UNRESOLVED_WORLDS, MAX_WORLD_ID_LEN,
     MICRO_DENOMINATOR, MIN_CONFLICTING_EVIDENCE, MIN_FAILURE_DOMAINS, MIN_UNRESOLVED_WORLDS,
+};
+pub use calibration_certificate::{
+    CALIBRATION_CERT_FORMAT_VERSION, CALIBRATION_CERT_WIRE_MAGIC, CalibrationCertificateCodecError,
+    CalibrationCertificateV1, CalibrationCertificateV1Params, CalibrationCoverageV1,
+    CalibrationResidualsV1, CalibrationSensorEntryV1, CalibrationSensorEntryV1Params,
+    CalibrationTransitionKind, CalibrationValidityV1, MAX_CALIBRATION_CERT_ID_LEN,
+    MAX_CALIBRATION_CERT_INVALIDATORS, MAX_CALIBRATION_CERT_SENSORS,
+    MAX_CALIBRATION_CERT_WIRE_BYTES, MAX_CALIBRATION_INVALIDATOR_LEN,
+    MAX_CALIBRATION_SENSOR_ID_LEN, MAX_CALIBRATION_UNCERTAINTY_LEN,
+    MAX_CALIBRATION_WORLD_FRAME_LEN, MIN_CALIBRATION_UNCERTAINTY_LEN,
+};
+pub use cancellation_drain_certificate::{
+    CANCEL_DRAIN_CERT_FORMAT_VERSION, CANCEL_DRAIN_CERT_WIRE_MAGIC, CancelDrainOutcomeV1,
+    CancelDrainTimestampV1, CancellationDrainCertificateError, CancellationDrainCertificateV1,
+    DrainPotentialSampleV1, MAX_CANCEL_DRAIN_CHILDREN, MAX_CANCEL_DRAIN_LONG_BYTES,
+    MAX_CANCEL_DRAIN_POTENTIAL_SAMPLES, MAX_CANCEL_DRAIN_REASON_CHAIN,
+    MAX_CANCEL_DRAIN_SHORT_BYTES, MAX_CANCEL_DRAIN_WIRE_BYTES,
 };
 pub use canonical::{
     CANONICAL_FORMAT_MAGIC, CANONICAL_VERSION_1, CanonicalDecode, CanonicalDecoder,
@@ -194,7 +236,18 @@ pub use contract_basis::{
     reference_contract_basis, refuse_stale_anchor, registered_operation,
     superseded_registry_digests, validate_contract_basis,
 };
-pub use delta::{DeltaPriority, MeaningfulDelta, MeaningfulDeltaClass, SilenceCertificate};
+pub use decision_card_v1::{
+    DECISION_CARD_CANONICAL_DOMAIN, DECISION_CARD_FORMAT_VERSION, DECISION_CARD_V1_SCHEMA,
+    DECISION_CARD_WIRE_MAGIC, DecisionAlternativeV1, DecisionCardError, DecisionCardGuidance,
+    DecisionCardV1, DecisionTimestampV1, EvidenceAnchorRecordV1, MAX_DECISION_ALTERNATIVES,
+    MAX_DECISION_CARD_WIRE_BYTES, MAX_DECISION_EVIDENCE_IDS, MAX_DECISION_LABEL_LEN,
+    MAX_DECISION_REASON_LEN, MAX_HARD_CONSTRAINTS, MAX_REJECTION_REASONS_PER_ALT,
+};
+pub use delta::{
+    DeltaPriority, MAX_DELTA_ID_BYTES, MAX_DELTA_ITEM_BYTES, MAX_DELTA_LIST_ITEMS,
+    MAX_MEANINGFUL_DELTA_WIRE_BYTES, MEANINGFUL_DELTA_FORMAT_VERSION, MEANINGFUL_DELTA_WIRE_MAGIC,
+    MeaningfulDelta, MeaningfulDeltaClass, MeaningfulDeltaCodecError, SilenceCertificate,
+};
 pub use digest::{ContentDigest, DigestAlgorithm, Sha256Hasher, sha256};
 pub use durable::{
     CANONICAL_DURABLE_MAGIC, CANONICAL_DURABLE_VERSION_1, ChecksumPlacement, ChecksumScope,
@@ -223,14 +276,24 @@ pub use event::{
     parse_evidence_class,
 };
 pub use event_store::*;
+pub use evidence::state_root as reference_state_root;
 pub use evidence::{
     ClockBasis, CoverageContinuity, CoverageStopReason, CoverageWitness, EvidenceDelta,
-    EvidenceDeltaBatch, LedgerAnchor, LedgerSnapshot, ObjectRevision, ReferenceLedger,
-    SensorCapsule, SensorSourceBytesSpec,
+    EvidenceDeltaBatch, LedgerAnchor, LedgerAppendGuard, LedgerSnapshot, LedgerSnapshotRetention,
+    ObjectRevision, PreparedLedgerAppend, ReferenceLedger, ResumeLedgerAppendError, SensorCapsule,
+    SensorSourceBytesSpec,
+};
+pub use evidence_bundle::{
+    EVIDENCE_BUNDLE_FORMAT_VERSION, EVIDENCE_BUNDLE_WIRE_MAGIC, EvidenceBundleEnvironmentV1,
+    EvidenceBundleError, EvidenceBundleObjectV1, EvidenceBundleReplayV1,
+    EvidenceBundleRetentionStateV1, EvidenceBundleV1, MAX_EVIDENCE_BUNDLE_COMMAND_ARGS,
+    MAX_EVIDENCE_BUNDLE_ID_BYTES, MAX_EVIDENCE_BUNDLE_OBJECTS, MAX_EVIDENCE_BUNDLE_ROLE_BYTES,
+    MAX_EVIDENCE_BUNDLE_URI_BYTES, MAX_EVIDENCE_BUNDLE_WIRE_BYTES,
 };
 pub use graph_witness::{
-    GraphAlgorithmWitness, GraphAlgorithmWitnessParams, MAX_GRAPH_WITNESS_COUNTER_NAME_LEN,
-    MAX_GRAPH_WITNESS_COUNTERS,
+    GRAPH_WITNESS_FORMAT_VERSION, GRAPH_WITNESS_WIRE_MAGIC, GraphAlgorithmWitness,
+    GraphAlgorithmWitnessParams, GraphWitnessCodecError, MAX_GRAPH_WITNESS_COUNTER_NAME_LEN,
+    MAX_GRAPH_WITNESS_COUNTERS, MAX_GRAPH_WITNESS_WIRE_BYTES,
 };
 pub use hydration::{
     AlternateSystem, AudioFeaturesArtifact, BoundingBox, CropArtifact, DecisionArtifactKind,
@@ -267,6 +330,27 @@ pub use ids::{
     StreamId, TombstoneId, TombstoneReason, TombstoneRecord, TombstoneRegistry, TrackId,
     WorkspaceId, validate_id,
 };
+pub use model_execution_receipt::{
+    MAX_MODEL_RECEIPT_FEATURES, MAX_MODEL_RECEIPT_INPUT_ROOTS, MAX_MODEL_RECEIPT_JOB_ID_BYTES,
+    MAX_MODEL_RECEIPT_LONG_STR_BYTES, MAX_MODEL_RECEIPT_MEDIUM_STR_BYTES,
+    MAX_MODEL_RECEIPT_SHADOW_METRICS, MAX_MODEL_RECEIPT_SHORT_STR_BYTES,
+    MAX_MODEL_RECEIPT_WIRE_BYTES, MODEL_EXECUTION_RECEIPT_FORMAT_VERSION,
+    MODEL_EXECUTION_RECEIPT_WIRE_MAGIC, ModelBackendDescriptorV1, ModelBatchDescriptorV1,
+    ModelExecutionOutcomeV1, ModelExecutionReceiptError, ModelExecutionReceiptV1,
+    ModelReceiptDigest, ModelResourceCountersV1, ModelShadowComparisonV1,
+};
+pub use model_package_manifest::{
+    MAX_MODEL_PACKAGE_128_BYTES, MAX_MODEL_PACKAGE_256_BYTES, MAX_MODEL_PACKAGE_512_BYTES,
+    MAX_MODEL_PACKAGE_ARTIFACT_DIGESTS, MAX_MODEL_PACKAGE_ID_BYTES, MAX_MODEL_PACKAGE_IO_NAMES,
+    MAX_MODEL_PACKAGE_LAYOUT_BYTES, MAX_MODEL_PACKAGE_LIMITATION_BYTES,
+    MAX_MODEL_PACKAGE_LIMITATIONS, MAX_MODEL_PACKAGE_OPERATORS, MAX_MODEL_PACKAGE_QUANT_KEYS,
+    MAX_MODEL_PACKAGE_RESTRICTIONS, MAX_MODEL_PACKAGE_TENSOR_RANK, MAX_MODEL_PACKAGE_TENSORS,
+    MAX_MODEL_PACKAGE_WIRE_BYTES, MODEL_PACKAGE_MANIFEST_FORMAT_VERSION,
+    MODEL_PACKAGE_MANIFEST_WIRE_MAGIC, ModelPackageGraphV1, ModelPackageLicenseV1,
+    ModelPackageManifestError, ModelPackageManifestV1, ModelPackageNumericPolicyV1,
+    ModelPackageOperatorRegistryV1, ModelPackageQualificationV1, ModelPackageResourceEnvelopeV1,
+    ModelPackageSourceV1, ModelPackageTensorV1, ModelQuantizationParamV1, ModelTensorDtypeV1,
+};
 pub use negative_evidence::*;
 
 pub use outcome::{
@@ -278,15 +362,66 @@ pub use outcome::{
     RefusalDetail, RefusalReason, validate_error_id,
 };
 
+pub use adapter_compatibility_certificate::{
+    ADAPTER_CERT_FORMAT_VERSION, ADAPTER_CERT_WIRE_MAGIC, AdapterCertValidFromV1,
+    AdapterCertificateBuildParams, AdapterCompatibilityCertificateError,
+    AdapterCompatibilityCertificateV1, AdapterCompatibilityStatusV1, AdapterCompatibilityTupleV1,
+    MAX_ADAPTER_CERT_CAPABILITIES, MAX_ADAPTER_CERT_INVALIDATORS,
+    MAX_ADAPTER_CERT_LIMITATION_BYTES, MAX_ADAPTER_CERT_LIMITATIONS, MAX_ADAPTER_CERT_SHORT_BYTES,
+    MAX_ADAPTER_CERT_UNCERTAINTY_BYTES, MAX_ADAPTER_CERT_WIRE_BYTES, adapter_capability_names,
+};
 pub use projection::{
     BranchCondition, CompressionCompleteness, CompressionLossClass, CompressionStopReason,
     CompressionTransform, CompressionTransformKind, ContextItem, ControlEnvelope,
     CriticalPreservation, ExpansionHandle, ResourcePressure, ResourceState, SemanticContextPack,
     SemanticContextPackPublishParams, reference_token_count,
 };
+pub use release_build_receipt::{
+    MAX_RELEASE_BUILD_RECEIPT_WIRE_BYTES, MAX_RELEASE_BUILD_STR_BYTES, ObservedBuildInputs,
+    RELEASE_BUILD_RECEIPT_FORMAT_VERSION, RELEASE_BUILD_RECEIPT_WIRE_MAGIC,
+    ReleaseBuildReceiptError, ReleaseBuildReceiptV1, ReleaseClaimBoundaryV1,
+    RepositoryManifestLayerBindingV1,
+};
+pub use release_qualification_receipt::{
+    MAX_RELEASE_RECEIPT_AGGREGATE_COUNT, MAX_RELEASE_RECEIPT_ARG_BYTES,
+    MAX_RELEASE_RECEIPT_COMMAND_ARGS, MAX_RELEASE_RECEIPT_COMMANDS, MAX_RELEASE_RECEIPT_FEATURES,
+    MAX_RELEASE_RECEIPT_SHORT_BYTES, MAX_RELEASE_RECEIPT_UNCERTAINTY_BYTES,
+    MAX_RELEASE_RECEIPT_WIRE_BYTES, RELEASE_RECEIPT_FORMAT_VERSION, RELEASE_RECEIPT_WIRE_MAGIC,
+    ReleaseCommandStatusV1, ReleaseQualificationAggregateV1,
+    ReleaseQualificationAggregationBasisV1, ReleaseQualificationCommandV1,
+    ReleaseQualificationReceiptError, ReleaseQualificationReceiptV1, ReleaseQualificationStatusV1,
+    ReleaseQualificationTimestampV1, aggregate_release_qualification_receipts,
+};
+pub use release_stage_verification::{
+    MAX_RELEASE_STAGE_FILES, MAX_RELEASE_STAGE_PATH_BYTES, MAX_RELEASE_STAGE_TARGET_BYTES,
+    MAX_RELEASE_STAGE_VERIFICATION_WIRE_BYTES, MAX_RELEASE_STAGE_VERSION_BYTES,
+    RELEASE_STAGE_VERIFICATION_FORMAT_VERSION, RELEASE_STAGE_VERIFICATION_WIRE_MAGIC,
+    ReleaseStageFileV1, ReleaseStageVerificationError, ReleaseStageVerificationV1,
+    is_atomic_temp_name,
+};
+pub use source_manifest::{
+    EMPTY_FILE_SHA256_HEX, MAX_SOURCE_MANIFEST_FILES, MAX_SOURCE_MANIFEST_PATH_BYTES,
+    MAX_SOURCE_MANIFEST_VERSION_BYTES, MAX_SOURCE_MANIFEST_WIRE_BYTES,
+    SOURCE_MANIFEST_FORMAT_VERSION, SOURCE_MANIFEST_WIRE_MAGIC, SourceManifestError,
+    SourceManifestFileV1, SourceManifestV1,
+};
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,
     TemporalPrecedence, TimeIntervalError, TimestampNs,
+};
+pub use transfer_manifest::{
+    MAX_TRANSFER_MANIFEST_CHILDREN, MAX_TRANSFER_MANIFEST_STR_BYTES,
+    MAX_TRANSFER_MANIFEST_WIRE_BYTES, MIN_TRANSFER_MANIFEST_ID_BYTES,
+    TRANSFER_MANIFEST_FORMAT_VERSION, TRANSFER_MANIFEST_WIRE_MAGIC, TransferManifestChildV1,
+    TransferManifestError, TransferManifestV1,
+};
+pub use transfer_receipt::{
+    MAX_TRANSFER_RECEIPT_128_BYTES, MAX_TRANSFER_RECEIPT_256_BYTES, MAX_TRANSFER_RECEIPT_512_BYTES,
+    MAX_TRANSFER_RECEIPT_PATHS, MAX_TRANSFER_RECEIPT_TIMESTAMPS, MAX_TRANSFER_RECEIPT_WIRE_BYTES,
+    TRANSFER_RECEIPT_FORMAT_VERSION, TRANSFER_RECEIPT_WIRE_MAGIC, TransferArchiveStateV1,
+    TransferCountersV1, TransferPathStateEntryV1, TransferPathStateV1, TransferReceiptError,
+    TransferReceiptStateV1, TransferReceiptV1, TransferReconciliationObligationV1,
+    TransferRepairV1, TransferSemanticStateV1, TransferVerificationV1,
 };
 
 pub use sensor_capsule::{

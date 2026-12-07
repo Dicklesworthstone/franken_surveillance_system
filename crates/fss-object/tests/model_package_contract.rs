@@ -1573,3 +1573,112 @@ fn test_spool_discard_staged_releases_exact_quota_and_refuses_verified() -> Test
     assert_eq!(reopened.state(bravo.digest), Some(SpoolObjectState::Staged));
     Ok(())
 }
+
+#[test]
+fn model_package_exports_verified_schema_model_package_manifest_v1() -> TestResult {
+    use fss_core::{
+        ModelPackageGraphV1, ModelPackageManifestV1, ModelPackageNumericPolicyV1,
+        ModelPackageOperatorRegistryV1, ModelPackageQualificationV1,
+        ModelPackageResourceEnvelopeV1,
+    };
+    use fss_object::ModelPackageManifestExportSpec;
+
+    let (manifest_v1, artifacts_v1) = manifest_with_weights(b"rfdetr-fp16-weights-v1-bytes")?;
+    let pkg_v1 = ModelPackage::new(manifest_v1, artifacts_v1)?;
+
+    let spec = || ModelPackageManifestExportSpec {
+        model_family: "rfdetr-object-detector".to_owned(),
+        preprocess_program: ContentDigest::sha256(b"preprocess:rgb-letterbox-640"),
+        postprocess_program: ContentDigest::sha256(b"postprocess:nms-0.45"),
+        operator_registry: ModelPackageOperatorRegistryV1 {
+            generation: ContentDigest::sha256(b"opreg:v1"),
+            required_operators: vec!["OP-CONV2D-001".to_owned(), "OP-RELU-001".to_owned()],
+        },
+        graph: ModelPackageGraphV1 {
+            graph_digest: ContentDigest::sha256(b"graph:rfdetr:v1"),
+            input_names: vec!["rgb_input".to_owned()],
+            output_names: vec!["boxes".to_owned(), "scores".to_owned()],
+        },
+        tensors: Vec::new(),
+        numeric_policy: ModelPackageNumericPolicyV1 {
+            rounding: "round_to_nearest_even".to_owned(),
+            overflow: "ieee754_inf".to_owned(),
+            nan: "canonical_qnan_fail_closed".to_owned(),
+            reduction_order: "fixed_left_to_right_no_fma".to_owned(),
+            quantization_generation: None,
+        },
+        resource_envelope: ModelPackageResourceEnvelopeV1 {
+            max_input_bytes: 4_915_200,
+            max_output_bytes: 262_144,
+            max_peak_bytes: 67_108_864,
+            max_work_units: 12_000_000_000,
+            max_wall_ns: 250_000_000,
+        },
+        qualification: ModelPackageQualificationV1 {
+            reference_vector_root: ContentDigest::sha256(b"qual:vectors:v1"),
+            operator_coverage_root: ContentDigest::sha256(b"qual:ops:v1"),
+            quality_receipt_root: ContentDigest::sha256(b"qual:receipt:v1"),
+            known_limitations: vec!["daylight_and_ir_only".to_owned()],
+        },
+    };
+
+    let exported = pkg_v1.export_package_manifest_v1(spec())?;
+    assert!(!exported.grants_effect_authority());
+    assert_eq!(exported.model_id, "MOD-RFDETR-001");
+    assert_eq!(exported.license.spdx_or_identity, "Apache-2.0");
+    assert!(exported.license.use_approved);
+    assert_eq!(exported.tensors.len(), 1);
+    assert_eq!(exported.tensors[0].digest, pkg_v1.manifest.weights_digest());
+    assert_eq!(
+        exported.source.artifact_digests.len(),
+        pkg_v1.artifacts.len()
+    );
+
+    // Canonical FSSMPM01 wire + sorted-key JSON round-trip and identity preservation
+    let wire = exported.to_canonical_bytes()?;
+    let from_wire = ModelPackageManifestV1::from_canonical_bytes(&wire)?;
+    let json = exported.to_canonical_json()?;
+    let from_json = ModelPackageManifestV1::from_json(&json)?;
+    assert_eq!(from_wire, exported);
+    assert_eq!(from_json, exported);
+    from_wire.verify_preserved_identity(&from_json)?;
+
+    // Distinct weights package mints a distinct immutable package_root and verifies as successor
+    let (manifest_v2, artifacts_v2) = manifest_with_weights(b"rfdetr-fp16-weights-v2-bytes")?;
+    let pkg_v2 = ModelPackage::new(manifest_v2, artifacts_v2)?;
+    let exported_v2 = pkg_v2.export_package_manifest_v1(spec())?;
+    assert_ne!(exported_v2.package_root, exported.package_root);
+    exported_v2.verify_successor(&exported)?;
+
+    // Explicit custom tensors with quantization metadata pass through intact, while invalid specs
+    // fail closed without losing typed error identity.
+    let mut custom_spec = spec();
+    let mut q = std::collections::BTreeMap::new();
+    q.insert(
+        "scale".to_owned(),
+        fss_core::ModelQuantizationParamV1::Float(0.0625),
+    );
+    custom_spec.tensors = vec![fss_core::ModelPackageTensorV1 {
+        name: "stem.weight".to_owned(),
+        digest: pkg_v1.manifest.weights_digest(),
+        dtype: fss_core::ModelTensorDtypeV1::I8,
+        shape: vec![1, 28],
+        layout: "row_major".to_owned(),
+        byte_length: 28,
+        quantization: Some(q),
+    }];
+    let custom_exported = pkg_v1.export_package_manifest_v1(custom_spec)?;
+    assert_eq!(custom_exported.tensors.len(), 1);
+    assert_eq!(custom_exported.tensors[0].name, "stem.weight");
+
+    let mut invalid_spec = spec();
+    invalid_spec.model_family = "   ".to_owned();
+    assert!(matches!(
+        pkg_v1.export_package_manifest_v1(invalid_spec),
+        Err(ModelPackageError::Contract(
+            fss_core::ContractError::InvalidIdentifier
+        ))
+    ));
+
+    Ok(())
+}

@@ -76,10 +76,40 @@ fn number<T: std::str::FromStr + ToString>(
     Ok(parsed)
 }
 
+fn selects_evidence_hydration(tokens: &[ArgToken]) -> bool {
+    let mut first_target: Option<&str> = None;
+    let mut idx = 1;
+    while idx < tokens.len() {
+        let text = tokens[idx].as_str();
+        if let Some(target) = text.strip_prefix("--target=") {
+            if first_target.is_some() {
+                return false;
+            }
+            first_target = Some(target);
+        } else if text == "--target" {
+            if first_target.is_some() {
+                return false;
+            }
+            first_target = tokens.get(idx + 1).map(ArgToken::as_str);
+            idx += 1;
+        }
+        idx += 1;
+    }
+    first_target == Some("evidence-hydration")
+}
+
 /// Dispatches a closed query target without weakening either target's grammar.
 /// Existing invocations select events. Cross-target predicates are rejected by the
 /// selected parser rather than silently ignored or reinterpreted.
 pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, CliError> {
+    if selects_evidence_hydration(tokens) {
+        return crate::event_hydration_query_cmd::parse_event_hydration_query_args(tokens)
+            .map(Box::new)
+            .map(FssCommand::EventHydrationQuery);
+    }
+    if crate::query_cmd::selects_ops_query_target(tokens) {
+        return crate::query_cmd::parse_query_args(tokens).map(FssCommand::Query);
+    }
     let values = collect_options(
         "query",
         tokens,
@@ -186,7 +216,8 @@ pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, Cli
         }
         Some((_, target, _)) if target == "evidence-hydration" => {
             crate::event_hydration_query_cmd::parse_event_hydration_query_args(tokens)
-                .map(|args| FssCommand::EventHydrationQuery(Box::new(args)))
+                .map(Box::new)
+                .map(FssCommand::EventHydrationQuery)
         }
         Some((_, target, _)) if target == "recordings" => {
             if ["--retained-import", "--max-query-read-objects"]
@@ -565,10 +596,17 @@ fn native_refusal(args: &FootageQueryArgs, error: &FootageQueryError) -> (String
 /// registered query/case envelope. All native failures refuse; none become empty results.
 #[must_use]
 pub fn execute_footage_query(args: &FootageQueryArgs) -> (String, ExitIdentity) {
+    execute_footage_query_with_control(args, &crate::RequestControl::uncancelled())
+}
+
+pub(crate) fn execute_footage_query_with_control(
+    args: &FootageQueryArgs,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
     let limits = FootageQueryLimits::default();
     let started = Instant::now();
     let query = match query_footage(&args.root, &args.request, &limits, &mut |_| {
-        started.elapsed() < READ_DEADLINE
+        !control.is_cancelled() && started.elapsed() < READ_DEADLINE
     }) {
         Ok(query) => query,
         Err(error) => return native_refusal(args, &error),
@@ -593,6 +631,16 @@ pub fn execute_footage_query(args: &FootageQueryArgs) -> (String, ExitIdentity) 
         }
     };
     match footage_response(args, &query, &orientation, &limits) {
+        Ok(_) if control.is_cancelled() || started.elapsed() >= READ_DEADLINE => rendered(
+            refusal(
+                args,
+                &query.snapshot,
+                "The query was cancelled or its cooperative deadline elapsed before output; no result was delivered.",
+            ),
+            ExitIdentity::AGENT_REFUSED,
+            "query",
+            &args.root,
+        ),
         Ok(output) if output.len() <= MAX_QUERY_OUTPUT_BYTES => (output, ExitIdentity::SUCCESS),
         Ok(_) => rendered(
             refusal(

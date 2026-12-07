@@ -82,21 +82,21 @@ impl std::error::Error for Error {}
 pub enum Event {
     /// A current retryable failure was rearmed against the latest scan.
     Rearmed {
-        /// Inventory index of the rearmed camera entry.
+        /// Fleet inventory index rearmed for retry.
         index: usize,
-        /// Updated fleet state after rearming.
+        /// Resulting fleet eligibility state.
         state: fleet::State,
     },
     /// The original failed operation is no longer the current retry candidate.
     Stale {
-        /// Inventory index of the stale retry entry.
+        /// Fleet inventory index whose failed operation became stale.
         index: usize,
     },
     /// Fleet capacity or another explicit precondition refused rearming.
     Refused {
-        /// Inventory index of the refused retry entry.
+        /// Fleet inventory index refused for retry.
         index: usize,
-        /// Fleet error explaining why rearming was refused.
+        /// Payload-free refusal reason from the fleet planner.
         reason: fleet::Error,
     },
 }

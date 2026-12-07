@@ -140,10 +140,11 @@ struct Pending {
 /// the output process of Annex C. Call [`Decoder::finish`] at the end of the
 /// stream to flush the remaining pictures.
 ///
-/// Error discipline: any error inside a picture discards that picture and
+/// Error discipline: any rejected NAL discards the partial picture and
 /// puts the decoder in a "wait for IDR" state, so later pictures can never
-/// silently predict from the wrong reference. Parameter-set errors leave
-/// previously stored parameter sets untouched.
+/// silently predict across rejected input. Already completed pictures remain
+/// available for output. Parameter-set errors leave previously stored parameter
+/// sets untouched.
 pub struct Decoder {
     limits: DecoderLimits,
     syntax_limits: AvcSyntaxLimits,
@@ -224,6 +225,16 @@ impl Decoder {
         self.pending.is_some()
     }
 
+    /// Number of primary slices accepted into the current partial picture. Combined with
+    /// `pictures_decoded`, this lets custody callers distinguish a contributing slice
+    /// from ignored redundant slices, without relying on output order.
+    #[must_use]
+    pub fn pending_slice_count(&self) -> usize {
+        self.pending
+            .as_ref()
+            .map_or(0, |picture| picture.slices.len())
+    }
+
     /// Decodes one NAL unit (header byte included, no start code) and
     /// returns the next picture in output order, if one is ready. When a
     /// NAL makes several pictures ready at once (an IDR flushing the
@@ -237,12 +248,12 @@ impl Decoder {
     /// # Errors
     /// Any [`DecodeError`]; see the type-level error discipline.
     pub fn decode_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>, DecodeError> {
-        let in_picture = self.pending.is_some();
         let result = self.decode_nal_inner(nal);
-        if result.is_err() && in_picture {
-            // Size, NAL-header, parameter-set, and data-partitioning errors occur
-            // before the VCL branch below. They must not leave a partial picture
-            // active for later NAL units to resume.
+        if result.is_err() {
+            // Header, size, parameter-set, data-partitioning, slice, and
+            // unsupported-NAL failures must never leave a partial picture or
+            // the old prediction chain usable by a subsequent continuation or
+            // non-IDR picture.
             self.pending = None;
             self.need_idr = true;
         }
@@ -257,13 +268,7 @@ impl Decoder {
         match header.unit_type {
             7 => self.store_sps(nal, payload)?,
             8 => self.store_pps(nal, payload)?,
-            1 | 5 => {
-                if let Err(err) = self.decode_slice(header, payload) {
-                    self.pending = None;
-                    self.need_idr = true;
-                    return Err(err);
-                }
-            }
+            1 | 5 => self.decode_slice(header, payload)?,
             2..=4 => {
                 return Err(DecodeError::Unsupported(
                     UnsupportedFeature::DataPartitioning,
@@ -493,11 +498,12 @@ impl Decoder {
             if header.frame_num != 0 {
                 return Err(DecodeError::Malformed);
             }
-            // C.4.4: prior pictures are output (in POC order) unless
-            // no_output_of_prior_pics_flag requests discarding them, and the
-            // buffer is emptied before an IDR picture is decoded.
+            // C.4.4: the IDR explicitly chooses whether waiting pictures are
+            // output in POC order or discarded via no_output_of_prior_pics_flag,
+            // and the DPB is emptied before the IDR picture is decoded. Already
+            // released output is not part of the DPB and must survive either choice.
             if !matches!(
-                header.marking,
+                &header.marking,
                 RefPicMarking::Idr {
                     no_output_of_prior_pics: true,
                     ..

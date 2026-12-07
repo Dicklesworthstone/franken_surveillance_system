@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 
 use fss_core::{
     AuthoritativeLedger, BatchId, ContentDigest, ContractError, DigestAlgorithm, EvidenceDelta,
-    EvidenceDeltaBatch, LedgerSnapshot, ReferenceLedger,
+    EvidenceDeltaBatch, LedgerSnapshot, LedgerSnapshotRetention, PreparedLedgerAppend,
+    ReferenceLedger,
 };
 
+use crate::oracle::{genesis_history_root, successor_history_root};
 use crate::sealed_lineage::{
     ERR_LEDGER_SEALED_NAMESPACE_001, first_sealed_lineage_delta, is_sealed_lineage_batch,
 };
@@ -282,9 +284,9 @@ impl BatchIdentityIndex {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct PendingLedgerAppend {
-    candidate: ReferenceLedger,
+    candidate: PreparedLedgerAppend,
     sequence: u64,
     batch_id: BatchId,
     identity: CommittedIdentity,
@@ -295,11 +297,16 @@ struct PendingLedgerAppend {
 /// On open, every committed journal record is decoded and replayed through the same
 /// batch-identity check and `ReferenceLedger::append` checks used by live publication. This makes
 /// restart state a deterministic function of the durable committed prefix.
+/// Only the current object map is materialized in memory; complete canonical batches and batch
+/// identities remain resident. This owner exposes no historical snapshot API. Historical readers
+/// reconstruct their requested prefix from the retained batches rather than keeping every map.
 #[derive(Debug)]
 pub struct DurableReferenceLedger {
     journal: Journal,
     ledger: ReferenceLedger,
     identities: BatchIdentityIndex,
+    /// Incremental canonical history-chain roots indexed by commit sequence (`0..=head`).
+    history_roots: Vec<ContentDigest>,
     pending: Option<PendingLedgerAppend>,
     /// Store pin of the journal file this handle opened (fss-1s6ac).
     store_pin: Option<ContentDigest>,
@@ -350,11 +357,13 @@ impl DurableReferenceLedger {
         }
 
         let (ledger, identities) = replay_report(&report, &site_lineage)?;
+        let history_roots = compute_history_roots(&site_lineage, ledger.batches())?;
         let store_pin = journal.store_pin(STORE_ROLE_AUTHORITY_LEDGER);
         Ok(Self {
             journal,
             ledger,
             identities,
+            history_roots,
             pending: None,
             store_pin,
         })
@@ -392,6 +401,15 @@ impl DurableReferenceLedger {
     #[must_use]
     pub fn current(&self) -> &LedgerSnapshot {
         self.ledger.current()
+    }
+
+    /// Resident committed object-map count, excluding a private indeterminate successor.
+    ///
+    /// The durable owner retains exactly one current materialization. Canonical batch history,
+    /// identity indexes, journal buffers and a staged successor have separate memory costs.
+    #[must_use]
+    pub fn retained_snapshot_count(&self) -> usize {
+        self.ledger.retained_snapshot_count()
     }
 
     /// Returns the authoritative ledger handle witnessing the on-disk committed head.
@@ -443,6 +461,23 @@ impl DurableReferenceLedger {
         self.journal.last_root()
     }
 
+    /// Canonical history-chain root through the committed head (`fss.ledger_oracle_history.v1`).
+    #[must_use]
+    pub fn head_history_root(&self) -> ContentDigest {
+        self.history_roots
+            .last()
+            .copied()
+            .unwrap_or_else(|| ContentDigest::sha256(b"empty-durable-history"))
+    }
+
+    #[must_use]
+    pub(crate) fn history_root_at(&self, sequence: u64) -> Option<ContentDigest> {
+        usize::try_from(sequence)
+            .ok()
+            .and_then(|idx| self.history_roots.get(idx))
+            .copied()
+    }
+
     /// Bounded fail-closed proof that the durable journal still ends exactly where this handle's
     /// replayed state ends.
     ///
@@ -481,7 +516,8 @@ impl DurableReferenceLedger {
     ///
     /// A batch whose stable identity is already committed with different content is refused with
     /// `DurableLedgerError::BatchIdConflict` before any other check and before journal I/O. The
-    /// exact successor ledger and durable bytes are then prepared before journal I/O. If the
+    /// exact successor snapshot and durable bytes are prepared before journal I/O. No historical
+    /// ledger snapshot or batch is cloned to stage the append. If the
     /// journal returns `AppendIndeterminate`, the candidate remains private and this ledger blocks
     /// further mutation until `reconcile_pending` proves whether that exact batch committed.
     ///
@@ -540,21 +576,29 @@ impl DurableReferenceLedger {
         }
 
         self.identities.check_not_reused(&batch)?;
-        let mut candidate = self.ledger.clone();
-        candidate.append(batch.clone())?;
-        let encoded = encode_batch(&batch)?;
-        let batch_id = batch.batch_id.clone();
-        let identity = CommittedIdentity::of(&batch);
+        let prev_history_root = self.head_history_root();
+        let staged = self.ledger.stage_append(batch)?;
+        let encoded = encode_batch(staged.batch())?;
+        let batch_id = staged.batch().batch_id.clone();
+        let identity = CommittedIdentity::of(staged.batch());
+        let next_history_root = successor_history_root(
+            prev_history_root,
+            staged.batch().new_anchor.commit_sequence,
+            staged.batch().batch_digest,
+            &staged.batch().new_anchor,
+        )
+        .map_err(|_| DurableLedgerError::Contract(ContractError::InvalidIdentifier))?;
         match self.journal.append(EVIDENCE_BATCH_RECORD_KIND, &encoded) {
             Ok(_record) => {
-                self.ledger = candidate;
+                staged.commit();
                 self.identities.insert(batch_id, identity);
+                self.history_roots.push(next_history_root);
                 Ok(self.ledger.current())
             }
             Err(error) => {
                 if let JournalError::AppendIndeterminate { sequence, .. } = &error {
                     self.pending = Some(PendingLedgerAppend {
-                        candidate,
+                        candidate: staged.suspend(),
                         sequence: *sequence,
                         batch_id,
                         identity,
@@ -565,31 +609,61 @@ impl DurableReferenceLedger {
         }
     }
 
-    /// Reconciles the exact prevalidated candidate retained after an indeterminate append.
+    /// Reconciles the exact prevalidated successor retained after an indeterminate append.
     ///
-    /// A committed result installs the already validated candidate without replaying a fallible
-    /// semantic transition after the durable decision. A not-committed result discards the private
-    /// candidate and leaves the canonical ledger unchanged.
+    /// The suspended stage is rebound to its original unchanged ledger before journal
+    /// reconciliation. A committed result then installs it without fallible semantic validation;
+    /// a not-committed result drops it, leaving the canonical ledger unchanged. A refused
+    /// reconciliation retains the stage for another exact attempt.
     pub fn reconcile_pending(
         &mut self,
         tail_policy: IncompleteTailPolicy,
     ) -> Result<DurableAppendReconciliation, DurableLedgerError> {
-        let pending = self.pending.take().ok_or(JournalError::NoPendingAppend)?;
+        let PendingLedgerAppend {
+            candidate,
+            sequence,
+            batch_id,
+            identity,
+        } = self.pending.take().ok_or(JournalError::NoPendingAppend)?;
+        let prev_history_root = self.head_history_root();
+        let staged = match self.ledger.resume_append(candidate) {
+            Ok(staged) => staged,
+            Err(error) => {
+                let (error, candidate) = error.into_parts();
+                self.pending = Some(PendingLedgerAppend {
+                    candidate,
+                    sequence,
+                    batch_id,
+                    identity,
+                });
+                return Err(error.into());
+            }
+        };
         match self.journal.reconcile_pending(tail_policy) {
             Ok(AppendReconciliation::Committed(_record)) => {
-                self.ledger = pending.candidate;
-                self.identities
-                    .insert(pending.batch_id.clone(), pending.identity);
-                Ok(DurableAppendReconciliation::Committed {
-                    sequence: pending.sequence,
-                    batch_id: pending.batch_id,
-                })
+                let next_history_root = successor_history_root(
+                    prev_history_root,
+                    staged.batch().new_anchor.commit_sequence,
+                    staged.batch().batch_digest,
+                    &staged.batch().new_anchor,
+                )
+                .map_err(|_| DurableLedgerError::Contract(ContractError::InvalidIdentifier))?;
+                staged.commit();
+                self.identities.insert(batch_id.clone(), identity);
+                self.history_roots.push(next_history_root);
+                Ok(DurableAppendReconciliation::Committed { sequence, batch_id })
             }
             Ok(AppendReconciliation::NotCommitted { sequence }) => {
+                drop(staged);
                 Ok(DurableAppendReconciliation::NotCommitted { sequence })
             }
             Err(error) => {
-                self.pending = Some(pending);
+                self.pending = Some(PendingLedgerAppend {
+                    candidate: staged.suspend(),
+                    sequence,
+                    batch_id,
+                    identity,
+                });
                 Err(error.into())
             }
         }
@@ -600,9 +674,14 @@ impl DurableReferenceLedger {
         let report = self.journal.verify()?;
         let (replayed, identities) =
             replay_report(&report, &self.ledger.current().anchor.site_lineage)?;
+        let replayed_roots = compute_history_roots(
+            &self.ledger.current().anchor.site_lineage,
+            replayed.batches(),
+        )?;
         if report.last_root() != self.journal.last_root()
             || replayed.current() != self.ledger.current()
             || identities != self.identities
+            || replayed_roots != self.history_roots
         {
             return Err(DurableLedgerError::Journal(
                 JournalError::ExternalMutation {
@@ -636,7 +715,10 @@ fn replay_report(
     report: &RecoveryReport,
     site_lineage: &str,
 ) -> Result<(ReferenceLedger, BatchIdentityIndex), DurableLedgerError> {
-    let mut ledger = ReferenceLedger::new(site_lineage);
+    let mut ledger = ReferenceLedger::new_with_snapshot_retention(
+        site_lineage,
+        LedgerSnapshotRetention::CurrentOnly,
+    );
     let mut identities = BatchIdentityIndex::default();
     for record in report.records() {
         if record.kind() != EVIDENCE_BATCH_RECORD_KIND {
@@ -659,6 +741,28 @@ fn replay_report(
         identities.insert(batch_id, identity);
     }
     Ok((ledger, identities))
+}
+
+fn compute_history_roots(
+    site_lineage: &str,
+    batches: &[EvidenceDeltaBatch],
+) -> Result<Vec<ContentDigest>, DurableLedgerError> {
+    let genesis = fss_core::LedgerAnchor::genesis(site_lineage.to_owned());
+    let mut roots = Vec::with_capacity(batches.len().saturating_add(1));
+    let mut current = genesis_history_root(&genesis)
+        .map_err(|_| DurableLedgerError::Contract(ContractError::InvalidIdentifier))?;
+    roots.push(current);
+    for batch in batches {
+        current = successor_history_root(
+            current,
+            batch.new_anchor.commit_sequence,
+            batch.batch_digest,
+            &batch.new_anchor,
+        )
+        .map_err(|_| DurableLedgerError::Contract(ContractError::InvalidIdentifier))?;
+        roots.push(current);
+    }
+    Ok(roots)
 }
 
 /// Resource limits for durable ledger inspection.
@@ -788,7 +892,10 @@ pub fn inspect_durable_with_io(
     let meta = match io.symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let ledger = ReferenceLedger::new(site_lineage);
+            let ledger = ReferenceLedger::new_with_snapshot_retention(
+                site_lineage,
+                LedgerSnapshotRetention::CurrentOnly,
+            );
             let snapshot = ledger.current().clone();
             return Ok(LedgerInspection {
                 status: DurableLedgerStatus::Absent,

@@ -11,6 +11,7 @@ mod authority;
 pub mod recovery;
 
 pub use authority::{TransportCx, UploadIo};
+pub(crate) use authority::{admit_observation, admit_retrieval, check_retrieval};
 pub use recovery::{
     MultipartRecovery, UploadJournal, UploadJournalPin, validate_checkpoint_transition,
 };
@@ -819,7 +820,10 @@ impl<'a, T: MultipartTransport> MultipartSession<'a, T> {
             let persistence = writer
                 .as_mut()
                 .map(|writer| writer as &mut dyn TransportPersistence);
-            let mut cx = cx.with_persistence(persistence);
+            let durable_upload_owner = pending
+                .as_ref()
+                .is_some_and(|checkpoint| !checkpoint.owner_metadata.is_empty());
+            let mut cx = cx.with_persistence(persistence, durable_upload_owner);
             let result = invoke(self.transport, &mut cx, &self.intent, self.upload.as_ref());
             (
                 result,
@@ -1043,6 +1047,15 @@ impl<'a, T: MultipartTransport> MultipartSession<'a, T> {
                 operation: TransportOperation::Reconcile,
                 state: self.phase,
             });
+        }
+        if self.phase == MultipartPhase::Uncertain(TransportOperation::UploadPart) {
+            self.validate_observed_owner(&io, TransportOperation::Reconcile)?;
+            // A part observation can only remain unknown or restore uploading.
+            // It cannot establish completion or abortion, so it must leave a
+            // cleanup request before any charge, journal append or transport I/O.
+            if io.authority.budget().remaining().storage_operations < 2 {
+                return Err(MultipartError::CleanupReserve);
+            }
         }
         self.dispatch(
             io,

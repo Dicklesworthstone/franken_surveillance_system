@@ -41,9 +41,10 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> io::Result<Self> {
+        let base = fs::canonicalize(std::env::temp_dir())?;
         for _ in 0..16 {
             let ordinal = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = base.join(format!(
                 "fss-durable-upload-{}-{ordinal}",
                 std::process::id(),
             ));
@@ -103,7 +104,11 @@ impl CrashTransport {
         }
         if self.control.crash_after.get() == Some(operation) {
             self.control.crash_after.set(None);
-            panic!("simulated process exit after {operation:?} provider effect");
+            // Fault-injection test harness: unwinds into `catch_unwind` to simulate abrupt exit.
+            #[allow(clippy::panic)]
+            {
+                panic!("simulated process exit after {operation:?} provider effect");
+            }
         }
     }
 }
@@ -355,6 +360,9 @@ fn checkpoint_trace(abort_before_start: bool) -> Result<Vec<Vec<u8>>, Box<dyn st
 }
 
 impl UploadJournal for GuardedJournal {
+    fn origin_binding(&self) -> Option<ContentDigest> {
+        self.inner.origin_binding()
+    }
     fn head(&self) -> Option<UploadJournalPin> {
         self.inner.head()
     }

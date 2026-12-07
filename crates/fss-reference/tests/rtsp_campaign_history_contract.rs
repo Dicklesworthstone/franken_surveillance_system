@@ -545,9 +545,11 @@ fn independent_pin_and_narrower_reader_limits_are_enforced_before_disclosure() -
     ] {
         assert!(f.inspect(wrong).is_err());
     }
-    let mut smaller = CampaignHistoryLimits::default();
-    smaller.maximum_records = 3;
-    smaller.maximum_metadata_bytes = 1024 * 1024;
+    let smaller = CampaignHistoryLimits {
+        maximum_records: 3,
+        maximum_metadata_bytes: 1024 * 1024,
+        ..CampaignHistoryLimits::default()
+    };
     let verified = VerifiedCampaignHistory::inspect(
         &f.root,
         pin,
@@ -740,8 +742,10 @@ fn whole_inspection_scan_uses_the_same_byte_and_cancellation_allowance_as_hydrat
     }
     f.close();
     let before = tree(&f.root)?;
-    let mut limits = CampaignHistoryLimits::default();
-    limits.maximum_metadata_bytes = 512 * 1024;
+    let limits = CampaignHistoryLimits {
+        maximum_metadata_bytes: 512 * 1024,
+        ..CampaignHistoryLimits::default()
+    };
     assert!(matches!(
         VerifiedCampaignHistory::inspect(
             &f.root,
@@ -1157,5 +1161,34 @@ fn cold_retry_refuses_missing_native_outcome_and_unresolved_custody() -> Test {
         );
         assert_eq!(tree(&f.root)?, before);
     }
+    Ok(())
+}
+
+#[test]
+fn default_path_authority_cannot_publish_a_valid_plan_into_another_root() -> Test {
+    let mut fixture = Fixture::new("default-path-authority", 1, false)?;
+    let mut plan = fixture.plan.clone();
+    plan.history_path = fixture
+        .directory
+        .0
+        .join("another-history")
+        .to_str()
+        .ok_or("history path")?
+        .into();
+    let owner = Owner::new(&plan)?;
+    let mut writer = CampaignWriter::new(plan, CampaignHistoryLimits::default())?;
+    let before = tree(&fixture.root)?;
+    assert_eq!(
+        writer.start_attempt(
+            fixture.publisher.as_mut().ok_or("publisher")?,
+            1,
+            &owner,
+            &fixture.cx,
+            &mut fixture.work,
+        ),
+        Err(CampaignHistoryError::Denied)
+    );
+    assert_eq!(tree(&fixture.root)?, before);
+    assert!(!fixture.directory.0.join("another-history").exists());
     Ok(())
 }

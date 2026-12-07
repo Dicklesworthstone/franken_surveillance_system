@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use fss_container::demux::VideoCodec;
-use fss_container::mpeg_ts::{TsLimits, TsSelection};
+use fss_container::mpeg_ts::{TsFraming, TsLimits, TsSelection};
 use fss_geometry::WorkBudget;
 use fss_reference::ingest::mpeg_ts_import::{
     ADAPTER, MAX_BYTES, MpegTsImportReceipt, MpegTsImportRequest, import_mpeg_ts_file,
@@ -44,6 +44,7 @@ pub(super) fn accepts_option(command: &str, key: &str) -> bool {
                 | "--capture-uncertainty-ns"
                 | "--assumed-fps"
                 | "--ts-program"
+                | "--ts-framing"
                 | "--ts-video-pid"
                 | "--max-ts-packets"
                 | "--max-ts-psi-sections"
@@ -76,6 +77,16 @@ pub(super) fn parse(file: FileIngestRequest, values: &Values) -> ParseResult<Act
         ));
     }
     let mut request = MpegTsImportRequest::new(file);
+    request.framing = if values.contains_key("--ts-framing") {
+        match text(values, "--ts-framing")? {
+            "ts188" => TsFraming::Ts188,
+            "m2ts192" => TsFraming::M2ts192,
+            "dvb204" => TsFraming::Dvb204,
+            _ => return Err(malformed("--ts-framing must be ts188, m2ts192 or dvb204")),
+        }
+    } else {
+        TsFraming::Ts188
+    };
     request.selection = TsSelection {
         program: values
             .contains_key("--ts-program")
@@ -220,6 +231,20 @@ fn report_verified(
         &mut report,
     )?;
     writeln!(report, "transport_container=mpegts")?;
+    writeln!(
+        report,
+        "ts_framing={}",
+        match receipt.framing {
+            TsFraming::Ts188 => "ts188",
+            TsFraming::M2ts192 => "m2ts192",
+            TsFraming::Dvb204 => "dvb204",
+        }
+    )?;
+    if receipt.framing == TsFraming::M2ts192 {
+        writeln!(report, "source_m2ts_prefix_clock=opaque_untrusted")?;
+    } else if receipt.framing == TsFraming::Dvb204 {
+        writeln!(report, "source_dvb_parity=unverified")?;
+    }
     writeln!(report, "transport_origin_proof={}", receipt.proof)?;
     writeln!(report, "original_ts_sha256={}", receipt.original_digest)?;
     writeln!(report, "original_ts_bytes={}", receipt.original_bytes)?;

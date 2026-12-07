@@ -4,7 +4,7 @@
 
 use fss_core::ContentDigest;
 use fss_object::incident_retrieval::ERR_TAMPER;
-use fss_object::restore_fault_matrix::{
+use fss_object::restore_fault_matrix::proof_suite::{
     EXCLUDED_DIMENSIONS, RestoreMatrixScenario, run_restore_fault_matrix,
     verify_restore_matrix_proof,
 };

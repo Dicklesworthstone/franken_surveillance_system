@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use fss_core::{CanonicalEncode, ContentDigest, Generation, TimestampNs};
 use fss_object::encryption::{CipherSuite, EncryptionContextManifest};
-use fss_object::incident_retrieval::{
+use fss_object::incident_retrieval::simulator_engine::{
     CAP_INCIDENT_RETRIEVE, ERR_AUTHORITY, ERR_BASIS_DRIFT, ERR_BUDGET, ERR_CANCELLED, ERR_CORRUPT,
     ERR_CYCLE_OR_DEPTH, ERR_DURABILITY, ERR_ENCRYPTION, ERR_EXPIRED, ERR_INDETERMINATE,
     ERR_MISSING, ERR_PRIVACY, ERR_SECRET, ERR_STALE_GEN, ERR_TAMPER, ERR_WITNESS,

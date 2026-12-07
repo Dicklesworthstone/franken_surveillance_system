@@ -2,16 +2,16 @@
 
 This document specifies the bounded pure-Rust media probe engine for **FSS-053** (`fss-x4a.12.2`):
 allocation-free container-family probing (`fss_container::probe`), native AVC/HEVC configuration
-parameter probing across Annex-B, ISO-BMFF, and Matroska (`fss_container::probe::parameters`),
-generation-leased probing with stale-generation refusal and INV-010 derived-metadata provenance
-guards (`fss_container::probe::lease`), the deterministic malformed-media gauntlet
-(`crates/fss-container/tests/probe_malformed_gauntlet.rs`), and the `fss-probe` CLI + `QL-MEDIA-001`
-lane (`scripts/lanes/media.sh`).
+parameter probing across Annex-B, MP4 (`iso-bmff`), Matroska/WebM, and FLV
+(`fss_container::probe::parameters`), generation-leased probing with stale-generation refusal and
+INV-010 derived-metadata provenance guards (`fss_container::probe::lease`), the deterministic
+malformed-media gauntlet (`crates/fss-container/tests/probe_malformed_gauntlet.rs`), and the
+`fss-probe` CLI + `QL-MEDIA-001` lane (`scripts/lanes/media.sh`).
 
-**No-Claim boundary:** Passing `FSS-053` probe tests and `QL-MEDIA-001` does not close aggregate
-media release gate `GATE-040` or `TEST-MEDIA-MALFORMED-001` across downstream decoders/demuxers,
-does not establish camera-family or decoder support, and is not coverage-guided fuzzing or a formal
-proof.
+**No-Claim boundary:** Passing `FSS-053` probe tests and `QL-MEDIA-001` does not close downstream
+beads (`FSS-054`, `TEST-MEDIA-MALFORMED-001` across downstream decoders/demuxers, or aggregate
+media release gate `GATE-040`), does not establish camera-family or decoder support, and is not
+coverage-guided fuzzing or a formal proof.
 
 ## Command
 
@@ -22,6 +22,7 @@ fss-probe --parameters < source.264
 fss-probe --parameters --bytes 4096 --units 16 < source.265
 fss-probe --parameters < initialization.mp4
 fss-probe --parameters < recording.mkv
+fss-probe --parameters < recording.flv
 ```
 
 The command reads only stdin and writes one diagnostic line. There is no network access, source retention, decoding, model execution or automatic fallback. The original family-only invocation remains available.
@@ -29,7 +30,7 @@ The command reads only stdin and writes one diagnostic line. There is no network
 | Mode | Default byte allowance | Result |
 | --- | --- | --- |
 | Family | 189 | Container-family signature, payload domain and ISO-BMFF major brand when present |
-| `--parameters` | 4096 | First complete admitted Annex-B tuple, MP4 initialization or Matroska Tracks, signalled dimensions/profile/level/depth, original parameter spans and inspection counts |
+| `--parameters` | 4096 | First complete admitted Annex-B tuple, MP4 initialization, Matroska Tracks or FLV AVC sequence header, signalled dimensions/profile/level/depth, original parameter spans and inspection counts |
 
 `--bytes` accepts 1 through 4096 for family mode and 12 through 4096 for parameter mode. `--units` is available only with `--parameters` and accepts 1 through 64. Invalid or repeated options refuse before reading stdin. Short reads are accumulated within the original allowance. Interrupted reads have a fixed retry ceiling, and output failures return an error status.
 
@@ -102,13 +103,38 @@ Matroska and MP4 share the native configuration-record interpretation and origin
 
 Traversal is bounded by 128 visited element headers and 16 declared tracks, in addition to the caller's original byte/NAL/geometry limits. Nested track parsing has a fixed hierarchy. A parsed initialization child extending beyond a complete parent is malformed even when more source bytes follow; an incomplete first Tracks within an unfinished prefix remains insufficient or byte-limited. No external resource is followed, no frame is decoded, and success does not certify a complete or playable Matroska recording.
 
+## FLV AVC initialization within the prefix
+
+An FLV prefix may supply AVC parameters through a complete version-1 header and
+the first video tag. The probe reuses the packet owner's borrowed FLV header,
+tag and AVC video views, then the same bounded `avcC` interpretation used by MP4
+and Matroska. The first video tag must be an ordinary, unfiltered AVC sequence
+header with keyframe signalling and a zero composition offset. FLV output reports
+`container=flv`; original SPS/PPS spans point directly into that tag's configuration
+record, excluding NAL length fields. No track identifier is invented.
+
+Complete leading audio and script tags may be skipped. Tag extents, stream IDs,
+reserved flags and previous-tag sizes are checked even for skipped tags; audio
+tags require the header's audio declaration. Script and audio payloads are not
+interpreted. A media/video tag before initialization refuses instead of searching
+for a later sequence header. Enhanced/vendor codecs, filtered tags, HEVC-in-FLV
+and unsupported AVC packet forms remain outside this profile.
+
+Traversal is bounded by 128 tags and the caller's original byte, NAL and geometry
+ceilings. A complete sequence-header tag closes the result without observing EOF.
+Later media, parameter changes and corruption are outside that accepted prefix;
+no timestamp, frame-rate, source-continuity, decoder or playable-file claim follows.
+Malformed native parameters inside a complete tag cannot be repaired by appending
+bytes. Cancellation is checked at tag boundaries and by the shared configuration
+parser before a result is released.
+
 ## EOF, bounds and ownership
 
-The native parameter API takes an explicit `end_of_source` observation. A caller may set it only after observing EOF; exhausting an allowance is not EOF. A final undelimited Annex-B NAL is incomplete until either its next delimiter or actual EOF is observed. If an entire source is longer than the allowed prefix, its EOF cannot close the clipped prefix. The CLI never reads an extra byte just to decide whether EOF occurred. Consequently, an undelimited tuple ending exactly at `--bytes` needs a larger allowance to observe EOF, or a following delimiter within the allowance. MP4 uses its declared complete box boundaries, except that top-level size-zero boxes still require EOF. Matroska uses the complete declared Tracks boundary inside its Segment.
+The native parameter API takes an explicit `end_of_source` observation. A caller may set it only after observing EOF; exhausting an allowance is not EOF. A final undelimited Annex-B NAL is incomplete until either its next delimiter or actual EOF is observed. If an entire source is longer than the allowed prefix, its EOF cannot close the clipped prefix. The CLI never reads an extra byte just to decide whether EOF occurred. Consequently, an undelimited tuple ending exactly at `--bytes` needs a larger allowance to observe EOF, or a following delimiter within the allowance. MP4 uses its declared complete box boundaries, except that top-level size-zero boxes still require EOF. Matroska uses the complete declared Tracks boundary inside its Segment. FLV uses the complete declared AVC sequence-header tag and its previous-tag-size field.
 
 `ParameterLimits` independently limits head bytes, NAL count, coded width, coded height and coded luma samples. Defaults are 4096 bytes, 64 NAL units, 8192 by 8192 coded dimensions and 67,108,864 luma samples. Dimensions are metadata bounds; probing allocates no pixel buffers. Native parser allocations are confined to the bounded parameter bytes. Invalid limits fail closed rather than widening or clamping policy.
 
-Delimiter scanning is linear in the inspected prefix. Cancellation is checked on entry, between boxes/elements and units, every 128 delimiter-scan bytes and before/after native parsing; a final cancellation withholds the result. The caller supplies that cancellation observation. The stdin CLI does not install a separate cancellation runtime or signal handler.
+Delimiter scanning is linear in the inspected prefix. Cancellation is checked on entry, between boxes/elements/tags and units, every 128 delimiter-scan bytes and before/after native parsing; a final cancellation withholds the result. The caller supplies that cancellation observation. The stdin CLI does not install a separate cancellation runtime or signal handler.
 
 `VideoParameters` borrows the exact parameter bytes through `ParameterSource`; Rust prevents those backing bytes being mutated or reused while the result is live. Debug output exposes ranges, not payloads. This lifetime binding is not a durable custody record: an ingest owner must still bind stream/configuration generations and retained source evidence before using metadata in its own publication protocol.
 
@@ -130,7 +156,7 @@ probing with `SourceGenerationLease`, `probe_leased_family`, and `probe_leased_p
   SHA-256 digest of the inspected prefix and expose `may_claim_source_evidence() == false` so probed
   metadata never inherits retained source-evidence custody.
 
-The cost boundary is the admitted source prefix plus at most 64 bounded native NAL inspections and one successful configuration parse, with the additional fixed container traversal bounds above. `inspected_bytes` is the consumed prefix extent, including a terminating Annex-B delimiter, the completed MP4 `moov` or the completed Matroska Tracks; skipped bounded container metadata remains within that extent. `inspected_units` counts complete units considered. These are inspection accounting, not measured CPU-time or decoding-cost claims.
+The cost boundary is the admitted source prefix plus at most 64 bounded native NAL inspections and one successful configuration parse, with the additional fixed container traversal bounds above. `inspected_bytes` is the consumed prefix extent, including a terminating Annex-B delimiter, the completed MP4 `moov`, the completed Matroska Tracks, or the completed FLV sequence-header tag; skipped bounded container metadata remains within that extent. `inspected_units` counts complete units considered. These are inspection accounting, not measured CPU-time or decoding-cost claims.
 
 ## Exit statuses
 
@@ -161,6 +187,43 @@ MP4 contracts additionally use retained baseline/cropped initializations and fra
 
 Matroska contracts use retained AVC/HEVC audio-plus-video files and an unknown-size live Segment, plus independently retained Main10/cropped parameter tuples. They cover complete-Tracks release, full-width track numbers, exact source spans, altered-tail noninterference, malformed later tracks, checksums, transformed-track refusal, unknown metadata sizes, parent-boundary crossings, record contradictions, element/track ceilings and cancellation at every observed checkpoint. CLI tests exercise successful metadata output, byte/unit exhaustion, EOF distinctions and exact input consumption on all three retained Matroska files.
 
+FLV contracts wrap retained AVC configuration records in the native FLV framing.
+They cover exact source spans and cropped dimensions, leading audio/script tags,
+every truncated prefix, malformed framing and reserved bits, unsupported first-video
+forms, independent byte/NAL/geometry/tag ceilings, all cancellation checkpoints,
+deterministic byte mutations and accepted-prefix tail noninterference.
+
+**Executed component verification (2026-11-15; predates the FLV increment):** the pinned nightly-2026-08-31 toolchain compiled the core, packet and container libraries and both affected unit-test targets directly with `rustc` in Rust 2024 mode. The complete container library unit target passed **117 tests**, including all 12 new Matroska contracts and the existing MP4/Annex-B/demux regressions; the `fss-probe` unit target passed **16 tests**. A separately compiled `fss-probe` binary also passed 15 subprocess checks across the retained AVC, HEVC and live Matroska fixtures: successful metadata, exact prefix boundaries, short observed EOF and byte/NAL exhaustion. Pinned `rustfmt` and `git diff --check` also passed. These component results do not establish full Cargo/workspace CI or media qualification.
+
+**FLV component verification (2026-11-20):** the pinned nightly-2026-08-31 toolchain rebuilt the current core, packet and container components directly with `rustc` in Rust 2024 mode. The full container unit target passed **163 tests**, including all 11 FLV parameter-probe contracts; the `fss-probe` unit target passed **16 tests**, and the actual CLI passed **13 FLV subprocess checks** for successful metadata, exact bounds, short EOF, malformed framing and unsupported forms. After adding the complete-file AVC FLV demuxer described below, the full container unit target passed **170 tests**. These are executed component results on source based at `7e336b8e457e11cffaf132b2176f78cf3da48371`; later unrelated core changes and the broader reference/Cargo workspace were not executed. The recovered demux source received independent source and byte-integrity review after the executor disconnected; no full-workspace or media qualification claim is made.
+
+## Complete-file AVC FLV indexing
+
+The native `fss_container::demux::FlvVideo` reader now indexes a complete standard
+FLV v1 AVC file independently of the bounded parameter-prefix probe. It retains
+the original header and every tag as a complete source tiling, exact sample and
+NAL ranges, original AVC configuration ranges, raw decoding timestamps and signed
+composition offsets. Audio and script tags remain opaque retained source bytes.
+
+The reader requires complete tag framing and matching previous-tag sizes, one
+stable AVC configuration, strictly increasing observed decoding coordinates and
+agreement between each sender keyframe flag and IDR NAL presence. A change of
+configuration, filtered/vendor tag, truncated tail, timestamp wrap or unsupported
+video form refuses the whole index. Independent source, tag, metadata, sample and
+NAL limits and cooperative cancellation bound traversal. No partial index escapes
+on refusal.
+
+A sample's `duration_ms` is only the positive difference to the next observed
+decoding coordinate; the final sample remains `None`. Neither those deltas nor an
+end-of-sequence tag establish exposure duration, capture continuity, UTC or scene
+coverage. Indexing performs no decoding, capture, ledger write or authority grant.
+Retained ingestion and native pixel decoding are separate consumers.
+
+Seven focused contracts cover exact source tiling and NAL custody, signed
+composition offsets and unknown final duration, every truncated prefix,
+configuration/framing/timestamp contradictions, independent limit exhaustion and
+cancellation, unsupported forms, and deterministic mutations.
+
 ## Qualification
 
 `scripts/qualify.sh --lane media` runs `scripts/lanes/media.sh` (`QL-MEDIA-001`), which drives the
@@ -169,5 +232,10 @@ bounded diagnostic output. It covers family detection (Matroska, ISO-BMFF with b
 MPEG-TS), typed refusals (short head `10`, short MPEG-TS budget `10`, unknown head `11`,
 contradictory head `12`, short `--parameters` prefix `10`, byte/unit limit exhaustion `14`, invalid
 CLI arguments `2`), and positive `--parameters` extraction across checked-in Annex-B AVC,
-fragmented MP4 AVC/HEVC, and Matroska AVC/live/HEVC fixtures. On failure, the lane prints captured
-stdout/stderr diagnostics rather than silencing them.
+fragmented MP4 AVC/HEVC, and Matroska AVC/live/HEVC fixtures (with FLV covered by the native
+`probe::` and `fss_053_media_probe_contract` suites); executes
+`fss-container --lib probe::`, `fss-container --test probe_malformed_gauntlet`,
+`fss-container --test fss_053_media_probe_contract`, and `fss-cli --bin fss-probe`; and runs the
+`FSS-115` fragmented MP4/CMAF suites. On failure, the lane prints captured stdout/stderr
+diagnostics rather than silencing them. The dedicated E2E contract entrypoint is
+`scripts/e2e/fss_053_media_probe.sh`.

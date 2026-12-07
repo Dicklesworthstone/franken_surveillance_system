@@ -41,7 +41,8 @@ fn to_words(data: &[u8]) -> Vec<u32> {
     data.as_chunks::<4>()
         .0
         .iter()
-        .map(|c| u32::from_le_bytes(*c))
+        .copied()
+        .map(u32::from_le_bytes)
         .collect()
 }
 

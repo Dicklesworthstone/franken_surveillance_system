@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let directed: Vec<Ipv4Addr> = std::env::args()
         .skip(2)
-        .map(|a| a.parse())
+        .map(|arg| arg.parse())
         .collect::<Result<_, _>>()?;
 
     let sock = UdpSocket::bind((bind_ip, 0u16))?;

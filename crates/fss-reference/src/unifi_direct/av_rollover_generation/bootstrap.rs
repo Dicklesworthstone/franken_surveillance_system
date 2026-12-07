@@ -266,6 +266,7 @@ impl BootstrapWorker {
     }
 
     /// Bind one operation without storage I/O.
+    #[allow(clippy::result_large_err)]
     pub fn new(inputs: BootstrapInputs) -> Result<Self, BootstrapInputs> {
         let s = &inputs.storage;
         if !direct_child(&s.journal_root, s.journal_replay.root_dir())

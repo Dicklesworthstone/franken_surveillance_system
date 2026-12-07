@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 //! Real native-process reconnects against an owned loopback camera. No mocked capture owner.
 
+#[path = "capture_rtsp_cli/reconnect_ssrc.rs"]
+mod automatic_ssrc;
+
 use fss_cli::json_input::{Value, parse};
 use fss_core::ContentDigest;
 use std::ffi::OsString;
@@ -337,6 +340,7 @@ fn serve_one(listener: &TcpListener, behavior: Behavior) -> Test<Vec<String>> {
             Err(e) => return Err(e.into()),
         }
     };
+    peer.set_nonblocking(false)?;
     peer.set_read_timeout(Some(Duration::from_secs(10)))?;
     peer.set_write_timeout(Some(Duration::from_secs(10)))?;
     peer.set_nodelay(true)?;

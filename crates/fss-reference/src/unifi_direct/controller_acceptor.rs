@@ -92,6 +92,7 @@ impl<P> fmt::Debug for ConfigurationRefusal<'_, '_, '_, '_, '_, P> {
 
 /// One completed upgrade or payload-free refusal.
 #[must_use = "handle or retire the returned session or refusal"]
+#[allow(clippy::large_enum_variant)]
 pub enum Event<'scope, 'task, 'policy, IO> {
     /// An upgraded session that owns its route's active slot.
     Session {
@@ -153,6 +154,7 @@ where
     /// Peer admission must be independent, bounded and nonblocking; a network
     /// source address or claimed MAC is not authenticated physical identity.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn new(
         router: Router<'fleet, 'report, 'scope, 'task, 'policy>,
         cx: &'scope Cx,

@@ -64,32 +64,32 @@ pub const STAGE_RESTORE_ACTIVATE: &str = "deployment_backup:restore_activate";
 pub enum BackupAccess<'a> {
     /// Inspect every original in this selected core deployment.
     ReadDeployment {
-        /// Deployment root directory to read.
+        /// Source deployment root directory.
         source: &'a Path,
     },
     /// Retain this exact approved deployment snapshot in a new bundle.
     WriteBundle {
         /// Source deployment root directory.
         source: &'a Path,
-        /// Target recovery bundle path to write.
+        /// Destination recovery bundle directory.
         bundle: &'a Path,
-        /// Pinned content digest of the backup manifest.
+        /// Approved backup manifest digest.
         manifest: ContentDigest,
     },
     /// Read the exact independently pinned recovery bundle.
     ReadBundle {
-        /// Recovery bundle path to read.
+        /// Recovery bundle directory to inspect.
         bundle: &'a Path,
-        /// Pinned content digest of the backup manifest.
+        /// Expected backup manifest digest.
         manifest: ContentDigest,
     },
     /// Retain that exact bundle as a fenced deployment at a new destination.
     RestoreDeployment {
-        /// Recovery bundle path to restore from.
+        /// Verified recovery bundle directory.
         bundle: &'a Path,
-        /// Destination deployment root directory.
+        /// Target deployment destination directory.
         destination: &'a Path,
-        /// Pinned content digest of the backup manifest.
+        /// Approved backup manifest digest.
         manifest: ContentDigest,
     },
 }

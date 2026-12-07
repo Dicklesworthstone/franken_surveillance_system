@@ -235,6 +235,28 @@ fn planes_are_filled_exactly_and_chroma_conservatively() -> TestResult {
 }
 
 #[test]
+fn ground_mask_coverage_handles_the_horizon_and_closed_zone_edges() -> TestResult {
+    use super::coverage::ground_zone_masked;
+    let mask = policy([96, 48], &[[50, 5, 1, 1]])?;
+    // (50,5) projects to (50/51,5/51), strictly inside the zone. Its four
+    // corner preimages alone span columns [-2,0], missing the masked pixel.
+    let horizon = [1., 0., 0., 0., 1., 0., 1., 0., 1.];
+    assert!(ground_zone_masked(&mask, horizon, [0., 0., 2., 1.]));
+    let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    assert!(ground_zone_masked(&mask, identity, [48., 3., 2., 2.]));
+    assert!(!ground_zone_masked(&mask, identity, [48., 3., 1.5, 2.]));
+    assert!(!ground_zone_masked(&mask, identity, [100., 4., 1., 1.]));
+    assert!(ground_zone_masked(&mask, [0.; 9], [1., 1., 1., 1.]));
+    // Forward-project a masked pixel and use that exact ground coordinate as the
+    // inclusive zone boundary. Inverse floating-point arithmetic falls just below it.
+    let scale = 1.0 / 3.0;
+    let scaled = [scale, 0., 0., 0., 1., 0., 0., 0., 1.];
+    let mask = policy([96, 48], &[[7, 5, 1, 1]])?;
+    assert!(ground_zone_masked(&mask, scaled, [0., 4., 7. * scale, 1.]));
+    Ok(())
+}
+
+#[test]
 fn zone_masking_distinguishes_unmasked_partial_and_full_cover() -> TestResult {
     let p = policy([96, 48], &[[0, 0, 48, 32], [48, 0, 48, 16]])?;
     assert_eq!(p.zone_masking([0, 36, 96, 12]), ZoneMasking::Unmasked);
@@ -308,6 +330,54 @@ fn declaration_is_approval_gated_idempotent_and_stale_approvals_are_refused() ->
     assert!(matches!(
         refuse_unmasked_source(&deployment, &sensor()?),
         Err(PrivacyMaskError::UnmaskedAccessRefused)
+    ));
+    Ok(())
+}
+
+#[test]
+fn raw_media_admission_checks_the_reserved_mask_objects_ordered_authority_history() -> TestResult {
+    let (_directory, cx, mut deployment, _) = deployment("admission")?;
+    let sensor = sensor()?;
+    let first = policy([64, 48], &[[0, 0, 8, 8]])?;
+    let second = policy([64, 48], &[[8, 0, 8, 8]])?;
+    for policy in [&first, &second] {
+        let approval = preview_mask(&deployment, policy)?.approval;
+        declare_mask(&mut deployment, policy, approval, &cx)?;
+    }
+    let object = mask_object_id(&sensor)?;
+    let history: Vec<_> = deployment
+        .ledger()
+        .batches()
+        .iter()
+        .filter(|batch| batch.deltas.iter().any(|delta| delta.object_id == object))
+        .cloned()
+        .collect();
+    assert_eq!(history.len(), 2);
+    assert!(matches!(
+        refuse_unmasked_history(&history, &sensor),
+        Err(PrivacyMaskError::UnmaskedAccessRefused)
+    ));
+
+    // A conflicting row for the exact mask object is never an explicit no-policy state.
+    for plane in [Plane::Cognition, Plane::Effect] {
+        let mut malformed = history[..1].to_vec();
+        malformed[0].deltas[0].plane = plane;
+        assert!(matches!(
+            retained_generations_from_batches(&malformed, &sensor),
+            Err(PrivacyMaskError::InvalidRecord)
+        ));
+    }
+    let mut malformed = history[..1].to_vec();
+    malformed[0].deltas[0].family = "sensor_capsule".to_owned();
+    assert!(matches!(
+        refuse_unmasked_history(&malformed, &sensor),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
+    let mut reversed = history;
+    reversed.reverse();
+    assert!(matches!(
+        retained_generations_from_batches(&reversed, &sensor),
+        Err(PrivacyMaskError::InvalidRecord)
     ));
     Ok(())
 }

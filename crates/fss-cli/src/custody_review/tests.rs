@@ -77,7 +77,7 @@ fn source_and_counterevidence_faults_stay_distinct_and_change_the_receipt() -> T
 #[test]
 fn missing_manifest_preserves_unexamined_descendants_instead_of_claiming_complete_custody()
 -> TestResult {
-    let f = Fixture::with_extra("unknown-descendants", 0)?;
+    let f = Fixture::new("unknown-descendants")?;
     fs::remove_file(f.object_path(f.provenance))?;
     let result = checked(&f)?;
     assert!(!result.audit().manifest_expansion_complete());
@@ -101,7 +101,7 @@ fn missing_manifest_preserves_unexamined_descendants_instead_of_claiming_complet
 
 #[test]
 fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity() -> TestResult {
-    let f = Fixture::with_extra("tombstone", 0)?;
+    let f = Fixture::new("tombstone")?;
     let record = TombstoneRecord::new(
         ObjectId::parse("object:custody-source")?,
         Generation(2),
@@ -138,7 +138,7 @@ fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity(
 
 #[test]
 fn mismatched_local_tombstone_payload_digest_fails_closed_as_catalogue_invalid() -> TestResult {
-    let f = Fixture::with_extra("tombstone-mismatch", 0)?;
+    let f = Fixture::new("tombstone-mismatch")?;
     // Valid tombstone for `f.counter`, placed under `f.source`'s tombstone filename.
     let swapped = TombstoneRecord::new(
         ObjectId::parse("object:custody-other")?,
@@ -376,7 +376,7 @@ fn historical_custody_rechecks_the_current_head_as_well_as_the_selected_prefix()
 #[test]
 fn known_deleted_outside_references_are_distinct_from_intact_metadata_and_unknown_sources()
 -> TestResult {
-    let f = Fixture::with_extra("outside-deletion", 0)?;
+    let f = Fixture::new("outside-deletion")?;
     let snapshot = read(&f)?;
     let mut basis = binding(&snapshot, &f.event.event_id)?;
     let review = checked(&f)?;

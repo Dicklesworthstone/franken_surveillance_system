@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::mpeg_ts::TS_PACKET_BYTES;
+use crate::mpeg_ts::framing_tests::m2ts;
 
 const AVC: &[u8] = include_bytes!("../../../tests/fixtures/avc_i64.ts");
 const HEVC: &[u8] = include_bytes!("../../../tests/fixtures/hevc_i64.ts");
@@ -15,6 +17,34 @@ fn reseal(bytes: &mut [u8]) {
     let end = bytes.len() - 32;
     let checksum = ContentDigest::sha256(&bytes[..end]);
     bytes[end..].copy_from_slice(&checksum.bytes());
+}
+
+#[test]
+fn legacy_ts_receipts_remain_byte_identical_to_the_original_v1_encoder() -> TestResult {
+    // Captured by compiling the unmodified receipt encoder from 7286814285fa8c35912d6899f0605f035fcbfdba,
+    // then checking it byte-for-byte against this implementation for both retained fixtures.
+    for (source, golden) in [
+        (
+            AVC,
+            include_str!("../../../tests/fixtures/avc_i64.receipt-v1.hex"),
+        ),
+        (
+            HEVC,
+            include_str!("../../../tests/fixtures/hevc_i64.receipt-v1.hex"),
+        ),
+    ] {
+        let receipt = TsExtractionReceipt::from_extraction(&video(source)?)?;
+        assert_eq!(receipt.framing(), TsFraming::Ts188);
+        let encoded = receipt.to_bytes()?;
+        assert_eq!(encoded.len(), 299);
+        let actual: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(actual, golden.trim());
+        assert_eq!(
+            TsExtractionReceipt::from_bytes(&encoded)?.to_bytes()?,
+            encoded
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -180,7 +210,7 @@ fn malformed_unknown_truncated_and_noncanonical_encodings_refuse() -> TestResult
         Err(TsError::Receipt)
     );
     let mut unknown = encoded.clone();
-    unknown[8 + RECEIPT_SCHEMA.len() - 1] = b'2';
+    unknown[8 + RECEIPT_SCHEMA.len() - 1] = b'9';
     reseal(&mut unknown);
     assert_eq!(
         TsExtractionReceipt::from_bytes(&unknown),
@@ -274,5 +304,112 @@ fn cancellation_withholds_hashing_and_reconstruction_results() -> TestResult {
         });
         assert!(matches!(result, Err(TsError::Cancelled)));
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_m2ts_receipts_reconstruct_original_coordinates_and_bind_opaque_prefixes() -> TestResult {
+    for source in [AVC, HEVC] {
+        let standard = TsExtractionReceipt::from_extraction(&video(source)?)?;
+        let framed = m2ts(source);
+        let parsed = MpegTsVideo::parse_framed(
+            &framed,
+            TsFraming::M2ts192,
+            TsSelection::default(),
+            TsLimits::default(),
+        )?;
+        let receipt = TsExtractionReceipt::from_extraction(&parsed)?;
+        assert_eq!(receipt.framing(), TsFraming::M2ts192);
+        assert_eq!(receipt.source_digest(), ContentDigest::sha256(&framed));
+        assert_eq!(receipt.elementary_digest(), standard.elementary_digest());
+        assert_ne!(receipt.mapping_digest(), standard.mapping_digest());
+        let bytes = receipt.to_bytes()?;
+        let mut decoder = CanonicalDecoder::new(&bytes[..bytes.len() - 32]);
+        assert_eq!(decoder.text()?, FRAMED_RECEIPT_SCHEMA);
+        assert_eq!(decoder.u8()?, 2);
+        let loaded = TsExtractionReceipt::from_bytes(&bytes)?;
+        assert_eq!(loaded, receipt);
+        assert_eq!(loaded.to_bytes()?, bytes);
+        let reconstructed = loaded.verify_with_checkpoint(&framed, &mut || Ok(()))?;
+        assert_eq!(reconstructed.payload_spans(), parsed.payload_spans());
+        assert_eq!(reconstructed.pes(), parsed.pes());
+        let mut changed = framed.clone();
+        changed[0] ^= 1;
+        let changed_video = MpegTsVideo::parse_framed(
+            &changed,
+            TsFraming::M2ts192,
+            TsSelection::default(),
+            TsLimits::default(),
+        )?;
+        assert_eq!(
+            changed_video.elementary_stream(),
+            parsed.elementary_stream()
+        );
+        assert_eq!(changed_video.payload_spans(), parsed.payload_spans());
+        assert!(matches!(
+            loaded.verify_with_checkpoint(&changed, &mut || Ok(())),
+            Err(TsError::Receipt)
+        ));
+        let narrower = TsLimits {
+            max_input_bytes: framed.len() - 1,
+            ..TsLimits::default()
+        };
+        assert!(matches!(
+            loaded.verify_bounded_with_checkpoint(&framed, narrower, &mut || Ok(())),
+            Err(TsError::Limit)
+        ));
+        assert!(matches!(
+            loaded.verify_with_checkpoint(&framed, &mut || Err(TsError::Cancelled)),
+            Err(TsError::Cancelled)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn m2ts_receipts_refuse_resealed_framing_tags_and_version_mismatches() -> TestResult {
+    let framed = m2ts(AVC);
+    let parsed = MpegTsVideo::parse_framed(
+        &framed,
+        TsFraming::M2ts192,
+        TsSelection::default(),
+        TsLimits::default(),
+    )?;
+    let receipt = TsExtractionReceipt::from_extraction(&parsed)?;
+    let bytes = receipt.to_bytes()?;
+    let framing_offset = 8 + FRAMED_RECEIPT_SCHEMA.len();
+    for tag in [0, 1, 3, u8::MAX] {
+        let mut forged = bytes.clone();
+        forged[framing_offset] = tag;
+        reseal(&mut forged);
+        assert_eq!(
+            TsExtractionReceipt::from_bytes(&forged),
+            Err(TsError::Receipt)
+        );
+    }
+    let mut forged_version = bytes.clone();
+    forged_version[framing_offset - 1] = b'1';
+    reseal(&mut forged_version);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&forged_version),
+        Err(TsError::Receipt)
+    );
+    // Even removing the framing tag and recomputing the checksum cannot make
+    // physical 192-byte packet accounting a legacy 188-byte receipt.
+    forged_version.remove(framing_offset);
+    reseal(&mut forged_version);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&forged_version),
+        Err(TsError::Receipt)
+    );
+    let legacy = TsExtractionReceipt::from_extraction(&video(AVC)?)?;
+    let mut forged_legacy = legacy.to_bytes()?;
+    forged_legacy[framing_offset - 1] = b'2';
+    forged_legacy.insert(framing_offset, 2);
+    reseal(&mut forged_legacy);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&forged_legacy),
+        Err(TsError::Receipt)
+    );
     Ok(())
 }

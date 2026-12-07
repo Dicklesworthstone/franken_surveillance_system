@@ -41,7 +41,8 @@ pub mod diagnostic;
 pub mod digest_platform;
 /// `fss plan` / `commit` / `wait` / `cancel` (AOP-007..010): the canonical effect grammar.
 pub mod effect_cmd;
-/// Universal `AgentRequestEnvelope`/`AgentResponseEnvelope` dispatch with registry payload validation (FSS-242).
+/// Universal `fss/1` `AgentRequestEnvelope`/`AgentResponseEnvelope` dispatch with
+/// operation-registry-owned typed payload validation (FSS-242).
 pub mod envelope_dispatch;
 /// `fss plan --close`: the immutable execution episode of a terminal plan (AOP-007 `close`).
 pub mod episode_cmd;
@@ -78,11 +79,15 @@ pub mod lab_cmd;
 pub mod localizations_query_cmd;
 /// Request-owned MCP runtime regions, cooperative cancellation, and non-truncating output bounds (FSS-177).
 pub mod mcp_region;
+/// Non-destructive `fss migrate` v1-to-v2 deployment upgrader command.
+pub mod migrate_cmd;
 /// Explicit, proof-backed plan-outcome mission contracts under AOP-007.
 pub mod mission_cmd;
 /// Explicitly owned bounded local-daemon synchronization for native source clocks.
 pub mod native_clock;
 pub mod negative_evidence_cmd;
+/// `fss notify <preview|dispatch>`: pure-Rust TLS 1.3 webhook & multi-channel relay CLI.
+pub mod notify_cmd;
 /// Pure native ONVIF handoff selection and unchanged outer capture approval.
 pub mod onvif_plan;
 /// Exact retained ONVIF analysis through the canonical read-only query operation.
@@ -91,6 +96,8 @@ pub mod onvif_query_cmd;
 pub mod onvif_replay_plan;
 /// Read-only `orient` (AOP-003) and `explain` (AOP-011) over a deployment root.
 pub mod orient_cmd;
+/// `fss archive <seal|verify|upload|audit|restore|crypto-erase>`: AEAD pack encryption, S3 archive & erasure.
+pub mod pack_archive_cmd;
 /// AOP-006 bounded retained-source probes over existing owned subscriptions.
 pub mod probe_cmd;
 /// Protocol taint firewall, credential containment, and capability-before-projection redaction (FSS-179).
@@ -105,6 +112,8 @@ pub mod redact;
 pub mod replay_time_json;
 /// Metadata-only discovery of retained detector and zone-report handles.
 pub mod report_catalog_query_cmd;
+/// Explicit cancellation borrowed from an existing transport request owner.
+pub mod request_control;
 /// Import explicitly bound camera poses from an authored property scene.
 pub mod scene_rig;
 /// Read-only service specification validation, hardened unit rendering, and `SVLC` v1 checkpoint inspection (`DOC-019`).
@@ -142,6 +151,10 @@ pub mod transcript_equivalence;
 pub mod unifi_discover;
 /// Pure native UniFi selection, private argument composition and outer approval.
 pub mod unifi_plan;
+/// Cohesive unified `fss <domain> <verb>` operational grammar, flag normalizer, and ergonomics linter.
+pub mod unified;
+/// `fss vault <init|set|list|revoke|doctor>`: zero-plaintext encrypted secret vault CLI.
+pub mod vault_cmd;
 
 pub use crosswalk::{
     CrosswalkValidationError, OperationCrosswalkEntry, REGISTERED_EXIT_IDENTITIES,
@@ -152,13 +165,21 @@ pub use crosswalk::{
 };
 
 pub use diagnostic::{emit_diagnostic, escape_json_str, render_diagnostic};
+pub use envelope_dispatch::{
+    DispatchAuthority, DispatchOutcome, DispatchReceipt, ERR_AGENT_PROTOCOL,
+    ERR_AGENT_TRANSPORT_DIVERGED, ERR_AUTH_DENIED, ERR_BUDGET_EXHAUSTED, ERR_IDEMPOTENCY_CONFLICT,
+    MAX_REQUEST_ENVELOPE_BYTES, MAX_RESPONSE_ENVELOPE_BYTES, RequestEnvelopeSpec,
+    ValidatedResponseMeta, dispatch_compiled_nl_query_with_control, dispatch_envelope_json,
+    dispatch_envelope_json_with_control, validate_response_envelope_against_registry,
+};
 pub use error::{
     CliError, ERR_CLI_DUPLICATE_OPTION, ERR_CLI_INVALID_UNICODE, ERR_CLI_MALFORMED_VALUE,
-    ERR_CLI_MISSING_VALUE, ERR_CLI_RUNTIME_FAILURE, ERR_CLI_TRAILING_ARGUMENT,
-    ERR_CLI_UNEXPECTED_POSITIONAL, ERR_CLI_UNKNOWN_COMMAND, ERR_CLI_UNKNOWN_OPTION,
-    ERR_DOCTOR_ATTENTION_REQUIRED, ERR_DOCTOR_NOT_A_DEPLOYMENT, ERR_LAB_RECOVER_ACTION_UNSUPPORTED,
-    ERR_LAB_RECOVER_CORRUPT_HISTORY, ERR_LAB_RECOVER_NOTHING_TO_DO, ERR_LAB_RECOVER_PLAN_MISMATCH,
-    ERR_LAB_RECOVER_ROOT_LOCKED, ExitIdentity,
+    ERR_CLI_MISSING_VALUE, ERR_CLI_READ_CANCELLED, ERR_CLI_RUNTIME_FAILURE,
+    ERR_CLI_TRAILING_ARGUMENT, ERR_CLI_UNEXPECTED_POSITIONAL, ERR_CLI_UNKNOWN_COMMAND,
+    ERR_CLI_UNKNOWN_OPTION, ERR_DOCTOR_ATTENTION_REQUIRED, ERR_DOCTOR_NOT_A_DEPLOYMENT,
+    ERR_LAB_RECOVER_ACTION_UNSUPPORTED, ERR_LAB_RECOVER_CORRUPT_HISTORY,
+    ERR_LAB_RECOVER_NOTHING_TO_DO, ERR_LAB_RECOVER_PLAN_MISMATCH, ERR_LAB_RECOVER_ROOT_LOCKED,
+    ExitIdentity,
 };
 pub use follow_cmd::{
     ERR_AGENT_FOLLOW_ANCHOR_AHEAD, ERR_AGENT_FOLLOW_ANCHOR_FOREIGN,
@@ -166,7 +187,8 @@ pub use follow_cmd::{
 };
 pub use fss_cmd::{
     DoctorArgs, FssCommand, execute_fss, execute_fss_with_exit, execute_fss_with_time,
-    execute_live_fss_with_exit, help_text as fss_help_text, parse_fss_args, parse_fss_tokens,
+    execute_live_fss_with_control, execute_live_fss_with_exit, help_text as fss_help_text,
+    parse_fss_args, parse_fss_tokens,
 };
 pub use hydration_cmd::{
     HydrationAction, VALID_HYDRATION_SCENARIOS, help_text as hydration_help_text,
@@ -177,6 +199,7 @@ pub use lab_cmd::{
     VALID_SCENARIOS as VALID_LAB_SCENARIOS, help_text as lab_help_text, lab_recover_diagnostic,
     parse_lab_args, parse_lab_tokens,
 };
+pub use migrate_cmd::{MigrateArgs, execute_migrate, parse_migrate_args};
 pub use negative_evidence_cmd::{
     NEGATIVE_EVIDENCE_REPORT_SCHEMA, NegativeEvidenceAction, execute_negative_evidence,
     help_text as negative_evidence_help_text, parse_negative_evidence_tokens,
@@ -189,10 +212,14 @@ pub use redact::{
     is_safe_to_echo, is_sensitive_standalone_flag, redact_argument, redact_sensitive_bytes,
     redact_value_or_digest, safe_os_repr, sanitize_and_truncate,
 };
+pub use request_control::RequestControl;
 pub use session_cmd::{
     ERR_AGENT_HANDOFF_INVALID, ERR_AGENT_HANDOFF_NOT_FOUND, ERR_AGENT_SESSION_NOT_FOUND,
     ERR_AGENT_SESSION_STALE, ERR_AGENT_SESSION_STORE_INVALID, ERR_AGENT_SESSION_STORE_LOCKED,
     SessionCommand, SessionHandoffArgs, SessionOpenArgs, SessionResumeArgs, execute_session,
+};
+pub use site_cmd::{
+    SiteCommand, SiteRunArgs, SiteStatusArgs, SiteStopArgs, execute_site, parse_site_args,
 };
 pub use status_cmd::{
     ERR_STATUS_CANCELLED, ERR_STATUS_CHANGED, ERR_STATUS_CORRUPT, ERR_STATUS_OVER_BUDGET,
@@ -200,3 +227,19 @@ pub use status_cmd::{
     execute_status_with, parse_status_args,
 };
 pub use token::{ArgToken, MAX_ARG_TOKEN_BYTES, is_option_shaped, tokenize_os_args};
+pub use transcript_equivalence::{
+    AffordanceClassification, EquivalenceError, EquivalenceMismatch, MAX_IGNORED_KEYS,
+    MAX_SURFACE_OUTPUT_BYTES, MAX_TOKEN_SUBSTITUTIONS, MAX_TRANSCRIPT_STEPS, NormalizationPolicy,
+    PROTECTED_SEMANTIC_KEYS, SemanticProjection, StepEquivalenceRow, SurfaceKind, TokenNormalizer,
+    TranscriptEquivalenceReport, build_report, compare_step, execute_rust_api_argv,
+    project_surface_response, render_canonical_json_normalized,
+};
+pub use unified::{
+    CanonicalIdKind, DomainSpec, FlagSpec, FlagTranslationMode, LintFinding, LintReport,
+    TOP_LEVEL_HELP_SPECS, TopLevelHelpSpec, TranslatedCompanionCall, UNIFIED_DOMAINS,
+    UnifiedBackend, UnifiedCommand, UnifiedParseOutcome, VerbSpec, decode_hold_id_from_storage,
+    detect_subcommand_help, encode_hold_id_for_storage, execute_unified_with_control, find_domain,
+    find_verb, is_routed_unified_domain, lint_unified_cli_surface, normalize_preview_json,
+    parse_unified_tokens, render_domain_help, render_top_level_help, render_verb_help,
+    resolve_sibling_binary, translate_companion_args, validate_canonical_id,
+};

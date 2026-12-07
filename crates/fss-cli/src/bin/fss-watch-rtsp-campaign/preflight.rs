@@ -65,6 +65,7 @@ pub(super) struct CheckTarget<'a> {
 
 /// The caller first validates its exact pure history mapping/destination. Protect every frozen
 /// custody path, including unobserved successors, plus any separately approved input files.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check(
     target: CheckTarget<'_>,
     owner: &dyn Fn() -> Result<(), &'static str>,

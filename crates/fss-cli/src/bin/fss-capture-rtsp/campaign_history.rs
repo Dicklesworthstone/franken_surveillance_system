@@ -100,12 +100,8 @@ impl Config {
                 .remove("--history-root")
                 .ok_or("--history-root required")?,
         )?;
-        // Resolve the parent once. Every later stage records, compares and publishes this path, and on
-        // macOS the temp root is itself a symlink (`/var` -> `/private/var`), so leaving it lexical makes
-        // the recorded path disagree with the resolved one and the first write is refused as Denied.
-        let parent = std::fs::canonicalize(root.parent().ok_or("--history-root parent")?)
-            .map_err(|_| "--history-root parent must exist")?;
-        let root = parent.join(root.file_name().ok_or("--history-root name")?);
+        // Planning binds the configured path without inspecting the filesystem.
+        // Resolve its parent only after execution admits current authority.
         let defaults = CampaignHistoryLimits::default();
         let mut bounded = |key: &str, default: u64, maximum: u64| {
             values
@@ -355,6 +351,10 @@ impl CampaignAuthority for Authority {
             && plan.digest().ok() == Some(self.plan)
     }
 
+    fn permit_history_path(&self, plan: &CampaignPlan, root: &Path) -> bool {
+        self.permit(CampaignOperation::Read, plan) && root == self.root
+    }
+
     fn permit_read(&self, expected: CampaignPin, root: &Path, principal: &str) -> bool {
         self.check().is_ok()
             && self.expected == Some(expected)
@@ -406,9 +406,8 @@ impl Recorder {
             true,
         )?;
         let root = resolved(&config.root, &authority)?;
-        // The canonical history graph binds the resolved path from here on. Do not compare it back to
-        // the configured text: on macOS the temp root is itself a symlink (`/var` -> `/private/var`), so
-        // an ordinary path never compares equal and every campaign run refused with ROOT.
+        // Keep the approved lexical path in the graph. Only this execution owner binds
+        // it to the resolved I/O root; an alias never rewrites the plan or its approval.
         for output in plan.output_paths()? {
             if output != config.root && !separate(&root, &resolved(output, &authority)?) {
                 return Err(ROOT);
@@ -472,9 +471,6 @@ impl Recorder {
             true,
         )?;
         let root = resolved(&config.root, &authority)?;
-        if root != config.root {
-            return Err(ROOT);
-        }
         for output in plan.output_paths()? {
             if output != config.root && !separate(&root, &resolved(output, &authority)?) {
                 return Err(ROOT);
@@ -709,7 +705,7 @@ impl Inspection {
     }
 
     pub(crate) fn execute(&self) -> Result<(), &'static str> {
-        let authority = Authority::new(
+        let mut authority = Authority::new(
             &self.principal,
             self.pin.approval,
             self.pin.plan,
@@ -718,13 +714,15 @@ impl Inspection {
             Some(self.pin),
             false,
         )?;
+        let root = resolved(&self.config.root, &authority)?;
+        authority.root = root.clone();
         authority.check()?;
-        let cx = ReplayCx::from_context_authority_read_only(&authority.context, &self.config.root)
+        let cx = ReplayCx::from_context_authority_read_only(&authority.context, &root)
             .map_err(|_| AUTHORITY)?;
         let mut work = WorkBudget::new(self.config.work);
         let result = (|| {
             let history = VerifiedCampaignHistory::inspect(
-                &self.config.root,
+                &root,
                 self.pin,
                 self.config.limits,
                 self.config.storage(),

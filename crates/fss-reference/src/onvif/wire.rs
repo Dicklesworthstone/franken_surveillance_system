@@ -290,7 +290,7 @@ impl SoapRequest {
         tail.split_once("</wsa:MessageID>").map(|(id, _)| id)
     }
 
-    // Invoked by `fss_reference::onvif::authentication`; unused when included standalone via `#[path]`.
+    // Invoked by `fss_reference::onvif::authentication`; shared with standalone `#[path]` wire contract tests in `fss-core` that do not invoke auth injection.
     #[allow(dead_code)]
     pub(super) fn with_security_header(mut self, header: &[u8]) -> Result<Self, WireError> {
         if self.username_token || self.action == OnvifOperation::GetSystemDateAndTime.action() {

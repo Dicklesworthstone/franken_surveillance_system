@@ -62,8 +62,16 @@ pub(crate) fn set(args: &mut Vec<OsString>, key: &str, value: &str) {
 #[test]
 fn source_lookahead_requires_explicit_scope_and_has_distinct_approval() -> Result<(), &'static str>
 {
-    let fixed = Options::parse(&args())?;
+    for codec in ["avc", "hevc"] {
+        source_lookahead_for_codec(codec)?;
+    }
+    Ok(())
+}
+
+fn source_lookahead_for_codec(codec: &str) -> Result<(), &'static str> {
     let mut input = args();
+    set(&mut input, "--codec", codec);
+    let fixed = Options::parse(&input)?;
     set(&mut input, "--source-duration-max-ticks", "6000");
     assert!(Options::parse(&input).is_err());
     set(&mut input, "--source-no-reorder", "yes");
@@ -88,7 +96,6 @@ fn source_lookahead_requires_explicit_scope_and_has_distinct_approval() -> Resul
         ("--source-duration-max-ticks", "90001"),
         ("--source-no-reorder", "no"),
         ("--max-reorder-pictures", "1"),
-        ("--codec", "hevc"),
     ] {
         let mut refused = input.clone();
         set(&mut refused, key, value);
@@ -98,6 +105,33 @@ fn source_lookahead_requires_explicit_scope_and_has_distinct_approval() -> Resul
     set(&mut input, "--approve", &approved.to_text());
     set(&mut input, "--source-duration-max-ticks", "7000");
     assert_ne!(Options::parse(&input)?.digest()?, approved);
+    Ok(())
+}
+
+#[test]
+fn hevc_source_timing_cannot_reuse_an_avc_or_fixed_cadence_approval() -> Result<(), &'static str> {
+    let mut input = args();
+    set(&mut input, "--source-duration-max-ticks", "6000");
+    set(&mut input, "--source-no-reorder", "yes");
+    let avc = Options::parse(&input)?;
+    set(&mut input, "--codec", "hevc");
+    let hevc = Options::parse(&input)?;
+    assert_ne!(hevc.digest()?, avc.digest()?);
+    assert_ne!(
+        hevc.catalog_scope().decode_clock,
+        avc.catalog_scope().decode_clock
+    );
+    assert!(
+        hevc.preview()?
+            .contains("source-lookahead-relative-dts-asserted-no-reorder")
+    );
+    assert!(hevc.preview()?.contains("unwitnessed-tail-omitted"));
+    set(&mut input, "--approve", &avc.digest()?.to_text());
+    assert_ne!(Options::parse(&input)?.digest()?, avc.digest()?);
+    // Source-duration mode retains the existing separate refusal of recorder replay.
+    set(&mut input, "--replay-start", "20261101T120000Z");
+    set(&mut input, "--replay-end", "20261101T120100Z");
+    assert!(Options::parse(&input).is_err());
     Ok(())
 }
 
@@ -960,5 +994,58 @@ fn hevc_replay_is_explicit_and_binds_a_separate_clock_namespace_and_approval()
     assert!(hevc.preview()?.contains("recorder-replay:hevc:"));
     set(&mut input, "--ssrc", "auto");
     assert!(Options::parse(&input).is_err());
+    Ok(())
+}
+
+#[test]
+fn inband_parameter_sets_and_companion_tracks_bind_approval_and_preserve_default()
+-> Result<(), &'static str> {
+    let default_plan = Options::parse(&args())?;
+    let mut explicit_no = args();
+    set(&mut explicit_no, "--allow-inband-parameter-sets", "no");
+    set(&mut explicit_no, "--setup-companion-tracks", "no");
+    let explicit_no_plan = Options::parse(&explicit_no)?;
+    assert_eq!(default_plan.digest()?, explicit_no_plan.digest()?);
+    assert_eq!(default_plan.preview()?, explicit_no_plan.preview()?);
+
+    let mut inband_args = args();
+    set(&mut inband_args, "--allow-inband-parameter-sets", "yes");
+    let inband_plan = Options::parse(&inband_args)?;
+    assert!(inband_plan.allow_inband_parameter_sets);
+    assert!(!inband_plan.setup_companion_tracks);
+    assert_ne!(inband_plan.digest()?, default_plan.digest()?);
+    assert_ne!(
+        inband_plan.catalog_scope().decode_clock,
+        default_plan.catalog_scope().decode_clock
+    );
+    assert!(
+        inband_plan
+            .preview()?
+            .contains("\"inband_parameter_sets\":\"bounded_rtp_preroll\"")
+    );
+
+    let mut companion_args = inband_args.clone();
+    set(&mut companion_args, "--setup-companion-tracks", "yes");
+    let companion_plan = Options::parse(&companion_args)?;
+    assert!(companion_plan.setup_companion_tracks);
+    assert_ne!(companion_plan.digest()?, inband_plan.digest()?);
+    assert!(
+        companion_plan
+            .preview()?
+            .contains("\"companion_tracks\":\"audio_setup_drain\"")
+    );
+
+    for (key, value) in [
+        ("--allow-inband-parameter-sets", "true"),
+        ("--setup-companion-tracks", "1"),
+    ] {
+        let mut bad = args();
+        set(&mut bad, key, value);
+        assert!(Options::parse(&bad).is_err(), "accepted {key}={value}");
+    }
+    let mut hevc_companion = args();
+    set(&mut hevc_companion, "--codec", "hevc");
+    set(&mut hevc_companion, "--setup-companion-tracks", "yes");
+    assert!(Options::parse(&hevc_companion).is_err());
     Ok(())
 }

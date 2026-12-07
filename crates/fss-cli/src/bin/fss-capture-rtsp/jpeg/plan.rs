@@ -19,20 +19,26 @@ use fss_reference::rtsp::datagram_archive::{
     DatagramArchive, DatagramArchiveLimits, DatagramPin, DatagramScope,
 };
 use fss_reference::rtsp::live_jpeg::LiveJpegConfig;
-use fss_reference::rtsp::tcp::{TcpBinding, TcpLimits, TcpSecurityPolicy};
+use fss_reference::rtsp::tcp::{SsrcPolicy, TcpBinding, TcpLimits, TcpSecurityPolicy};
 
 use super::authentication::AuthPlan;
 
 pub(crate) const SCHEMA: &str = "fss.rtsp_jpeg_capture_cli.v1";
 pub(crate) const POLICY: &str = "jpeg:exact-native-route:original-datagrams-before-pixels:full-pinned-prefix:native-storage-recovery:unknown-capture-clock:no-reconnect:v1";
+const SSRC_SELECTION_POLICY: &str =
+    "fss.rtsp_ssrc_selection.v1:setup-or-valid-selected-rtp:learn-once:no-rebind";
 pub(crate) const HELP: &str = "fss-capture-rtsp jpeg [replay] --root ABSOLUTE_SOURCE_DIRECTORY\n\
   --peer IP:PORT --authority HOST[:PORT] --presentation /PATH --control-root /PATH\n\
-  --sensor-id ID --stream-id ID --generation N --ingress N --ssrc N\n\
+  --sensor-id ID --stream-id ID --generation N --ingress N --ssrc N|auto\n\
   --anchor sha256:HEX --receive-clock sha256:HEX --retention-evidence sha256:HEX\n\
   --owner-authorized yes --plaintext yes --retain-originals yes\n\
   [--stop-after-pictures 1] [--payload-type 26] [--approve sha256:HEX]\n\n\
 Without approval, print a pure complete plan without filesystem, secret, clock or network I/O.\n\
 Capture requires a NEW source directory and performs one explicitly approved connection.\n\
+--ssrc auto binds once to SETUP's sender or the first valid selected RTP packet.\n\
+The planned source scope remains unresolved. Original prebinding datagrams wait within\n\
+the source bounds and publish in order under the observed sender before media progress.\n\
+RTCP cannot select a sender. A sender change stops capture; numeric zero is an exact pin.\n\
 Every complete selected RTP/RTCP datagram is durably published before further media progress,\n\
 including probation, duplicates and malformed datagrams. Native JPEG luma validation supplies\n\
 the picture target; no pixels, RTSP control/authentication, partial TCP input or audio are stored.\n\
@@ -42,6 +48,7 @@ Cold replay requires the SAME source scope and the independently saved complete-
   replay ... --prefix-head sha256:HEX --prefix-datagrams N --prefix-bytes N\n\
   --configuration-evidence sha256:HEX --reduced-rtcp yes|no\n\
 Use the configuration evidence, exact limits and selected RTCP mode from capture output.\n\
+After automatic selection, use the reported observed numeric SSRC for replay; auto is refused.\n\
 Replay opens existing storage, verifies the full prefix from ordinal 1 and derives native\n\
 images with exact packet dependencies, including earlier cached quantizers. Source exhaustion\n\
 never invents EOF or flushes incomplete media. Replay is a separately approved interpretation.\n\n\
@@ -113,6 +120,28 @@ fn path(text: &str) -> Result<PathBuf, &'static str> {
         return Err("absolute normal-component path required");
     }
     Ok(p)
+}
+
+fn resolved_scope(scope: &DatagramScope, key: StreamKey) -> Result<DatagramScope, &'static str> {
+    let requested = scope.binding.key();
+    if key.ingress != requested.ingress
+        || key.generation != requested.generation
+        || (scope.binding.ssrc_policy() == SsrcPolicy::Pinned && key.ssrc != requested.ssrc)
+    {
+        return Err("source key differs from the approved connection scope");
+    }
+    Ok(DatagramScope {
+        binding: TcpBinding::new(
+            key,
+            scope.binding.peer(),
+            scope.binding.authority(),
+            scope.binding.security(),
+        )
+        .map_err(|_| "resolved source binding refused")?,
+        channels: scope.channels,
+        receive_clock: scope.receive_clock,
+        retention_evidence: scope.retention_evidence,
+    })
 }
 
 impl Options {
@@ -222,10 +251,18 @@ impl Options {
         for key in ["--generation", "--ssrc"] {
             required(key)?;
         }
+        let auto_ssrc = required("--ssrc")? == "auto";
+        if auto_ssrc && replay {
+            return Err("cold replay requires the exact observed numeric SSRC");
+        }
         let key = StreamKey {
             ingress,
             generation: number("--generation", 0, 1, u64::MAX)?,
-            ssrc: number("--ssrc", 0, 1, u32::MAX as u64)? as u32,
+            ssrc: if auto_ssrc {
+                0
+            } else {
+                number("--ssrc", 0, 0, u32::MAX as u64)? as u32
+            },
         };
         let binding = TcpBinding::new(
             key,
@@ -234,6 +271,11 @@ impl Options {
             TcpSecurityPolicy::OwnerApprovedPlaintext,
         )
         .map_err(|_| "RTSP binding refused")?;
+        let binding = if auto_ssrc {
+            binding.with_auto_ssrc()
+        } else {
+            binding
+        };
         let channel = number("--rtp-channel", 0, 0, 254)? as u8;
         let timeout_ns = number("--timeout-ms", 30_000, 1, 3_600_000)? * 1_000_000;
         let protocol = ClientConfig {
@@ -328,7 +370,9 @@ impl Options {
             max_scan_roots: 2 * count + 16,
             max_spool_object_bytes: 65_536,
         };
-        DatagramArchive::new(scope.clone(), archive)
+        // Validate limits without treating the unbound template as source evidence.
+        // Capture creates its actual archive only after observing a bound key.
+        DatagramArchive::new(resolved_scope(&scope, key)?, archive)
             .map_err(|_| "source archive configuration refused")?;
         let root = path(required("--root")?)?;
         let authentication = AuthPlan::parse(&values, path)?;
@@ -441,6 +485,10 @@ impl Options {
             max_steps: self.max_steps,
         }
     }
+    /// Resolve only the source identity; socket authority keeps its immutable template.
+    pub(crate) fn resolved_scope(&self, key: StreamKey) -> Result<DatagramScope, &'static str> {
+        resolved_scope(&self.scope, key)
+    }
     pub(crate) fn pin(&self) -> Result<DatagramPin, &'static str> {
         let r = self.replay.ok_or("replay selection required")?;
         Ok(DatagramPin {
@@ -454,8 +502,16 @@ impl Options {
         // Canonical encoding binds every exposed effective setting. A future setting
         // must enter this contract before it can influence an approved execution.
         let mut e = CanonicalEncoder::new();
-        e.text("fss.rtsp_jpeg_capture_plan.v1");
+        let auto_ssrc = self.scope.binding.ssrc_policy() == SsrcPolicy::LearnOnce;
+        e.text(if auto_ssrc {
+            "fss.rtsp_jpeg_capture_plan.auto_ssrc.v1"
+        } else {
+            "fss.rtsp_jpeg_capture_plan.v1"
+        });
         e.text(POLICY);
+        if auto_ssrc {
+            e.text(SSRC_SELECTION_POLICY);
+        }
         for s in [
             self.root.to_str().ok_or("UTF-8 root required")?,
             &self.principal,
@@ -467,7 +523,13 @@ impl Options {
             e.text(s);
         }
         e.digest(self.anchor);
-        e.digest(self.scope.digest().map_err(|_| "scope refused")?);
+        // The auto-mode domain binds every approved route/epoch/retention field,
+        // including the private placeholder, without claiming a durable source scope.
+        e.digest(
+            self.resolved_scope(self.scope.binding.key())?
+                .digest()
+                .map_err(|_| "scope refused")?,
+        );
         for n in [
             self.protocol.media_index as u64,
             self.protocol.response_timeout_ns,
@@ -552,6 +614,7 @@ impl Options {
     }
     pub(crate) fn preview(&self) -> Result<String, &'static str> {
         let key = self.scope.binding.key();
+        let auto_ssrc = self.scope.binding.ssrc_policy() == SsrcPolicy::LearnOnce;
         Ok(object(&[
             ("schema", string(SCHEMA)),
             ("phase", string("planned")),
@@ -575,11 +638,38 @@ impl Options {
             ("stream", string(&self.stream)),
             (
                 "scope",
-                string(&self.scope.digest().map_err(|_| "scope refused")?.to_text()),
+                if auto_ssrc {
+                    "null".into()
+                } else {
+                    string(&self.scope.digest().map_err(|_| "scope refused")?.to_text())
+                },
             ),
             ("ingress", string(&key.ingress.to_string())),
             ("generation", key.generation.to_string()),
-            ("ssrc", key.ssrc.to_string()),
+            (
+                "ssrc",
+                if auto_ssrc {
+                    "null".into()
+                } else {
+                    key.ssrc.to_string()
+                },
+            ),
+            (
+                "ssrc_selection",
+                string(if auto_ssrc {
+                    "learn_once_from_setup_or_selected_rtp"
+                } else {
+                    "pinned"
+                }),
+            ),
+            (
+                "ssrc_state",
+                string(if auto_ssrc {
+                    "unknown_until_session_observation"
+                } else {
+                    "owner_pinned"
+                }),
+            ),
             ("receive_clock", string(&self.scope.receive_clock.to_text())),
             (
                 "retention_evidence",
@@ -758,3 +848,7 @@ impl Options {
         ]))
     }
 }
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;

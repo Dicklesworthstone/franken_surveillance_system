@@ -1,0 +1,678 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
+  "title": "Original daemon control outcome receipt",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts. A scrub_pass_observed receipt binds the exact original native bounded-pass report digest, sweep ordinal, finite coverage and verdict; a partial or failed pass never proves a clean corpus. Probe-evaluated receipts bind native model-batch provenance and counts but never certify a physical event or an effect. Probe-unavailable is a known non-successful outcome.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "operation_id",
+    "approval_digest",
+    "target_camera_id",
+    "observed_commit_sequence",
+    "observed_history_root",
+    "observed_state_root",
+    "postcondition"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fss.daemon_control_outcome.v1"
+    },
+    "operation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "approval_digest": {
+      "$ref": "#/$defs/digest"
+    },
+    "target_camera_id": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      ]
+    },
+    "observed_commit_sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709552000
+    },
+    "observed_history_root": {
+      "$ref": "#/$defs/digest"
+    },
+    "observed_state_root": {
+      "$ref": "#/$defs/digest"
+    },
+    "postcondition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/manifest_applied"
+        },
+        {
+          "$ref": "#/$defs/manifest_unchanged"
+        },
+        {
+          "$ref": "#/$defs/manifest_refused"
+        },
+        {
+          "$ref": "#/$defs/snapshot_unavailable"
+        },
+        {
+          "$ref": "#/$defs/snapshot_retained"
+        },
+        {
+          "$ref": "#/$defs/camera_stopped"
+        },
+        {
+          "$ref": "#/$defs/camera_stop_unavailable"
+        },
+        {
+          "$ref": "#/$defs/camera_start_connected"
+        },
+        {
+          "$ref": "#/$defs/camera_start_unavailable"
+        },
+        {
+          "$ref": "#/$defs/camera_start_pending"
+        },
+        {
+          "$ref": "#/$defs/scrub_pass_observed"
+        },
+        {
+          "$ref": "#/$defs/probe_evaluated"
+        },
+        {
+          "$ref": "#/$defs/probe_unavailable"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "snapshot_unavailable",
+                  "snapshot_retained",
+                  "camera_stopped",
+                  "camera_stop_unavailable",
+                  "camera_start_connected",
+                  "camera_start_unavailable",
+                  "camera_start_pending"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "camera_stopped",
+                  "camera_stop_unavailable",
+                  "camera_start_connected",
+                  "camera_start_unavailable",
+                  "camera_start_pending"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "string",
+            "maxLength": 128,
+            "not": {
+              "const": "daemon:all"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "manifest_applied",
+                  "manifest_unchanged",
+                  "manifest_refused",
+                  "scrub_pass_observed"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "manifest_applied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "previous",
+        "active"
+      ],
+      "properties": {
+        "kind": {
+          "const": "manifest_applied"
+        },
+        "previous": {
+          "$ref": "#/$defs/digest"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "manifest_unchanged": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "active"
+      ],
+      "properties": {
+        "kind": {
+          "const": "manifest_unchanged"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "manifest_refused": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "active",
+        "candidate",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "manifest_refused"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        },
+        "candidate": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        },
+        "reason": {
+          "enum": [
+            "owner_unavailable",
+            "source_unavailable",
+            "invalid_source",
+            "generation_changed",
+            "restart_required",
+            "perception_failed"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "generation_changed",
+                  "restart_required",
+                  "perception_failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "candidate": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "candidate": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "snapshot_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "snapshot_unavailable"
+        },
+        "reason": {
+          "enum": [
+            "camera_unavailable",
+            "no_buffered_frame",
+            "retention_blocked"
+          ]
+        }
+      }
+    },
+    "snapshot_retained": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "snapshot_retained"
+        },
+        "source": {
+          "$ref": "#/$defs/snapshot_source"
+        }
+      }
+    },
+    "snapshot_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root_id",
+        "media_chunk_digest",
+        "import_metadata_digest",
+        "frame_index",
+        "sensor_id",
+        "stream_id",
+        "stream_generation",
+        "sequence",
+        "host_receive_ns",
+        "source_digest",
+        "source_bytes",
+        "import_commit_sequence"
+      ],
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^gop:[a-zA-Z0-9._:-]+$"
+        },
+        "media_chunk_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "import_metadata_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "frame_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "sensor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "stream_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "host_receive_ns": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^-?(0|[1-9][0-9]{0,38})$"
+        },
+        "source_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "source_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "import_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        }
+      }
+    },
+    "camera_stopped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "stream_generation",
+        "already_stopped",
+        "liveness_digest",
+        "liveness_commit_sequence"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_stopped"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "already_stopped": {
+          "type": "boolean"
+        },
+        "liveness_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "liveness_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        }
+      }
+    },
+    "camera_stop_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_stop_unavailable"
+        },
+        "reason": {
+          "const": "camera_unavailable"
+        }
+      }
+    },
+    "camera_start_connected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "stream_generation",
+        "already_active",
+        "liveness_digest",
+        "liveness_commit_sequence",
+        "continuity_verified"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_connected"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "already_active": {
+          "type": "boolean"
+        },
+        "liveness_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "liveness_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "continuity_verified": {
+          "const": false
+        }
+      }
+    },
+    "camera_start_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_unavailable"
+        },
+        "reason": {
+          "const": "camera_unavailable"
+        }
+      }
+    },
+    "camera_start_pending": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_pending"
+        },
+        "reason": {
+          "const": "reconnect_not_established"
+        }
+      }
+    },
+    "scrub_pass_observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "report_digest",
+        "cycle_number",
+        "cycle_completed",
+        "verified_fraction_ppm",
+        "verdict",
+        "verified_objects",
+        "findings"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scrub_pass_observed"
+        },
+        "report_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "cycle_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "cycle_completed": {
+          "type": "boolean"
+        },
+        "verified_fraction_ppm": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "verdict": {
+          "enum": [
+            "clean",
+            "degraded",
+            "failed"
+          ]
+        },
+        "verified_objects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "clean"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cycle_completed": {
+                "const": true
+              },
+              "verified_fraction_ppm": {
+                "const": 1000000
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "findings": {
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "probe_evaluated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "batch_digest",
+        "frames",
+        "inferred_frames",
+        "detections",
+        "decisions",
+        "physical_event_verified"
+      ],
+      "properties": {
+        "kind": {
+          "const": "probe_evaluated"
+        },
+        "batch_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "inferred_frames": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "detections": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "decisions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "physical_event_verified": {
+          "const": false
+        }
+      }
+    },
+    "probe_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "probe_unavailable"
+        },
+        "reason": {
+          "enum": [
+            "camera_unavailable",
+            "no_admissible_frames",
+            "engine_unavailable"
+          ]
+        }
+      }
+    }
+  }
+}

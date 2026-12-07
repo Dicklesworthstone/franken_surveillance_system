@@ -6,7 +6,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
+use fss_codec_mjpeg::color::RgbDecodeLimits;
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, ContentDigest, OperationId, PrincipalId};
 use fss_reference::ingest::package_detect::sentinel::{
@@ -17,19 +19,25 @@ use fss_reference::ingest::package_detect::{
 };
 use fss_reference::ingest::recorded_decode::ComponentInterpretation;
 use fss_reference::ingest::rgb_package::{MAX_RGB_PACKAGE_BYTES, RgbDetectorPackage};
+use fss_reference::retained_source::ImmutableRetainedReadLimits;
 use fss_reference::{
     ExecBudget, ExecThreads, KernelBackend, MAX_EXEC_THREADS, ReferenceDeployment, ReplayCx,
     ScalarExecCx,
 };
 
 use super::long_sentinel_cli;
-use super::{RunResult, Values, digest, export, number, text, value};
+use super::{RunResult, Values, digest, export, number, retained_read, text, value};
+
+#[path = "package_cli/immutable.rs"]
+mod immutable;
 
 const HELP: &str = "fss-infer package-detect [options]\n\
   --root DIR --site SITE --import-id sha256:HEX --first-segment N --frames N (1..64)\n\
   --package FILE --package-digest sha256:HEX --interpretation gray|ycbcr\n\
-  [--minimum-score-ppm N] [--max-macs N] [--max-tensor-bytes N] [--report-out FILE] [--principal ID]\n\
+  [--minimum-score-ppm N] [--max-macs N] [--max-tensor-bytes N] [--jpeg-work-units N]\n\
+  [--report-out FILE] [--principal ID]\n\
   [--retain yes] [--max-output-bytes N (1..16777216; default 16777216)]\n\
+  [--max-read-bytes N --max-read-objects N (unretained previews only)]\n\
   [--sentinel-every-frames N --sentinel-max-inferences M [--sentinel-burst-frames K]]\n\
   [--stream-sentinel yes --stream-read-bytes N --stream-pixel-budget N --max-report-bytes N]\n\
   [--max-frame-pixels N (stream-sentinel only)]\n\
@@ -45,6 +53,14 @@ const HELP: &str = "fss-infer package-detect [options]\n\
   cognition-plane evidence (root-last plus one package_detection_record delta) so `fss-event\n\
   report --package-report sha256:REPORT` can consume it; stdout stays the exact report bytes and\n\
   the retention receipt goes to stderr (package_detection_retained=, status=, root=).\n\
+  Without --retain yes, all three modes use an immutable reader alongside active capture,\n\
+  without a writer lock, initialization, recovery or effect reconciliation. Retained metadata,\n\
+  source, privacy and final custody checks share one allowance: 1073741824 bytes and\n\
+  1000000 read attempts by default, at most 4294967296 bytes and 4000000 attempts.\n\
+  A cooperative 60-second deadline applies at retained-read boundaries; a running model,\n\
+  decoder or filesystem call is not preempted. A changed source or authority refuses output.\n\
+  Preview JSON has a 16777216-byte ceiling; both read and scalar cancellation are observed\n\
+  through final validation before stdout or a report file is released.\n\
   Sentinel mode samples short contiguous bursts independently of foreground or motion.\n\
   --frames is the whole source/decode range (1..64); the first burst starts at --first-segment.\n\
   Period N is 1..64; burst K is 1..8 (default 3, no larger than N); allowance M is explicit,\n\
@@ -95,6 +111,7 @@ struct Options {
     retain: bool,
     sentinel: Option<SentinelConfig>,
     stream_sentinel: Option<long_sentinel_cli::StreamOptions>,
+    read_limits: ImmutableRetainedReadLimits,
 }
 
 fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
@@ -122,8 +139,11 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         "--max-macs",
         "--max-tensor-bytes",
         "--max-output-bytes",
+        "--jpeg-work-units",
         "--report-out",
         "--retain",
+        "--max-read-bytes",
+        "--max-read-objects",
         "--kernels",
         "--threads",
         "--sentinel-every-frames",
@@ -210,6 +230,26 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         }
     };
     let mut limits = PackageDetectLimits::default();
+    let max_jpeg_work = RgbDecodeLimits::default()
+        .rgb_work_bound()
+        .saturating_mul(MAX_PACKAGE_DETECT_FRAMES as u64);
+    let default_jpeg_work = if stream_sentinel {
+        // Whole-recording sentinel recipes must remain replayable under native default ceilings.
+        limits.jpeg_work_units
+    } else {
+        let admitted_frames = sentinel.map_or(frames, |config| config.max_inferences);
+        limits
+            .jpeg
+            .rgb_work_bound()
+            .saturating_mul(admitted_frames as u64)
+    };
+    let jpeg_work_units: u64 = number(&values, "--jpeg-work-units", Some(default_jpeg_work))?;
+    if jpeg_work_units == 0 || jpeg_work_units > max_jpeg_work {
+        return Err(format!(
+            "JPEG work ceiling must be 1..{max_jpeg_work} work units"
+        ));
+    }
+    limits.jpeg_work_units = jpeg_work_units;
     let max_bytes: usize = number(
         &values,
         "--max-tensor-bytes",
@@ -225,6 +265,19 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
     limits.run.maximum_output_bytes =
         long_sentinel_cli::output_ceiling(&values, limits.run.maximum_output_bytes)?;
     let stream_sentinel = long_sentinel_cli::parse_run(&values, first_segment, frames, limits)?;
+    let retain = match values.get("--retain").map(|v| v.to_str()) {
+        None => false,
+        Some(Some("yes")) => true,
+        Some(_) => return Err("--retain accepts only yes".into()),
+    };
+    if retain
+        && ["--max-read-bytes", "--max-read-objects"]
+            .iter()
+            .any(|key| values.contains_key(*key))
+    {
+        return Err("aggregate read allowances require an unretained preview".into());
+    }
+    let read_limits = retained_read::parse_limits(&values)?;
     Ok(Some(Options {
         root: PathBuf::from(value(&values, "--root")?),
         site,
@@ -235,6 +288,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         threads,
         sentinel,
         stream_sentinel,
+        read_limits,
         request: PackageDetectRequest {
             import_identity: digest(&values, "--import-id")?,
             first_segment,
@@ -244,11 +298,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         },
         limits,
         report: values.get("--report-out").map(PathBuf::from),
-        retain: match values.get("--retain").map(|v| v.to_str()) {
-            None => false,
-            Some(Some("yes")) => true,
-            Some(_) => return Err("--retain accepts only yes".into()),
-        },
+        retain,
     }))
 }
 
@@ -291,19 +341,31 @@ fn read_package(path: &Path) -> RunResult<Vec<u8>> {
     Ok(bytes)
 }
 
-fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
-    let authority_bytes = match &options.stream_sentinel {
-        Some(stream) => stream.authority_bytes()?,
-        None => 64 * 1024 * 1024,
+fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
+    let authority_bytes = if options.retain {
+        match &options.stream_sentinel {
+            Some(stream) => stream.authority_bytes()?,
+            None => 64 * 1024 * 1024,
+        }
+    } else {
+        options.read_limits.max_read_bytes as u64
+    };
+    let budgets = if options.retain {
+        BudgetVector::builder().bytes(authority_bytes).build()?
+    } else {
+        BudgetVector::builder()
+            .bytes(authority_bytes)
+            .storage_operations(options.read_limits.max_read_objects as u64)
+            .build()?
     };
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:package-detect-cli".into(),
         operation_id: OperationId::parse("operation:package-detect-cli")?,
-        principal: options.principal,
+        principal: options.principal.clone(),
         capabilities: vec!["ADP-REPLAY-001".into()],
         deadline: None,
         priority: 10,
-        budgets: BudgetVector::builder().bytes(authority_bytes).build()?,
+        budgets,
         privacy_scope: "privacy:local-authorized-files".into(),
         retention_scope: "retention:existing-deployment-policy".into(),
         anchor_universe: ContentDigest::sha256(options.site.as_bytes()),
@@ -317,8 +379,15 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
     {
         return Err(io::Error::other("existing non-symlink deployment required").into());
     }
-    let cx = ReplayCx::from_context_authority(&authority, options.root.clone())?;
+    let cx = if options.retain {
+        ReplayCx::from_context_authority(&authority, options.root.clone())?
+    } else {
+        options.root = fs::canonicalize(&options.root)?;
+        ReplayCx::from_context_authority_read_only(&authority, options.root.clone())?
+    };
     let scalar = ScalarExecCx::new();
+    let started = Instant::now();
+    let stopped = || started.elapsed() >= retained_read::DEADLINE;
     let result = (|| -> RunResult<()> {
         let bytes = read_package(&options.package)?;
         let package = RgbDetectorPackage::load_with_backend(
@@ -330,6 +399,14 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
             &scalar,
         )?
         .with_execution_threads(options.threads);
+        if !options.retain {
+            let usage = immutable::run(&options, &package, &cx, &scalar, &stopped, out)?;
+            eprintln!(
+                "payload_read_bytes={}\npayload_read_attempts={}\ndeployment_mutated=false",
+                usage.read_bytes, usage.read_objects,
+            );
+            return Ok(());
+        }
         let mut deployment = ReferenceDeployment::open(&options.root, &options.site, &cx)?;
         if let Some(stream) = &options.stream_sentinel {
             let request = stream.request(&options.request);
@@ -918,6 +995,46 @@ mod tests {
             } else {
                 assert_eq!(limits.digest(), original.digest());
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jpeg_work_units_defaults_from_rgb_work_bound_and_respects_explicit_override()
+    -> Result<(), String> {
+        let bound = RgbDecodeLimits::default().rgb_work_bound();
+        // Default 4MP RGB bound must cover 2688x1512 4:4:4 (~1.484B work) comfortably.
+        assert!(bound > 1_500_000_000);
+
+        // Ordinary mode (2 frames in fixture args): default scales by frame count.
+        let ordinary = parse(&args())?.ok_or("ordinary request")?;
+        assert_eq!(ordinary.limits.jpeg_work_units, bound.saturating_mul(2));
+
+        // Explicit narrow override (e.g., for BudgetExhausted tests) is honored verbatim.
+        let mut narrow = args();
+        narrow.extend(["--jpeg-work-units", "1024"].map(OsString::from));
+        let parsed_narrow = parse(&narrow)?.ok_or("narrow request")?;
+        assert_eq!(parsed_narrow.limits.jpeg_work_units, 1024);
+
+        // Explicit wide override up to 64 * rgb_work_bound() is admitted.
+        let max_work = bound.saturating_mul(MAX_PACKAGE_DETECT_FRAMES as u64);
+        let mut wide = args();
+        wide.extend([
+            OsString::from("--jpeg-work-units"),
+            OsString::from(max_work.to_string()),
+        ]);
+        let parsed_wide = parse(&wide)?.ok_or("wide request")?;
+        assert_eq!(parsed_wide.limits.jpeg_work_units, max_work);
+
+        // Zero, overflow, and duplicate --jpeg-work-units are refused.
+        for bad in [
+            vec!["--jpeg-work-units", "0"],
+            vec!["--jpeg-work-units", "18446744073709551615"],
+            vec!["--jpeg-work-units", "100", "--jpeg-work-units", "200"],
+        ] {
+            let mut input = args();
+            input.extend(bad.into_iter().map(OsString::from));
+            assert!(parse(&input).is_err());
         }
         Ok(())
     }

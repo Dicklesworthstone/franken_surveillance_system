@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fss_core::hydration::h4::LaboratoryOutputOrigins;
 use fss_core::hydration::{
     HYDRATION_VIEW_ID, HandleAvailability, HydrationArtifact, HydrationError, HydrationLevel,
     HydrationReceipt, HydrationReceiptSpec, HydrationRequest, HydrationResponse, SemanticHandle,
@@ -66,6 +67,7 @@ pub struct ReferenceHydrationCatalog {
     descriptors: BTreeMap<(String, ContentDigest), SemanticHandle>,
     current: BTreeMap<String, ContentDigest>,
     artifacts: BTreeMap<(String, ContentDigest, HydrationLevel), HydrationArtifact>,
+    laboratory_outputs: LaboratoryOutputOrigins,
     issued_cursors: BTreeMap<ContentDigest, IssuedCursorRecord>,
     source_bindings: BTreeMap<(String, ContentDigest), SourceObjectBinding>,
     // Monotone recovery requirements survive absent descriptors and unavailable source bytes.
@@ -98,6 +100,7 @@ impl ReferenceHydrationCatalog {
             descriptors: BTreeMap::new(),
             current: BTreeMap::new(),
             artifacts: BTreeMap::new(),
+            laboratory_outputs: LaboratoryOutputOrigins::new(),
             issued_cursors: BTreeMap::new(),
             source_bindings: BTreeMap::new(),
             source_requirements: BTreeMap::new(),
@@ -110,6 +113,20 @@ impl ReferenceHydrationCatalog {
     #[must_use]
     pub const fn limits(&self) -> ReferenceHydrationLimits {
         self.limits
+    }
+
+    /// Known laboratory outputs from immutable H4 registrations, including superseded revisions.
+    /// A missing digest carries no positive production provenance.
+    #[must_use]
+    pub const fn laboratory_outputs(&self) -> &LaboratoryOutputOrigins {
+        &self.laboratory_outputs
+    }
+
+    fn check_laboratory_roots(&self, artifact: &HydrationArtifact) -> Result<(), HydrationError> {
+        if artifact.level != HydrationLevel::H4 {
+            self.laboratory_outputs.check_production_artifact(artifact)?;
+        }
+        Ok(())
     }
 
     /// Returns retained artifact payload bytes, excluding metadata and allocator overhead.
@@ -222,6 +239,7 @@ impl ReferenceHydrationCatalog {
             // Source custody cannot be bypassed by installing a separately retained payload.
             return Err(ContractError::DigestMismatch.into());
         }
+        self.check_laboratory_roots(&artifact)?;
         let key = (handle_id.to_owned(), descriptor_digest, artifact.level);
         match self.artifacts.get(&key) {
             Some(existing) if existing == &artifact => return Ok(()),
@@ -234,6 +252,13 @@ impl ReferenceHydrationCatalog {
             .ok_or(HydrationError::BudgetExceeded)?;
         if new_bytes > self.limits.max_payload_bytes {
             return Err(HydrationError::BudgetExceeded);
+        }
+        if artifact.level == HydrationLevel::H4 {
+            // Fully preflight the canonical body and verify this exact producer descriptor.
+            // No fallible storage step follows a successful origin registration.
+            let descriptor = self.descriptors.get(&(handle_id.to_owned(), descriptor_digest))
+                .ok_or(HydrationError::DescriptorNotFound)?;
+            self.laboratory_outputs.register(descriptor, &artifact)?;
         }
         self.artifacts.insert(key, artifact);
         self.stored_payload_bytes = new_bytes;
@@ -327,6 +352,9 @@ impl ReferenceHydrationCatalog {
                 }
                 Err(error) => return Err(error),
             };
+            // A production artifact may have been staged before its H4 producer arrived.
+            // Recheck after grants, before creating a receipt or consuming a cursor.
+            self.check_laboratory_roots(&artifact)?;
             let continuation =
                 self.next_cursor(request, &descriptor, &artifact, prior_record.as_ref(), now)?;
             let mut proof_roots = artifact.proof_roots.clone();

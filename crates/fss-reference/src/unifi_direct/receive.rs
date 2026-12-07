@@ -322,14 +322,14 @@ pub struct MotionRefusal {
 pub enum MotionWrite {
     /// Bytes were accepted locally; retain the effect for reconciliation.
     Written {
-        /// Committed effect permit retained for later reconciliation.
+        /// One-use committed effect permit retained for reconciliation.
         permit: CommittedEffect,
     },
     /// Some bytes may have been sent; the session was fenced.
     Indeterminate {
-        /// Committed effect permit whose remote outcome is indeterminate.
+        /// One-use committed effect permit retained for reconciliation.
         permit: CommittedEffect,
-        /// Retirement record for the fenced controller session.
+        /// Session retirement witness from fencing the controller.
         controller: Retirement,
     },
 }

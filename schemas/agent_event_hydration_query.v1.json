@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/agent_event_hydration_query.v1.json",
-  "title": "Session-owned retained event evidence hydration query v1",
+  "title": "Retained event evidence hydration query v1",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -39,14 +39,15 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
-      "description": "Required full current authority/effect-history token; a changed head requires explicit session rebase."
+      "description": "Required full current authority/effect-history token. A changed head requires explicit refresh; native-event H2 never creates or rebases a session."
     },
     "level": {
       "enum": [
         "H0",
-        "H1"
+        "H1",
+        "H2"
       ],
-      "description": "H0 discovers exact identity, availability and prices; H1 delivers a semantic synopsis of retained metadata. No H2/H3/H4 or media disclosure."
+      "description": "H0/H1 use their retained session and durable metadata disclosure. H2 is admitted here only with native_event:true and a launcher-granted CAP-AGENT-HYDRATE-H2-001; it returns verified historical native inputs and fusion with current privacy, without media disclosure."
     },
     "descriptor_digest": {
       "type": "string",
@@ -61,20 +62,23 @@
     "budget_tokens": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 16000,
-      "description": "Per-request token ceiling. Native conservative quotes are H0=5000 and H1=16000; the session lifetime budget must also suffice. Charge is durable before disclosure."
+      "maximum": 1000000,
+      "description": "Per-request token ceiling. H0/H1 additionally require at most16000 and a sufficient durable session lifetime budget. Native-event H2 prices the complete analytic payload and refuses excess without partial disclosure."
     },
     "continuation": {
       "type": "string",
       "minLength": 1,
       "maxLength": 16384,
       "description": "The complete exact receipt.continuation JSON object encoded as a string, including privacyEpoch in both anchors. H1 only. Native durable issuance/consumption verification refuses replay; a bare cursor token is insufficient."
+    },
+    "native_event": {
+      "type": "boolean",
+      "const": true,
+      "description": "Explicit operator-granted native-event H2. Requires the exact current event revision and full anchor; excludes session, generation, descriptor, import and continuation. Never falls back to file provenance or grants authority."
     }
   },
   "required": [
     "target",
-    "session",
-    "generation",
     "event_id",
     "revision_digest",
     "anchor",
@@ -112,6 +116,64 @@
         },
         "required": [
           "descriptor_digest"
+        ]
+      }
+    }
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "level": {
+          "enum": [
+            "H0",
+            "H1"
+          ]
+        },
+        "budget_tokens": {
+          "maximum": 16000
+        }
+      },
+      "required": [
+        "session",
+        "generation"
+      ],
+      "not": {
+        "required": [
+          "native_event"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "level": {
+          "const": "H2"
+        }
+      },
+      "required": [
+        "native_event"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "session"
+            ]
+          },
+          {
+            "required": [
+              "generation"
+            ]
+          },
+          {
+            "required": [
+              "descriptor_digest"
+            ]
+          },
+          {
+            "required": [
+              "continuation"
+            ]
+          }
         ]
       }
     }

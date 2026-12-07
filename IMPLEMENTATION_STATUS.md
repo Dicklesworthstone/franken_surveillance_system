@@ -1,8 +1,3732 @@
 # Implementation status
 
-**As of:** 2026-11-17 UTC (dated feature sections retain their original verification scope)
-**Project state:** pre-release deterministic reference implementation; not production-qualified  
-**Release authority:** repository-owned local qualification and retained DSR receipts, not hosted CI
+**As of:** 2026-12-06 America/New_York (dated feature sections retain their original verification scope)
+**Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
+**Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
+**Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Fallback preparation binds the exact original notification — 2026-12-06
+
+Generic notification escalation now requires the original primary-route digest and
+recomputes the complete stored request binding before preparing a child. Operation,
+idempotency, effect class, policy primary channel, event references, optional metadata
+and visual receipt must match the parent. Present visual attachments are verified
+against their receipt before any journal write. Parents with explicit principal,
+capability or lease-fence authority refuse because this legacy preparation path
+cannot preserve that authority.
+
+The public `prepare_escalation` signature adds `primary_route_digest` immediately after
+`parent_payload`; all five existing repository call sites are updated. Three new
+regressions cover 15 payload substitutions, route/policy/class/authority mismatches,
+valid child inheritance, unchanged journals on refusal, and exact child retry after
+durable reopen. Pinned formatting, whitespace checks and independent source/API
+review passed. These regressions remain unexecuted under the full-Cargo environment
+limitation below. This does not add an automatic live delivery worker.
+
+## HTTPS notifications complete bounded informational and chunked responses — 2026-12-06
+
+The shared HTTPS response reader now uses the existing strict HTTP head grammar,
+separates informational replies from final receipt headers, and completes declared
+or chunked bodies before acceptance. Conflicting lengths, malformed status/headers,
+truncated chunks, invalid extensions, framing trailers and aggregate-budget exhaustion
+remain indeterminate. Headers, body, chunk framing and trailers share one response
+allowance. Unframed responses retain the documented head-only acceptance contract;
+trailers cannot replace final receipt metadata, and acceptance still does not prove
+delivery or acknowledgement.
+
+**Verification boundary:** all 12 new parser tests passed in an isolated harness with
+the pinned Rust compiler. It used the exact shared parsing functions and production
+decoder/tests, with only `NotifyError` stubbed. Pinned formatting, whitespace checks
+and independent source/API review passed. This is pure parser compilation and behavior
+validation, not Cargo linkage, full-crate or TLS integration validation. The full
+native test limitation below still applies.
+
+## New native alerts retain eligibility after v1 migration — 2026-12-06
+
+Native notification preview and commit now resolve the exact admitted legacy prefix
+through the existing verified migration and reference-deletion owners. Original event
+revisions contribute complete lineage and tamper invalidators; original raw privacy
+policies retain their content identities and current-generation checks. New native
+events still need their real source closure, event-owned retention pins, calibrated
+decision and current privacy derivatives. Historical compatibility does not authorize
+legacy events or relax route approval, effect custody, deletion or restore fences.
+
+The original canonical migration receipt is checked before and after authority
+reconstruction, including commit-time revalidation. Missing or changed receipts,
+incomplete-migration sentinels, corrupt original policy bytes and canonical tamper
+reports refuse before the effect closure is entered.
+
+**Verification boundary:** five real-migration integration regressions cover successful
+warm/cold reconstruction, refusal of legacy targets, receipt/sentinel custody,
+original-policy corruption, valid-checksum pack-kind substitution and cross-event
+tamper. Pinned Rust formatting and
+independent source/API review completed. These daemon regressions have not executed:
+the shared host exhausted its disk while compiling an unchanged dependency and
+subsequent host restarts removed build caches. No changed-code Cargo check or runtime
+qualification is claimed.
+
+## Transmitted notification refusals preserve unresolved delivery — 2026-12-06
+
+The shared HTTPS notification transport now treats HTTP rejection responses and
+post-write TLS errors as indeterminate. It also rechecks cancellation/deadline after
+the final response read. Durable delivery obligations therefore remain unresolved;
+reopening cannot authorize a resend or a failed-only fallback from an uncertain
+transmission. Tests cover six HTTP 4xx statuses alongside disconnect, redirect and
+timeout cases. See `docs/NOTIFICATION_TRANSPORT_OUTCOMES.md` for the exact contract
+and unexecuted full-TLS regression boundary.
+
+## Native recording and retained reads continue across v1 migration — 2026-12-03
+
+Native startup and immutable readers now share a bounded `VerifiedMigrationBasis`.
+It verifies the exact receipt-named v2 history, every Merkle state transition, and the
+reconstructed original v1 state at deletion bases and the migration head. Original
+deletion plans retain their original anchors; later native records retain their
+current contracts. The receipt is a budgeted immutable dependency and is checked
+again before a retained read completes. Its original v1 journal-root field remains
+provenance; this witness does not rehash the entire flat v1 object map at every epoch.
+
+The scoped projection adapter reads original legacy manifest/metadata bytes without
+changing their content identities. It skips denied objects before reading, recognizes
+retained event-revision envelopes, and requires complete original effect receipts.
+Reference tombstones still need independent exact deletion proof. The daemon retains
+the same witness through prospective deletion preparation and reads migrated mask
+policies through their original, verified pack kind.
+
+Native H2/H3 now replay the admitted historical prefix alongside later native events.
+Legacy evidence holds no longer poison native event-pin discovery. Active migrated
+privacy policies remain checked at initial admission and final mask revalidation.
+Each object's first observed kind and length stay pinned across repeated reads, so a
+valid-checksum pack-header substitution cannot replace original custody. A present
+incomplete-migration sentinel or corrupt receipt refuses daemon startup. With a
+missing receipt, ordinary acquisition can retain the existing degraded behavior,
+while protected native reads and reference-deletion-governed publication refuse.
+
+**Verification boundary:** seven migration-witness regressions, four projection-unit
+regressions, one real migrated-projection contract, and three daemon migration
+regressions are authored. The daemon fixture includes a real legacy hold, active
+mask, completed deletion, offline v1 source, actual packaged-model execution, new
+native H2/H3, warm/cold restart, and a real-pack kind substitution. Pinned Rust
+formatting/parsing, whitespace checks and independent source/API review completed.
+These Rust regressions have not executed. Both the initial single-job metadata check
+and the final targeted daemon integration check were killed during unchanged
+`asupersync` compilation, including with debug/incremental disabled and one compiler
+frontend thread. Repeated shared-host restarts also removed build caches. No completed
+changed-code typecheck or runtime qualification is claimed. The 2026-12-06 section
+records the subsequent native outbound notification compatibility implementation;
+its separate execution boundary still applies.
+
+## Camera identities remain distinct across recording and recovery — 2026-12-03
+
+Runtime sensor regions, network/synthetic streams, GOP roots, liveness records and
+coverage objects now bind the complete source identity. Common short names retain
+their existing spelling. Names that formerly collided through colon replacement,
+reserved-prefix ambiguity or truncation use bounded SHA-256 components; coverage
+binds the complete ordered sensor/zone pair. Existing GOP names remain readable
+through exact metadata/source checks and canonical positive ordinals. Current
+retention dependencies avoid another camera's historical alias.
+
+**Verification boundary:** three focused identity regressions and a six-camera
+startup/recording/disconnect/reopen regression are authored. Pinned formatting and
+whitespace checks passed; execution is subject to the build limitation above.
+
+## Forwarded requests recover from proven refusals without duplicate commits — 2026-12-01
+
+The daemon now preserves live publication after an exact request is refused before
+canonical append. Exact combiner admission, terminal queue refusal and sink preflight
+retain a typed phase result; ambiguous ledger append, projection publication and
+result-wait failures remain conservative. A refused prospective deletion no longer
+invalidates the committed deletion owner or blocks unrelated live events.
+
+Durable forwarding now records bounded immutable attempts. A unique, store-borrowing
+claim can close its attempt only after a sealed no-append outcome. The rejection must
+be written and synced before IPC advertises retryability. Missing original custody or
+pinned quota can therefore be corrected and the identical key, request and batch bytes
+retried, including after restart. An abandoned or uncertain attempt stays pending.
+
+Every fresh attempt first checks canonical history for the exact original batch. A
+batch already committed through another key returns its existing receipt without
+another append. Completed retries retain exact history verification and monotonic
+generation-cache recovery. Repeated attempts never rebase the original batch.
+
+Original v1 reservation/completion bytes remain compatible. Attempts are bounded to
+32 total, with strict identity, ordinal, lifecycle, checksum, permission and contiguous
+prefix checks. Partial or corrupt records are preserved and block dispatch; exclusive
+creation and both durability barriers are required for ownership. At exhaustion,
+receipt observation remains possible without a 33rd attempt. See
+[forwarded request recovery](docs/forwarded_request_recovery.md).
+
+**Verification boundary:** seven phase-refusal regressions accompany
+`3d63978a5fa7cef0f5b47adda4ea08b8fb631e99`; this change adds fourteen attempt-store,
+five IPC and four real-storage retry regressions. They include missing-child repair
+after graceful reopen, quota recovery, exact receipt reuse under another key, uncertain
+pending outcomes, concurrent ownership, torn records and bounded exhaustion.
+Independent source/API review, pinned Rust formatting/parsing and whitespace checks
+completed. These Rust tests have not executed. A genuine native test build was killed
+during `fss-core` dependency compilation; a later metadata-only check stopped at its
+shared-memory floor during dependency checking. No completed typecheck or runtime
+qualification is claimed. The typed handoff is
+`docs/SESSION_HANDOFF_2026-12-01_DURABLE_FORWARDING_RETRY.json`.
+
+## Migrated ordinary queries retain native deletion compatibility — 2026-12-01
+
+Pack-backed ordinary query reconstruction now composes receipt-verified migrated v1
+deletion bases with the canonical native FSPP tombstone classifier. A later native
+tombstone no longer makes an otherwise valid migrated deletion transcript unreadable.
+The bridge preserves exact migration-prefix commitments, deletion denial, unrelated
+events and current hold/privacy decisions; malformed or unknown deletion records still
+refuse authority.
+
+The implementation and three real-migration regressions are committed in
+`1b1e4854a632ba1029939f4d3e118fdec9048a94`. Source review and pinned formatting checks
+completed; runtime execution remains pending. This closes ordinary-query compatibility.
+At this checkpoint, migrated native H2/H3 and daemon startup still required a verified
+legacy basis witness, legacy pack-custody translation and original manifest projection
+adaptation together. The 2026-12-03 section records the subsequent implementation and
+its separate verification boundary.
+
+
+## Running daemon forwards complete reference deletion transactions — 2026-12-01
+
+The live exact-batch writer now admits a complete reference deletion header,
+canonical transition parts and completion through the existing combiner. A private
+prospective owner uses the same bounded deletion verifier before submission. Its
+projection adapter maps only transitions actually present in that exact candidate,
+while original plan metadata, payloads, witnesses, children and canonical batch
+identity remain verified. The queue retains a bounded immutable interpretation for
+that submission; it does not retain a borrowed resolver or grant one to later writes.
+
+The existing publication gate covers preparation, canonical append, projection and
+installation of the new deletion owner. Only an exact successful receipt installs
+prospective state; an uncertain append latches refusal pending reconciliation.
+Malformed proposed deletion metadata is rejected before append without poisoning
+committed authority or blocking unrelated live events. Historical malformed
+deletions still survive aliases and startup as conservative denial.
+
+Verified reference deletion control now remains admissible when storage quota is
+pinned, including headers and completion. The exception requires canonical proof;
+adding an unrelated write cannot inherit it. Native FSPP candidates retain their
+ordinary exact submission semantics. A committed header immediately denies its
+logical closure, so evidence staged before deletion cannot publish afterward.
+
+**Verification boundary:** ten new reference-preparation and real-store combiner
+regressions are committed in `362ae41634f0b4dd3ba97e5ffd7016b796f2e067`.
+Daemon regressions cover live forwarding, quota admission, staged-evidence races,
+malformed proposal refusal, historical recovery and exact resumption after a graceful
+restart between transition parts. These Rust tests remain
+unexecuted. Pinned formatting and whitespace review completed for the foundation
+before the workspace became unavailable; integration source and API reviews are
+recorded in `docs/SESSION_HANDOFF_2026-12-01_LIVE_DELETION_FORWARDING.json`.
+No completed native typecheck, runtime or release qualification is claimed.
+This work enables canonical mutation forwarding; it does not attest filesystem
+erasure, remote-copy removal or hardware behavior. Migrated v1 basis compatibility
+and broader fusion/field qualification remain open.
+
+## Live explanations admit precise mixed deletion history — 2026-12-01
+
+Verified reference deletion headers now deny their exact object closure at live-proof
+staging and again under the event publication gate. Unrelated explanations remain
+available before deletion completion and after restart. Historical aliases cannot
+clear denial; malformed metadata, exhausted bounds and ambiguous append outcomes
+retain a conservative refusal. The owner reuses the canonical deletion verifier,
+retains only bounded candidate history, and never reads deleted source bytes.
+
+Native FSPP tombstones and reference plan transitions now have an explicit mixed
+history reader. It verifies exact payload identities and preserves native event/import
+retractions. A shared projection adapter translates only verified reference transitions
+with present, rehashed plan metadata. The native H2/H3 reader and daemon startup use
+that adapter, so completed historical reference deletions can coexist with unrelated
+live explanations. This replaces the blanket publication barrier described in the
+older sections below. Complete live forwarding is implemented by the newer section
+above. Migrated v1 basis compatibility remains open.
+
+Two existing native incident-review compiler errors were also repaired from actual
+hosted diagnostics: the review slot parser now receives a borrowed string, and the
+error identity preserves the storage error's receiver-bound lifetime. The historical
+corroboration identity test now pins its original JPEG work budget, preserving all
+five golden identities and current production defaults.
+
+**Verification boundary:** new reference-owner, mixed-index, daemon publication/restart
+and native H2/H3 regressions are authored and independently reviewed. Pinned-nightly
+formatting/syntax checks passed for selected new reference and CLI modules. The real locked
+CLI check reached registry dependencies and `fss-core`, then was interrupted with exit
+130 before Asupersync when available memory fell below the known compilation
+requirement. Two earlier attempts were killed during dependency compilation, and the
+host disconnected repeatedly. No completed native typecheck, new Rust test pass,
+hardware or release qualification is claimed. Hosted results from older commits are
+diagnostic evidence, not validation of these changed bytes. The exact next commands
+and remaining authority limits are recorded in
+`docs/SESSION_HANDOFF_2026-12-01_DELETION_ADMISSION.json`.
+
+## Native H2 now explains retained live incidents through CLI and MCP — 2026-12-01
+
+The native reader reconstructs the exact event-named live decision after restart:
+original observations and match order, topology and matching mechanism, available
+clock receipts, actual historical calibration count tables, the complete fusion
+query, and replayed fusion clusters, reasons, margins and counterfactual decisions.
+It verifies the full native event and FSPP declaration, then follows at most 64 exact
+supersedes revisions to the producing event. Current operator disposition remains
+separate from that original decision. Missing declared native proof refuses instead
+of returning an empty legacy explanation.
+
+Current native privacy, masked model/cascade lineage, logical/permanent deletion
+and final immutable-owner custody checks cover the complete projection. A historical
+policy declaration cannot be erased into a permissive no-policy reading. Source hashes
+are identified as native frame references; the result creates no SensorCapsule,
+global identity, raw-source custody, clock-sample replay, current calibration-activation
+or effect claim.
+
+The explicit `--native-event=yes` / MCP `native_event: true` H2 mode requires the
+exact current event revision and complete authority/effect anchor, plus existing
+operator/launcher H2 grants. This gives native roots a usable analytic path without
+inventing a legacy session or H0 descriptor. Imports, sessions, descriptors and
+continuations are refused in that mode; existing descriptor-bound routes remain.
+The v2 payload and separate native receipt bind the full admitted proof, current
+privacy/state, certified graph neighborhood and actual usage. Shared read limits,
+the 256 KiB payload/envelope ceilings and complete-or-refuse behavior remain in force.
+See `docs/NATIVE_LIVE_EXPLANATION.md` for commands and operational limits.
+
+**Verification boundary:** 49 focused Rust regressions are authored across the two
+live-explanation checkpoints: producer replay (11), shared privacy (6), daemon
+storage (7), supervisor (2), native reader/history (11) and CLI/MCP integration (12).
+They remain unexecuted. All 47 existing `fss-fusion` library tests passed on the pinned
+toolchain, as did 24 native/legacy schema admission cases and seven schema keyword
+tests. The restored host parsed the changed modules with the pinned formatter, and
+the actual robot-document generator and freshness check passed in the integration
+checkout. Independent producer, publication, custody, fixture and transport reviews
+were completed; wrapped/final-read cancellation now preserves cancellation identity.
+
+The full locked offline CLI check was retried after recovering all 177 exact registry
+archives and checking their Cargo.lock hashes. The execution host then disconnected
+during dependency compilation, before diagnostics from the changed native crates.
+No completed native typecheck, new Rust regression pass, final-tree formatting pass,
+hardware or release qualification is claimed. The checkpoint preserves backed-up
+source blobs; ephemeral formatting-only changes were not retained. Four pre-existing
+duplicate registry domain names and unrelated semantic-plane findings remain;
+new domains/modules/boundaries are registered without weakening a gate. The mixed
+reference-deletion-history publication barrier and broader fusion/field qualification
+obligations remain explicit in the typed handoff.
+
+## Live event publication now retains replayable decision inputs — 2026-12-01
+
+New native live incidents carry an acyclic explanation reference before their event
+revision is sealed. The retained metadata includes the actual two observations
+(including a prior-epoch window match), topology, available clock receipts, original
+match mechanism, historical score-calibration count tables, fusion query and complete
+fusion outcome. Strict replay reconstructs the tables, validates geometry and common
+causes, reruns fusion and its removal counterfactuals, and checks the producing event.
+A declared calibration generation alone cannot authorize a calibrated explanation.
+
+The daemon admits each complete epoch before writing, stages immutable metadata before
+publishing events, and rechecks object kind/hash, permanent deletion, owner identity and
+current privacy under the existing event publication gate. The shared allowance bounds
+repeated proof work and final reads; early per-ingest, frame and epoch accumulators
+also bound proof allocation before final admission; missing or failed proof publication invalidates
+the live window. Generic event publication refuses new explanation-bearing live events
+without the checked perception owner. Existing physical source retention policy is
+unchanged: this checkpoint retains analytic metadata, not new raw-GOP holds.
+A historical reference deletion record/completion (including a later object alias) or
+reserved deletion batch is a conservative publication barrier until the daemon gains
+explicit reference deletion-owner integration. Ordinary native FSPP retention, capture,
+unmatched privacy metadata and plain event publication continue; this barrier never
+treats unverified deletion authority as absence of deletion.
+
+**Verification boundary:** 26 focused regressions are authored across pure proof replay
+(11), shared privacy lineage (6), storage admission/faults (7) and actual supervisor
+cross-epoch/failure behavior (2). They have not executed on these bytes. The execution
+host became unavailable before formatting, native typechecking or tests could run.
+Static source review and independent Git blob/tree/integrity checks do not constitute
+native runtime qualification. Native H2 reader/CLI integration is a separate following
+checkpoint; broad calibrated-fusion and hydration beads remain open.
+
+## Native recordings now drive read-only camera localization — 2026-12-01
+
+`fss-file localize-native` connects an exact daemon media import and zero-based frame
+index to the existing twin/atlas camera localizer. The immutable native source owner
+supplies original JPEG, AVC or HEVC luma, including the verified retained predictor
+chain when needed. Current privacy masks exclude the full descriptor footprint and
+propagate through explicit raw-lens rectification. Source, exposure, decoder, mask,
+image interpretation, twin/atlas contents and complete candidate or abstention output
+are bound in a sealed native receipt. Host receive time stays host-monotonic.
+
+The operator command verifies pinned archives and exact site/source identity, runs
+alongside the recorder without opening a mutable deployment, and enforces read,
+decode, geometry, receipt/report and cooperative deadline limits. All computation
+and callbacks precede final source/deletion/privacy revalidation. Both output paths
+are preflighted as distinct absent external destinations before work, then exported
+as private create-new files. A runtime write failure remains an ordinary partial
+file failure, not a transactional two-file publication. The preview publishes no
+source, adopts no calibration and certifies no coverage. See
+`docs/NATIVE_TWIN_LOCALIZATION.md` for selection, raw-image options and commands.
+
+**Verification boundary:** eight real daemon-storage/operator regressions are authored
+for raw JPEG versus the actual decoder/solver, source and receipt determinism, owner-local
+geometry handles, descriptor privacy support, changed policy/deleted cached source,
+budgets/cancellation/wrong grids, live-writer CLI output, refused source and conflicting
+output destinations. Four CLI parser/export tests are authored. The existing actual
+reordered AVC/HEVC codec oracle now also compares original luma across whole/split
+chunks and checks all three decode bounds and cancellation. All fourteen changed Rust
+modules passed pinned syntax parsing; the focused new/edited modules were formatted,
+whitespace checks passed, and independent API/custody/export reviews found no remaining
+source blocker. Native typechecking and execution remain unestablished: the fresh-host
+locked offline daemon check reached `fss-core` but was killed in unchanged Asupersync
+0.5.0 after 122.455 seconds at 3,877,380 KiB peak child RSS, before daemon diagnostics.
+There is no new native runtime, hardware, multi-target or release qualification claim.
+
+## Native H3 reconstructs held video across chunk boundaries — 2026-12-01
+
+Native H3 footage and event queries now reconstruct AVC/HEVC predicted frames from
+verified predecessor publications. The requested frame keeps its original import,
+local index, source digest and receive timestamp. Earlier frames are decoder inputs;
+event output remains restricted to cited frames inside the current event interval.
+Every event dependency must have its own exact active canonical daemon source hold.
+Releasing a predecessor hold refuses event hydration even when its bytes survive.
+
+One pinned canonical replay indexes exact current declarations and numeric native
+publication order by sensor, stream, adapter kind/identity and generation. Deleted,
+retargeted, superseded, malformed or ambiguous boundaries cannot be skipped to find
+older surviving bytes. Every admitted predecessor passes the ordinary live catalog,
+metadata, source, logical-frame deletion and privacy checks under the original read
+owner. Final custody rehashes cover all dependencies. Masks still apply to luma and
+shared chroma before RGB, crop, resize and JPEG encoding.
+
+Reconstruction admits at most sixteen predecessor chunks and sixteen MiB of
+additional whole-chunk reads, with length checked before payload I/O. The existing
+sixty-four-access-unit, sixteen-MiB encoded-prefix and 128-MiPixel aggregate decode
+limits span the entire chain. Gaps, codec/source changes, discontinuities, missing
+configuration, skipped pictures and exhausted allowances refuse the complete result.
+Display reordering is resolved by the actual codec decode index.
+
+The v3 native H3 receipt binds an oldest-to-target chain of exact root descriptors,
+publication generations, imports, metadata, commit sequences, consumed frame ranges,
+logical digests and event hold proofs. The full dependency set appears in proof
+pointers and output pricing. Existing independent-frame v1 and same-chunk v2 bytes
+remain unchanged. CLI and MCP use the existing shared decoder and admission path.
+See `docs/NATIVE_VISUAL_HYDRATION.md` for behavior and limits.
+
+**Verification boundary:** twelve reference regressions are authored for real
+reordered AVC/HEVC split-versus-whole pixels and work, exact source spans, reset
+suffixes, global work ceilings, boundary corruption/gaps/cancellation, false resets,
+canonical alias precedence, numeric ordering and unavailable source barriers.
+Independent source/API review and pinned `nightly-2026-08-31` formatting/parsing pass.
+The actual locked native test build and a lower-memory metadata-only production
+check were both killed by signal 9 while compiling unchanged `fss-core`, before any
+changed source was checked. These new regressions are unexecuted; there is no new
+native compilation, runtime, hardware or release qualification claim. The earlier
+141 focused passes below qualify their original bytes only.
+
+Ten additional CLI integration regressions now exercise real AVC/HEVC recordings
+split into independently committed 2+2+1-frame chunks, comparing exact reconstructed
+RGB, JPEG output and decode work with one-chunk replay. They cover complete source
+and hold provenance, full and odd-coordinate shared-chroma privacy masks, crop and
+downscale, deleted/corrupt/retired/retargeted predecessors, final dependency rehash,
+exhausted shared read and response budgets, actual daemon event holds outside the
+event interval, released-hold refusal, and the unchanged MCP translator through the
+real CLI parser and shared hydration executor. Launcher/capability and H1-cursor
+refusals remain on that same path. The fixture publishes real native video adapter
+identities so the ordinary daemon retention closure supplies its predecessor holds.
+These bring the new regression count to twenty-two; all remain unexecuted under
+the compilation boundary above.
+
+## Native incidents have an explicit operator review path — 2026-12-01
+
+`fss-daemon event-review show|preview|commit` now operates on the native daemon's
+canonical event revisions. Operators can investigate, resolve or reject an incident
+with an exact approval and retained, source-labelled rationale. The predecessor's
+observations, models, probability, time, identity, lineage and tamper concerns remain
+unchanged; the new statement is `operator_asserted` and cannot become corroboration.
+The native provenance root and cognition successor publish atomically in one batch.
+Terminal reviewed incidents can subsequently use the existing separately approved
+`event-holds` release workflow. See `docs/NATIVE_EVENT_REVIEW.md` for commands.
+
+Admission verifies complete bounded native lineage and every prior review, and binds
+the approved statement to the canonical head, manifest, contract, principal, deployment
+path, physical publication/effect owners and exact effect-journal prefix. Unresolved
+effects block a new decision. Exact current retries return the original receipt without
+appending and permit unrelated later append-only activity. Prefix ancestry rejects
+same-inode journal rollback; missing/replaced custody, stale/conflicting approvals,
+expired/cancelled authority and restore-fenced mutation refuse. Reviews do not send
+alerts, change effects or release source holds. The offline CLI requires the recorder's
+existing exclusive owners and therefore runs with the daemon stopped.
+
+**Verification boundary:** six real-storage lifecycle/custody regressions, three CLI
+input/scope tests and two durable-journal prefix tests are authored. Two independent
+source audits and pinned formatting passed. The native compilation attempt and its
+single-compiler-thread retry both received SIGKILL in unchanged Asupersync before these
+sources. No new native daemon/reference typecheck or test execution is claimed, and
+FSS-087/FSS-231, hardware and multi-target qualification remain open. Previously
+retained native build receipts do not qualify this new feature.
+
+## Recorder bursts preserve every source and retention loss — 2026-12-01
+
+The native supervisor now publishes source gaps, health transitions and retention sheds
+in source-observation order instead of replacing earlier losses with the last loss of a
+poll burst. The queue remains bounded by the existing 128-poll camera budget. Source
+gaps cover the conservative hull of both adjacent host capture envelopes, including
+clock uncertainty; unrelated media PTS remains provenance rather than a host-time bound.
+Actual arrival time is recorded separately so uncertainty cannot invent a later arrival.
+Canonical loss receipts retain both source endpoints and continuity policy, and a frame
+that is itself shed still records its transport discontinuity. Later health, shed or
+disconnect observations prevent transient coverage recovery.
+
+**Verification boundary:** three new native recorder regressions cover repeated gaps
+through canonical rebuild, asymmetric clock uncertainty with inverted media PTS, and
+interleaved source gaps and oversized-frame sheds. Independent source review, pinned
+formatting and whitespace checks passed. The real native check, including the existing
+readiness/health/supervisor targets, was killed in unchanged Asupersync before reaching
+FSS sources, both with ordinary and single-threaded compiler settings. These new daemon
+tests remain unexecuted; no native daemon check, hardware field proof or completed NS-3
+bead is claimed.
+
+## Calibration admission binds the geometry actually checked — 2026-12-01
+
+The native monitor now retains an opaque binding to its exact frozen pose, complete
+intrinsics, image domain, geometry revision, source identities and computed disposition.
+Tracking and handoff admission refuse a changed camera or an edited/unbound report even
+when its calibration identifier is unchanged. Passing support must span the image using
+inliers themselves; peripheral outliers cannot turn clustered support into a pass.
+
+New retained observations identify this stricter rule as monitor policy v2. Historical
+v1 observations replay their original all-match-span rule and exact receipt bytes, keep
+their original policy visible, and remain unbound audit evidence. Unknown retained
+policies refuse before native decoding. The existing receipt/package wire layouts and
+deterministic work accounting remain unchanged. See
+`docs/RETAINED_CALIBRATION_MONITOR.md` for compatibility and admission boundaries.
+
+**Verification boundary:** all 14 focused native calibration gate, monitor and frontier
+handoff tests passed on `nightly-2026-08-31`. Pinned formatting and source review passed
+for the retained compatibility changes; their two new cold-replay/policy-refusal tests
+are authored but not yet executed. The broader twin suite did not complete under the
+available storage limit. No full reference, hardware or release qualification, and no
+completed FSS-091/FSS-097 bead, is claimed.
+
+
+## Explicit bounded outbox delivery through the native effect owner — 2026-12-01
+
+`fss-daemon alert outbox-preview|outbox-dispatch` now connects retained incident
+review work to one explicitly approved HTTPS destination. A page examines at most
+sixteen incidents in stable event-ID order, including withheld or already-attempted
+members. Exact continuation requires the original outbox head and an existing cursor;
+refused or completed entries are never replaced with unreviewed work.
+
+The immutable approval binds deployment, principal, contract, canonical head, physical
+effect owner, exact retained membership, every current native plan or explicit refusal,
+and the complete route. Mutable journal progress and process-local recovery flags are
+excluded so an identical interrupted page can resume. Each event retains its original
+operation identity and obligation in the existing effect journal. Any previously
+committed or terminal operation is skipped; a Prepared operation must still match its
+complete original proof. Fresh native source, privacy and policy validation runs again
+before each commitment. No second queue or batch journal is introduced.
+
+The CLI scopes alert grants to selected events and adapter grants to one destination.
+Canonical cancellation requests are refused before credential access, including an
+interrupted request whose journal still reports Prepared/Pending. Other selected
+candidates can proceed. Wrong approvals and pages with no ready entries avoid opening
+the vault. A finite monotonic operator deadline bounds sequential work; per-candidate
+refusals remain visible while shared custody loss, ambiguous appends, owner cancellation
+or expiry stops the remainder. Earlier outcomes survive later refusal and cleanup errors.
+Relay acceptance continues to be separate from delivery and acknowledgement. These are
+offline operator commands; an always-on notification service and acknowledgement-aware
+escalation remain open. See `docs/DAEMON_NATIVE_ALERTS.md` for route, approval, pagination
+and recovery commands.
+
+Real execution also corrected stale test premises: reconciliation scenarios publish a
+canonical Rejected/Hold successor to invalidate eligibility, and the supervisor fixture
+supplies two distinct source pixel fields so common-source fusion recognizes independent
+evidence. The cancellation test now corrupts an actual retained source byte while proving
+canonical event custody survives. Incoming decode-retention fixtures retain exact sensor
+identity despite sanitized-name collisions and explicitly publish the final buffered IDR
+before strict shutdown. Existing calibration manifest checks share the original private
+preflight helper; production policy, independence and shutdown guards are unchanged.
+
+**Verification boundary:** the actual pinned-nightly production library and binary
+compile with the locked native dependency graph. All twenty-one new batch regressions
+execute and pass: nine native batch-proof/custody tests, four retained-selection tests,
+five real CLI execution tests, two argument tests and one scoped-authority test.
+The native notification suite passes 105/105, including the ten incoming cancellation
+cases, real loopback HTTPS, lost acknowledgements, duplicate/location custody,
+source/privacy proof, canonical reconciliation and calibrated live inference into
+retained outbox revisions. The alert CLI suite passes 19/19, the existing calibration
+manifest regression 1/1, the calibrated-policy coverage matrix 6/6, and native codec
+decode-retention regressions 10/10: 141 distinct focused native passes. The later passes
+supersede earlier compilation blockers for these exact cancellation, calibrated-policy
+and decode-retention bytes; the earlier sections retain their original attempt records.
+CLI execution fixtures use missing signing secrets to stop before DNS/socket access.
+Two additional live-IPC tests were attempted and blocked by `bind_unix_socket:
+PermissionDenied / Operation not permitted`; they are explicitly excluded from the
+105-test rerun and remain unverified in this environment. No stub dependency, alternate
+runtime, dependency-graph change or external notification was used for these results.
+Broader release and physical-camera qualification remain open.
+
+## Native event holds and retention preserve codec predecessors — 2026-12-01
+
+Event evidence holds now include verified AVC/HEVC predecessor chunks back to a
+configured IDR boundary. Retention protects the source dependencies of surviving
+chunks and buffered P/B frames, and rechecks them at the irreversible preparation
+fence and interrupted-retirement recovery. Whole expired groups remain reclaimable.
+Capacity-authorized selections can expand through an unheld dependent group; age-only
+expiry never expands into younger footage. New native keyframes start fresh chunks
+while existing frame/byte limits still apply. No retained storage format changes.
+
+Verification uses exact sensor, stream, generation, codec and adapter identity,
+metadata and source digests, sequences and bounded reset syntax. Sanitized-name
+collisions and unrelated keyframes cannot discharge a surviving source dependency.
+Missing, discontinuous, corrupt or over-budget chains refuse the affected operation.
+Lazy scanning shares cumulative 256-chunk/256-MiB bounds within each proof stage.
+See `docs/NATIVE_MEDIA_DECODE_RETENTION.md` for reclamation rules and stage limits.
+
+**Verification boundary:** ten real-codec/retention regression functions are authored,
+independently reviewed and pinned-format checked. Native execution and production
+typechecking remain blocked by the unchanged Asupersync SIGKILL described below.
+H3/query cross-chunk prediction assembly is not implemented by source preservation;
+hardware, native runtime and release qualification remain open. No broad retention
+or codec bead is closed on the basis of these unexecuted tests.
+
+## Native unsent alerts can be cancelled with retained proof — 2026-12-01
+
+`fss-daemon alert cancel-preview|cancel` now settles an unsent `Prepared` operation
+and its pending obligation without a transport or vault grant. Approval binds the
+complete original preparation and authority, cancelling principal, deployment and
+contract identity, and both held physical storage owners. Current event eligibility
+is not reused. The bounded canonical request publishes root-last before the existing
+effect journal atomically records cancellation and the matching obligation proof.
+An interrupted request remains visibly Prepared/Pending; exact restart retries verify
+the original request and append no duplicate terminal transition. Committed or
+possibly dispatched attempts require reconciliation. Restored authority, replaced or
+relocated journal custody, conflicting requests and expired grants refuse mutation.
+
+Canonical status verifies delivery, acknowledgement and cancellation together at one
+complete retained cut. Human status exposes the retained cancellation request and
+exact retry approval. See `docs/NATIVE_ALERT_CANCELLATION.md` for the operator flow.
+
+**Verification boundary:** ten native cancellation fixture tests and three CLI
+argument/scope regressions are authored; source/API and independent lifecycle reviews
+and pinned `nightly-2026-08-31` rustfmt passed. Native test execution and the subsequent
+production-only `cargo check -p fss-daemon --lib --bins --locked --offline` both stopped
+when the host killed unchanged Asupersync compilation with SIGKILL, before new daemon
+diagnostics. The attempts were serial, with debug information and incremental builds
+disabled and `-Zthreads=1`. These new bytes are not natively typechecked, test-passed or
+release-qualified by the earlier build section below. No broad alert bead is closed.
+
+## Calibrated rejection respects effective coverage and fusion — 2026-12-01
+
+The calibrated unknown-presence policy normalizes inherited structural rejection
+after every fusion branch. Rejection requires admitted calibrated evidence, complete
+effective coverage and an explicit fusion `Reject`; otherwise the event remains
+Indeterminate with an explicit reason. Positive evidence, model receipts, likelihoods
+and the uncalibrated unit interval are preserved. Corrected decisions use immutable
+policy generation `fss.reference_calibrated_unknown_presence_policy.v2`; historical
+v1 generations remain readable. See `docs/CALIBRATED_POLICY_COVERAGE.md`.
+
+**Verification boundary:** six coverage/calibration/positive-evidence/deterministic-
+replay regressions are authored, independently source/API-reviewed and pinned-format
+checked. The native regression command stopped at the same unchanged Asupersync
+SIGKILL; no executed-test or field-detection qualification is claimed.
+
+## Native alert production build verified on the pinned toolchain — 2026-12-01
+
+The first complete native daemon compilation exposed private reference-module imports
+in alert authority, recovery discovery and supervisor notification capture, an owned
+string passed to the reconciliation slot parser, and three missing budget-error mappings
+in operator authority construction. These are corrected without changing the dependency
+graph, effect identities, storage formats or notification policy.
+
+**Verification boundary:** `cargo check -p fss-daemon --lib --bins --locked --offline
+-j 1 --config profile.dev.debug=0` passes with the repository-pinned
+`nightly-2026-08-31` toolchain, `CARGO_INCREMENTAL=0` and `RUSTFLAGS=-Zthreads=1`.
+This verifies the actual production library and binary against the locked native
+workspace, including Asupersync; it supersedes the earlier production compile blocker.
+The separate test-enabled dependency compilation was killed in `fss-reference` before
+daemon test diagnostics. No daemon test execution or broader release qualification is
+claimed by this build repair. Prior feature sections retain their original boundaries.
+
+## Native alerts retain delivery attestations and separate acknowledgement — 2026-12-01
+
+`fss-daemon alert reconcile-preview|reconcile` now closes the native historical
+delivery loop without sending another notification. Exact approval binds the original
+prepared effect and observed receipt, operation, statement, evidence digest, principal,
+deployment, contract, canonical head, and both held physical storage owners. Current
+event eligibility is not reused: resolved/corrected incidents, changed health or privacy,
+and unavailable source footage do not erase a historical delivery question.
+
+Delivered and not-delivered assertions share one immutable canonical slot. The record
+and its manifest are durable before the native authority root is appended, then the
+existing effect journal advances to Verified/Failed and retains the same proof on its
+terminal obligation. Committed crash recovery first records uncertainty bound to that
+exact published assertion; accepted and already-indeterminate attempts also reconcile.
+Interrupted publication or journal continuation resumes the original clock-free
+approval, while conflicting statements, principals, owners and outcomes refuse.
+
+Operator acknowledgement has a separate immutable slot and does not change the effect
+state, establish delivery or discharge an obligation. Every assertion retains explicit
+`operator_asserted` provenance; `provider_delivery_verified` remains false. Independent
+provider/read-receipt verification is not implemented. Canonical status verifies both
+slots against one complete retained cut and preserves the original relay observation.
+Journal-only fallback explicitly reports unknown canonical facts and a nonzero exit;
+generic terminal proof digests cannot substitute for native attestation custody.
+
+The CLI grants reconciliation authority only for the requested operation, with no
+transport or vault grants, and accepts a bounded owner-only statement file. Read-only
+history can be inspected by another authorized principal or at another deployment path.
+Mutation remains bound to the approved owners and contract and refuses restored
+authority. See `docs/DAEMON_NATIVE_ALERTS.md` for exact commands and recovery semantics.
+
+**Verification boundary:** seven new delivery/recovery regressions, eight canonical
+publication regressions and four CLI input/scope regressions are authored, independently
+source/API-reviewed and pinned-format checked; the existing real TLS loopback success
+case now continues through canonical operator reconciliation and corrupted-observation
+refusal. These daemon tests remain unexecuted. The strongest prior native daemon check
+was killed in unchanged Asupersync before reaching daemon sources (serial build, debug
+information disabled, one compiler thread); current memory is below that failed peak.
+The three held-ledger-owner tests passed separately. No native daemon typecheck,
+end-to-end qualification, provider delivery proof or completed FSS-085/FSS-086 bead is
+claimed. Automatic outbox dispatch, escalation and hardware/multi-target qualification
+remain open.
+
+## Native dispatch refuses relocated or replaced custody — 2026-12-01
+
+Native notification operation IDs keep their existing encoding, including the canonical
+deployment path digest. Before native preparation, dispatch now durably records one
+immutable custody binding inside the existing effect journal's hash chain, then
+publishes its matching bounded location sidecar. The binding names the canonical path
+and actual held physical journal pin. It creates no operation, effect receipt or
+obligation. Moving or hard-linking the same journal between roots, including returning
+to an old root with a stale sidecar, cannot create a second dispatch namespace. A
+byte-identical copy cannot reuse the original physical pin.
+
+Read-only admission runs before vault access. Durable binding runs inside fresh
+canonical authority validation, with exact Prepared-intent checking and live grants
+and attempt-budget checks before and after the custody write. Only empty or Prepared-only
+native history may bootstrap missing custody. Non-Prepared legacy history without a
+binding, orphan sidecars, missing postcommit sidecars, conflicts, corrupt records and
+unsupported physical identity refuse. An interrupted metadata-only binding can finish
+at its original location without inventing an effect. Status and reconciliation remain
+independent of dispatch-location admission and retain their own proof requirements.
+
+The distinct effect-journal record kind 5 has a fixed purpose and a 512-byte canonical
+payload ceiling. All durable open, inspection and replay paths validate its one immutable
+slot, preserve legacy receipts, and refuse duplicates, malformed records and later
+version downgrade. Exact writer retries append nothing and still check current physical
+ownership and the committed tail. Retained legacy webhook verification now validates the
+whole typed history before skipping this metadata; unknown records cannot hide after an
+earlier accepted observation. Older binaries refuse the new record kind, so this is not a
+backward-readable journal-format upgrade. No automatic relocation or legacy migration
+is provided; deleting history or custody files is not recovery.
+
+Reconciliation also rechecks elapsed live authority after history reads, immediately
+before canonical submission, and before journal continuation. The original monotonic
+clock pair covers work since entry without changing approval bytes; expired exact
+retries cannot publish or invoke the continuation.
+
+**Verification boundary:** eleven native location regressions, eight durable custody
+regressions and one retained-webhook compatibility regression, plus an elapsed-deadline publication
+regression, are authored, independently
+source/API-reviewed and pinned-format checked. They cover moved/hard-linked/copied
+journals, stale and orphan sidecars, metadata-only crash recovery, ambiguous append
+boundaries, exact retries, legacy receipt preservation, version barriers and unknown
+records. These twenty-one regressions remain unexecuted because the actual reference/daemon
+dependency closure includes unchanged Asupersync, whose compiler was killed before these
+sources. No substitute runtime, sliced-source harness or native pass is claimed.
+
+## Native reconciliation binds the held publication owner — 2026-12-01
+
+The native epoch ledger now exposes a physical identity derived from its already-open
+exclusive owner descriptor. The publication combiner returns that identity only while
+the regular owner path still names the held file. Identical copied bytes, a replaced
+or missing owner, and a symlink cannot substitute for that retained authority.
+Unsupported physical identity refuses rather than manufacturing a portable pin.
+
+This supplies the second storage-owner binding needed for exact native delivery
+reconciliation approval, alongside the existing effect-journal pin. Canonical history
+and current publication are still verified separately; a physical pin alone makes no
+semantic-history claim.
+
+**Verification boundary:** all three real native `native_owner_pin_contract` tests
+passed on the pinned toolchain, covering unchanged reopen, replacement with identical
+bytes, missing/symlinked owner refusal and the unsupported-platform contract. Source/API
+review and pinned formatting passed. The combiner forwarding API is source-reviewed;
+these component tests do not qualify the full daemon reconciliation path.
+
+## Native events have an explicitly approved HTTPS delivery path — 2026-12-01
+
+`fss-daemon alert preview|dispatch|status` now connects a current native v2 event to
+one signed, pinned HTTPS webhook attempt. The offline preview exposes the exact
+event, current canonical head, decision and contract basis, source/sensor references,
+normalized destination, TLS SPKI pin, vault secret handle, timeout, operation and
+obligation identities, and approval digest. Dispatch requires the exact approval
+before credential access and recomputes the full native proof under the existing
+publication/retention gate. Ordinary daemon regions gain no dispatch authority.
+
+Admission requires an exact Corroborated/PrepareAlert decision, complete canonical
+history and event lineage, domain-wide tamper checks, current and overlapping
+historical health checks, actual retained native source frames with active event-owned
+pins, and current source-bound model/cascade privacy derivatives. Restored authority,
+missing/pruned proof, released source protection, privacy drift and stale heads refuse.
+A clean recorder stop does not rewrite valid historical evidence as a health failure.
+
+The existing fixed effect journal is exclusively opened with bounded replay, and
+preparation/commitment are durable before dispatch. Its native-specific storage opener
+cannot initialize a journal erased after preflight. Same-event/same-endpoint duplicate
+identity survives route relabeling, equivalent URL spelling, key/pin/timeout rotation,
+operator changes and approval refresh. Committed, accepted, uncertain and terminal
+operations never automatically resend. Lost acknowledgements and post-write HTTP
+rejections preserve uncertainty; outcome-journal failures remain explicit refusals.
+
+Accepted requests retain a bounded canonical DNS/TLS/request/protocol observation
+before AdapterAccepted publication. Status verifies that retained observation after
+restart and remains usable after the source event becomes ineligible. Relay acceptance
+leaves its obligation pending; this version refuses unsupported Observed/Verified
+native states without a dedicated owner-attested reconciliation path. CLI results
+preserve operation identities and retained outcomes across post-attempt cleanup errors.
+The wire profile is references-v1 only. See `docs/DAEMON_NATIVE_ALERTS.md`.
+
+**Verification boundary:** 25 real native ledger integration tests passed for the
+complete-history and existing-only custody prerequisites. Eleven native authority,
+nine native delivery (including three real storage/TLS loopback cases), and four CLI
+parser/scope regressions are authored, independently source/API-reviewed and formatted,
+but remain unexecuted. Three bounded daemon builds stopped in unchanged Asupersync
+before reaching these sources: one timeout and two compiler SIGKILLs, including a
+serial shipping-library attempt with debug information disabled. No daemon native
+typecheck, end-to-end delivery pass, hardware or release qualification is claimed.
+
+This implements the explicit offline operator slice of FSS-085/FSS-086. Automatic
+outbox delivery, escalation and native independent delivery/human-ack reconciliation
+remain open. DNS and internal TLS reads use cooperative deadline checks/socket waits;
+a slow resolver or peer may hold the offline call beyond its nominal timeout, while
+late successful transport is refused before application write. Existing physical
+journal identity support is Unix-only and unsupported platforms refuse. No real
+external notification was sent during this implementation.
+
+## Existing effect custody cannot be silently initialized — 2026-12-01
+
+A new existing-only exclusive journal opener verifies and replays the exact locked
+regular file within an explicit byte ceiling. It refuses missing paths, symlinks,
+physical identity changes, incomplete tails, competing owners and oversized history.
+The returned recovery report comes from the writer's same descriptor, avoiding a
+second unbounded read or a path replacement between verification and replay.
+The durable effect layer exposes this opener for native dispatch without changing
+ordinary deployment initialization.
+
+**Verification boundary:** all three real native `existing_journal_contract` tests
+passed on the pinned toolchain with test debug information disabled. They exercise
+missing-file refusal without creation, exact size bounds, hard-link alias ownership,
+append/reopen, and symlink/incomplete-tail refusal without modifying source bytes.
+The durable effect wrapper passed source/API review; its broader dependency build
+has not completed. All 22 `exact_head_receipt_contract` tests also passed, including
+the complete canonical-history proof below. These component results do not qualify
+the native daemon alert integration or the complete release matrix.
+
+## Native alert admission can prove complete canonical history — 2026-12-01
+
+The epoch ledger and publication combiner now expose a bounded genesis-to-current-head
+proof. Native notification admission needs this complete history to account for older
+tamper and health invalidators that a latest-object projection cannot establish.
+The proof reuses the existing canonical receipt scanner, verifies genesis, every
+contiguous batch, the owner's index and the exact materialized publication head,
+and retains all returned batches within one cumulative epoch/record/byte allowance.
+
+Pruned prefixes, unresolved appends, corrupt history, publication poison and exceeded
+budgets refuse the whole proof. The selected-receipt limit remains unchanged; complete
+history can cover more than 256 batches only within its explicit proof budget.
+Three real-ledger regressions cover 257-batch traversal, exact and exhausted budgets,
+reopen, a pruned prefix despite a valid checkpoint, and an indeterminate append.
+The projection publication-poison regression also covers this API.
+
+**Verification boundary:** all 22 real native `exact_head_receipt_contract` tests
+passed on the pinned toolchain, including the three new complete-history regressions;
+source/API review and pinned formatting also passed. The projection publication-poison
+extension remains source-reviewed without native execution. This is the bounded
+evidence prerequisite for native FSS-085/FSS-086 dispatch, and does not itself authorize
+a notification or qualify the full alert delivery requirement.
+
+## Terminal incident footage holds have an explicit native release path — 2026-11-30
+
+`fss-daemon event-holds preview|release` now exposes complete, explicitly approved
+release of the native recording pins owned by one Resolved or Rejected incident.
+The storage API proves original pin provenance and current canonical generations,
+binds approval to deployment/root/principal/event/head/closure, and atomically commits
+only that incident's active releases. Stale approval, unresolved events, incomplete
+proofs and scope/cancellation failures refuse. Fresh empty closures append no history.
+Other incident/operator holds, repair obligations and catalog references remain intact.
+
+The offline command defers existing footage retirements while opening storage, so
+preview and release delete no source bytes. Ordinary retention maintenance remains
+responsible for any later eligible reclamation. Canonical receipts survive projection
+or postcommit cleanup failure, with explicit recovery-required output. Native pin
+creation also refuses hold-ID collisions instead of overwriting unrelated protection.
+See `docs/DAEMON_EVENT_HOLD_RELEASE.md` for commands and result semantics.
+
+Real-storage and CLI regressions are authored and source/API review is complete.
+Native execution remains unverified on the current host, which killed bounded core
+compilation attempts and lost its Rust tool cache. Earlier component passes do not
+qualify these new paths; no release or reclamation claim is inferred from source review.
+
+## Damaged incidents no longer starve notification recovery — 2026-11-30
+
+Bounded notification discovery now distinguishes a refused incident from a failed
+shared authority/storage boundary. Missing or corrupt event metadata and unverifiable
+lineage are recorded as per-head refusals; later healthy incidents still reach durable
+review. Cancellation, authority loss, unknown errors, shared anchor drift and owner
+failures continue to refuse the entire page. No unverified head becomes a candidate.
+
+The supervisor advances its traversal only after healthy observations are durable,
+retains its last completed watermark across every refused sweep, and retries failed
+heads on a fresh sweep. The refusal stays visible until a complete clean traversal.
+This removes starvation without losing failed incidents or overstating recovery.
+Regression cases cover first-head damage, later independent incidents, repeated failed
+sweeps, repair, withheld successors and cancellation. Source/API review completed;
+native execution remains unverified after the current host killed two bounded core
+compilation attempts and subsequently lost its tool cache. Earlier component passes
+do not qualify these changed recovery paths.
+
+## Live notification review reaches the complete retained backlog — 2026-11-30
+
+`fss-daemon notification-outbox --live` now queries the running daemon through its
+existing owner-authenticated, capability-scoped local IPC service. Operators can
+traverse all retained incidents in pages of 1–256 entries while recording and exclusive
+journal custody continue. Responses preserve first/latest event references, original
+commit roots, global review counts, canonical recovery progress and explicit absence
+of dispatch authority. Every continuation requires the exact prior journal head and
+event-ID cursor; changed heads require a fresh first page. Offline inspection remains
+explicitly separate, and live failures never silently reopen physical custody.
+
+The owner shares immutable bounded snapshots, reuses unchanged indices and copies
+only the requested page. Poisoned or quarantined custody replaces any healthy cached
+page with a refusal, including when a later tick step fails. Snapshot publication binds
+the actual storage root independently of an optional IPC socket root override. Strict
+wire and client validation reject inconsistent counts, scope, ordering and response IDs.
+Existing wire tags retain their bytes; unsupported handlers default to refusal.
+
+**Verification boundary:** pinned native component builds pass 13 real outbox tests,
+eight new canonical notification wire tests, seven existing wire compatibility tests,
+and two exact production page-selection tests over real disk-backed custody, including
+257-incident traversal. Seven live-view regressions, client response tests and CLI
+tests are authored. The final root-binding field and parser/renderer additions postdate
+the native runs; a host interruption removed the native tool cache before their final
+rerun. Five client, four parser and one renderer test remain unexecuted. The actual
+asynchronous socket/supervisor integration tests and
+full daemon type check remain unexecuted after the earlier unchanged Asupersync compiler
+SIGKILL. Component passes do not supply daemon or release qualification. This extends
+the FSS-085/FSS-086 review path without granting route approval or automatic delivery.
+See [durable notification review](docs/DAEMON_NOTIFICATION_OUTBOX.md).
+
+## Notification custody failures preserve camera recording — 2026-11-30
+
+Notification-outbox open/create failures now quarantine review work while the daemon
+continues starting cameras and retaining source recordings. The original custody error
+remains available to inspection and recovery. No failed owner is recreated or reopened
+during that process, including after an operator repairs files or releases a competing
+lock. A cold restart can recover the repaired backlog. Status distinguishes ready,
+poisoned and quarantined custody, and unavailable counts are null rather than zero.
+
+Four filesystem/synthetic-camera integration regressions cover corrupt bootstrap,
+missing journal or pins, competing ownership and invalid initial paths, including
+continued frame/GOP retention and recovery only after restart. Pinned formatting and
+independent source/API review passed; these supervisor tests remain unexecuted. The
+original 11 durable-outbox tests now pass in a native component build using actual
+core, journal, spool and file-custody sources. Full daemon compilation still lacks a
+passing result after the earlier unchanged Asupersync compiler SIGKILL. This section
+supersedes the earlier startup-refusal limitation; it grants no delivery authority.
+
+## Committed incidents reach a durable notification review backlog — 2026-11-30
+
+The daemon retains notification review references only after successful canonical
+event publication, with the exact event revision, decision, original commit roots
+and stable incident identity. Later policy-withheld and terminal revisions update
+the same entry; exact publication/recovery retries append nothing. The bounded
+journal and independent local pin custody refuse conflicts, corrupt/missing history,
+scope changes and ambiguous writes. No retained entry grants delivery authority.
+
+Startup and normal ticks recover missed handoffs through one current event head per
+step. Unknown or changed heads use the existing complete canonical admission; exact
+already-retained references skip repeat proof work without claiming fresh validity.
+Recovery captures its watermark at the start of each event-ID sweep, preventing a
+mid-sweep update behind the cursor from being lost. Refusals preserve recovery
+progress and appear in tick/daemon telemetry without reordering canonical deltas.
+Runtime notification failures leave successful publication and source capture intact;
+invalid preexisting outbox custody still refuses startup before camera connection.
+
+The offline `fss-daemon notification-outbox` command exposes retained first/latest
+references, review-required counts and explicit absence of dispatch authority.
+Recovery covers current heads, not every historical eligible revision. Fixed capacity
+and unverifiable heads can block further recovery and remain visible. Automatic
+notification dispatch, route approval, provider reconciliation and acknowledgements
+remain separate work. See [durable notification review](docs/DAEMON_NOTIFICATION_OUTBOX.md).
+This advances `fss-x4a.16.5` and `fss-x4a.16.6` without closing their broader requirements.
+
+**Verification boundary:** 27 focused outbox, canonical-discovery and supervisor
+regressions are authored, including file custody, original commit roots, exact retry,
+policy withdrawal, crash-gap recovery, mid-sweep changes, corruption and source
+continuity and ordered IPC announcements. A real executable-RGB-model regression
+compares uncalibrated and measured-profile supervisor ticks, exact publication
+bindings, continuing incident updates and cold outbox recovery. Independent source/API
+review caught and removed a refusal broadcast that could reorder canonical announcements.
+Changed Rust sources passed pinned nightly-2026-08-31 parsing/formatting checks and
+locked dependency fetching completed. Both the bounded daemon test build and a lighter
+`cargo check --tests` stopped when rustc was externally SIGKILLed compiling unchanged
+Asupersync 0.5.0, before daemon source diagnostics or test execution. The watchdog did
+not fire and the kill cause is unconfirmed. Native type checking and all 27 new tests
+remain unverified; queued push CI does not supply a passing receipt or release qualification.
+
+## Evidence handling in cross-camera events, retained footage and storage sweeps — 2026-11-29
+
+Live corroboration holds observations that share a source digest. Bidirectional transit uses
+capture intervals to establish direction, and homography matches use a stable observation
+order. A simultaneous point sample cannot establish direction in a two-way corridor.
+The retained footage query now identifies current event revisions that explicitly cite a
+capsule on the returned page, including the relation of each evidence edge. On a page with
+more than 64 links, the response marks the entire link list unknown and retains the footage
+handles and their continuation. The decision digest binds whether the list was complete.
+Retained raw-media admission requires the reserved privacy object
+to have a valid authority-plane generation history in ledger order.
+
+A requested storage scrub now retains its operation across budgeted maintenance ticks until
+the sweep finishes or observes an empty inventory. Later requests wait for a fresh sweep.
+Interrupted owners remain identifiable for reconciliation. The receipt distinguishes a clean
+complete inventory from drift, an empty inventory and verification failures.
+
+On pinned nightly-2026-08-31, nine live-corroboration module tests and seven contract tests
+passed in a component build using the actual matching implementation. An independent interval
+calculation checked 59,584 timing and order combinations. Six isolated mask-history tests
+passed against real evidence batches. Two native footage-query tests ran the production
+result module with an in-memory snapshot, including the 64/65-link boundary. Five scrub
+ownership tests passed with simulated storage reports and journal failures.
+
+The locked daemon type check stopped in the unchanged Asupersync 0.5.0 dependency with
+SIGKILL. The component checks do not qualify daemon restart, deployment I/O or the full
+CLI path. The repository-wide manifest audit also reports existing discrepancies outside
+these changes.
+
+## Canonical privacy authority reaches live daemon perception — 2026-11-29
+
+Ordinary perception and explicit retained-frame probes now resolve the existing
+canonical per-sensor privacy declarations from one immutable projection snapshot.
+Missing declarations produce an explicit NoPolicy binding; missing, corrupt, deleted,
+oversized, cross-sensor or resolution-mismatched policy custody refuses analytics.
+One bounded read allowance covers admission and the final custody reread, and the
+existing forwarding/retention gate checks exact policy generations again at publication.
+
+Declared regions are masked in copied luma or RGB inputs before motion baselines and
+model inference. Detector proposals touching masked pixel support are excluded before
+native tracking, and unsupported synthetic hints cannot bypass an active policy.
+Policy changes clear affected baselines, local associations and matching observations,
+including cameras absent from the current frame batch, while retaining independent
+clock evidence and stale-source watermarks. The concurrent live-tracking and isolated
+probe implementation is preserved; probes do not enter live corroboration.
+
+Canonical frame and epoch proofs bind the original source, exact policy generation
+and masked input. Model and cascade lineage objects are retained for every masked
+epoch, even when no current event exists, so later cross-camera events cannot name
+unretained privacy provenance. Any admission, proof-retention or publication failure
+invalidates cached privacy observations. Nonempty proof writes honor pinned capacity.
+The projection boundary accepts privacy authority only with its exact family,
+Authority plane and PrivacyMask payload, including legacy-resolved inputs.
+
+A declared mask conservatively prevents a whole-primary-zone Covered claim because
+the named zone lacks geometry proving disjointness. Privacy refusals publish
+NotObservable while preserving physical camera liveness, real gaps and health
+conflicts; repeated refusals reassert coverage after fresh unmasked source updates.
+Capture custody continues on privacy refusals, and tick reports and health deltas
+expose the refusal. Original encoded footage remains the immutable source.
+
+**Verification boundary:** regression suites cover actual masked model inputs, motion,
+tracking and generation resets; real canonical policy custody, restart, corruption,
+deletion, read allowances and pinned capacity; supervisor admission, retained proofs
+and refusal recovery; and wrong-plane/family projection rejection before ledger append.
+Final changed Rust sources passed pinned nightly-2026-08-31 rustfmt parsing/formatting
+and reconstructed-byte SHA-256 checks. Native compilation and execution of these tests
+remain unverified after the shared-disk floor stopped the bounded build before project
+code. No additional build was started while free disk stayed below that floor.
+This advances INV-017/INV-072 live enforcement without claiming full privacy or
+cross-platform release qualification.
+
+## Retained native events expose privacy-screened camera images — 2026-11-29
+
+The existing H3 event request can now discover native daemon footage from the exact
+current event revision and active canonical source pins. It preserves the complete
+event witness, distinguishes that witness from its FSPP index digest, and verifies
+the current event object and hold declarations through the native canonical reducer.
+Each source must pass current import, catalog generation, permanent deletion, exact
+frame integrity and privacy checks. Raw-frame or whole-chunk citations select only
+frames inside the event interval and attributed camera scope.
+
+A bounded request can show several camera imports: default selection gives each
+matching import a frame before repeating one, under the existing global four-frame
+limit. Numeric frame indices refuse an ambiguous multi-import event; an exact
+import target remains available. Each derivative keeps its own actual import, frame
+position, stream/generation, source digest, native decoder and current mask receipt.
+No SensorCapsule is fabricated.
+
+The same immutable owner retains all source obligations. The complete event payload
+is explicitly read and enrolled alongside media and metadata, so corruption or
+deletion of that payload cannot evade final verification behind an intact index.
+All opened candidate media, including sources omitted by the output cap, are charged
+and rehashed before release. H3 prices actual native read bytes after final custody
+and context-only session revalidation. Launcher/capability gates and pre-crop masking
+remain mandatory for every selected camera.
+
+**Verification boundary:** nine selector/citation regressions and eight additional
+real daemon-to-visual regressions are authored, alongside the two earlier event-reader
+regressions. Coverage includes multi-camera masking, exact revision/gates, ambiguous
+indices, deleted contributing imports, logical-frame and complete event deletion,
+post-decode event corruption at a caller callback, no-write reads, and discovery/final
+read accounting. These native tests have not run: the pinned Asupersync compile was
+SIGKILLed and the execution host became unavailable. Independent source/API review
+found and fixed the missing complete-event final-readback obligation. Recovered
+blobs and changed-file manifest hashes were verified through GitHub. Full integration
+and release qualification remain pending.
+
+The next substantive gaps identified in this session remain manifest admission of
+measured detector-bound calibration, continuing incident revisions with a bounded
+daemon notification outbox, and requested scrubs that retain ownership through a
+complete bounded sweep. Partial scrub work was excluded from these commits.
+
+This native path requires active source pins, currently produced for corroborated
+events. Unpinned native candidates, dependent inter-picture decode, durable H2/H3
+disclosure/session charging and broad H0–H4 qualification remain open. See
+[native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md). This advances
+`fss-x4a.5.34` and `fss-x4a.30.3.28` without closing those broad requirements.
+
+## Repair obligations preserve source custody through retention — 2026-11-29
+
+Unresolved canonical storage diagnoses now protect their exact media or import-metadata
+closure from retention. Unattributed findings protect closures in the diagnosed pack;
+every diagnosed pack is excluded from fresh and resumed physical compaction. Healthy
+unrelated footage remains eligible for normal eviction. Existing camera quota and
+retention forecasts account for the actual obligation pins.
+
+Reopen reconstructs custody from the exact canonical diagnosis object, retained batch,
+obligation payload and typed witness. Site, object, operation and predicate bindings
+must agree. Projection aliases cannot authorize release. Pending, indeterminate, failed
+and cancelled repairs remain protected; only an explicitly verified resolution with
+a proof digest releases custody. A later clean scrub does not settle the diagnosis.
+Interrupted retirement replay checks these protections before creating an irreversible
+object tombstone.
+
+Recovery bounds identities, canonical proof work and metadata reads. Incomplete scrub
+publication fences retention across all publication waves; new forwarded diagnoses
+require verified reopen before the owner resumes retention. Cached typed scopes omit
+diagnostic prose, which remains in the immutable witness.
+
+**Verification boundary:** eight focused regressions were authored for exact-object
+and pack scope, shared packs, restart/rebuild, clean sweeps, terminal repair states,
+camera quota accounting, aliased authority, interrupted retirement and invalid witnesses.
+All 11 final changed Rust files passed parsing/formatting with pinned
+nightly-2026-08-31 rustfmt and their reconstructed bytes were checked with SHA-256.
+Native tests and type checking remain unverified: the resource-bounded daemon check
+stopped in unchanged proc-macro2 before project code when shared disk crossed its
+2 GiB floor. The host subsequently disconnected and returned with less than 400 MiB
+free, so no further build was started. This adds custody protection, not an automatic
+repair executor or a release-qualification claim.
+
+## Native live tracking and isolated retained-frame probes — 2026-11-29
+
+The daemon now associates real detector outputs across frames using the existing
+checked native tracker and its exact input-to-track assignment witnesses. Track IDs
+are local associations, remain stable across consecutive observations, and never
+replace the original detection bounds, score, class, source digest or model receipt.
+Coasting predictions do not become source observations.
+
+Association is bounded to 128 active tracks/detections per camera across all classes.
+Each frame prepares tracking and corroboration together; refusal leaves prior
+associations, clock state, matching window and ID allocation unchanged. Source or
+model changes, geometry/zone changes, sequence gaps, clock regressions/steps, health
+exclusion and long source gaps retire continuity. Generation changes reset clock
+estimation; genuine raw clock reversals retain their anomalies while removing old
+matchable observations. Canonical StreamId validation now agrees across tracking
+and live observation admission.
+
+Forced probes run a temporary cascade with the existing masks, quotas and resident
+model pool. They produce source-bound inference receipts without advancing live
+motion, sentinel cadence, tracking, clock samples or corroboration. Stale/conflicting
+live source inputs and mixed-generation epochs refuse before Stage-1 mutation;
+the native model pool's existing duplicate-input preflight remains authoritative.
+
+Camera-start admission also reserves journal room for its original-owner outcome,
+preventing near-capacity dispatch from consuming the space needed to retain the
+result. Connected, already-connected, pending and unavailable outcomes retain inert
+retry/restart semantics.
+
+**Verification boundary:** 44 actual-source component tests passed before the host
+outage: 10 new daemon tracking composition tests and 34 existing native tracker tests,
+linked against the real compiled fss-core. The subsequent factored source-admission
+guard and canonical stream-ID alignment were independently source-reviewed but not
+recompiled. The final source includes 11 tracking component tests, 10 perception
+integration tests and two new camera-start journal tests; the integration tests and
+the added long-ID case remain unexecuted. Recovered GitHub blobs were read back
+byte-for-byte and checked against their manifest hashes. Full daemon compilation
+remains blocked by the unchanged Asupersync compiler SIGKILL and execution-host loss.
+
+IDs are unique within one PerceptionEngine lifetime; restart-persistent allocation,
+incident revision coalescing, measured detector-calibration deployment and automatic
+notification handoff remain separate open work. This advances the live tracking
+portion of `fss-x4a.15.2` without claiming that broader bead is complete.
+
+## Native daemon event views preserve the complete committed revision — 2026-11-29
+
+Cold orientation, explanation and evidence hydration now read the complete native
+event revision named by the canonical FSPP index. Previously this path reconstructed
+a summary with empty evidence and model receipts, discarded uncertainty and tracks,
+and invented probability bounds. The reader now preserves the original event and
+verifies its revision witness, generation, identity, state, kind, interval, zones and
+supersession against the index. Missing source custody or contradictory metadata
+refuses the read. Migrated plain canonical payloads and legacy manifest roots remain
+supported.
+
+The core revision-byte encoder/decoder shares the exact existing domain-separated
+digest contract with daemon storage. It checks both domain labels, complete canonical
+encoding, trailing bytes and event invariants. Native event roots now name their actual
+source revision rather than the FSPP wrapper.
+
+**Verification boundary:** the real dependency-free `fss-core` library compiled on
+the pinned nightly. Five exact-source tests linked against that library passed
+(three new revision-custody regressions and two existing corroboration checks).
+Two real daemon publication/immutable-read regressions are authored; they have not
+run. The one-job, no-debug, nonincremental daemon check was killed by SIGKILL while
+compiling unchanged `asupersync 0.5.0`, before reaching daemon code. The execution
+host subsequently became unavailable; the complete patch was recovered through
+GitHub from the inspected source. Full native and release qualification remain open.
+
+## Canonical repair debt reaches agent deployment views — 2026-11-28
+
+Cold deployment reads now merge canonical obligation records with the requested
+effect-journal prefix. Existing orientation, status, attention and explanation
+views can therefore expose storage repair debt after restart. Historical reads
+use only their requested committed prefixes; missing effect history preserves
+known canonical debt while leaving additional effects and obligations unknown.
+
+Every obligation revision is rehashed and decoded under the existing cancellation
+and metadata allowance, with additional finite identity, revision and byte bounds.
+Object, obligation, operation and terminal-predicate bindings cannot change across
+generations. Exact mirrors deduplicate; conflicting histories, unavailable payloads,
+terminal-state changes or replacement terminal proofs explicitly refuse the read.
+Native FSPP and legacy obligation encodings are supported without a new transport
+or receipt vocabulary.
+
+**Verification boundary:** six reader regressions are authored against real
+committed deployment histories. Independent source/API review, pinned nightly
+format checks for the six bridge files and three new daemon files, and changed
+range checks passed. Native integration tests have not run: earlier pinned builds
+were SIGKILLed in unchanged dependencies, and the recovered host's daemon check
+was deliberately stopped while unchanged `asupersync` consumed most available
+memory. A separate unchanged `fss-core` build passed, but does not qualify these
+features. Full feature and release qualification remain pending.
+See [storage integrity obligations](docs/STORAGE_INTEGRITY_OBLIGATIONS.md).
+
+
+## H2/H3 enforce admitted sessions and actual descriptor pins — 2026-11-28
+
+The bounded analytic and visual hydration paths now admit every supplied session
+through its native read-only owner before trusting its capabilities. Admission checks
+the principal, lifetime, current read grants, workspace, journal and independent ROOT
+pin. Explicit grants cannot resurrect an inadmissible supplied session. Optional
+generation and complete current-anchor preconditions are enforced.
+
+Event descriptor pins are reconstructed by the actual H0 compiler using the admitted
+session expiry and exact retained revision. A mismatched pin refuses before selected
+provenance or media access. Import descriptor pins explicitly refuse because no native
+H0 import descriptor contract exists. Direct import hydration with explicit operator
+grants and no session remains supported.
+
+Final session observation follows source closure without another caller callback.
+It binds the full session, workspace revision, journal tip and actual retained ROOT
+pin, including changes between valid ancestor pins. Newly incomplete authority or
+effect tails withhold the answer. Journal and ROOT reads share the source owner's
+cumulative allowance, checked before I/O, with failed owners permanently invalidated.
+
+**Verification boundary:** 17 focused regressions are authored and independently
+source/API reviewed. The CLI/MCP contract uses a real evidence-clock session and H0
+delivery, with a separate runtime-session refusal/no-write case. Native compilation,
+test execution and pinned formatting remain unverified after execution-host resource
+failures. Runtime-only sessions that this read-only evidence-clock owner cannot admit
+refuse explicitly. This validates preconditions for the separate bounded H2/H3 profile;
+native descriptor expansion, durable disclosure receipts, lifetime session-token
+charging and full runtime-session integration remain open. See
+[hydration descriptor binding](docs/HYDRATION_DESCRIPTOR_BINDING.md). This advances
+`fss-x4a.5.34` and `fss-x4a.30.3.28` / INV-086 without closing those broad beads.
+
+## Native hydration refuses deleted logical frame members — 2026-11-28
+
+Native visual hydration now checks the selected FSMC member's encoded-frame
+digest against canonical and permanent object-deletion authority before frame
+verification or decoding. Checking only the containing chunk was insufficient:
+a chunk could survive after one of its logical frames was tombstoned. Repeated
+positions containing the same deleted bytes are both refused. Existing final
+catalog revalidation also detects tombstones added during processing.
+
+**Verification boundary:** the narrow fix and one new repeated-frame/no-mutation
+regression passed independent source/API review and exact blob/manifest checks.
+Pinned nightly syntax parsing subsequently passed for the three changed native
+files. The regression first asserts successful hydration of both frame positions,
+then verifies deletion refusals without storage mutation. Native test execution and
+format compliance remain unverified; no native or release qualification is claimed.
+The independently published native hydration feature and its current receipt
+encodings are preserved.
+See [native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md).
+
+## Scrub failures retain canonical repair obligations — 2026-11-28
+
+Daemon maintenance now performs its bounded integrity observation before retention
+or compaction can fail on a missing or corrupt sealed pack. Each distinct finding
+creates a Pending canonical repair obligation and a self-contained diagnosis
+witness. Stable identities bind site, pack, offset, failure kind and optional
+object digest; repeated observations deduplicate across ticks, restart and
+projection rebuild. A later clean scan does not resolve repair debt or supply a
+repair proof.
+
+Publication uses bounded groups of at most 128 findings, persists each group
+through the existing commit combiner, and propagates admission/publication errors.
+The detected IPC failure is visible before publication is attempted. The doctor
+receipt retains the pre-maintenance historical anchor. A finished frozen cohort
+with unverified newly sealed packs remains Running rather than Completed.
+
+**Verification boundary:** independent source/API review and exact blob/manifest
+hash checks completed. Five repair-debt regressions and one live-sealing IPC
+regression are authored against real storage. Pinned nightly format checks now
+pass for the three new daemon files. Native tests remain unrun after pinned Cargo
+attempts were killed in unchanged dependencies and the recovered host's next
+daemon check was stopped to avoid another memory outage. Existing maintenance
+errors remain errors after diagnosis, and this change does not implement automatic
+repair, global retention quarantine or physical-media qualification.
+See [storage integrity obligations](docs/STORAGE_INTEGRITY_OBLIGATIONS.md).
+
+## Native recorded footage supports privacy-screened H3 viewing — 2026-11-28
+
+The existing H3 visual hydrator can now read an exact native daemon import and
+selected FSMC frame indices, producing bounded JPEG derivatives with the required
+launcher grant and capability. It verifies canonical FSPP import visibility, the
+current object revision, live GOP catalog generation, permanent deletion history,
+complete source chunk and exact frame bytes. The native privacy wrapper is resolved
+before decoding and masking precedes crop, resize and encoding.
+
+Canonical projection replay owns deletion aliases, including named deletion,
+reimport and subsequent deletion of an older object alias. Native provenance names
+the actual root, import, chunk, stream generation, sequence, host-monotonic timestamp
+and original encoded bytes. Native frame receipts use their own registered domain;
+they never invent a SensorCapsule. Legacy file-import receipt bytes remain unchanged.
+
+Final source, catalog, deletion and ledger revalidation precede release. The last
+caller callback occurs before the final authority observation, preventing a callback
+from inserting a new privacy declaration after the observed head was captured.
+Supported native frames are JPEG and self-contained AVC IDR / HEVC IRAP with in-band
+configuration. Inter-predicted frames, ambiguous custody, mixed unsupported metadata
+and unavailable source refuse.
+
+**Verification boundary:** 15 focused native daemon/codec/privacy/deletion regressions
+are authored and independently source/API reviewed, including the final-callback
+privacy race and conservative video-chroma masking. Native compilation, test execution and pinned formatting remain
+unverified after compiler SIGKILL and repeated execution-host failures. Native source
+reads use the existing cumulative allowance; pre-existing broad v2 cold metadata
+scans are not newly claimed as fully accounted work. Direct native import targets
+are supported; event source discovery remains the existing capsule/file path.
+Native H0 descriptor pins are explicitly refused because no native import descriptor
+contract exists. See [native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md).
+This advances `fss-x4a.5.34` and `fss-x4a.30.3.28` / INV-086 without closing the
+broader semantic-hydration or release qualification work.
+
+## Streaming scrubber makes bounded progress over real pack sizes — 2026-11-28
+
+Background scrubbing now resumes inside physical record headers, payloads, CRCs and
+footer fields. A record larger than one tick's allowance no longer stalls a sweep.
+Each requested read is charged before I/O, including failed reads; footer validation
+and the whole-pack hash share the sequential byte budget instead of rereading the
+pack outside it. Exact footer entries must form the canonical physical inventory.
+
+A sweep preserves its first defect across later passes, so a later healthy pack
+cannot erase an earlier failure. File identity and metadata are checked across
+continuations and against the final pathname; changed inventory forces degraded
+coverage. Cancellation is checked during streaming and after final observations.
+The existing report v1 bytes remain unchanged. New `last_pass_work()` accounting
+separates actual attempted work from integrity checks completed in that pass.
+
+**Verification boundary:** focused streaming, corruption, cancellation, file replacement
+and inventory-drift regressions are authored and independently source/API reviewed.
+Native execution and pinned formatting remain unverified: the build host killed the
+pinned compiler in unchanged `nix`, reset, and subsequently exhausted shared disk.
+No test pass or release qualification is claimed for these new source bytes. This
+advances WP-070 / `fss-x4a.13`; archive repair, replication and field qualification
+remain open. See [streaming scrubber](docs/PACK_STREAMING_SCRUBBER.md).
+
+## Camera stop verifies acquisition closure and retains the final GOP — 2026-11-28
+
+The original local camera-stop executor now checks that the driver has no active
+session, drains sensor work and the admitted bounded source ring, publishes its final
+partial GOP, and observes canonical offline liveness before retaining a successful
+historical outcome. The receipt binds stream generation, already-stopped status,
+liveness digest and commit sequence to the original observation anchor. A disconnect
+that returns with a live session cannot publish success. Partial failures remain
+indeterminate, and unavailable cameras produce a known unsuccessful outcome.
+
+Admission reserves the extra durable receipt before the effect can start. Exact keyed
+retries and restart recovery replay that original observation without stopping a
+reopened camera. A new stop of an already stopped camera settles pending source without
+adding another coverage gap. Existing IPC/journal bytes stay unchanged; new outcome
+postcondition tags are additive. This advances `fss-x4a.30.1.7` / INV-007; it does not
+claim camera power control, daemon-wide shutdown verification, other control-family
+postconditions, physical-camera validation or release qualification.
+
+**Verification boundary:** focused IPC and daemon fault/restart/source-tail regressions
+are authored. The revised outcome schema passed the repository schema validator and
+changed-range checks passed. The first pinned native build was killed in unchanged
+`nix` before reaching these changes; native verification is pending restoration of
+the resource-constrained execution host. See [control retries](docs/daemon_control_retries.md)
+for exact scope and compatibility.
+
+## Catalog replay rejects invalid lifecycle transitions — 2026-11-28
+
+Catalog recovery now enforces writer lifecycle constraints: publication cannot reuse
+or resurrect a root identifier, supersession requires a live predecessor and unused
+successor, and tombstones require an existing non-tombstoned root and SHA-256 reason.
+Snapshot decoding bounds declared counts by available bytes and rejects duplicate
+root identifiers. A new pure read-only catalog/deletion decoder observes caller-bounded
+complete inputs without writer creation, recovery writes or torn-tail truncation.
+Callers retain responsibility for I/O budgets, canonical authority and final revalidation.
+
+**Verification boundary:** 16 component tests passed against the authored production
+catalog/writer/decoder changes before the execution outage, including the three
+repository contracts and corruption/lifecycle cases. The recovered source patch was
+reviewed through GitHub, but native formatting, Cargo and integration could not be
+rerun. Pinned builds were SIGKILLed in unchanged asupersync before changed native APIs.
+See [catalog observation](docs/CATALOG_CUSTODY_OBSERVATION.md) for exact scope and
+[continuation notes](docs/SESSION_CONTINUATION_2026-11-28.md) for the outage history
+and subsequent recovery of the streaming scrubber and native H3 work documented above.
+
+## Snapshot controls verify exact retained source — 2026-11-28
+
+The original `snapshot_camera` executor now carries its selected immutable buffered
+frame through the normal ingestion cursor, GOP publication, canonical import proof
+and verified disk readback. A complete match produces the existing typed
+`snapshot_retained` outcome with the source generation/sequence, exact encoded
+length/digest, chunk and metadata digests, frame index, original import sequence and
+canonical observation anchor. This connects the previously landed IPC receipt to
+its live producer. It proves historical encoded-source custody, not a new device
+exposure or a future retention hold.
+
+Readback checks the current canonical object revision, live GOP descriptor, retained
+metadata, complete media chunk and the selected frame's actual bytes, flags and
+timestamp. Repeated identical images cannot substitute another sequence. The catalog
+fence prevents retirement/replacement during verification, while the daemon retention
+gate excludes competing publication and hold changes. Outcomes retain the verified
+read cut; exact keyed retries and restart recovery replay the original receipt without
+recapturing, flushing or replacing its observation context.
+
+Source lookup now uses the existing per-stream index backwards, inspecting at most
+64 candidates plus one truncation peek. Every candidate consumes the allowance;
+missing or misbound index rows refuse. An exact positive proof may succeed within
+that allowance, while an exhausted search without proof cannot claim absence.
+Verified pack reads and canonical history proofs have cumulative byte/work budgets.
+The fenced live root must match the current canonical import generation, preventing
+an identical newer reimport from inheriting an older publication. Retention pressure
+still permits read-only proof of already-retained selected footage without changing
+ring cursors or writing a GOP; normal recording retains publish-before-lookup order.
+See [snapshot custody](docs/DAEMON_SNAPSHOT_CUSTODY.md) for exact bounds and failures.
+
+**Verification boundary:** four exact-source lookup tests passed against the native
+core types and production query/index bodies, including scope, ordering, truncation,
+nonmatching-row accounting and corrupt-index identity. Eight storage regressions,
+expanded original-owner retry/restart and pressure/no-write regressions, and the
+concurrent pack-retirement test are authored but unexecuted. Full daemon/storage/pack integration remains blocked
+by both pinned builds being SIGKILLed in unchanged `asupersync 0.5.0`. Independent
+source/API/lock-order review, new-source formatting and changed-range checks passed.
+This advances `fss-x4a.30.1.7` / INV-007; other control postconditions, broader bead
+closure, physical-camera validation and release qualification remain open.
+
+Changed paths pass staged integrity coverage. The whole-tree manifest audit still
+reports pre-existing drift: 13 unchanged proof-file digest mismatches, obsolete or
+excluded manifest paths, and four already-tracked unmanifested standalone graph
+files. These were checked against the session's initial main commit; this work does
+not regenerate historical proof inventory or claim a clean whole-tree audit.
+
+## Live perception preserves source identity and clock evidence — 2026-11-28
+
+The live cascade-to-fusion bridge now observes each incoming frame's clock sample
+exactly once, including Stage-1 skips. Previously detector frames submitted the same
+sample a second time while ingesting detections, manufacturing nonmonotonic timing
+anomalies and displacing real samples. Multi-object receipts now reserve the entire
+detection-ID range before publication; following frames cannot reuse the extra IDs.
+Identity exhaustion refuses before publishing a partial detection receipt.
+
+An explicit detector probe retains the buffered frame's original sequence, digest
+and random-access flag. Its new inference epoch already provides execution identity;
+the previous billion-offset sequence and fabricated keyframe flag are removed.
+Reprocessing a buffer adds no clock samples. Its capture bounds conservatively
+contain both the original receive envelope and the current offset/drift estimate.
+Real incoming clock reversals remain visible, and uncalibrated detections continue
+to hold rather than acquire alert authority.
+
+**Verification boundary:** five tests passed using unchanged production boundary
+method bodies, the complete native live-corroboration implementation and actual
+core/fusion crates. They cover multi-object timing, five distinct source IDs through
+cross-camera event publication, exhaustion refusal, real reversals and buffered
+uncertainty preservation. These tests use scripted detector receipts and omit the
+manifest/model executor. The sixth full model-probe test is authored but unexecuted;
+full daemon compilation remains blocked in unchanged `asupersync 0.5.0`. Independent
+source/API review and pinned formatting passed. This advances `fss-808pm` and the
+live perception path without claiming trained-model, physical-camera or release
+qualification, or closing the broad bead.
+
+## HTTP camera transfer framing in the supervised daemon — 2026-11-28
+
+The live `onvif_http` adapter now composes the existing native HTTP, multipart and
+JPEG parsers before pixel decoding. Chunk sizes, trailers and MIME wrappers never
+enter retained JPEG source bytes. Content-Length snapshots finish on their declared
+length even on keepalive connections; close-delimited snapshots require observed
+socket EOF. A completed JPEG alone cannot certify a truncated response. Ongoing
+multipart frames require a valid following delimiter, and the final part also waits
+for HTTP completion. Conflicting lengths, unsupported transfer/content codings,
+malformed chunks, missing terminators and trailing bytes refuse the generation.
+
+Socket work and parser work yield within explicit per-poll limits. The raw transport
+buffer is bounded to 64 KiB, JPEG payloads to 8 MiB, and unread suffixes remain owned
+until consumed. Disconnect drops partial response state; reconnect binds a new
+generation. Credentials are cleared after request transmission or session teardown.
+The admitted representations are `image/jpeg` without parameters and native
+`multipart/x-mixed-replace`; no new external HTTP or codec dependency is introduced.
+
+**Verification boundary:** all six new deterministic decoder tests passed with the
+exact production module and actual core/MJPEG crates on the pinned nightly. They
+exercise every transport split, source maps, framing completion, malformed/truncated
+input, header bounds and authentication refusal. Three additional exact-source
+bounded read/write unit tests passed, including interrupted-call yielding and
+backpressure without invented EOF. Five actual-driver loopback tests are authored;
+full daemon execution remains
+unverified because both normal and reduced-debug builds were SIGKILLed compiling
+unchanged `asupersync 0.5.0`, before this crate. This advances the acquisition portion
+of `fss-vit-je36t.5` / `fss-x4a.12`; those broad requirements remain open. No physical
+camera, fleet uptime or release qualification is claimed. Pinned formatting and all
+67 schema-validator tests passed; stale count and implemented-owner expectations
+were reconciled against the existing registry alongside the one new digest domain.
+
+## Native HEVC acquisition in the supervised daemon — 2026-11-28
+
+The explicit `rtsp_hevc` camera adapter now connects the existing native RTSP/TCP
+HEVC owner and pure-Rust decoder to daemon camera frames, ring fan-out, perception
+input, original-source storage and generation-scoped reconnect. Existing `rtsp`
+configuration keeps its AVC meaning. HEVC admission requires one selected SDP
+VPS/SPS/PPS tuple and native Main 8-bit 4:2:0 syntax within the existing codec limits.
+It uses the normal RTSP vault family and realm-pinned Digest authentication.
+
+A bounded decode-index association joins reordered native output with each original
+encoded access unit, digest and timestamp, then releases frames in source decode
+order. Original H265 bytes and codec identity pass through the existing storage
+writer. Signed RTP timestamp extension admits B-picture reordering and ordinary
+wrap while keeping media time separate from host receipt and physical capture
+claims. Pending ownership is limited to 32 source pictures, 128 MiB aggregate and
+32 MiB per access unit.
+
+Complete EOF tails drain before disconnect. Loss, incomplete source pictures,
+configuration drift, unsupported syntax, ambiguous timestamp epochs and bounded
+resource failures refuse the generation. Independent review also identified and
+fixed standalone EOS after AUD and discarded parameter-only prefixes: neither
+can let later pictures silently reuse stale decoder references/configuration.
+This first lane conservatively refuses nonterminal metadata retirement and
+parameter-before-AUD layouts. In-band configuration renegotiation, Main10, UDP
+and companion-track setup remain outside the admitted profile.
+
+**Verification boundary:** the exact production decoder module compiled with the
+actual core/packet/HEVC crates and all three component tests passed: source/pixel
+association against the independent oracle, clock wrap/ambiguity, and explicit
+configuration/truncation/profile refusals. Five additional native daemon/network
+test functions are authored but unexecuted, covering loopback acquisition, storage
+reopen, credentials, manifest identity and sequence boundaries. Full integration
+remains blocked by shared-host resource failures. Source reviews and most pinned
+formatting completed; the final small metadata-retirement addition still needs its
+normal formatting/build check. No live camera, fleet, uptime or release qualification
+is claimed. See `docs/DAEMON_HEVC_ACQUISITION.md`. Broad `fss-x4a.12` and
+`fss-vit-je36t.5` remain open.
+
+## Durable original-owner control outcomes — 2026-11-28
+
+Exact keyed retries now expose a retained owner observation independently of dispatch
+progress. Manifest reload records the exact approved applied/unchanged transition or a
+closed refusal reason with its retained active generation and parsed candidate when
+available. Snapshot requests explicitly record unavailable-camera, missing-frame and
+retention-blocked outcomes. A frame digest or GOP flush alone cannot certify custody
+of the exact requested snapshot; the subsequent exact-source producer described above
+adds verified readback. Other controls retain their existing unverified progress until
+their own postconditions are implemented.
+
+The immutable receipt binds original operation, approval, camera scope and the canonical
+head observed with the postcondition. Its anchor describes observation context rather
+than asserting that the effect was committed into that evidence head. Both durable
+journal validation and the operational client recompute successful reload approval
+from the exact deployment/root/generation pair. The client exposes known outcome and
+verified success separately, preserves the original retry key and input anchor, and
+includes receipt/observation digests in proof pointers. Its decision fingerprint now
+distinguishes a later observed result from an earlier admission of the same intent.
+
+Only the original live executor can append an outcome between durable dispatch and
+subsystem return. Admission reserves capacity for the extra record, invalid or duplicate
+observations refuse, and append uncertainty fences the owner. Restart replays existing
+receipts without executing controls or manufacturing missing outcomes from current
+configuration. Historical success never certifies present state. Additive IPC response
+tag 11 and journal tag 6 leave legacy response/admission bytes unchanged; unsupported
+older readers must refuse new records. The history inspection schema adds an optional
+nullable outcome and the new outcome contract has its own schema and digest domain.
+
+**Verification boundary:** the exact production IPC codec modules compiled with
+actual `fss-core` and passed all ten original wire/receipt tests (four outcome,
+six existing wire contracts). Source/API review, pinned formatting and the
+210-schema catalog check also passed. This component result does not validate
+the live server, durable journal/supervisor or CLI integration; those tests remain
+unexecuted after repeated shared-host resource failures. The exact checks and
+focused continuation are recorded in `docs/daemon_control_retries.md`. This advances
+`fss-x4a.30.1.7` / INV-007. The subsequent exact-source snapshot section states its
+separate implementation and verification boundary; the remaining control families
+and explicit operator resumption remain open. No broad bead closure or release
+qualification is claimed.
+
+## Recoverable exact daemon retirement across storage boundaries — 2026-11-27
+
+Each new canonical source retirement now commits a bounded immutable intent alongside
+its unchanged FootageImport deletion payload. The canonical v2 object ID binds the
+intent digest; intent bytes preserve the original full-plan digest, evaluation time,
+source, complete selected GOP catalog descriptors and metadata closure, byte/sensor
+accounting and original reasons. Whole-pass validation precedes the first chunk; each
+proposal commits at most 256 independently recoverable source groups.
+
+Storage reopen and maintenance discover pending work only from committed authority
+objects, verify target/validity/encoding, then revalidate exact catalog identity and
+current protections under the publication fence. Partial canonical and catalog prefixes
+resume their original scope and reasons without another canonical deletion. A staged
+child or absent row alone grants no recovery authority. New holds, metadata references
+or a newer visible import defer cleanup; changed/superseded descriptors refuse. Shared
+source groups remain protected together, including against the legacy per-root path.
+
+Admission and recovery enforce 256 roots / 256 KiB per intent and an aggregate pending
+inventory of 65,536 intents / 64 MiB encoded bytes, including previously deferred work.
+An uncertain combiner acknowledgement fences further retention in that owner until
+reopen and canonical replay. Existing FSPP deletion payload and catalog encodings remain
+unchanged; FSDR v1 and the v2 deletion/request identities are additive. Canonical replay
+metadata stays retained. Matching recovery code is required for this new contract.
+
+Thirteen new regression functions cover canonical-to-catalog crash recovery, the first
+256-target chunk of a larger pass, lost acknowledgements, later source/metadata holds,
+all four external reference forms, staged/legacy non-authority, reimport and catalog
+substitution, partial catalog reasons, shared-source fallback protection and strict
+intent decoding/authority discovery.
+
+**Verification boundary:** independent source and lifecycle review identified and
+fixed grouped fallback and cumulative-bound gaps; pinned nightly formatting parsed
+all five storage/pack files. The integrated native check passed `fss-core` but was killed by SIGKILL while compiling
+unchanged `asupersync`, before reaching the modified storage targets. Retention tests remain unexecuted; the
+separate codec-only IPC pass described below does not validate this recovery path.
+Authored regressions and source review alone do not qualify a release. This advances
+`fss-vit-je36t.6` / `fss-x4a.13` without closing those broad custody requirements.
+
+## Exact manifest generation approval through daemon IPC and MCP — 2026-11-27
+
+Manifest reload now previews the configured source through the live daemon and seals
+deployment, root, active configuration and candidate configuration into one approval.
+The typed operational executor and MCP plan expose both canonical manifest digests.
+Commit requires the original explicit retry key and approval and does not silently
+preview another candidate. Fresh unkeyed or generic operation-only reloads refuse.
+
+Retained key lookup precedes source reads, preserving inspection after file replacement,
+file removal or restart. Fresh admission checks both generations and rechecks source
+and active identity after bounded file I/O. At dispatch, the supervisor independently
+checks its actual active generation and one owned parsed candidate against the retained
+approval before changing live owners. It applies that same snapshot and publishes the
+new active digest afterward. Existing restart-required fields remain disallowed.
+
+IPC request tag 8 and response tag 10 are additive; keyed intake and journal encodings
+are unchanged. Approval identity follows canonical parsed fields, not JSON whitespace.
+Regression coverage includes authority/correlation checks, source drift before admission
+and dispatch, competing queued generations, original retries after source removal and
+restart, changed-intent key conflicts, offline preview refusal, and source replacement
+during application without substitution of the approved snapshot.
+
+**Verification boundary:** independent production/API review and pinned nightly
+formatting cover the changed reload/IPC/client files. A current-head IPC test attempt was killed by SIGKILL in unchanged `syn`.
+A second integrated check passed `fss-core` but was killed compiling unchanged
+`asupersync` before reaching modified integration targets. A separate temporary harness
+compiled the unchanged production IPC codec modules and actual `fss-core`, then ran the
+exact six `ipc_wire_protocol.rs` tests: 6 passed, 0 failed. No runtime/server mocks or
+production feature changes were used. This validates the selected codecs and wire tests,
+not client/server integration, daemon reload or retention recovery. A broader prior-path
+format check found other outstanding differences. Full compilation, integration test
+execution and release qualification remain open.
+
+This advances `fss-x4a.30.1.7` / INV-007. Durable semantic outcome verification and
+operator-authorized resumption remain separate work. Admission and subsystem return
+still do not certify that a reload succeeded. See `docs/daemon_control_retries.md`.
+
+## Explicit camera-control retry keys and truthful client outcomes — 2026-11-27
+
+Operational camera-supervision previews now return a request key bound to deployment
+root, principal, complete input ledger anchor and exact approval. Commit requires the
+explicit key and preserves it across unrelated anchor changes. A distinct intentional
+operation may supply a distinct key during preview. The MCP plan/commit tool schemas
+now advertise the bounded camera-control branch, target rules and required commit key.
+
+The typed executor uses durable keyed IPC with no legacy fallback. Replays expose
+the original operation ID, retained progress and inert recovered status. Lost replies,
+mismatched response IDs, uncertain journal refusals and post-submission cancellation
+produce an indeterminate response retaining the original key, approval and input anchor.
+Execution boundaries preserve possible admission/dispatch and never infer semantic
+completion from a receipt. Successful and failure paths use existing registered recovery
+classes. Native unary IPC now checks response correlation before accepting any receipt;
+a mismatch reports a protocol error and never resubmits automatically.
+
+Seven new client regression functions cover stable preview keys and explicit retry
+after anchor drift, replay uncertainty, oversized transport diagnostics, uncertain
+shutdown boundaries, mismatched receipts, MCP key validation, and advertised schemas.
+An additional live UDS correlation regression covers mismatched acceptance and recovered
+replay receipts, original request tracing, no resubmission, valid status and cancellation
+target IDs. Existing offline/live operational fixtures now retain explicit keys; the
+process-local owner fixture correctly refuses durable control while telemetry remains
+available.
+
+**Verification boundary:** independent source/API and JSON schema/enum reviews found no
+blocking issue. Embedded tool schemas parse, and changed-path integrity hashes are
+verified. All new Rust regressions remain unexecuted, and native formatting/compilation
+remain unverified after disk exhaustion and repeated executor failure. No release
+qualification or broad bead closure is claimed.
+
+See `docs/daemon_control_retries.md` for exact retry behavior, compatibility, verification
+commands and remaining work. This also records the inherited operational-payload
+registration gap: existing opaque intent payloads are accepted by the current universal
+envelope, but are not a fully published additive operation profile for consumers that
+enforce the narrower operation payload allowlist. Exact reload-candidate binding,
+operator resumption and semantic effect verification remain open.
+
+## Durable keyed control admission and inert retry receipts — 2026-11-27
+
+The local daemon IPC now accepts a stable nonzero SHA-256 control retry key. Lookup
+and admission share the existing queue lock, so concurrent identical requests create
+one retained admission and one queued command. An exact retry returns the original
+operation ID and its latest retained boundary without appending history, queueing
+or dispatching again. A reused key with changed principal, normalized grants,
+operation, target or approval refuses. Verified journal scope binds deployment,
+root and ContractBasis; connection and request IDs remain correlations.
+
+Retry inspection precedes fresh queue, shutdown and known-camera admission checks.
+The journal reconstructs a bounded key index at startup and rejects duplicate keys.
+Recovered controls remain inert, including accepted-but-never-dispatched requests:
+a retry receipt does not revive their execution authority. Retained dispatch and
+subsystem-return boundaries do not prove semantic completion. Uncertain journal
+acknowledgements continue to fence the current owner until verified recovery.
+
+Request tag 7, replay-response tag 9 and keyed admission-record tag 5 are additive.
+Legacy request tag 4 and unkeyed record tag 1 retain their byte encoding. Unsupported
+handlers and process-local owners refuse keyed control rather than falling back.
+Older binaries cannot interpret new keyed requests or keyed history records and
+must refuse them; this is not a downgrade-compatible journal. Inspection v1 adds
+an optional nullable idempotency_key so older diagnostic output remains valid.
+
+Eleven new regression functions cover wire compatibility, invalid keys, unsupported
+owners, exact authority binding, concurrent duplicate admission, full queues and
+shutdown, all restart boundaries, ambiguous append acknowledgements, duplicate-key
+corruption, and live UDS reconnection.
+
+**Verification boundary:** independent source/API, lock-order, compatibility and
+recovery reviews found no blocking issue. Native formatting, compilation and tests
+remain unverified because the execution host exhausted disk and the recovered
+toolchain could not run before the executor became unavailable again. These
+authored regressions are not passing qualification receipts.
+
+This implements a concrete `fss-x4a.30.1.7` / INV-007 retry gap. Canonical device
+outcome verification, operator-authorized resumption, immutable reload-candidate
+binding, and complete backup/migration custody remain separate work. Existing
+unkeyed clients retain their old behavior; the operational client integration above
+explicitly carries the preview key into every keyed commit and retry.
+
+## Guarded daemon retention before canonical retirement — 2026-11-27
+
+The daemon now prepares eviction against a stable catalog before committing canonical
+footage retirement. A per-store catalog-mutation guard spans deterministic preflight,
+a fresh check of catalog-reference pins, canonical retirement and the exact prepared
+tombstone batch. A late direct reference to source media or retained import metadata
+therefore refuses while the original query rows and canonical head remain intact.
+Catalog publication, supersession and other mutations share this guard. Ordinary
+object appends and reads remain available so the combiner can retain retirement
+metadata without taking the catalog-mutation guard recursively.
+
+Three new regression functions cover all four source/import-metadata reference shapes,
+concurrent metadata append with fenced late publication, and dropping an uncommitted
+guard without changing evidence. Existing pack reference and daemon retention contracts
+remain applicable.
+
+**Verification boundary:** independent source and lock-order reviews found no blocking
+issue. The new Rust tests and pinned formatting remain unexecuted: the native build ran
+out of disk in unchanged `pkcs8` before reaching the test targets, and the recovered
+executor could not load its Rust compiler shared library before disconnecting again.
+Source review is not native qualification.
+
+This is a concrete retention correctness increment for `fss-vit-je36t.6` /
+`fss-x4a.13`, not a completed cross-store recovery protocol. An I/O failure or interruption
+after canonical retirement can still leave partial durable work; exact durable recovery
+across canonical history and pack catalogs remains open. Hold authority and
+format-specific recursive child closure remain owned by the existing daemon/graph paths.
+No on-disk format, deletion authority or release gate was broadened.
+
+## Privacy masks, sealed archives, holdout evaluation and the live cockpit — 2026-11-27
+
+Mask declarations report the number of pixels a replacement would expose, newly mask
+or keep masked. A resolution change reports each grid's totals and leaves the pixel
+comparison unknown. Ground-zone coverage withholds an absence witness when a projected
+zone crosses the horizon or its closed extent can touch a masked pixel. The masked
+analysis identity includes this projection rule.
+
+Local and cold archive verification now require the footer to account for the entire
+record stream, including its order in the file, header fields, CRC32C and payload SHA-256.
+Cold upload checks the approved seal against the bytes selected for encryption before
+creating a key or sending a request. Local seal checks the full-file digest before
+publishing encrypted output. Encrypted verification checks the inner pack before writing
+decrypted output.
+
+The declared-input `fss-evaluate --holdout-manifest` workflow checks the fixed threshold,
+the exact holdout clip inventory and separation of property, session and recording IDs.
+Its receipt binds the declaration to the evaluation result. Measuring detection quality
+still requires independently labeled footage.
+
+The live cockpit clears private frame data on disconnect, unreadable frames and tab
+suspension. A fresh stream supplies the replacement frame. All 64 admitted event rows
+are inspectable in the browser. A projected corroborated event can retain its lifecycle
+state even when the decision summary is unavailable. Counts of independent clusters now
+require a matching decision for the committed revision.
+
+All 28 Node dashboard model and controller tests passed. Isolated Linux builds using Rust
+1.100.1 passed 23 declared-input evaluator tests, seven archive framing and digest tests,
+two privacy tests and the revision-specific fusion test. The privacy tests included a
+raster comparison over 2,000 policy pairs. The seven archive tests also passed on the
+repository's pinned nightly. A single-job Cargo check of the archive integration target with locked dependencies
+stopped when the host killed the compiler in the unchanged `nix` 0.31.4 dependency, before
+`fss-pack` compiled. Full workspace integration, hardware testing and multi-target
+qualification remain open for this change.
+
+## Receipt certification refuses poisoned projection publication — 2026-11-26
+
+Both current-head and historical receipt certification now acquire the latest projection
+through a fallible read-lock accessor. Poisoned publication state is refused rather than
+silently recovered as if it were trustworthy. Current-head certification also explicitly
+requires the v2 history mode. Ordinary diagnostic snapshots retain their existing behavior.
+
+The regression proves historical recovery still succeeds after old MVCC snapshot eviction,
+then poisons publication ownership and requires both proof paths to return LockPoisoned
+without changing the canonical head or proposal counters. The older head-only API still
+returns no receipt for a historical candidate.
+
+**Verification boundary:** pinned rustfmt, whitespace checks and independent source/API
+review passed. Native execution of this projection regression is blocked by SIGKILL in
+unchanged asupersync 0.5.0 before the changed target. The separately passing 13-test ledger
+receipt suite does not qualify projection publication or daemon control execution.
+
+## Durable bounded-control intake and restart inspection — 2026-11-26
+
+Accepted camera/control commands now retain exact request authority and lifecycle in a
+deployment-scoped effect journal with an independently retained trusted-root pin.
+Acceptance is durable before queue admission and acknowledgement. Stable operation IDs
+derive from retained acceptance sequence and scope, so restart does not reuse process-local
+IDs. Immediate and delayed-scrub dispatch boundaries are retained before subsystem work;
+returned and cancelled dispositions remain distinct from semantic completion.
+
+Startup verifies complete journal/pin custody and reconstructs indexed history. Missing
+or partial pins, divergent roots, malformed progress, scope changes, and lost append
+acknowledgements fail closed. Recovered commands remain inert and are never automatically
+queued or dispatched. Offline control-history inspection requires existing custody and
+reports up to 1,024 entries plus omission counts. Replay itself has separate record,
+byte, and read-work ceilings; output bounds do not substitute for those limits.
+
+Ten regression functions cover retained progress and restart, intake/dispatch lost
+acknowledgements, reserved terminal-transition capacity, malformed/scope-mismatched history,
+partial or missing pins, journal-ahead-of-pin state, real handler acceptance ordering,
+empty recovered queues, deferred scrub, and shutdown cancellation.
+
+**Verification boundary:** pinned rustfmt and independent source review passed, including
+journal/pin commit-before-ack ordering, dispatch fencing, bounded indexed recovery, and
+the offline no-bootstrap path. A fresh single-job metadata-only Cargo check passed the
+core dependency but was killed by SIGKILL compiling unchanged asupersync 0.5.0, before
+the changed pack/daemon/projection targets. These ten regressions remain unexecuted.
+
+The adopted concurrent canonical-history implementation received a separate native check:
+cargo check -p fss-ledger --tests passed, and all 13 exact-head/historical receipt
+regressions passed. Those results qualify that ledger target only, not this control change.
+
+These records are durable bookkeeping, not canonical world history, device completion
+proof, a restart resumption policy, or retry deduplication: the current bounded-control
+IPC request has no stable idempotency key. Full backup/migration custody and operator
+reconciliation remain separate work.
+
+## Surviving catalog references fence stale retention plans — 2026-11-26
+
+Eviction now revalidates direct root and metadata references under the catalog write
+lock before any catalog tombstone, object tombstone, or index mutation. Only live roots
+actually retiring in the same batch are exempted; absent or superseded IDs do not exempt
+surviving publications. Duplicate retirement IDs, invalid digest algorithms, and conflicting
+prior root-tombstone reasons also refuse before mutation. Catalog scans use 512-entry
+pages, and existing unreferenced object-only retention remains supported.
+
+Eight regression functions cover late root/metadata publications, supersession, whole-batch
+refusal, references beyond the first catalog page, absent/duplicate IDs, prior tombstone
+conflicts, joint retirement with exact replay, and object-only deletion.
+
+**Verification boundary:** independent source review, pinned rustfmt, and changed-path
+whitespace checks passed. A fresh single-job metadata-only check was killed by SIGKILL
+in unchanged asupersync 0.5.0 before reaching this target; these eight regressions remain
+unexecuted. This guard covers direct catalog references; hold authority and recursive
+child reachability remain caller responsibilities. The daemon can already have committed
+canonical retirement before a pack refusal, so staged cross-store recovery is still
+required. No cross-store atomicity or broad retention qualification is claimed.
+
+## Bounded historical forwarded receipt recovery — 2026-11-26
+
+The native Merkle ledger now exposes read-only exact receipt proofs for retained historical
+batches. A cached current-head proof performs no disk reads; older candidates must match
+the immutable batch index and exact canonical bytes, then verify bounded epoch framing,
+checksums, adjacent complete anchors, and every v2 history link through the owner's trusted
+current head. The starting epoch's prior root is not accepted independently. Missing,
+changed, corrupt, or incomplete history and unresolved append fences refuse without repair
+or append. Public budgets and consumed-work receipts cover epoch probes, prefix records,
+and cumulative reads, including repeated headers. Defaults are 16 epochs, 32,768 records,
+and 128 MiB. The persisted ledger and forwarded-request formats are unchanged.
+
+The production combiner serializes the proof with commit admission and requires the current
+projection's v2 mode, sequence, state, history, and high-water digest to match the proof's
+head. The daemon can therefore reconstruct an interrupted forwarded completion after
+unrelated writes or a projection rebuild, return the original receipt, and durably replay
+it without appending again. Already completed retries now also prove their original
+history root. Copying a valid saved receipt from a different canonical history is refused
+even when both histories contain the identical requested batch and authority state.
+Only a fresh reservation permits dispatch; generation catch-up remains monotonic.
+
+The new regression fixtures exercise historical receipts, rollover/checkpoint reopening,
+work limits, history corruption, read-only failure, publication lag, later-write recovery
+and restart, and identical-state history forks. The prior exact-head and unresolved
+reservation contracts remain in place.
+
+**Verification boundary:** the new source and fault fixtures received independent Rust/API,
+history-authentication, bounded-work, and retry/publication reviews. Changed-path content
+digests are verified. Native formatting, compilation, and execution of this increment remain
+unverified because the local execution environment became unavailable; no successful
+replacement native run was obtained. Earlier ledger test receipts and unchanged-dependency
+SIGKILL failures do not qualify these new bytes. No release qualification or broad INV-007
+closure is claimed.
+
+Historical recovery requires the needed epochs to remain available within the caller's
+budget, including when an old completion file exists. Archived/missing history, oversized
+proof work, and legacy coalesced request identities remain unresolved. Receipt proof does
+not assert current media retrievability or an external device/notification effect. The
+reference backup formats remain separate from a complete daemon epoch/pack/retry backup
+profile; arbitrary mixed-generation restore is not qualified by this change.
+
+## Projection preparation and committed maintenance outcomes — 2026-11-26
+
+Ordinary coalesced ingestion and exact forwarded batches now share one commit pipeline.
+It validates projection payloads and anchor continuity, computes the successor snapshot,
+and encodes the bounded WAL frame before canonical append. Projection writer ownership
+is retained through publication. Missing or malformed payloads, already-poisoned read
+ownership, and deterministic codec/size refusals therefore cannot poison canonical replay
+history. The exact forwarding identity, custody checks, singleton queue, and exact-head
+receipt recovery from concurrent main are preserved.
+
+Once the WAL and new projection head are visible, optional snapshot creation or WAL
+reset failure is a successful canonical/projection commit with a separate
+`projection_snapshot_failure` diagnostic. Ledger `checkpoint_failure` remains independent;
+both reach coalesced and daemon storage receipts. Genuine post-commit publication failure
+retains the existing `CommittedProjectionFailed` receipt. Direct apply and scrub APIs
+report `AppliedMaintenanceFailed` with the already-visible anchor so callers can repair
+maintenance without reapplying a mutation.
+
+Nine new regression functions cover checkpoint failure and reopen, snapshot repair and
+continued writes, missing/malformed payload refusal, simultaneous maintenance failures,
+public apply/scrub outcomes, projection-lag fencing before pack I/O, exact committed
+receipt fanout, and exact forwarding plus head-receipt recovery. Two existing malformed
+payload tests now require refusal before append rather than accepting unreplayable history.
+
+**Verification boundary:** pinned rustfmt, changed-path whitespace checks, and independent
+source/API review passed on the final integration. Native compilation and execution of
+the changed projection/daemon code remain unverified: both a focused pack test build and
+a metadata-only check were killed by SIGKILL in the shared unchanged `asupersync 0.5.0`
+dependency before reaching the changed higher-level targets. No full qualification or
+broad INV-007 completion is claimed.
+
+The repository-wide layered manifest audit reports unrelated proof-file digest mismatches
+and excluded/unknown paths in the base manifest. Changed-path SHA-256 entries are verified
+separately; that global audit is not a passing release gate.
+
+## Verified direct-root and metadata custody before publication — 2026-11-26
+
+Single-root, batch, graph, and superseding-root publication now verify the descriptor's
+direct root bytes and optional metadata bytes through the bounded, tombstone-aware
+CRC/SHA-256 reader before catalog visibility. A derived index entry alone no longer
+establishes custody. Missing, corrupted, oversized, or permanently deleted bytes refuse
+publication; a failed supersession leaves the previous root live and a failed batch
+publishes none of its roots.
+
+Publication retains a reader epoch through catalog mutation, preventing compaction
+from unlinking verified packs. The existing catalog ownership barrier now also spans
+eviction object-tombstone commitment. Format-specific graph owners still validate
+recursive child closure and stale retention plans still require their existing
+shared-reference revalidation; this change does not claim full graph qualification.
+
+Seven new regression functions cover all four publication APIs, missing attached
+metadata, corruption after ingest, tombstoned bytes reinserted into the index, batch
+atomicity and reopen, staged graph retry and reopen, identical root/metadata references,
+and configured read bounds.
+
+**Verification boundary:** source review, pinned rustfmt, and whitespace checks passed.
+Both the focused native test build and a metadata-only Cargo check were killed by
+SIGKILL while compiling the unchanged `asupersync 0.5.0` dependency, before the pack
+test target could compile or execute. The seven regressions remain unexecuted.
+This is partial implementation evidence for FSS-018 / INV-011 / XFER-INV-004, not
+a closed requirement, retained qualification, or release claim.
+
+## Fail-closed operation-registry admission — 2026-11-26
+
+The operation resolver now structurally validates the supplied ContractBasis and
+always uses the existing basis-aware operation-row selector. Unknown operation
+registry digests and partially selected probe/hydration profiles can no longer
+fall through to legacy operation semantics. Response validation repeats this
+check after construction, closing the bypass through public mutable basis fields.
+
+Four regressions exercise all fourteen operation names, unknown and partial
+profiles, malformed producer/ontology/nightly identities, request/response/cognitive
+constructors, post-construction mutation, and supported reference/probe/hydration
+profiles. Complete reference-basis compatibility remains the responsibility of
+the existing negotiation boundary; this change enforces operation-registry
+admission and does not introduce a new protocol or registry generation.
+
+**Native validation passed:** 85 tests across `contract_basis_admission_contract`,
+`contract_basis_contract`, `agent_request_contract`, `agent_response_contract`,
+and `agent_operation_contract` on Linux x86_64 using the pinned
+`nightly-2026-08-31` toolchain, locked offline dependencies, and one build job.
+Pinned rustfmt and changed-path whitespace checks passed. This is focused
+component evidence, not a full qualification or multi-target DSR receipt.
+This change addresses a concrete `fss-x4a.24.41` / FSS-241 admission gap;
+it does not assert whole-requirement or release qualification.
+
+## Exact-head forwarded receipt recovery — 2026-11-25
+
+A retry now distinguishes a fresh durable reservation, a pending outcome, and a completed
+receipt. Only a fresh reservation can dispatch. An identical pending retry can recover its
+missing completion when the complete original batch is still the verified canonical head
+and the projection has published the same sequence, state root, history root, and high-water
+batch digest. The proof validates canonical structure and the body digest, matches the
+committed batch index and full successor anchor, and refuses unresolved append fences.
+
+Recovery performs no append or historical scan. It restores and syncs the same immutable
+completion receipt, returning the original commit identity with `replayed: true`. Completion
+races settle only after the existing record is verified byte-for-byte and synchronized;
+corrupt, partial, conflicting, orphaned, and unsupported records remain intact and refused.
+All acknowledged-generation cache updates are monotonic so a delayed older receipt cannot
+lower a newer canonical object generation.
+
+This is deliberately an exact-current-head path. Unrelated writes, including startup
+coverage or ingest, can leave an older pending request unresolved. Legacy rewritten or
+coalesced forwards are not guessed from object equality. General historical reconciliation
+and backup-format coverage for retry records remain open. See
+`docs/forwarded_request_recovery.md` for the exact recovery contract.
+
+Three ledger regressions cover reopen and historical exclusion, changed body/identity/anchor
+and noncanonical children, and pending-append fencing through native reconciliation. A
+projection regression requires exact materialized publication without committing any
+proposal. Daemon/store regressions cover missing receipt reconstruction after projection
+rebuild, copied reservations with no canonical commit, historical pending requests, changed
+request authority, immutable exact completion retries, and preservation of corrupt records.
+
+**Native verification:** on the pinned nightly/Linux x86_64, all three new
+`exact_head_receipt_contract` tests and all 13 `merkle_writer_recovery_contract` tests
+passed against the final ledger source and the updated core from concurrent main
+(`bfc12bf37612ac6a44dfdc37f3946f2cf9dc43a3`). The modified ledger library compiled successfully.
+
+The higher-level native attempts were killed while compiling unchanged registry
+dependencies (`syn 2.0.119`, then `asupersync 0.5.0`). A subsequent metadata-only targeted
+check was also killed in `asupersync 0.5.0`, before projection/daemon source diagnostics.
+Those feature tests and higher-level compilation remain unverified; no Clippy pass, full
+qualification, or broad INV-007 closure is claimed. Pinned rustfmt and whitespace checks
+passed on the final source and regression files. Independent review found and fixed the
+generation-cache race described above. Changed-path manifest hashes are verified separately
+from the repository-wide release gate.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-ledger --test exact_head_receipt_contract --test merkle_writer_recovery_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-projection-store --test exact_batch_combiner_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test forwarded_delta_recovery_contract --test storage_retention_restart_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::forward_requests::tests
+```
+
+## Exact canonical forwarding preserves caller authority — 2026-11-25
+
+The production forwarder no longer extracts deltas and silently rebases them into a newly
+named coalesced batch. It submits the original `EvidenceDeltaBatch`, preserving the complete
+basis and successor anchors, batch ID, canonical digest, deltas, and declared child roots.
+Each forwarded batch runs as an exclusive singleton wave in the existing bounded combiner.
+Ordinary camera/pipeline proposals retain their existing group-commit behavior.
+
+Before append, the sink verifies every declared child and every payload/witness reference
+against retained pack bytes with a cumulative 64 MiB read budget. Native v2 ledger validation
+then checks the original basis and computed successor under the same commit mutex. A stale
+batch cannot succeed merely because its object IDs are disjoint from intervening writes.
+A projection mismatch fences further forwarding.
+
+The concurrent checkpoint-recovery change is preserved: an optional ledger checkpoint
+failure still permits projection publication and returns its diagnostic; a projection
+failure after canonical commit retains `CommittedProjectionFailed` and the original receipt.
+Completed durable retries continue to replay before current-basis validation. Existing
+forwarding fixtures now construct genuine v2 batches instead of incompatible v1 oracle roots.
+
+Six combiner regressions and two additional daemon regressions cover exact batch identity
+and extra closure members across reopen, forked basis and invented successor anchors,
+missing payload/witness/child custody, a queued stale-basis race, checkpoint failure, and
+the durable projection-failure fence.
+
+**Verification boundary:** independent source/API review and guarded reconstruction against
+concurrent main. The initial local forwarding files passed pinned rustfmt; subsequent
+checkpoint integration and added tests were reviewed in source after executor loss.
+Native compilation and tests remain unverified: the shared daemon build was killed in
+unchanged `syn 2.0.119` before modified sources compiled. No Clippy or release qualification
+pass is claimed.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-projection-store --test exact_batch_combiner_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-projection-store --test concurrency_and_combiner
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test forwarded_delta_recovery_contract
+```
+
+## Incident retention follows verified source footage — 2026-11-25
+
+Corroborated events now pin every retained GOP that overlaps their host-time interval on
+each contributing sensor. Delayed events and events spanning multiple GOPs no longer bind
+to whichever footage happened to arrive most recently. Explicit capsule citations must
+resolve to verified media roots or verified frame bytes inside that interval; missing or
+unrelated source custody refuses the event/hold commit.
+
+The writer publishes contributing partial GOP buffers before committing the event and
+its canonical holds under the retention gate. Cancellation is checked before source
+publication. Recovered canonical import intervals survive restart and projection rebuild.
+Source verification is bounded to 256 roots and a cumulative 256 MiB read budget.
+
+Four regressions cover delayed multi-GOP events followed by newer footage, retained holds
+after projection rebuild and expiry, partial-buffer publication and revoked-authority
+retry, missing intervals/capsules without ledger changes, and repeated payload bytes with
+both outside-window and inside-window frame occurrences.
+
+**Verification boundary:** independent source/API review; pinned rustfmt and whitespace
+checks passed on the implementation and first three regressions before executor loss.
+The fourth regression and concurrent-main integration were source-reviewed afterward.
+The targeted daemon test attempt was killed while compiling unchanged dependency
+`syn 2.0.119` (SIGKILL); modified daemon/projection code and these tests did not compile
+or execute. A separate baseline `merkle_writer_recovery_contract` run passed all 13 tests;
+that does not qualify this feature. Native feature tests, Clippy and full qualification
+remain outstanding.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test storage_retention_restart_contract
+```
+
+## Exact approved notification payloads and durable dispatch — 2026-11-25
+
+Real `fss notify dispatch` now requires exactly one durable destination:
+`--effects-journal` or `--root`. Missing custody is refused before credentials
+are read. The CLI obtains a nonblocking exclusive lock on the actual journal
+file before recovery, opens it without truncation and retains ownership through
+delivery and journal finalization. Recovery, verification, append and
+reconciliation all use that same locked handle, including under mandatory
+platform locks. Cooperating CLI processes using hard-link aliases contend on
+the same file. This does not serialize unrelated raw journal
+writers or create global exactly-once delivery across separate journals.
+
+Notification effect-request v2 binds every event metadata field as well as the
+existing operation, idempotency, event references, route and visual-receipt
+commitments. CLI approval v2 additionally binds the complete request digest,
+principal and original timeout. Preview exposes the request digest. A Prepared
+retry must retain its original complete intent and approval precondition.
+Historical v1 journal bytes remain immutable and are refused under v2; the old
+digest domains remain registered as retired identities. Obligation IDs derive
+from the complete operation-ID hash rather than a lossy replacement or shared
+fallback.
+
+The existing request owner's live cancellation probe reaches precommit,
+credential and transport boundaries. Cancellation before commitment preserves
+Prepared custody. Cancellation after request bytes were sent remains
+Indeterminate across reopen and cannot authorize a resend. Cancellation is
+cooperative; an in-progress blocking OS/DNS/TLS call still relies on its
+existing deadline bounds.
+
+Four new regression tests and an extended real TLS/HMAC CLI contract cover
+metadata substitutions and omission, historical v1 refusal, principal/timeout
+approval changes, exact Prepared retry authority, precommit cancellation,
+post-write uncertainty across reopen, and independent-process lock contention
+through a hard-link alias with byte-identical journal preservation.
+
+**Native ledger validation passed:** all three new `exclusive_journal_contract`
+tests on Linux x86_64, covering same-handle recovery/read/append, independent
+hard-link contention, protection of an owner's incomplete append from competing
+truncation, and byte preservation/lease release after failed recovery. This
+compiled the modified ledger and its core dependency. The exclusive durable
+effect constructor admits Reject-only recovery; existing repair APIs retain
+their prior behavior.
+
+Pinned rustfmt and whitespace checks passed for all 11 Rust files, and
+independent source/API review found no blocker. Focused native notification
+tests were attempted, but the host killed compilation of the unchanged registry
+dependency `asupersync 0.5.0` before these tests compiled or executed. No notification native pass, Clippy pass, full qualification or
+release readiness is claimed. Re-run on a host with sufficient resources:
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-ledger --test exclusive_journal_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test notify_tls_relays_contract
+cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test vault_notify_archive_cli_e2e fss_notify_cli_
+```
+
+The repository-wide layered manifest audit reports 13 pre-existing proof/transcript
+hash mismatches and excluded or missing generated-state entries. Those proof
+bytes and the base manifest were confirmed unchanged from baseline `377e4374`.
+Changed-path integrity rows are verified separately; no full manifest-audit
+pass is claimed.
+
+## Accepted-control ownership through failed ticks and shutdown — 2026-11-25
+
+The daemon now pops accepted controls one at a time within a fixed per-tick allowance.
+A failing command cannot discard the unstarted queue tail. A command that begins and
+errors is retained as indeterminate, admission closes, and caller-driven tick retries
+cannot blindly execute it again. Deferred TriggerScrub IDs remain owned until maintenance
+begins, so an earlier source/perception failure cannot silently lose them.
+
+Shutdown explicitly cancels commands whose subsystem execution never began. A separate
+control-disposition child receipt binds those IDs and indeterminate IDs to the unchanged
+shutdown v1 receipt. Its verifier checks strict ordering, uniqueness, disjoint dispositions
+and the parent/digest binding. JSON states durable:false and requires reconciliation for
+indeterminate work. Dispatch of other controls is not treated as semantic completion.
+
+Successful cleanup after a failed tick retains the control child receipt alongside the
+original error; failed cleanup retains both disposition lists and its independent error.
+The existing RunAndShutdown behavior from concurrent main remains intact. Search-reviewed
+shutdown JSON consumers select named fields; the legacy shutdown digest encoding is unchanged.
+
+Five focused tests cover partial stop effects and queue-tail preservation, requested
+shutdown, real GOP publication conflicts, cleanup receipts, and canonical/tamper vectors.
+The child digest vector was independently computed; that calculation is not a native
+execution result for the Rust tests.
+
+**Verification boundary:** guarded source reconstruction and source/API review. The execution
+environment is unavailable, so Rust compilation, native tests, rustfmt, Clippy and repository
+qualification remain unverified. These process-local dispositions do not provide durable
+queued-command crash recovery, and the broader runtime/effect invariant remains open.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib supervisor::failure_tests
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test camera_readiness_contract
+```
+
+## Durable forwarded-request identity and retry receipts — 2026-11-25
+
+Forwarded canonical batches now bind their idempotency key to the exact batch, approval
+and normalized authenticated request context. Concurrent identical requests have one
+dispatch owner; changed bytes or authority under an existing key are refused. Storage I/O
+runs outside the shared replay-cache mutex, and cancellation after verified commit retains
+the committed response. Non-durable writer implementations cannot silently evict uncertainty.
+
+The production writer syncs an immutable reservation before dispatch and a bounded,
+checksummed completion receipt after verified ledger/projection publication. Exact completed
+retries replay their original sequence and roots after storage reopen; production cache
+eviction retains on-disk identity. The backend independently binds actual batch bytes and
+rejects saved receipts ahead of or inconsistent with the current head. A pending or corrupt
+record requires reconciliation and is never automatically redispatched.
+
+Twenty-four test functions cover handler races/cancellation, context binding, persistent
+record corruption and lifecycle, concurrent reservation, more than 1024 retained identities,
+and real StorageEngine handles/reopen with missing or mismatched completion records.
+See docs/forwarded_request_recovery.md for the persisted cut and recovery assumptions.
+
+**Verification boundary:** independent source review and guarded source reconstruction;
+no Rust compilation, native test execution, rustfmt, Clippy or full qualification for these
+bytes because the execution environment became unavailable. Pending-request resolution has
+no operator command yet; existing backup formats do not capture these retry records, and
+arbitrary mixed-generation restores are not certified. Durable queued-control lifecycle
+remains separate. This advances fss-x4a.30.1.7 / INV-007 without closing that broad invariant.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib control::forwarding::tests
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::forward_requests::tests
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test forwarded_delta_recovery_contract
+```
+
+## Exclusive epoch writers and recoverable append outcomes — 2026-11-25
+
+Writable v2 ledger opens now acquire an OS lock before recovery. A competing handle
+cannot recover or truncate another writer's active tail. Failed body/trailer writes or
+syncs retain the exact candidate and fence new appends, checkpoints and migrations.
+Reconciliation compares the bounded observed suffix against that candidate, durably adopts
+an exact complete record, or quarantines a proven incomplete prefix before authorized
+truncation. Changed bytes and failed reconciliation preserve the fence.
+
+A periodic checkpoint failure after commit now carries the durable CommitReceipt rather
+than implying rollback. MerkleEpochStorage retains duplicate identity and exposes an
+authority- and cancellation-checked force_checkpoint repair on the same handle. The
+direct pack/ledger/projection combiner still propagates checkpoint failure before applying
+the projection; durable canonical evidence may therefore require projection replay.
+
+Thirteen focused test functions (including the child-process helper) cover writer exclusion,
+append/reconciliation failure phases, exact quarantine, corruption refusal, rollover,
+handle loss, adapter authority, and committed-checkpoint repair. Existing epoch reopen
+tests were reviewed for handle lifetime compatibility. See docs/epoch_append_recovery.md.
+
+**Verification boundary:** source/API review only for these changed bytes. The pinned-nightly
+native attempt was killed by SIGKILL while compiling unchanged fss-core, before the changed
+ledger tests executed; the execution environment then became unavailable. Rust compilation,
+test execution, rustfmt, Clippy and repository qualification are not claimed. No wire format
+or dependency changes were introduced, and the broader crash/retry invariant remains open.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-ledger --test merkle_writer_recovery_contract -- --test-threads=1
+```
+
+## AveragePool partial-window padding and executor replay — 2026-11-25
+
+The existing ceil-mode importer now also admits `count_include_pad=1` when a
+partial final window requires execution padding beyond the caller's declared
+pads. It retains original pads separately from execution pads: the mean counts
+real samples and original declared padding, while excluding positions introduced
+only to execute the partial window. Existing ceil geometry, trailing-anchor
+discard and floor-mode graph/weight behavior are preserved.
+
+This divisor-clipping rule is explicitly pinned to the ONNX v1.23.2 reference
+implementation in `docs/onnx_import.md`; it is not a claim of equivalence with
+every upstream evaluator or mutable ONNX main. The native arithmetic remains
+row-major F32 accumulation followed by division, using existing Conv2d and Div
+operators.
+
+**Native validation passed on Linux x86_64:** all 22 tests in
+`onnx_pooling_execution` and all three new `averagepool_ceil` tests in
+`onnx_attention_execution`. The coordinate sweep covers 204 profiles across
+both padding-count modes. The new harness executes both production executors
+and canonical artifact replay for opsets 13/17/18, NCW/NCHW, partial windows,
+wide strides, composed pooling/global-context/dense-head graphs, allocation/work
+limits and cancellation. Scoped pinned rustfmt and whitespace checks also passed.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir --test onnx_pooling_execution
+cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir --test onnx_attention_execution averagepool_ceil
+```
+
+These 25 selected native passes advance FSS-139 / `fss-x4a.14.10`. They do not
+qualify the asynchronous reference, daemon or CLI changes, a trained detector,
+the full model suite or the release matrix.
+
+## Long-running AVC and bounded HTTP acquisition — 2026-11-25
+
+The daemon now extends each generation's 32-bit, 90 kHz RTP presentation clock
+across wraparound while preserving legitimate B-picture presentation reordering.
+Clock state advances only after successful source/picture admission. An exact
+half-cycle timestamp difference or a receive gap too long to select a unique
+epoch refuses the generation instead of silently inventing continuity.
+
+HTTP acquisition now asks the socket for at most the bytes its bounded buffer
+can retain. A full buffer leaves unread bytes in the socket until extraction
+makes room. Both complete and incomplete response headers obey the same 16 KiB
+bound, and interrupted reads consume the existing bounded per-tick allowance.
+
+Six regression tests cover real reordered AVC fixtures across both directions
+of timestamp wrap, exact retained-source digests and independent pixel replay,
+ambiguous epoch refusal and fresh generations, retained HTTP tails, every
+split position of consecutive JPEG frames, complete-header limits and repeated
+interruption. Existing JPEG marker parsing is unchanged.
+
+**Component validation passed:** an isolated native Rust harness ran all eight
+AVC decoder tests, including both new timestamp regressions, against the exact
+production decoder blob `8f53780ae46c8f1fa928d570e0971c0fcfd0e5fb` and test bodies
+from `bca8bd1623e3f9ac297046ff5a5dc9dc95336e0c`. It used the real local
+`fss-core`, `fss-packet` and `fss-codec-h264` crates and original binary fixtures.
+Only the separate `mod network;` test wiring was omitted. No production code,
+test bodies or dependency behavior was replaced. This does not qualify HTTP,
+daemon network loopback, supervisor integration or the complete daemon target.
+
+Pinned `nightly-2026-08-31` rustfmt and `git diff --check` passed; independent
+source/API review found no blocker. Full native acquisition tests were
+attempted, but compilation of the registry dependency
+`asupersync 0.5.0` was killed by the host before daemon compilation or test
+execution. A serial metadata-only storage check hit the same external build
+failure. These are unresolved validation limits, not passing tests. The earlier
+deletion-history tests also remain unexecuted. Re-run on a host with sufficient
+memory:
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib sensor_network:: -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-pack --test tombstone_recovery_contract --test retention_compaction_contract -- --test-threads=1
+```
+
+No physical-camera, full qualification or release-matrix pass is claimed.
+
+## Daemon failure-path source draining — 2026-11-25
+
+A failed supervision tick now executes the same request, drain and finalization
+path as a requested shutdown. Control admission closes before draining while
+storage authority remains live for retained ring frames and pending GOPs.
+Previously the early error return could abandon already admitted source data
+and skip explicit resource cleanup.
+
+The original typed runtime error is returned unchanged when cleanup succeeds.
+If cleanup also fails, `DaemonError::RunAndShutdown` retains both typed errors;
+the original failure remains the stable machine error identity and standard
+error source. Cleanup continues through the existing resource finalization
+sequence rather than stopping at the first drain error.
+
+Two regression contracts induce a real perception failure by corrupting only
+derived pixels while retaining twelve original encoded payloads. They check
+that source data already committed, buffered in the current GOP and retained
+in the ingest ring is drained exactly, camera sessions close, and the IPC
+socket disappears. A separate final-GOP catalog conflict verifies that both
+failures remain inspectable and the conflicting publication is preserved.
+
+**Verification boundary:** independent source/API review, pinned Rust
+formatting and whitespace checks passed. The focused native test attempt was
+killed by SIGKILL while compiling unchanged `fss-core` with `test-support`,
+before the changed daemon target or these tests executed. The execution host
+then disconnected. No daemon compile/test pass, Clippy pass, full qualification
+or release readiness is claimed. This advances the source-preserving failure
+boundary in `fss-x4a.27.2` / GOAL-008; the broader runtime qualification remains
+open.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -j1 -p fss-daemon --test camera_readiness_contract failed_supervision -- --test-threads=1
+```
+
+## ONNX ceiling-mode average pooling — 2026-11-25
+
+The first-party ONNX importer now admits `AveragePool ceil_mode=1` for static
+NCW and NCHW inputs with explicit padding. Partial final windows average only
+their real samples, final anchors wholly beyond the input are removed, and
+generated padding extends only the trailing edge. Existing native Conv2d and
+Div operators implement the result; no operator, dependency, model wire format,
+or execution framework was added. Floor-mode graph bytes and weight payload
+bits remain unchanged for equivalent windows, while artifact metadata retains
+the exact identity of each original ONNX source.
+
+The original profile admitted include-padding ceil windows only when they fit
+within explicit padding. The later partial-window section above supersedes
+that restriction with a release-pinned divisor contract. Automatic padding with
+ceil sizing and later-schema dilations remain unsupported. Every admitted
+window has a positive real-sample divisor and remains subject to existing
+parameter, tensor, work and cancellation limits. The exact profile and examples
+are documented in `docs/onnx_import.md`.
+
+**Native validation passed:** all 22 tests in the pinned nightly's
+`onnx_pooling_execution` target passed on Linux x86_64, including seven new ceil
+tests, 102 coordinate profiles, hand-computed partial means, NCW batch/channel
+preservation, F32 subnormals and intermediate overflow, graph reload, padding
+refusals, exact resource limits and cancellation checkpoints. Pinned Rust
+formatting and whitespace checks passed. This bounded native importer result
+does not establish trained detector quality, full workspace qualification, or
+release readiness. FSS-139 / `fss-x4a.14.10` remains open.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -j1 -p fss-model-ir --test onnx_pooling_execution
+```
+
+## Deletion-history corruption recovery — 2026-11-25
+
+Pack storage now refuses to open a deletion journal containing a complete record
+with invalid magic, version, flags, or CRC32C. Positional-read failures propagate
+without truncating the journal. Previously these failures could discard the
+corrupt record and every subsequent deletion; rebuilding the content index could
+then make logically deleted source bytes readable again.
+
+Only an incomplete trailing record remains eligible for automatic truncation.
+Valid records retain their first deletion reason, and retrying an interrupted
+append resumes at the verified boundary. The durable FSTD v1 record format and
+successful-read semantics are unchanged. A corrupt complete record requires
+explicit repair from verified evidence rather than silent recovery.
+
+Four native regression tests cover 18 complete-record corruptions, all 75
+incomplete-tail lengths with append/reopen and duplicate-reason checks, corruption
+followed by an incomplete tail, and a real PackStore reopen that must refuse
+instead of resurrecting source bytes. This addresses the deletion-preservation
+boundary in INV-025 / `fss-x4a.30.1.25`; the broader invariant remains open.
+
+**Verification boundary:** source/API review and changed-content consistency
+checks were performed through the GitHub connector. Native tests, rustfmt,
+Clippy, and full local qualification have not run for these changes because the
+execution host became unavailable during exact pinned-toolchain provisioning.
+No prior receipt qualifies these bytes.
+
+Reproduce when a native execution host is available:
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-pack --test tombstone_recovery_contract -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-pack --test retention_compaction_contract -- --test-threads=1
+```
+
+## Daemon follow continuity and dashboard delivery — 2026-11-25
+
+The bounded live summary bus now carries its replay floor and local bus
+sequence under the same mutex as its retained events. A cursor older than
+the startup ledger head or evicted history returns `CursorStale`; an attached
+subscriber that falls behind the retained bus also receives that terminal
+reason. Batches copy only the remaining requested allowance. A batch boundary
+that would strand a retained same-commit or earlier-commit notification
+requires resnapshotting instead of advertising a clean continuation.
+Publication/eviction during socket writes is checked again before a terminal
+response. The atomic live head never decreases when an older supervisor
+snapshot arrives, and summary publication inserts the row before advancing
+that head.
+
+The dashboard consumes the terminal frame even after its one-shot event
+target is met and reports incomplete history explicitly. Its continuous
+watcher requests bounded batches of 64, advances its cursor only from events
+it has consumed, and renders each arriving event without issuing another RPC
+on the borrowed subscription. It refreshes live status after consuming the
+terminal frame. This keeps the existing 450 ms subscription window, including
+multiple notifications published within one supervisor tick, while avoiding
+a full-window delay before SSE rendering.
+
+Fourteen delta-history regressions cover startup, exclusive replay floors,
+bounded retention, lag, reordered commits, same-commit truncation, terminal
+revalidation, sequence exhaustion, and the actual UDS handler/client path.
+A dashboard subprocess contract covers an event followed by a stale terminal
+frame at the exact one-shot event target. Existing multi-notification and SSE
+contracts remain relevant regression gates.
+
+**Verification boundary:** independent source/API review and pinned nightly
+Rust formatting with the repository configuration passed for the changed
+files. The focused native daemon test build and metadata checks were killed by
+SIGKILL while compiling the locked `asupersync 0.5.0` dependency, before the
+changed crate or any tests executed. Retrying with one Cargo job, one rustc
+frontend/backend thread, and debug information disabled did not complete.
+All ten distinct changed Rust files passed the pinned formatter, and
+`git diff --check` passed. No new native test pass, native compile pass,
+Clippy pass, full qualification, or release readiness is claimed.
+
+Focused reproduction commands after dependency compilation is available:
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib control::delta_log::tests -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test dashboard_live_contract -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test real_network_and_control_e2e -- --test-threads=1
+```
+
+The IPC v1 wire format is unchanged. Its commit-only cursor still cannot
+identify a daemon lifetime or resume future same/earlier-commit notifications
+published after a clean terminal boundary. This change detects retained
+history loss and known ambiguous batch boundaries; generation-bound durable
+continuation remains open. The broader work tracked by `fss-x4a.24.8`,
+`fss-x4a.24.9`, and `fss-x4a.28.34` is not declared complete.
+
+## Daemon control admission — 2026-11-25
+
+The local daemon now validates every bounded control's existing canonical
+approval digest against the exact deployment, operation, and target before
+queueing it. Camera-scoped requests require a known target; deployment-wide
+manifest reload and scrub requests reject camera targets, with matching
+CLI/MCP preview validation. Targeted and deployment-wide detector probes retain
+their existing scopes. Graceful daemon shutdown keeps its separate root-bound
+approval.
+
+The supervisor control queue is capped at 1,024 commands. Capacity pressure
+refuses new admission without evicting acknowledged work, a poisoned queue
+cannot report success, and cancellation is rechecked at admission. Shutdown
+and queue admission use the same existing mutex so a command cannot enter the
+queue after shutdown has acquired that admission boundary. Correct shutdown
+remains available when the queue is full or poisoned.
+
+Regression coverage was added for mismatched deployment/operation/target
+approvals, valid controls, malformed and unknown targets, cancellation,
+capacity/FIFO preservation, queue poison, shutdown approval separation, and
+frontend scope validation. Real owner-only Unix-socket contracts exercise the
+actual daemon handler and client together.
+
+**Verification boundary:** independent source and API review completed. All
+five changed Rust files passed the pinned nightly's formatter. The initial
+locked/offline IPC test attempt exited before compilation because `aes 0.9.4`
+was absent from the cache. The execution environment then disconnected during
+exact dependency provisioning. After recovery, native test provisioning
+resumed; the new tests, Clippy, and full local qualification have **not passed
+or been claimed** for this commit. Prior retained receipts do not qualify
+these new bytes.
+
+Focused reproduction commands:
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib control::tests -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test control_admission_contract -- --test-threads=1
+cargo +nightly-2026-08-31 test --locked --offline -p fss-cli control_tests -- --test-threads=1
+```
+
+This repairs the admission boundary associated with `fss-x4a.31.3.8`,
+`fss-x4a.31.4.2`, and open invariant bead `fss-x4a.30.1.7`. It does not
+establish durable control-command idempotency, completion across crashes, or
+terminal disposition of commands already queued when shutdown begins. Those
+broader contracts remain open.
+
+## Massive-scale overhaul (`fss-x4a.31`) local qualification — 2026-11-24
+
+All 5 overhaul tracks (Tracks A–E; 33 actionable beads under master epic `fss-x4a.31`) are implemented in pure Rust 2024 (`#![forbid(unsafe_code)]`, zero `serde`, zero Tokio, zero unbounded channels, zero detached threads in production `src/`) and verified locally on `darwin-arm64` (`nightly-2026-08-31`):
+
+- **Track A — Massive-Scale Storage, MVCC, Packfiles, AEAD Cloud Archive & Crash Recovery (`fss-x4a.31.1`, A1–A9):**
+  - Replaced whole-ledger replay and one-file-per-frame spools with chunked content-addressed packfiles (`fss-pack`, 64 MiB immutable packs + O(1) mmap/offset index), MVCC projection store (`fss-projection-store`) with Merkle ledger epoch chaining (`fss-ledger`), streaming retention/compaction + background scrubber with legal-hold preservation, incremental v1→v2 migration, client-side RFC 8439 ChaCha20-Poly1305 AEAD envelope encryption + cryptographic erasure + SigV4 S3/R2/B2 multipart upload/restore, and segmented/checkpointed agent & effect stores.
+  - **`QL-SCALE-001` (`scripts/lanes/scale_benchmark.sh`):** Retained proof at `target/test-logs/scale-benchmark/scale_benchmark_report.json` — **100 cameras / 1,000,000 commits** at **31,023.6 commits/s**, `orient` p99 **< 1 ms**, `query` p99 **4 µs**, **56 real OS `SIGKILL` crash-cuts** recovered with **0 data loss, 0 partial roots, 0 orphans** (10/10 SLO gates PASS).
+- **Track B — Native macOS Apple Silicon Unblock, Cross-Platform Parity & Zero-Warning Hygiene (`fss-x4a.31.2`, B1–B4):**
+  - Eliminated Linux-only `/proc/self/fd` and non-portable lock/path/socket assumptions across `fss-object`, `fss-reference`, `fss-cli`, and test harnesses (`O_NONBLOCK` BSD `accept()` inheritance and `/var -> /private/var` canonicalization).
+  - Full workspace `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` passes with **0 warnings, 0 errors** across all 27 crates (preserving strict production `deny(unwrap_used, expect_used, panic)` with test-only exemptions in `clippy.toml`).
+  - **`QL-MACOS-001` (`scripts/lanes/macos_parity.sh`):** **7/7 checks PASS** on `Darwin/arm64` (retained proof at `target/test-logs/macos-parity/macos_parity_report.json`).
+- **Track C — Always-On Asupersync Daemon, Multi-Vendor Camera Interop & ML Pipeline (`fss-x4a.31.3`, C0–C8):**
+  - Pure-Rust `fss-daemon` + `fss-ipc` UDS/NDJSON runtime supervising multi-camera ingest (Wyze direct RTSP & TUTK zero-orphan unification, native 4MP UniFi G4 H.264/HEVC, ONVIF/Tapo, unified mDNS/SSDP/WS-Discovery), vault-backed camera credential resolution (`fss-daemon` / `fss site run --vault-dir --passphrase-file` with `0600` passphrase-file enforcement, explicit argv secret refusal, and zero canary leaks), bounded YOLOX-Nano inference pool, OSD masking, live cross-camera clock-offset corroboration, and ring compaction.
+  - Retained deterministic 540-tick soak proof at `target/test-logs/daemon-soak/deterministic_soak_receipt.json` (**451 verified batches**, **0 false OSD alerts**, **2 corroborated events**, **2 held closures preserved**, `active_tasks=0`, `leaked_obligations=0`).
+- **Track D — Multimodal H2/H3 Visual Hydration, Operational MCP, Pure-Rust TLS 1.3 Relays & OS Keychain (`fss-x4a.31.4`, D1–D5):**
+  - Privacy-masked H2/H3 visual hydration (owner mask rectangles verified pixel-by-pixel before JPEG encoding), dynamic `affordance:orient:plan` + operational `fss/1` MCP targets, pure-Rust RFC 8446 TLS 1.3 (`TLS_CHACHA20_POLY1305_SHA256`, X25519, Ed25519, strict X.509) HMAC webhooks + `ntfy`/`Pushover`/`SMTPS` relays with `DurableEffectJournal` idempotency, and `fss-vault` OS Keychain / Secret Service vault with zeroized secret handles.
+  - Retained 14-operation `fss-mcp` adversarial E2E proof at `target/test-logs/mcp-14-ops/mcp_14_ops_e2e_report.json` (all 14 `CORE_TOOLS` verified against live `fss-daemon` + TLS 1.3 HMAC relay; 11/11 adversarial checks; 0 canary leaks across 617 surfaces; 4 concurrent agents × 8 cameras + compaction with warm `session_orient` p99 **3.146 ms**).
+- **Track E — Constitutional Policy, Asupersync Migration, Monolith Decomposition, Unified CLI & Live Cockpit (`fss-x4a.31.5`, E1–E6):**
+  - Static guard `scripts/asupersync_concurrency_guard.py` enforces **0 Tokio, 0 unbounded channels, 0 detached threads** across all 2,062 production Rust files; 128-seed `LabRuntime` fault campaign passes **128/128 bit-identical replays** with 0 leaked obligations (`target/test-logs/asupersync-lab/fault_campaign.jsonl`).
+  - Isomorphically decomposed oversized monolith files, shipped unified `fss <domain> <verb>` CLI grammar (14 domains / 57 verbs, including wired `vault`, `notify`, and `archive` packfile/S3/crypto-erase domains), built real read-only Live Operator Cockpit (`fss-dashboard --live` via UDS + loopback HTTP/SSE + headless TUI + MVCC fallback with post-checkpoint WAL replay), unified `fss-daemon` v2 layout with lock-free read-only `fss doctor` / `fss orient`, replaced stubbed network/IPC daemon paths with real persistent RTSP/HTTP-MJPEG decode and real `SnapshotCamera`/`ReloadManifest`/`ProbeDetect` execution, regenerated honest `website/public/watch/intrusion/native.json` and `website/public/capabilities.json` (`scripts/verify_website_showcase.py` PASS), and synchronized `fss capabilities --json` with retained local proof bundles.
+- **Explicitly remaining open / not claimed:** `h265_main10_rext`, `h264_interlaced_or_non_420`, `rtp_over_udp`, `uvc_acquisition`, `real_footage_quality_evaluation`, `agent_protocol_transport`, `mcp_remote_authenticated_transport`, `property_reconstruction`, full multi-target DSR release matrix (`QL-LINUX-001` / `QL-WINDOWS-001` / `QL-RELEASE-001`), and live multi-vendor physical camera field calibration.
+
+## Native AVC random-access and picture recovery — 2026-11-24
+
+The production decoder now honors an IDR picture's instruction to discard
+waiting prior pictures. IDRs that request normal draining preserve display order;
+pictures already released to the output queue remain available in either case.
+Every rejected NAL now discards an incomplete picture and requires a fresh IDR,
+including size, header, parameter-set and unsupported-partition failures that
+previously bypassed slice recovery. Multi-slice pictures pin the complete admitted
+PPS identity and content, so parameter replacement cannot silently change their
+reconstruction. Identical repeats, unrelated parameter sets and valid PPS changes
+between complete pictures remain admitted.
+
+**Native validation passed:** all 186 tests in `cargo +nightly-2026-08-31 test
+--locked --offline -p fss-codec-h264 --all-targets -- --test-threads=1`, including
+the existing decoded-pixel conformance fixtures and seven new real-NAL contracts.
+Before the fix, those new contracts produced five failures and two valid-stream
+passes. They now cover both IDR output choices, already queued output, nine
+rejected-input branches, partial-picture quarantine, recovery and PPS changes.
+The package doctest invocation also passed (zero doctests). Scoped formatting,
+whitespace and independent source review passed. These results validate the bounded
+native decoder changes; full asynchronous reference and release qualification
+remain unestablished, and FSS-124 remains open.
+
+## Native selection without full-input copies — 2026-11-24
+
+Scalar Slice and Transpose now read selected F32 samples directly from the
+original validated tensor storage, using its actual element strides and byte
+offset. Previously each selection first materialized every logical input sample
+into a temporary vector. Removing that copy avoids repeated full-input scans in
+reverse Slice, Gather and Resize expansions while preserving exact sample bits,
+output order, graph encodings, declared work/byte accounting and cancellation
+stages. Zero-stride broadcast views and noncontiguous subviews remain supported.
+The previous 256 MiB logical-input ceiling remains enforced; Concat is unchanged.
+
+**Native validation:** all 28 unfiltered `onnx_structure_execution` tests passed,
+including three new production-executor tests for strided/offset/broadcast/scalar
+views, signed-zero/subnormal/infinity/NaN bits, exact execution budgets, logical
+input overflow refusal and cancellation drain. The six reverse-Slice regressions
+and existing detector-head fixture also passed against the changed executor.
+Reproduce with `cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir
+--test onnx_structure_execution -- --test-threads=1`.
+
+The same changed executor also passed all 142 `onnx_attention_execution` tests
+(with one existing release-mode profiling experiment ignored) and all 18 scoped
+`onnx_pad_execution` tests. The latter exercise both production executors and
+canonical Model IR / Safetensors reload; 28 embedded module tests are filtered
+there, with those modules exercised by the other targets. All three commands
+completed with exit zero under the pinned toolchain and locked/offline
+dependencies. The optional standalone Resize suite was not run.
+
+Scoped pinned formatting, whitespace checks and independent source/bounds review
+passed. This does not establish full asynchronous reference or release
+qualification. FSS-139 / `fss-x4a.14.10` remains open, with one progress comment
+linking the completed importer commits and their bounded validation.
+
+## Native ONNX reverse slicing — 2026-11-24
+
+The static F32 importer now executes negative-step `Slice`, including mixed
+positive/negative strides, multiple or negative axes, clamped extreme endpoints
+and an `i64::MIN` step. Forward preselection plus bounded native Slice/Concat
+reversal preserves exact source sample bits without generated weights or new
+operators. The complete expansion is admitted before helper allocation; empty
+runtime results, zero steps and over-budget expansions retain explicit refusals.
+Previously admitted positive-only Slice graph bytes and work charges are unchanged.
+
+**Native validation passed:** all 23 scoped `onnx_structure_execution` tests
+on pinned `nightly-2026-08-31`, with `--locked --offline`. Six new feature tests
+cover literal mixed-axis selections, exact runtime bits and canonical reload
+through ranks one to eight, an independent 1,620-case endpoint/stride oracle,
+exact node/tensor/parameter/work limits, all import cancellation checkpoints and
+helper collisions. Existing structure and detector-head fixture tests also pass.
+Reproduce with `cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir
+--test onnx_structure_execution -- --test-threads=1 --skip scalar_executor::`.
+The two included scalar-module tests are filtered; the 23 feature tests invoke
+the production scalar executor. Scoped pinned formatting and independent review
+passed.
+
+A broader `fss-model-ir --lib` test attempt was interrupted by rustc SIGKILL while
+building its test binary; it produced no completed test result. Full asynchronous
+reference and release qualification were not established. The earlier clean
+`fss-core --lib` baseline passed 220 tests; that baseline is not changed-code
+qualification. FSS-139 / `fss-x4a.14.10` remains open. See
+[static controls](docs/onnx_import.md#static-tensor-controls-and-detector-heads).
+
+## Native ONNX edge and reflection padding — 2026-11-24
+
+Static F32 models can now import `Pad` modes `edge` and `reflect` under the
+existing opset 13/17/18 profiles. Negative pads crop first. Edge repeats retained
+boundary samples with logarithmic graph growth; reflection mirrors neighboring
+samples without repeating the endpoint. Each positive reflection pad must be
+smaller than its cropped axis. Existing rank-one-through-four and nonempty
+tensor bounds remain explicit. These paths reuse native Slice/Concat/Reshape,
+generate no border weights, and preserve runtime sample bits. Constant padding
+retains its previous graph bytes; no opcode, dependency or Model IR version changes.
+
+**Native validation passed:** all 18 scoped `onnx_pad_execution` tests on pinned
+`nightly-2026-08-31`, using `--locked --offline`. The tests execute both unchanged
+production scalar and optimized kernels and the actual canonical Model IR /
+Safetensors reload path. Coverage includes opsets 13/17/18, ranks one through four,
+mixed cropping/padding, literal and independent coordinate oracles, signed zero,
+subnormals, infinities and NaN payloads, large non-power-of-two edge repetition,
+Pad-to-Conv composition, exact node/tensor/byte/work bounds, helper collisions and
+every import cancellation checkpoint. Four constant-mode graph digests captured
+from the original implementation still match. Scoped pinned formatting and
+independent source review passed.
+
+Reproduce with `cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir
+--test onnx_pad_execution -- --test-threads=1 --skip scalar_executor::
+--skip optimized_executor::`. The 25 embedded module tests are filtered by this
+command; the 18 feature tests themselves invoke both production executors.
+This establishes the bounded importer feature, not full asynchronous reference
+qualification, trained detector accuracy or release qualification. FSS-139 /
+`fss-x4a.14.10` remains open. See [the importer profile](docs/onnx_import.md#static-padding-and-cropping).
+
+## Health-screened short sampled dwell — 2026-11-23
+
+Short `fss-event watch --dwell-for-ns ... --dwell-max-gap-ns ...` now accepts
+`--sensor-health conservative-v1` and `conservative-optical-v1`, including exact
+optical thresholds, through both mutable analysis/publication and immutable previews
+beside an active writer. Rerun and approval commands retain the selected policy.
+
+The native `DwellReport::analyze_with_health` path uses the existing watch screen.
+Degraded frames and dependent tracks cannot contribute to dwell; recovery requires
+fresh background and tracking. Valid independent episodes outside degraded runs can
+survive. Screened analysis identities and approvals bind the complete health summary
+and exact policy. Published provenance retains those bytes and all screened source
+capsules, including excluded observations. Publication rechecks original principal,
+source custody and current privacy before staging, including on retries.
+Unscreened `None` analysis/report bytes are preserved.
+
+A clear screen does not certify sensor health, continuous occupancy, absence,
+independent corroboration or alert authority. Optical screening remains unsupported
+for streaming and long-dwell modes; existing conservative long-mode behavior is
+unchanged.
+
+**The eight native regressions, three process regressions and one active-writer
+parity regression are authored but unexecuted; changed-code typechecking is not
+established.** Reference-library Cargo checks lost the executor without a completed
+native result. Pinned formatting, independent source/API review and whitespace
+checks passed; they are not runtime or release qualification. FSS-078 /
+`fss-x4a.15.3` remains open. See [the workflow](docs/observed_zone_dwell.md) and
+[the session handoff](docs/SESSION_HANDOFF_2026-11-23_SCREENED_DWELL.json).
+
+## Copied recording exports restored into native archives — 2026-11-23
+
+`fss-archive restore-export` now connects independently pinned copied exports to
+new native AVC/HEVC archives. It no longer requires the original archive or original
+export directory. The sealed `ArchiveCodec::restore_recording` boundary (core commit
+`0a5e743e0560c3c718215620663f04957c10de16`) rechecks the canonical root, all four
+original objects, native packet reconstruction, caller scope and time scale under
+the existing aggregate 32 MiB recording bound. Original bytes, roots, source-only
+HEVC lookahead and decode gaps remain unchanged.
+
+A full native preflight checks the entire copied bundle and prospective catalog
+before destination creation. The second pass publishes one window at a time through
+the existing native writer, using the remaining source read/operation allowance.
+A descriptor-bound private destination shares one finite read/write/I/O account
+through publication and cold reopening. Current privacy policy stays exclusively
+owned through final receipt sync. Existing/aliased destinations are refused;
+there is no overwrite, merge, automatic deletion or implicit resume.
+
+Successful completion requires all selected windows indexed, exact roots and catalog
+pages independently recovered, and a read-back verified `RESTORE_COMPLETE.json`
+acknowledged durable. Failures after creation retain bounded observations and a
+nonzero exit status, including acknowledged prefix counts, pending state and distinct
+receipt visibility/durability. Selected original ordinals become new contiguous
+ordinals; no original catalog/clock-index completeness or coverage is claimed.
+The two receipt names are auxiliary foreign entries in native recovery, so they
+require scan capacity and make `is_clean()` false while ordinary archive queries
+remain supported. The implementation requires Linux GNU with procfs.
+
+**The 29 authored Rust regressions remain unexecuted, and changed-code typechecking
+was not achieved.** Eight core, thirteen CLI and eight actual-owner I/O cases cover
+both codecs, cold queries after source loss, sparse/subset/empty selections,
+source corruption/drift, scope/pin/codec errors, privacy policy, path substitution,
+resource limits, cancellation and partial publication. Scoped pinned formatting,
+independent source/API/owner review and whitespace checks passed. Two strict report
+schemas accepted 30 coherent states and rejected 174 contradictions; their field
+sets match the Rust emitters. Schema checks do not execute native restoration.
+
+The initial clean baseline metadata probe ended at its explicit 600-second bound
+in dependency compilation. Its cached continuation on the committed core tree
+reached unchanged Asupersync 0.5.0, where rustc was killed by SIGKILL and Cargo
+returned 101 before the changed reference or CLI code. The recorded supervisor did
+not terminate that continuation; the cause beyond the signal is unestablished.
+No compiler remains running, and no identical failed build was started again.
+No dependency, test or qualification gate was weakened.
+
+FSS-068 / `fss-x4a.13.8` stays `in_progress`; FSS-135 / `fss-x4a.13.19` stays `open`.
+See [operator instructions](docs/ARCHIVE_EXPORT_RESTORATION.md),
+[retained validation observations](docs/validation/ARCHIVE_EXPORT_RESTORE_2026-11-23.json)
+and [the handoff](docs/SESSION_HANDOFF_2026-11-23_COPIED_ARCHIVE_RESTORE.json).
+
+## Version-correct ONNX 18 native model execution — 2026-11-23
+
+The bounded importer now explicitly admits default-domain opset **18** alongside
+13/17, with ONNX IR still limited to 7–9. ReduceMean and ReduceL2 consume static
+INT64 input axes under the new schema. Empty-axis Mean no-op preserves exact bits;
+L2 no-op still executes separate F32 square and square root, including signed-zero,
+underflow and overflow behavior. Split-18 requires explicit positive partitions
+or a matching one-to-eight `num_outputs`, with ceiling-sized leading chunks and
+a smaller positive final chunk. Pad/Resize admit only the equivalent existing
+numerical subset and explicit supported defaults; new modes remain refused.
+
+The implementation retains the original source-version gates and canonical
+13/17 graph/parameter encodings, existing operator allowlist, source-bound importer
+identity and original resource/cancellation limits. It adds no runtime opcode,
+production dependency, dynamic shape/control execution or activation authority.
+
+All **nine new opset-18 tests passed**, with zero failures, through the genuine
+pinned Cargo harness (17.56 seconds of execution). They exercise scalar-through-
+rank-eight reductions against independent ordered arithmetic, exact old-profile
+graph bytes, no-op special values, missing/empty/static axes, even/uneven splits,
+a composed pooled detector head, LayerNormalization/Where/Resize/Pad equivalence,
+schema refusals, exact resource limits and every cancellation checkpoint. Both
+production execution modes and canonical graph/Safetensors reload are exercised.
+The six changed Rust paths and Cargo.lock stayed unchanged during that run.
+
+An additional full attention regression run was stopped under substantial host
+slowdown after the focused tests passed; it is not a completed regression result.
+Earlier dated model results retain their own source scope. Package/CLI integration,
+complete-workspace/Clippy/DSR qualification and trained-model quality are not
+established by these tests. FSS-139 / `fss-x4a.14.10` remains open. See
+[opset 18 reductions and partitions](docs/onnx_import.md#opset-18-reductions-and-partitions).
+
+## Resumable analysis through damaged native video — 2026-11-23
+
+`fss-event watch --stream-dwell --dwell-step-frames N --tolerate-decode-refusals`
+now has a native AVC/HEVC continuation owner. The previous explicit refusal of
+tolerant incremental video is replaced by the existing conservative IDR/IRAP
+recovery source. Original damaged bytes remain in custody; each discontinuity
+resets foreground, tracking, sampled dwell and health continuity. Hot steps retain
+the decoder and spend the original allowances. Cold resume reconstructs the exact
+picture-or-discontinuity prefix, including gap-only checkpoints and terminal drain.
+
+Opt-in **checkpoint v5 (FMT-025)** and **progress v3** bind the recovery policy,
+source layout, exact refusal runs and separately bounded encoded-byte and coded-luma
+work across probes and restarts. Source positions, displayed pictures, refused inputs
+and leading HEVC RASL omissions remain distinct. Accounting equality cannot replace
+native EOF. No decoded picture means no successful complete scan. Original privacy,
+custody, cancellation, terminal classifier and event publication fences still apply.
+The implementation retains the v1–v4 byte paths for MJPEG and strict native video.
+
+Nine native integration contracts and one real-process CLI regression covering both
+codecs are authored. They exercise corruption and keyframe restart, hot/retained/cold
+equivalence, more than 128 continuation items, gap-only and terminal retries, health
+screening, CRA/RASL accounting, cumulative work exhaustion, cancellation, privacy
+changes and immutable custody. Native compilation and execution remain pending.
+A genuine executable build stopped in unchanged Asupersync with SIGKILL; a
+separately scoped metadata check was interrupted by an executor reset while still
+in that dependency, without a normal exit receipt or FSS source diagnostic.
+The owned processes and Cargo locks were checked before releasing the compiler
+lane. Independent source review, pinned formatting and the passing targeted v3
+schema audit are not runtime proofs. This advances concrete slices of FSS-054 / `fss-x4a.12.3` and temporal state
+under WP-090 / `fss-x4a.15`; broad malformed-media qualification remains open.
+See [bounded native dwell continuation](docs/incremental_dwell.md#recover-through-damaged-native-video).
+
+## Journal-independent archive restoration — 2026-11-23
+
+`fss-archive restore-s3-object` restores an independently identified remote object
+when the original local source and upload journal are unavailable. The operator
+supplies the retained full-object SHA-256 and exact length, approved endpoint,
+fresh bounded operation, and new output and receipt paths. Existing signed range,
+stable ETag, complete digest and authority checks now release opaque verified
+bytes through `verify_s3_object_with_bytes` (core commit `4a6711b2`). Retained media
+requires an additional full-object allowance before allocation, remains bounded
+at 64 MiB, and is zeroized on failure or drop. Receipt-only verification keeps
+its streaming behavior. Independently pinned empty objects are supported.
+
+The CLI closes the remote read owner before publishing a private local output.
+Exact local authority rejects unsafe or occupied destinations before secret
+access or provider contact, then uses exclusive creation through a pinned parent,
+bounded writes, exact readback and file/directory sync under the original deadline.
+The new `fss.s3_object_restoration_cli.v1` report separates remote verification,
+receipt durability, output creation, verified local bytes and confirmed durability.
+A local failure may retain a valid remote receipt or a private partial output;
+neither is reported as completed restoration. Existing journal-bound restoration
+keeps its historical custody checks and original upload state.
+
+Seven native socket regressions and six process regressions cover multiple ranges,
+empty objects, changed or corrupt bytes, final authority boundaries, separate memory
+and local-publication budgets, absent source/journal files, unsafe destinations and
+immutable output reuse. Exact pinned formatting and independent source review
+passed. The standalone report schema passed the targeted repository audit and
+partial-output, empty-object and unavailable-accounting state checks.
+**The new reference/CLI code has no successful typecheck or test run.** Both an
+executable build and a bounded metadata-only check stopped when unchanged
+Asupersync 0.5.0 was killed by SIGKILL, before the changed targets. A separate
+serialized executable retry was stopped after thirteen minutes in dependencies.
+No validation compiler remains running. Source and schema checks do not establish
+runtime qualification. FSS-068 /
+`fss-x4a.13.8` remains in progress. Incident graph reconstruction, encryption,
+independent replicas, future availability and public-cloud TLS remain open. See
+the [operator workflow](docs/NATIVE_S3_OBJECT_UPLOADS.md#restore-from-an-independent-object-identity-after-journal-loss).
+
+
+## Native static Boolean selection in ONNX models — 2026-11-23
+
+The opset-13/17 importer now lowers static BOOL-mask `Where` over runtime F32
+branches, with multidirectional broadcasting from scalars through rank eight.
+Embedded BOOL initializer/Constant masks and existing static shape comparisons
+are admitted; runtime conditions remain unsupported. Canonical 0/1 raw or
+packed/unpacked int32 BOOL values are validated and charged as embedded controls.
+
+Existing Reshape/Slice/Concat kernels copy selected bits, preserving signed zero
+and subnormals and preventing unselected runtime NaN/Inf values from contaminating
+a finite result. F32 initializers remain finite-only and RGB output admission is
+unchanged. The complete broadcast/run expansion is preflighted under original
+node, tensor, byte and work limits; mask scanning is metered and cancellable.
+The existing integer shape-Where and Expand/Tile contracts remain intact. No
+runtime opcode, IR format, generated F32 mask parameters or dependency was added.
+
+All **12 new feature tests passed** on the genuine pinned Cargo test harness,
+including a composed causal-mask/Softmax/MatMul graph, scalar/optimized execution,
+canonical graph and Safetensors reload, all mask encodings, exact selected bits,
+malformed/runtime refusal, resource boundaries and every cancellation checkpoint.
+The complete existing attention harness then passed **130 tests, zero failures**,
+with one pre-existing performance experiment ignored; the twelve new tests are
+included in that total. The broadcast regression target additionally passed
+34 tests (one existing ignored experiment), and the importer unit target passed
+16 tests. These targets share kernel regressions; their totals are not a unique-test
+count. This is native model execution evidence, not trained-model quality or
+full-system qualification. See [static Boolean selection](docs/onnx_import.md#static-boolean-masks-selecting-f32-data).
+This advances FSS-139 (`fss-x4a.14.10`); broader model and release gates remain open.
+
+## Retained M2TS import and operator command — 2026-11-23
+
+`fss-file import-ts --ts-framing m2ts192` now selects the framed parser through
+the existing native retained-import owner. The default and explicit `ts188`
+paths keep their previous request identity. M2TS uses a separate canonical
+request version, and the original-source proof refuses disagreement between
+request framing and extraction framing. Retained verification reconstructs the
+complete original, including every prefix and unselected packet, under that
+committed framing. Capture time remains unknown or an explicit operator assumption.
+
+The command reports `ts_framing` and labels M2TS prefix clocks opaque/untrusted.
+Exact retries, original-byte verification and publication ordering remain with
+the existing owners. Eight native integration contracts, two proof-grammar unit
+contracts and seven CLI contracts include both codecs, cold replay without the
+loose source, corrupted prefix/unselected bytes, invalid framing and bounds,
+version mismatches and verified operator reporting. Stale fixture assertions
+now count all four AVC or six HEVC pictures in the repeated native recordings.
+
+The underlying parser/receipt suite passed 35 tests and the original model
+regression harness passed 118 tests, as recorded below. Native retained-import
+and CLI compilation/execution remain **unverified in this session**. The actual
+pinned, locked/offline reference integration metadata check first encountered
+shared-filesystem ENOSPC. After removing only reproducible installer copies,
+the retry reached unchanged Asupersync 0.5.0 and its metadata compiler was killed
+by signal 9, despite the documented serial compiler settings. It emitted no
+Rust source diagnostic and never reached the changed reference or CLI targets.
+No replacement dependencies, fake owners or weakened test assertions were used.
+Pinned formatting parsed all eight changed files; independent source review
+found no blocker. See [operator workflow](docs/FILE_IMPORT_WORKFLOW.md),
+[receipt semantics](docs/MPEG_TS_RECEIPTS.md) and
+[the session handoff](docs/SESSION_HANDOFF_2026-11-23_M2TS_AND_SEQUENCE_MODELS.json).
+FSS-054 / `fss-x4a.12.3` and broad media/release gates remain open.
+
+## Verified archive media restoration — 2026-11-23
+
+The bounded S3 retrieval owner now retains verified bytes for actual restoration.
+`RetrievalObservation::verify_with_bytes`, committed in `b8282ec5`, returns an
+opaque `VerifiedRetrievalBytes` only after every original part and the independent
+whole-object SHA-256 match, final live authority/source checks succeed, and the
+fresh reader settles. Its immutable borrowed bytes remain tied to the exact
+settled receipt; debug output reveals only length, and dropping the value clears
+its retained buffer. Failures return no partial media. The existing streaming
+`verify` path keeps its previous cost and memory behavior.
+
+`fss-archive upload-s3-restore`, committed in `70ea5053`, composes this owner
+with separately scoped local output authority. It restores one object without
+reopening the original source file, supporting both a completed upload and an
+independently pinned positive completion observation of a locally indeterminate upload.
+Original upload history, phase, custody origin and consumed authority remain
+unchanged. The existing 64 MiB object and 256 KiB range limits apply; retaining
+the object spends an additional full-object byte allowance before allocation or
+any provider request. Local destination and receipt work is separately admitted.
+
+Six new core regressions and two signed native loopback regressions cover exact
+multi-part bytes, extra cost admission, partial budget exhaustion, final post-hash
+deadline refusal, cancellation, corrupt/short/failed ranges and representation
+changes. Five operator process regressions cover restored output, source removal,
+unsafe output paths and independently observed indeterminate completion. Pinned
+formatting of touched files and independent source review passed. The restoration
+schema accepted 112 coherent states and rejected 13 contradictory states.
+
+Three pinned, locked, offline executable-test builds stopped in unchanged
+Asupersync 0.5.0 after SIGKILL, before project diagnostics. An initial metadata-only
+check stopped at the same dependency. The last executable attempt ran after
+session-owned compiler/cache/target artifacts moved off RAM-backed tmpfs, freeing
+approximately 1.8 GiB, but still did not reach the changed code. A final metadata
+attempt then stopped before rustc with ENOSPC when the overlay disk filled.
+**The 13 new regressions remain unexecuted, and changed-code compilation was not
+achieved.** No compiler attempt remains running.
+
+Scoped pinned formatting, whitespace, schema checks and committed integrity checks
+passed separately. Each feature commit's exact changed blobs passed its committed
+manifest delta gate; only intended rows changed and the base manifest was preserved.
+The Beads update touched only FSS-068 while retaining all other records. Generated
+robot docs passed freshness checks on the clean committed CLI tree. Whole-workspace
+formatting encountered pre-existing drift outside the touched files and was not
+completed as a qualification gate.
+
+FSS-068 / `fss-x4a.13.8` remains `in_progress`. Incident graph reconstruction,
+public-cloud TLS, encryption, archive graph closure, independent replicas and
+future retrievability qualification remain open. See the
+[operator guide](docs/NATIVE_S3_OBJECT_UPLOADS.md) and
+[archive restore handoff](docs/SESSION_HANDOFF_2026-11-23_ARCHIVE_RESTORE.json).
+
+## Native one-dimensional model layers — 2026-11-23
+
+The ONNX importer now accepts static F32 `[N,C,L]` Conv, MaxPool and AveragePool
+under opsets 13 and 17. Exact unit-axis reshapes route sequence tensors through
+the existing spatial kernels and restore rank three. Grouped/depthwise filters,
+constant or runtime weights, optional bias, stride/dilation and admitted automatic
+padding retain their native semantics. Pooling preserves supported ceil/floor
+windows and include/exclude-padding divisors. Unsupported profiles still refuse.
+
+The conversion adds no operator, dependency or durable format. Original source
+and parameter values remain intact; existing rank-four lowering is unchanged.
+All generated values, parameters and work share the original finite import
+allowances. The separate importer fingerprint includes the new module. Existing
+GlobalAveragePool rank support and RGB package image-input requirements remain
+unchanged; this does not create an audio input or activate a model.
+
+The genuine pinned `onnx_attention_execution` harness passed **118 tests, zero
+failures**, with one existing performance experiment intentionally ignored.
+All eight new feature tests passed, including independent convolution/pooling
+oracles, actual scalar/optimized execution, artifact reload, legacy graph bytes,
+malformed inputs, exact bounds and cancellation. Scoped rustfmt passed for all
+five feature source/test files. The ordinary build was killed by signal 9 while
+generating the test executable; a target-only rebuild with the documented serial
+frontend/backend/linker, MIR0/fewer-names and codegen256 settings succeeded.
+The exact original Cargo-built binary then ran serially, with no substituted
+modules, removed assertions or changed dependencies. This is focused developer
+validation, not full reference-crate or release qualification. See
+[one-dimensional import](docs/onnx_import.md#one-dimensional-convolution-and-pooling).
+This advances FSS-139 (`fss-x4a.14.10`); broader model and release gates remain open.
+
+## Explicit M2TS extraction and retained-byte receipts — 2026-11-23
+
+The bounded AVC/HEVC transport parser now admits explicit `TsFraming::M2ts192`
+through `parse_framed` and `parse_framed_with_checkpoint`. Every four-byte prefix
+remains in original custody and source hashing; payload mappings use absolute
+original-file offsets. Transport continuity compares the inner 188-byte packet,
+and opaque arrival prefixes never establish capture time or health. Existing
+entry points still select standard 188-byte TS without guessing.
+
+M2TS selects extraction receipt v2 with one canonical framing tag. Standard TS
+retains its exact v1 encoding. Original/current parser limits, complete-source
+verification, cancellation and corruption refusal remain enforced. New contracts
+cover both codecs, source mappings, duplicate packets with different prefixes,
+truncation/sync errors, exact limits and resealed version/framing substitutions.
+
+The genuine pinned Cargo library suite passed **35 tests, zero failures** with
+`cargo test --locked --offline -p fss-container --lib mpeg_ts -- --test-threads=1`.
+It includes all existing transport contracts, the new M2TS framing/receipt cases
+and the legacy byte fixtures. An independent comparison against the complete
+unmodified parser and receipt encoder at `7286814285fa8c35912d6899f0605f035fcbfdba`
+also confirmed identical 299-byte AVC and HEVC v1 receipts. Native retained import
+and the operator command have separate validation scope. See
+[MPEG-TS receipts](docs/MPEG_TS_RECEIPTS.md). This is scoped progress under
+FSS-054 (`fss-x4a.12.3`); broad media and release gates remain open.
+
+## Native part recovery and preserved cleanup allowance — 2026-11-23
+
+The native positive-only ListParts implementation in `595573f` binds the exact
+original upload, every dispatched part's length and SHA-256, and previously
+acknowledged opaque ETags. Original deadline/cancellation checks apply throughout
+the exchange; incomplete, denied, conflicting or malformed inventories remain
+unknown. The concurrent CLI continuation in `ae8e15f` is preserved and reviewed:
+it drops the uncertain adapter and reopens the durably accepted state before
+sending any remaining part or conditional completion.
+
+Part reconciliation now refuses **before admission** when only the final cleanup
+operation remains. Only this original uncertain-part phase receives the extra
+guard: Complete and Abort reconciliation may still spend their last operation
+to establish a terminal outcome. Two new protocol regressions check no-spend
+refusal, forged-owner precedence, a successful final Abort after recovery, and
+terminal cleanup compatibility. Together with four parser and four native socket
+tests, this session adds ten protocol/native regression functions. The three
+concurrent CLI process tests are retained.
+
+Five existing compiler errors in the archive, event-watch and inference-package
+paths were repaired in `6978ad9`. Source/API review and exact pinned formatting
+checks passed for this session's staged native/protocol Rust sources. An actual
+pinned, locked, offline native-test build first hit shared-filesystem ENOSPC;
+after moving this session's cache/target, it compiled fss-core and dependencies
+but rustc was SIGKILLed in unchanged bincode_derive-next 3.1.1 before compiling
+the new native implementation. The executor then disconnected again. No new
+native test ran, and no changed-functionality compilation or release pass is
+claimed. The hosted Rust run still had no assigned runner at the last check.
+
+FSS-064 / `fss-x4a.13.4` and broader archive gates remain open. Exact scope,
+blocked validation and targeted rerun commands are recorded in
+[the native recovery handoff](docs/SESSION_HANDOFF_2026-11-23_S3_PART_RECOVERY.json).
+
+## Native S3 continuation and HEVC recording liveness — 2026-11-23
+
+`upload-s3-resume` now carries a positive lost-part reconciliation through to
+remaining parts or conditional completion. Exact ListParts evidence first passes
+the durable multipart owner; the CLI then discards the uncertain native adapter
+and reopens the journal at the newly confirmed pin. Every continuation must
+increase confirmed parts and the journal sequence, remains bounded by the original
+part count, and recovers only the persisted remaining transfer allowance. One
+verified source buffer is shared during an invocation. A recovered fully confirmed
+inventory can finish without reopening the source. Inconclusive inventories still
+settle locally as indeterminate, and later invocations do no source, credential or
+provider work for that settled owner. The concurrent native inventory implementation
+from `595573f` is preserved. See [native S3 uploads](docs/NATIVE_S3_OBJECT_UPLOADS.md).
+
+Automatic and supervised HEVC recording owners now expose the same explicit
+OPTIONS/default or empty GET_PARAMETER selection as their AVC counterparts.
+The choice freezes before the first prepared request or admitted supervised
+attempt and persists through Digest challenges and reconnect generations.
+Invalid/late changes preserve owned work; rejected methods do not trigger fallback.
+See [RTSP keepalive](docs/rtsp_keepalive.md).
+
+Source and independent review cover the new CLI process regressions and six HEVC
+loopback regressions. Local Rust execution and rustfmt became unavailable during
+the session; no passing local test result is asserted. Hosted validation was queued
+and remains supplemental, not release authority. FSS-064 / `fss-x4a.13.4` and
+FSS-049 / `fss-x4a.11.7` remain in progress. Public TLS, archive graph/replica
+qualification, real-camera support and full transport fallback are not closed by
+these changes. The exact boundaries and next checks are retained in
+[the session handoff](docs/SESSION_HANDOFF_2026-11-23_MULTIPART_AND_HEVC.json).
+
+## Recovered archive verification, native detector integrity and AVC liveness — 2026-11-22
+
+`upload-s3-verify` now also accepts a positive canonical completion observation of
+a locally closed indeterminate upload through paired `--completion-observation`
+and `--completion-observation-sha256` inputs. The private bounded receipt must
+match its independent pin, exact unchanged journal head, original indeterminate
+closure, intent, acknowledged part inventory, authority scope and chronology before
+credentials or fresh read authority are admitted. A distinct owner then verifies
+every original part and the independent whole-object SHA-256 through signed bounded
+GET ranges. Canonical and operator v2 receipts link both evidence inputs while
+preserving the original uncertain/indeterminate state and spend. The completed-upload
+v1 path remains compatible; a successful HEAD alone is never proof of byte retrieval.
+The existing approved local plaintext, 64 MiB object and 256 KiB range limits remain.
+Public-cloud TLS, client-side encryption, archive graph closure, independent replicas,
+repair and live-provider qualification remain outstanding.
+
+Native package detection now binds its actual producer output before exposing the
+public report fields. Conversion and retention verify the original canonical record,
+complete JSON digest, source-capsule metadata and privacy binding; transplanted
+inference/head results and edited JSON with recomputed hashes refuse before staging
+or publication. Ordinary, sentinel and long-sentinel reports share the boundary.
+Honest durable bytes and retries remain unchanged. This advances `fss-gefi6` Stage B
+for one native producer; the global origin registry/interchange migration and historical
+artifact attestation remain outside this slice. See
+[detector producer integrity](docs/DETECTOR_PRODUCER_INTEGRITY.md).
+
+Automatic AVC connection and recording owners now allow an explicit choice of
+OPTIONS (the default) or empty GET_PARAMETER before the first prepared request.
+The choice remains fixed through Digest authentication and supervised reconnect
+generations. It preserves original request deadlines, source transfers and shared
+resource accounting; a server refusal does not silently select another method.
+Full transport fallback/reconnect and device qualification remain open.
+
+Existing `fss-core` `provenance_contract` tests passed: **79 passed, 0 failed**. This
+baseline result does not execute the new detector, archive or AVC regressions.
+The normal pinned locked/offline `fss-reference --lib` check was killed by SIGKILL
+while compiling unchanged Asupersync 0.5.0, before edited-crate diagnostics. A separate
+single-frontend-thread object-test attempt ended with the same SIGKILL. No new-crate
+compilation or native regression execution is established; the supplemental compiler
+flag was diagnostic only and did not change repository configuration. Formatting, whitespace, independent
+source reviews and exact v1/v2 report/schema field checks are separate static evidence.
+All four broad Beads remain in progress. Exact commits, blocked validation and native
+rerun commands are in the
+[session handoff](docs/SESSION_HANDOFF_2026-11-22_RECOVERED_ARCHIVE_AND_PRODUCER_INTEGRITY.json).
+
+## Request cancellation through selected learning explanations — 2026-11-22
+
+The caller's existing RequestControl now reaches `explain --learning-root` session
+admission, cancellable deployment reconstruction, selected publication/object and
+tombstone checks, final session verification, response construction and delivery.
+The original synchronous inspection API remains available. This completes the
+selected-learning increment on top of the concurrent event-explanation cancellation
+work, without changing its current/historical/custody/counterfactual behavior.
+
+Cancellation after a verified anchor returns a payload-free response using that
+retained anchor; it does not reopen storage to manufacture a diagnostic. A response
+that exceeds its context allowance also renders from the completed inspection.
+Already started runtime clock/expiry admission settles its journal and pin under
+the existing session lock, and its durable state is preserved even if private
+output is discarded. Cancellation remains cooperative at bounded native phases;
+one filesystem operation already in progress is not preempted.
+
+Four new native/CLI regressions cover cancellation before admission, selected-object
+read boundaries, current and retained learning selections, context-bound refusal,
+late cancellation after the deployment becomes unavailable, and durable clock
+watermark preservation. Pinned formatting, whitespace checks and independent
+source review passed; Rust tests remain unexecuted because the dependency build
+was killed in unchanged Asupersync 0.5.0. FSS-177 remains open for broader transport
+and qualification work. See the [session handoff](docs/SESSION_HANDOFF_2026-11-22_S3_RETRIEVAL_AND_LEARNING_CANCELLATION.json).
+
+## Independent native S3 object byte verification — 2026-11-22
+
+`fss-archive upload-s3-verify` now verifies one locally completed object without
+reading its original source file. A fresh read-only owner, distinct operation,
+deadline and allowance issue signed GET ranges of at most 256 KiB for objects up
+to 64 MiB. Each response must bind the exact custody origin, intent, plan, root,
+length/range and one strong ETag; later requests sign If-Match. The owner checks
+every original part checksum and a separate independent whole-object SHA-256.
+Metadata-only acknowledgement cannot produce a verified byte result.
+
+The original completed journal, upload owner and historical spend remain unchanged.
+The fresh child has exactly ReadMedia, AdapterNet and AdapterAuth, settles after
+failures/cancellation, and records an immutable bounded receipt with explicit
+NotObserved/Unknown/Mismatch/Verified outcome, partial counts and charged work.
+The operator report and private exclusive receipt distinguish byte verification
+from receipt durability; success requires both and local settlement.
+
+Twenty new regression functions cover core ownership/receipts, native range and
+framing faults, representation changes, corrupt bytes, budget/deadline/cancellation,
+and actual CLI upload-to-verification workflows with the source file removed.
+These tests are authored; Rust execution remains unverified. Both pinned single-job
+checks were killed while compiling unchanged Asupersync 0.5.0, before project
+diagnostics. Pinned formatting, source review and static contract checks are
+recorded separately from executable qualification.
+
+This advances FSS-068 without closing broader archive qualification. The original
+v1 path requires a locally Completed/Verified upload; the recovered-archive extension
+above also accepts an independently pinned positive completion observation of an
+indeterminate completion under fresh read authority.
+Public-cloud TLS, client-side encryption, graph publication/closure, replica
+independence, repair scheduling and live provider qualification remain outstanding.
+See [verification commands, semantics and costs](docs/NATIVE_S3_OBJECT_UPLOADS.md).
+
+## Native S3 completion reconciliation and independent observations — 2026-11-22
+
+The native archive path can now resolve an uncertain complete request using one
+signed, bounded, read-only HEAD observation. Positive evidence requires exact
+intent/plan/root metadata, the complete composite SHA-256 and part-count suffix,
+planned object length, opaque ETag and unambiguous response framing. A stable
+journal custody origin is signed before initiation and must match the observed
+object. This prevents an older object from another journal with the same semantic
+intent from falsely closing a still-active upload. Missing, denied, conflicting,
+legacy-without-origin and malformed evidence preserves uncertainty.
+
+`CompletionObservation` supplies a fresh single-attempt owner for uploads already
+closed locally as indeterminate. It uses a distinct operation, finite deadline and
+separate allowance, retaining original identity/privacy restrictions and persisted
+network/authentication revocations. Only network, authentication and status-read
+grants are present. The historical journal, old indeterminate receipt, mutation
+owner and original spend remain unchanged. Its bounded canonical receipt separates
+Completed, Unknown and NotObserved, with strict decoding and exact source pin,
+authority, time and consumption bindings. Existing checkpoint formats are unchanged.
+
+`fss-archive upload-s3-reconcile` makes this usable after restart and after the
+original upload deadline. It verifies the journal/intent before credential access,
+needs no source-media read, and writes a separate immutable private receipt using
+exclusive creation, exact stable readback and file/parent fsync. The new
+`fss.s3_completion_observation_cli.v1` report separates historical upload state,
+new observation result, local settlement and receipt durability. A successful
+pending-owner reconciliation also now reports its terminal receipt and closes its
+parent scopes correctly.
+
+Twenty-eight new regression functions cover native HEAD framing/proof faults,
+actual cold journals, same-intent/different-journal collisions, fresh observation
+authority/cancellation/time/budget, origin continuity, strict receipt decoding,
+private immutable receipt files and real CLI subprocess flows. These are authored,
+not executed. Independent source/API reviews, pinned formatting, schema/robot-doc
+checks and touched layered manifests passed. The exact pinned production check
+was killed with SIGKILL in unchanged Asupersync 0.5.0 metadata before FSS diagnostics;
+no project typecheck, Rust test pass, live provider or release qualification is claimed.
+
+FSS-064 remains in progress. Lost initiation/part/abort acknowledgements still need
+other conclusive evidence. Public-cloud TLS, client-side encryption, encrypted
+archive-graph publication and general retrievability remain larger outstanding
+archive integrations. The bounded completed-object byte verification slice above
+advances the independent-read gap. See the [operator guide](docs/NATIVE_S3_OBJECT_UPLOADS.md)
+and [session handoff](docs/SESSION_HANDOFF_2026-11-22_S3_COMPLETION_RECONCILIATION.json).
+
+## Native local S3 object upload path — 2026-11-22
+
+The existing durable multipart owner now has a native signed HTTP transport and
+three archive operator commands: `upload-s3-prepare`, `upload-s3-resume`, and
+`upload-s3-abort`. Preparation verifies the entire independently pinned source and
+retains the initial journal before provider work. Resume requires that minimum
+pin, the exact original route/source/operation/plan and original allowance;
+acknowledged parts and spent work survive cold recovery. Known staging can abort;
+uncertain provider outcomes retain explicit local indeterminate settlement.
+
+The native adapter uses the existing first-party HMAC/SHA-256 implementation and
+Asupersync HTTP codec. Every signing/socket boundary checks actual scoped authority,
+bounded work and time. It verifies independent part checksums, preserves opaque
+ETags, conditionally completes without overwrite, and validates the full success
+XML plus composite checksum. An HTTP 200 error body is not successful completion.
+A fallible source driver durably admits exact planned ranges before callbacks and
+rechecks cancellation/deadline afterward. The CLI adds separate scoped filesystem
+ownership, private credential-file admission and a complete redacted v1 report.
+
+The admitted scope is one object up to 64 MiB, Linux x86-64/AArch64 local filesystem
+ownership, and explicitly approved pinned loopback/private HTTP endpoints. This
+initial slice added no public-cloud TLS, client-side encryption, archive graph closure,
+conclusive native reconciliation after lost ACK, or independent retrievability claim;
+the later completion-reconciliation section above advances that specific gap. Broader
+FSS-064 remains in progress; previous closed FSS-063/FSS-130 protocol slices are not
+mistaken for end-to-end provider qualification.
+
+Pinned formatting, source/API review and schema/digest/robot-document checks passed.
+New Rust regressions cover source/cancellation/journal faults, AWS SigV4 vectors,
+native sockets and cold journal reuse, filesystem ownership and actual CLI processes.
+Their execution is not claimed: the normal pinned integration check was killed
+while checking unchanged Asupersync metadata before new FSS diagnostics. Exact
+validation results and any subsequent attempt are in the
+[typed handoff](docs/SESSION_HANDOFF_2026-11-22_NATIVE_S3_UPLOADS.json).
+See the [operator guide](docs/NATIVE_S3_OBJECT_UPLOADS.md).
+
+## Cooperative legacy metadata reads — 2026-11-22
+
+The existing MCP/native `RequestControl` now reaches `doctor --root`, current
+and historical event queries, and unsessioned orientation. Doctor admits each
+read-only filesystem, journal and lock-table capability call before and after it
+runs; observed cancellation discards the partial report. History and snapshot
+reconstruction check the same request owner around bounded reads, including empty
+snapshots and final delivery. Existing synchronous entrypoints remain available.
+
+Before a complete verified snapshot exists, `ERR-CLI-READ-CANCELLED-001`
+distinguishes cancellation from missing/corrupt storage. After verification,
+query/orient return the existing cancelled envelope with null payload, no
+continuation and no affordances. Rendering uses the completed observation and
+never reopens storage to invent a newer anchor. Ordinary read budgets and semantic
+identities remain unchanged; no session/effect owner or durable receipt is replaced.
+
+Nine core and six CLI regressions are authored for zero-I/O pre-cancellation,
+sticky capability refusal, post-read cancellation, current/historical parity,
+late delivery, complete request identities and cancellation rendering without a
+store. Independent source review, pinned formatting, schema validation and generated
+robot-document checks completed. The restored host killed the test build in unchanged
+Asupersync and a lower-memory type check in libc before project diagnostics; no Rust
+test pass is claimed. The whole-tree manifest gate reports 511 existing findings,
+none on the 30 changed paths checked at that point. The docs qualifier was interrupted
+under host pressure after reporting environment and existing policy issues. Local
+qualification remains incomplete; see the handoff for exact attempts and limits.
+
+Cancellation remains cooperative: a running bounded OS call or pure projection
+phase cannot be preempted. Trauma-guard derivation is bracketed as one existing
+bounded phase. Explain and broader request-envelope admission/qualification remain
+outstanding. FSS-177 / `fss-x4a.25.2` stays open.
+
+## Immutable native ONVIF analysis and commands — 2026-11-22
+
+The new `NativeOnvifRead` API reconstructs complete tracks, lifecycle and zone
+reports through the existing immutable source verifier while a capture writer
+retains its publication lock. Two complete source passes share one custody/work
+allowance. Opening and final authority observations share a separate bounded
+metadata allowance; neither creates a store, repairs a journal nor reconciles
+effects. Missing or torn authority histories, deletion, drift and failed admission
+refuse the complete report. Native synchronous task admission can remain non-Sync.
+
+Seven integration regressions are authored for complete XML/RTP/empty reports,
+writer-held reads, exact shared bounds, absent/torn journals, final-check races,
+cancellation and missing roots. Independent source review and pinned formatting
+completed. Native compilation and test execution remain unverified after dependency
+builds were killed by host resource pressure. The native `tracks`, `lifecycle` and
+`zones` commands now use this owner with read authority only, retaining complete
+native rows and explicit vendor-value
+disclosure. Their v2 envelopes expose source filesystem calls and separate
+metadata payload counters; v1 schemas and pure projection identities remain
+unchanged. Actual-process writer-held and no-repair regressions are also authored
+but unexecuted. See `docs/ONVIF_IMMUTABLE_NATIVE_READS.md` for flags, accounting and
+compatibility. This implementation is not local qualification or closure of
+FSS-046 / `fss-x4a.11.4`.
+
+## MCP request regions and original deadlines — 2026-11-20
+
+Each admitted Unix MCP native request now carries one 60-second cooperative
+deadline through queueing, output-space admission and its distinct Asupersync child
+region. Queue expiry refuses execution; active expiry and explicit cancellation
+cancel only that request. The controller joins the exact native closure before
+closing its region and preserves every completed native result, including effects
+that committed before cancellation. Panic, indeterminate outcomes and region
+failures seal intake and prevent queued successors from executing.
+
+Replies now retain their original enqueue time through partial writes and pending
+flush. Their absolute 30-second delivery allowance cannot be renewed by trickle
+output or newer metadata replies. Every write, including the final newline and
+interrupt retries, checks the oldest pending delivery deadline. Existing full
+allocation accounting, native-result reservation, permanent session IDs and shared
+stdio ownership remain in place.
+
+Seven exact-production Outbox contracts passed with the pinned compiler in a small
+standard-library-only harness, including three new deadline contracts. The exact
+production response-delivery policy also passed its original-age/pending-flush
+contract in isolation. Five integrated lifetime contracts are authored; their native compilation and execution
+remain unobserved after the earlier dependency compiler SIGKILLs in unchanged
+Asupersync. No integrated or production qualification is claimed. Filesystem work
+and admitted effects remain cooperative, so 60 seconds is a cancellation deadline,
+not a hard termination guarantee. FSS-177 / `fss-x4a.25.2` remains open for deeper
+native checkpoints, full request-envelope admission and qualification.
+
+## Permanent MCP request identities — 2026-11-21
+
+Live Unix MCP sessions now retain up to 4096 exact request identities across protocol
+refusals, native execution and complete response delivery. Reusing an ID returns an
+uncorrelated `-32600` error, so a late cancellation cannot acquire authority over a
+replacement request. Valid IDs consume their reservation before parameter or phase
+checks; numeric and string identities remain distinct. The next new ID at the ceiling
+receives an owned `-32000` refusal, seals input admission and drains already accepted
+native commands and replies without executing the refused command.
+
+Eight identity contracts and one controller exhaustion/drain contract are retained.
+Two output/initialization contracts now check refusal after flush, and the real native
+follow cancellation contract also rejects a retired ID before attempting a session
+write, then verifies late cancellation and responsive ping leave the deployment tree
+unchanged. The current output allocation accounting, native-result reservation,
+shared stdio ownership and synchronous reference adapter are preserved.
+
+These additions have source review only; their integrated compilation and execution
+remain unobserved after the dependency build was killed in unchanged `asupersync`
+before reaching edited FSS crates. No test pass or production qualification is claimed.
+This advances `fss-x4a.25.2` / FSS-177; integrated request-region/deadline proof and
+full transport qualification remain open.
+
+## Native request cancellation and MCP response ownership — 2026-11-20
+
+The native CLI facade now accepts a borrowed request cancellation probe. Sixteen
+source-query adapters, hydration, status, ordinary/durable follow, session-clock
+admission and effect-observation waits use their existing native checkpoints.
+Already admitted effect mutations retain their original clock, durable owner and
+actual outcome; request cancellation never invokes the approved effect-cancel tool
+or retries dispatch. Existing synchronous CLI entrypoints retain their behavior.
+
+The concurrent Unix MCP scheduler now uses that facade with serial owned execution,
+responsive control messages and graceful EOF drain. Its response handling now keeps
+request IDs reserved through complete output and flush, refuses duplicate IDs before
+protocol-state changes, and reserves the largest allowed native reply before starting
+work. Control replies cannot spend that reservation. The output owner accounts for
+complete allocations and bounds write attempts; the shared stdio lease safely owns
+nonblocking flags and their restoration.
+
+Six real Unix I/O tests and four generic production output-queue tests passed with
+the exact pinned compiler and genuine dependencies. Thirteen existing cancellation
+and MCP parser contracts also passed in an exact-source harness. Seven new native
+facade/clock contracts and five new integrated controller contracts are retained;
+the concurrent effect/follow/source cancellation regressions are preserved.
+Integrated compilation and execution remain unverified: the locked source check
+ended with rustc SIGKILL in unchanged `asupersync 0.5.0` before reaching FSS crates
+(79.120 seconds, peak child RSS 2,712,712 KiB). The termination cause is unproven.
+
+This advances `fss-x4a.25.2` / FSS-177 without closing or qualifying it. Legacy event
+reads, doctor, orientation without a session and retained probe kernels still need
+deeper request checkpoints. Full envelope admission, durable MCP task projection
+and production qualification remain open. See
+[MCP request semantics](docs/MCP_READ_ONLY_REFERENCE.md#request-ownership-and-cancellation-on-unix)
+and the [typed handoff](docs/SESSION_HANDOFF_2026-11-20_MCP_REQUEST_LIFECYCLE.json).
+
+## Retained media reading and replay alongside capture — 2026-11-20
+
+`fss-video read` and `verify`, `fss-replay-dwell inspect` and `verify`, and
+unapproved `fss-export media` now use one sealed immutable retained source. They
+can operate while capture holds the writer, without acquiring a publisher or
+entering restart recovery. A concurrent authority advance invalidates the read
+and requires a fresh request; this is not uninterrupted historical-snapshot
+service across new capture commits.
+
+Video verification still replays the complete original range. Dwell verification
+reconstructs the exact retained recipe and matches the complete native trace,
+classifier outcome and event. Media previews preserve canonical report, record,
+manifest and approval identities, including reviewed long-event and package-event
+custody. Approved exports and video publication retain their exclusive owners.
+
+Opening metadata, source and pixel reads, execution and final rereads share one
+nonrenewing allowance. Complete reports remain buffered until final metadata,
+custody, publication, privacy and authority validation succeeds; optional video
+pixel exports start afterward. Missing or torn effects histories refuse without
+repair. Read defaults are 1 GiB and 1,000,000 attempts, with maxima of 4 GiB and
+4,000,000 attempts. Read admissions use cooperative deadlines. Reviewed-media
+lineage reserves every canonical history and distinct witness reread within its
+existing native ceiling.
+
+Twenty-three new regressions cover held-writer operation, exact and one-less
+budgets, native/approval parity, late corruption, privacy changes, cancellation
+and refusal without partial output or history repair. Fourteen are native
+integration tests, five launch real CLI processes, and four exercise the media
+CLI binary directly. One existing reviewed-lineage budget regression is updated.
+
+Scoped pinned formatting, whitespace/conflict checks, independent source review
+and locked offline Cargo target discovery passed. Compilation did not reach the
+edited FSS crates: the final protected serial check ended with Cargo SIGKILL
+(exit 137) after 63.6 seconds in dependencies, without a Rust diagnostic. Earlier
+attempts were interrupted or lost their executor. No new runtime test executed,
+and the termination cause is unproven. Dependencies, toolchain pins and release
+gates remain unchanged; no broad Bead closure or qualification is claimed.
+
+See [video](docs/native_video_publication.md), [dwell replay](docs/native_dwell_replay.md),
+[original-media export](docs/ORIGINAL_MEDIA_EXPORT.md), and the
+[session handoff](docs/SESSION_HANDOFF_2026-11-20_IMMUTABLE_MEDIA_READERS.json).
+
+## RTSP requests bound to the approved transport authority — 2026-11-20
+
+The TCP send queue now rejects an immutable prepared request whose first request-line
+authority differs from the link's exact owner-approved authority. The check uses the
+existing RTSP URI validator and exact host/case/port semantics, including for Digest
+authorization retries. A refusal returns the unchanged request with payload-free
+`TcpError::RequestScope`, before retention, send-budget reservation or socket I/O.
+Matching requests keep their exact wire bytes, and a refused foreign request does not
+consume the valid route's send allowance.
+
+Three regression contracts cover eight mismatched authority forms, genuine SHA-256
+Digest retries, request preservation, diagnostic redaction, unchanged socket counters
+and send budget, continued use of the valid link, and exact matching dispatch.
+This establishes request-target/transport-authority binding; same-authority session,
+ingress and generation permissions remain the owner's responsibility.
+
+Independent source review and scoped pinned formatting/whitespace checks completed
+before the executor became unavailable. Captured source was recovered through GitHub;
+the recovered client and TCP blobs match the observed local diff identities. Native
+RTSP tests were not executed to an observed result. No deployment or release
+qualification is claimed. The [session handoff](docs/SESSION_HANDOFF_2026-11-20_RTSP_AUTHORITY.json)
+records the source identities, exact retry command and the prior ledger checkpoint.
+
+## Durable append staging without historical cloning — 2026-11-20
+
+Durable evidence append now validates and retains one successor snapshot and batch.
+Previously it cloned every historical reference snapshot and batch before each journal
+write. An exclusive installation guard keeps the basis stable through persistence;
+successful writes publish the already validated successor without another fallible
+semantic check. Indeterminate writes retain a private token tied to the original live
+ledger and exact basis. Failed reconciliation preserves the token, and a proven
+uncommitted write leaves the canonical prefix unchanged. Cloned ledgers receive distinct
+owner seals even when their anchors are identical.
+
+Seven core tests, four journal cut-point integration tests and a compile-fail borrowing
+example cover owner isolation, private staging, abandonment, repeated suspension,
+reconciliation refusal, exact journal bytes and cold replay. Existing journal bytes,
+roots, history, duplicate classifications and sealed-lineage rules remain unchanged.
+Historical snapshots are still retained, successor materialization still scales with
+current objects, and identity maps can still allocate after the durable decision.
+No measured speedup or bounded-history claim is made.
+
+Independent reviews completed. Scoped pinned formatting ran before the executor failed;
+recovery used the exact captured pre-format source with simple formatting corrections,
+so final formatting remains unverified. The first serial core/ledger build exited 101
+with rustc SIGKILL while compiling fss-core, before tests. The no-debug, nonincremental
+retry lost its execution environment before its outcome could be read. No executable
+test pass, full-workspace qualification or broad FSS-102/FSS-033 closure is claimed.
+Source is preserved through GitHub, with changed-file digests and exact retry commands in
+the [session handoff](docs/SESSION_HANDOFF_2026-11-20_LEDGER_STAGING.json).
+
+## Detector and export previews alongside capture — 2026-11-20
+
+Fresh `fss-infer package-detect` previews use the sealed immutable retained owner for
+ordinary detection, short sentinel bursts and whole-recording sentinel analysis. The same
+native codecs, trained package, privacy masking and canonical reports are used while the
+deployment writer remains held. Explicit `--retain yes` still requires the exclusive owner.
+The concurrent detector hardening described below is preserved.
+
+Unapproved `fss-export event` and `fss-export-package pack` requests also use immutable
+readers. They preserve exact redacted records, package bytes and approval identities without
+initialization, lock acquisition, recovery or effect reconciliation. Event previews require
+only export-prepare authority and do not hydrate source media or model children. Portable
+packages keep the committed export's existing principal, recipient, expiry and capability
+checks. Approved publication and approved file copies retain their operational owners.
+
+Each complete response remains buffered until snapshot, journal, publication, deletion and
+selected-payload checks pass under one nonrenewing allowance. Opening metadata and final
+rereads consume the same budget. An open writer is supported; a concurrent authority or
+privacy change refuses the result and requires a new snapshot. Missing or torn histories
+are refused without repair. Preview-only limits cannot change approved-write semantics.
+
+The shared event-lineage verifier now reads and checks each separately retained canonical
+revision witness, registering it for immutable final revalidation. Previously it checked
+availability without hashing the witness bytes. Reviewed whole-source exports reserve all
+shared lineage and witness rereads within their existing 64 MiB bound. Native long-event
+replay also reserves its additional witness read. The existing review test's private
+authority-field access was corrected through supported capability narrowing.
+
+Twenty-six new regressions cover native parity, JPEG/AVC/HEVC modes, active writers, exact
+approval publication after releasing the writer, source/model independence for redacted
+previews, complete read allowances, late custody/privacy/authority changes, cancellation and
+no-repair behavior. An existing native replay budget regression was strengthened.
+Independent source reviews, scoped pinned formatting and whitespace checks completed before
+the executor failed. The final replay-budget refinement could not complete its formatting
+recheck. Focused executable verification remains pending: all three serialized checks ended
+in unchanged `asupersync 0.5.0` with rustc SIGKILL before reaching the edited crates. The last
+check exited 101 after 186.445 seconds, with 1,216,820 KiB reported peak child RSS and no
+source diagnostic. No new Rust runtime tests executed.
+
+Reviewed source was preserved through GitHub after the executor became unavailable. Changed
+source digests are registered; the interrupted full-worktree integrity audit is not claimed
+as passed. No detection-quality, real-device, full-workspace or release qualification is
+claimed, and broad FSS-076/FSS-078/DOC-012 Beads remain open. See the
+[session handoff](docs/SESSION_HANDOFF_2026-11-20_IMMUTABLE_PREVIEWS.json) for exact checkpoints,
+negative build evidence and next functional work.
+
+## Detector preview custody and FLV initialization — 2026-11-20
+
+Fresh unretained package detection, short sentinel bursts and whole-recording
+sentinel previews now use the immutable retained source while capture holds its
+writer. The concurrent preview implementation is preserved; native analysis now
+also checks that its context owns that source root and that the durable authority
+head is unchanged before and after computation. Both replay and scalar
+cancellation remain active through completion and the final CLI read. Preview
+delivery revalidates the complete opening metadata snapshot, selected custody and
+current authority under one nonrenewing allowance, with a 16 MiB JSON ceiling.
+Retained publication keeps the exclusive writer and existing canonical reports.
+
+Five new native integration contracts cover MJPEG/AVC/HEVC parity, active capture,
+exact cumulative allowances, late source/capsule/manifest/publication damage,
+privacy authority drift, wrong-root ownership, and early/final cancellation.
+Two additional CLI regressions cover scalar cancellation at the last retained
+read and an effects journal torn immediately before delivery, across all three
+preview modes. The existing six preview CLI contracts remain in place. Both
+targets are included in the focused retained-perception script. See
+[detector and sentinel previews](docs/SENTINEL_DETECTION.md).
+
+`fss-probe --parameters` now also reads a bounded standard FLV AVC sequence
+header through the existing packet framing and AVC configuration parsers. It
+keeps original SPS/PPS spans, checks independent byte/NAL/geometry/tag limits and
+refuses unsupported first-video forms without heuristic recovery. Eleven new
+fixture-based tests cover exact metadata, every truncated prefix, malformed
+framing, opaque skipped payloads, limits, cancellation and mutations. This is a
+configuration-prefix result, not a claim about complete or playable recordings.
+See [media probing](docs/MEDIA_PROBE.md).
+
+Independent source review completed for both increments; pinned formatting and
+whitespace checks completed for the FLV implementation. Executable validation
+remains pending: the exact pinned compiler was restored, but the shared host
+repeatedly disconnected, and a serial no-debug Cargo attempt was killed during
+unchanged dependency compilation before any new tests ran. The environment then
+became unavailable. No full Cargo, release-lane, detector-quality or broad
+FSS-053/FSS-077/FSS-078 qualification pass is claimed.
+
+## Operator review alongside capture — 2026-11-20
+
+`fss-review show` and unapproved `investigate`, `resolve` and `reject` requests
+now use one immutable retained source while capture holds the deployment writer.
+Canonical event and review metadata, complete revision lineage and native receipt
+identities are verified without acquiring a publisher or invoking recovery,
+models, media decoding or effects. Exact review records, successor events,
+approval digests and ordinary JSON remain compatible. Approved publication keeps
+the exclusive owner and rechecks its existing authority and effect constraints.
+
+The complete JSON remains buffered until final snapshot, journal, publication
+and retained-payload validation succeeds. Preview-only cumulative byte/read
+allowances include opening metadata and final rereads. The read owner has a
+cooperative 60-second deadline and a 4 MiB JSON ceiling. New review preparation
+refuses absent/incomplete effect history as unknown, as well as outstanding
+operations; metadata display and exact already-published retries retain their
+separate read semantics. See [operator event review](docs/EVENT_REVIEW.md).
+
+Seven real-deployment contracts cover active-writer show and all preview actions,
+exact native JSON/approval/receipt parity, exclusive publication, committed retry,
+final read budgets, cancellation, late provenance damage, effect-only journal
+changes and missing-journal refusal without reconstruction. Independent source
+reviews, scoped pinned formatting and whitespace checks passed. The local core
+and RTP packet suites passed 199 and 50 tests respectively; the independent review
+model passed 5,184 scenarios and its late-effect guard. These results do not
+execute the changed review/corroboration/reconnect Rust graph. Feature-specific
+execution remains pending: after restoring the exact pinned toolchain, both the
+ordinary and supplementary low-memory checks were killed while compiling
+`asupersync`, before reaching FSS code. The last attempt reached 4,472,264 KiB
+peak child RSS. Existing build artifacts survived in Cargo's newer directory
+layout; no build-cache loss is inferred. No release qualification or broad
+FSS-087 closure is claimed.
+
+The policy lane on parent `515e853` plus the staged review changes failed on
+pre-existing dependency-admission/metadata findings, an experiment toolchain
+override, missing digest registrations and unrelated documentation links.
+Concurrent commit `1af85e1`, incorporated before this publication, adds those
+digest registrations and adjusts ignored build directories. The policy lane
+has not been rerun against that successor, and no aggregate pass is claimed.
+
+## Per-session senders in bounded RTSP reconnect — 2026-11-20
+
+`fss-capture-rtsp reconnect --ssrc auto` now admits finite AVC/HEVC reconnects
+and campaigns through the existing native per-session owner. Each explicitly
+enumerated attempt learns its sender once from SETUP or selected RTP and retains
+that actual identity, including zero, in original packets and terminal reports.
+No packet state, clock baseline or continuity claim crosses attempts. A sender
+switch within a session stops the run without a successor.
+
+The outer plan binds an explicit automatic-sender policy. Numeric plans preserve
+their historical approval bytes; numeric, child and changed-limit approvals
+cannot authorize automatic reconnect. Source-datagram retention continues to
+require a numeric sender. Attempt ceilings, retry admission, archive settlement,
+history and separately approved offline recovery keep their existing owners.
+This advances FSS-049 without closing the broader VIT-021 standing-envelope/VFR
+scope or the D7 standing-recorder decision.
+
+Four native process contracts exercise exact approval before effects, two-session
+AVC/HEVC reconnect and campaign capture with different senders, numeric zero,
+retained RTP reopening, history/recovery, mid-session refusal and unresolved
+senders at the exact attempt limit. Planner tests preserve source-retention
+exclusion. Source review, scoped pinned formatting and integrity checks passed;
+the new executable contracts remain unverified because of the execution-host
+and dependency-compilation limits recorded in this status. No device or release
+qualification is claimed.
+
+## Corroboration advice delivery during capture — 2026-11-20
+
+Whole-recording immutable corroboration now uses the same strict final advice
+validation and `event_fusion:long_corroboration_delivery` cancellation boundary as
+the exclusive publishing owner. Health-degraded diagnostics remain readable;
+they cannot pass the calibrated-advice gate. Retained-source admission and
+retained model/geometry reads preserve the pre-existing deployment and spool
+error families for callers using the native owner.
+
+Focused contracts cover complete-recording and retained-recipe parity while the
+writer is held, canonical proposal and actual trained-advice identities, both
+cameras' quiet capsules and source tails, health refusal, exact cumulative read
+allowances, privacy drift, final cancellation, and refusal without journal repair.
+The existing CLI contracts cover the immutable whole-recording route; an added
+regression checks the final advice checkpoint through both storage owners.
+
+Independent source review and pinned-nightly formatting completed. The local
+`fss-core` library suite passed all 199 tests. Focused execution of the changed
+reference/CLI graph remains pending: multiple builds were killed while compiling
+the existing `asupersync` dependency, and a lower-memory retry stalled before FSS
+compilation. No release qualification or broad requirement closure is claimed.
+
+## Immutable complete-recording analysis and trained-zone reads — 2026-11-20
+
+Unapproved whole-recording two-camera corroboration now uses the same sealed
+immutable retained source as short previews. Both recordings, retained geometry
+and model custody, quiet capsules and final checks share one nonrenewing read
+allowance. Native analysis and rendering remain shared with the publication path,
+including entries beyond the short window and MJPEG/AVC/HEVC execution. Historical
+health diagnostics remain readable while derived advice and publication keep
+their strict health gates.
+
+`fss-event verify` now replays retained watch, dwell and corroborated events without
+acquiring the capture writer or running restart recovery. Exact revision/provenance
+pins and explicit native execution admission remain mandatory. Complete analyses
+and the committed event must match, followed by source, snapshot and registered
+payload validation. Emitted verification commands preserve the aggregate read
+allowances and accept both create-only exports.
+
+Unapproved `package-zones analyze`, retained `read` and `occupancy` also use the
+immutable owner. Their canonical report and approval identities remain unchanged;
+screened operation-cost receipts include the final native revalidation pass.
+Queries leave unresolved effects and recovery artifacts untouched. Approved
+retention and publication retain the exclusive writer and existing authority.
+
+All three paths can coexist with an open writer but refuse an authority advance
+during their pinned read; callers retry against a stable committed snapshot.
+Responses remain private until complete final checks pass. The default shared
+allowance is 1 GiB / 1,000,000 read attempts, bounded by 4 GiB / 4,000,000 attempts,
+with a cooperative 60-second deadline at retained-read admissions.
+
+Independent source reviews and per-batch pinned formatting completed. The integrated
+production `fss-event` graph passed pinned-nightly Cargo checking before the final
+package health-cost rendering correction. New and expanded contracts cover
+active-writer parity, complete native replay, exact final-read budgets, cancellation,
+late source/capsule/event damage, privacy drift and torn journals. Their executable
+runs remain unverified: dependency code generation was killed, and the later native
+test-target metadata check was interrupted after approximately eleven minutes under
+shared host pressure without a compiler diagnostic. A final production recheck
+also stalled before producing output. No new runtime test-pass or release claim
+is made. Broad fusion, tracker and VIT-012 beads remain open. See the
+[session handoff](docs/SESSION_HANDOFF_2026-11-20_IMMUTABLE_ANALYSIS.json) for the original
+continuations. Fresh unretained detector/sentinel previews are now implemented;
+see the detector preview section above for current behavior and validation scope.
 
 ## Native event preparation and local agent rehearsal — 2026-11-17
 

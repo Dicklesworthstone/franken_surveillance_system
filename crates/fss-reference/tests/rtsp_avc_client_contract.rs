@@ -630,3 +630,111 @@ fn a_new_partial_frame_gets_its_own_deadline_after_a_proven_boundary() -> TestRe
     ));
     Ok(())
 }
+
+fn source_goodbye(ssrc: u32) -> Vec<u8> {
+    let mut packet = vec![
+        0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0, 1,
+    ];
+    packet.extend_from_slice(&ssrc.to_be_bytes());
+    packet
+}
+
+#[test]
+fn source_bye_retires_incomplete_media_and_unadmitted_lookahead_once() -> TestResult {
+    let mut client = playing(AvcReceiveLimits::default(), false)?;
+    let mut events = Vec::new();
+    send(
+        &mut client,
+        &interleaved(0, &packet(0, 90_000, &[0x09, 0xf0])),
+        6,
+        &mut events,
+    )?;
+    send(
+        &mut client,
+        &interleaved(0, &packet(1, 90_000, &[0x7c, 0x85, 1])),
+        7,
+        &mut events,
+    )?;
+    client.request(C::KeepAlive, 8)?;
+    let bye = source_goodbye(KEY.ssrc);
+    let after = interleaved(0, &packet(2, 90_000, &[0x7c, 0x45, 2]));
+    client.ingest(&[interleaved(1, &bye), after.clone()].concat(), 9)?;
+    let P::Fault {
+        reason,
+        retirement,
+        source,
+    } = client.poll(9)?
+    else {
+        return Err("source BYE did not terminate AVC epoch".into());
+    };
+    assert_eq!(reason, E::Session(ClientError::SourceEnded));
+    let source = source.ok_or("missing BYE source")?;
+    assert_eq!(source.channel(), 1);
+    assert_eq!(source.payload(), bye);
+    assert_eq!(source.received_ns(), 9);
+    assert_eq!(retirement.source_key, Some(KEY));
+    assert!(retirement.session.remote_session_may_exist);
+    assert_eq!(retirement.session.pending_cseq, Some(4));
+    assert_eq!(retirement.pending_events, 1);
+    assert_eq!(retirement.pending_media_bytes, after.len() - 4);
+    assert!(
+        retirement
+            .video
+            .ok_or("missing video retirement")?
+            .transport
+            .fragment
+            .is_some()
+    );
+    assert_eq!(client.state(), ClientState::Closed);
+    assert_eq!(client.retained_nal_bytes(), 0);
+    assert_eq!(client.next_wake_ns(), None);
+    assert!(client.ingest(&after, 10).is_err());
+    assert!(matches!(
+        client.poll(10)?,
+        P::Ended {
+            media: None,
+            retirement: None
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn unmatched_and_invalid_compound_bye_do_not_terminate_avc() -> TestResult {
+    let mut client = playing(AvcReceiveLimits::default(), false)?;
+    for (now, packet, valid) in [
+        (6, source_goodbye(KEY.ssrc + 1), true),
+        (
+            7,
+            [source_goodbye(KEY.ssrc), vec![0x80, 200, 0, 0]].concat(),
+            false,
+        ),
+    ] {
+        client.ingest(&interleaved(1, &packet), now)?;
+        let P::Rtcp { source, validation } = client.poll(now)? else {
+            return Err("unmatched or malformed BYE mutated the connection".into());
+        };
+        assert_eq!(source.payload(), packet);
+        assert_eq!(validation.is_ok(), valid);
+        assert_eq!(client.state(), ClientState::Playing);
+    }
+    let mut output = Vec::new();
+    send(
+        &mut client,
+        &interleaved(0, &packet(0, 90_000, &[0x09, 0xf0])),
+        8,
+        &mut output,
+    )?;
+    send(
+        &mut client,
+        &interleaved(0, &packet(1, 90_000, &[0x09, 0xf0])),
+        9,
+        &mut output,
+    )?;
+    assert!(
+        output
+            .iter()
+            .any(|event| matches!(event, P::Media(AvcReceivePoll::Source { .. })))
+    );
+    Ok(())
+}

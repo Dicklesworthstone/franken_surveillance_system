@@ -466,7 +466,6 @@ fn test_planted_bypass_stale_anchor_refusal() -> Result<(), Box<dyn Error>> {
     let mut current = LedgerAnchor::genesis("site:delta");
     current.ledger_epoch = 1;
     current.commit_sequence = 100;
-
     // Case 1: exact matching valid canonical anchor succeeds
     let exact = current.clone();
     assert!(refuse_stale_anchor(&exact, &current).is_ok());
@@ -557,6 +556,49 @@ fn test_planted_bypass_stale_anchor_refusal() -> Result<(), Box<dyn Error>> {
             .error_id(),
         "ERR-AGENT-SESSION-STALE-001"
     );
+
+    Ok(())
+}
+
+#[test]
+fn test_planted_bypass_omitted_nightly_and_malformed_identifiers_refused()
+-> Result<(), Box<dyn Error>> {
+    // F3: server pins an accepted_nightly; client omitting it MUST NOT bypass.
+    let mut server = reference_contract_basis();
+    server.accepted_nightly = Some("nightly-2026-08-31".to_owned());
+    let client_omitted = reference_contract_basis();
+    assert_eq!(client_omitted.accepted_nightly, None);
+    let compat = check_compatibility(&server, &client_omitted);
+    match compat {
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required,
+            actual,
+        }) => {
+            assert_eq!(required, "nightly-2026-08-31");
+            assert_eq!(actual, None);
+        }
+        other => return Err(format!("expected IncompatibleNightly(None), got {other:?}").into()),
+    }
+    let neg_err = negotiate_basis(&server, &client_omitted)
+        .err()
+        .ok_or("negotiate_basis must refuse omitted nightly")?;
+    assert_eq!(neg_err.error_id(), "ERR-AGENT-PROTOCOL-001");
+
+    // Matching nightly succeeds.
+    let mut client_ok = reference_contract_basis();
+    client_ok.accepted_nightly = Some("nightly-2026-08-31".to_owned());
+    assert_eq!(negotiate_basis(&server, &client_ok)?, server);
+
+    // F5 & F6: whitespace/control characters in identifiers are refused by both validate and negotiate.
+    let mut bad_server = reference_contract_basis();
+    bad_server.ontology_generation_id = "ontology:bad\nid".to_owned();
+    assert!(validate_contract_basis(&bad_server).is_err());
+    assert!(negotiate_basis(&bad_server, &bad_server).is_err());
+
+    let mut bad_client = reference_contract_basis();
+    bad_client.producer_release_id = "fss release with spaces".to_owned();
+    assert!(validate_contract_basis(&bad_client).is_err());
+    assert!(negotiate_basis(&reference_contract_basis(), &bad_client).is_err());
 
     Ok(())
 }
@@ -1342,5 +1384,95 @@ fn test_decode_canonical_binary_rejects_u32_max_declared_len_without_overflow()
         err,
         Err(ContractBasisError::Truncated { actual_len: 48, .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn test_pinned_registry_digests_match_live_repository_artifacts() -> Result<(), Box<dyn Error>> {
+    let basis = reference_contract_basis();
+
+    // 1. View registry: exact byte SHA-256 of live `architecture/agent_views.json`.
+    let views_bytes = include_bytes!("../../../architecture/agent_views.json");
+    assert_eq!(
+        ContentDigest::sha256(views_bytes),
+        basis.view_registry_digest,
+        "REFERENCE_VIEW_REGISTRY_DIGEST drifted from live architecture/agent_views.json"
+    );
+
+    // 2. Public operation registry (gen:fss1:public-v1): live `architecture/fss1_public_registry.v1.json`.
+    let ops_json = include_str!("../../../architecture/fss1_public_registry.v1.json");
+    assert!(
+        ops_json.contains(&format!(
+            "\"freezeDigest\": \"{}\"",
+            basis.operation_registry_digest.to_text()
+        )),
+        "REFERENCE_OPERATION_REGISTRY_DIGEST drifted from architecture/fss1_public_registry.v1.json"
+    );
+
+    // 3. Capability registry (gen:fss1:capabilities-v4): live `architecture/capabilities.json` and `registries/CAPABILITIES.md`.
+    let caps_json = include_str!("../../../architecture/capabilities.json");
+    assert!(
+        caps_json.contains(&format!(
+            "\"registryDigest\": \"{}\"",
+            basis.capability_registry_digest.to_text()
+        )),
+        "REFERENCE_CAPABILITY_REGISTRY_DIGEST drifted from architecture/capabilities.json"
+    );
+    let caps_md = include_str!("../../../registries/CAPABILITIES.md");
+    assert!(
+        caps_md.contains(&format!(
+            "| `gen:fss1:capabilities-v4` | `{}` |",
+            basis.capability_registry_digest.to_text()
+        )),
+        "REFERENCE_CAPABILITY_REGISTRY_DIGEST drifted from registries/CAPABILITIES.md"
+    );
+
+    // 4. Operation cost registry (gen:fss1:operation-cost-v2): live `architecture/operation_cost_registry.toml` and `registries/OPERATION_COSTS.md`.
+    let cost_toml = include_str!("../../../architecture/operation_cost_registry.toml");
+    assert!(
+        cost_toml.contains(&format!(
+            "registry_digest = \"{}\"",
+            basis.cost_registry_digest.to_text()
+        )),
+        "REFERENCE_COST_REGISTRY_DIGEST drifted from architecture/operation_cost_registry.toml"
+    );
+    let cost_md = include_str!("../../../registries/OPERATION_COSTS.md");
+    assert!(
+        cost_md.contains(&basis.cost_registry_digest.to_text()),
+        "REFERENCE_COST_REGISTRY_DIGEST drifted from registries/OPERATION_COSTS.md"
+    );
+
+    // 5 & 6. Frozen baseline schema catalog & error registry pins cross-checked against live
+    // `architecture/agent_hydration_profile.v2.json` and `scripts/agent_hydration_profile_checker.py`.
+    let hydration_profile = include_str!("../../../architecture/agent_hydration_profile.v2.json");
+    assert!(
+        hydration_profile.contains(&format!(
+            "\"baseSchemaCatalogDigest\": \"{}\"",
+            basis.schema_catalog_digest.to_text()
+        )),
+        "REFERENCE_SCHEMA_CATALOG_DIGEST drifted from architecture/agent_hydration_profile.v2.json"
+    );
+    assert!(
+        hydration_profile.contains(&format!(
+            "\"baseOperationRegistryDigest\": \"{}\"",
+            basis.operation_registry_digest.to_text()
+        )),
+        "REFERENCE_OPERATION_REGISTRY_DIGEST drifted from architecture/agent_hydration_profile.v2.json"
+    );
+    let checker_py = include_str!("../../../scripts/agent_hydration_profile_checker.py");
+    for (label, digest) in [
+        ("schema", basis.schema_catalog_digest),
+        ("operation", basis.operation_registry_digest),
+        ("view", basis.view_registry_digest),
+        ("capability", basis.capability_registry_digest),
+        ("error", basis.error_registry_digest),
+        ("cost", basis.cost_registry_digest),
+    ] {
+        assert!(
+            checker_py.contains(&format!("\"{label}\": \"{}\"", digest.to_text())),
+            "ContractBasis `{label}` digest drifted from scripts/agent_hydration_profile_checker.py"
+        );
+    }
+
     Ok(())
 }

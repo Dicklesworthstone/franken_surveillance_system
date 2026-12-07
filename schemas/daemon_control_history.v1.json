@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_history.v1.json",
+  "title": "Durable daemon control history inspection",
+  "description": "Bounded diagnostic projection of retained control bookkeeping. It never grants replay authority or makes an aggregate semantic-completion claim. Optional immutable outcome receipts retain bounded original-owner postconditions separately from dispatch progress. Native decoding enforces u64 sequence bounds, canonical capability order, exact keyed request identity, deployment scope, original approval binding, and pinned journal custody.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "deployment_id",
+    "contract_basis_digest",
+    "head_sequence",
+    "head_root",
+    "total_entries",
+    "omitted_entries",
+    "automatic_replay",
+    "semantic_completion_proved",
+    "entries"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fss.daemon_control_history.v1"
+    },
+    "deployment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "contract_basis_digest": {
+      "$ref": "#/$defs/digest"
+    },
+    "head_sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "head_root": {
+      "$ref": "#/$defs/digest"
+    },
+    "total_entries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16383
+    },
+    "omitted_entries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16383
+    },
+    "automatic_replay": {
+      "const": false
+    },
+    "semantic_completion_proved": {
+      "const": false
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "operation",
+        "target_camera_id",
+        "approval_digest",
+        "principal",
+        "contract_basis_digest",
+        "granted_capabilities",
+        "connection_id",
+        "request_id",
+        "accepted_sequence",
+        "progress",
+        "recovered"
+      ],
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "operation": {
+          "enum": [
+            "start_camera",
+            "stop_camera",
+            "snapshot_camera",
+            "reload_manifest",
+            "probe_detect",
+            "trigger_scrub"
+          ]
+        },
+        "target_camera_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "approval_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "contract_basis_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "granted_capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "connection_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accepted_sequence": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "progress": {
+          "enum": [
+            "never_started",
+            "dispatch_started",
+            "subsystem_returned",
+            "cancelled_before_execution"
+          ]
+        },
+        "recovered": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "description": "Observation durably retained by the original live executor; null or absent means semantic outcome is unknown regardless of dispatch progress or current state. Legacy v1 output can omit this additive field.",
+          "oneOf": [
+            {"$ref": "daemon_control_outcome.v1.json"},
+            {"type": "null"}
+          ]
+        },
+        "idempotency_key": {
+          "description": "Stable caller retry identity for keyed admissions; null for legacy unkeyed records. Older v1 inspection output may omit this additive diagnostic field. Native admission requires nonzero canonical SHA-256.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

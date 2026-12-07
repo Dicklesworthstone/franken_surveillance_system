@@ -80,6 +80,7 @@ pub enum Refusal {
 
 /// Full domain outcome, independent of the runtime join classification.
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum Publication {
     /// Ledger and journal confirmation completed; the original segment is returned.
     Published(video_owned_sink::Published),
@@ -94,6 +95,7 @@ pub enum Publication {
 
 /// Result after the blocking closure has drained.
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     /// The closure never started; the source remains pending.
     NotStarted,
@@ -206,6 +208,7 @@ pub enum RolloverPauseError {
 impl Retirement {
     /// Detach the settled predecessor while retaining the exact video sink.
     /// A pending segment may remain, but an uncertain journal may not advance.
+    #[allow(clippy::result_large_err)]
     pub fn into_rollover(
         mut self,
     ) -> Result<(RolloverResources, archive::journal::rollover::Previous), Self> {
@@ -255,6 +258,7 @@ impl Retirement {
     }
 
     /// Transfer only the predecessor validated by this single-use observation.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn into_rollover_verified(
         self,
         verified: VerifiedRolloverPause,
@@ -321,6 +325,7 @@ impl RolloverResources {
     }
 
     /// Verify and detach a replayed successor while the source owner remains borrowed.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn prepare_attachment(
         &mut self,
         active: archive::journal::rollover::Active,
@@ -359,6 +364,7 @@ impl RolloverResources {
     }
 
     /// Attach previously checked storage without another blocking storage read.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn attach_prepared(
         self,
         attachment: PreparedAttachment,
@@ -440,6 +446,7 @@ impl RolloverResources {
     }
 
     /// Restore only the exact saved predecessor, without publishing anything.
+    #[allow(clippy::result_large_err)]
     pub fn restore(
         self,
         previous: archive::journal::rollover::Previous,
@@ -471,6 +478,7 @@ impl RolloverResources {
     }
 
     /// Attach the replayed successor while retaining all prior switch custody.
+    #[allow(clippy::result_large_err)]
     pub fn attach(
         mut self,
         active: archive::journal::rollover::Active,
@@ -618,6 +626,7 @@ impl Worker {
     }
 
     /// Construct without I/O; invalid work limits return every owner.
+    #[allow(clippy::result_large_err)]
     pub fn new(parts: Parts) -> Result<Self, Parts> {
         if !(1..=100_000_000_000).contains(&parts.work_limit) {
             return Err(parts);
@@ -635,6 +644,7 @@ impl Worker {
 
     /// Reattach an already replayed rollover lineage to a fresh video sink.
     /// Refusal returns the original parts and the complete custody chain.
+    #[allow(clippy::result_large_err)]
     pub fn from_recovered(
         parts: Parts,
         mut custody: archive::journal::rollover::WorkerCustody,
@@ -663,6 +673,7 @@ impl Worker {
     }
 
     /// Admit one source without blocking on a running attempt.
+    #[allow(clippy::result_large_err)]
     pub fn offer(&mut self, segment: recording::Segment) -> Result<(), OfferRefusal> {
         if self.fenced {
             return Err(OfferRefusal::Fenced(segment));

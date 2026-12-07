@@ -58,6 +58,18 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "repositoryManifestBaseSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "repositoryManifestDeltaSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "repositoryManifestEffectiveRoot": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "cargoMetadataSha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
@@ -77,5 +89,35 @@
         "qualified_release"
       ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "repositoryManifestBaseSha256"
+            ]
+          },
+          {
+            "required": [
+              "repositoryManifestDeltaSha256"
+            ]
+          },
+          {
+            "required": [
+              "repositoryManifestEffectiveRoot"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "repositoryManifestBaseSha256",
+          "repositoryManifestDeltaSha256",
+          "repositoryManifestEffectiveRoot"
+        ]
+      }
+    }
+  ]
 }

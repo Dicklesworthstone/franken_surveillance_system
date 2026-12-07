@@ -4,6 +4,13 @@
 //! Reconstructs exact in-memory `EffectJournal` state across process restarts and ensures
 //! every prepare, transition, and reconciliation is durably committed before taking effect.
 
+mod custody;
+
+pub use custody::{
+    EFFECT_CUSTODY_BINDING_RECORD_KIND, EffectJournalCustodyBinding,
+    MAX_EFFECT_CUSTODY_BINDING_BYTES, NATIVE_NOTIFICATION_CUSTODY_NAMESPACE,
+};
+
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -342,6 +349,9 @@ pub enum ObligationLedgerState {
 pub struct DurableEffectJournal {
     journal: Journal,
     memory: EffectJournal,
+    // Immutable metadata travels inside this journal's hash chain. It is not an effect,
+    // operation or obligation, and never grants dispatch authority.
+    custody_binding: Option<EffectJournalCustodyBinding>,
     /// Store pin of the journal file this handle opened (fss-1s6ac).
     store_pin: Option<ContentDigest>,
 }
@@ -385,11 +395,46 @@ impl DurableEffectJournal {
             .into());
         }
 
-        let memory = replay_report(&report)?;
+        Self::from_verified_journal(journal, report)
+    }
+
+    /// Opens an exclusively owned effect writer without repairing or truncating any history.
+    ///
+    /// The actual journal file is locked before recovery, and byte verification and effect replay
+    /// finish before returning the writer; opening it grants no effect authority. Recovery and effect
+    /// transitions use the same retained file handle so mandatory platform locks do not block the
+    /// owner itself. The lock is released when this writer drops. Other handles, including
+    /// path-based custody inspectors, may be unable to read this file while the writer is held.
+    pub fn open_exclusive(path: impl AsRef<Path>) -> Result<Self, DurableEffectError> {
+        let mut journal = Journal::open_exclusive(path, IncompleteTailPolicy::Reject)?;
+        let report = journal.verify()?;
+        Self::from_verified_journal(journal, report)
+    }
+
+    /// Opens an existing exclusive effect owner with a strict complete-history read bound.
+    ///
+    /// This path is for dispatch and custody inspection, not deployment initialization.
+    /// It never creates a missing journal, follows an admitted symlink, repairs a tail, or
+    /// re-reads verified bytes through another descriptor. The locked regular file's physical
+    /// identity is checked before replay, including replacement racing the initial path check.
+    pub fn open_existing_exclusive_bounded(
+        path: impl AsRef<Path>,
+        maximum_bytes: usize,
+    ) -> Result<Self, DurableEffectError> {
+        let (journal, report) = Journal::open_existing_exclusive_bounded(path, maximum_bytes)?;
+        Self::from_verified_journal(journal, report)
+    }
+
+    fn from_verified_journal(
+        journal: Journal,
+        report: RecoveryReport,
+    ) -> Result<Self, DurableEffectError> {
+        let replayed = replay_state(report.records())?;
         let store_pin = journal.store_pin(fss_ledger::STORE_ROLE_EFFECT_JOURNAL);
         Ok(Self {
             journal,
-            memory,
+            memory: replayed.memory,
+            custody_binding: replayed.custody_binding,
             store_pin,
         })
     }
@@ -620,6 +665,56 @@ impl DurableEffectJournal {
             .into());
         }
         Ok(report)
+    }
+
+    /// Revalidate bounded read custody without writing or changing any effect state.
+    ///
+    /// Callers that use the absence of outstanding operations as an admission condition must
+    /// keep this exclusive handle alive and repeat this check immediately before publication.
+    /// Replaced files, same-length content swaps, growth and incomplete tails all refuse.
+    pub fn verify_read_head_bounded(&self, maximum: usize) -> Result<(), DurableEffectError> {
+        self.verify_read_prefixes_bounded(&[], maximum)?;
+        Ok(())
+    }
+
+    /// Verify exact historical committed prefixes against this handle's bounded current head.
+    ///
+    /// Later appends are allowed. A same-inode rollback or rewrite is not ancestry, even when
+    /// the replacement history is independently well formed. Prefixes bind both committed byte
+    /// length and chaining root; the empty prefix is checked against canonical journal genesis.
+    /// The complete history is read once, and at most 4096 requested prefixes are retained.
+    pub fn verify_read_prefixes_bounded(
+        &self,
+        prefixes: &[(u64, ContentDigest)],
+        maximum: usize,
+    ) -> Result<bool, DurableEffectError> {
+        if prefixes.len() > 4096 {
+            return Err(DurableEffectError::OverBudget {
+                limit: 4096,
+                actual: prefixes.len(),
+            });
+        }
+        if !self.store_pin_is_current() {
+            return Err(DurableEffectError::InvalidLayout {
+                path: self.path().to_path_buf(),
+            });
+        }
+        let report = self.verified_history_bounded(maximum)?;
+        let mut pending: std::collections::BTreeSet<_> = prefixes.iter().copied().collect();
+        pending.remove(&(0, fss_ledger::recover_bytes(&[])?.last_root()));
+        let mut length = 0_u64;
+        for record in report.records() {
+            length = length
+                .checked_add(record.framed_len())
+                .ok_or(ContractError::InvalidIdentifier)?;
+            pending.remove(&(length, record.root()));
+        }
+        if !self.store_pin_is_current() {
+            return Err(DurableEffectError::InvalidLayout {
+                path: self.path().to_path_buf(),
+            });
+        }
+        Ok(pending.is_empty())
     }
 
     /// Roots of every committed record of this handle's verified history, in commit order: the
@@ -1431,9 +1526,36 @@ fn replay_report(report: &RecoveryReport) -> Result<EffectJournal, DurableEffect
 pub(crate) fn replay_records(
     records: &[JournalRecord],
 ) -> Result<EffectJournal, DurableEffectError> {
+    Ok(replay_state(records)?.memory)
+}
+
+struct ReplayedEffectState {
+    memory: EffectJournal,
+    custody_binding: Option<EffectJournalCustodyBinding>,
+}
+
+fn replay_state(records: &[JournalRecord]) -> Result<ReplayedEffectState, DurableEffectError> {
     let mut transitions = Vec::with_capacity(records.len());
     let mut newest = EffectRecordVersion::V1;
+    let mut custody_binding = None;
     for record in records {
+        if record.kind() == EFFECT_CUSTODY_BINDING_RECORD_KIND {
+            let binding = EffectJournalCustodyBinding::from_canonical_bytes(record.payload())
+                .map_err(|error| DurableEffectError::Decode {
+                    sequence: record.sequence(),
+                    error,
+                })?;
+            if custody_binding.replace(binding).is_some() {
+                // The writer never appends an exact repeat. Even a duplicate identical
+                // binding is noncanonical, rather than a second mutable assignment.
+                return Err(DurableEffectError::Decode {
+                    sequence: record.sequence(),
+                    error: ContractError::IdempotencyConflict,
+                });
+            }
+            newest = EffectRecordVersion::V3;
+            continue;
+        }
         let version = match record.kind() {
             EFFECT_TRANSITION_RECORD_KIND => EffectRecordVersion::V1,
             EFFECT_TRANSITION_V2_RECORD_KIND => EffectRecordVersion::V2,
@@ -1463,6 +1585,8 @@ pub(crate) fn replay_records(
     }
     // The sealed durable-replay constructor: only this durable file path may reach the legacy
     // rules and v1 receipts (fss-8dnfo).
-    let journal = EffectJournal::replay_durable(transitions)?;
-    Ok(journal)
+    Ok(ReplayedEffectState {
+        memory: EffectJournal::replay_durable(transitions)?,
+        custody_binding,
+    })
 }

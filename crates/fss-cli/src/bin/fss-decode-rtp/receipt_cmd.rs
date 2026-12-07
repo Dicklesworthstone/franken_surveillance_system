@@ -177,6 +177,7 @@ fn parse(args: &[OsString], mode: Mode) -> ParseResult<ReceiptOptions> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     base: &Options,
     spec: &ReceiptSpec,

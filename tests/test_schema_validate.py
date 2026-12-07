@@ -817,9 +817,7 @@ class TestSchemaConstitution(unittest.TestCase):
             "fss.calibration_certificate.v1",
             "fss.cancellation_drain_certificate.v1",
             "fss.capabilities.v1",
-            "fss.decision_card.v1",
             "fss.doctor.v1",
-            "fss.evidence_anchor.v1",
             "fss.evidence_bundle.v1",
             "fss.license_inventory.v1",
             "fss.model_execution_receipt.v1",
@@ -836,6 +834,8 @@ class TestSchemaConstitution(unittest.TestCase):
         }
         actual_declared_only = {s["name"] for s in result["schemas"] if s["status"] == "declared"}
         self.assertTrue(expected_declared_only.issubset(actual_declared_only))
+        actual_implemented = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
+        self.assertTrue({"fss.decision_card.v1", "fss.evidence_anchor.v1"}.issubset(actual_implemented))
 
         # Reconciled canonical-digest domains and continuation cursor: zero unregistered drift
         unreg_findings = [f for f in validator.findings if f.code == schema_validate.CODE_UNREGISTERED_IMPLEMENTED_SCHEMA]
@@ -924,13 +924,23 @@ class TestSchemaConstitution(unittest.TestCase):
         # Add movie-output v2 with the full u64 track identifier; preserve historical v1.
         # Six MPEG-TS extraction/import domains were registered. The ONVIF zone policy
         # and event revision comparison retain their canonical tags in their schema rows.
-        # Add FSS-132 remote provider fault schedule and simulator report domains,
+        # Local branch added FSS-132 remote provider fault schedule and simulator report domains,
         # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
         # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
         # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
         # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
-        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4, VIT-022, and VIT-019 domains.
-        self.assertEqual(result["digestDomainCount"], 1214)
+        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4,
+        # VIT-022, and VIT-019 domains (1214).
+        # origin/main added v2 Radix-Merkle/epoch-ledger, local IPC wire, packfile catalog,
+        # Cx-scoped secret vault, OSD ignore-region, MVCC projection store, multi-stream ML
+        # model-pool, retention/compaction/scrubber/epoch-archival, live bounded-clock
+        # corroboration, v1-to-v2 migration, agent/effect/learning epoch-index, H2/H3 hydration,
+        # AEAD packfile encryption, continuous fss-daemon, operational fss/1 + fss-mcp, TLS 1.3
+        # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
+        # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
+        # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1485 distinct digest-only domains.
+        self.assertEqual(result["digestDomainCount"], 1485)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1539,13 +1549,23 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # Add movie-output v2 with the full u64 track identifier; preserve historical v1.
         # Six MPEG-TS extraction/import domains were registered. The ONVIF zone policy
         # and event revision comparison retain their canonical tags in their schema rows.
-        # Add FSS-132 remote provider fault schedule and simulator report domains,
+        # Local branch added FSS-132 remote provider fault schedule and simulator report domains,
         # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
         # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
         # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
         # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
-        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4, VIT-022, and VIT-019 domains.
-        self.assertEqual(result["digestDomainCount"], 1214)
+        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4,
+        # VIT-022, and VIT-019 domains (1214).
+        # origin/main added v2 Radix-Merkle/epoch-ledger, local IPC wire, packfile catalog,
+        # Cx-scoped secret vault, OSD ignore-region, MVCC projection store, multi-stream ML
+        # model-pool, retention/compaction/scrubber/epoch-archival, live bounded-clock
+        # corroboration, v1-to-v2 migration, agent/effect/learning epoch-index, H2/H3 hydration,
+        # AEAD packfile encryption, continuous fss-daemon, operational fss/1 + fss-mcp, TLS 1.3
+        # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
+        # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
+        # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1485 distinct digest-only domains.
+        self.assertEqual(result["digestDomainCount"], 1485)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)
@@ -1573,7 +1593,7 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # landed 2026-10-10 (fss-x4a.30.51/30.18 realization, camera-ingest lane).
         # 53 = 52 + fss.experiment_receipt.v1 (owner ExperimentReceipt, FSS-196/fss-x4a.26.16).
         # Current named Rust owners after reconciling the complete schema inventory.
-        self.assertEqual(result["implementedCount"], 56)  # Includes the typed hydration projection.
+        self.assertEqual(result["implementedCount"], 60)  # Includes typed EvidenceAnchor and DecisionCard owners.
 
         unreg_findings = [
             f for f in validator.findings

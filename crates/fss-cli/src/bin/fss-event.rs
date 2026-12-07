@@ -38,12 +38,18 @@ mod corroborate;
 mod coverage;
 #[path = "fss-event/delete.rs"]
 mod delete;
+#[path = "fss-event/detect_osd.rs"]
+mod detect_osd;
 #[path = "fss-event/detector.rs"]
 mod detector;
+#[path = "fss-event/familiarity.rs"]
+mod familiarity;
 #[path = "fss-event/graph.rs"]
 mod graph;
 #[path = "fss-event/health.rs"]
 mod health;
+#[path = "fss-event/optical_health.rs"]
+mod optical_health;
 #[path = "fss-event/package_zones.rs"]
 mod package_zones;
 #[path = "fss-event/privacy_mask.rs"]
@@ -65,7 +71,7 @@ mod watch;
 #[path = "../../../fss-reference/tests/cascade_support/mod.rs"]
 mod cascade_support;
 
-const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corroborate|package-zones|qsr|health|calibrate|calibration|alert|privacy-mask|graph|delete> [options]\n\
+const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|detect-osd|corroborate|package-zones|qsr|health|calibrate|calibration|alert|privacy-mask|graph|delete> [options]\n\
   All: --root DIR --site SITE [--principal ID]\n\
   report: --import-id sha256:HEX --runs FILE --interpretation gray|ycbcr\n\
           --model-digest sha256:HEX --output-port NAME --labels ORDERED,CLASS,NAMES\n\
@@ -88,6 +94,14 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
   prepare/publish: --report FILE --report-digest sha256:HEX --track sha256:HEX\n\
   publish additionally requires: --proposal-digest sha256:HEX\n\
   read: --event-id ID (report and original source/model files are not required)\n\
+    Optional recorded-luma/package familiarity context: --familiarity-template yes\n\
+    emits exact pins with unknown guards and no signals; edit that context, then supply\n\
+    --familiarity-context FILE --familiarity-digest sha256:HEX --familiarity-at-ns INTEGER.\n\
+    Template and assessment options are mutually exclusive. Time is explicit logical\n\
+    nanoseconds in the event clock domain; the template hint is historical event time.\n\
+    Advice preserves all operator assertions, expiry, contradictions and unknowns. It\n\
+    never identifies anyone, suppresses alerts, changes events or authorizes effects.\n\
+    See docs/ANONYMOUS_FAMILIARITY.md and schemas/event_familiarity_context.v1.json.\n\
     Reconstructs recorded-luma and event:package: candidates from retained source custody,\n\
     exact analysis and the authoritative event/provenance graphs. Package reads do not run\n\
     the model. Missing, damaged or superseded evidence is refused; exact retries preserve\n\
@@ -117,6 +131,8 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
   files outside the deployment; options take separate values and paths preserve OS bytes.\n\
   watch (model-free, no trained model): --import-id sha256:HEX --interpretation gray|ycbcr\n\
           --zone ID:X,Y,W,H [--zone ...] (1..16, decoded pixels, UTF-8 arguments)\n\
+          [--ignore-rect X,Y,W,H [--ignore-rect ...]] (0..16, OSD foreground-exclusion rects;\n\
+           keeps source pixels untouched in custody; distinct from privacy masks)\n\
           [--first-segment N] [--segment-count M (1..128; H.264 must start at an IDR,\n\
            H.265 at an IDR, CRA or BLA)]\n\
           [--pixel-threshold N --threshold-sigma N --learning-rate-num N\n\
@@ -144,7 +160,7 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
     (default 1 GiB and 1,000,000 reads; maximum 4 GiB/4,000,000), with a cooperative 60 s deadline.\n\
     Source, privacy and authority must still match before a complete report/export is delivered.\n\
     Quiet scans and degraded-health diagnostics take the same final custody checks.\n\
-    Health findings remain readable but still block event publication and calibrated class advice.\n\
+    Health findings remain readable; degraded support cannot justify event candidates.\n\
     Concurrent authority commits refuse the complete preview; retry at a stable committed head.\n\
     These limits supplement whole-scan budgets and require no approval, retention or checkpoint.\n\
     Approval hints omit them. Event/retention approval and incremental checkpoints keep writer ownership.\n\
@@ -166,8 +182,14 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
     and contrast loss. Suspect runs lose candidate support and coverage witnesses; per-frame\n\
     measurements and sensor_health_degraded intervals preserve the reason. A clear screen\n\
     does not prove health, tamper absence, or physical absence. Exact approval reruns retain\n\
-    the option. With --stream-dwell the existing whole-scan publication gate applies instead;\n\
-    short non-stream dwell with sensor-health screening is unsupported and refused.\n\
+    the option. Short dwell uses surviving matched samples and never bridges a suspect run.\n\
+    With --stream-dwell the existing whole-scan publication gate applies instead.\n\
+    --sensor-health conservative-optical-v1 additionally screens short watch/dwell/corroboration\n\
+    for severe blur and localized highlight glare. Optional exact policy thresholds:\n\
+    --min-laplacian-variance-x1000 N --glare-luma-min N (0..255) --max-glare-ppm N (0..1000000).\n\
+    Findings remove candidate support and coverage; recovery restarts background/tracker warm-up.\n\
+    Thresholds and measured optical work are bound into provenance and exact approval reruns.\n\
+    This policy is opt-in; streaming/incremental use is refused, and a clear screen never certifies health.\n\
     Historical diagnostics: whole-recording screened watch/dwell previews also contain an\n\
     independent historical_health approval. --retain-health sha256:APPROVAL retains its\n\
     source-bound receipt and exact native scan recipe even when no event exists or health\n\
@@ -216,6 +238,12 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
     Existing unscreened checkpoints remain readable. Screening cannot change on resume;\n\
     independent health retention requires a completed screened checkpoint. Incremental coverage\n\
     retention and screened incremental calibrated fusion are refused.\n\
+  detect-osd (read-only OSD clock/overlay candidate proposal): --root DIR --site SITE\n\
+          --import-id sha256:HEX --interpretation gray|ycbcr [--first-segment N]\n\
+          [--segment-count M (4..128)] [--report-out FILE]\n\
+    Inspects retained MJPEG, H.264, or H.265 clips read-only and proposes corner/edge\n\
+    --ignore-rect X,Y,W,H candidates with provenance digests (never auto-activated).\n\
+    See `fss-event detect-osd --help`.\n\
   corroborate (two recordings, two sensors): --camera NAME:sha256:IMPORT (exactly twice)\n\
           --ground NAME:h11,h12,h13,h21,h22,h23,h31,h32,h33 (one per camera; image pixels ->\n\
           ground units; an owner assertion like a zone, NOT a calibration certificate)\n\
@@ -224,12 +252,12 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corrobor
           [watch thresholds and budgets] [watch detector-cascade options] [--approve sha256:PROPOSAL[,...]]\n\
           [--retain-coverage sha256:APPROVAL] [--sensor-health conservative-v1] [--report-out FILE]\n\
           [--failure-domain KIND:ID=CAMERA[,CAMERA...]]...\n\
-    Unapproved short previews read immutable retained custody while capture holds the writer.\n\
+    Unapproved short and whole-recording previews read immutable custody during capture.\n\
     --max-read-bytes N and --max-read-objects N share one allowance across both cameras,\n\
     retained calibration metadata and final checks (default 1 GiB/1000000, max 4 GiB/4000000).\n\
     A cooperative 60 s deadline applies. Complete JSON/export waits for source, capsule,\n\
     privacy, calibration currency and snapshot validation, including quiet camera evidence.\n\
-    These limits require a short preview with no approval or retention; approval hints omit them.\n\
+    These limits require a preview with no approval or retention; approval hints omit them.\n\
     --stream-corroborate (bare flag): scan both complete retained recordings, up to 65536\n\
     segments per camera, with native MJPEG/H.264/H.265 and persistent per-camera tracking.\n\
     Ground entries use actual confirmed matches; gaps reset tracking. The --stream-read-bytes,\n\
@@ -487,6 +515,7 @@ struct Options {
     association_units: u64,
     event_out: Option<PathBuf>,
     report_out: Option<PathBuf>,
+    familiarity: Option<familiarity::Request>,
     action: Action,
 }
 fn value<'a>(v: &'a Values, key: &str) -> Result<&'a OsStr, String> {
@@ -539,6 +568,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::Watch(Box::new(watch)),
         }));
     }
@@ -554,6 +584,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::Corroborate(Box::new(request)),
         }));
     }
@@ -569,6 +600,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::Alert(Box::new(request)),
         }));
     }
@@ -584,6 +616,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::Delete(Box::new(request)),
         }));
     }
@@ -599,6 +632,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::PrivacyMask(Box::new(request)),
         }));
     }
@@ -614,6 +648,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
             association_units: 0,
             event_out: None,
             report_out: None,
+            familiarity: None,
             action: Action::Calibration(Box::new(request)),
         }));
     }
@@ -659,6 +694,14 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
                 && matches!(key, "--report" | "--report-digest" | "--track"))
             || (action == "publish" && key == "--proposal-digest")
             || (action == "read" && key == "--event-id")
+            || (action == "read"
+                && matches!(
+                    key,
+                    "--familiarity-template"
+                        | "--familiarity-context"
+                        | "--familiarity-digest"
+                        | "--familiarity-at-ns"
+                ))
             || (matches!(action, "read" | "report") && key == "--report-out")
             || (matches!(action, "read" | "report" | "prepare")
                 && matches!(key, "--max-read-bytes" | "--max-read-objects"))
@@ -809,6 +852,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         association_units: number(&v, "--association-work-units", 100_000_000)?,
         event_out: v.get("--event-out").map(PathBuf::from),
         report_out: v.get("--report-out").map(PathBuf::from),
+        familiarity: familiarity::parse(&v)?,
         action,
     }))
 }
@@ -1211,6 +1255,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "supervise") {
         return supervise::main(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "detect-osd") {
+        return detect_osd::main(&args[1..]);
     }
     match parse(&args) {
         Ok(None) => match io::stdout().lock().write_all(HELP.as_bytes()) {

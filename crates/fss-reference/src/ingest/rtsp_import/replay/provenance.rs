@@ -97,6 +97,7 @@ pub(super) struct Proof {
 impl Proof {
     /// Project the original packet stream from retained custody without fabricating source
     /// archive slots. Only the native codec owner may reconstruct each sealed recording.
+    #[allow(clippy::result_large_err)]
     pub(super) fn visit_originals(
         &self,
         deployment: &dyn RetainedSource,

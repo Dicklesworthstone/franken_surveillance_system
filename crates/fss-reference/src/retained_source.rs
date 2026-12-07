@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fss_core::{
-    CanonicalEncode, ContentDigest, EventHypothesis, EvidenceDeltaBatch, LedgerAnchor,
+    CanonicalEncode, ContentDigest, EffectState, EventHypothesis, EvidenceDeltaBatch, LedgerAnchor,
     LedgerSnapshot, Plane,
 };
 use fss_object::ObjectManifest;
@@ -24,6 +24,9 @@ use crate::agent_orient::{
 };
 use crate::ingest::{FileIngestError, retained::MAX_RETAINED_PAYLOAD_BYTES};
 use crate::{ReferenceDeployment, ReplayCx};
+
+/// Immutable daemon GOP custody and privacy-screened native keyframe decoding.
+pub mod native;
 
 const STAGE: &str = "retained_source:read";
 static NEVER_CANCEL: fn() -> bool = || false;
@@ -55,6 +58,28 @@ pub struct RetainedReadUsage {
     pub read_bytes: u64,
     /// Attempted payload reads, including metadata and final revalidation.
     pub read_objects: u64,
+}
+
+/// Exact existing-session authority for read-only grants and event descriptor preconditions.
+/// Canonical deployment, session-journal and root-pin payloads share the source owner's
+/// cumulative allowance, including both admission and final verification reads.
+/// This internal-basis projection does not replace the protected session-orientation response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetainedSessionObservation {
+    /// Unchanged admitted session, including principal, generation, expiry and exact anchor.
+    pub session: fss_core::AgentSession,
+    /// Exact immutable workspace revision admitted alongside the session.
+    pub workspace_revision: ContentDigest,
+    /// Verified current session-journal root.
+    pub journal_root: ContentDigest,
+    /// Independently pinned ROOT value, including an admitted ancestor of the journal tip.
+    pub pinned_root: ContentDigest,
+    /// Pure deployment basis used by the native H0 descriptor compiler.
+    pub orientation: crate::agent_orient::DeploymentOrientation,
+    /// Whether the admitted workspace has moved relative to the current complete anchor.
+    pub anchor_moved: bool,
+    /// Session-journal and root-pin portion of the owner's already charged payload I/O.
+    pub journal_read_usage: RetainedReadUsage,
 }
 
 /// Borrowed committed authority. No journal handle or mutation method escapes this facade.
@@ -137,6 +162,10 @@ pub trait RetainedSource: sealed::Sealed {
     fn root(&self) -> &Path;
     /// Committed authority supplied by the native ledger owner.
     fn ledger(&self) -> RetainedLedger<'_>;
+    /// Read-only operation states from this owner's exact effect-journal basis.
+    /// This exposes neither effect receipts nor dispatch, reconciliation or mutation authority.
+    /// Missing effect history is unknown, never an empty set of operations.
+    fn effect_states(&self) -> Result<Box<dyn Iterator<Item = EffectState> + '_>, FileIngestError>;
     /// Site lineage from the exact committed authority snapshot.
     fn site_lineage(&self) -> &str {
         &self.current_anchor().site_lineage
@@ -157,6 +186,13 @@ pub trait RetainedSource: sealed::Sealed {
     ) -> Result<Vec<u8>, FileIngestError>;
     /// Refuse deleted, tombstoned or unverifiable source custody.
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError>;
+    /// Admit logical media members and their physical backing against current deletion authority.
+    /// A verified byte cache never supplies this authority.
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError>;
+
     /// Verify one exact current publication record, including its child count.
     fn check_publication(
         &self,
@@ -187,6 +223,12 @@ impl RetainedSource for ReferenceDeployment {
         }
     }
 
+    fn effect_states(&self) -> Result<Box<dyn Iterator<Item = EffectState> + '_>, FileIngestError> {
+        Ok(Box::new(
+            self.effects().operations().map(|operation| operation.state),
+        ))
+    }
+
     fn verify_read_head(&self) -> Result<(), FileIngestError> {
         self.ledger()
             .verify_durable_head()
@@ -208,8 +250,25 @@ impl RetainedSource for ReferenceDeployment {
     }
 
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError> {
-        if self.publisher().tombstones().any(|held| *held == digest) {
+        if self.publisher().is_tombstoned(digest) {
             return Err(corrupt("retained object is tombstoned"));
+        }
+        Ok(())
+    }
+
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError> {
+        let deletions = crate::ingest::retained::file_deletion_index(self)?;
+        for digest in digests {
+            if self.publisher().is_tombstoned(digest)
+                || deletions
+                    .as_ref()
+                    .is_some_and(|index| index.object(digest).is_some())
+            {
+                return Err(FileIngestError::DeletedMediaMember { digest });
+            }
         }
         Ok(())
     }
@@ -255,6 +314,7 @@ pub struct ImmutableRetainedSource<'a> {
     objects: RefCell<BTreeMap<ContentDigest, usize>>,
     custody: RefCell<BTreeSet<ContentDigest>>,
     publications: RefCell<BTreeMap<SlotName, (ContentDigest, usize)>>,
+    native: native::NativeReadState,
 }
 
 impl<'a> ImmutableRetainedSource<'a> {
@@ -333,6 +393,7 @@ impl<'a> ImmutableRetainedSource<'a> {
             objects: RefCell::new(BTreeMap::new()),
             custody: RefCell::new(BTreeSet::new()),
             publications: RefCell::new(BTreeMap::new()),
+            native: native::NativeReadState::default(),
         })
     }
 
@@ -370,6 +431,42 @@ impl<'a> ImmutableRetainedSource<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Observe an existing session through metadata-only native admission without writing.
+    ///
+    /// Canonical deployment, session-journal and root-pin payloads share this owner's
+    /// non-replenishing byte/object allowance. The existing session lock covers admission
+    /// and final journal verification, but does not escape this method.
+    /// Only this retained context's cancellation state is consulted: no caller callback runs,
+    /// so this observation can follow final source-custody revalidation without reopening it.
+    /// Evidence-clock admission refuses sessions that cannot be reconstructed in that domain.
+    pub fn observe_session_metadata(
+        &self,
+        principal: &fss_core::PrincipalId,
+        session_id: &fss_core::SessionId,
+    ) -> Result<RetainedSessionObservation, crate::deployment_session::DeploymentSessionError> {
+        use crate::deployment_session::{DeploymentSessionError, SessionTimeError};
+        if self.cx.checkpoint(STAGE).is_err() {
+            self.budget.fail();
+            return Err(SessionTimeError::Cancelled.into());
+        }
+        self.budget.ensure_valid().map_err(|_| {
+            DeploymentSessionError::StoreInvalid(
+                "immutable retained read allowance is no longer usable".to_owned(),
+            )
+        })?;
+        let observed = crate::deployment_session::orient::observe_session_metadata(
+            &self.root,
+            principal,
+            session_id,
+            &self.budget,
+            &|| self.cx.checkpoint(STAGE).is_err(),
+        );
+        if observed.is_err() {
+            self.budget.fail();
+        }
+        observed
     }
 
     /// Aggregate successful payload bytes and attempted payload reads.
@@ -414,7 +511,10 @@ impl<'a> ImmutableRetainedSource<'a> {
         for (slot, (root, children)) in publications {
             self.check_publication(&slot, root, children)?;
         }
-        self.verify_read_head()
+        self.verify_read_head()?;
+        // Native closure finishes after the last caller-supplied admission callback.
+        // Its final bounded reads use only the retained context's cancellation state.
+        self.revalidate_native()
     }
 
     fn revalidate_authority(&self) -> Result<(), FileIngestError> {
@@ -423,12 +523,16 @@ impl<'a> ImmutableRetainedSource<'a> {
             &self.root,
             &self.limits.snapshot,
             &self.budget,
-            &|| self.admission_cancelled(),
+            // The final caller probe was evaluated by admit() above. Do not invoke
+            // it during or after the final authority observation: it can mutate a
+            // privacy declaration after the epoch inspector has captured its head.
+            &|| self.cx.checkpoint(STAGE).is_err(),
         )
         .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
         // No caller callback follows the final authority observation.
         if current.has_uncommitted_tail()
             || current.metadata_layout_digest() != self.history.metadata_layout_digest()
+            || current.verified_migration_basis() != self.history.verified_migration_basis()
             || current.site_lineage() != self.history.site_lineage()
             || current.replay_objects_root() != self.history.replay_objects_root()
             || current.head() != self.history.head()
@@ -456,6 +560,20 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
             current: self.history.retained_ledger_snapshot(),
             batches: self.history.batches_through_head(),
         }
+    }
+
+    fn effect_states(&self) -> Result<Box<dyn Iterator<Item = EffectState> + '_>, FileIngestError> {
+        self.admit()?;
+        if !self.snapshot.effect_journal_present || self.snapshot.effect_tail_uncommitted {
+            self.budget.fail();
+            return Err(corrupt("retained effect history is absent or incomplete"));
+        }
+        Ok(Box::new(
+            self.snapshot
+                .operations
+                .iter()
+                .map(|operation| operation.state),
+        ))
     }
 
     fn verify_read_head(&self) -> Result<(), FileIngestError> {
@@ -492,6 +610,20 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         })?;
         self.objects.borrow_mut().insert(digest, bytes.len());
         Ok(bytes)
+    }
+
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError> {
+        for digest in digests {
+            if self.snapshot.deletions.object(digest).is_some() {
+                self.budget.fail();
+                return Err(FileIngestError::DeletedMediaMember { digest });
+            }
+            self.check_object_available(digest)?;
+        }
+        Ok(())
     }
 
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError> {
@@ -563,8 +695,9 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
 
 /// Verify and retain one complete committed event lineage under this owner's read allowance.
 ///
-/// Only event manifests and canonical revision metadata are opened. Their declared model,
-/// evidence and source children remain metadata handles, without new read authority.
+/// Only event manifests, canonical revision metadata and their exact canonical witnesses are
+/// opened. Declared model, evidence and source children remain metadata handles, without new
+/// read authority.
 /// On an immutable owner, every selected payload and witness is registered for the caller's
 /// final `revalidate` pass; operational readers use the same canonical lineage checks.
 /// Returned rows are publication-root/commit-sequence pairs in canonical revision order.
@@ -624,9 +757,17 @@ pub fn verify_event_lineage(
             if retained != revision.canonical_bytes() {
                 return Err(corrupt("event lineage canonical metadata differs"));
             }
-            // The witness is independently bound by the canonical record and committed delta.
-            // It is a metadata handle, never permission to open model or source children.
-            owner.check_object_available(revision.revision_digest())?;
+            // Publication retains a distinct domain-bound canonical witness. Checking only its
+            // tombstone would not verify those bytes or register them for immutable final reads.
+            // This remains event metadata; model and source children are never followed.
+            let expected_witness = crate::alert::event_revision_encoding(revision);
+            let witness = owner.read_object_bounded(
+                revision.revision_digest(),
+                maximum.min(expected_witness.len()),
+            )?;
+            if witness != expected_witness {
+                return Err(corrupt("event lineage canonical witness differs"));
+            }
             publications.push((delta.payload_digest, batch.new_anchor.commit_sequence));
         }
     }

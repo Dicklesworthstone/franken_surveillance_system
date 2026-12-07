@@ -355,6 +355,7 @@ impl Managed {
 
     /// Bind one live driver to a finite caller-authorized generation plan.
     /// The caller must independently establish storage and pin custody.
+    #[allow(clippy::result_large_err)]
     pub fn new(
         driver: archive::Driver,
         plan: Plan,
@@ -495,6 +496,7 @@ impl Managed {
     }
 
     /// Drive one bounded decision without implicitly retrying failed effects.
+    #[allow(clippy::too_many_arguments)]
     pub async fn step<'scope, 'task>(
         &mut self,
         task: &'scope TaskCx<'task>,

@@ -1,0 +1,141 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Close consequential native surveillance functionality gaps from the comprehensive plan and Beads, with meaningful direct-main GitHub commits and no pull request.",
+  "basis": {
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "initial_head": "8568f8f264fadb19018352f33928c5825a5f3b98",
+    "concurrent_main_preserved_through": "d0cb67d48700556f33f1b037299ec2e5664c234b",
+    "requirements": [
+      "FSS-091",
+      "FSS-097",
+      "NS-3",
+      "FSS-087",
+      "FSS-231"
+    ]
+  },
+  "delivered": [
+    {
+      "commit": "0526f777f63e3c09bb0ae15da75274095d790140",
+      "feature": "Exact measured calibration admission, inlier spatial support, v2 retained policy and audit-only historical v1 replay",
+      "publication": "GitHub connector confirmed direct main update"
+    },
+    {
+      "commit": "837ed72c50a0241ca889cfb7b8b1a1fe4dcf5e30",
+      "feature": "Ordered bounded source/health/shed publication, conservative gap capture envelopes and actual-arrival liveness",
+      "publication": "GitHub connector confirmed direct main update"
+    },
+    {
+      "commit": "da50f0dd6a397b58dab35bcd68ab1df6f0688bf2",
+      "feature": "Native event-review show/preview/commit, immutable operator rationale, atomic successor/provenance publication and exact retry custody",
+      "publication": "GitHub connector confirmed direct main update"
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Read-only native camera localization from original decoder luma, exact source/predictor/privacy custody, pinned twin/atlas and explicit image interpretation; localize-native CLI and sealed candidate receipts"
+    }
+  ],
+  "authority": {
+    "repository": "User explicitly authorized direct-main commits. Updates use expected parent SHA and force=false. Concurrent cancellation, calibrated-policy, codec-retention and approved outbox-delivery work is preserved.",
+    "review": "Event-scoped prepare/commit and publication grants; exact manifest universe, principal, contract, current head, physical owners and effect-journal prefix. Offline commands require the recorder's exclusive owners.",
+    "evidence": "Review adds only a non-supporting operator_asserted statement. Original observations, models, probability, timing, lineage, tamper state and source holds remain intact.",
+    "effects": "Review sends no alert, writes no effect history and releases no hold. Outstanding effects block new review. Exact retry verifies append-only journal ancestry and returns the original receipt.",
+    "external_systems": "No live camera, production archive, provider account or notification endpoint was operated."
+  },
+  "validation": {
+    "toolchain": "nightly-2026-08-31; rustc 1.100.0-nightly (908501772 2026-08-30)",
+    "passed": [
+      "14 focused calibration gate, monitor and frontier-handoff tests",
+      "Pinned rustfmt and whitespace checks for the committed Rust changes",
+      "Independent recorder and native-review source audits",
+      "Required new digest-domain and native review CLI declarations recognized",
+      "Pinned syntax parsing of all fourteen native localization Rust modules, focused formatting, whitespace checks and independent core/CLI/custody/receipt reviews",
+      "Three native localization digest domains and versioned CLI report declaration registered; exact digest count1215"
+    ],
+    "not_established": [
+      "Daemon/reference typecheck and test execution: actual dependency builds and metadata checks, including single-compiler-thread attempts, received SIGKILL inside unchanged Asupersync before the changed sources",
+      "Full twin suite: storage was exhausted before completion",
+      "Hardware, multi-target DSR and release qualification"
+    ],
+    "pending_native_tests": {
+      "recorder_regressions": 3,
+      "review_storage_regressions": 6,
+      "review_cli_tests": 3,
+      "effect_prefix_contract_tests": 2,
+      "retained_monitor_compatibility_tests": 2,
+      "native_localization_storage_and_process_regressions": 8,
+      "native_localization_cli_parser_export_tests": 4,
+      "extended_native_codec_luma_oracle": 1
+    },
+    "baseline_registry_limits": "Full registry validation still has pre-existing duplicate detector-calibration/native-H3 identities, an older implemented-schema count pin and unrelated digest-domain omissions. Incoming native H3 registrations added v2/v3 duplicate names across the two registries; this feature adds no duplicate. No rule or allowlist was weakened.",
+    "baseline_manifest_limits": "The full layered audit reports pre-existing stale/missing entries and digest mismatches. Changed/new files receive exact incremental entries; the base manifest is not regenerated.",
+    "hosted_checks": "Existing GitHub workflows were queued/pending at last observation. No hosted pass is claimed.",
+    "fresh_host_check": {
+      "basis": "d0cb67d48700556f33f1b037299ec2e5664c234b",
+      "command": "cargo +nightly-2026-08-31 check --locked --offline -j1 -p fss-daemon --lib --bin fss-daemon",
+      "flags": "RUSTFLAGS=-Zthreads=1; debug=0; incremental=0; unchanged locked graph",
+      "exit_code": 101,
+      "elapsed_seconds": 122.455,
+      "peak_child_rss_kib": 3877380,
+      "result": "SIGKILL in unchanged asupersync0.5.0 before fss-runtime/daemon; fss-core metadata checked, no new native compilation or tests established"
+    }
+  },
+  "obligations": [
+    {
+      "state": "pending",
+      "owner": "native qualification host",
+      "work": "Compile the full unmodified dependency closure and execute the focused native tests before upgrading readiness claims."
+    },
+    {
+      "state": "pending qualification",
+      "owner": "native retained-source replay",
+      "work": "Concurrent main delivered cross-chunk native H3 and integration regressions. Execute them against the exact preserved source on a qualified host."
+    },
+    {
+      "state": "pending qualification and later adoption integration",
+      "owner": "native geometry integration",
+      "work": "The native source-to-twin read-only preview is implemented. Execute the new library/operator regressions, then connect retained native candidates to separately approved calibration adoption and live tracking/coverage without upgrading preview authority."
+    },
+    {
+      "state": "pending",
+      "owner": "native notification service",
+      "work": "Live background execution and acknowledgement-aware escalation remain beyond the approved offline outbox delivery now on main."
+    }
+  ],
+  "continuations": [
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test recorded_twin_localization_contract retained_contract::monitor::",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test camera_readiness_contract --test sensor_health_contract --test daemon_supervisor_contract",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::event_review::tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --bin fss-daemon event_review_cli",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test durable_effect_read_head_contract",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test native_twin_localization_contract",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-file native",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib retained_source::native::decode::video::tests",
+    "scripts/qualify.sh"
+  ],
+  "documentation": [
+    "docs/NATIVE_EVENT_REVIEW.md",
+    "docs/RETAINED_CALIBRATION_MONITOR.md",
+    "IMPLEMENTATION_STATUS.md",
+    "docs/NATIVE_TWIN_LOCALIZATION.md"
+  ],
+  "claims": "Authored tests and source presence do not close the broad requirements or transfer prior qualification to these new bytes.",
+  "concurrent_updates_preserved": [
+    {
+      "commit": "a2d8d68af7e8c2a05216428e44ec08035afed3de",
+      "feature": "Native cross-chunk H3 reconstruction with exact event dependency holds and versioned prediction receipts"
+    },
+    {
+      "commit": "d0cb67d48700556f33f1b037299ec2e5664c234b",
+      "feature": "Real native event, CLI/MCP and privacy integration regressions for cross-chunk reconstruction"
+    }
+  ],
+  "superseded_local_checkpoint": {
+    "commit": "efd4be581a6ece1b4b43f86171c73f2a0b1c320b",
+    "tree": "b950c7f7624041b8e5282b7e3c9917cd8468626f",
+    "state": "preserved locally; not published to main",
+    "reason": "Concurrent main delivered the same playback feature with broader event-hold integration. Its implementation was preserved and work moved to native localization."
+  }
+}

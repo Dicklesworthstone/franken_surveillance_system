@@ -544,6 +544,10 @@ fn signed_request(request: &Request, count: u32) -> Test {
     Ok(())
 }
 
+#[allow(
+    dead_code,
+    reason = "Private-file auth variants are exercised on Linux targets"
+)]
 #[derive(Clone, Debug)]
 enum Behavior {
     Complete,

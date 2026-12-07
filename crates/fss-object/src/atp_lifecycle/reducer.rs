@@ -25,9 +25,9 @@ use super::journal::{
 use super::{
     ATP_LIFECYCLE_FORMAT_VERSION, ATP_LIFECYCLE_RECEIPT_DOMAIN, AtpLifecycleError,
     AuthoritySnapshot, ChildTransferRecord, IndeterminateTransferObligation, LifecycleReceipt,
-    MAX_CRITICAL_EXTENSIONS, MAX_FAILURE_DOMAINS, MAX_LABEL_BYTES, MAX_TRANSFER_CHILDREN,
-    MAX_TRANSFER_PATHS, PathRecord, ProofOfRetrievability, StagedChildDisposition,
-    TransferCounters, TransferId, TransferSpec,
+    MAX_CRITICAL_EXTENSIONS, MAX_FAILURE_DOMAINS, MAX_ID_LABEL_BYTES, MAX_LABEL_BYTES,
+    MAX_TRANSFER_CHILDREN, MAX_TRANSFER_PATHS, PathRecord, ProofOfRetrievability,
+    StagedChildDisposition, TransferCounters, TransferId, TransferSpec,
 };
 
 /// Deterministic reducer coordinating semantic transfer, optional archive publication, multipath
@@ -39,6 +39,7 @@ pub struct AtpLifecycleCoordinator {
     semantic_state: SemanticTransferState,
     archive_state: Option<ArchivePublicationState>,
     active_fence: u64,
+    exposure_policy_epoch: Option<u64>,
     authority: AuthoritySnapshot,
     counters: TransferCounters,
     children: BTreeMap<ContentDigest, ChildTransferRecord>,
@@ -101,6 +102,7 @@ impl AtpLifecycleCoordinator {
 
         Ok(Self {
             active_fence: spec.initial_fence,
+            exposure_policy_epoch: None,
             spec,
             transfer_id,
             semantic_state: SemanticTransferState::Proposed,
@@ -193,6 +195,71 @@ impl AtpLifecycleCoordinator {
         let records =
             TransferJournal::decode_framed_records(transfer_id, framed, spec.max_journal_records)?;
         Self::replay(spec, authority, &records)
+    }
+
+    /// Cold-reads a persisted framed journal file and replays into a live coordinator.
+    pub fn resume_from_journal_file(
+        spec: TransferSpec,
+        authority: AuthoritySnapshot,
+        path: &std::path::Path,
+    ) -> Result<Self, AtpLifecycleError> {
+        let transfer_id = spec.transfer_id();
+        let records =
+            TransferJournal::read_framed_file(transfer_id, path, spec.max_journal_records)?;
+        Self::replay(spec, authority, &records)
+    }
+
+    /// Projects the coordinator's current ATP lifecycle state and journal timestamps into the
+    /// canonical `fss-core` `SCHEMA-TRANSFER-RECEIPT-001` (`fss.transfer_receipt.v1`) machine
+    /// contract.
+    pub fn to_transfer_receipt_v1(
+        &self,
+        require_committed: bool,
+        error_id: Option<&str>,
+    ) -> Result<fss_core::TransferReceiptV1, AtpLifecycleError> {
+        if let Some(eid) = error_id
+            && (eid.trim().is_empty() || eid.len() > MAX_ID_LABEL_BYTES)
+        {
+            return Err(AtpLifecycleError::InvalidInput(format!(
+                "error_id length must be within 1..={MAX_ID_LABEL_BYTES}"
+            )));
+        }
+        let receipt = self.build_receipt(require_committed)?;
+        let mut timestamps: Vec<(&str, i128)> = Vec::new();
+        if let Some(first) = self.journal.records().first() {
+            timestamps.push(("firstEventNs", first.timestamp_ns.0));
+        }
+        if let Some(last) = self.last_timestamp_ns {
+            timestamps.push(("lastEventNs", last.0));
+        }
+        receipt
+            .to_transfer_receipt_v1(&timestamps, error_id)
+            .map_err(|err| AtpLifecycleError::InvalidInput(err.to_string()))
+    }
+
+    /// Builds a strict `schemas/transfer_receipt.v1.json`-conformant JSON document carrying
+    /// exact timestamps derived from this coordinator's append-only journal.
+    pub fn to_transfer_receipt_v1_json(
+        &self,
+        require_committed: bool,
+        error_id: Option<&str>,
+    ) -> Result<String, AtpLifecycleError> {
+        if let Some(eid) = error_id
+            && (eid.trim().is_empty() || eid.len() > MAX_ID_LABEL_BYTES)
+        {
+            return Err(AtpLifecycleError::InvalidInput(format!(
+                "error_id length must be within 1..={MAX_ID_LABEL_BYTES}"
+            )));
+        }
+        let receipt = self.build_receipt(require_committed)?;
+        let mut timestamps: Vec<(&str, i128)> = Vec::new();
+        if let Some(first) = self.journal.records().first() {
+            timestamps.push(("firstEventNs", first.timestamp_ns.0));
+        }
+        if let Some(last) = self.last_timestamp_ns {
+            timestamps.push(("lastEventNs", last.0));
+        }
+        Ok(receipt.to_transfer_receipt_v1_json(&timestamps, error_id))
     }
 
     /// Deterministic transfer identity.
@@ -313,7 +380,7 @@ impl AtpLifecycleCoordinator {
         work_bytes: u64,
         work_ops: u64,
     ) -> Result<JournalRecord, AtpLifecycleError> {
-        if fence < self.active_fence {
+        if fence != self.active_fence {
             return Err(AtpLifecycleError::StaleFence {
                 active: self.active_fence,
                 supplied: fence,
@@ -348,20 +415,45 @@ impl AtpLifecycleCoordinator {
                     limit: self.authority.max_ops_budget,
                 })?;
 
-        let requires_live_authority = !matches!(
-            event,
-            LifecycleEvent::RequestCancel { .. }
-                | LifecycleEvent::PathWorkDelta { .. }
-                | LifecycleEvent::PathTransition {
-                    to: PathState::Draining | PathState::Closed | PathState::Suspect,
-                    ..
+        let requires_live_authority = match &event {
+            LifecycleEvent::PathWorkDelta {
+                path_id,
+                in_flight_ops,
+                live_buffers,
+                open_handles,
+            } => {
+                let path =
+                    self.paths
+                        .get(path_id)
+                        .ok_or_else(|| AtpLifecycleError::UnknownPath {
+                            path_id: path_id.clone(),
+                        })?;
+                let grows = *in_flight_ops > path.in_flight_ops
+                    || *live_buffers > path.live_buffers
+                    || *open_handles > path.open_handles;
+                if grows && self.cancel_requested {
+                    return Err(AtpLifecycleError::CancellationInProgress);
                 }
-                | LifecycleEvent::FinalizeCancel { .. }
-                | LifecycleEvent::Reject { .. }
-                | LifecycleEvent::Quarantine { .. }
-                | LifecycleEvent::FailArchive { .. }
-                | LifecycleEvent::MarkIndeterminate { .. }
-        );
+                if grows && path.state == PathState::Draining {
+                    return Err(AtpLifecycleError::PathNotActive {
+                        path_id: path_id.clone(),
+                        state: path.state,
+                    });
+                }
+                grows
+            }
+            LifecycleEvent::RequestCancel { .. }
+            | LifecycleEvent::PathTransition {
+                to: PathState::Draining | PathState::Closed | PathState::Suspect,
+                ..
+            }
+            | LifecycleEvent::FinalizeCancel { .. }
+            | LifecycleEvent::Reject { .. }
+            | LifecycleEvent::Quarantine { .. }
+            | LifecycleEvent::FailArchive { .. }
+            | LifecycleEvent::MarkIndeterminate { .. } => false,
+            _ => true,
+        };
         if requires_live_authority {
             self.authority.validate_active(&self.spec)?;
             if new_bytes > self.authority.max_bytes_budget {
@@ -486,7 +578,7 @@ impl AtpLifecycleCoordinator {
             } => {
                 self.ensure_not_cancelling()?;
                 if path_id.is_empty()
-                    || path_id.len() > MAX_LABEL_BYTES
+                    || path_id.len() > MAX_ID_LABEL_BYTES
                     || failure_domain.is_empty()
                     || failure_domain.len() > MAX_LABEL_BYTES
                 {
@@ -577,13 +669,6 @@ impl AtpLifecycleCoordinator {
                         from: PathState::Closed.canonical_id(),
                         to: PathState::Active.canonical_id(),
                     });
-                }
-                if self.cancel_requested
-                    && (*in_flight_ops > path.in_flight_ops
-                        || *live_buffers > path.live_buffers
-                        || *open_handles > path.open_handles)
-                {
-                    return Err(AtpLifecycleError::CancellationInProgress);
                 }
                 path.in_flight_ops = *in_flight_ops;
                 path.live_buffers = *live_buffers;
@@ -842,6 +927,7 @@ impl AtpLifecycleCoordinator {
                     });
                 }
                 self.transition_archive(ArchivePublicationState::ExposureReady)?;
+                self.exposure_policy_epoch = Some(*policy_epoch);
             }
 
             LifecycleEvent::AdvanceFence { new_fence } => {
@@ -893,6 +979,16 @@ impl AtpLifecycleCoordinator {
                     ));
                 }
                 self.ensure_all_children_verified()?;
+                if !matches!(
+                    self.semantic_state,
+                    SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                ) {
+                    return Err(AtpLifecycleError::InvalidInput(
+                        "archive publication requires the configured transfer durability"
+                            .to_owned(),
+                    ));
+                }
                 // Root publication is strictly last: every child in archive mode must already be
                 // at least remote_children_verified when archive object custody is tracked.
                 for child in self.children.values() {
@@ -907,6 +1003,14 @@ impl AtpLifecycleCoordinator {
                             ),
                         });
                     }
+                }
+                if self.archive_state == Some(ArchivePublicationState::ExposureReady)
+                    && self.exposure_policy_epoch != Some(self.authority.privacy_epoch)
+                {
+                    return Err(AtpLifecycleError::StaleAnchorOrGeneration {
+                        reason: "archive exposure approval predates the current privacy epoch"
+                            .to_owned(),
+                    });
                 }
                 self.transition_archive(ArchivePublicationState::RootPublished)?;
                 self.provider_tuple = Some(provider_tuple.clone());
@@ -935,6 +1039,37 @@ impl AtpLifecycleCoordinator {
                 self.require_archive_enabled()?;
                 proof.validate_for(self.spec.manifest_root)?;
                 self.transition_archive(ArchivePublicationState::RetrievabilityVerified)?;
+                if self.commit_anchor.is_none() {
+                    return Err(AtpLifecycleError::InvalidInput(
+                        "retrievability requires committed root reachability".to_owned(),
+                    ));
+                }
+                if !self
+                    .verified_failure_domains
+                    .contains(&proof.failure_domain)
+                {
+                    return Err(AtpLifecycleError::InvalidInput(
+                        "retrievability sample must come from a qualified replica domain"
+                            .to_owned(),
+                    ));
+                }
+                // Remote publication and ledger commit may occur in either order. A sample
+                // attests to the reachable archive only after both milestones are recorded.
+                let last_root_event = self.journal.records().iter().rev().find(|record| {
+                    matches!(
+                        record.event,
+                        LifecycleEvent::CommitRoot { .. }
+                            | LifecycleEvent::PublishArchiveRoot { .. }
+                    )
+                });
+                if last_root_event.is_none_or(|record| proof.sampled_at < record.timestamp_ns)
+                    || proof.sampled_at > timestamp_ns
+                {
+                    return Err(AtpLifecycleError::InvalidInput(
+                        "retrievability sample falls outside the published and committed interval"
+                            .to_owned(),
+                    ));
+                }
                 self.proof_of_retrievability = Some(proof.clone());
             }
 
@@ -963,20 +1098,19 @@ impl AtpLifecycleCoordinator {
                 self.transition_archive(ArchivePublicationState::Retired)?;
             }
 
-            LifecycleEvent::SealReceipt { receipt_digest: _ } => {
+            LifecycleEvent::SealReceipt { receipt_digest } => {
                 if self.semantic_state != SemanticTransferState::RootCommitted {
                     return Err(AtpLifecycleError::ReceiptBeforeCommit {
                         semantic: self.semantic_state,
                         archive: self.archive_state,
                     });
                 }
-                if let Some(arch) = self.archive_state
-                    && !archive_state_allows_committed_receipt(arch)
-                {
-                    return Err(AtpLifecycleError::ReceiptBeforeCommit {
-                        semantic: self.semantic_state,
-                        archive: Some(arch),
-                    });
+                let expected = self.build_receipt(true)?.receipt_digest;
+                if *receipt_digest != expected {
+                    return Err(AtpLifecycleError::InvalidInput(
+                        "seal digest differs from the committed receipt at this journal head"
+                            .to_owned(),
+                    ));
                 }
                 self.transition_semantic(SemanticTransferState::ReceiptSealed)?;
             }
@@ -1016,11 +1150,8 @@ impl AtpLifecycleCoordinator {
                         "quarantine reason must be non-empty".to_owned(),
                     ));
                 }
-                for digest in affected_children {
-                    if !self.children.contains_key(digest) {
-                        return Err(AtpLifecycleError::UndeclaredChild { child: *digest });
-                    }
-                }
+                // Validate layer transitions and all affected children before mutating state
+                // (preserving SkippedTransition precedence when neither layer can quarantine).
                 let can_quarantine_semantic = !self.semantic_state.is_terminal()
                     && self
                         .semantic_state
@@ -1045,6 +1176,11 @@ impl AtpLifecycleCoordinator {
                         from: self.semantic_state.canonical_id(),
                         to: SemanticTransferState::Quarantined.canonical_id(),
                     });
+                }
+                for digest in affected_children {
+                    if !self.children.contains_key(digest) {
+                        return Err(AtpLifecycleError::UndeclaredChild { child: *digest });
+                    }
                 }
                 for digest in affected_children {
                     if let Some(child) = self.children.get_mut(digest) {

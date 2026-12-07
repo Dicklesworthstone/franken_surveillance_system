@@ -506,6 +506,7 @@ pub fn from_picture_signal(
 /// `pixel_work_limit` bounds conversion pixels separately from `encode_work_limit`.
 /// Cancellation is checked during hashing, once per converted row, and by the
 /// encoder. A matching source digest binds the supplied picture bytes only.
+#[allow(clippy::too_many_arguments)]
 pub fn from_picture(
     picture: &Picture,
     expected_i420_sha256: [u8; 32],
@@ -529,6 +530,7 @@ pub fn from_picture(
 }
 
 /// Like [`from_picture`], with an owner-supplied cancellation probe.
+#[allow(clippy::too_many_arguments)]
 pub fn from_picture_with_probe(
     picture: &Picture,
     expected_i420_sha256: [u8; 32],

@@ -85,6 +85,7 @@
 //! must still be a regular file with the admitted `(dev, ino)` identity. Every byte read and the
 //! post-read size check use that handle, never the path again.
 
+mod avi;
 pub(crate) mod retry;
 
 use std::fs;
@@ -177,6 +178,8 @@ pub enum DetectedFileFormat {
     Hevc,
     /// Single JPEG image or concatenated MJPEG frame stream starting with SOI (`0xFFD8`).
     JpegStream,
+    /// Finite RIFF AVI with one MJPEG video stream.
+    AviMjpeg,
     /// Recorded RTP session (`#!rtpplay1.0` header).
     RtpPlay,
     /// Recorded RTSP/1.0 interleaved-TCP transcript (`#!fss-rtsp-transcript v1\n` header).
@@ -189,6 +192,8 @@ pub enum DetectedFileFormat {
     MkvAvc,
     /// Matroska or WebM file whose one video track is `V_MPEGH/ISO/HEVC` (H.265).
     MkvHevc,
+    /// Standard FLV file with one immutable AVC sequence-header configuration.
+    FlvAvc,
 }
 
 impl DetectedFileFormat {
@@ -199,12 +204,14 @@ impl DetectedFileFormat {
             Self::AnnexB => "annexb",
             Self::Hevc => "hevc",
             Self::JpegStream => "mjpeg",
+            Self::AviMjpeg => "avimjpeg",
             Self::RtpPlay => "rtpplay",
             Self::RtspTranscript => "rtsp-transcript",
             Self::Mp4Avc => "mp4avc",
             Self::Mp4Hevc => "mp4hevc",
             Self::MkvAvc => "mkvavc",
             Self::MkvHevc => "mkvhevc",
+            Self::FlvAvc => "flvavc",
         }
     }
 
@@ -215,12 +222,14 @@ impl DetectedFileFormat {
             Self::AnnexB => FileFormatHint::AnnexB,
             Self::Hevc => FileFormatHint::Hevc,
             Self::JpegStream => FileFormatHint::JpegStream,
+            Self::AviMjpeg => FileFormatHint::AviMjpeg,
             Self::RtpPlay => FileFormatHint::RtpPlay,
             Self::RtspTranscript => FileFormatHint::RtspTranscript,
             Self::Mp4Avc => FileFormatHint::Mp4Avc,
             Self::Mp4Hevc => FileFormatHint::Mp4Hevc,
             Self::MkvAvc => FileFormatHint::MkvAvc,
             Self::MkvHevc => FileFormatHint::MkvHevc,
+            Self::FlvAvc => FileFormatHint::FlvAvc,
         }
     }
 }
@@ -235,6 +244,8 @@ pub enum FileFormatHint {
     Hevc,
     /// Expected format is JPEG or MJPEG.
     JpegStream,
+    /// Expected format is a finite MJPEG AVI recording.
+    AviMjpeg,
     /// Expected format is rtpplay packet capture.
     RtpPlay,
     /// Expected format is a recorded RTSP/1.0 interleaved-TCP transcript.
@@ -247,6 +258,8 @@ pub enum FileFormatHint {
     MkvAvc,
     /// Expected format is a Matroska/WebM file with one H.265 (`V_MPEGH/ISO/HEVC`) video track.
     MkvHevc,
+    /// Expected format is standard AVC FLV, with exact tag framing and fixed parameter sets.
+    FlvAvc,
 }
 
 impl FileFormatHint {
@@ -257,12 +270,14 @@ impl FileFormatHint {
             Self::AnnexB => "annexb",
             Self::Hevc => "hevc",
             Self::JpegStream => "mjpeg",
+            Self::AviMjpeg => "avimjpeg",
             Self::RtpPlay => "rtpplay",
             Self::RtspTranscript => "rtsp-transcript",
             Self::Mp4Avc => "mp4avc",
             Self::Mp4Hevc => "mp4hevc",
             Self::MkvAvc => "mkvavc",
             Self::MkvHevc => "mkvhevc",
+            Self::FlvAvc => "flvavc",
         }
     }
 }
@@ -535,6 +550,14 @@ pub const MKV_PARAMETER_SET_REASON_PREFIX: &str = "mkv_avc_parameter_set:nal_len
 /// completed by `nal_length_bytes=N`.
 pub const MKV_HEVC_PARAMETER_SET_REASON_PREFIX: &str = "mkv_hevc_parameter_set:nal_length_bytes=";
 
+/// Omission reason prefix of AVI framing, metadata, padding and unselected stream bytes.
+pub const AVI_STRUCTURE_REASON_PREFIX: &str = "avi_";
+
+/// Omission reason prefix of FLV header/tag structure and opaque audio or script payloads.
+pub const FLV_STRUCTURE_REASON_PREFIX: &str = "flv_";
+/// Exact original AVC sequence-header parameter payload, followed by its NAL length width.
+pub const FLV_PARAMETER_SET_REASON_PREFIX: &str = "flv_avc_parameter_set:nal_length_bytes=";
+
 /// Omission reason of the unread tail of a fragmented MP4 or Matroska recording its writer never
 /// finished (power loss, a crashed recorder): lost source bytes after the last complete fragment,
 /// Cluster or block, never container structure. At most one, ending the file.
@@ -547,6 +570,8 @@ impl FileOmissionSpan {
     pub fn is_container_structure(&self) -> bool {
         self.reason.starts_with(MP4_STRUCTURE_REASON_PREFIX)
             || self.reason.starts_with(MKV_STRUCTURE_REASON_PREFIX)
+            || self.reason.starts_with(FLV_STRUCTURE_REASON_PREFIX)
+            || self.reason.starts_with(AVI_STRUCTURE_REASON_PREFIX)
     }
 }
 
@@ -789,6 +814,16 @@ pub enum FileIngestError {
         /// The demuxer's typed, non-disclosing refusal.
         refusal: fss_container::demux::DemuxError,
     },
+    /// The MJPEG AVI parser refused framing, sample layout, timing or bounds.
+    AviRefused {
+        /// Non-disclosing native container refusal; no partial import is published.
+        refusal: fss_container::demux::DemuxError,
+    },
+    /// The strict standard AVC FLV parser refused framing, configuration, timing or bounds.
+    FlvRefused {
+        /// Non-disclosing native container refusal; no partial import is published.
+        refusal: fss_container::demux::DemuxError,
+    },
     /// Detected format is not supported by this entrypoint (recorded RTP through
     /// [`FileIngestAdapter::ingest`], whose receipt type is media-only; use
     /// [`FileIngestAdapter::ingest_file`]).
@@ -875,6 +910,11 @@ pub enum FileIngestError {
         import_identity: ContentDigest,
         /// Sealed deletion plan that deleted it.
         plan_digest: ContentDigest,
+    },
+    /// The current capsule, source bytes, or backing chunk is covered by deletion authority.
+    DeletedMediaMember {
+        /// Exact payload or logical media digest whose custody was denied.
+        digest: ContentDigest,
     },
     /// Cooperative cancellation was signaled at the named stage.
     CancellationRequested {
@@ -1045,6 +1085,7 @@ impl std::fmt::Display for FileIngestError {
             Self::CorruptSegment { detail } => {
                 write!(f, "corrupt segment: {}", detail)
             }
+            Self::DeletedMediaMember { digest } => write!(f, "retained media member {digest} is deleted"),
             Self::EvidenceDeleted {
                 import_identity,
                 plan_digest,
@@ -1062,9 +1103,11 @@ impl std::fmt::Display for FileIngestError {
             Self::Contract(e) => write!(f, "contract error: {}", e),
             Self::AnnexB(e) => write!(f, "Annex-B error: {:?}", e),
             Self::Mp4Refused { refusal } => write!(f, "MP4 demux refused the file: {refusal:?}"),
+            Self::AviRefused { refusal } => write!(f, "AVI demux refused the file: {refusal:?}"),
             Self::MatroskaRefused { refusal } => {
                 write!(f, "Matroska demux refused the file: {refusal:?}")
             }
+            Self::FlvRefused { refusal } => write!(f, "FLV demux refused the file: {refusal:?}"),
             Self::Mjpeg(e) => write!(f, "MJPEG error: {:?}", e),
             Self::LocalPublication(e) => write!(f, "local publication error: {}", e),
             Self::Spool(e) => write!(f, "spool error: {}", e),
@@ -1084,8 +1127,10 @@ impl FileIngestError {
             Self::AmbiguousAnnexBCodec { .. } => Some("ERR-INGEST-FORMAT-AMBIGUOUS-001"),
             Self::FormatConflict { .. } => Some("ERR-INGEST-FORMAT-CONFLICT-001"),
             Self::Mp4Refused { .. } => Some("ERR-INGEST-MP4-REFUSED-001"),
+            Self::AviRefused { .. } => Some("ERR-INGEST-AVI-REFUSED-001"),
             Self::MatroskaRefused { .. } => Some("ERR-INGEST-MKV-REFUSED-001"),
-            Self::EvidenceDeleted { .. } => Some("ERR-EVIDENCE-DELETED-001"),
+            Self::FlvRefused { .. } => Some("ERR-INGEST-FLV-REFUSED-001"),
+            Self::EvidenceDeleted { .. } | Self::DeletedMediaMember { .. } => Some("ERR-EVIDENCE-DELETED-001"),
             Self::CaptureHintAfterReceive { .. } | Self::CaptureHintLatestAfterReceive { .. } => {
                 Some("ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001")
             }
@@ -1220,8 +1265,10 @@ fn box_kind_text(kind: [u8; 4]) -> String {
 /// Container family of a demuxed length-prefixed video import.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ContainerFamily {
+    Avi,
     Mp4,
     Matroska,
+    Flv,
 }
 
 /// One demuxed MP4 or Matroska video selection, as the importer custodies it.
@@ -1251,15 +1298,17 @@ impl ContainerVideo {
         request: &FileIngestRequest,
         cx: &ReplayCx,
     ) -> Result<Self, FileIngestError> {
-        use fss_container::demux::{AvcMp4, MatroskaVideo, VideoCodec};
+        use fss_container::demux::{AvcMp4, FlvVideo, MatroskaVideo, VideoCodec};
         let limits = mp4_demux_limits(request.limits.max_segments);
         let mut check = || {
             cx.checkpoint(STAGE_SPLIT)
                 .map_err(|_| DemuxError::Cancelled)
         };
         let family = match format {
+            DetectedFileFormat::AviMjpeg => ContainerFamily::Avi,
             DetectedFileFormat::Mp4Avc | DetectedFileFormat::Mp4Hevc => ContainerFamily::Mp4,
             DetectedFileFormat::MkvAvc | DetectedFileFormat::MkvHevc => ContainerFamily::Matroska,
+            DetectedFileFormat::FlvAvc => ContainerFamily::Flv,
             format => return Err(FileIngestError::UnsupportedFormat { format }),
         };
         let refuse = |refusal| match refusal {
@@ -1267,6 +1316,7 @@ impl ContainerVideo {
             refusal => Self::refusal(family, refusal),
         };
         let video = match family {
+            ContainerFamily::Avi => Self::avi(file_bytes, request, cx)?,
             ContainerFamily::Mp4 => {
                 let mp4 =
                     AvcMp4::parse_inband_recovering_tail(file_bytes, None, limits, &mut check)
@@ -1340,15 +1390,50 @@ impl ContainerVideo {
                     tail: mkv.truncated_tail().unwrap_or(file_bytes.len()),
                 }
             }
+            ContainerFamily::Flv => {
+                let flv = FlvVideo::parse_with_checkpoint(file_bytes, limits, &mut check)
+                    .map_err(refuse)?;
+                Self {
+                    family,
+                    parameter_prefix: FLV_PARAMETER_SET_REASON_PREFIX,
+                    nal_length_bytes: flv.nal_length_bytes(),
+                    parameter_sets: flv.parameter_sets().to_vec(),
+                    samples: flv
+                        .samples()
+                        .iter()
+                        .map(|sample| {
+                            (
+                                sample.index,
+                                sample.source.clone(),
+                                i128::from(sample.presentation_time_ms()),
+                            )
+                        })
+                        .collect(),
+                    tick_ns: (1_000_000, 1),
+                    regions: flv
+                        .tags()
+                        .iter()
+                        .map(|tag| {
+                            (
+                                tag.range.start,
+                                tag.range.end,
+                                format!("flv_tag:{}", tag.name),
+                            )
+                        })
+                        .collect(),
+                    tail: file_bytes.len(),
+                }
+            }
         };
         let declared_avc = matches!(
             format,
-            DetectedFileFormat::Mp4Avc | DetectedFileFormat::MkvAvc
+            DetectedFileFormat::Mp4Avc | DetectedFileFormat::MkvAvc | DetectedFileFormat::FlvAvc
         );
         let demuxed_avc = matches!(
             video.parameter_prefix,
             MP4_PARAMETER_SET_REASON_PREFIX
                 | MKV_PARAMETER_SET_REASON_PREFIX
+                | FLV_PARAMETER_SET_REASON_PREFIX
                 | MP4_AVC_INBAND_ENTRY_REASON_PREFIX
         );
         if declared_avc != demuxed_avc {
@@ -1359,8 +1444,10 @@ impl ContainerVideo {
 
     fn refusal(family: ContainerFamily, refusal: DemuxError) -> FileIngestError {
         match family {
+            ContainerFamily::Avi => FileIngestError::AviRefused { refusal },
             ContainerFamily::Mp4 => FileIngestError::Mp4Refused { refusal },
             ContainerFamily::Matroska => FileIngestError::MatroskaRefused { refusal },
+            ContainerFamily::Flv => FileIngestError::FlvRefused { refusal },
         }
     }
 
@@ -1448,6 +1535,16 @@ pub fn sniff_format_with_hint(
         return Ok((DetectedFileFormat::RtspTranscript, "rtsp_transcript_magic"));
     }
 
+    if bytes.starts_with(b"RIFF") {
+        return avi::sniff(bytes, usize::MAX, &mut || Ok(()));
+    }
+
+    // Standard FLV is admitted whole through exact framing. No extended-FLV candidate search
+    // or configuration-prefix probe substitutes for full sample validation.
+    if bytes.starts_with(b"FLV") {
+        return sniff_flv(bytes, usize::MAX, &mut || Ok(()));
+    }
+
     // ISO-BMFF: the first box is `ftyp`. The demuxer, not the sniffer, decides support and
     // the codec (from the one video sample entry); a refused file is refused here, whole.
     if bytes.get(4..8) == Some(b"ftyp".as_slice()) {
@@ -1496,6 +1593,25 @@ pub fn sniff_format_with_hint(
     Err(FileIngestError::UnknownFormat {
         path: PathBuf::new(),
     })
+}
+
+/// Shared complete-file admission. Imports supply their actual sample bound and cancellation
+/// context even during detection; the standalone pure sniffer retains its historical API.
+fn sniff_flv(
+    bytes: &[u8],
+    maximum_samples: usize,
+    check: &mut dyn FnMut() -> Result<(), DemuxError>,
+) -> Result<(DetectedFileFormat, &'static str), FileIngestError> {
+    fss_container::demux::FlvVideo::parse_with_checkpoint(
+        bytes,
+        mp4_demux_limits(maximum_samples),
+        check,
+    )
+    .map_err(|refusal| match refusal {
+        DemuxError::Cancelled => FileIngestError::CancellationRequested { stage: STAGE_SPLIT },
+        refusal => FileIngestError::FlvRefused { refusal },
+    })?;
+    Ok((DetectedFileFormat::FlvAvc, "flv_header"))
 }
 
 fn resolve_annexb_codec(
@@ -2173,16 +2289,28 @@ impl FileIngestAdapter {
         let input_sha256 = ContentDigest::sha256(&file_bytes);
 
         // Step 3: Format sniffing
-        let (detected_format, detector_evidence) =
-            match sniff_format_with_hint(&file_bytes, request.format_hint) {
-                Ok(res) => res,
-                Err(FileIngestError::UnknownFormat { .. }) => {
-                    return Err(FileIngestError::UnknownFormat {
-                        path: request.path.clone(),
-                    });
-                }
-                Err(e) => return Err(e),
-            };
+        let sniffed = if file_bytes.starts_with(b"RIFF") {
+            avi::sniff(&file_bytes, request.limits.max_segments, &mut || {
+                cx.checkpoint(STAGE_SPLIT)
+                    .map_err(|_| DemuxError::Cancelled)
+            })
+        } else if file_bytes.starts_with(b"FLV") {
+            sniff_flv(&file_bytes, request.limits.max_segments, &mut || {
+                cx.checkpoint(STAGE_SPLIT)
+                    .map_err(|_| DemuxError::Cancelled)
+            })
+        } else {
+            sniff_format_with_hint(&file_bytes, request.format_hint)
+        };
+        let (detected_format, detector_evidence) = match sniffed {
+            Ok(res) => res,
+            Err(FileIngestError::UnknownFormat { .. }) => {
+                return Err(FileIngestError::UnknownFormat {
+                    path: request.path.clone(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
 
         if detected_format == DetectedFileFormat::RtpPlay {
             if rtp == RtpRoute::Refuse {
@@ -2900,10 +3028,12 @@ impl FileIngestAdapter {
                     format: DetectedFileFormat::RtspTranscript,
                 });
             }
-            DetectedFileFormat::Mp4Avc
+            DetectedFileFormat::AviMjpeg
+            | DetectedFileFormat::Mp4Avc
             | DetectedFileFormat::Mp4Hevc
             | DetectedFileFormat::MkvAvc
-            | DetectedFileFormat::MkvHevc => {
+            | DetectedFileFormat::MkvHevc
+            | DetectedFileFormat::FlvAvc => {
                 return Self::container_segments(
                     file_bytes,
                     format,
@@ -3204,13 +3334,71 @@ impl FileIngestAdapter {
         }
     }
 
+    /// Resolve caller-held span metadata against the completed import's current publication.
+    fn committed_fetch_manifest(
+        deployment: &ReferenceDeployment,
+        segment: &SegmentSpan,
+        segment_index: usize,
+    ) -> Result<FileImportManifest, FileIngestError> {
+        use crate::RetainedSource;
+
+        let corrupt = |detail: &str| FileIngestError::CorruptSegment {
+            detail: detail.to_owned(),
+        };
+        let (hex, ordinal) = segment
+            .capsule_id
+            .as_str()
+            .strip_prefix("capsule:")
+            .and_then(|id| id.split_once(':'))
+            .ok_or_else(|| corrupt("invalid file capsule identity"))?;
+        if ordinal != format!("{segment_index:06}") {
+            return Err(corrupt("capsule ordinal differs from its selected segment"));
+        }
+        let identity = ContentDigest::parse(format!("sha256:{hex}"))
+            .map_err(|_| corrupt("invalid file import identity"))?;
+        deployment.refuse_deleted_import(identity)?;
+        let batch_id = BatchId::parse(format!("batch:file-import:{hex}:manifest"))?;
+        let batch = deployment
+            .ledger()
+            .batches()
+            .iter()
+            .find(|batch| batch.batch_id == batch_id)
+            .ok_or_else(|| corrupt("completed file import is absent"))?;
+        let (root, metadata) = super::retained::completion_digests(batch, hex)?;
+        let slot = fss_publication::SlotName::parse(&format!("fi-{hex}"))
+            .map_err(|_| corrupt("invalid file import slot"))?;
+        deployment.check_file_media_members(&mut [root, metadata].into_iter())?;
+        let bytes = deployment.read_object_bounded(
+            metadata,
+            super::retained::MAX_RETAINED_MANIFEST_BYTES,
+        )?;
+        let limits = super::retained::RetainedReadLimits {
+            max_source_bytes: u64::MAX,
+            max_chunk_bytes: super::retained::MAX_RETAINED_PAYLOAD_BYTES,
+            max_segment_bytes: super::retained::MAX_RETAINED_PAYLOAD_BYTES,
+        };
+        let manifest = FileImportManifest::decode_metadata(&bytes, metadata, limits)?;
+        if manifest
+            .segment_spans
+            .get(segment_index)
+            .is_none_or(|span| span.capsule_id != segment.capsule_id)
+        {
+            return Err(corrupt("selected capsule is outside the committed file manifest"));
+        }
+        super::retained::root_binding::verify_legacy_file(
+            deployment, &slot, root, metadata, batch, &manifest,
+        )?;
+        Ok(manifest)
+    }
+
     /// Reassembles and verifies the raw source segment bytes from the chunked custody objects in the spool.
     pub fn fetch_segment_bytes(
         manifest: &FileImportManifest,
         deployment: &ReferenceDeployment,
         segment_index: usize,
     ) -> Result<Vec<u8>, FileIngestError> {
-        if manifest.adapter_id == super::rtsp_import::ADAPTER
+        if manifest.adapter_id == super::rtsp_jpeg_import::ADAPTER
+            || manifest.adapter_id == super::rtsp_import::ADAPTER
             || manifest.adapter_id == super::rtsp_import::catalog::ADAPTER
             || manifest.adapter_id == super::rtsp_import::pages::ADAPTER
             || manifest.adapter_id == super::rtsp_import::gaps::ADAPTER
@@ -3263,6 +3451,37 @@ impl FileIngestAdapter {
         let first_chunk = start_offset / chunk_size;
         let last_chunk = (end_offset - 1) / chunk_size;
 
+        let committed = Self::committed_fetch_manifest(deployment, segment, segment_index)?;
+        let exact = &committed == manifest;
+        let original = &committed.segment_spans[segment_index];
+        // Preserve checksum diagnostics for a damaged single-span claim. Their source
+        // geometry, memberships and permissions still come from the authenticated import.
+        if !exact {
+            let mut candidate = committed.clone();
+            candidate.segment_spans[segment_index].offset = segment.offset;
+            candidate.segment_spans[segment_index].segment_sha256 = segment.segment_sha256;
+            if &candidate != manifest {
+                return Err(corrupt("supplied manifest differs from committed file metadata"));
+            }
+        }
+        let admit = |offset, len| {
+            super::retained::admit_file_media_range(&committed, deployment, offset, len, || Ok(()))
+        };
+        let admission = admit(original.offset, original.len).and_then(|()| {
+            if segment.offset == original.offset {
+                Ok(())
+            } else {
+                admit(segment.offset, segment.len)
+            }
+        });
+        if let Err(error) = admission {
+            return Err(if exact {
+                error
+            } else {
+                corrupt("supplied media range is unavailable")
+            });
+        }
+
         let mut assembled = Vec::with_capacity(segment_len);
 
         for chunk_idx in first_chunk..=last_chunk {
@@ -3306,6 +3525,13 @@ impl FileIngestAdapter {
         }
 
         let computed_digest = ContentDigest::sha256(&assembled);
+        if !exact {
+            use crate::RetainedSource;
+            let mut diagnostics = [segment.segment_sha256, computed_digest].into_iter();
+            if deployment.check_file_media_members(&mut diagnostics).is_err() {
+                return Err(corrupt("supplied media range is unavailable"));
+            }
+        }
         if computed_digest != segment.segment_sha256 {
             return Err(FileIngestError::SegmentDigestMismatch {
                 segment_index,
@@ -3314,6 +3540,9 @@ impl FileIngestAdapter {
             });
         }
 
+        if !exact {
+            return Err(corrupt("supplied span differs from committed file metadata"));
+        }
         Ok(assembled)
     }
 }

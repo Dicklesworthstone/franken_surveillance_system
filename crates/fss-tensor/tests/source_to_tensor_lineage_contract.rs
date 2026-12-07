@@ -32,7 +32,7 @@ use fss_tensor::accounting::{
     BufferAccountingLedger, BufferAccountingPolicy, BufferClass, BufferOwnerId,
 };
 use fss_tensor::dtype::DType;
-use fss_tensor::frame_pool::{
+use fss_tensor::frame_pool::generation_pool::{
     FrameLease, FramePoolPolicy, FramePublishSpec, GenerationFramePool, PixelLayout,
 };
 use fss_tensor::lineage::{

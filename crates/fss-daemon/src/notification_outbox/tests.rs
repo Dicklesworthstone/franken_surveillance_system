@@ -1,0 +1,815 @@
+#![forbid(unsafe_code)]
+//! Crash, retry, lifecycle, custody and bound contracts without cameras or network effects.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use fss_core::{DigestAlgorithm, reference_contract_basis};
+use fss_object::{
+    HostSpoolIo, SPOOL_OBJECTS_DIR,
+    effect_journal::{EffectJournalLimits, FileEffectJournal},
+};
+
+use super::*;
+
+type Test = Result<(), Box<dyn std::error::Error>>;
+const SITE: &str = "site-notification-review";
+
+#[test]
+fn immutable_review_snapshots_share_unchanged_entries_and_keep_exact_old_revisions() -> Test {
+    let mut outbox =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    outbox.observe(candidate("event:z", 1, EventState::Corroborated)?)?;
+    outbox.observe(candidate("event:a", 1, EventState::Corroborated)?)?;
+    let first = outbox.retained_snapshot()?;
+    assert_eq!(first.entries[0].latest.event_id.as_str(), "event:a");
+    assert_eq!(first.entries[1].latest.event_id.as_str(), "event:z");
+    assert_eq!(first.review_required_entries, 2);
+    assert_eq!(first.head, outbox.retained_head()?);
+    outbox.observe(candidate("event:a", 2, EventState::Rejected)?)?;
+    let latest = outbox.retained_snapshot()?;
+    assert_ne!(latest.head, first.head);
+    assert_eq!(latest.review_required_entries, 1);
+    assert_eq!(first.entries[0].latest.event_revision, 1);
+    assert_eq!(latest.entries[0].latest.event_revision, 2);
+    assert!(!Arc::ptr_eq(&first.entries[0], &latest.entries[0]));
+    assert!(Arc::ptr_eq(&first.entries[1], &latest.entries[1]));
+    assert_eq!(first.entries[0].first, latest.entries[0].first);
+    assert_eq!(outbox.inspect(2)?.entries.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn poisoned_custody_cannot_publish_an_apparently_current_review_snapshot() -> Test {
+    let mut outbox = DurableNotificationOutbox::from_store(
+        scope(),
+        Box::new(MemoryStore::new(16, Some((2, Fault::LostAcknowledgement)))),
+        true,
+    )?;
+    let healthy = outbox.retained_snapshot()?;
+    assert!(healthy.entries.is_empty());
+    assert!(
+        outbox
+            .observe(candidate("event:a", 1, EventState::Corroborated)?)
+            .is_err()
+    );
+    assert_eq!(
+        outbox.retained_head(),
+        Err(EffectPersistenceError::Poisoned)
+    );
+    assert!(matches!(
+        outbox.retained_snapshot(),
+        Err(EffectPersistenceError::Poisoned)
+    ));
+    assert!(matches!(
+        outbox.select(1, None, None),
+        Err(EffectPersistenceError::Poisoned)
+    ));
+    assert!(healthy.entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn existing_only_selection_reaches_every_incident_after_durable_reopen() -> Test {
+    let root = TempRoot::new()?;
+    let mut owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    for id in ["event:z", "event:c", "event:a", "event:d", "event:b"] {
+        owner.observe(candidate(id, 1, EventState::Corroborated)?)?;
+    }
+    owner.observe(candidate("event:b", 2, EventState::Rejected)?)?;
+    let first = owner.select(2, None, None)?;
+    assert_eq!(first.deployment_id(), SITE);
+    assert_eq!(
+        first.deployment_root_digest(),
+        fss_ipc::deployment_root_digest(&root.0)
+    );
+    assert_eq!(
+        first.contract_basis_digest(),
+        reference_contract_basis().basis_digest()
+    );
+    assert_eq!(first.maximum(), 2);
+    assert!(first.after_event_id().is_none());
+    assert_eq!(first.total_entries(), 5);
+    assert_eq!(first.review_required_entries(), 4);
+    assert_eq!(first.entries()[0].latest.event_id.as_str(), "event:a");
+    assert_eq!(first.entries()[1].latest.event_id.as_str(), "event:b");
+    // A withdrawal consumes its original page slot. It must not refill from later work.
+    assert_eq!(first.entries()[1].latest.state, EventState::Rejected);
+    assert_eq!(first.next_cursor().map(EventId::as_str), Some("event:b"));
+    let head = first.head();
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    drop(owner);
+
+    let reopened = DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    let repeated = reopened.select(2, None, Some(head))?;
+    assert_eq!(repeated.head(), head);
+    for (original, recovered) in first.entries().iter().zip(repeated.entries()) {
+        assert_eq!(original.candidate_id, recovered.candidate_id);
+        assert_eq!(original.first, recovered.first);
+        assert_eq!(original.latest, recovered.latest);
+        assert_eq!(original.observed_revisions, recovered.observed_revisions);
+        assert!(recovered.recovered);
+    }
+    let second = reopened.select(2, first.next_cursor(), Some(head))?;
+    assert_eq!(second.after_event_id(), first.next_cursor());
+    assert_eq!(second.entries()[0].latest.event_id.as_str(), "event:c");
+    assert_eq!(second.entries()[1].latest.event_id.as_str(), "event:d");
+    assert_eq!(second.next_cursor().map(EventId::as_str), Some("event:d"));
+    let last = reopened.select(2, second.next_cursor(), Some(head))?;
+    assert_eq!(last.entries().len(), 1);
+    assert_eq!(last.entries()[0].latest.event_id.as_str(), "event:z");
+    assert!(last.next_cursor().is_none());
+    assert_eq!(reopened.retained_head()?, head);
+    Ok(())
+}
+
+#[test]
+fn selection_preserves_exact_membership_after_owner_advances_and_closes() -> Test {
+    let root = TempRoot::new()?;
+    let mut owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    owner.observe(candidate("event:a", 1, EventState::Corroborated)?)?;
+    owner.observe(candidate("event:z", 1, EventState::Corroborated)?)?;
+    let original = owner.select(1, None, None)?;
+    let retained = original.clone();
+    owner.observe(candidate("event:a", 2, EventState::Rejected)?)?;
+    owner.observe(candidate("event:b", 1, EventState::Corroborated)?)?;
+    for after in [None, original.next_cursor()] {
+        assert_eq!(
+            owner.select(1, after, Some(original.head())),
+            Err(EffectPersistenceError::PinMismatch)
+        );
+    }
+    let current = owner.select(1, None, None)?;
+    assert_ne!(current.head(), original.head());
+    assert_eq!(current.total_entries(), 3);
+    assert_eq!(current.entries()[0].latest.event_revision, 2);
+    drop(owner);
+    assert_eq!(original, retained);
+    assert_eq!(original.total_entries(), 2);
+    assert_eq!(original.entries()[0].latest.event_revision, 1);
+    assert_eq!(original.entries()[0].latest.state, EventState::Corroborated);
+    Ok(())
+}
+
+#[test]
+fn selection_requires_exact_cursor_head_and_bounds_without_mutating_history() -> Test {
+    let mut owner =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    for id in ["event:c", "event:a"] {
+        owner.observe(candidate(id, 1, EventState::Corroborated)?)?;
+    }
+    let first = owner.select(1, None, None)?;
+    let head = first.head();
+    let cursor = first.next_cursor().ok_or("first page lacks continuation")?;
+    let unknown = EventId::parse("event:b")?;
+    let wrong_root = EffectJournalPin {
+        sequence: head.sequence,
+        root: ContentDigest::sha256(b"different outbox history"),
+    };
+    let wrong_sequence = EffectJournalPin {
+        sequence: head.sequence + 1,
+        root: head.root,
+    };
+    for (after, expected) in [
+        (Some(cursor), None),
+        (Some(cursor), Some(wrong_root)),
+        (Some(cursor), Some(wrong_sequence)),
+        (Some(&unknown), Some(head)),
+        (None, Some(wrong_root)),
+    ] {
+        assert_eq!(
+            owner.select(1, after, expected),
+            Err(EffectPersistenceError::PinMismatch)
+        );
+    }
+    for maximum in [0, MAX_NOTIFICATION_INSPECTION_ENTRIES + 1, usize::MAX] {
+        assert_eq!(
+            owner.select(maximum, None, None),
+            Err(EffectPersistenceError::Capacity)
+        );
+    }
+    let last = EventId::parse("event:c")?;
+    let exhausted = owner.select(1, Some(&last), Some(head))?;
+    assert!(exhausted.entries().is_empty());
+    assert!(exhausted.next_cursor().is_none());
+    assert_eq!(exhausted.total_entries(), 2);
+    assert_eq!(owner.retained_head()?, head);
+    assert!(!owner.is_poisoned());
+    Ok(())
+}
+
+#[test]
+fn existing_only_open_never_initializes_missing_or_partial_custody() -> Test {
+    let root = TempRoot::new()?;
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    assert_eq!(fs::read_dir(&root.0)?.count(), 0);
+    let owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    drop(owner);
+    fs::rename(
+        root.0.join("notification-outbox-pins"),
+        root.0.join("retained-original-pins"),
+    )?;
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    assert!(!root.0.join("notification-outbox-pins").exists());
+    assert!(root.0.join("notification-outbox").is_dir());
+    assert!(root.0.join("retained-original-pins").is_dir());
+    Ok(())
+}
+
+struct TempRoot(PathBuf);
+
+impl TempRoot {
+    fn new() -> Result<Self, std::io::Error> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "fss-notification-outbox-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&root)?;
+        Ok(Self(root.canonicalize()?))
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scope() -> Scope {
+    Scope {
+        deployment_id: SITE.to_owned(),
+        root_digest: ContentDigest::sha256(b"notification test deployment"),
+        basis_digest: reference_contract_basis().basis_digest(),
+    }
+}
+
+fn candidate(
+    event: &str,
+    revision: u64,
+    state: EventState,
+) -> Result<NotificationCandidate, fss_core::ContractError> {
+    Ok(NotificationCandidate {
+        event_id: EventId::parse(event)?,
+        event_revision: revision,
+        event_digest: ContentDigest::sha256(format!("{event}:{revision}:event").as_bytes()),
+        decision_fingerprint: ContentDigest::sha256(
+            format!("{event}:{revision}:policy").as_bytes(),
+        ),
+        state,
+        prepare_alert: state == EventState::Corroborated,
+        commit_sequence: revision + 10,
+        history_root: ContentDigest::sha256(format!("{event}:{revision}:history").as_bytes()),
+        state_root: ContentDigest::sha256(format!("{event}:{revision}:state").as_bytes()),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fault {
+    BeforeAppend,
+    LostAcknowledgement,
+    WrongReceipt,
+}
+
+#[derive(Debug)]
+struct MemoryStore {
+    records: Vec<Vec<u8>>,
+    pins: Vec<EffectJournalPin>,
+    maximum: usize,
+    fault: Option<(usize, Fault)>,
+}
+
+impl MemoryStore {
+    fn new(maximum: usize, fault: Option<(usize, Fault)>) -> Self {
+        Self {
+            records: Vec::new(),
+            pins: Vec::new(),
+            maximum,
+            fault,
+        }
+    }
+}
+
+impl EffectJournalStore for MemoryStore {
+    fn head(&self) -> Option<EffectJournalPin> {
+        self.pins.last().copied()
+    }
+
+    fn records(&self) -> &[Vec<u8>] {
+        &self.records
+    }
+
+    fn contains(&self, pin: EffectJournalPin) -> bool {
+        usize::try_from(pin.sequence)
+            .ok()
+            .and_then(|sequence| sequence.checked_sub(1))
+            .and_then(|index| self.pins.get(index))
+            == Some(&pin)
+    }
+
+    fn reserve_capacity(
+        &mut self,
+        count: usize,
+        bytes: usize,
+    ) -> Result<(), EffectPersistenceError> {
+        if self.records.len().saturating_add(count) > self.maximum
+            || bytes > MAX_NOTIFICATION_RECORD_BYTES
+        {
+            return Err(EffectPersistenceError::Capacity);
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        expected: Option<EffectJournalPin>,
+        record: &[u8],
+    ) -> Result<EffectJournalPin, EffectPersistenceError> {
+        if self.head() != expected {
+            return Err(EffectPersistenceError::PinMismatch);
+        }
+        self.reserve_capacity(1, record.len())?;
+        let next = self.records.len() + 1;
+        if self.fault == Some((next, Fault::BeforeAppend)) {
+            return Err(EffectPersistenceError::Storage(
+                "injected failure before persistence".to_owned(),
+            ));
+        }
+        let sequence = next as u64;
+        let mut bytes = sequence.to_be_bytes().to_vec();
+        if let Some(prior) = expected {
+            bytes.extend_from_slice(&prior.root.bytes());
+        }
+        bytes.extend_from_slice(record);
+        let pin = EffectJournalPin {
+            sequence,
+            root: ContentDigest::sha256(&bytes),
+        };
+        self.records.push(record.to_vec());
+        self.pins.push(pin);
+        if self.fault == Some((next, Fault::LostAcknowledgement)) {
+            return Err(EffectPersistenceError::Storage(
+                "injected lost append acknowledgement".to_owned(),
+            ));
+        }
+        if self.fault == Some((next, Fault::WrongReceipt)) {
+            return Ok(EffectJournalPin {
+                sequence,
+                root: ContentDigest::sha256(b"incorrect receipt"),
+            });
+        }
+        Ok(pin)
+    }
+}
+
+#[test]
+fn real_file_recovery_preserves_first_latest_and_historical_retry_identity() -> Test {
+    let root = TempRoot::new()?;
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    let held = candidate("event:door", 2, EventState::Indeterminate)?;
+    let latest = candidate("event:door", 3, EventState::Corroborated)?;
+    let mut outbox = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    assert_eq!(
+        outbox.observe(first.clone())?,
+        NotificationObserveOutcome::Added
+    );
+    let id = outbox.inspect(1)?.entries[0].candidate_id;
+    assert_eq!(
+        outbox.observe(held.clone())?,
+        NotificationObserveOutcome::Updated
+    );
+    assert_eq!(outbox.review_required_count(), 0);
+    assert_eq!(
+        outbox.observe(latest.clone())?,
+        NotificationObserveOutcome::Updated
+    );
+    let before = outbox.inspect(1)?;
+    assert_eq!(before.head.sequence, 4);
+    assert_eq!(before.entries[0].first, first);
+    assert_eq!(before.entries[0].latest, latest);
+    assert_eq!(before.entries[0].observed_revisions, 3);
+    assert!(!before.entries[0].recovered);
+    drop(outbox);
+
+    let mut reopened = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    for observation in [first.clone(), held, latest.clone()] {
+        assert_eq!(
+            reopened.observe(observation)?,
+            NotificationObserveOutcome::Duplicate
+        );
+    }
+    let after = reopened.inspect(1)?;
+    assert_eq!(after.head, before.head);
+    assert_eq!(after.total_entries, 1);
+    assert_eq!(after.review_required_entries, 1);
+    let entry = reopened.candidate(&id).ok_or("candidate missing")?;
+    assert_eq!(entry.first, first);
+    assert_eq!(entry.latest, latest);
+    assert!(entry.recovered);
+    assert_eq!(after.entries[0].candidate_id, id);
+    let json = after.to_json();
+    assert!(json.contains("\"automatic_dispatch\":false"));
+    assert!(json.contains("\"dispatch_authority\":false"));
+    assert!(json.contains("\"exact_current_event_revalidation_required\":true"));
+    drop(reopened);
+    let offline = inspect_notification_outbox(&root.0, SITE, Arc::new(HostSpoolIo), 1)?;
+    assert_eq!(offline, after);
+    Ok(())
+}
+
+#[test]
+fn conflicts_and_unseen_older_revisions_preserve_acknowledged_history() -> Test {
+    let mut outbox =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    let latest = candidate("event:door", 4, EventState::Corroborated)?;
+    outbox.observe(first.clone())?;
+    outbox.observe(latest.clone())?;
+    let before = outbox.inspect(1)?;
+    let mut changed_digest = latest.clone();
+    changed_digest.event_digest = ContentDigest::sha256(b"different event bytes");
+    let mut changed_policy = latest.clone();
+    changed_policy.decision_fingerprint = ContentDigest::sha256(b"different policy");
+    let mut changed_eligibility = latest.clone();
+    changed_eligibility.prepare_alert = false;
+    let mut changed_state = latest.clone();
+    changed_state.state = EventState::Rejected;
+    let mut changed_receipt = latest.clone();
+    changed_receipt.history_root = ContentDigest::sha256(b"later unrelated scan anchor");
+    let mut regressing_commit = candidate("event:door", 5, EventState::Corroborated)?;
+    regressing_commit.commit_sequence = latest.commit_sequence;
+    let unseen_old = candidate("event:door", 2, EventState::Corroborated)?;
+    for invalid in [
+        changed_digest,
+        changed_policy,
+        changed_eligibility,
+        changed_state,
+        changed_receipt,
+        regressing_commit,
+        unseen_old,
+    ] {
+        assert!(outbox.observe(invalid).is_err());
+        assert_eq!(outbox.inspect(1)?, before);
+        assert!(!outbox.is_poisoned());
+    }
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(
+        outbox.observe(latest)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(outbox.inspect(1)?, before);
+    Ok(())
+}
+
+#[test]
+fn policy_holds_and_terminal_updates_withdraw_review_without_replacing_identity() -> Test {
+    let mut outbox =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    for state in [
+        EventState::Hypothesized,
+        EventState::Witnessed,
+        EventState::Adjudicated,
+        EventState::AlertDelivered,
+        EventState::Resolved,
+        EventState::Indeterminate,
+        EventState::Rejected,
+    ] {
+        assert!(outbox.observe(candidate("event:door", 1, state)?).is_err());
+        assert!(outbox.is_empty());
+    }
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    let mut held_first = first.clone();
+    held_first.prepare_alert = false;
+    assert!(outbox.observe(held_first).is_err());
+    outbox.observe(first.clone())?;
+    let id = outbox.inspect(1)?.entries[0].candidate_id;
+
+    let mut held = candidate("event:door", 2, EventState::Corroborated)?;
+    held.prepare_alert = false;
+    outbox.observe(held.clone())?;
+    assert_eq!(outbox.review_required_count(), 0);
+    assert_eq!(
+        outbox.inspect(1)?.entries[0].latest.review_status(),
+        "withheld_by_policy"
+    );
+    outbox.observe(candidate("event:door", 3, EventState::Indeterminate)?)?;
+    assert_eq!(outbox.review_required_count(), 0);
+    outbox.observe(candidate("event:door", 4, EventState::Corroborated)?)?;
+    assert_eq!(outbox.review_required_count(), 1);
+    outbox.observe(candidate("event:door", 5, EventState::Rejected)?)?;
+    assert_eq!(outbox.review_required_count(), 0);
+    assert_eq!(outbox.len(), 1);
+    let entry = outbox.candidate(&id).ok_or("candidate missing")?;
+    assert_eq!(entry.first, first);
+    assert_eq!(entry.latest.review_status(), "terminal_event");
+    let DurableNotificationOutbox { scope, store, .. } = outbox;
+    let mut recovered = DurableNotificationOutbox::from_store(scope, store, false)?;
+    assert_eq!(
+        recovered.observe(held)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(
+        recovered
+            .candidate(&id)
+            .ok_or("candidate missing")?
+            .latest
+            .state,
+        EventState::Rejected
+    );
+    assert_eq!(recovered.inspect(1)?.review_required_entries, 0);
+    Ok(())
+}
+
+#[test]
+fn append_faults_fence_inspection_and_recover_only_the_durable_prefix() -> Test {
+    for fault in [
+        Fault::BeforeAppend,
+        Fault::LostAcknowledgement,
+        Fault::WrongReceipt,
+    ] {
+        for failure_record in [2, 3] {
+            let mut outbox = DurableNotificationOutbox::from_store(
+                scope(),
+                Box::new(MemoryStore::new(8, Some((failure_record, fault)))),
+                true,
+            )?;
+            let first = candidate("event:door", 1, EventState::Corroborated)?;
+            let attempted = if failure_record == 2 {
+                first.clone()
+            } else {
+                outbox.observe(first.clone())?;
+                candidate("event:door", 2, EventState::Rejected)?
+            };
+            assert!(outbox.observe(attempted.clone()).is_err());
+            assert!(outbox.is_poisoned());
+            assert!(matches!(
+                outbox.inspect(1),
+                Err(EffectPersistenceError::Poisoned)
+            ));
+            assert!(matches!(
+                outbox.observe(first.clone()),
+                Err(EffectPersistenceError::Poisoned)
+            ));
+            let DurableNotificationOutbox { scope, store, .. } = outbox;
+            let mut recovered = DurableNotificationOutbox::from_store(scope, store, false)?;
+            assert!(!recovered.is_poisoned());
+            if fault == Fault::BeforeAppend {
+                assert_eq!(recovered.len(), failure_record - 2);
+                if failure_record == 3 {
+                    assert_eq!(recovered.inspect(1)?.entries[0].latest, first);
+                }
+            } else {
+                assert_eq!(recovered.len(), 1);
+                assert_eq!(recovered.inspect(1)?.entries[0].latest, attempted);
+                assert_eq!(
+                    recovered.observe(attempted)?,
+                    NotificationObserveOutcome::Duplicate
+                );
+                assert!(recovered.inspect(1)?.entries[0].recovered);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn capacity_refusal_keeps_exact_retries_available_without_poisoning_or_eviction() -> Test {
+    let mut outbox =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(2, None)), true)?;
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    outbox.observe(first.clone())?;
+    let before = outbox.inspect(1)?;
+    for full in [
+        candidate("event:door", 2, EventState::Rejected)?,
+        candidate("event:window", 1, EventState::Corroborated)?,
+    ] {
+        assert!(matches!(
+            outbox.observe(full),
+            Err(EffectPersistenceError::Capacity)
+        ));
+        assert_eq!(outbox.inspect(1)?, before);
+        assert!(!outbox.is_poisoned());
+    }
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(outbox.inspect(1)?, before);
+    Ok(())
+}
+
+#[test]
+fn distinct_event_capacity_and_bounded_inspection_preserve_omitted_entries() -> Test {
+    let mut outbox = DurableNotificationOutbox::from_store(
+        scope(),
+        Box::new(MemoryStore::new(MAX_NOTIFICATION_HISTORY_RECORDS, None)),
+        true,
+    )?;
+    let oldest = candidate("event:0", 1, EventState::Corroborated)?;
+    for index in 0..MAX_NOTIFICATION_CANDIDATES {
+        let mut next = candidate(&format!("event:{index}"), 1, EventState::Corroborated)?;
+        next.commit_sequence += index as u64;
+        outbox.observe(next)?;
+    }
+    let before = outbox.inspect(2)?;
+    assert_eq!(before.total_entries, MAX_NOTIFICATION_CANDIDATES);
+    assert_eq!(before.omitted_entries, MAX_NOTIFICATION_CANDIDATES - 2);
+    assert_eq!(before.review_required_entries, MAX_NOTIFICATION_CANDIDATES);
+    assert!(before.entries[0].latest.commit_sequence < before.entries[1].latest.commit_sequence);
+    assert!(outbox.entry_for_event(&oldest.event_id).is_some());
+    assert_eq!(
+        outbox.observe(oldest)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert!(matches!(
+        outbox.observe(candidate("event:overflow", 1, EventState::Corroborated)?),
+        Err(EffectPersistenceError::Capacity)
+    ));
+    assert_eq!(outbox.inspect(2)?, before);
+    assert!(outbox.inspect(0).is_err());
+    assert!(
+        outbox
+            .inspect(MAX_NOTIFICATION_INSPECTION_ENTRIES + 1)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn complete_history_bound_refuses_new_revisions_but_preserves_old_retry_commitments() -> Test {
+    let mut outbox = DurableNotificationOutbox::from_store(
+        scope(),
+        Box::new(MemoryStore::new(MAX_NOTIFICATION_HISTORY_RECORDS + 1, None)),
+        true,
+    )?;
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    for revision in 1..MAX_NOTIFICATION_HISTORY_RECORDS as u64 {
+        outbox.observe(candidate("event:door", revision, EventState::Corroborated)?)?;
+    }
+    let before = outbox.inspect(1)?;
+    assert_eq!(
+        before.head.sequence as usize,
+        MAX_NOTIFICATION_HISTORY_RECORDS
+    );
+    assert!(matches!(
+        outbox.observe(candidate(
+            "event:door",
+            MAX_NOTIFICATION_HISTORY_RECORDS as u64,
+            EventState::Rejected,
+        )?),
+        Err(EffectPersistenceError::Capacity)
+    ));
+    assert!(!outbox.is_poisoned());
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(outbox.inspect(1)?, before);
+    Ok(())
+}
+
+#[test]
+fn scope_identity_and_canonical_corruption_fail_closed() -> Test {
+    let original = scope();
+    let first = candidate("event:door", 1, EventState::Corroborated)?;
+    let bytes = codec::encode(&original, &first)?;
+    assert_eq!(codec::decode(&original, &bytes)?, first);
+    let id = codec::candidate_id(&original, &first.event_id)?;
+    for variant in 0..3 {
+        let mut changed = original.clone();
+        match variant {
+            0 => changed.deployment_id = "another-site".to_owned(),
+            1 => changed.root_digest = ContentDigest::sha256(b"another root"),
+            _ => changed.basis_digest = ContentDigest::sha256(b"another contract basis"),
+        }
+        assert_ne!(codec::candidate_id(&changed, &first.event_id)?, id);
+        assert!(codec::decode(&changed, &bytes).is_err());
+        let outbox = DurableNotificationOutbox::from_store(
+            original.clone(),
+            Box::new(MemoryStore::new(8, None)),
+            true,
+        )?;
+        let DurableNotificationOutbox { store, .. } = outbox;
+        assert!(DurableNotificationOutbox::from_store(changed, store, false).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(codec::decode(&original, &trailing).is_err());
+    for end in 0..bytes.len() {
+        assert!(codec::decode(&original, &bytes[..end]).is_err());
+    }
+    for digest in [
+        ContentDigest::new(DigestAlgorithm::Sha256, [0; 32]),
+        ContentDigest::new(DigestAlgorithm::Blake3, [1; 32]),
+        ContentDigest::sha256(b"laboratory").with_laboratory(true),
+    ] {
+        let mut malformed = first.clone();
+        malformed.event_digest = digest;
+        assert!(codec::encode(&original, &malformed).is_err());
+    }
+    let mut zero_revision = first;
+    zero_revision.event_revision = 0;
+    assert!(codec::encode(&original, &zero_revision).is_err());
+    Ok(())
+}
+
+#[test]
+fn retained_duplicate_or_nonqualifying_genesis_is_invalid_history() -> Test {
+    for duplicate in [false, true] {
+        let scope = scope();
+        let mut store = MemoryStore::new(8, None);
+        let header = codec::header(&scope)?;
+        store.append(None, &header)?;
+        let first = candidate(
+            "event:door",
+            1,
+            if duplicate {
+                EventState::Corroborated
+            } else {
+                EventState::Indeterminate
+            },
+        )?;
+        let bytes = codec::encode(&scope, &first)?;
+        let head = store.head();
+        store.append(head, &bytes)?;
+        if duplicate {
+            let head = store.head();
+            store.append(head, &bytes)?;
+        }
+        assert!(DurableNotificationOutbox::from_store(scope, Box::new(store), false).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_files_wrong_site_and_competing_writers_do_not_reinitialize_custody() -> Test {
+    let root = TempRoot::new()?;
+    assert!(inspect_notification_outbox(&root.0, SITE, Arc::new(HostSpoolIo), 1).is_err());
+    assert!(!root.0.join("notification-outbox").exists());
+    assert!(!root.0.join("notification-outbox-pins").exists());
+    let mut outbox = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    outbox.observe(candidate("event:door", 1, EventState::Corroborated)?)?;
+    let before = outbox.inspect(1)?;
+    assert!(DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo)).is_err());
+    drop(outbox);
+    assert!(DurableNotificationOutbox::open(&root.0, "wrong-site", Arc::new(HostSpoolIo)).is_err());
+    assert_eq!(
+        inspect_notification_outbox(&root.0, SITE, Arc::new(HostSpoolIo), 1)?.head,
+        before.head,
+    );
+    fs::rename(
+        root.0.join("notification-outbox-pins"),
+        root.0.join("saved-notification-pins"),
+    )?;
+    assert!(DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo)).is_err());
+    assert!(!root.0.join("notification-outbox-pins").exists());
+    Ok(())
+}
+
+#[test]
+fn changed_committed_object_and_ahead_of_pin_history_require_reconciliation() -> Test {
+    for corrupt in [false, true] {
+        let root = TempRoot::new()?;
+        let mut outbox = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+        outbox.observe(candidate("event:door", 1, EventState::Corroborated)?)?;
+        let head = outbox.inspect(1)?.head;
+        drop(outbox);
+        let journal_root = root.0.join("notification-outbox");
+        if corrupt {
+            let object = fs::read_dir(journal_root.join(SPOOL_OBJECTS_DIR))?
+                .next()
+                .ok_or("missing journal object")??;
+            fs::write(object.path(), b"corrupted committed record")?;
+        } else {
+            let limits = EffectJournalLimits {
+                max_records: MAX_NOTIFICATION_HISTORY_RECORDS,
+                max_record_bytes: MAX_NOTIFICATION_RECORD_BYTES,
+                max_total_bytes: 64 * 1024 * 1024,
+                max_read_bytes: 64 * 1024 * 1024,
+            };
+            let mut journal =
+                FileEffectJournal::open(&journal_root, limits, Arc::new(HostSpoolIo), head)?;
+            let scope = Scope {
+                deployment_id: SITE.to_owned(),
+                root_digest: fss_ipc::deployment_root_digest(&root.0),
+                basis_digest: reference_contract_basis().basis_digest(),
+            };
+            let update = candidate("event:door", 2, EventState::Rejected)?;
+            journal.append(Some(head), &codec::encode(&scope, &update)?)?;
+        }
+        assert!(DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo)).is_err());
+        assert!(inspect_notification_outbox(&root.0, SITE, Arc::new(HostSpoolIo), 1).is_err());
+    }
+    Ok(())
+}

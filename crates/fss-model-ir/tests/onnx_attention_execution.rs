@@ -4,6 +4,8 @@
 //! Layout/reduction oracles are independent; the composed attention oracle uses
 //! binary64 math on explicitly bounded ordinary fixtures, not trained weights.
 
+#[path = "onnx_attention_execution/averagepool_ceil.rs"]
+mod averagepool_ceil;
 #[path = "onnx_attention_execution/dfl_pyramid.rs"]
 mod dfl_pyramid;
 #[path = "onnx_attention_execution/gather_indices.rs"]
@@ -14,6 +16,10 @@ mod head_softmax;
 mod matmul_vectors;
 #[path = "onnx_attention_execution/maxpool_ceil.rs"]
 mod maxpool_ceil;
+#[path = "onnx_attention_execution/one_dimensional.rs"]
+mod one_dimensional;
+#[path = "onnx_attention_execution/opset18.rs"]
+mod opset18;
 #[path = "onnx_attention_execution/reductions.rs"]
 mod reductions;
 #[path = "onnx_attention_execution/shape_selection.rs"]
@@ -22,6 +28,8 @@ mod shape_selection;
 mod spatial_layout;
 #[path = "onnx_attention_execution/split_heads.rs"]
 mod split_heads;
+#[path = "onnx_attention_execution/where_select.rs"]
+mod where_select;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

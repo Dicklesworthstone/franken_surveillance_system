@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 //! Finite single-owner HTTP/1.1 listener. Every byte route shares the same read boundary.
-use super::{Lease, Options, scene, snapshot};
+use super::{Lease, Options, live, live_render, scene, snapshot};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 const HEADER_LIMIT: usize = 8192;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
@@ -56,6 +57,13 @@ fn request<'a>(head: &'a str, host: &str) -> Result<&'a str, u16> {
     {
         return Err(403);
     }
+    if matches!(parts[1], "/api/live" | "/api/live/stream")
+        && headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| *v != "same-origin" && *v != "none")
+    {
+        return Err(403);
+    }
     Ok(parts[1])
 }
 fn asset(path: &str) -> Option<(&'static str, &'static str)> {
@@ -63,6 +71,12 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/" | "/spatial" | "/sensors" => {
             Some(("text/html; charset=utf-8", include_str!("web/spatial.html")))
         }
+        "/live" => Some(("text/html; charset=utf-8", include_str!("web/live.html"))),
+        "/live.css" => Some(("text/css; charset=utf-8", include_str!("web/live.css"))),
+        "/live.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_str!("web/live.js"),
+        )),
         "/evidence" => Some(("text/html; charset=utf-8", include_str!("web/index.html"))),
         "/style.css" => Some(("text/css; charset=utf-8", include_str!("web/style.css"))),
         "/app.js" => Some(("text/javascript; charset=utf-8", include_str!("web/app.js"))),
@@ -252,6 +266,190 @@ pub(super) fn run(options: &Options, lease: &Lease) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    Ok(())
+}
+fn write_all_bounded(stream: &mut TcpStream, mut bytes: &[u8], lease: &Lease) -> io::Result<()> {
+    let deadline = (Instant::now() + Duration::from_secs(2)).min(lease.deadline);
+    let mut interrupted = 0;
+    while !bytes.is_empty() {
+        lease.check()?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream.set_write_timeout(Some(remaining))?;
+        match stream.write(&bytes[..bytes.len().min(16 * 1024)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                interrupted = 0;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted && interrupted < 7 => interrupted += 1,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+fn send_sse_stream(
+    stream: &mut TcpStream,
+    hub: &live::LiveCockpitHub,
+    lease: &Lease,
+) -> io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nX-Frame-Options: DENY\r\n\r\n"
+    );
+    write_all_bounded(stream, header.as_bytes(), lease)?;
+    let (mut last_gen, initial) = hub.snapshot();
+    let initial_msg = format!("id: {last_gen}\nevent: live_frame\ndata: {initial}\n\n");
+    write_all_bounded(stream, initial_msg.as_bytes(), lease)?;
+    let _ = stream.flush();
+    let mut last_write = Instant::now();
+    while !hub.is_shutdown() && lease.check().is_ok() {
+        if let Some((next_gen, payload)) = hub.wait_next(last_gen, Duration::from_millis(200)) {
+            last_gen = next_gen;
+            let msg = format!("id: {next_gen}\nevent: live_frame\ndata: {payload}\n\n");
+            write_all_bounded(stream, msg.as_bytes(), lease)?;
+            last_write = Instant::now();
+        } else if last_write.elapsed() >= Duration::from_secs(15) {
+            // A comment is invisible to EventSource and detects disconnected idle readers.
+            write_all_bounded(stream, b": keep-alive\n\n", lease)?;
+            last_write = Instant::now();
+        }
+    }
+    Ok(())
+}
+fn handle_live(
+    stream: &mut TcpStream,
+    host: &str,
+    options: &Options,
+    lease: &Lease,
+    hub: &live::LiveCockpitHub,
+) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let deadline = (Instant::now() + Duration::from_secs(2)).min(lease.deadline);
+    let mut buf = Vec::new();
+    loop {
+        lease.check()?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream.set_read_timeout(Some(remaining))?;
+        let mut chunk = [0u8; 1024];
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > HEADER_LIMIT {
+            return send(stream, 400, "text/plain", b"Request too large", lease);
+        }
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let path = std::str::from_utf8(&buf)
+        .map_err(|_| 400u16)
+        .and_then(|s| request(s, host));
+    match path {
+        Err(code) => send(stream, code, "text/plain", b"Request refused", lease),
+        Ok("/api/live") => {
+            let (_, body) = hub.snapshot();
+            send(
+                stream,
+                200,
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+                lease,
+            )
+        }
+        Ok("/api/live/stream") => send_sse_stream(stream, hub, lease),
+        Ok("/") => send(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            include_str!("web/live.html").as_bytes(),
+            lease,
+        ),
+        Ok(p @ ("/api/snapshot" | "/api/spatial")) => {
+            let result = if p == "/api/snapshot" {
+                snapshot::read(options, lease)
+            } else {
+                scene::read(options, lease)
+            };
+            match result{Ok(body)=>send(stream,200,"application/json; charset=utf-8",body.as_bytes(),lease),Err(_)=>send(stream,503,"application/json",b"{\"error\":\"snapshot_unavailable\",\"message\":\"Selected inputs could not be verified within their bounds. No replacement data was substituted.\"}",lease)}
+        }
+        Ok(p) => match asset(p) {
+            Some((mime, body)) => send(stream, 200, mime, body.as_bytes(), lease),
+            None => send(stream, 404, "text/plain", b"Not found", lease),
+        },
+    }
+}
+pub(super) fn run_live(options: &Options, lease: &Lease) -> io::Result<()> {
+    let initial = live::collect_live_frame(options, lease)?;
+    let hub = live::LiveCockpitHub::new(live_render::render_live_frame_json(&initial));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))?;
+    listener.set_nonblocking(true)?;
+    let host = listener.local_addr()?.to_string();
+    eprintln!(
+        "FSS Observatory Live Cockpit: http://{host}\n{} · read-only · live cockpit · lease {} seconds\nCtrl-C to stop. Do not reverse-proxy or forward this listener.",
+        if initial.daemon_live {
+            "LIVE DAEMON IPC"
+        } else {
+            "OFFLINE MVCC FALLBACK"
+        },
+        options.seconds
+    );
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(16);
+    let shared_rx = std::sync::Mutex::new(rx);
+    std::thread::scope(|scope| {
+        let hub_watch = &hub;
+        scope.spawn(move || {
+            live::run_delta_watcher_loop(options, lease, hub_watch);
+        });
+        for _ in 0..4 {
+            let rx_ref = &shared_rx;
+            let host_ref = &host;
+            let hub_ref = &hub;
+            scope.spawn(move || {
+                while !hub_ref.is_shutdown() && lease.check().is_ok() {
+                    let stream = match rx_ref.lock() {
+                        Ok(guard) => guard.recv_timeout(Duration::from_millis(100)),
+                        Err(_) => break,
+                    };
+                    match stream {
+                        Ok(mut conn) => {
+                            let _ = handle_live(&mut conn, host_ref, options, lease, hub_ref);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        }
+        while lease.check().is_ok() {
+            match listener.accept() {
+                Ok((stream, peer)) if peer.ip().is_loopback() => {
+                    let _ = tx.try_send(stream);
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if lease.check().is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        hub.signal_shutdown();
+        drop(tx);
+    });
     Ok(())
 }
 #[cfg(test)]

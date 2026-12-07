@@ -43,7 +43,7 @@ use super::episode::{PublishedEpisode, read_episode};
 use super::plan::{PlanRecord, read_control_plan};
 use super::{
     DeploymentSessionError, MissionRecord, OperationFacts, SESSION_PRIVACY_SCOPE, SessionJournal,
-    digest_of, evidence_now, hex, mission_for_workspace, operation_facts, orient_bound,
+    digest_of, hex, mission_for_workspace, operation_facts, orient_bound,
 };
 
 const REQUEST_DOMAIN: &str = "fss.reference_mission_native_request.v1";
@@ -779,7 +779,7 @@ fn assess_facts(
     let episode = checked_episode(root, &selected.record, facts.as_ref())?.map(|pair| pair.0);
     Ok(MissionAssessmentFacts {
         anchor: snapshot.anchor.clone(),
-        evidence_time: evidence_now(snapshot),
+        evidence_time: now,
         effect_journal_present: snapshot.effect_journal_present,
         effect_journal_root: snapshot.effect_journal_root,
         effect_record_count: snapshot.position.effect_records.unwrap_or(0),
@@ -861,7 +861,8 @@ pub(super) fn projection_current(
     // classify the retained assessment as historical before comparing receipts across times.
     if assessment.episode != episode
         || assessment.anchor != snapshot.anchor
-        || assessment.evidence_time != evidence_now(snapshot)
+        || assessment.evidence_time > now
+        || revision.deadline_reached() != (now >= criterion.decision_deadline)
         || assessment.effect_journal_present != snapshot.effect_journal_present
         || assessment.effect_journal_root != snapshot.effect_journal_root
         || assessment.effect_record_count != snapshot.position.effect_records.unwrap_or(0)

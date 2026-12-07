@@ -399,6 +399,13 @@ pub static EVENT_TRANSITION_TABLE: &[EventTransitionRule] = &[
     // From Corroborated
     EventTransitionRule {
         from: EventState::Corroborated,
+        to: EventState::Corroborated,
+        requires_urgent_exception: false,
+        terminal: false,
+        description: "Fresh independent evidence updates a continuing corroborated event",
+    },
+    EventTransitionRule {
+        from: EventState::Corroborated,
         to: EventState::Adjudicated,
         requires_urgent_exception: false,
         terminal: false,
@@ -2171,6 +2178,34 @@ impl EventHypothesis {
         encoder.text(Self::SCHEMA);
         self.encode_canonical(&mut encoder);
         ContentDigest::sha256(&encoder.finish())
+    }
+
+    /// Serializes the complete domain-separated revision whose SHA-256 is
+    /// [`Self::revision_digest`]. Native pack custody stores this envelope verbatim.
+    /// This is distinct from the unprefixed canonical payload and the `FSSE` envelope.
+    pub fn to_revision_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        self.validate()?;
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.canonical.v1");
+        encoder.text(Self::SCHEMA);
+        self.encode_canonical(&mut encoder);
+        encoder.finish_checked()
+    }
+
+    /// Decodes the exact domain-separated revision retained by native daemon storage.
+    /// The complete event, both domain labels, invariants and canonical spelling are
+    /// verified; a projection summary cannot substitute for these bytes.
+    pub fn from_revision_bytes(bytes: &[u8]) -> Result<Self, ContractError> {
+        let mut decoder = CanonicalDecoder::new(bytes);
+        if decoder.text()? != "fss.canonical.v1" || decoder.text()? != Self::SCHEMA {
+            return Err(ContractError::EventRevisionMalformed);
+        }
+        let event = Self::decode_canonical(&mut decoder)?;
+        decoder.ensure_finished()?;
+        if event.to_revision_bytes()? != bytes {
+            return Err(ContractError::EventRevisionMalformed);
+        }
+        Ok(event)
     }
 
     /// Constructs a successor revision that supersedes this event hypothesis.
@@ -5527,6 +5562,61 @@ mod tests {
         ])?;
         assert_eq!(event.validate(), Ok(()));
         assert!(event.verify().is_ok());
+        Ok(())
+    }
+    #[test]
+    fn revision_custody_preserves_the_complete_event_and_digest() -> Result<(), ContractError> {
+        let mut event = sample_corroborated_event(vec![
+            sample_test_evidence("camera:one", true),
+            sample_test_evidence("camera:two", true),
+        ])?;
+        event.uncertainty_reason = Some("capture interval includes clock uncertainty".to_owned());
+        let bytes = event.to_revision_bytes()?;
+        assert_eq!(ContentDigest::sha256(&bytes), event.revision_digest());
+        assert_eq!(EventHypothesis::from_revision_bytes(&bytes)?, event);
+        assert!(EventHypothesis::from_canonical_bytes(&bytes).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn revision_custody_refuses_partial_foreign_and_trailing_envelopes() -> Result<(), ContractError>
+    {
+        let event = sample_corroborated_event(vec![
+            sample_test_evidence("camera:one", true),
+            sample_test_evidence("camera:two", true),
+        ])?;
+        let bytes = event.to_revision_bytes()?;
+        for end in 0..bytes.len() {
+            assert!(EventHypothesis::from_revision_bytes(&bytes[..end]).is_err());
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(EventHypothesis::from_revision_bytes(&trailing).is_err());
+        let mut wrong_domain = CanonicalEncoder::new();
+        wrong_domain.text("fss.canonical.v1");
+        wrong_domain.text("fss.evidence_graph.v1");
+        event.encode_canonical(&mut wrong_domain);
+        assert!(EventHypothesis::from_revision_bytes(&wrong_domain.finish()).is_err());
+        assert!(EventHypothesis::from_revision_bytes(&event.try_canonical_bytes()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn revision_custody_refuses_summary_without_supporting_evidence() -> Result<(), ContractError> {
+        let mut event = sample_corroborated_event(vec![
+            sample_test_evidence("camera:one", true),
+            sample_test_evidence("camera:two", true),
+        ])?;
+        event.evidence.clear();
+        assert_eq!(
+            event.to_revision_bytes(),
+            Err(ContractError::EvidenceRequired)
+        );
+        let mut forged = CanonicalEncoder::new();
+        forged.text("fss.canonical.v1");
+        forged.text(EventHypothesis::SCHEMA);
+        event.encode_canonical(&mut forged);
+        assert!(EventHypothesis::from_revision_bytes(&forged.finish()).is_err());
         Ok(())
     }
 }

@@ -2,7 +2,8 @@
 //! Resource-specific admission for each actual multipart transport operation.
 
 use fss_core::{
-    BudgetVector, RegionId, RegionKind, RegionTree, RegionTreeIdentity, RuntimeGrant, TimestampNs,
+    BudgetVector, ContentDigest, RegionId, RegionKind, RegionTree, RegionTreeIdentity,
+    RuntimeGrant, TimestampNs,
 };
 use fss_runtime::authority::AuthorityCx;
 
@@ -28,6 +29,11 @@ pub struct TransportCx<'a> {
     operation: TransportOperation,
     now: TimestampNs,
     persistence: Option<&'a mut dyn TransportPersistence>,
+    durable_upload_owner: bool,
+    read_only_observation: bool,
+    media_retrieval: bool,
+    forward_reconciliation: bool,
+    observation_origin: Option<ContentDigest>,
 }
 
 impl<'a> TransportCx<'a> {
@@ -51,6 +57,76 @@ impl<'a> TransportCx<'a> {
     pub const fn now(&self) -> TimestampNs {
         self.now
     }
+    /// Current forward-work deadline for bounding one blocking I/O offer.
+    /// Cleanup may outlive that deadline and must supply its own finite bound.
+    pub fn deadline(&self) -> Result<Option<TimestampNs>, MultipartError> {
+        if !self.read_only_observation
+            && !self.forward_reconciliation
+            && matches!(
+                self.operation,
+                TransportOperation::Abort | TransportOperation::Reconcile
+            )
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .tree
+            .get(self.authority.region())
+            .map_err(authority)?
+            .authority
+            .deadline)
+    }
+    /// Whether this call's admissions are persisted before I/O.
+    #[must_use]
+    pub fn is_durable(&self) -> bool {
+        self.persistence.is_some()
+    }
+    /// Whether the validated journal also carries the StagedUpload owner recipe,
+    /// including all narrowed resource grants and its drain obligation.
+    /// Protocol-only legacy checkpoints preserve only the protocol's three grants.
+    #[must_use]
+    pub fn has_durable_upload_owner(&self) -> bool {
+        self.persistence.is_some() && self.durable_upload_owner
+    }
+    /// A separately authorized observation of an immutable, locally settled
+    /// upload. This context cannot admit staging, publication or abort and its
+    /// own finite deadline and cancellation remain effective during the read.
+    #[must_use]
+    pub const fn is_read_only_observation(&self) -> bool {
+        self.read_only_observation
+    }
+    /// The independently owned read admits media bytes, not just status. Its
+    /// sole semantic read grant is ReadMedia; it carries no mutation authority.
+    #[must_use]
+    pub const fn is_media_retrieval(&self) -> bool {
+        self.media_retrieval
+    }
+    /// Narrow this reconciliation to the original forward-work lifetime.
+    /// A probe that can restore active uploading must honor cancellation and
+    /// expiry at every later checkpoint and socket deadline. Terminal cleanup
+    /// observations retain their existing, separately bounded drain semantics.
+    pub fn require_forward_reconciliation(&mut self) -> Result<(), MultipartError> {
+        if self.operation != TransportOperation::Reconcile || self.read_only_observation {
+            return Err(MultipartError::OwnerMismatch);
+        }
+        self.forward_reconciliation = true;
+        self.checkpoint(self.now)?;
+        if self.authority.budget().remaining().storage_operations == 0 {
+            return Err(MultipartError::CleanupReserve);
+        }
+        Ok(())
+    }
+    /// Stable verified journal origin, distinct from semantic intent identity.
+    /// Native creation can bind this into provider metadata before dispatch;
+    /// recovery and later read-only observation retain the same exact value.
+    /// Non-durable and unproven storage returns None, never a guessed nonce.
+    #[must_use]
+    pub fn origin_binding(&self) -> Option<ContentDigest> {
+        self.persistence
+            .as_ref()
+            .and_then(|persistence| persistence.origin_binding())
+            .or(self.observation_origin)
+    }
     /// Recheck owner, capability, deadline and cancellation before transport I/O.
     /// Cleanup observes existing effects after cancellation; it cannot publish a root.
     pub fn checkpoint(&mut self, now: TimestampNs) -> Result<(), MultipartError> {
@@ -60,13 +136,27 @@ impl<'a> TransportCx<'a> {
         // Observing a later clock boundary is not undone by a deadline/cancellation refusal.
         // The session retains this time even when the transport returns an error afterward.
         self.now = now;
-        let result = check(
-            self.authority,
-            self.tree,
-            &self.resource,
-            self.operation,
-            now,
-        );
+        let result = if self.read_only_observation {
+            check_observation(
+                self.authority,
+                self.tree,
+                &self.resource,
+                now,
+                self.media_retrieval,
+            )
+        } else {
+            check(
+                self.authority,
+                self.tree,
+                &self.resource,
+                if self.forward_reconciliation {
+                    TransportOperation::UploadPart
+                } else {
+                    self.operation
+                },
+                now,
+            )
+        };
         // Even refused later time/cancellation observations must survive reopen.
         // An adapter cannot turn a failed journal append into another I/O attempt.
         self.persist()?;
@@ -110,6 +200,7 @@ impl<'a> TransportCx<'a> {
     pub(super) fn with_persistence<'call>(
         self,
         persistence: Option<&'call mut dyn TransportPersistence>,
+        durable_upload_owner: bool,
     ) -> TransportCx<'call>
     where
         'a: 'call,
@@ -121,6 +212,11 @@ impl<'a> TransportCx<'a> {
             operation: self.operation,
             now: self.now,
             persistence,
+            durable_upload_owner,
+            read_only_observation: self.read_only_observation,
+            media_retrieval: self.media_retrieval,
+            forward_reconciliation: self.forward_reconciliation,
+            observation_origin: self.observation_origin,
         }
     }
 
@@ -279,5 +375,116 @@ pub(super) fn admit<'a>(
         operation,
         now: io.now,
         persistence: None,
+        durable_upload_owner: false,
+        read_only_observation: false,
+        media_retrieval: false,
+        forward_reconciliation: false,
+        observation_origin: None,
+    })
+}
+
+fn check_observation(
+    cx: &AuthorityCx,
+    tree: &RegionTree,
+    resource: &str,
+    now: TimestampNs,
+    media_retrieval: bool,
+) -> Result<(), MultipartError> {
+    let cancelled = cx.is_cancel_requested(tree).map_err(authority)?;
+    validate_lifetime(cx, tree, now)?;
+    if cx.kind() != RegionKind::ObjectStore {
+        return Err(MultipartError::OwnerMismatch);
+    }
+    if cancelled {
+        return Err(MultipartError::CancellationRequested);
+    }
+    let node = tree.get(cx.region()).map_err(authority)?;
+    if node.state != fss_core::RegionState::Active {
+        return Err(MultipartError::OwnerMismatch);
+    }
+    if node
+        .authority
+        .deadline
+        .is_none_or(|deadline| now >= deadline)
+    {
+        return Err(MultipartError::Deadline);
+    }
+    for grant in [
+        RuntimeGrant::AdapterNet,
+        RuntimeGrant::AdapterAuth,
+        if media_retrieval {
+            RuntimeGrant::ReadMedia
+        } else {
+            RuntimeGrant::ObserveStatus
+        },
+    ] {
+        cx.require_grant_for(grant, resource).map_err(authority)?;
+    }
+    // A read-only observer never carries a spare effect grant, even when a
+    // caller supplied a more powerful parent. These three are the entire set.
+    if cx.grants().len() != 3 {
+        return Err(MultipartError::OwnerMismatch);
+    }
+    Ok(())
+}
+
+/// Restricted construction used only by the independently owned completion
+/// observation. It never restores or mutates the old upload's authority.
+pub(crate) fn admit_observation<'a>(
+    io: UploadIo<'a>,
+    resource: &str,
+    origin_binding: Option<ContentDigest>,
+) -> Result<TransportCx<'a>, MultipartError> {
+    admit_read(io, resource, origin_binding, false, 0)
+}
+
+/// Only the retrieval owner can admit media reads. Each range consumes a new
+/// operation and its returned-byte allowance before the adapter is called.
+pub(crate) fn admit_retrieval<'a>(
+    io: UploadIo<'a>,
+    resource: &str,
+    origin_binding: ContentDigest,
+    bytes: u64,
+) -> Result<TransportCx<'a>, MultipartError> {
+    admit_read(io, resource, Some(origin_binding), true, bytes)
+}
+
+pub(crate) fn check_retrieval(
+    authority: &AuthorityCx,
+    tree: &RegionTree,
+    resource: &str,
+    now: TimestampNs,
+) -> Result<(), MultipartError> {
+    check_observation(authority, tree, resource, now, true)
+}
+
+fn admit_read<'a>(
+    io: UploadIo<'a>,
+    resource: &str,
+    origin_binding: Option<ContentDigest>,
+    media_retrieval: bool,
+    bytes: u64,
+) -> Result<TransportCx<'a>, MultipartError> {
+    check_observation(io.authority, io.tree, resource, io.now, media_retrieval)?;
+    let mut cost = BudgetVector::ZERO;
+    cost.storage_operations = 1;
+    cost.bytes = bytes;
+    io.authority
+        .budget_mut(io.tree)
+        .map_err(authority)?
+        .spend_vector(&cost)
+        .map_err(authority)?;
+    Ok(TransportCx {
+        authority: io.authority,
+        tree: io.tree,
+        resource: resource.to_owned(),
+        operation: TransportOperation::Reconcile,
+        now: io.now,
+        persistence: None,
+        durable_upload_owner: false,
+        read_only_observation: true,
+        media_retrieval,
+        forward_reconciliation: false,
+        observation_origin: origin_binding,
     })
 }

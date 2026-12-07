@@ -35,42 +35,46 @@ including hand-computed dense and convolution/pooling results.
 ## Admitted source profile
 
 - ONNX IR versions 7 through 9, with exactly one default-domain opset import,
-  either 13 or 17. Intermediate and newer opsets are not implicitly admitted.
+  one of 13, 17 or 18. Other opsets are not implicitly admitted.
 - F32 runtime inputs/outputs and finite embedded F32 initializers. Raw little-endian
   data and packed/unpacked `float_data` are supported, including signed zero.
 - Embedded INT64 initializers, Constant values and bounded static shape programs
   may supply compile-time shape, axis, slice, partition, repetition and selection controls. They never
-  become runtime integer inputs or exported weights. Generated BOOL comparison
-  controls select INT64 shape values; they never become runtime Boolean tensors.
+  become runtime integer inputs or exported weights. Embedded BOOL masks and
+  generated static BOOL comparison controls can select F32 data through Where;
+  they never become runtime Boolean tensors. The existing INT64 shape-selection
+  profile remains separate.
 - Static positive dimensions, at most rank eight. Source-ordered acyclic graphs;
   declared outputs and intermediate value information must match native inference.
 - Add, Sub, Mul, Div, bounded Pow, Sqrt, Erf, Relu, LeakyRelu, Clip, Sigmoid, HardSigmoid, Tanh, MatMul, Gemm, Softmax, Conv, ConvTranspose,
-  BatchNormalization, InstanceNormalization, LayerNormalization (opset 17), MaxPool, AveragePool, GlobalAveragePool, Transpose,
+  BatchNormalization, InstanceNormalization, LayerNormalization (opsets 17/18), MaxPool, AveragePool, GlobalAveragePool, Transpose,
   Concat, Constant, Reshape, Squeeze, Unsqueeze, Slice, Split, Resize, Pad, Expand, Tile,
   DepthToSpace, SpaceToDepth,
   Gather, ReduceMean, ReduceSum, ReduceL2, Identity and Flatten.
-  Shape, INT64 ConstantOfShape, Equal and Where also support the bounded shape programs below; F32 data
-  selection uses the separate static Gather profile described below.
+  Shape, INT64 ConstantOfShape, Equal and Where also support the bounded shape programs below;
+  F32 data selection uses static Gather indices or the static BOOL Where profile below.
   Identity/Flatten lower to checked native Reshape
   nodes without changing the frozen operator set or canonical Model IR v1 encoding.
 - MatMul admits vector/vector, vector/matrix and matrix/vector products in addition
-  to batched matrix products; scalar operands remain unsupported. Conv is 2-D; declared `kernel_shape`
+  to batched matrix products; scalar operands remain unsupported. Conv admits 1-D and 2-D inputs; declared `kernel_shape`
   must agree with the actual weight tensor. Explicit strides, dilation, pads and
   groups use native validation. Static `auto_pad` modes `VALID`, `SAME_UPPER`, and
   `SAME_LOWER` lower to exact explicit native padding as described below.
-- MaxPool is 2-D, single-output, with explicit nonnegative padding smaller than
+- MaxPool admits 1-D and 2-D inputs, is single-output, with explicit nonnegative padding smaller than
   each corresponding kernel dimension, no dilation other than one, floor or ceil
   sizing, and default storage order. Ceil sizing accepts explicit/absent pads and
   `auto_pad=NOTSET`; other automatic modes retain floor sizing only.
   Concat requires an explicit axis.
   Softmax uses opset 13's last-axis default, without the older flattening behavior.
-- AveragePool is 2-D with explicit padding, positive strides, floor output sizing,
-  and either include-padding or exclude-padding means. GlobalAveragePool reduces
-  all spatial dimensions of a rank-three-through-eight input to singleton dimensions.
-  Both use the bounded native lowering described below.
+- AveragePool admits 1-D and 2-D inputs with explicit padding, positive strides,
+  floor sizing and bounded ceil sizing with either padding-count mode. Partial
+  windows count only real samples and, when requested, the explicitly declared
+  padding under the release-pinned divisor rule below. GlobalAveragePool reduces all spatial dimensions of
+  a rank-three-through-eight input to singleton dimensions. Both use the bounded
+  native lowering described below.
 
 Unknown features refuse rather than being skipped or approximated. In particular,
-runtime or data-dependent shape inputs/computation, negative F32-data Slice strides,
+runtime or data-dependent shape inputs/computation,
 cubic or dynamic Resize and unsupported linear coordinate modes,
 other opsets/domains/dtypes, symbolic or zero-sized shapes, sparse data, external
 weight files, custom functions, training graphs and model activation are not
@@ -78,9 +82,151 @@ implemented by this profile. Initializers that are also graph inputs refuse rath
 than silently freezing an overridable weight. An unused initializer cannot be made
 executable merely by mentioning it in value-info metadata.
 
+## Static Boolean masks selecting F32 data
+
+The importer admits ONNX [Where-9/16](https://onnx.ai/onnx/operators/onnx__Where.html)
+under its opset-13/17/18 profiles when the condition is known at import
+time and both value branches are F32 tensors. This supports fixed feature masks
+and attention masks while the selected values remain runtime model data.
+
+The condition may be an embedded BOOL initializer, a BOOL TensorProto supplied
+by Constant, or a BOOL comparison result from the existing bounded static shape
+program. Raw BOOL bytes and packed or unpacked `int32_data` must contain exactly
+0 or 1, with the exact declared element count. Conflicting encodings, malformed
+values and overridable graph-input initializers refuse. Masks count toward the
+aggregate embedded-control quota and are removed from exported runtime weights
+when used only as controls.
+
+All three inputs participate in ONNX multidirectional broadcasting. Scalars and
+positive shapes through rank eight are admitted; a scalar condition selects an
+entire broadcast value branch. For example, a `[2,1]` mask containing true/false
+can select the first row from a runtime `[2,3]` tensor and fill the second row
+from a scalar F32 value. Incompatible dimensions, empty tensors, mixed data
+types and data-dependent conditions refuse. Runtime Boolean inputs and runtime
+comparison operators remain outside this profile.
+
+Selection lowers through the existing native Reshape, Slice and Concat kernels.
+The importer broadcasts the branches, groups adjacent output positions selecting
+the same branch, copies those runs and restores the declared output shape. This
+copies the selected sample bits, including negative zero and subnormals. A
+nonfinite value in an unselected runtime branch cannot contaminate a finite
+selected value through arithmetic masking. Embedded F32 constants remain
+finite-only, and existing RGB inference checks on nonfinite outputs remain in
+force.
+
+The complete helper graph, generated names, intermediate tensor sizes and mask
+scan work are bounded before expansion. Alternating masks can require many
+Slice nodes and refuse when the original node/tensor limits cannot contain the
+result. Broadcast-mask scanning is metered and cancellable; the importer borrows
+the admitted constant storage and does not allocate a full broadcast mask.
+Runtime copies and intermediate storage remain accounted by the existing native
+planner. The mask introduces no generated F32 parameters or new runtime opcode.
+Existing static INT64 Where and Expand/Tile encodings retain their behavior;
+the importer implementation fingerprint includes the new lowering.
+
+The `where_select` module in `onnx_attention_execution` exercises the real scalar
+and optimized executors, canonical graph and Safetensors reload, a composed
+causal-mask/Softmax/MatMul graph, every admitted mask encoding, rank-zero through
+rank-eight broadcasting, exact selected bits, malformed and unsupported inputs,
+resource boundaries and cancellation. Its execution result is recorded in the
+current implementation status and session handoff.
+
+## One-dimensional convolution and pooling
+
+Static F32 sequence tensors `[N,C,L]` now admit `Conv`, `MaxPool` and
+`AveragePool` under opsets 13, 17 and 18. The importer appends a unit spatial axis,
+runs the existing native spatial lowering on `[N,C,L,1]`, then restores the
+rank-three result. This permits temporal and sequence blocks inside an admitted
+model without adding an operator, foreign runtime or model wire format.
+
+| Operation | Admitted one-dimensional profile |
+|---|---|
+| Conv | F32 weights `[M,C/group,K]`, constant or runtime; optional `[M]` bias; groups, depthwise filters, stride and dilation. |
+| MaxPool | One value output, unit dilation, floor or ceil sizing; index outputs remain unsupported. |
+| AveragePool | Floor or ceil sizing with either padding-count mode; execution-only ceil padding never enters the divisor. |
+
+Spatial `kernel_shape`, `strides` and Conv `dilations` contain one integer;
+explicit `pads` contains `[before,after]`. `VALID`, `SAME_UPPER` and
+`SAME_LOWER` retain their existing static padding semantics. Automatic padding
+cannot be combined with explicit pads. MaxPool and AveragePool ceil sizing accept
+only explicit/absent pads or `auto_pad=NOTSET`. Pooling pads must remain smaller
+than the corresponding kernel. AveragePool dilations from later schemas remain
+unsupported. Invalid attributes, empty/dynamic
+dimensions and unsupported dtypes retain the ordinary typed import failures.
+
+Conv lowers to four native nodes (input and filter reshapes, Conv2d, output reshape);
+MaxPool uses three; AveragePool uses four and its two existing bounded parameters.
+All helpers, parameters, tensor sizes and work count against the original import
+allowances. The unit axis preserves the native kernels' arithmetic order. Average
+pooling still accumulates with separate F32 operations and divides once; it does
+not replace division with reciprocal filter weights or promise another backend's
+rounding behavior.
+
+Original ONNX bytes and original parameter names, shapes and bits remain intact.
+Existing two-dimensional graphs retain their canonical graph bytes; new conversions
+bind the updated source-derived importer identity. GlobalAveragePool already
+supports ranks three through eight and keeps its existing path. RGB detector
+packages still require the explicit `[1,3,H,W]` image input contract: support for
+internal one-dimensional layers does not add an audio input or audio detector.
+
+The `onnx_attention_execution one_dimensional` tests exercise actual scalar and
+optimized executors, canonical graph/Safetensors reload, an independent grouped
+convolution oracle, pooling boundaries, compatibility, limits and cancellation.
+Current execution evidence is recorded in `IMPLEMENTATION_STATUS.md`.
+
+## Opset 18 reductions, partitions, padding and resizing
+
+The explicit opset-18 profile uses the same closed operator allowlist and static
+F32 runtime. It supports the changed Mean/L2 and Split forms, axis-selective Pad,
+and spatial Resize with static axis and aspect-ratio controls.
+Unchanged operators retain their existing attribute, shape, dtype and budget checks.
+ONNX IR remains limited to versions 7–9. Selecting opset 18 does not admit a new
+operator, runtime integer/Boolean computation, dynamic shapes or model activation.
+
+| Operator selected by opset 18 | Admitted source form | Explicit boundary |
+| --- | --- | --- |
+| [ReduceMean-18](https://onnx.ai/onnx/operators/onnx__ReduceMean.html#reducemean-18) | Optional static INT64 axes input, `keepdims` and `noop_with_empty_axes` | The former `axes` attribute and runtime axes refuse. |
+| [ReduceL2-18](https://onnx.ai/onnx/operators/onnx__ReduceL2.html#reducel2-18) | The same input-axis controls, retaining separate F32 square, reduction and square root | Empty-axis no-op skips only the reduction; square and square root still execute. |
+| [Split-18](https://onnx.ai/onnx/operators/onnx__Split.html#split-18) | Static positive split lengths **or** `num_outputs` equal to the declared one-to-eight output count | Exactly one form is required; zero-sized outputs and dynamic partitions refuse. |
+| [Pad-18](https://onnx.ai/onnx/operators/onnx__Pad.html#pad-18) | Optional static INT64 axes select the dimensions for constant, edge or reflect padding and cropping. Negative axes and source axis order are honored. | Axes must be unique and in range. Pads contain one beginning and one ending value per selected axis. Ranks one through four are supported. |
+| [Resize-18](https://onnx.ai/onnx/operators/onnx__Resize.html#resize-18) | Existing nearest/linear spatial modes with ordered subset axes, static sizes or original F32 scales and `antialias=0`. Static sizes with explicit spatial axes also support `not_larger` (smallest requested ratio) and `not_smaller` (largest). Output extents round half up and sampling retains the common ratio. | Batch and channel extents stay fixed. Non-stretch policies require sizes and explicit height and/or width axes. Zero-sized results, duplicate or out-of-range axes and enabled antialiasing refuse. |
+
+Mean/L2 axes can come from an initializer, Constant or the existing bounded static
+shape program. Omitted or empty axes reduce all dimensions by default. With
+`noop_with_empty_axes=1`, Mean emits a bit-preserving Reshape when axes are empty;
+L2 emits Mul followed by Sqrt, with no generated parameters. For L2 this can turn
+negative zero into positive zero, underflow small inputs or overflow finite inputs.
+Replacing it with identity or absolute value would change the specified arithmetic.
+Nonempty axes still perform the requested reduction even when the no-op flag is set.
+
+`Split.num_outputs` uses ceiling-sized leading chunks and a smaller final chunk
+when necessary. For example, a length-ten axis split three ways yields lengths
+`[4, 4, 2]`. Every output must remain positive in this profile. Native Slice nodes
+preserve output order and exact input bits; no generated weights are required.
+
+The expansion uses the original aggregate node, tensor, embedded/generated byte,
+work and cancellation limits. The two-node L2 no-op is preflighted as a complete
+expansion. Existing opset-13/17 control forms remain distinct and retain their
+canonical native graph and parameter encodings. The original ONNX digest and the
+source-bound importer identity still travel with exported artifacts.
+
+The `opset18` cases in `onnx_attention_execution` exercise rank-zero-through-eight
+reductions against independent ordered arithmetic, exact legacy graph bytes,
+empty-axis bit/overflow behavior, even/uneven partitions, a pooled feature head
+through Split and MatMul, existing LayerNormalization/Where/Resize/Pad compatibility,
+ordered Pad/Resize axes, aspect-ratio rounding and sampling, schema refusals,
+resource boundaries and cancellation. Execution results are recorded
+in `IMPLEMENTATION_STATUS.md`; these bounded contracts do not qualify arbitrary
+models or trained detector accuracy.
+
+```sh
+cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir --test onnx_attention_execution opset18
+```
+
 ## Opset 17 and LayerNormalization
 
-The importer has an explicit opset-17 operator allowlist. Existing lowerers still
+The importer has an explicit opset-17 operator allowlist, also used by the
+version-specific opset-18 admission above. Existing lowerers still
 check every attribute, dtype, shape and numerical restriction. Schema changes
 that only add types do not broaden the admitted F32 data or bounded INT64/BOOL
 control profile. Existing valid opset-13 graphs keep their native graph encoding
@@ -566,9 +712,10 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir --test onnx_at
 ```
 
 ReduceMean accepts static positive F32 shapes from scalars through rank eight.
-Its `axes` attribute may contain distinct positive or negative axes. Omitted
-or empty axes means all dimensions, as in the opset-13 reference; the later
-input-axes and `noop_with_empty_axes` forms are not admitted. `keepdims`
+Under opsets 13/17 its `axes` attribute may contain distinct positive or negative axes.
+Omitted or empty axes means all dimensions; those source versions refuse the later
+input-axes and `noop_with_empty_axes` forms. Opset 18 uses the separate input-axis
+contract above. `keepdims`
 defaults to one; zero removes reduced dimensions. Duplicate axes, invalid
 attribute types, unsupported attributes and conflicting output shapes refuse.
 An explicitly empty INTS attribute is accepted both as an absent repeated-field
@@ -629,8 +776,9 @@ its second input; ReduceL2 takes the `axes` INTS attribute. Sum axes may come fr
 an initializer, Constant node or the existing bounded static shape programs.
 They remain compile-time controls, never runtime integer parameters. Runtime
 axes, non-vector or non-INT64 controls, duplicate/out-of-range axes and unsupported
-attributes refuse. Sum's older attribute-axes form and L2's later input-axes and
-`noop_with_empty_axes` forms refuse explicitly.
+attributes refuse. Sum's older attribute-axes form refuses explicitly. L2's later
+input-axes and `noop_with_empty_axes` forms refuse under opsets 13/17; the explicit
+opset-18 profile admits them with the distinct empty-axis arithmetic described above.
 
 Omitted or empty axes reduce all dimensions by default. ReduceSum also accepts
 the empty optional-input placeholder and `noop_with_empty_axes=1`. With omitted
@@ -680,54 +828,75 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir \
   --test-threads=1 --skip scalar_executor:: --skip optimized_executor::
 ```
 
-## Static constant padding and cropping
+## Static padding and cropping
 
 The importer admits [Pad-13](https://onnx.ai/onnx/operators/onnx__Pad.html#pad-13)
 for static F32 tensors of rank one through four, including padding or cropping
-batch and channel axes. `mode` must be absent or `"constant"`. The second input
-must be an embedded INT64 vector containing exactly twice the input rank in the
-order `[begin_axis_0, ..., begin_axis_n, end_axis_0, ..., end_axis_n]`.
+batch and channel axes. `mode` may be `"constant"` (the default), `"edge"` or
+`"reflect"`. The second input must be an embedded INT64 vector containing
+exactly twice the input rank in the order
+`[begin_axis_0, ..., begin_axis_n, end_axis_0, ..., end_axis_n]`.
 Initializers, Constant nodes and the bounded static shape programs below may
 supply this control; its existing eight-element ceiling remains unchanged.
+These modes are available in all admitted opsets (13, 17 and 18).
 
-Positive values add constant borders and negative values remove samples from
-the corresponding side. All cropping happens before padding, and every retained
+Positive values add borders and negative values remove samples from the
+corresponding side. All cropping happens before padding, and every retained
 axis must contain at least one source sample. An entirely cropped axis refuses
 with `Unsupported`, even when padding on the opposite side would make the final
-shape positive. For example, input `[1,2,3,4]`, pads `[-1,2]` and fill `9` produce
-`[2,3,4,9,9]`; pads `[2,-1]` produce `[9,9,1,2,3]`.
+shape positive. For input `[1,2,3,4]` and pads `[-1,2]`, constant fill `9`
+produces `[2,3,4,9,9]`, edge produces `[2,3,4,4,4]`, and reflect produces
+`[2,3,4,3,2]`.
 
-The optional third input is a finite embedded F32 **scalar**, not a length-one
-vector. An omitted input or empty optional input name selects positive zero;
-an empty tensor is not a scalar and refuses. Explicit negative zero and subnormal
-fill values retain their exact F32 bits. A fill also consumed as ordinary model
-data remains an exported parameter, while control-only values are removed from
-the runtime graph without changing the retained original ONNX bytes.
+Edge mode repeats the first or last retained sample and supports singleton axes.
+Reflect mode mirrors neighboring retained samples, excluding the boundary sample.
+Each positive reflection pad must be strictly smaller than the cropped axis
+extent; padding a singleton axis or reflecting farther than this bounded profile
+refuses with `Unsupported`. Cropping without positive reflection padding remains
+valid. This restriction matches the
+[ONNX reference implementation](https://github.com/onnx/onnx/blob/main/onnx/reference/ops/op_pad.py).
 
-Conversion emits at most one positive-stride Slice for cropping, followed by one
-Concat per padded axis with generated constant border tensors. A no-op Pad emits
-a Reshape; crop-only Pad needs no generated parameters. These existing native
-operators move data without floating-point arithmetic, so source sample bits are
-preserved. No frozen operator ID, runtime dependency or package format changes.
-Cropping first also keeps every intermediate tensor within the final output's
-size. Checked output and generated-parameter byte counts, node and tensor counts,
-shared work limits, cancellation and reserved helper names apply before and
-during expansion. Signed pad magnitude and shape overflow produce typed refusals.
+The optional third input must be a finite embedded F32 **scalar**, including in
+edge/reflect mode where its value does not affect the result. An omitted input
+or empty optional input name selects positive zero for constant mode; an empty
+tensor is not a scalar and refuses. Explicit negative-zero and subnormal fills
+retain their exact F32 bits. A fill also consumed as ordinary model data remains
+an exported parameter, while control-only values are removed from the runtime
+graph without changing the retained original ONNX bytes.
 
-Dynamic pads or fill, reflect/edge modes, scalar data, ranks above four, non-F32
-data, later-schema axes inputs and zero-sized retained axes are outside this
-profile. Malformed control rank/type/length, conflicting declared shapes and
-unsupported attributes also refuse conversion.
+Conversion emits at most one positive-stride Slice for cropping. Constant mode
+then uses one Concat per padded axis and generated border tensors, preserving
+the exact previously admitted graph bytes. Edge mode copies one boundary slice
+and doubles it with Concat, so graph growth is logarithmic in the pad count.
+Reflect mode selects neighboring samples with unit Slices and concatenates them
+in reverse order. Edge/reflect generate no weight tensors. A no-op Pad emits a
+Reshape; crop-only Pad needs no generated parameters.
 
-The `onnx_pad_execution` target exercises the production scalar executor before
-and after canonical Model IR and Safetensors export/reload. Literal mixed-sign
-examples and an independent output-to-input coordinate oracle cover all four
-ranks, default and explicit fills, negative zero, subnormals and a Pad-to-Conv
-block. Additional cases cover static shape controls, a scalar's simultaneous
-control/data use, helper-name collisions, crop-first resource bounds, exact
-quota boundaries and cancellation at every import checkpoint. The importer
-identity includes this lowering source. Native results and their scope are
-recorded in `IMPLEMENTATION_STATUS.md`.
+These existing native operators copy data without floating-point arithmetic,
+preserving runtime sample bits, including signed zero, subnormals, infinities
+and NaN payloads. Cropping first keeps intermediates within the final output
+size. Exact node/tensor/helper counts and output/parameter byte bounds are checked
+before expansion; shared work limits and cancellation apply throughout.
+Large reflection expansions can exceed the existing graph limits and refuse.
+Signed pad magnitude and shape overflow produce typed refusals. No frozen
+operator ID, runtime dependency, Model IR version or package format changes.
+
+Opset 18 additionally accepts a fourth static INT64 axes input. Each half of the
+pads vector follows the selected axes in declaration order. Opsets 13 and 17
+require all-axis pads. Dynamic controls, wrap mode, scalar data, ranks above four,
+non-F32 data and zero-sized retained axes remain outside this profile. Malformed control rank/type/length, conflicting declared shapes
+and unsupported attributes also refuse conversion.
+
+The `onnx_pad_execution` target exercises both production scalar and optimized
+executors before and after canonical Model IR and Safetensors export/reload.
+Literal examples and an independent output-to-input coordinate oracle cover
+all four ranks, mixed-sign crops/pads, default/explicit fills, exact runtime bits,
+large edge repetition and Pad-to-Conv composition. Additional cases cover
+static shape controls, simultaneous control/data uses, helper-name collisions,
+crop-first resource bounds, exact quotas and cancellation at every import
+checkpoint. Four graph digests captured from the original constant lowering
+guard compatibility. The importer identity includes this lowering source.
+Native results and their scope are recorded in `IMPLEMENTATION_STATUS.md`.
 
 ## Instance and grouped feature normalization
 
@@ -825,10 +994,11 @@ shape refuse conversion. Existing size, work and cancellation ceilings apply.
 
 Automatic MaxPool padding skips padded positions, including for entirely negative
 input, and admits only unit dilation and floor output sizing. Its explicit-padding
-profile also admits ceil sizing as described below. AveragePool keeps its explicit
-include/exclude-padding denominator and floor sizing. Both preserve the rule that every admitted pooling
-window contains a real sample. Existing grouped/dilated Conv, bias, parameter
-bits and scalar accumulation order remain intact.
+profile also admits ceil sizing as described below. Automatic AveragePool padding
+keeps its explicit include/exclude-padding denominator and floor sizing; its
+explicit-padding profile admits the bounded ceil cases below. Both preserve the
+rule that every admitted pooling window contains a real sample. Existing
+grouped/dilated Conv, bias, parameter bits and scalar accumulation order remain intact.
 
 The `onnx_padding_execution` target compares real native execution with an
 independent spatial oracle, then repeats execution after canonical graph and
@@ -841,21 +1011,47 @@ change. Test results and their scope are recorded in `IMPLEMENTATION_STATUS.md`.
 
 The importer admits [AveragePool-11](https://onnx.ai/onnx/operators/onnx__AveragePool.html#averagepool-11)
 and [GlobalAveragePool-1](https://onnx.ai/onnx/operators/onnx__GlobalAveragePool.html#globalaveragepool-1),
-the schemas selected by opset 13. This supports average downsampling and global
+the schemas selected by opsets 13, 17 and 18. This supports average downsampling and global
 context heads in an original convolutional graph, including a subsequent Flatten,
 Gemm or activation, through the existing native execution and packaging path.
 
-AveragePool requires static F32 `N,C,H,W` input and a positive two-element
-`kernel_shape`. `strides` defaults to `[1,1]`; `pads` defaults to four zeros in
-top, left, bottom, right order. Each explicit pad must be nonnegative and smaller
-than its corresponding kernel dimension. The padded extent must contain a kernel.
-Output dimensions use floor sizing, so these conditions guarantee that every
-admitted window contains a real input sample. `count_include_pad=0`, the default,
-divides each window's sum by its real sample count. Setting it to one divides by
-the full kernel area, including padded positions. Asymmetric padding and spatial
-strides apply independently. `auto_pad` can select the static automatic modes
-above; `ceil_mode` must be absent or zero. Ceil mode, dilation attributes from
-later AveragePool schemas and malformed attribute types explicitly refuse.
+AveragePool admits static F32 `N,C,H,W` input and a positive two-element
+`kernel_shape`, or the equivalent `N,C,W` one-dimensional profile above.
+`strides` defaults to one per spatial axis; `pads` defaults to zero and lists all
+beginning pads before all ending pads. Each declared pad must be nonnegative and
+smaller than its corresponding kernel dimension. Asymmetric padding and strides
+apply independently. `count_include_pad=0`, the default, divides each window's
+sum by its real sample count. Setting it to one also counts declared padding
+inside that window. Its divisor is the full kernel area for complete windows;
+partial ceil windows clip it to the original explicitly padded input.
+
+Absent or zero `ceil_mode` preserves floor sizing and requires the padded extent
+to contain a kernel. `ceil_mode=1` uses ceiling sizing, drops the final window if
+its anchor starts at or beyond the end of the real input, and admits a partial
+window even when the kernel is larger than the padded input by less than one
+stride. A zero-output dimension refuses. Every admitted window still contains
+a real sample, so its divisor is positive.
+
+Ceil sizing accepts explicit/absent pads and `auto_pad=NOTSET`. The importer
+extends only the trailing native convolution padding when a surviving ceil
+window reaches past the padded extent; it never moves the input or its first
+window. With `count_include_pad=0`, those extra positions are excluded from the
+mean. For example, a length-five input `[1,2,3,4,5]` with kernel four and stride
+three produces `[2.5,4.5]`: the windows contain `[1,2,3,4]` and `[4,5]`.
+
+With `count_include_pad=1`, partial ceil windows count declared padding but exclude
+the additional positions introduced solely to execute the partial window. The
+importer pins this divisor clipping rule to the
+[ONNX v1.23.2 reference implementation](https://github.com/onnx/onnx/blob/v1.23.2/onnx/reference/ops/op_pool_common.py).
+For an all-ones `[1,1,2,4]` input, kernel `[2,2]`, strides `[2,2]` and pads
+`[0,1,0,0]`, the output is `[0.5,1,1]`: declared left padding enters the first
+divisor, while the last window divides its two real values by two. The source
+pads and execution pads remain distinct in the lowering. This is a deliberate
+release-pinned rule, not a claim of equivalence with every upstream evaluator or
+mutable ONNX `main`; the native F32 reduction contract below still governs arithmetic.
+Automatic padding modes `VALID`, `SAME_UPPER` and `SAME_LOWER` keep floor sizing
+only. Other ceil values, dilation attributes from later AveragePool schemas and
+malformed attribute types explicitly refuse.
 
 GlobalAveragePool accepts rank three through eight in `N,C,D1,...` layout and
 has no attributes. It produces the same rank, batch count and channel count,
@@ -866,10 +1062,12 @@ output rank. No batch or channel values are mixed into a spatial mean.
 Both operations lower to a depthwise Conv2d with exactly one-valued weights,
 followed by Div. The native scalar numerical contract is a row-major F32 spatial
 sum from a zero accumulator, the convolution's existing zero-bias addition, then
-F32 division. A scalar denominator suffices for global pooling, unpadded windows
-and include-padding means. Exclude-padding means with nonzero pads use a static
-`[1,1,Hout,Wout]` denominator tensor, broadcast across batches and channels. Every
-denominator is a strictly positive integer represented exactly as F32. The importer
+F32 division. A scalar denominator suffices for global pooling, complete unpadded
+windows and include-padding means that need no extra execution padding.
+Exclude-padding means with declared pads and either mode with generated ceil
+tail pads use a static `[1,1,Hout,Wout]` denominator tensor,
+broadcast across batches and channels. Every denominator is a strictly positive
+integer represented exactly as F32. The importer
 does not replace division with reciprocal weights or widen accumulation: those
 changes can lose subnormal values, avoid an intermediate overflow, or alter
 rounding. Runtime nonfinite-result handling remains the ordinary native executor
@@ -898,12 +1096,22 @@ export and after the real canonical graph and Safetensors loaders reconstruct
 the model. Separate tests cover both padding denominators over 84 window profiles,
 ranks three through eight, subnormal preservation, F32 reduction order and
 intermediate overflow, exact cumulative quotas, name collisions, source identity,
-every pooling import cancellation checkpoint and native execution limits. These
-numerical checks do not establish trained detector quality or full package/CLI
-qualification. Run the focused suite with:
+every pooling import cancellation checkpoint and native execution limits.
+The `onnx_pooling_execution/ceil.rs` module adds hand-computed partial windows,
+204 independent coordinate profiles across both padding-count modes,
+one-dimensional shape restoration, unchanged floor graph bytes and weight
+payload bits, clipped include-padding tails, and the additional denominator's
+quota and cancellation checks. The `onnx_attention_execution::averagepool_ceil`
+tests also execute the included-padding profile in the scalar and optimized
+production executors, replay the artifacts, cover opsets 13/17/18 and a composed
+global-context/dense head, and enforce both execution budgets and cancellation.
+These numerical checks do not
+establish trained detector quality or full package/CLI qualification. Run the
+focused suite with:
 
 ```sh
 cargo test -p fss-model-ir --test onnx_pooling_execution
+cargo test -p fss-model-ir --test onnx_attention_execution averagepool_ceil
 ```
 
 ## Unfused inference batch normalization
@@ -996,13 +1204,15 @@ simplifier or adding integer execution to the frozen runtime IR.
 | [Slice-13](https://onnx.ai/onnx/operators/onnx__Slice.html#slice-13) | Select an INT64 vector with exact constant start/end/axis/step vectors. Positive and negative nonzero steps, negative indices, empty results and extreme end sentinels are supported; omitted axes select the vector's sole axis. |
 | [ConstantOfShape-9](https://onnx.ai/onnx/operators/onnx__ConstantOfShape.html#constantofshape-9) | Fill an INT64 scalar or vector using an explicit one-element INT64 tensor attribute and a constant shape vector. An empty shape produces a scalar; `[0]` produces an empty control. The absent attribute's F32 default and non-INT64 fills refuse. |
 | [Equal-13](https://onnx.ai/onnx/operators/onnx__Equal.html#equal-13) | Compare exact INT64 controls using scalar/vector multidirectional broadcasting and generate a typed BOOL control. Large integers retain all bits. |
-| [Where-9](https://onnx.ai/onnx/operators/onnx__Where.html#where-9) | Select between INT64 controls using a generated BOOL condition and three-way broadcasting. All operands must be valid compile-time controls, including an unselected branch. |
+| [Where-9](https://onnx.ai/onnx/operators/onnx__Where.html#where-9) | Select between INT64 controls using a generated or embedded BOOL condition and three-way broadcasting. All operands must be valid compile-time controls, including an unselected branch. |
 
 Every control remains rank zero or one and contains at most eight values. A scalar
 and a length-one vector remain distinct. No runtime tensor values are read, no
 floating-point conversion rounds large integers, and no runtime integer/Boolean
 graph or output is emitted. BOOL value-info witnesses must match the computed
-condition exactly; BOOL graph inputs, outputs and initializers remain unsupported.
+condition exactly; runtime BOOL graph inputs and outputs remain unsupported.
+Embedded BOOL masks are admitted under the separate static-mask profile above;
+using one in a shape program still requires this scalar/vector, eight-value bound.
 Dynamic controls, symbolic dimensions, mixed dtypes,
 rank-two integer controls, unsupported attributes and out-of-range indices refuse.
 Reshape, Slice, Split, Resize, Pad, Expand and Tile enforce their own admission
@@ -1060,7 +1270,8 @@ defaults to zero and may be negative. An embedded INT64 vector supplies positive
 partition lengths that must sum exactly to the input's selected dimension. With
 that optional input omitted, or an empty optional input name, the dimension must
 divide exactly into equal parts. Zero-sized outputs, dynamic lengths, the older
-`split` attribute and the later `num_outputs` attribute refuse.
+`split` attribute and, under opsets 13/17, the later `num_outputs` attribute refuse.
+Opset 18 has the separate explicit-partition/`num_outputs` contract above.
 
 Each output lowers to a native Slice over the original input. Output declaration
 order and F32 bits, including signed zero and subnormals, are preserved; no runtime
@@ -1119,7 +1330,8 @@ fixtures establish conversion and execution behavior, not trained detector quali
 The importer admits static [Resize-13](https://onnx.ai/onnx/operators/onnx__Resize.html#resize-13)
 for NCHW rank-four tensors, preserving batch/channel sizes while enlarging or shrinking
 the spatial axes. Exactly one nonempty embedded F32 `scales` vector or INT64 `sizes`
-vector supplies four values. Spatial scales must be finite and positive, at most 64,
+vector supplies four values in the all-axis form. Resize-18 with explicit axes
+takes one value per selected axis in source order. Spatial scales must be finite and positive, at most 64,
 and produce positive output dimensions; sizes must be positive and enlarge neither
 axis by more than 64. Fractional factors, downsampling and opposite resize directions
 on the two axes are supported. An omitted ROI or empty F32 ROI is accepted; nonempty
@@ -1130,7 +1342,11 @@ Two precise coordinate profiles are admitted: `asymmetric` with nearest mode `fl
 and `half_pixel` with `round_prefer_floor` (the opset-13 defaults). The source F32 scale
 is retained exactly: output length is `floor(input_length * scale)`, and coordinates
 use that original scale, not a ratio reconstructed from the rounded output length.
-For a sizes control, coordinates instead use the exact ratio `output_length / input_length`.
+For a stretch sizes control, coordinates use the exact ratio `output_length / input_length`.
+Resize-18 spatial aspect policies retain the selected common ratio when rounding each
+output extent. For example, scaling width three by 3/2 gives width five and uses
+3/2 for asymmetric and half-pixel coordinates. Align-corners interpolation uses the
+rounded output extent for its endpoint mapping.
 Checked integer rational arithmetic applies the coordinate transform and nearest
 rounding without losing ties. `asymmetric/floor` selects `floor(x / scale)`;
 `half_pixel/round_prefer_floor` rounds `(x + 0.5) / scale - 0.5` to the nearest integer,
@@ -1270,8 +1486,11 @@ all source names, including later source values.
 value must still be one of the four Resize-13 enum values and have the proper type.
 Finite `cubic_coeff_a` and `extrapolation_value` attributes are validated but unused.
 Cubic interpolation, nonempty ROI, `exclude_outside=1`, crop/extrapolation modes,
-`tf_half_pixel_for_nn`, later-opset antialias/axes attributes and unknown attributes
-remain explicit refusals. No native operator ID, canonical graph version, production
+`tf_half_pixel_for_nn`, enabled antialiasing and unknown attributes remain explicit
+refusals. Opsets 13 and 17 also reject the later antialias, axes and aspect
+attributes. Opset 18 accepts ordered subset axes and the bounded spatial size
+policies specified in the opset table above.
+No native operator ID, canonical graph version, production
 runtime dependency or model-activation authority changes. The new lowering/planner
 sources participate in the source-bound importer identity; original ONNX bytes remain
 intact.
@@ -1307,6 +1526,22 @@ rustc +nightly-2026-08-31 --edition 2024 --test \
 /tmp/fss-linear-resize-coordinates
 ```
 
+## Native layout selection
+
+The scalar executor reads Slice and Transpose samples directly from the original
+validated tensor view. It respects byte offsets, actual element strides and
+zero-stride broadcast axes, and decodes the native-endian F32 storage bytes
+without numerical arithmetic. Strided and offset views therefore have the same
+logical output and exact sample bits as contiguous inputs.
+
+Selection no longer materializes a temporary copy of the entire logical input.
+This removes repeated full-input scans from the bounded Slice expansions used
+by reverse slicing, Gather, padding and Resize. Output buffers, declared
+execution work and byte accounting, the existing logical-input size ceiling,
+and cancellation checkpoints remain unchanged. Concat keeps its existing
+implementation. This is a storage-access improvement with unchanged operator
+semantics, graph formats and runtime dependencies.
+
 ## Static tensor controls and detector heads
 
 The importer lowers [Reshape-13](https://onnx.ai/onnx/operators/onnx__Reshape.html#reshape-13),
@@ -1319,13 +1554,15 @@ are supported. Source-order checking, declared type/shape witnesses and the exis
 native graph validator all remain in force.
 
 [Constant-13](https://onnx.ai/onnx/operators/onnx__Constant.html#constant-13) admits
-embedded finite F32 and INT64 tensors, including its scalar/list attribute forms.
+embedded finite F32 and INT64 tensors, including their scalar/list attribute forms,
+and embedded BOOL tensors through the `value` TensorProto attribute.
 The output name defines the graph value; a name inside a TensorProto attribute is
 metadata. F32 data constants keep their exact bits, including signed zero and
 subnormals, and can be returned directly as a model output. The existing native
 requirement for at least one computation node still applies, so a graph made only
 of constants refuses. INT64 constants can only serve the admitted static controls;
-using one as arithmetic data or a model output refuses.
+using one as arithmetic data or a model output refuses. BOOL constants serve
+static Where masks or the bounded shape-selection program, not runtime Boolean data.
 
 Reshape supports a zero entry copying the corresponding input dimension, one inferred
 `-1` dimension, and an empty shape vector producing a scalar when the input has one
@@ -1336,11 +1573,33 @@ axes refuse. Opset 13 has no Reshape `allowzero` attribute; opset 17 admits only
 the explicitly requested integer value zero. Literal-zero mode still refuses.
 
 Slice accepts optional axes and steps, including empty optional input-name slots.
-It normalizes negative axes and endpoints, clamps endpoints to the static dimension,
-and supports positive strides up to `i64::MAX`. Negative strides and empty runtime
-results explicitly refuse. There is no reverse-slice approximation or dynamic
-shape execution. An empty INT64 vector is valid control data for scalar Reshape;
-zero-sized runtime tensors remain unsupported.
+It normalizes negative axes and endpoints and supports both positive and negative
+nonzero strides, including `i64::MIN` and `i64::MAX`. Positive starts/ends clamp
+to `[0, dimension]`; reverse starts clamp to `[0, dimension-1]` and reverse ends
+to `[-1, dimension-1]`, after adding the dimension to negative source endpoints.
+For a complete reverse, use an end of `i64::MIN`: a literal `-1` instead denotes
+the final element's index and can produce an empty selection. Empty runtime
+results still refuse.
+
+Negative strides lower to one positive Slice selecting the same samples in
+ascending order, followed by unit Slices and Concat for each axis that needs
+reversal. Mixed positive/negative strides and unsorted axes retain ONNX order.
+Singleton selections need no reversal, including an `i64::MIN` step. The exact
+expansion is `1 + sum(selected_axis_length + 1)` over reversed axes with more
+than one selected sample. Node, tensor and reserved-name bounds are checked
+before creating those helpers; large reversals may refuse with `Limit`.
+Preselection keeps intermediates at most as large as the selected tensor.
+These native copies preserve runtime sample bits without generated weights.
+Previously admitted positive-only Slice graph bytes and import-work charges
+remain unchanged. This is static shape conversion; runtime shape execution
+remains unsupported.
+
+Six reverse-slicing regressions in `onnx_structure_execution` cover literal
+mixed-axis results, all ranks one through eight, canonical export/reload,
+signed zero/subnormals/infinities/NaN payloads, an independent 1,620-case index
+walk across extreme bounds, exact resource limits, helper-name collisions and
+every import cancellation checkpoint. An empty INT64 vector remains valid
+control data for scalar Reshape; zero-sized runtime tensors remain unsupported.
 
 All embedded controls consume the same aggregate parameter-byte allowance as actual
 F32 weights, even when compilation removes them. Control names also consume tensor

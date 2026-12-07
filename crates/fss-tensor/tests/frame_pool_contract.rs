@@ -26,7 +26,7 @@ use std::time::Instant;
 use fss_core::media_kernel::{DecodeSourceSpan, DecodedFrameLineage, H264_CONTRACT, MediaKernelId};
 use fss_core::{ContentDigest, DigestAlgorithm, Generation};
 use fss_tensor::accounting::{BufferAccountingPolicy, BufferClass, BufferOwnerId};
-use fss_tensor::frame_pool::{
+use fss_tensor::frame_pool::generation_pool::{
     FramePoolError, FramePoolPolicy, FramePoolRecoveryGuidance, FramePoolState, FramePublishSpec,
     FrameSlotState, GenerationFramePool, PixelLayout,
 };

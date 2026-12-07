@@ -45,6 +45,8 @@ pub mod quantization;
 pub mod quotas;
 /// CPU thermal/pressure-aware model scheduler with hard floors (FSS-150).
 pub mod scheduler;
+/// Deterministic alignment-aware scratch arena & buffer-reuse planner (FSS-140).
+pub mod scratch_planner;
 pub mod shape_inference;
 /// Deterministic `SLO-DETECT-001` first-event-hypothesis cascade qualification & `GATE-060` verifier (`fss-x4a.30.59`).
 pub mod slo_detect_001;
@@ -122,6 +124,12 @@ pub use scheduler::{
     MAX_SCHEDULER_REASON_BYTES, MAX_SCHEDULER_THREADS, MODEL_SCHEDULER_RECEIPT_DOMAIN,
     ModelJobSpec, ModelScheduler, RecoveryGuidance, SchedulerDecisionReceipt, SchedulerError,
     TelemetryHealth, TerminalOutcome, ThermalBand, ThermalThresholds,
+};
+pub use scratch_planner::{
+    DEFAULT_SCRATCH_ALIGNMENT, MAX_SCRATCH_ALIGNMENT, MAX_SCRATCH_ARENA_BYTES,
+    MAX_SCRATCH_PLAN_WIRE_BYTES, SCRATCH_ARENA_PLAN_DOMAIN, SCRATCH_PLAN_WIRE_MAGIC,
+    SCRATCH_PLAN_WIRE_VERSION, ScratchArenaPlan, ScratchPlanBudget, ScratchPlanError,
+    ScratchPlanGuidance, ScratchSlotAssignment,
 };
 pub use shape_inference::{broadcast_shapes, infer_operator_outputs};
 pub use validator::{GraphValidator, ProducerId, order_independent_num_elements};

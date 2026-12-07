@@ -20,6 +20,7 @@ use fss_publication::custody_audit::{
 };
 use fss_reference::agent_orient::{
     DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits,
+    read_deployment_cancellable,
 };
 use fss_reference::reference_deployment::RELATIVE_PATH_OBJECTS;
 
@@ -204,8 +205,8 @@ fn checkpoint(cancelled: &(impl Fn() -> bool + Sync)) -> Result<(), CustodyRevie
 /// must apply their local metadata authorization before entering this adapter. The principal
 /// label alone is not authentication, and this is not a multi-tenant projection boundary.
 /// No historical support branch is silently substituted for this current publication root.
-/// The additional reader uses the existing `OrientLimits`; cancellation brackets that reader
-/// and is checked at every custody I/O boundary. Blocking filesystem calls are not preempted.
+/// The additional reader uses the existing `OrientLimits` and the same cancellation probe
+/// throughout authority reconstruction and each custody I/O boundary. Blocking calls are not preempted.
 pub fn check_event(
     root: &Path,
     before: &DeploymentSnapshot,
@@ -219,7 +220,7 @@ pub fn check_event(
         event_id,
         limits,
         &HostSpoolIo,
-        || crate::orient_cmd::read_orientation_snapshot(root, &OrientLimits::default()),
+        || read_deployment_cancellable(root, &OrientLimits::default(), cancelled),
         cancelled,
     )
 }
@@ -244,7 +245,7 @@ pub(crate) fn check_event_at(
         event_id,
         limits,
         &HostSpoolIo,
-        || scope.recheck(root),
+        || scope.recheck(root, cancelled),
         cancelled,
     )
 }
@@ -271,8 +272,9 @@ fn check_with(
     )
     .map_err(CustodyReviewError::Audit)?;
     checkpoint(cancelled)?;
-    let after = recheck().map_err(|_| CustodyReviewError::RecheckFailed)?;
+    let after = recheck();
     checkpoint(cancelled)?;
+    let after = after.map_err(|_| CustodyReviewError::RecheckFailed)?;
     let after_basis = binding(&after, event_id).map_err(|error| match error {
         CustodyReviewError::ContextBound => error,
         _ => CustodyReviewError::BasisChanged,

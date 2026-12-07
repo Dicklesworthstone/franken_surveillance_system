@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/release_qualify.sh <release-preflight|build|verify|package|all>
+Usage: scripts/release_qualify.sh <release-preflight|build|verify|package|publish|reconcile|verify-remote|all> [args...]
 
 Environment:
   FSS_RELEASE_VERSION   exact version label (default: workspace package version)
@@ -160,6 +160,7 @@ receipt = {
     "sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "sourceDateEpoch": int(os.environ["SOURCE_DATE_EPOCH"]),
     "cargoLockSha256": digest("Cargo.lock"),
+    "repositoryManifestSha256": manifest_root.split(":", 1)[1],
     "repositoryManifestBaseSha256": digest("MANIFEST.sha256"),
     "repositoryManifestDeltaSha256": digest("MANIFEST.delta.sha256"),
     "repositoryManifestEffectiveRoot": manifest_root,
@@ -195,6 +196,21 @@ package_release() {
     --source-commit "$(git rev-parse HEAD)"
 }
 
+publish_release() {
+  shift
+  exec python3 scripts/release_publication.py publish "$@"
+}
+
+reconcile_release() {
+  shift
+  exec python3 scripts/release_publication.py reconcile "$@"
+}
+
+verify_remote_release() {
+  shift
+  exec python3 scripts/release_publication.py verify "$@"
+}
+
 run_all() {
   release_preflight
   build_release
@@ -207,6 +223,9 @@ case "${1:-}" in
   build) build_release ;;
   verify) verify_release ;;
   package) package_release ;;
+  publish) publish_release "$@" ;;
+  reconcile) reconcile_release "$@" ;;
+  verify-remote) verify_remote_release "$@" ;;
   all) run_all ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;

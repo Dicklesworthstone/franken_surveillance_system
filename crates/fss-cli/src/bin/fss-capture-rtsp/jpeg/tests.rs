@@ -412,7 +412,7 @@ fn jpeg_invalid_routes_permissions_limits_and_option_forms_refuse_before_effects
         ("--peer", "224.0.0.1:554"),
         ("--generation", "0"),
         ("--ingress", "0"),
-        ("--ssrc", "0"),
+        ("--ssrc", "4294967296"),
         ("--rtp-channel", "255"),
         ("--read-bytes", "4097"),
         ("--max-datagrams", "65537"),
@@ -955,3 +955,6 @@ fn jpeg_replay_missing_source_never_creates_an_empty_archive_or_uses_network() -
     contains_field(terminal, "coverage_asserted", "false");
     Ok(())
 }
+
+#[path = "tests/ssrc.rs"]
+mod ssrc;

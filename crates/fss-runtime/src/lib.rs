@@ -25,9 +25,15 @@
 //! control (virtual time) composes through asupersync's lab modules and is
 //! not re-implemented here.
 
+/// Structured Asupersync 0.5.0 region runner, scoped non-detached workers, and `Cx` boundaries.
+pub mod asupersync_ops;
 pub mod authority;
+/// Bounded deterministic scalar BOCPD regime monitor for advisory adaptation (`DOC-049`).
+pub mod bocpd_regime;
 pub mod budget;
 pub mod cancellation;
+/// Versioned configuration generations, dry-run migrations, rollback, owner-authorized device enrollment, capability grant/revocation, and zero-secret generated examples (`DOC-018`).
+pub mod config_lifecycle;
 /// Native blocking-pool handoff with an explicit completion drain.
 pub mod drained_blocking;
 pub mod effect;
@@ -51,5 +57,11 @@ pub mod slo_agent_obligation_001;
 /// deterministic reference suites).
 #[cfg(any(feature = "lab-oracle", test))]
 pub mod lab;
+/// Seven-zone network isolation, capability/generation destination allowlists, anti-SSRF DNS pinning, and compromise containment (`DOC-007`).
+pub mod network_zone;
 pub mod obligation;
+/// Privacy-safe tracing, append-only hash-chained audit, multidimensional health telemetry, and bounded metrics (`DOC-044`).
+pub mod observability;
+/// Typed semantic subject fabric with separate packet, authority, and reasoning service classes (`DOC-050`).
+pub mod semantic_subject;
 pub mod tcp_ingress;

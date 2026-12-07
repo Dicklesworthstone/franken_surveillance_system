@@ -69,6 +69,23 @@ Each input file is limited to 16 MiB and must be a regular file; each row is lim
 bytes. The library's clip, truth-event, candidate, interval, and identifier limits still apply.
 Inputs are treated as immutable snapshots, not streams. The adapter adds no dependencies.
 
+## Evaluate a threshold chosen before scoring
+
+Both modes accept `--fixed-threshold-ppm` with an inclusive integer score from 0 to
+1,000,000. For held-out data, choose the threshold on a separate development set and record
+it before inspecting the holdout. The optional `fixed_operating_point` reports true positives,
+false positives, missed observable events, precision, recall, time to detect, and whether the
+actual false-alert count met the declared budget. The denominator is observed clip time.
+Simultaneous views of one property contribute separately, so this exposure measures
+clip-nanoseconds and cannot by itself establish a rate per property-day.
+
+For the synthetic example above, `--fixed-threshold-ppm 500000` includes the false positive
+at exactly 500,000 and reports `over_budget`. At 500,001 it is excluded. A threshold above all
+scored candidates counts every observable event as missed. Zero observed time produces
+`no_observed_time`. The fixed point carries its own digest binding the full evaluation
+report, the exact requested threshold, and its results. The existing budget-selected
+`operating_point` remains available for descriptive analysis.
+
 ## Interchange report and authority boundary
 
 The JSON schema is `fss.evaluation.cli.v1`. Reports retain pipeline/model/policy generation
@@ -97,6 +114,77 @@ Success exits 0 and writes a report to stdout. Input, validation, and scoring fa
 leave stdout empty, and write a single `fss.evaluation.cli_error.v1` diagnostic to stderr with
 an error code, an optional source line, and `effect_started: false`. Diagnostics omit source
 rows and local file paths. Output-write failure exits 1. `--help` alone prints usage and exits 0.
+
+## Evaluate a property-held-out split
+
+For the declared-label and candidate workflow, record the split inventory and the chosen
+threshold before inspecting holdout labels. Pass the manifest alongside the existing
+arguments:
+
+```sh
+fss-evaluate --labels holdout-labels.tsv --candidates holdout-candidates.tsv \
+  --pipeline-generation pipeline-1 --model-generation model-1 --policy-generation policy-1 \
+  --max-false-alerts 1 --per-observed-ns 86400000000000 \
+  --holdout-manifest split.tsv --fixed-threshold-ppm 800000
+```
+
+The first line of the manifest is `fss-evaluation-holdout.v1`. Supply one
+`threshold_ppm<TAB>PPM` row. Each remaining data row has six tab-separated fields:
+
+```text
+clip  PARTITION  CLIP_ID  PROPERTY_ID  SESSION_ID  SOURCE_RECORDING_SHA256
+```
+
+Use `training`, `calibration` or `holdout` for the partition. Include all known training
+clips and at least one clip each for calibration and holdout. Each partition admits up
+to 4,096 clips. Use stable opaque IDs for clips, properties and globally distinct capture
+sessions. Use the lowercase `sha256:` digest of the source recording from which the clip
+was cut. Excerpts of the same recording share its digest. A clip may appear only once,
+each session must belong to one property, and no property, session or recording may
+span partitions. Label rows must cover exactly the holdout clip inventory, including
+negative clips. Candidate rows must belong to labeled clips.
+
+The evaluator refuses a differing fixed threshold or requests for score calibration or
+conformal fitting on the holdout. The `holdout` result binds the evaluation digest to the
+canonical complete split manifest and its declared threshold. Row reordering preserves
+the binding. Raw property, session and recording identifiers are omitted from the receipt.
+Use the **fixed operating point** for the prespecified threshold. The pooled curve and
+budget-selected operating point are descriptive measurements of the evaluated split.
+
+The check establishes consistency among supplied declarations. It cannot verify the
+completeness of a model's training history, the timestamps of threshold selection, or
+the identity of differently encoded recordings. The manifest reader never opens footage.
+[Working synthetic manifest](../fixtures/evaluation/cli-smoke/holdout.tsv).
+
+## Compare two model generations on held-out clips
+
+Pass `--baseline-candidates` and `--baseline-model-generation` alongside the challenger
+candidates, holdout manifest and fixed threshold. Both models use the same labels, clip
+exposure, matching tolerances, pipeline generation and false-alert policy. For example,
+from the repository root:
+
+```sh
+fixture=fixtures/evaluation/cli-smoke
+fss-evaluate --labels "$fixture/class-labels.tsv" --candidates "$fixture/class-candidates.tsv" \
+  --pipeline-generation synthetic-pipeline --model-generation challenger --policy-generation fixed \
+  --max-false-alerts 0 --per-observed-ns 1000 --fixed-threshold-ppm 800000 \
+  --holdout-manifest "$fixture/comparison-holdout.tsv" \
+  --baseline-candidates "$fixture/comparison-baseline.tsv" --baseline-model-generation prior
+```
+
+The `model_comparison` contains both fixed operating points, including precision, recall,
+timing and false-alert budget status. Gained and lost events are paired by labeled truth
+identity. An event wholly inside a coverage gap stays unobservable for both models.
+Candidate IDs are local to each input. The comparison digest binds the manifest and both
+fixed operating points in baseline/challenger order. This example uses synthetic data.
+
+The same command emits a `property_comparison` in property-ID order. Each row scores all
+of that property's held-out clips under the shared threshold and false-alert budget. Rows
+retain negative-only clips and use the observed time after merging coverage gaps. A property
+with zero observed time reports `no_observed_time`. In the example above, changing the budget
+to `--max-false-alerts 1 --per-observed-ns 600` lets the challenger pass the pooled budget
+(three false alerts in 1,900 observed ns), while west exceeds it (two in 1,000 observed ns).
+The property receipt binds the manifest, both full reports and each pair of property results.
 
 ## Evaluate retained native package tracks
 

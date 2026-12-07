@@ -13,14 +13,14 @@
 use std::fmt;
 
 use fss_core::region::ContextAuthority;
-use fss_core::{CaptureInterval, ContentDigest, DigestAlgorithm, ObjectId};
+use fss_core::{CaptureInterval, ContentDigest, DigestAlgorithm};
 
-use crate::deletion::DeletionIndex;
 use crate::evidence_export::{
-    CAP_EXPORT_COMMIT, CAP_EXPORT_PREPARE, EXPORT_OBJECT_PREFIX, EventExportRecord, ExportError,
-    FAMILY_EVIDENCE_EXPORT, MAX_EXPORT_RECORD_BYTES, MAX_RECIPIENT_BYTES, read_export,
+    CAP_EXPORT_COMMIT, CAP_EXPORT_PREPARE, EventExportRecord, ExportError, MAX_EXPORT_RECORD_BYTES,
+    MAX_RECIPIENT_BYTES, read_export,
 };
-use crate::{ReferenceDeployment, ReplayCx};
+use crate::ingest::FileIngestError;
+use crate::{ReplayCx, RetainedSource};
 
 /// Fixed envelope magic; incompatible layouts require a different version.
 pub const PACKAGE_MAGIC: [u8; 8] = *b"FSSXPK01";
@@ -194,7 +194,27 @@ impl std::error::Error for PackageError {
 }
 impl From<ExportError> for PackageError {
     fn from(error: ExportError) -> Self {
-        Self::Export(error)
+        match error {
+            ExportError::Deleted => Self::Deleted,
+            ExportError::DeletionHistory => Self::AuthorityChanged,
+            other => Self::Export(other),
+        }
+    }
+}
+
+impl From<crate::deletion::DeletionError> for PackageError {
+    fn from(error: crate::deletion::DeletionError) -> Self {
+        match error {
+            crate::deletion::DeletionError::Cancelled { .. } => Self::Cancelled,
+            _ => Self::AuthorityChanged,
+        }
+    }
+}
+
+fn read_error(error: FileIngestError) -> PackageError {
+    match error {
+        FileIngestError::CancellationRequested { .. } => PackageError::Cancelled,
+        _ => PackageError::AuthorityChanged,
     }
 }
 
@@ -284,10 +304,11 @@ pub fn verify_package(
 /// The original approving principal needs BOTH export capabilities. Preparing a new export is
 /// a separate operation: a preview-only or merely staged root is refused. Finite-deadline
 /// delegation is refused because this synchronous reference has no independent clock owner.
-/// Opening the deployment is the caller's responsibility and can have its existing recovery
-/// effects; this function does not claim that `ReferenceDeployment::open` is read-only.
+/// Both native and sealed immutable retained-source owners use the same canonical record and
+/// custody checks. An immutable caller must withhold the result until the owner's final
+/// snapshot and payload revalidation succeeds under the same nonrenewing read allowance.
 pub fn prepare_package(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     export_root: ContentDigest,
     scope: &PackageScope,
     authority: &ContextAuthority,
@@ -309,48 +330,15 @@ pub fn prepare_package(
     }
     cx.checkpoint("export_package:read")
         .map_err(|_| PackageError::Cancelled)?;
-    deployment
-        .ledger()
-        .verify_durable_head()
-        .map_err(|_| PackageError::AuthorityChanged)?;
-    let deleted = DeletionIndex::read(deployment).map_err(|_| PackageError::AuthorityChanged)?;
-    if deleted.object(export_root).is_some() {
-        return Err(PackageError::Deleted);
-    }
+    deployment.verify_read_head().map_err(read_error)?;
     let (record, _) = read_export(deployment, export_root, authority, cx)?;
-    if deleted.object(record.digest()).is_some() {
-        return Err(PackageError::Deleted);
-    }
     if authority.principal != record.principal() || record.site() != deployment.site_lineage() {
         return Err(PackageError::Unauthorized);
-    }
-    let hex: String = record
-        .digest()
-        .bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let object = ObjectId::parse(format!("{EXPORT_OBJECT_PREFIX}{hex}"))
-        .map_err(|_| PackageError::AuthorityChanged)?;
-    let current = deployment
-        .ledger()
-        .current()
-        .objects
-        .get(&object)
-        .ok_or(PackageError::AuthorityChanged)?;
-    if current.family != FAMILY_EVIDENCE_EXPORT
-        || current.generation != 1
-        || current.payload_digest != export_root
-    {
-        return Err(PackageError::AuthorityChanged);
     }
     scope.admits(&record)?;
     let bytes = encode_record(&record)?;
     let verified = verify_package(&bytes, export_root, scope)?;
-    deployment
-        .ledger()
-        .verify_durable_head()
-        .map_err(|_| PackageError::AuthorityChanged)?;
+    deployment.verify_read_head().map_err(read_error)?;
     cx.checkpoint("export_package:ready")
         .map_err(|_| PackageError::Cancelled)?;
     Ok(PreparedPackage { bytes, verified })

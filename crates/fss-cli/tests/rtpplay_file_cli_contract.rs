@@ -12,6 +12,9 @@ use std::process::{Command, Output};
 
 use fss_core::ContentDigest;
 
+#[path = "../../fss-reference/tests/rtpdump_support/mod.rs"]
+mod rtpdump_support;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// Committed rtpdump fixtures (tests/fixtures/media/rtp), SSRC 0x11223344, payload type 96.
@@ -237,5 +240,58 @@ fn capabilities_report_rtpplay_file_import_as_implemented() -> TestResult {
         .ok_or("implemented list")?;
     assert!(implemented.contains("\"file_import_custody:annexb,hevc,mjpeg,rtpplay\""));
     assert!(!text.contains("file_import_custody_rtpplay"));
+    Ok(())
+}
+
+#[test]
+fn import_and_cold_inspection_agree_on_fragment_retirement() -> TestResult {
+    let dir = directory("retired-fragments")?;
+    let root = dir.join("deployment");
+    let source = dir.join("fragments.rtp");
+    let mut bytes = rtpdump_support::header();
+    let put = |bytes: &mut Vec<u8>, seq: u16, payload: &[u8]| -> TestResult {
+        let wire = rtpdump_support::rtp_full(seq, false, 90_000, SSRC.parse()?, payload);
+        rtpdump_support::record(bytes, &wire, wire.len().try_into()?, u32::from(seq));
+        Ok(())
+    };
+    put(&mut bytes, 0, &[9, 0xf0])?;
+    let nals = rtpdump_support::nals();
+    put(&mut bytes, 1, nals[0])?;
+    put(&mut bytes, 2, nals[1])?;
+    // Each new FU start interrupts the preceding chain. EOF retires the last.
+    for seq in 3..=36 {
+        put(&mut bytes, seq, &[0x7c, 0x81, 42])?;
+    }
+    fs::write(&source, bytes)?;
+    let imported = import(&root, &source, &BINDING)?;
+    success(&imported);
+    fs::remove_file(&source)?;
+    let source_root = field(&imported, "import_root")?;
+    let inspect = |offset: &str| {
+        Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"))
+            .arg("inspect")
+            .arg("--root")
+            .arg(&root)
+            .args(["--site", "site:rtpplay-cli-test", "--source-root", &source_root])
+            .args(["--fragment-offset", offset])
+            .output()
+    };
+    let page = inspect("0")?;
+    success(&page);
+    for output in [&imported, &page] {
+        assert_eq!(field(output, "container_end")?, "ended");
+        assert_eq!(field(output, "retired_fragment_chains")?, "34");
+        assert_eq!(field(output, "retired_fragment_packets")?, "34");
+        assert_eq!(field(output, "retired_fragment_nal_bytes")?, "68");
+    }
+    assert_eq!(field(&page, "next_fragment_offset")?, "32");
+    let text = std::str::from_utf8(&page.stdout)?;
+    assert_eq!(text.lines().filter(|l| l.starts_with("retired_chain=")).count(), 32);
+    let last = inspect("32")?;
+    success(&last);
+    let text = std::str::from_utf8(&last.stdout)?;
+    assert_eq!(text.lines().filter(|l| l.starts_with("retired_chain=")).count(), 2);
+    assert!(text.contains("reason=EndOfInput first_sequence=36 last_sequence=36"));
+    assert!(!text.contains("next_fragment_offset="));
     Ok(())
 }

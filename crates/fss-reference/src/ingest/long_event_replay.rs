@@ -26,8 +26,10 @@ use super::recorded_decode::{
 };
 use super::recorded_watch::{WatchError, WatchStatus};
 use super::{FileIngestError, RetainedFileImport};
+#[cfg(test)]
+use crate::ReferenceDeployment;
 use crate::retained_source::{RetainedSource, verify_event_lineage};
-use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
+use crate::{ReferenceError, ReplayCx};
 
 mod dwell;
 mod watch;
@@ -187,6 +189,7 @@ source_error!(fss_object::SpoolError);
 
 /// Retained owner configuration, distinct from replay execution authority.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum LongEventReplayRecipe {
     /// Whole-recording image-zone entry recipe. Codec/read safety ceilings were not all retained
     /// by this historical format; those are current caller bounds, explicitly marked by the type.
@@ -570,10 +573,12 @@ fn load(
         return Err(LongEventReplayError::UnsupportedProfile);
     }
     // The shared canonical reader independently binds the complete committed lineage, exact
-    // event manifest and revision witness. Reserve its selected root/payload rereads before
-    // entering it; an immutable source also charges these to its one aggregate allowance.
+    // event manifest and revision witness. Reserve its selected root/payload rereads and
+    // distinct witness before entering it; an immutable source also charges these to its one
+    // aggregate allowance.
     reader.reserve_owner_read(event_root_bytes.len())?;
     reader.reserve_owner_read(bytes.len())?;
+    reader.reserve_owner_read(crate::alert::event_revision_encoding(&parsed).len())?;
     let publications = verify_event_lineage(
         deployment,
         std::slice::from_ref(&parsed),
@@ -615,7 +620,7 @@ fn native_event_profile(event_id: &EventId) -> Result<(&'static str, &'static st
 /// Inspect the original computation only after the review owner has sealed the complete current
 /// lineage. This internal custody path does not make a reviewed event eligible for native replay.
 pub(crate) fn inspect_review_origin(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     lineage: &crate::event_review::lineage::VerifiedReviewLineage,
     limits: &LongEventReplayLimits,
     cx: &ReplayCx,
@@ -777,8 +782,10 @@ pub fn inspect_long_event(
 /// Execute the exact retained recipe under explicit ceilings and compare complete analyses/events.
 /// Source bytes come from retained imports. No loose input, report, model file or remembered
 /// command is required. Success is a read result, never a new authority/effect publication.
+/// Immutable callers must also revalidate the source owner's metadata and all selected payloads
+/// before delivering or exporting the result. Those final reads share the original allowance.
 pub fn replay_long_event(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     event: &EventId,
     pins: LongEventReplayPins,
     limits: &LongEventReplayLimits,
@@ -806,6 +813,7 @@ pub fn replay_long_event(
             {
                 return Err(LongEventReplayError::Diverged);
             }
+            actual.revalidate_derived_source(deployment, cx)?;
             (actual.frames_decoded(), actual.source_chunk_bytes_read())
         }
         LongEventReplayRecipe::Dwell(recipe) => {
@@ -827,6 +835,7 @@ pub fn replay_long_event(
             {
                 return Err(LongEventReplayError::Diverged);
             }
+            actual.revalidate_derived_source(deployment, cx)?;
             (actual.frames_decoded(), actual.source_chunk_bytes_read())
         }
         LongEventReplayRecipe::Corroboration(recipe) => {
@@ -854,6 +863,7 @@ pub fn replay_long_event(
             {
                 return Err(LongEventReplayError::Diverged);
             }
+            actual.revalidate_derived_sources(deployment, cx)?;
             let frames = cameras
                 .iter()
                 .try_fold(0_usize, |sum, camera| sum.checked_add(camera.2))

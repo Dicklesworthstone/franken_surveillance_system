@@ -5,7 +5,7 @@
 use super::*;
 use fss_core::ObjectId;
 
-/// Includes the bounded history, every review statement, and the current-event owner's rereads.
+/// Includes history, review statements, current-event rereads and export-summary verification.
 const MAX_LINEAGE_READ_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REVIEW_MANIFEST_BYTES: usize = 1024;
 
@@ -47,7 +47,7 @@ impl VerifiedReviewLineage {
     /// A sealed lineage can be used only against the same uninterrupted current authority.
     pub(crate) fn revalidate_basis(
         &self,
-        deployment: &ReferenceDeployment,
+        deployment: &dyn RetainedSource,
         cx: &ReplayCx,
     ) -> Result<(), ReviewError> {
         checkpoint(cx, "event_review:lineage_current")?;
@@ -77,9 +77,19 @@ impl VerifiedReviewLineage {
 /// The original media exporter has already checked media-read/export authority before calling.
 /// This is not public review hydration and never grants a caller access to review plaintext.
 pub(crate) fn inspect_review_lineage(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     event_id: &EventId,
     cx: &ReplayCx,
+) -> Result<VerifiedReviewLineage, ReviewError> {
+    inspect_review_lineage_with_limit(deployment, event_id, cx, MAX_LINEAGE_READ_BYTES)
+}
+
+/// A smaller allowance preserves the same complete proof and cannot raise the fixed ceiling.
+pub(super) fn inspect_review_lineage_with_limit(
+    deployment: &dyn RetainedSource,
+    event_id: &EventId,
+    cx: &ReplayCx,
+    maximum: usize,
 ) -> Result<VerifiedReviewLineage, ReviewError> {
     checkpoint(cx, "event_review:lineage")?;
     if cx.root_dir() != deployment.root() {
@@ -89,7 +99,7 @@ pub(crate) fn inspect_review_lineage(
         return Err(ReviewError::Limit);
     }
     let basis = deployment.current_anchor().clone();
-    let mut reader = ReviewReadBudget::new(MAX_LINEAGE_READ_BYTES);
+    let mut reader = ReviewReadBudget::new(maximum.min(MAX_LINEAGE_READ_BYTES));
     let mut revisions = history_budgeted(deployment, event_id, cx, &mut reader)?;
     if !(2..=MAX_LINEAGE_DEPTH).contains(&revisions.len()) {
         return Err(ReviewError::CustodyMismatch);
@@ -153,10 +163,9 @@ pub(crate) fn inspect_review_lineage(
             return Err(ReviewError::CustodyMismatch);
         }
         let slot = record.slot()?;
-        let visible = deployment
-            .publisher()
-            .root(&slot)
-            .ok_or(ReviewError::CustodyMismatch)?;
+        deployment
+            .check_publication(&slot, root, manifest.children().len())
+            .map_err(retained_error)?;
         let object = ObjectId::parse(format!("object:local-root:{}", slot.as_str()))?;
         let authority = deployment
             .ledger()
@@ -164,8 +173,7 @@ pub(crate) fn inspect_review_lineage(
             .objects
             .get(&object)
             .ok_or(ReviewError::CustodyMismatch)?;
-        if visible.root != root
-            || authority.family != fss_publication::ROOT_REACHABILITY_FAMILY
+        if authority.family != fss_publication::ROOT_REACHABILITY_FAMILY
             || authority.generation != 1
             || authority.payload_digest != root
         {
@@ -189,20 +197,19 @@ pub(crate) fn inspect_review_lineage(
         });
     }
     let last = revisions.last().ok_or(ReviewError::CustodyMismatch)?;
-    let last_manifest = ObjectManifest::new(
-        "event-revision",
-        last.event.model_receipts.iter().copied(),
-        Some(ContentDigest::sha256(&last.event.canonical_bytes())),
-    )?;
-    // The guarded current owner rereads every history root/payload and the current pair once
-    // more. Reserve its already verified exact lengths for this call and for the export summary
-    // owner's later read, before either owner can allocate those history payloads.
-    for _ in 0..2 {
+    // The shared current-revision owner verifies every history root/payload and each
+    // independently retained revision witness. The later export summary first reconstructs
+    // that history, then verifies the same lineage and witnesses. Reserve all three history
+    // passes and both witness passes before either owner can allocate retained payloads.
+    for _ in 0..3 {
         reader.reserve(history_bytes)?;
-        reader.reserve(last_manifest.canonical_bytes().len())?;
-        reader.reserve(last.event.canonical_bytes().len())?;
     }
-    let (current, receipt) = deployment.current_event_authority(event_id)?;
+    for _ in 0..2 {
+        for revision in &revisions {
+            reader.reserve(crate::alert::event_revision_encoding(&revision.event).len())?;
+        }
+    }
+    let (current, receipt) = current_revision(deployment, event_id, &revisions, cx)?;
     if current != last.event
         || receipt.event_root != last.root
         || receipt.authority_anchor != last.anchor

@@ -29,7 +29,42 @@ pub(super) fn verify(
     manifest: &FileImportManifest,
     cx: &ReplayCx,
 ) -> Result<(), FileIngestError> {
-    checkpoint(cx, STAGE)?;
+    verify_with_context(
+        deployment, slot, import_root, manifest_digest, completion, manifest, Some(cx),
+    )
+}
+
+/// The compatibility reader accepts only ordinary file imports whose custody can be proven
+/// with the open deployment. Packet and transport adapters require their context-bound verifier.
+pub(in crate::ingest) fn verify_legacy_file(
+    deployment: &dyn RetainedSource,
+    slot: &SlotName,
+    import_root: ContentDigest,
+    manifest_digest: ContentDigest,
+    completion: &EvidenceDeltaBatch,
+    manifest: &FileImportManifest,
+) -> Result<(), FileIngestError> {
+    if manifest.adapter_id != super::super::file_adapter::ADP_FILE_ROW_ID
+        && manifest.adapter_id != "ADP-WYZE-V4-LAB-001"
+    {
+        return Err(invalid("recording originals require a context-bound retained read"));
+    }
+    verify_with_context(
+        deployment, slot, import_root, manifest_digest, completion, manifest, None,
+    )
+}
+
+fn verify_with_context(
+    deployment: &dyn RetainedSource,
+    slot: &SlotName,
+    import_root: ContentDigest,
+    manifest_digest: ContentDigest,
+    completion: &EvidenceDeltaBatch,
+    manifest: &FileImportManifest,
+    cx: Option<&ReplayCx>,
+) -> Result<(), FileIngestError> {
+    let check = || cx.map_or(Ok(()), |cx| checkpoint(cx, STAGE));
+    check()?;
     let root_bytes = deployment.read_object(import_root)?;
     let root = ObjectManifest::from_canonical_bytes(&root_bytes)?;
     deployment.check_publication(slot, import_root, root.children().len())?;
@@ -66,7 +101,7 @@ pub(super) fn verify(
             &root,
             manifest,
             reachability.new_anchor.commit_sequence,
-            cx,
+            &check,
         )?
     };
     if completion
@@ -90,7 +125,7 @@ pub(super) fn verify(
             "import custody manifest is outside the publication root",
         ));
     }
-    checkpoint(cx, STAGE)?;
+    check()?;
     if deployment.read_object_bounded(custody.root(), custody.canonical_bytes().len())?
         != custody.canonical_bytes()
     {
@@ -114,7 +149,7 @@ pub(super) fn verify(
         .ok_or_else(|| invalid("invalid import slot identity"))?;
     let import_object = format!("object:file-import:{import_hex}");
     for batch in ledger.batches() {
-        checkpoint(cx, STAGE)?;
+        check()?;
         let is_capsule_batch = batch
             .batch_id
             .as_str()
@@ -133,7 +168,7 @@ pub(super) fn verify(
         }
         let children: BTreeSet<_> = batch.children.iter().copied().collect();
         for delta in &batch.deltas {
-            checkpoint(cx, STAGE)?;
+            check()?;
             if delta.family == "file_import" && delta.object_id.as_str() == import_object {
                 if initial_custody
                     || delta.plane != Plane::Authority
@@ -169,12 +204,14 @@ pub(super) fn verify(
         ));
     }
     for capsule_id in &manifest.capsule_ids {
-        checkpoint(cx, STAGE)?;
+        check()?;
         let object = format!("object:capsule:{}", capsule_id.as_str());
         if !capsules.contains_key(object.as_str()) {
             return Err(invalid("manifest capsule lacks authority in this import"));
         }
     }
+    // A synchronous regular-file reader has no separate source archive to resolve.
+    let Some(cx) = cx else { return Ok(()) };
     super::super::http_import::verify_membership(
         deployment, manifest, &held, &capsules, import_hex, cx,
     )?;
@@ -193,7 +230,7 @@ pub(super) fn verify(
     super::super::mpeg_ts_import::verify_membership(
         deployment, manifest, &held, &capsules, import_hex, cx,
     )?;
-    checkpoint(cx, STAGE)?;
+    check()?;
     Ok(())
 }
 

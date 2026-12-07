@@ -164,7 +164,7 @@ impl RecordedDecodeError {
             Self::Limit
             | Self::H264(fss_codec_h264::DecodeError::Limit)
             | Self::H265(fss_codec_h265::DecodeError::Limit) => "ERR-DECODE-BOUNDS-001",
-            Self::Source(source) if matches!(**source, FileIngestError::EvidenceDeleted { .. }) => {
+            Self::Source(source) if source.stable_id() == Some("ERR-EVIDENCE-DELETED-001") => {
                 "ERR-EVIDENCE-DELETED-001"
             }
             Self::Unavailable | Self::Source(_) => "ERR-DECODE-SOURCE-UNAVAILABLE-001",
@@ -547,7 +547,7 @@ pub(crate) fn retained_frame_metadata(
     )?;
     let index = usize::try_from(receipt.segment_index).map_err(|_| RecordedDecodeError::Limit)?;
     let (capsule, capsule_digest) = source_capsule(deployment, &retained, index)?;
-    if retained.manifest().format != "mjpeg"
+    if !matches!(retained.manifest().format.as_str(), "mjpeg" | "avimjpeg")
         || receipt.import_root != retained.import_root()
         || receipt.manifest_digest != retained.manifest_digest()
         || receipt.source_anchor != *retained.authority_anchor()
@@ -675,9 +675,12 @@ pub(crate) fn source_capsule(
                 .map(|delta| (*batch, delta))
         })
         .ok_or(RecordedDecodeError::InvalidReceipt)?;
-    if !batch.children.contains(&delta.payload_digest) {
+    if !batch.children.contains(&delta.payload_digest)
+        || super::retained::current_file_capsule(deployment, span)? != delta.payload_digest
+    {
         return Err(RecordedDecodeError::InvalidReceipt);
     }
+    deployment.check_file_media_members(&mut [delta.payload_digest, span.segment_sha256].into_iter())?;
     let bytes =
         deployment.read_object_bounded(delta.payload_digest, MAX_RECORDED_DECODE_RECEIPT_BYTES)?;
     if bytes.len() > MAX_RECORDED_DECODE_RECEIPT_BYTES
@@ -744,7 +747,7 @@ fn source_with_budget(
     validate_limits(request.decode_limits)?;
     let retained =
         RetainedFileImport::open(deployment, request.import_identity, request.read_limits, cx)?;
-    if retained.manifest().format != "mjpeg" {
+    if !matches!(retained.manifest().format.as_str(), "mjpeg" | "avimjpeg") {
         return Err(RecordedDecodeError::UnsupportedMedia);
     }
     let span = retained
@@ -1328,7 +1331,7 @@ pub mod h265;
 /// Retained receipts of source-determined decode refusals, and the per-capsule outcome
 /// composition (fss-2h5zq.41).
 pub mod refusal;
-mod video_access_unit;
+pub(crate) mod video_access_unit;
 /// Conservative cumulative admission accounting for retained H.264/H.265 range decoding.
 pub mod video_budget;
 /// Declared BT.601 limited-range conversion of retained H.264/H.265 4:2:0 pictures to RGB.

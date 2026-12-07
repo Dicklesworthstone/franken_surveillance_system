@@ -599,11 +599,11 @@ impl<'a, F: FnMut() -> bool> Encoder<'a, F> {
     }
 }
 
-type OperationKeyPair = (Vec<Option<String>>, Vec<Option<String>>);
+type OperationKeySides = (Vec<Option<String>>, Vec<Option<String>>);
 
 struct CheckedFrame {
     keys: Vec<String>,
-    operation_keys: Vec<OperationKeyPair>,
+    operation_keys: Vec<OperationKeySides>,
     opaque: bool,
 }
 #[derive(Clone, Copy)]

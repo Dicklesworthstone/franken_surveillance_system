@@ -36,6 +36,10 @@ const MAX_PAYLOAD: usize = 300;
 fn oracle_first_picture() -> Result<[u8; 32], Error> {
     let text =
         include_str!("../../fss-codec-h264/tests/fixtures/decode/fss_packet_baseline.sha256");
+    first_oracle_digest(text)
+}
+
+fn first_oracle_digest(text: &str) -> Result<[u8; 32], Error> {
     let line = text
         .lines()
         .find(|l| l.starts_with("0 "))
@@ -1642,5 +1646,102 @@ fn query_reaching_outside_the_verified_run_is_outside_coverage() -> TestResult {
         ))
     );
     caplog("query_bounds_outside", "outside_verified_coverage");
+    Ok(())
+}
+
+/// Display buffering may release the first picture on a later slice or at EOF.
+/// Its sequence range and byte count must still name only its own slices.
+#[test]
+fn buffered_first_picture_binds_its_own_rtp_packets() -> TestResult {
+    let stream = include_bytes!("../../fss-codec-h264/tests/fixtures/decode/m_b_cavlc.h264");
+    let oracle = first_oracle_digest(include_str!(
+        "../../fss-codec-h264/tests/fixtures/decode/m_b_cavlc.sha256"
+    ))?;
+    for eof in [false, true] {
+        let mut bytes = header();
+        let priming = rtp(0, false, &[9, 0xf0]);
+        record(&mut bytes, &priming, priming.len().try_into()?, 0);
+        let mut expected = None;
+        for (i, nal) in fss_codec_h264::annex_b_nal_units(stream).enumerate() {
+            let seq = u16::try_from(i + 1)?;
+            let vcl = matches!(nal[0] & 31, 1 | 5);
+            if vcl && expected.is_none() {
+                expected = Some((u64::from(seq), nal.len() as u64));
+            } else if vcl && eof {
+                // A trailing non-VCL record must never become picture evidence.
+                let aud = rtp(seq, false, &[9, 0xf0]);
+                record(&mut bytes, &aud, aud.len().try_into()?, u32::from(seq));
+                break;
+            }
+            let packet = rtp_full(seq, vcl, 90_000 + u32::from(seq) * 90, SSRC_A, nal);
+            record(
+                &mut bytes,
+                &packet,
+                packet.len().try_into()?,
+                u32::from(seq),
+            );
+        }
+        let output = run("buffered-first", &bytes, config_for(SSRC_A), policy(64))?;
+        let first = output.report.generations()[0]
+            .first_picture
+            .as_ref()
+            .ok_or("missing first picture")?;
+        let (sequence, bytes) = expected.ok_or("fixture contains no slices")?;
+        assert_eq!(first.i420_sha256, oracle);
+        assert_eq!(first.sequence, sequence);
+        assert_eq!(first.completed_at_sequence, sequence);
+        assert_eq!(first.witness.frame_bytes, bytes);
+    }
+    Ok(())
+}
+
+/// All fragment packets arrived in order. Their NAL was never completed, so every
+/// overlapping window loses media continuity even if the terminal record contains no RTP.
+#[test]
+fn discarded_fragment_invalidates_all_contributing_windows() -> TestResult {
+    let planned = packetize(1, MAX_PAYLOAD, 65_534, SSRC_A, 90_000, 0);
+    let last = planned.last().ok_or("empty recording")?;
+    let first_fragment = ext(planned.len());
+    for expiry in [false, true] {
+        let mut bytes = dump_planned(&planned);
+        for i in 0..6_u16 {
+            let payload = [0x7c, if i == 0 { 0x81 } else { 1 }, 42];
+            let packet = rtp_full(
+                last.seq.wrapping_add(1 + i),
+                false,
+                last.timestamp,
+                SSRC_A,
+                &payload,
+            );
+            record(&mut bytes, &packet, packet.len().try_into()?, last.offset_ms + 1);
+        }
+        let mut cfg = config_for(SSRC_A);
+        if expiry {
+            cfg.rtcp = fss_packet::RtcpMode::ReducedSize;
+            record(&mut bytes, &[0x80, 201, 0, 1, 0, 0, 0, 7], 0, last.offset_ms + 2500);
+        }
+        let result = run("retired-fu", &bytes, cfg, policy(2))?;
+        let discard = if expiry {
+            result.import.records().last().and_then(|record| record.expired.as_ref())
+        } else {
+            result.import.final_discard()
+        }
+        .ok_or("missing retirement")?;
+        assert_eq!(
+            (discard.first_sequence, discard.last_sequence),
+            (first_fragment, first_fragment + 5)
+        );
+        let mut affected = 0;
+        for window in result.report.windows() {
+            if window.end_seq < first_fragment {
+                assert!(matches!(window.outcome, RtpWindowOutcome::Verified { .. }));
+                continue;
+            }
+            assert_eq!(window.missing_positions, 0);
+            assert_eq!(evidence(window)?.lost_dimensions, [LOST_MEDIA_RECONSTRUCTION]);
+            affected += 1;
+        }
+        assert!(affected >= 3);
+    }
     Ok(())
 }

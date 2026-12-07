@@ -2,7 +2,13 @@
 //! Public HEVC supervision over real bounded loopback I/O and retained source fixtures.
 //! These tests do not contact cameras, infer capture time, or grant effect authority.
 
+#[path = "supervised_hevc_recording_contract/goodbye.rs"]
+mod goodbye;
 mod hevc_recording_support;
+#[path = "supervised_hevc_recording_contract/keepalive.rs"]
+mod keepalive;
+#[path = "supervised_hevc_recording_contract/lookahead.rs"]
+mod lookahead;
 
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
@@ -211,6 +217,21 @@ struct Fixture {
 }
 impl Fixture {
     fn new(chunk: usize, budget_attempts: u32) -> Test<Self> {
+        Self::new_with_keepalive(chunk, budget_attempts, ClientCommand::KeepAlive)
+    }
+    fn new_with_keepalive(
+        chunk: usize,
+        budget_attempts: u32,
+        keepalive: ClientCommand,
+    ) -> Test<Self> {
+        Self::new_with_capture_policy(chunk, budget_attempts, keepalive, false)
+    }
+    fn new_with_capture_policy(
+        chunk: usize,
+        budget_attempts: u32,
+        keepalive: ClientCommand,
+        lookahead: bool,
+    ) -> Test<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let (live, recording, authority) = configs(listener.local_addr()?, chunk, 1)?;
@@ -218,6 +239,10 @@ impl Fixture {
             ReconnectBudget::for_attempts(live.transport, live.max_steps, budget_attempts)?;
         let mut driver =
             SupervisedHevcRecording::new_with_budget(live.binding.clone(), policy(), budget, 0)?;
+        driver.select_keepalive(keepalive)?;
+        if lookahead {
+            driver.enable_timing_lookahead()?;
+        }
         let attempt = driver.connect(live, recording, 0, &authority)?;
         assert_eq!(attempt.ordinal, 1);
         let (peer, _) = listener.accept()?;
@@ -1348,62 +1373,66 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
         "Content-Type: application/sdp\r\n",
         &sdp().replace("98", "99"),
     );
+    let before = f.raw.len();
     f.peer.write_all(&original)?;
-    let mut terminal_transport = None;
-    let mut stopped_capture = None;
+    let mut network = None;
+    let mut stopped = None;
     for _ in 0..LOOP_BOUND {
         match f
             .driver
-            .poll(ready(), &credentials()?, [0; 16], 111, &f.authority)
+            .poll(ready(), &credentials()?, [0; 16], 111, &f.authority)?
         {
-            Ok(Supervised::Recording {
+            Supervised::Recording {
                 output: Step::Network(LiveHevcStep::Wire(chunk)),
                 ..
-            }) => {
-                f.raw.extend_from_slice(chunk.expose());
-            }
-            Ok(Supervised::Recording {
+            } => f.raw.extend_from_slice(chunk.expose()),
+            Supervised::Recording {
                 output: Step::Network(LiveHevcStep::Pending(_)),
                 ..
-            }) => {
-                std::thread::yield_now();
-            }
-            Ok(Supervised::Recording {
+            } => std::thread::yield_now(),
+            Supervised::Recording {
                 output:
                     Step::ProtocolQueued {
                         transport: Some(transport),
                     },
                 ..
-            }) => {
+            } => {
+                // Explicit PT98 selection refuses the description before SETUP.
+                // Its native source retirement precedes capture invalidation.
                 assert!(
-                    terminal_transport.replace(transport).is_none(),
+                    network.replace(transport).is_none(),
                     "duplicate terminal transport"
                 );
+                assert!(matches!(f.driver.status(), ReconnectStatus::Active(_)));
             }
-            Ok(Supervised::Recording {
+            Supervised::Recording {
                 output:
                     Step::Capture {
                         event,
                         connection: None,
                     },
                 ..
-            }) => {
-                stopped_capture = Some(event);
+            } => {
+                let HevcCapturePoll::Stopped {
+                    reason: CollectionStop::InputDiscontinuity,
+                    error: None,
+                    retained,
+                } = *event
+                else {
+                    return Err("changed payload was not a capture invalidation".into());
+                };
+                assert!(
+                    network.is_some(),
+                    "capture stopped before network retirement"
+                );
+                stopped = Some(retained);
                 break;
             }
             _ => return Err("wrong selection was delivered or scheduled SETUP".into()),
         }
     }
-    let transport = terminal_transport.ok_or("changed payload did not retire transport")?;
-    let event = stopped_capture.ok_or("changed payload did not stop capture")?;
-    let HevcCapturePoll::Stopped {
-        reason: CollectionStop::InputDiscontinuity,
-        error: None,
-        retained,
-    } = *event
-    else {
-        return Err("wrong capture stop for changed SDP payload".into());
-    };
+    let network = network.ok_or("missing native retirement")?;
+    let retained = stopped.ok_or("changed payload did not retire capture")?;
     let Event::Client {
         event,
         work: Some(work),
@@ -1412,19 +1441,26 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
         return Err("wrong source type".into());
     };
     let HevcClientPoll::Fault {
-        reason: HevcClientError::Session(ClientError::Description),
+        reason,
         retirement,
         source: Some(source),
     } = *event
     else {
-        return Err("SDP response was not refused as a typed session description fault".into());
+        return Err("SDP refusal did not retain its native source".into());
     };
+    assert_eq!(reason, HevcClientError::Session(ClientError::Description));
     assert_eq!(source.expose_wire(), original);
+    assert_eq!(&f.raw[before..], original);
     assert_eq!(retirement.session.pending_cseq, Some(describe.cseq));
     assert!(!retirement.session.remote_session_may_exist);
     assert!(retirement.video.is_none());
     assert_eq!((work.queued.nals, work.queued.bytes), (0, 0));
-    assert_eq!(transport.totals.sent_bytes, sent);
+    assert_eq!(network.totals.sent_bytes, sent);
+    assert!(!network.totals.peer_eof);
+    assert!(
+        network.request.is_none(),
+        "rejected SDP queued a SETUP request"
+    );
     assert_eq!(
         f.driver.status(),
         ReconnectStatus::Stopped(ReconnectStop::PermanentFailure)

@@ -131,6 +131,7 @@ pub struct Owners<'scope, 'task, IO> {
 
 impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 'task, IO> {
     /// Bind a managed owner and one unstarted reservation, without I/O.
+    #[allow(clippy::result_large_err)]
     pub fn new(
         managed: ManagedSession<'scope, 'task, IO>,
         reservation: ReservationWorker,
@@ -156,6 +157,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
     }
 
     /// Bind a managed owner and unstarted retained-plan bootstrap without I/O.
+    #[allow(clippy::result_large_err)]
     pub fn with_bootstrap(
         managed: ManagedSession<'scope, 'task, IO>,
         bootstrap: BootstrapWorker,
@@ -529,6 +531,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
 
     /// Advance one bounded step. Pending reservation work never blocks the
     /// controller path; no creator starts before a successful retained receipt.
+    #[allow(clippy::too_many_arguments)]
     pub async fn step(
         &mut self,
         owner: &mut conversation::Owner<'_, 'scope, 'task>,

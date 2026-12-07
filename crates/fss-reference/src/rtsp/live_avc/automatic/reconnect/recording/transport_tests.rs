@@ -519,3 +519,118 @@ fn another_granted_recording_generation_does_not_adopt_or_refund_prior_output() 
     assert_eq!(fixture.owner.resource_budget(), reserved);
     Ok(())
 }
+
+#[test]
+fn supervised_avc_recording_bye_preserves_unfinished_sources_without_sealing_or_retry() -> TestResult
+{
+    use crate::rtsp::avc_client::AvcClientError;
+    use crate::rtsp::client::ClientError;
+
+    let mut fixture = Fixture::new(2)?;
+    fixture.playing()?;
+    let data = nals();
+    let sps = data
+        .iter()
+        .find(|nal| nal[0] & 31 == 7)
+        .ok_or("missing SPS")?;
+    assert!(fixture.source(&source_frame(1, false, sps)?, 10)?.is_none());
+    // An unfinished IDR fragment must be retired; a BYE is not a complete-picture boundary.
+    assert!(
+        fixture
+            .source(&source_frame(2, false, &[0x7c, 0x85, 0x88])?, 11)?
+            .is_none()
+    );
+    let reserved = fixture.owner.resource_budget();
+    let payload = super::super::bye_tests::compound_goodbye();
+    let mut wire = vec![b'$', 1];
+    wire.extend_from_slice(&u16::try_from(payload.len())?.to_be_bytes());
+    wire.extend_from_slice(&payload);
+    fixture.peer.write_all(&wire)?;
+    let mut original = Vec::new();
+    let mut stopped = None;
+    for _ in 0..32_768 {
+        match fixture.poll(12, true, false)? {
+            SupervisedRecordingStep::Recording {
+                output:
+                    AutomaticRecordingStep::Recording(LiveRecordingStep::Network(LiveAvcStep::Wire(
+                        chunk,
+                    ))),
+                ..
+            } => original.extend_from_slice(chunk.expose()),
+            SupervisedRecordingStep::Recording {
+                output: AutomaticRecordingStep::Recording(step @ LiveRecordingStep::Stopped { .. }),
+                ..
+            } => {
+                stopped = Some(step);
+                break;
+            }
+            SupervisedRecordingStep::Recording {
+                output: AutomaticRecordingStep::Recording(LiveRecordingStep::Capture { .. }),
+                ..
+            } => return Err("BYE manufactured a capture boundary".into()),
+            _ => std::thread::yield_now(),
+        }
+    }
+    let LiveRecordingStep::Stopped {
+        trigger,
+        retained: _retained,
+    } = stopped.ok_or("BYE did not transfer recording ownership")?
+    else {
+        return Err("missing stopped recording".into());
+    };
+    let LiveAvcStep::Protocol {
+        event: DigestAvcPoll::Client { event, .. },
+        transport: Some(transport),
+    } = *trigger
+    else {
+        return Err("BYE lost its protocol or network retirement".into());
+    };
+    let AvcClientPoll::Fault {
+        reason,
+        source,
+        retirement,
+    } = *event
+    else {
+        return Err("BYE lost its native source retirement".into());
+    };
+    assert_eq!(reason, AvcClientError::Session(ClientError::SourceEnded));
+    assert_eq!(source.ok_or("BYE source missing")?.payload(), payload);
+    assert!(
+        retirement
+            .video
+            .ok_or("video retirement missing")?
+            .transport
+            .fragment
+            .is_some()
+    );
+    assert_eq!(original, wire);
+    assert!(!transport.totals.peer_eof);
+    assert_eq!(
+        fixture.owner.status(),
+        ReconnectStatus::Stopped(ReconnectStop::SourceEnded)
+    );
+    assert_eq!(fixture.owner.resource_budget(), reserved);
+    assert!(
+        fixture
+            .owner
+            .acknowledge_retirement(13, &fixture.grant)
+            .is_err()
+    );
+    assert!(fixture.owner.cancel().is_none());
+    assert_eq!(
+        fixture.owner.status(),
+        ReconnectStatus::Stopped(ReconnectStop::SourceEnded)
+    );
+    assert_eq!(fixture.owner.next_wake_ns(), None);
+    fixture.listener.set_nonblocking(true)?;
+    assert_eq!(
+        fixture
+            .listener
+            .accept()
+            .err()
+            .ok_or("BYE reconnected")?
+            .kind(),
+        ErrorKind::WouldBlock,
+    );
+    Ok(())
+}

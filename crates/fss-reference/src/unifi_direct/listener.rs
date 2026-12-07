@@ -468,6 +468,7 @@ pub struct MediaCandidates<'scope, 'task, 'policy> {
 impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
     /// Start with the fresh first connection from a retained-listener startup.
     /// The count includes that connection. Refusal returns both owners.
+    #[allow(clippy::result_large_err)]
     pub fn new(
         listener: Listener<'scope, 'task, 'policy>,
         pipeline: Pipeline,
@@ -514,6 +515,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
     /// cannot hold the shortest legal header. The first pipeline keeps its
     /// separately configured limit. This neither authenticates a peer nor proves
     /// that any subsequent media tag is valid.
+    #[allow(clippy::result_large_err)]
     pub fn new_validating(
         listener: Listener<'scope, 'task, 'policy>,
         pipeline: Pipeline,
@@ -709,6 +711,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
             First(super::ingress::FirstByte),
             Header(super::ingress::HeaderProbe),
         }
+        #[allow(clippy::large_enum_variant)]
         enum Ready {
             Probe(usize, Result<Observation, super::pipeline::ProbeError>),
             Name(
@@ -1271,6 +1274,7 @@ where
 
 /// Start the media listener while also requesting an explicitly authorized
 /// baseline motion setting. Both traces remain caller-owned on cancellation.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_before_reply_with_motion_tracked<
     IO: asupersync::io::AsyncRead + asupersync::io::AsyncWrite + Unpin,
 >(
@@ -1320,6 +1324,7 @@ pub async fn start_before_reply_with_motion_tracked<
 
 /// Start with bounded event replies, optionally alongside a motion setting.
 /// A caller-owned inbox must already be bound, and both traces survive failure.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_before_reply_with_events_tracked<
     IO: asupersync::io::AsyncRead + asupersync::io::AsyncWrite + Unpin,
 >(
@@ -1376,6 +1381,7 @@ pub async fn start_before_reply_with_events_tracked<
 
 /// Event-aware startup that retains the media listener for candidate selection.
 /// The caller still owns both traces, the controller session and every source.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_with_events_retaining_listener<'scope, 'task, 'policy, IO>(
     owner: &mut super::conversation::Owner<'_, 'scope, 'task>,
     session: &mut super::receive::Session<'_, '_, IO>,
@@ -1474,6 +1480,7 @@ pub struct ValidatedMediaSelection<'scope, 'task, 'policy> {
 impl<'scope, 'task, 'policy> ValidatedMediaSelection<'scope, 'task, 'policy> {
     /// Wrap an already accepted startup and install a bounded validating
     /// selector. Refusal returns the complete original startup owner.
+    #[allow(clippy::result_large_err)]
     pub fn new(
         startup: StartedWithListener<'scope, 'task, 'policy>,
         max_attempts: usize,
@@ -1692,6 +1699,7 @@ where
             .filter(|v| *v > 0)
             .map(Duration::from_nanos)
             .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
+        #[allow(clippy::large_enum_variant)]
         enum Ready {
             Media(Result<(), CandidateError>),
             Control(Result<Box<super::receive::Step>, super::receive::Error>),
@@ -1969,6 +1977,7 @@ async fn start_inner<
                 .filter(|v| *v > 0)
                 .map(Duration::from_nanos)
                 .ok_or(StartError::Listener(Error::Deadline))?;
+            #[allow(clippy::large_enum_variant)]
             enum Ready {
                 Media(Result<Box<Pipeline>, Error>),
                 Control(Result<Box<super::receive::Step>, super::receive::Error>),

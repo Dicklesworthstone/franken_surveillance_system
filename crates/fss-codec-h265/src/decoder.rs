@@ -131,14 +131,14 @@ struct SkippedPicture {
 /// Annex-B bytes with [`Decoder::decode_annex_b`]. Pictures are returned in
 /// output (display) order: the decoded picture buffer holds pictures until
 /// the stream's reorder depth (`sps_max_num_reorder_pics`) or buffer size
-/// (`sps_max_dec_pic_buffering_minus1 + 1`) releases them, and an IDR or
-/// BLA picture releases every earlier picture. Call [`Decoder::finish`] at
+/// (`sps_max_dec_pic_buffering_minus1 + 1`) releases them, and a new coded
+/// video sequence drains or discards waiting pictures according to the IRAP header. Call [`Decoder::finish`] at
 /// the end of the stream to flush the remaining pictures.
 ///
-/// Error discipline: any error inside a picture discards that picture and
-/// puts the decoder in a "wait for an IRAP picture" state, so later
-/// pictures never predict from a damaged reference. Parameter-set errors
-/// leave previously stored parameter sets untouched.
+/// A rejected NAL discards any partial picture and requires a new IRAP.
+/// A CRA that restores random access starts a new coded video sequence:
+/// its leading RASL pictures cannot depend on references before the gap.
+/// Rejected parameter sets leave previously stored sets untouched.
 pub struct Decoder {
     limits: DecoderLimits,
     admit_tiles: bool,
@@ -155,9 +155,6 @@ pub struct Decoder {
     /// picture starts.
     skipping: Option<SkippedPicture>,
     need_irap: bool,
-    /// The next CRA starts a new coded video sequence (stream start or
-    /// after an end-of-sequence NAL unit).
-    first_after_eos: bool,
     /// NoRaslOutputFlag of the most recent IRAP picture.
     irap_no_rasl_output: bool,
     /// Active SPS for the current coded video sequence (H.265 7.4.3.2.1).
@@ -215,7 +212,6 @@ impl Decoder {
             pending: None,
             skipping: None,
             need_irap: true,
-            first_after_eos: true,
             irap_no_rasl_output: true,
             active_sps: None,
             prev_tid0_poc: 0,
@@ -258,12 +254,10 @@ impl Decoder {
     /// # Errors
     /// Any [`DecodeError`]; see the type-level error discipline.
     pub fn decode_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>, DecodeError> {
-        let in_picture = self.pending.is_some() || self.skipping.is_some();
         let result = self.decode_nal_inner(nal);
-        if result.is_err() && in_picture {
-            // Size, NAL-header and parameter-set errors occur before the
-            // VCL branch below. They must not leave a partial picture's
-            // inherited header or entropy contexts usable by later NALs.
+        if result.is_err() {
+            // A rejected header can hide a reference picture even between
+            // complete pictures. Do not use pre-gap references to resume.
             self.pending = None;
             self.skipping = None;
             self.need_irap = true;
@@ -286,19 +280,10 @@ impl Decoder {
             unit_type::PPS => self.store_pps(payload)?,
             unit_type::EOS | unit_type::EOB => {
                 self.finish_pending()?;
-                self.first_after_eos = true;
                 self.need_irap = true;
                 self.active_sps = None;
             }
-            0..=9 | 16..=21 => {
-                if let Err(err) = self.decode_slice(header, payload) {
-                    self.pending = None;
-                    self.skipping = None;
-                    self.need_irap = true;
-                    self.active_sps = None;
-                    return Err(err);
-                }
-            }
+            0..=9 | 16..=21 => self.decode_slice(header, payload)?,
             _ => {}
         }
         Ok(self.output.pop_front())
@@ -571,7 +556,7 @@ impl Decoder {
             return Err(DecodeError::Limit);
         }
         let no_rasl_output = if nal.is_irap() {
-            nal.is_idr() || nal.is_bla() || self.first_after_eos || self.need_irap
+            nal.is_idr() || nal.is_bla() || self.need_irap
         } else if self.need_irap {
             return Err(DecodeError::MissingReference);
         } else if nal.is_rasl() && self.irap_no_rasl_output {
@@ -872,7 +857,6 @@ impl Decoder {
     fn finish_picture(&mut self, mut pending: Pending) -> Result<(), DecodeError> {
         if pending.nal.is_irap() {
             self.irap_no_rasl_output = pending.no_rasl_output;
-            self.first_after_eos = false;
             self.need_irap = false;
         }
         if pending.updates_prev_tid0_poc {
@@ -1087,7 +1071,7 @@ mod regression_tests {
             .position(|n| NalHeader::split(n).is_ok_and(|(h, _)| h.unit_type == unit_type::CRA_NUT))
             .ok_or(DecodeError::Malformed)?;
 
-        // Decode the first IDR cleanly (so first_after_eos becomes false), then inject an error.
+        // Decode the first IDR cleanly (so need_irap becomes false), then inject an error.
         for nal in &nals[..cra_pos] {
             let (hdr, _) = NalHeader::split(nal)?;
             if matches!(
@@ -1101,10 +1085,9 @@ mod regression_tests {
                 let _ = decoder.decode_nal(nal)?;
             }
         }
-        // Corrupt VCL NAL forces need_irap = true while first_after_eos is false.
+        // Corrupt VCL NAL forces need_irap = true without an intervening EOS.
         let _ = decoder.decode_nal(&[unit_type::TRAIL_N << 1, 1, 0x00]);
         assert!(decoder.need_irap);
-        assert!(!decoder.first_after_eos);
 
         // Now feed from the mid-stream CRA onward: it must start a new CVS (no_rasl_output = true)
         // and skip its unreferenceable RASL pictures cleanly rather than failing with MissingReference.

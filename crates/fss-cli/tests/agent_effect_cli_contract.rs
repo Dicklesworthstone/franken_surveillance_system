@@ -30,6 +30,10 @@ mod historical_health;
 #[path = "mcp_investigation_contract/wire.rs"]
 mod mcp_response;
 
+#[cfg(unix)]
+#[path = "agent_effect_cli_contract/mcp_cancellation.rs"]
+mod mcp_cancellation;
+
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
@@ -2897,7 +2901,7 @@ fn closed_episode_feedback_publishes_captured_learning_with_cold_cli_mcp_recover
     assert_eq!(
         clock_independent_tree(&agent.root)?,
         before_inventory,
-        "protected learning context must refuse an insufficient budget without mutation or truncation"
+        "protected learning context must refuse an insufficient budget without semantic mutation or truncation"
     );
     let prior_workspace = field(&before_resume, &["workspaceRevision"])?
         .integer()
@@ -3131,6 +3135,7 @@ fn closed_episode_feedback_publishes_captured_learning_with_cold_cli_mcp_recover
 
     // A materially changed request still creates a distinct advisory candidate at the current
     // session anchor. Returning the old request must not coalesce new evidence or prose.
+    use fss_reference::deployment_session::SessionContext;
     use fss_reference::deployment_session::feedback::{
         FeedbackRequest, FeedbackTarget, publish_feedback,
     };
@@ -3145,8 +3150,7 @@ fn closed_episode_feedback_publishes_captured_learning_with_cold_cli_mcp_recover
         disposition: fss_core::RequestedDisposition::CreateLearningProposal,
     };
     let clock = fss_cli::session_time::HostSessionTime::default();
-    let runtime_root =
-        || fss_reference::deployment_session::SessionContext::runtime(&agent.root, &clock);
+    let runtime_root = || SessionContext::runtime(&agent.root, &clock);
     let mut changed_evidence = original_request.clone();
     changed_evidence.contradicting.push(ContentDigest::sha256(
         b"outside the retained learning closure",

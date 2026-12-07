@@ -777,7 +777,9 @@ fn error_code(error: &FileIngestError) -> &'static str {
         FileIngestError::CustodyUnavailable { .. } => "custody_unavailable",
         FileIngestError::SegmentIndexOutOfBounds { .. } => "segment_index_out_of_bounds",
         FileIngestError::CorruptSegment { .. } => "corrupt_segment",
-        FileIngestError::EvidenceDeleted { .. } => "evidence_deleted",
+        FileIngestError::EvidenceDeleted { .. } | FileIngestError::DeletedMediaMember { .. } => {
+            "evidence_deleted"
+        }
         FileIngestError::CancellationRequested { .. } => "cancellation_requested",
         FileIngestError::Acquisition(_) => "acquisition_refused",
         FileIngestError::Io(_) => "io_error",
@@ -787,6 +789,8 @@ fn error_code(error: &FileIngestError) -> &'static str {
         FileIngestError::Mjpeg(_) => "mjpeg_malformed",
         FileIngestError::Mp4Refused { .. } => "mp4_refused",
         FileIngestError::MatroskaRefused { .. } => "mkv_refused",
+        FileIngestError::AviRefused { .. } => "avi_refused",
+        FileIngestError::FlvRefused { .. } => "flv_refused",
         FileIngestError::LocalPublication(_) => "local_publication_error",
         FileIngestError::Spool(_) => "spool_error",
         FileIngestError::Object(_) => "object_error",

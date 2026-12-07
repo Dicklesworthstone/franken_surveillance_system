@@ -56,8 +56,13 @@ fn options(directory: &Directory) -> Options {
         allow_frames: false,
         demo: false,
         snapshot: false,
+        live: false,
+        once_events: None,
+        tui: false,
+        json: false,
         port: 0,
         seconds: 10,
+        explicit_seconds: false,
     }
 }
 fn deployment(directory: &Directory) -> Test {

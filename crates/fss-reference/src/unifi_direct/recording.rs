@@ -145,6 +145,7 @@ impl Segment {
 /// Result of admitting one source record.
 #[must_use]
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Push {
     /// The source record is returned immediately for custody or explicit omission.
     Source {

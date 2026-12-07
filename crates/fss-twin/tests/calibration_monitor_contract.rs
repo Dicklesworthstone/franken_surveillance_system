@@ -143,6 +143,10 @@ fn stable_distributed_landmarks_keep_calibration_valid() -> Test {
     assert_eq!(report.projected, 12);
     assert_eq!(report.rms_inlier_px, Some(0.0));
     assert!(report.image_span_fraction[0] > 0.3 && report.image_span_fraction[1] > 0.2);
+    assert_eq!(
+        report.image_span_fraction,
+        report.inlier_image_span_fraction
+    );
     Ok(())
 }
 
@@ -163,6 +167,7 @@ fn distributed_pixel_shift_invalidates_without_refitting() -> Test {
     )?;
     assert_eq!(report.disposition, CalibrationDisposition::Invalidate);
     assert_eq!(report.inliers, 0);
+    assert_eq!(report.inlier_image_span_fraction, [0.0; 2]);
     assert_eq!(report.projected, 12);
     assert!(
         report
@@ -249,5 +254,93 @@ fn cancellation_never_publishes_a_monitor_result() -> Test {
                 LocalizationError::Geometry(GeometryError::Cancelled)
             ))
     ));
+    Ok(())
+}
+
+#[test]
+fn broad_outliers_cannot_supply_the_spatial_support_of_clustered_inliers() -> Test {
+    let twin = common::twin(&[0.0], None)?;
+    // Check both axes independently as well as a compact central cluster. In every
+    // case the old all-match span passed, although the passing points did not.
+    for [extent_x, extent_y] in [[0.1, 0.1], [2.0, 0.1], [0.1, 1.2]] {
+        let mut budget = WorkBudget::new(10_000_000);
+        let mut worlds = Vec::new();
+        for y in [-extent_y, 0.0, extent_y] {
+            for x in [-extent_x, 0.0, extent_x] {
+                worlds.push([x, y, 0.0]);
+            }
+        }
+        worlds.extend([[-2.0, -1.5, 0.0], [2.0, 1.5, 0.0], [2.0, -1.5, 0.0]]);
+        let features: Vec<_> = worlds
+            .iter()
+            .enumerate()
+            .map(|(i, w)| ImageFeature {
+                id: i as u64 + 1,
+                pixel: pixel(*w),
+                descriptor: descriptor(i as u64 + 1),
+            })
+            .collect();
+        let identity = |exposure: u8| ImageIdentity {
+            exposure: [exposure; 32],
+            pixels: [exposure + 10; 32],
+            image_domain: [3; 32],
+            dimensions: [640, 480],
+        };
+        let reference = FeatureFrame::new(identity(1), [9; 32], features.clone(), &mut budget)?;
+        let landmarks = worlds
+            .into_iter()
+            .enumerate()
+            .map(|(i, world)| AtlasLandmark {
+                id: i as u64 + 1,
+                physical_group: i as u64 + 1,
+                feature: 0,
+                world,
+                evidence: [7; 32],
+                error: None,
+            })
+            .collect();
+        let bindings = (1..=12)
+            .map(|id| AtlasBinding {
+                landmark: id,
+                reference: 1,
+                image_feature: id,
+            })
+            .collect();
+        let atlas = LocalizationAtlas::new(
+            &twin,
+            landmarks,
+            vec![AtlasReference {
+                id: 1,
+                frame: reference,
+            }],
+            bindings,
+            &mut budget,
+        )?;
+        let mut shifted = features;
+        for feature in &mut shifted[9..] {
+            feature.pixel[0] += 20.0;
+        }
+        let query = FeatureFrame::new(identity(2), [9; 32], shifted, &mut budget)?;
+        let report = monitor_calibration(
+            &twin,
+            &atlas,
+            &query,
+            frozen()?,
+            matching(),
+            CalibrationMonitorPolicy::default(),
+            &mut budget,
+        )?;
+        assert_eq!(report.projected, 12);
+        assert_eq!(report.inliers, 9);
+        assert_eq!(report.rms_inlier_px, Some(0.0));
+        assert!(report.image_span_fraction.iter().all(|span| *span >= 0.08));
+        assert!(
+            report
+                .inlier_image_span_fraction
+                .iter()
+                .any(|span| *span < 0.08)
+        );
+        assert_eq!(report.disposition, CalibrationDisposition::Indeterminate);
+    }
     Ok(())
 }

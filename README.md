@@ -27,12 +27,20 @@
 > real footage, cloud archiving, and release qualification. See
 > [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) and `fss capabilities --json`.
 
-The **Franken Surveillance demo** plays one staged minute at a fictional house: two people arrive
-at 02:14 and five rendered security-camera films follow them on a single clock, beside a model of
-the site, the agent's calls and the ledger rows. The scene is staged and says so. Next to it the
-page prints what the native Rust binaries returned when run on those five film files, including
-where they failed or disagreed with the script.
-[Watch the demo](https://franken-surveillance.com/) · [What runs today](https://franken-surveillance.com/#status)
+The [native local S3 archive path](docs/NATIVE_S3_OBJECT_UPLOADS.md) supports
+journaled multipart upload, uncertain-completion observation, and independent
+verification of completed object bytes with `fss-archive upload-s3-verify`.
+Verification uses fresh read authority and a separate immutable receipt, and can
+run after the original local source file is gone. This bounded local-endpoint
+profile remains distinct from qualified encrypted cloud archiving.
+
+The **Franken Surveillance demo** plays staged scenes at a fictional house — follow an
+after-hours report (two people arriving at 02:14 across five rendered security-camera films on a
+single clock), an evening delivery, or a wildlife encounter beside a model of the site, the
+agent's calls, and the ledger rows. The scenes are staged and say so; next to them the site prints
+what the native Rust binaries returned when run on those film files, including where they failed
+or disagreed with the script.
+[Watch the demo](https://franken-surveillance.com/) · [What runs today](https://franken-surveillance.com/#status) · [Review the after-hours incident](https://franken-surveillance.com/incidents/after-hours/)
 
 ## The thesis
 
@@ -778,6 +786,9 @@ Implemented (reference, unqualified):
   common-cause failure-domain cluster hulls, Wilson score calibration intervals, and counterfactual
   attribution; [restartable source-once sequences](docs/FUSION_SEQUENCE.md) preserve consumed
   evidence and exact calibration inputs across process restarts (`fss-fuse --sequence`);
+- [continuing live incidents](docs/LIVE_INCIDENT_REVISIONS.md) from native daemon tracks,
+  with immutable revisions, current-evidence fusion, generation-scoped identity, bounded
+  continuation, and exact canonical retry receipts across restart;
 - opt-in `--sensor-health conservative-v1` for recorded `watch` and `corroborate`, screening
   privacy-masked pixels for repetition, persistent dark/bright fields and contrast loss before
   those runs can support candidates or coverage witnesses; reports retain bounded measurements,

@@ -33,8 +33,9 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> io::Result<Self> {
+        let base = fs::canonicalize(std::env::temp_dir())?;
         for _ in 0..32 {
-            let path = std::env::temp_dir().join(format!(
+            let path = base.join(format!(
                 "fss-recovered-authority-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
@@ -242,6 +243,9 @@ struct FailingRestoreJournal {
 }
 
 impl UploadJournal for FailingRestoreJournal {
+    fn origin_binding(&self) -> Option<ContentDigest> {
+        self.inner.origin_binding()
+    }
     fn head(&self) -> Option<UploadJournalPin> {
         self.inner.head()
     }
@@ -503,6 +507,9 @@ struct StopBeforeSettlement {
 }
 
 impl UploadJournal for StopBeforeSettlement {
+    fn origin_binding(&self) -> Option<ContentDigest> {
+        self.inner.origin_binding()
+    }
     fn head(&self) -> Option<UploadJournalPin> {
         self.inner.head()
     }

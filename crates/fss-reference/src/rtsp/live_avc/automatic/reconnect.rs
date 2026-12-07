@@ -22,6 +22,7 @@ use std::io::ErrorKind;
 
 use super::{AutomaticAvcConnection, AutomaticAvcStep};
 use crate::rtsp::avc_client::AvcClientError;
+use crate::rtsp::client::{ClientCommand, ClientError};
 use crate::rtsp::live_avc::{
     DigestAvcPoll, DigestCredentials, LiveAvcConfig, LiveAvcConnectFailure, LiveAvcError,
     LiveAvcRetirement, LiveAvcStep, SocketReadiness,
@@ -62,7 +63,8 @@ pub enum ReconnectStop {
     Denied(TcpDenial),
     /// Non-transient protocol, authentication, configuration or transport fault.
     PermanentFailure,
-    /// Native bitstream end after capture draining; not an outage or permission to retry.
+    /// Native bitstream end or an exact validated source BYE after ownership transfer.
+    /// Neither is an outage, a verified TEARDOWN, or permission to retry.
     SourceEnded,
 }
 
@@ -412,6 +414,7 @@ pub struct SupervisedAvcConnection {
     schedule: Schedule,
     profile: Option<Profile>,
     active: Option<AutomaticAvcConnection>,
+    keepalive: ClientCommand,
 }
 impl fmt::Debug for SupervisedAvcConnection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -436,6 +439,7 @@ impl SupervisedAvcConnection {
             schedule: Schedule::new(binding, policy, now)?,
             profile: None,
             active: None,
+            keepalive: ClientCommand::KeepAlive,
         })
     }
 
@@ -458,6 +462,27 @@ impl SupervisedAvcConnection {
     /// These are reservations, not actual traffic or source-custody observations.
     pub fn resource_budget(&self) -> ReconnectBudgetState {
         self.schedule.resources.state()
+    }
+
+    /// Select OPTIONS or empty GET_PARAMETER before the first connection admission.
+    /// Every fresh generation inherits this fixed choice. Selection performs no I/O,
+    /// consumes no grant, and never permits fallback after a server refusal.
+    pub fn select_keepalive(&mut self, command: ClientCommand) -> Result<(), ReconnectRefusal> {
+        if !command.is_keepalive() {
+            return Err(ReconnectRefusal::Configuration);
+        }
+        if self.schedule.attempts != 0
+            || !matches!(self.schedule.status, ReconnectStatus::Waiting { .. })
+        {
+            return Err(ReconnectRefusal::Scope);
+        }
+        self.keepalive = command;
+        Ok(())
+    }
+
+    /// Fixed liveness method shared by all admitted generations.
+    pub fn keepalive_command(&self) -> ClientCommand {
+        self.keepalive
     }
 
     /// Scheduling only, not camera/recording health.
@@ -496,6 +521,7 @@ impl SupervisedAvcConnection {
     /// Connect exactly once, never during backoff or while an old owner is active.
     /// All attempts share the original deadline and cannot change pinned media.
     /// Complete declared native allowances reserve before any connection effect.
+    #[allow(clippy::result_large_err)]
     pub fn connect(
         &mut self,
         config: LiveAvcConfig,
@@ -516,7 +542,8 @@ impl SupervisedAvcConnection {
         if self.profile.is_none() {
             self.profile = Some(Profile::new(&config));
         }
-        match AutomaticAvcConnection::connect(config, now, authority) {
+        match AutomaticAvcConnection::connect_with_keepalive(config, self.keepalive, now, authority)
+        {
             Ok(connection) => {
                 self.active = Some(connection);
                 Ok(attempt)
@@ -533,6 +560,7 @@ impl SupervisedAvcConnection {
     }
 
     /// Perform one original native step. No terminal source, tail or retirement is hidden.
+    #[allow(clippy::result_large_err)]
     pub fn poll(
         &mut self,
         readiness: SocketReadiness,
@@ -561,7 +589,11 @@ impl SupervisedAvcConnection {
                 {
                     let retry = terminal_retryable(event, transport.totals.peer_eof);
                     self.active = None;
-                    self.schedule.ended(retry);
+                    if terminal_source_ended(event) {
+                        self.schedule.stop(ReconnectStop::SourceEnded);
+                    } else {
+                        self.schedule.ended(retry);
+                    }
                 }
                 Ok(SupervisedAvcStep::Connection { key, output })
             }
@@ -584,6 +616,7 @@ impl SupervisedAvcConnection {
     /// refund. Supply a fresh observation after the failed syscall/drain; it
     /// starts the backoff. The old generation must still be granted here; the new
     /// one is independently checked when connected. This performs no network I/O.
+    #[allow(clippy::result_large_err)]
     pub fn acknowledge_retirement(
         &mut self,
         now: u64,
@@ -601,7 +634,9 @@ impl SupervisedAvcConnection {
     /// Sends nothing. Original retirement is returned once with its generation.
     /// Previously reserved capacity is never refunded by cancellation.
     pub fn cancel(&mut self) -> Option<(StreamKey, LiveAvcRetirement)> {
-        self.schedule.stop(ReconnectStop::Cancelled);
+        if !matches!(self.schedule.status, ReconnectStatus::Stopped(_)) {
+            self.schedule.stop(ReconnectStop::Cancelled);
+        }
         let key = self.schedule.binding.key();
         self.active
             .take()
@@ -617,6 +652,7 @@ impl SupervisedAvcConnection {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn admit(
         &mut self,
         now: u64,
@@ -679,6 +715,16 @@ fn terminal_retryable(event: &DigestAvcPoll, eof: bool) -> bool {
         _ => false,
     }
 }
+
+fn terminal_source_ended(event: &DigestAvcPoll) -> bool {
+    matches!(event, DigestAvcPoll::Client { event, .. }
+        if matches!(event.as_ref(), crate::rtsp::avc_client::AvcClientPoll::Fault {
+            reason: AvcClientError::Session(ClientError::SourceEnded), ..
+        }))
+}
+
+#[cfg(test)]
+mod bye_tests;
 
 #[cfg(test)]
 mod tests {
@@ -930,7 +976,26 @@ mod tests {
         p.deadline_ns = config.deadline_ns;
         p.max_steps = 100_000;
         let mut owner = SupervisedAvcConnection::new(config.binding.clone(), p, 0)?;
+        let unused_budget = owner.resource_budget();
+        assert_eq!(owner.keepalive_command(), ClientCommand::KeepAlive);
+        assert_eq!(
+            owner.select_keepalive(ClientCommand::Options),
+            Err(ReconnectRefusal::Configuration)
+        );
+        owner.select_keepalive(ClientCommand::KeepAliveGetParameter)?;
+        assert_eq!(owner.resource_budget(), unused_budget);
         let first = owner.connect(config, 0, &first_authority)?;
+        assert_eq!(
+            owner.select_keepalive(ClientCommand::KeepAlive),
+            Err(ReconnectRefusal::Scope)
+        );
+        assert_eq!(
+            owner
+                .active
+                .as_ref()
+                .map(AutomaticAvcConnection::keepalive_command),
+            Some(ClientCommand::KeepAliveGetParameter)
+        );
         assert_eq!(owner.resource_budget().reserved(), one);
         let (mut peer, _) = listener.accept()?;
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -1024,6 +1089,14 @@ mod tests {
         ));
         owner.acknowledge_retirement(100, &first_authority)?;
         assert_eq!(owner.resource_budget().reserved(), one);
+        assert_eq!(
+            owner.select_keepalive(ClientCommand::KeepAlive),
+            Err(ReconnectRefusal::Scope)
+        );
+        assert_eq!(
+            owner.keepalive_command(),
+            ClientCommand::KeepAliveGetParameter
+        );
         let next = owner.expected_binding().clone();
         assert_eq!(next.key().generation, first.key.generation + 1);
         assert_eq!(owner.next_wake_ns(), Some(110));
@@ -1071,6 +1144,13 @@ mod tests {
         config.binding = next;
         let second = owner.connect(config, 110, &next_authority)?;
         let (_second_peer, _) = listener.accept()?;
+        assert_eq!(
+            owner
+                .active
+                .as_ref()
+                .map(AutomaticAvcConnection::keepalive_command),
+            Some(ClientCommand::KeepAliveGetParameter)
+        );
         assert_eq!(second.ordinal, 2);
         assert_eq!(second.previous, Some((first.key, 100)));
         assert_eq!(owner.resource_budget().reserved(), two);

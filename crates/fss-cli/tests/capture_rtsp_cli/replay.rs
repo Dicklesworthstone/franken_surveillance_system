@@ -230,7 +230,7 @@ fn serve_replay(
             2
         };
         transcript.video = if hevc {
-            hevc_video(pictures as usize)?
+            hevc_video(pictures)?
         } else {
             video(pictures, 3600, 96, false)?
         };
@@ -436,7 +436,7 @@ fn verify_saved_receipt(
         replay_slot(&scope, request)?
     };
     assert_eq!(slot.as_str(), text(published, "slot")?);
-    let publisher = LocalRootPublisher::open(&directory.root(), publication_limits(preview)?)?;
+    let publisher = LocalRootPublisher::open(directory.root(), publication_limits(preview)?)?;
     let receipt = if hevc {
         load_hevc_replay_receipt(&publisher, root, &scope, request, &NeverCancel)?
     } else {

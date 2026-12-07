@@ -1,0 +1,124 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Implement critical remaining functionality from the comprehensive plan and beads, publishing meaningful changes directly to main through the GitHub connector without pull requests.",
+  "basis": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "previous_handoff": "docs/SESSION_HANDOFF_2026-12-01_DELETION_ADMISSION.json",
+    "start_commit": "a92d5f10355bed125a470843b93346f02eb97bc8",
+    "concurrent_main_preserved": "88e278dae1255de4f620b7b171efc481791c9056",
+    "requirements": [
+      "FSS-037",
+      "FSS-210",
+      "GOAL-007",
+      "GOAL-008"
+    ],
+    "related_beads": [
+      "fss-x4a.9.7",
+      "fss-x4a.16.9",
+      "fss-808pm",
+      "fss-x4a.30.3.28"
+    ],
+    "selection": "The previous checkpoint explicitly supported historical completed-plan recovery but left the running exact-batch writer unable to project raw reference deletion plans. This continuation closes that implementation path.",
+    "concurrent_commits_preserved": [
+      "377b88fd1f3e628f81d196a97473568b255b6f18",
+      "88e278dae1255de4f620b7b171efc481791c9056"
+    ]
+  },
+  "delivered": [
+    {
+      "commit": "362ae41634f0b4dd3ba97e5ffd7016b796f2e067",
+      "feature": "Opaque prospective reference-deletion authority and exact-batch scoped projection interpretation, with six preparation and four real-store combiner regressions."
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Live daemon preparation, bounded original metadata resolution, exact-receipt installation, canonical reference-control quota admission, and full multipart/restart/race regressions."
+    }
+  ],
+  "authority": {
+    "repository": "Direct main writes explicitly authorized by the user; expected parent SHA and force=false on each ref update.",
+    "publication": "The existing retention/publication mutex spans semantic preparation, exact canonical append, projection publication and deletion-owner installation. Exact receipt fields bind installation; a possibly committed failure conservatively latches refusal.",
+    "projection": "A private per-submission cache binds the original full batch digest and complete original projected deltas. Retained payloads, witnesses and children are verified under the sink lock; original ledger bytes, identity, basis and successor are preserved.",
+    "deletion": "Only exact canonical reference headers, transitions and completion acquire reference-control quota admission. Native FSPP candidates retain ordinary exact submission and their independent deletion semantics.",
+    "scope": "Canonical mutation forwarding and logical read/publication denial. No native physical erasure, remote copy removal, hardware access, current calibration activation or new effect grant is asserted."
+  },
+  "design_decisions": [
+    "Reuse the same bounded canonical deletion proof; reject proposed malformed history before append without invalidating committed authority.",
+    "Prepare a private bounded copy only for deletion candidates; ordinary epochs do not copy the retained deletion transcript.",
+    "Install prospective state only after batch id, digest, commit sequence and authority root match the success receipt.",
+    "Capture borrowed resolver results before queueing, since another elected caller may execute the exact batch.",
+    "Keep original canonical custody checks and pre-append projection validation; never replace plan payload bytes with synthetic native deltas.",
+    "Keep quota relief available to verified header/part/completion control while refusing mixed unrelated writes.",
+    "Retain conservative startup denial for historically malformed records and later aliases.",
+    "Use the special metadata bridge only for true reference control, preserving native-only FSPP payload semantics."
+  ],
+  "validation": {
+    "completed": [
+      "Comprehensive plan, beads and prior current handoff were inspected before selecting the deletion integration gap.",
+      "Independent cross-review of prospective token, prepared resolver, exact queue/cache/sink path, daemon gates and source APIs.",
+      "Pinned-nightly rustfmt and git diff --check on the combiner foundation files completed before workspace unavailability; reference preparation whitespace checks completed.",
+      "GitHub tree checkpoints preserve complete source while the execution environment is unavailable.",
+      "Integration source whitespace and JSON consistency checks are performed in the publication script; no native parser or compiler equivalence is claimed.",
+      "Source/API review includes graceful restart after a nonempty transition prefix and exact remaining-part resumption; no crash was injected and no test execution is claimed.",
+      "Declared all 32 projection-store source modules after the new combiner boundary brought the crate into the existing semantic-plane census. Per-module source/import review and declaration coverage checked; the full Python checker was unavailable."
+    ],
+    "new_focused_rust_regressions": {
+      "reference_preparation": 6,
+      "exact_batch_combiner": 4,
+      "daemon_full_live_forwarding": 3,
+      "daemon_historical_malformed_recovery": 1
+    },
+    "revised_regression": "The earlier malformed-forward barrier test now asserts pre-append refusal, preserved owner and subsequent genuine live-event publication/reopen. Historical malformed authority remains covered by the separate recovery test.",
+    "runtime_execution": "No new Rust regression has been executed. No completed native typecheck, final-tree pinned formatting pass, hardware, DSR or release qualification is claimed.",
+    "environment": "The pinned toolchain and exact registry cache were present, but available RAM/disk were below the previous genuine Asupersync build requirement. No Cargo was launched in this continuation. The shared execution environment subsequently became unavailable.",
+    "hosted_diagnostics": "Existing 41772fa/a92d5f1 reference Rust and native validation runs were canceled before steps or remain queued. They supplied no compile/test evidence for this continuation.",
+    "toolchain": "nightly-2026-08-31; Rust 2024",
+    "dependency_integrity": "No dependency, manifest, lockfile, source override, workflow, stub runtime or qualification gate was changed."
+  },
+  "bounds": {
+    "retained_reference_candidate_batches": 4096,
+    "retained_reference_history_entries": 131072,
+    "retained_reference_history_bytes": 33554432,
+    "maximum_forward_metadata_record_bytes": 33554432,
+    "metadata_read_bytes_per_preparation": 67108864,
+    "metadata_read_bytes_per_projection_capture": 67108864,
+    "interpretation_cache": "Entry count is bounded by max_deltas_per_batch; original source totals and encoded interpretation totals each by fss_pack::DEFAULT_MAX_READ_BYTES.",
+    "repeated_plan_reads": "Repeated source reads and per-row source accounting are charged, so a large shared plan may be refused before the canonical row-count limit. Bounds do not silently refill.",
+    "native_closure": "The sink independently applies its ordinary canonical delta/child bounds and cumulative verified pack-read budget."
+  },
+  "obligations": [
+    {
+      "state": "pending validation",
+      "owner": "native qualification host",
+      "work": "Compile the exact final tree and execute reference deletion preparation/index, exact combiner, daemon live evidence/restart, supervisor and native H2/H3 regression suites. Preserve genuine compiler diagnostics and run repository qualification without weakening gates."
+    },
+    {
+      "state": "remaining compatibility",
+      "owner": "migrated deletion authority",
+      "work": "Support independently reconstructed v1 basis anchors for native migrated histories; current exact v2-basis verification continues to refuse mismatches."
+    },
+    {
+      "state": "remaining operational qualification",
+      "owner": "storage and field qualification",
+      "work": "Exercise real plan staging, physical reclamation, crash cut points and multi-target DSR on a capable native host. Successful canonical completion forwarding alone is not proof of filesystem erasure."
+    },
+    {
+      "state": "broader open scope",
+      "owner": "calibrated fusion and field qualification",
+      "work": "Empirical calibration, optional-stopping acceptance, adaptive shadow work and physical hardware qualification remain open. No broad bead was closed."
+    }
+  ],
+  "continuations": [
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deletion::index::",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-projection-store --test exact_batch_combiner_contract",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::live_evidence::tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib supervisor_live_evidence_tests",
+    "cargo +nightly-2026-08-31 check --locked --offline -p fss-cli --lib -j1",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib query_cmd::hydration::native_tests::h2",
+    "scripts/qualify.sh"
+  ],
+  "claims": "Implementation and source review are preserved on main. Runtime correctness and release qualification require the pending native execution."
+}

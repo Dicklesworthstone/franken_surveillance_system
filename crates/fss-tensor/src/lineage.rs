@@ -35,7 +35,7 @@ use crate::accounting::{
 use crate::canonical::{CanonicalTensorError, tensor_canonical_digest};
 use crate::dtype::DType;
 use crate::error::TensorError;
-use crate::frame_pool::{
+use crate::frame_pool::generation_pool::{
     FrameLease, FramePoolError, FrameSlotId, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, PixelLayout,
 };
 use crate::shape::Shape;

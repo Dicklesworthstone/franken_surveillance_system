@@ -5,6 +5,8 @@
 //! candidates from existing native custody. Neither mode runs a detector, certifies coverage,
 //! activates thresholds, publishes evaluation authority, or sends alerts.
 
+#[path = "fss-evaluate/holdout.rs"]
+mod holdout;
 #[path = "fss-evaluate/retained_package.rs"]
 mod retained_package;
 
@@ -17,13 +19,15 @@ use std::process::ExitCode;
 
 use fss_cli::escape_json_str;
 use fss_fusion::{ScoreCalibration, SplitConformalCalibrator, minimum_calibration_samples};
+use fss_reference::evaluation::FixedOperatingPoint;
+use fss_reference::evaluation::class_breakdown::{ClassBreakdown, MAX_EVALUATION_CLASSES};
 use fss_reference::evaluation::{
-    CandidateDisposition, CandidateSet, ClosedIntervalNs, EvaluationError, EvaluationIdentity,
-    EvaluationPolicy, EvaluationReport, EventCandidate, FalseAlertBudget, LabelSet, LabeledClip,
-    MAX_EVALUATION_CANDIDATES, MAX_EVALUATION_CLIPS, MAX_EVALUATION_NOT_OBSERVABLE_INTERVALS,
-    MAX_EVALUATION_TRUTH_EVENTS, NotObservableInterval, NotObservableReason, OperatingPoint,
-    PpmMetric, PrPoint, Ratio, TimeToDetectSummary, TruthDisposition, TruthEvent, UndefinedReason,
-    evaluate,
+    CandidateDisposition, CandidateSet, ClosedIntervalNs, EvaluationCounts, EvaluationError,
+    EvaluationIdentity, EvaluationPolicy, EvaluationReport, EventCandidate, FalseAlertBudget,
+    LabelSet, LabeledClip, MAX_EVALUATION_CANDIDATES, MAX_EVALUATION_CLIPS,
+    MAX_EVALUATION_NOT_OBSERVABLE_INTERVALS, MAX_EVALUATION_TRUTH_EVENTS, MAX_SCORE_PPM,
+    NotObservableInterval, NotObservableReason, OperatingPoint, PpmMetric, PrPoint, Ratio,
+    TimeToDetectSummary, TruthDisposition, TruthEvent, UndefinedReason, evaluate,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -31,10 +35,19 @@ const MAX_ROW_BYTES: usize = 1024;
 const HELP: &str = "fss-evaluate --labels LABELS.tsv --candidates CANDIDATES.tsv \
 --pipeline-generation ID --model-generation ID --policy-generation ID \
 --max-false-alerts N --per-observed-ns N \
-[--early-tolerance-ns N] [--late-tolerance-ns N] \
+[--early-tolerance-ns N] [--late-tolerance-ns N] [--fixed-threshold-ppm PPM] \
 [--calibration-bins PPM,PPM,... --calibration-generation ID] \
-[--conformal-alpha-ppm PPM]\n\n\
+[--conformal-alpha-ppm PPM] [--class-breakdown all|CLASS,CLASS,...] [--holdout-manifest SPLITS.tsv] [--baseline-candidates FILE --baseline-model-generation ID]\n\n\
 Read-only event evaluation; emits JSON to stdout. No threshold is activated.\n\
+With --holdout-manifest, require exact holdout clip membership, disjoint declared properties,\n\
+sessions and recording digests, and the manifest's fixed threshold; calibration is refused.\n\
+With --baseline-candidates and --baseline-model-generation, compare both models on the same held-out\n\
+labels, pipeline, policy, and fixed threshold. The comparison lists gained and lost truth events.\n\
+Use --fixed-threshold-ppm to measure a threshold chosen before inspecting these labels.\n\
+The fixed operating point includes all scored candidates at or above it, even over budget.\n\
+With --class-breakdown, every observed class is reported at that same fixed threshold,\n\
+using all observed clip time. A comma-separated inventory also includes empty classes.\n\
+Use all for only observed classes. At most 256 classes; --fixed-threshold-ppm is required.\n\
 With --calibration-bins (ascending score edges starting at 0) the report also carries a\n\
 score_calibration: per-bin true/false positive counts and log-likelihood-ratio intervals\n\
 (millibans, Wilson z=2, exact integer bounds) for fss-fuse; neutral and gap candidates\n\
@@ -87,6 +100,10 @@ struct Options {
     policy: EvaluationPolicy,
     calibration: Option<(String, Vec<u32>)>,
     conformal_alpha_ppm: Option<u32>,
+    fixed_threshold_ppm: Option<u32>,
+    class_inventory: Option<Vec<String>>,
+    holdout_manifest: Option<PathBuf>,
+    baseline: Option<(PathBuf, String)>,
 }
 
 fn integer(value: &str) -> Result<u64> {
@@ -114,7 +131,7 @@ fn unicode(value: &OsStr) -> Result<&str> {
 fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>> {
     let mut bounded = Vec::new();
     for arg in args {
-        if bounded.len() == 24 {
+        if bounded.len() == 34 {
             return Err(Failure::new("evaluation.cli.arguments_limit"));
         }
         bounded.push(arg);
@@ -140,6 +157,11 @@ fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Opti
                 | "--calibration-bins"
                 | "--calibration-generation"
                 | "--conformal-alpha-ppm"
+                | "--fixed-threshold-ppm"
+                | "--class-breakdown"
+                | "--holdout-manifest"
+                | "--baseline-candidates"
+                | "--baseline-model-generation"
         ) {
             return Err(Failure::new("evaluation.cli.unknown_option"));
         }
@@ -205,14 +227,74 @@ fn parse_options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Opti
             Some(alpha)
         }
     };
+    let holdout_manifest = values.get("--holdout-manifest").map(PathBuf::from);
+    let fixed_threshold_ppm = fixed_threshold(&values)?;
+    if holdout_manifest.is_some()
+        && (fixed_threshold_ppm.is_none() || calibration.is_some() || conformal_alpha_ppm.is_some())
+    {
+        return Err(Failure::new("evaluation.holdout.options"));
+    }
+    let baseline = match (
+        values.get("--baseline-candidates"),
+        values.get("--baseline-model-generation"),
+    ) {
+        (None, None) => None,
+        (Some(path), Some(model)) if holdout_manifest.is_some() => {
+            Some((PathBuf::from(path), unicode(model)?.to_owned()))
+        }
+        _ => return Err(Failure::new("evaluation.comparison.options")),
+    };
     Ok(Some(Options {
+        baseline,
         labels: PathBuf::from(required(&values, "--labels")?),
         candidates: PathBuf::from(required(&values, "--candidates")?),
         identity,
         policy,
         calibration,
         conformal_alpha_ppm,
+        holdout_manifest,
+        fixed_threshold_ppm,
+        class_inventory: class_inventory(&values)?,
     }))
+}
+
+fn fixed_threshold(values: &BTreeMap<String, OsString>) -> Result<Option<u32>> {
+    values
+        .get("--fixed-threshold-ppm")
+        .map(|value| {
+            let value = integer(unicode(value)?)?;
+            if value > u64::from(MAX_SCORE_PPM) {
+                return Err(EvaluationError::InvalidThreshold.into());
+            }
+            Ok(value as u32)
+        })
+        .transpose()
+}
+
+fn class_inventory(values: &BTreeMap<String, OsString>) -> Result<Option<Vec<String>>> {
+    let Some(raw) = values.get("--class-breakdown") else {
+        return Ok(None);
+    };
+    if fixed_threshold(values)?.is_none() {
+        return Err(Failure::new(
+            "evaluation.cli.class_breakdown_requires_fixed_threshold",
+        ));
+    }
+    let raw = unicode(raw)?;
+    if raw == "all" {
+        return Ok(Some(Vec::new()));
+    }
+    // Bound allocation before splitting; the core also validates exact identifiers,
+    // duplicates and the union with classes observed in the matched inputs.
+    if raw.len() > MAX_EVALUATION_CLASSES * (fss_reference::evaluation::MAX_EVALUATION_ID_BYTES + 1)
+    {
+        return Err(Failure::new("evaluation.limit_exceeded"));
+    }
+    let classes: Vec<String> = raw.split(',').map(str::to_owned).collect();
+    if classes.len() > MAX_EVALUATION_CLASSES {
+        return Err(Failure::new("evaluation.limit_exceeded"));
+    }
+    Ok(Some(classes))
 }
 
 fn read_input(path: &Path) -> Result<String> {
@@ -518,6 +600,32 @@ fn calibration_outcomes(report: &EvaluationReport, candidates: &CandidateSet) ->
         .collect()
 }
 
+fn counts_json(counts: &EvaluationCounts) -> String {
+    object(&[
+        ("truth_events", counts.truth_events.to_string()),
+        (
+            "observable_truth_events",
+            counts.observable_truth_events.to_string(),
+        ),
+        (
+            "not_observable_truth_events",
+            counts.not_observable_truth_events.to_string(),
+        ),
+        ("candidates", counts.candidates.to_string()),
+        (
+            "candidates_inside_not_observable",
+            counts.candidates_inside_not_observable.to_string(),
+        ),
+        (
+            "candidates_matched_not_observable_truth",
+            counts.candidates_matched_not_observable_truth.to_string(),
+        ),
+        ("true_positives", counts.true_positives.to_string()),
+        ("false_positives", counts.false_positives.to_string()),
+        ("false_negatives", counts.false_negatives.to_string()),
+    ])
+}
+
 fn report_json(report: &EvaluationReport) -> String {
     let counts = &report.counts;
     let truth = report.truth_outcomes.iter().map(|outcome| {
@@ -625,32 +733,7 @@ fn report_json(report: &EvaluationReport) -> String {
             text(&report.candidate_set_digest.to_string()),
         ),
         ("report_digest", text(&report.digest.to_string())),
-        (
-            "counts_full_matching",
-            object(&[
-                ("truth_events", counts.truth_events.to_string()),
-                (
-                    "observable_truth_events",
-                    counts.observable_truth_events.to_string(),
-                ),
-                (
-                    "not_observable_truth_events",
-                    counts.not_observable_truth_events.to_string(),
-                ),
-                ("candidates", counts.candidates.to_string()),
-                (
-                    "candidates_inside_not_observable",
-                    counts.candidates_inside_not_observable.to_string(),
-                ),
-                (
-                    "candidates_matched_not_observable_truth",
-                    counts.candidates_matched_not_observable_truth.to_string(),
-                ),
-                ("true_positives", counts.true_positives.to_string()),
-                ("false_positives", counts.false_positives.to_string()),
-                ("false_negatives", counts.false_negatives.to_string()),
-            ]),
-        ),
+        ("counts_full_matching", counts_json(counts)),
         (
             "durations",
             object(&[
@@ -674,6 +757,115 @@ fn report_json(report: &EvaluationReport) -> String {
         ("truth_outcomes", array(truth)),
         ("candidate_outcomes", array(candidates)),
     ])
+}
+
+fn fixed_json(fixed: &FixedOperatingPoint) -> String {
+    let budget_state = match fixed.within_budget {
+        Some(true) => "within_budget",
+        Some(false) => "over_budget",
+        None => "no_observed_time",
+    };
+    object(&[
+        ("threshold_ppm", fixed.threshold_ppm.to_string()),
+        ("true_positives", fixed.true_positives.to_string()),
+        ("false_positives", fixed.false_positives.to_string()),
+        ("false_negatives", fixed.false_negatives.to_string()),
+        ("precision", ratio(fixed.precision)),
+        ("recall", ratio(fixed.recall)),
+        ("observed_ns", text(&fixed.observed_ns.to_string())),
+        ("budget_state", text(budget_state)),
+        ("time_to_detect", timing(fixed.time_to_detect)),
+        ("report_digest", text(&fixed.report_digest.to_string())),
+        ("digest", text(&fixed.digest.to_string())),
+    ])
+}
+
+fn report_with_threshold(report: &EvaluationReport, threshold_ppm: Option<u32>) -> Result<String> {
+    let mut json = report_json(report);
+    if let Some(threshold_ppm) = threshold_ppm {
+        let fixed = report.at_threshold(threshold_ppm)?;
+        let projection = fixed_json(&fixed);
+        let body = json
+            .strip_suffix('}')
+            .ok_or_else(|| Failure::new("evaluation.cli.internal"))?;
+        json = format!("{body},\"fixed_operating_point\":{projection}}}");
+    }
+    Ok(json)
+}
+
+fn class_breakdown_json(value: &ClassBreakdown) -> String {
+    object(&[
+        ("schema", text("fss.evaluation.class_breakdown.v1")),
+        ("threshold_ppm", value.threshold_ppm.to_string()),
+        ("threshold_selection", text("caller_fixed")),
+        ("denominator_basis", text("all_observed_clip_time")),
+        (
+            "observed_ns",
+            text(&value.durations.observed_ns.to_string()),
+        ),
+        (
+            "declared_classes",
+            array(value.declared_classes.iter().map(|class| text(class))),
+        ),
+        (
+            "classes",
+            array(value.classes.iter().map(|class| {
+                let fixed = &class.fixed_operating_point;
+                let budget_state = match fixed.within_budget {
+                    Some(true) => "within_budget",
+                    Some(false) => "over_budget",
+                    None => "no_observed_time",
+                };
+                object(&[
+                    ("class", text(&class.class)),
+                    ("counts_full_matching", counts_json(&class.counts)),
+                    ("auprc", ppm(class.auprc)),
+                    ("pr_curve", array(class.pr_curve.iter().map(point))),
+                    (
+                        "fixed_operating_point",
+                        object(&[
+                            ("true_positives", fixed.true_positives.to_string()),
+                            ("false_positives", fixed.false_positives.to_string()),
+                            ("false_negatives", fixed.false_negatives.to_string()),
+                            ("precision", ratio(fixed.precision)),
+                            ("recall", ratio(fixed.recall)),
+                            ("budget_state", text(budget_state)),
+                            ("time_to_detect", timing(fixed.time_to_detect)),
+                        ]),
+                    ),
+                ])
+            })),
+        ),
+        ("report_digest", text(&value.report_digest.to_string())),
+        ("digest", text(&value.digest.to_string())),
+    ])
+}
+
+fn report_with_breakdown(
+    report: &EvaluationReport,
+    labels: &LabelSet,
+    candidates: &CandidateSet,
+    threshold_ppm: Option<u32>,
+    inventory: Option<&[String]>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String> {
+    let mut json = report_with_threshold(report, threshold_ppm)?;
+    if let Some(inventory) = inventory {
+        let threshold = threshold_ppm.ok_or_else(|| {
+            Failure::new("evaluation.cli.class_breakdown_requires_fixed_threshold")
+        })?;
+        let breakdown = report.by_class_at_threshold_cancellable(
+            labels, candidates, threshold, inventory, cancelled,
+        )?;
+        let body = json
+            .strip_suffix('}')
+            .ok_or_else(|| Failure::new("evaluation.cli.internal"))?;
+        json = format!(
+            "{body},\"class_breakdown\":{}}}",
+            class_breakdown_json(&breakdown)
+        );
+    }
+    Ok(json)
 }
 
 fn conformal_json(
@@ -748,9 +940,54 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<String> {
         return Ok(HELP.to_owned());
     };
     let labels = parse_labels(&read_input(&options.labels)?)?;
+    let holdout = options
+        .holdout_manifest
+        .as_deref()
+        .map(|path| holdout::validate(&read_input(path)?, &labels, options.fixed_threshold_ppm))
+        .transpose()?;
     let candidates = parse_candidates(&read_input(&options.candidates)?)?;
     let report = evaluate(&options.identity, &options.policy, &labels, &candidates)?;
-    let mut json = report_json(&report);
+    let mut json = report_with_breakdown(
+        &report,
+        &labels,
+        &candidates,
+        options.fixed_threshold_ppm,
+        options.class_inventory.as_deref(),
+        &|| false,
+    )?;
+    if let Some(holdout) = holdout {
+        let body = json
+            .strip_suffix('}')
+            .ok_or_else(|| Failure::new("evaluation.cli.internal"))?;
+        json = format!("{body},\"holdout\":{}}}", holdout.receipt(report.digest)?);
+        if let Some((path, model_generation)) = options.baseline {
+            let baseline_identity = EvaluationIdentity {
+                model_generation,
+                ..options.identity.clone()
+            };
+            let baseline_candidates = parse_candidates(&read_input(&path)?)?;
+            let baseline = evaluate(
+                &baseline_identity,
+                &options.policy,
+                &labels,
+                &baseline_candidates,
+            )?;
+            let comparison = holdout.compare(&baseline, &report)?;
+            let properties = holdout.compare_properties(
+                &baseline,
+                &report,
+                &labels,
+                &baseline_candidates,
+                &candidates,
+            )?;
+            let body = json
+                .strip_suffix('}')
+                .ok_or_else(|| Failure::new("evaluation.cli.internal"))?;
+            json = format!(
+                "{body},\"model_comparison\":{comparison},\"property_comparison\":{properties}}}"
+            );
+        }
+    }
     let conformal_generation = options
         .calibration
         .as_ref()
@@ -876,6 +1113,53 @@ mod tests {
         assert_eq!(
             report_json(&score(LABELS, CANDIDATES)?),
             report_json(&score(&reversed(LABELS), &reversed(CANDIDATES))?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_point_matches_independent_filtered_evaluations_and_binds_exact_threshold() -> Result<()>
+    {
+        let labels = parse_labels(LABELS)?;
+        let candidates = parse_candidates(CANDIDATES)?;
+        let report = score(LABELS, CANDIDATES)?;
+        for threshold in [0, 500_000, 500_001, 899_999, 900_000, 900_001, 1_000_000] {
+            let fixed = report.at_threshold(threshold)?;
+            let filtered = CandidateSet {
+                candidates: candidates
+                    .candidates
+                    .iter()
+                    .filter(|candidate| candidate.score_ppm >= threshold)
+                    .cloned()
+                    .collect(),
+            };
+            let oracle = evaluate(&report.identity, &report.policy, &labels, &filtered)?;
+            assert_eq!(fixed.report_digest, report.digest);
+            assert_eq!(fixed.true_positives, oracle.counts.true_positives);
+            assert_eq!(fixed.false_positives, oracle.counts.false_positives);
+            assert_eq!(fixed.false_negatives, oracle.counts.false_negatives);
+            assert_eq!(fixed.precision, oracle.precision);
+            assert_eq!(fixed.recall, oracle.recall);
+            assert_eq!(fixed.time_to_detect, oracle.time_to_detect);
+        }
+        assert_ne!(
+            report.at_threshold(500_001)?.digest,
+            report.at_threshold(500_002)?.digest
+        );
+        assert_eq!(
+            report.at_threshold(1_000_001),
+            Err(EvaluationError::InvalidThreshold)
+        );
+        let mut altered = report.clone();
+        altered.pr_curve[0].false_positives = u64::MAX;
+        assert_eq!(
+            altered.at_threshold(900_000),
+            Err(EvaluationError::InconsistentReport)
+        );
+        altered.digest = altered.compute_digest()?;
+        assert_eq!(
+            altered.at_threshold(900_000),
+            Err(EvaluationError::InconsistentReport)
         );
         Ok(())
     }

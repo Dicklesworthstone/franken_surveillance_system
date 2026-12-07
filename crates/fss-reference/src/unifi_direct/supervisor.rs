@@ -312,6 +312,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Supervisor<'scope, 'task
     /// The caller owns the event, operation reservation and returned trace.
     /// Failure after preparing the intent leaves it available for explicit
     /// abandonment and requires journal inspection; no retry is implied.
+    #[allow(clippy::result_large_err)]
     pub fn prepare_journaled_event_reply(
         &mut self,
         owner: &mut conversation::Owner<'_, '_, '_>,
@@ -711,7 +712,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Supervisor<'scope, 'task
             Ok(Ready::Controller(Ok(receive::Step::Observation(
                 Observation::TimeSyncRequested,
             )))) => {
-                let trace_ref = self
+                let pending_trace = self
                     .pending_time_sync
                     .insert(conversation::TimeSyncTrace::default());
                 let result = owner
@@ -720,7 +721,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Supervisor<'scope, 'task
                         operation,
                         self.management,
                         self.time_sync_reply_wait.unwrap_or(wait),
-                        trace_ref,
+                        pending_trace,
                     )
                     .await;
                 let trace = self.pending_time_sync.take().unwrap_or_default();

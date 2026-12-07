@@ -52,27 +52,35 @@ Ingress accepts the full nonzero 128-bit unsigned range. Its preview field is a 
 string, and the approval and decode-clock identities bind all 16 bytes exactly.
 Source digests and an audit principal do not authenticate the camera.
 
-For AVC sources with variable frame intervals, an operator who has established
+For AVC or HEVC sources with variable frame intervals, an operator who has established
 that the source does not reorder pictures can instead add
 `--source-duration-max-ticks N --source-no-reorder yes`. Each complete picture's
-duration comes from the next complete picture's RTP timestamp, bounded by N
+duration comes from the next verified complete picture's RTP timestamp, bounded by N
 (1–90,000 ticks). The final picture without a following timestamp is retained as
 untimed rather than assigned an invented duration. `--frame-duration-ticks` is
 still required as a declared nominal value; it does not set those durations.
-This policy requires a fresh plan and approval, and is not available for HEVC,
-reordered pictures or historical replay. Timestamp spacing does not prove that
+This policy requires a fresh plan and approval, and is not available for
+reordered pictures or historical replay. The current picture's source boundary stays
+fixed while capture reads its successor, so cold replay checks the same original
+packet prefix. An incomplete picture, EOF or a changed source cannot supply the
+missing duration. Timestamp spacing does not prove that
 frames were not lost, establish exposure time, or prove the no-reordering claim.
 
 For a server that chooses its RTP sender ID per session, use `--ssrc auto` for
-single AVC/HEVC recording. The preview reports the sender as unresolved. SETUP's
+single AVC/HEVC recording or a finite reconnect/campaign plan. The preview reports
+each session's sender as unresolved. SETUP's
 SSRC, or the first structurally valid RTP packet on the negotiated channel with
 the expected payload type, binds it once. Original RTP and recorded source keys
 retain that actual value, including zero; a later sender switch terminates the
 attempt. The terminal report's `source_binding` distinguishes an observed sender
 from an attempt that ended before binding. Automatic selection has its own
 approval and decode-clock identity and never changes the peer, channels, payload,
-ingress or generation. Reconnect and `retain-source` currently require a numeric
-SSRC. Numeric zero remains an exact pin rather than an automatic-selection marker.
+ingress or generation. Each approved reconnect attempt starts fresh sender
+selection; a sender change within an attempt stops the run without a retry.
+The outer reconnect approval binds this policy and every possible child attempt.
+`retain-source` still requires a numeric SSRC. Numeric zero remains an exact pin
+rather than an automatic-selection marker. See the
+[reconnect guide](rtsp_reconnect_cli.md#sender-selection-across-attempts).
 
 For Protect stream tokens, use the [private UniFi selection handoff](UNIFI_PROTECT.md)
 instead of placing the stream URI in command-line arguments. It selects the exact
@@ -119,6 +127,16 @@ work-root and pin-journal family and binds its native reconstruction, assembly,
 configuration and boundary-lookahead ceilings. Changing codecs changes the approval
 and decode-clock identity. Existing default/explicit AVC requests keep their AVC
 identities. Both codecs use the same optional Digest credential-file lease described below.
+
+For a non-reordering HEVC source with variable cadence, add
+`--source-duration-max-ticks 9000 --source-no-reorder yes` to this example before
+reviewing its plan. This explicitly bounds each measured interval to 100 ms on the
+negotiated 90,000 Hz clock; choose the bound for the actual source. The nominal
+`--frame-duration-ticks 3600` remains part of the declaration but does not replace
+the measured intervals. This mode works with selected SDP, supplied VPS/SPS/PPS or
+verified in-band configuration. Fixed cadence remains the default. Each completed
+timed picture needs a following complete picture, so a final unwitnessed picture
+remains retained untimed work and is excluded from the published timed prefix.
 
 HEVC exact payload selection has a new approval policy and decode-clock identity.
 Review a fresh plan before capture; approvals from the earlier single-offer policy
@@ -407,7 +425,10 @@ fixtures; they do not qualify actual cameras.
 
 The HEVC contract suites additionally exercise selected-SDP refusals, authenticated
 capture, real source-only boundary witnesses, unverified EOF tails, window/catalog
-import and cold native decode. Native loopback cases exercise explicit input stop before
+import and cold native decode. Variable-cadence cases cover timestamp wrap, frozen
+source boundaries, all three configuration-selection paths, cold source replay,
+fresh supervised generations and retirement of an untimed final picture without
+authorizing a retry. Native loopback cases exercise explicit input stop before
 the first checkpoint, protected draining beyond the retired network lease, revocation
 while input is still live, and cold recovery from confirmed capture-generated work.
 

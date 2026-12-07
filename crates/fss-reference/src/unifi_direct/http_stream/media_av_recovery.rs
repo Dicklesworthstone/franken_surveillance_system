@@ -32,6 +32,7 @@ pub struct Scope<'scope, 'task, 'policy> {
 
 /// Original bridge-creation refusal with its listener removed.
 #[must_use = "retain the connected source or rejected tail and effect"]
+#[allow(clippy::large_enum_variant)]
 pub enum BridgeRefusal {
     /// Original connected source and effect.
     NotStopped(Box<media::Connected>),
@@ -518,12 +519,13 @@ impl Drain {
         if let Some(parked) = recovery.parked.as_mut() {
             parked.abort();
         }
-        if let Some(phase) = recovery.phase.as_mut() {
-            phase_source(phase).abort();
-            phase_av(phase).abort();
-            if let Some(worker) = phase_verifier(phase) {
-                worker.abort();
-            }
+        let Some(phase) = recovery.phase.as_mut() else {
+            return Err(recovery);
+        };
+        phase_source(phase).abort();
+        phase_av(phase).abort();
+        if let Some(worker) = phase_verifier(phase) {
+            worker.abort();
         }
         Ok(Box::new(Self {
             recovery,

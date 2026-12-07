@@ -1732,9 +1732,12 @@ impl H2DecisionArtifact {
         self.estimated_cost.fits_within(*budget)
     }
 
-    /// Converts this typed decision artifact into the universal [`HydrationArtifact`] container, re-validating all invariants.
+    /// Converts a verified typed decision artifact into the universal hydration container.
+    ///
+    /// The two envelopes have distinct canonical bodies and digest domains. The universal
+    /// artifact is sealed by its own publisher; the typed H2 bytes and identity are unchanged.
     pub fn to_hydration_artifact(&self) -> Result<HydrationArtifact, HydrationError> {
-        self.validate()?;
+        self.verify()?;
         HydrationArtifact::publish(
             HydrationLevel::H2,
             self.content_type(),

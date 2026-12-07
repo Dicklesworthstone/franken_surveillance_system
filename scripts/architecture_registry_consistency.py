@@ -138,6 +138,15 @@ CANONICAL_GRAPH_ALGORITHM_IDS = frozenset({
     "ALG-RELIABILITY-001",
     "ALG-FACTOR-001",
     "ALG-ZSET-001",
+    "ALG-FACILITY-001",
+    "ALG-ISO-001",
+    "ALG-MOTIF-001",
+    "ALG-SUBISO-001",
+    "ALG-KCORE-001",
+    "ALG-PLANAR-001",
+    "ALG-LINKPRED-001",
+    "ALG-CDS-001",
+    "ALG-HYPER-001",
 })
 
 TOMBSTONE_STATES = stable_id_audit.TOMBSTONE_STATES
@@ -1112,7 +1121,13 @@ def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], d
             emit(ERR_CORRUPT_FILE, ac_file, "#/meaningfulDeltaComparison/rules", "rules must be a non-empty array")
         else:
             delta_rs = read_repo_text("crates/fss-reference/src/meaningful_delta.rs") or ""
-            orient_rs = read_repo_text("crates/fss-reference/src/agent_orient.rs") or ""
+            orient_parts = [read_repo_text("crates/fss-reference/src/agent_orient.rs") or ""]
+            orient_dir = ROOT / "crates/fss-reference/src/agent_orient"
+            if orient_dir.is_dir():
+                for child in sorted(orient_dir.rglob("*.rs")):
+                    rel = child.relative_to(ROOT).as_posix()
+                    orient_parts.append(read_repo_text(rel) or "")
+            orient_rs = "\n".join(orient_parts)
             seen_rules: set[str] = set()
             for r_idx, rule in enumerate(rules):
                 loc = f"#/meaningfulDeltaComparison/rules/{r_idx}"

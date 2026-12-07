@@ -357,6 +357,15 @@ impl RtpImportReport {
     pub fn final_discard(&self) -> Option<&FragmentDiscard> {
         self.final_discard.as_ref()
     }
+    /// All incomplete fragment chains in replay order, including retirement before a
+    /// record, by that record, and at the end of the recording. Each receipt names
+    /// the generation that contributed the bytes, even when the next packet restarts.
+    pub fn retired_fragments(&self) -> impl Iterator<Item = &FragmentDiscard> {
+        self.records
+            .iter()
+            .flat_map(|record| record.expired.iter().chain(&record.discarded))
+            .chain(&self.final_discard)
+    }
     /// Final provisional sequence accounting, not a continuity witness.
     pub fn stats(&self) -> SequenceStats {
         self.stats
@@ -387,6 +396,10 @@ impl std::fmt::Debug for PreparedRtpImport<'_> {
     }
 }
 impl PreparedRtpImport<'_> {
+    pub(super) fn into_replay(self) -> (RtpImportReport, Vec<ReplayedNal>) {
+        (self.report, self.nals)
+    }
+
     /// Root manifest includes original custody chunks, source envelopes, NALs and capsule objects.
     pub fn manifest(&self) -> &ObjectManifest {
         &self.manifest

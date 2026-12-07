@@ -43,6 +43,7 @@ mod http_history_sources;
 pub mod http_history_watch;
 /// Exact frozen-model execution on retained decoded frames and durable model outputs.
 pub mod inference;
+pub mod live_corroborate;
 /// Whole-range MJPEG sampled dwell with bounded streaming perception and source-closed events.
 pub mod long_dwell;
 /// Source-backed native replay of committed whole-recording dwell events and screening.
@@ -56,10 +57,13 @@ pub mod long_watch;
 pub mod mjpeg;
 /// Offline source-preserving conversion of exact tensor weights into recorded models.
 pub mod model_import;
+pub mod model_pool;
 /// Finite native MPEG-TS import with original transport custody and exact reconstructed AVC/HEVC.
 pub mod mpeg_ts_import;
 /// Source-preserving offline ONNX import into verified RGB detector packages.
 pub mod onnx_package;
+/// Explicit OSD / static-overlay ignore masks and read-only corner-clock candidate proposals.
+pub mod osd_mask;
 /// Bounded, source-gap-aware pixel-change measurements over recorded frames.
 pub mod pixel_change;
 /// Owner-declared, approval-gated per-sensor privacy masks applied at retained decode.
@@ -133,16 +137,17 @@ pub use annexb::{
     split_annexb,
 };
 pub use file_adapter::{
-    ADP_FILE_GENERATION, ADP_FILE_ROW_ID, CONTAINER_TRUNCATED_TAIL_REASON, CaptureHint,
-    DEFAULT_CHUNK_BYTES, DetectedFileFormat, FILE_IMPORT_MANIFEST_SCHEMA, FileFormatHint,
-    FileImport, FileImportManifest, FileIngestAdapter, FileIngestError, FileIngestFailure,
-    FileIngestLimits, FileIngestOutcome, FileIngestReceipt, FileIngestRequest, FileOmissionSpan,
-    MAX_BATCH_DELTAS, MKV_HEVC_PARAMETER_SET_REASON_PREFIX, MKV_PARAMETER_SET_REASON_PREFIX,
-    MKV_STRUCTURE_REASON_PREFIX, MP4_AVC_INBAND_ENTRY_REASON_PREFIX,
-    MP4_HEVC_INBAND_ENTRY_REASON_PREFIX, MP4_HEVC_PARAMETER_SET_REASON_PREFIX,
-    MP4_PARAMETER_SET_REASON_PREFIX, MP4_STRUCTURE_REASON_PREFIX, SegmentSpan,
-    compute_import_identity, default_adapter_identity, fetch_segment_bytes, sniff_format,
-    sniff_format_with_hint,
+    ADP_FILE_GENERATION, ADP_FILE_ROW_ID, AVI_STRUCTURE_REASON_PREFIX,
+    CONTAINER_TRUNCATED_TAIL_REASON, CaptureHint, DEFAULT_CHUNK_BYTES, DetectedFileFormat,
+    FILE_IMPORT_MANIFEST_SCHEMA, FLV_PARAMETER_SET_REASON_PREFIX, FLV_STRUCTURE_REASON_PREFIX,
+    FileFormatHint, FileImport, FileImportManifest, FileIngestAdapter, FileIngestError,
+    FileIngestFailure, FileIngestLimits, FileIngestOutcome, FileIngestReceipt, FileIngestRequest,
+    FileOmissionSpan, MAX_BATCH_DELTAS, MKV_HEVC_PARAMETER_SET_REASON_PREFIX,
+    MKV_PARAMETER_SET_REASON_PREFIX, MKV_STRUCTURE_REASON_PREFIX,
+    MP4_AVC_INBAND_ENTRY_REASON_PREFIX, MP4_HEVC_INBAND_ENTRY_REASON_PREFIX,
+    MP4_HEVC_PARAMETER_SET_REASON_PREFIX, MP4_PARAMETER_SET_REASON_PREFIX,
+    MP4_STRUCTURE_REASON_PREFIX, SegmentSpan, compute_import_identity, default_adapter_identity,
+    fetch_segment_bytes, sniff_format, sniff_format_with_hint,
 };
 pub use file_session::{AcquisitionRetention, FileAcquisitionHistory, FileSessionEnding};
 pub use hevc_annexb::{HEVC_AU_GROUPING, HevcAccessUnit, HevcNal, HevcScan, split_hevc_annexb};

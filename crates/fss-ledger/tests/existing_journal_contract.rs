@@ -1,0 +1,113 @@
+#![forbid(unsafe_code)]
+//! Existing-only bounded effect custody must never manufacture or repair missing history.
+
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use fss_ledger::{IncompleteTailPolicy, Journal, JournalError};
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "fss-existing-journal-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn existing_only_open_never_creates_a_missing_journal() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("missing.fssj");
+    assert!(matches!(
+        Journal::open_existing_exclusive_bounded(&path, 4096),
+        Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_bounded_owner_replays_and_exclusively_appends_the_same_file()
+-> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("effects.fssj");
+    let mut initial = Journal::open(&path, IncompleteTailPolicy::Reject)?;
+    let prepared = initial.append(11, b"prepared-native-operation")?;
+    let bound = initial.committed_len() as usize;
+    drop(initial);
+    let before = fs::read(&path)?;
+    assert!(Journal::open_existing_exclusive_bounded(&path, bound - 1).is_err());
+    assert_eq!(fs::read(&path)?, before);
+    let (mut owner, report) = Journal::open_existing_exclusive_bounded(&path, bound)?;
+    assert_eq!(report.records().len(), 1);
+    assert_eq!(report.last_root(), prepared.root());
+    let alias = directory.0.join("alias.fssj");
+    fs::hard_link(&path, &alias)?;
+    assert!(matches!(
+        Journal::open_existing_exclusive_bounded(&alias, bound),
+        Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    let committed = owner.append(12, b"committed-before-socket")?;
+    drop(owner);
+    let (_owner, report) = Journal::open_existing_exclusive_bounded(&path, 4096)?;
+    assert_eq!(report.records().len(), 2);
+    assert_eq!(report.last_root(), committed.root());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_bounded_owner_refuses_symlinks_and_preserves_incomplete_history()
+-> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("effects.fssj");
+    let mut initial = Journal::open(&path, IncompleteTailPolicy::Reject)?;
+    initial.append(11, b"prepared-native-operation")?;
+    drop(initial);
+    let alias = directory.0.join("symlink.fssj");
+    std::os::unix::fs::symlink(&path, &alias)?;
+    assert!(Journal::open_existing_exclusive_bounded(&alias, 4096).is_err());
+    assert!(Journal::open_existing_exclusive_bounded(&directory.0, 4096).is_err());
+    let mut bytes = fs::read(&path)?;
+    bytes.push(b'F');
+    fs::write(&path, &bytes)?;
+    assert!(matches!(
+        Journal::open_existing_exclusive_bounded(&path, 4096),
+        Err(JournalError::IncompleteTail { .. })
+    ));
+    assert_eq!(fs::read(&path)?, bytes);
+    // Refusal drops its exclusive descriptor and does not authorize implicit repair.
+    assert!(Journal::open_existing_exclusive_bounded(&path, 4096).is_err());
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[test]
+fn existing_pinned_open_refuses_when_platform_has_no_physical_identity()
+-> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("effects.fssj");
+    fs::write(&path, b"")?;
+    assert!(matches!(
+        Journal::open_existing_exclusive_bounded(&path, 4096),
+        Err(JournalError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+    ));
+    assert_eq!(fs::read(path)?, b"");
+    Ok(())
+}

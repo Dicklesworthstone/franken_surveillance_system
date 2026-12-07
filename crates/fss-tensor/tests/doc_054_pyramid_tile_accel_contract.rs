@@ -15,7 +15,7 @@ use fss_tensor::accounting::{
 };
 use fss_tensor::canonical::tensor_canonical_digest;
 use fss_tensor::dtype::DType;
-use fss_tensor::frame_pool::{
+use fss_tensor::frame_pool::generation_pool::{
     FrameLease, FramePoolPolicy, FramePublishSpec, GenerationFramePool, PixelLayout,
 };
 use fss_tensor::lineage::{SourceToTensorPipeline, TransformOp};

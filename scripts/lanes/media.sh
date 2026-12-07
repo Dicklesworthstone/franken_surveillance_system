@@ -10,6 +10,10 @@ cd "$ROOT"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 
+export CARGO_NET_OFFLINE=true
+export RUSTUP_AUTO_INSTALL=0
+export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
+
 # Reuse an explicit or already-built binary if present: the lane is about behaviour, and rebuilds
 # are the slowest thing in it (a flaky build queue must not read as a probe failure).
 BIN=""
@@ -28,7 +32,7 @@ else
   done
 fi
 if [[ -z "$BIN" ]]; then
-  BIN="$("${RUN[@]}" cargo --offline build -q --message-format=json -p fss-cli --bin fss-probe \
+  BIN="$("${RUN[@]}" cargo --offline build --locked -q --message-format=json -p fss-cli --bin fss-probe \
     | python3 -c 'import json,sys
 for line in sys.stdin:
     m = json.loads(line)
@@ -130,58 +134,35 @@ check_file 0 mkv-hevc-params     crates/fss-container/tests/fixtures/hevc_av.mkv
 
 # Boundary/limit exhaustion and invalid-argument fail-closed checks
 check_file 14 mp4-byte-limit     crates/fss-container/tests/fixtures/fragmented_av.mp4 --parameters --bytes 1213 -- 'limited'
+check_file 14 mp4-unit-limit     crates/fss-container/tests/fixtures/fragmented_av.mp4 --parameters --units 1 -- 'limited'
 check_file 14 annex-b-unit-limit crates/fss-packet/tests/fixtures/avc/baseline.264 --parameters --units 1 -- 'limited'
 check_file 2 bad-bytes-zero      crates/fss-container/tests/fixtures/fragmented_av.mp4 --bytes 0 -- 'error:'
 check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_av.mp4 --units 2 -- 'error:'
 
-# Pure-Rust H.264/H.265/MJPEG decode & JPEG rendition encoder contracts (FSS-124, FSS-125, FSS-055, FSS-115; zero-socket in-memory suites safe under unshare -n):
-"${RUN[@]}" cargo --offline test -q -p fss-codec-h264 \
-  --test access_unit_boundary \
-  --test bounded_decode_engine_contract \
-  --test decode_conformance \
-  --test decode_timestamp_differential_oracle \
-  --test fss_124_h264_admitted_profile_subset \
-  --test fss_125_adversarial_corpus_minimizer \
-  --test hostile_input \
-  --test malformed_media_gauntlet \
-  --test poc_type1 \
-  --test poc_type1_rtp \
-  --test real_stream_contract
-"${RUN[@]}" cargo --offline test -q -p fss-codec-h265 \
-  --test access_unit_boundary \
-  --test bounded_decode_engine_contract \
-  --test decode_conformance \
-  --test decode_timestamp_differential_oracle \
-  --test dependent_rasl \
-  --test dependent_segments \
-  --test fss_125_adversarial_corpus_minimizer \
-  --test hostile_input \
-  --test malformed_media_gauntlet \
-  --test tiles
-"${RUN[@]}" cargo --offline test -q -p fss-codec-mjpeg \
-  --test bounded_mjpeg_vertical_slice_contract \
-  --test decode_probe_contract \
-  --test fss_125_adversarial_corpus_minimizer \
-  --test http_contract \
-  --test http_mjpeg_contract \
-  --test jpeg_contract \
-  --test malformed_media_gauntlet \
-  --test multipart_contract \
-  --test progressive_contract \
-  --test rgb_contract \
-  --test rtp_jpeg_decode \
-  --test stream_contract
-"${RUN[@]}" cargo --offline test -q -p fss-codec-jpeg-encode \
-  --test encode_contract \
-  --test file_jpeg_range_contract \
-  --test frame_window_contract \
-  --test fss_055_encode_rendition \
-  --test mjpeg_stream_contract
-"${RUN[@]}" cargo --offline test -q -p fss-container \
+# FSS-053 — bounded media probe engine library and CLI unit suites.
+"${RUN[@]}" cargo --offline test --locked -q -p fss-container --lib probe::
+"${RUN[@]}" cargo --offline test --locked -q -p fss-cli --bin fss-probe
+
+# FSS-054 / FSS-117 / FSS-124 / FSS-125 — bounded pure-Rust scalar decode engine (MJPEG/JPEG, H.264/AVC, H.265/HEVC),
+# hostile-input refusal, malformed media gauntlets, and zero-socket in-memory decode suites:
+"${RUN[@]}" cargo --offline test --locked -q -p fss-codec-mjpeg -p fss-codec-h264 -p fss-codec-h265 --lib --tests
+
+# FSS-055 — bounded pure-Rust encode and rendition kernels (deterministic JPEG/MJPEG derivatives):
+"${RUN[@]}" cargo --offline test --locked -q -p fss-codec-jpeg-encode --lib --tests
+
+# FSS-053 / FSS-056 / FSS-060 / FSS-115 / FSS-125 — container probe, AVI MJPEG, fragmented MP4/CMAF,
+# FLV/Matroska mux & demux, keyframe chunker, decode/timestamp oracle, and malformed gauntlets:
+"${RUN[@]}" cargo --offline test --locked -q -p fss-container \
   --test avc_mux_contract \
+  --test avi_mjpeg_contract \
   --test demux_malformed_gauntlet \
   --test flv_avc_mux_contract \
   --test fmp4_cmaf_roundtrip_contract \
+  --test fss_053_media_probe_contract \
+  --test fss_056_keyframe_chunker_contract \
+  --test fss_060_decode_timestamp_oracle_contract \
+  --test fss_115_fragmented_mp4_cmaf_contract \
+  --test fss_125_malformed_corpus_minimizer_contract \
   --test gray_matroska_stream_contract \
   --test hevc_remux_contract \
   --test implicit_fragment_contract \
@@ -198,8 +179,9 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test rtsp_movie_timeline_contract \
   --test timed_matroska_gray_contract \
   --test unifi_recorded_mp4_contract
+
 # Pure-Rust sans-IO RTP/AVC/HEVC/FLV/NTP/ONVIF/UniFi packet & framing contracts (27 zero-socket suites safe under unshare -n):
-"${RUN[@]}" cargo --offline test -q -p fss-packet \
+"${RUN[@]}" cargo --offline test --locked -q -p fss-packet \
   --test access_unit_family \
   --test avc_assembly_contract \
   --test avc_receiver_contract \
@@ -227,3 +209,24 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test sequence_evidence_family \
   --test time_family \
   --test unifi_discovery_contract
+
+# FSS-057 / FSS-058 / FSS-119 / FSS-120 / FSS-121 / DOC-041 / DOC-052 / DOC-054 — buffer accounting,
+# frame pools, lineage, pressure ladder, preview fan-out, derivative receipts, and frame pyramids:
+"${RUN[@]}" cargo --offline test --locked -q -p fss-tensor \
+  --test fss_057_preview_fanout_contract \
+  --test fss_058_buffer_accounting_contract \
+  --test fss_119_frame_pool_contract \
+  --test fss_120_source_to_tensor_lineage_contract \
+  --test fss_121_media_pressure_ladder_contract \
+  --test doc_041_media_derivative_receipt_contract \
+  --test doc_052_media_delivery_decision_card_contract \
+  --test doc_054_frame_pyramid_contract
+
+# Reference decode custody/gap receipts and cross-crate TEST-MEDIA-MALFORMED-001 proof family:
+"${RUN[@]}" cargo --offline test --locked -q -p fss-reference \
+  --test decode_jpeg_contract \
+  --test decode_receipt_contract \
+  --test decode_gap_coverage_contract \
+  --test rtpdump_decode_contract \
+  --test rtpdump_custody_decode_contract \
+  --test test_media_malformed_001_proof_family

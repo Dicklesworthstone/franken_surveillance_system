@@ -102,7 +102,40 @@ For ordered picture replay supply `AvcDumpConfig`, exact parsed SPS/PPS, and the
 verified original bytes, then drive `RecordedAvcReplay::step` through terminal
 drain. Retain source mappings from `map_nal` before dropping the replay instance.
 
-## Verification status and reproduction
+## Inspect continuity after the original file is gone
+
+Use the source root returned by the recorded RTP import. The command reopens the existing
+deployment, verifies retained source bytes and their published import, and replays the native
+AVC packet and picture path. It requires a completed import.
+
+```sh
+fss-decode-rtp continuity --root "$DEPLOYMENT" --site "$SITE" \
+  --source-root "$SOURCE_ROOT" --window-packets 16
+```
+
+The report gives the first verified picture's contributing extended RTP sequence span for
+each generation. It also counts verified, degraded, clean-but-unverified and too-short
+windows across the recording. Each detailed row reports missing sequence positions,
+discontinuities, jitter and the dimensions lost. At most 32 window rows appear per page.
+Pass the returned `next_window_offset` as `--window-offset` to continue. Generation rows
+have their own 32-row page, with `next_generation_offset` and `--generation-offset`.
+
+To investigate a moment in the recording, supply inclusive offsets in nanoseconds from
+recorder time zero. This example examines 0.5 through 0.9 seconds.
+
+```sh
+fss-decode-rtp continuity --root "$DEPLOYMENT" --site "$SITE" \
+  --source-root "$SOURCE_ROOT" --from-offset-ns 500000000 --through-offset-ns 900000000
+```
+
+The interval query examines every overlapping window regardless of the page on display.
+A gap result names the affected generations, extended sequences and recorder offsets.
+A verified result establishes transport continuity under the selected policy. Absolute
+capture time and absence of activity remain unknown. Neither inspection command reconciles
+unrelated pending effects. The existing deployment's native publisher lock and local
+publisher recovery still apply.
+
+## Original framing and import verification
 
 There are **42 authored Rust tests** across five integration targets:
 

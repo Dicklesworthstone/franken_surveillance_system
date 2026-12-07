@@ -21,20 +21,22 @@ use super::{
     ReconnectStatus, ReconnectStop, ReservationLedger, Schedule, retryable_transport,
 };
 use crate::rtsp::authentication::{DigestCredentials, DigestPolicy};
-use crate::rtsp::client::{ClientConfig, ClientState};
-use crate::rtsp::hevc_client::HevcClientPoll;
+use crate::rtsp::client::{ClientCommand, ClientConfig, ClientError, ClientState};
 use crate::rtsp::hevc_client::pictures::{HevcPictureClientPoll, HevcPictureWorkReason};
+use crate::rtsp::hevc_client::{HevcClientError, HevcClientPoll};
 use crate::rtsp::hevc_recording_capture::live::{
     AutomaticHevcRecordingStep, AutomaticLiveHevcRecording, LiveHevcRecordingConfig,
     LiveHevcRecordingConnectFailure, LiveHevcRecordingError, LiveHevcRecordingFailure,
     LiveHevcRecordingRetirement,
 };
-use crate::rtsp::hevc_recording_capture::{HevcCapturePoll, TimedHevcCapture};
+use crate::rtsp::hevc_recording_capture::{
+    HevcCapturePoll, HevcPictureTimingRequest, TimedHevcCapture,
+};
 use crate::rtsp::hevc_recording_collector::{HevcCollectionSeal, HevcRecordingCollector};
 use crate::rtsp::live_hevc::{LiveHevcConfig, LiveHevcError, SocketReadiness};
 use crate::rtsp::recording::RecordingScope;
 use crate::rtsp::recording::hevc::HevcRecordingTiming;
-use crate::rtsp::recording_collector::CollectorLimits;
+use crate::rtsp::recording_collector::{CollectionStop, CollectorLimits};
 use crate::rtsp::tcp::{TcpAuthority, TcpBinding, TcpLimits, TcpTotals};
 
 // Deliberately not Debug: source identity, realm and URI are sensitive metadata.
@@ -152,6 +154,7 @@ impl std::error::Error for SupervisedHevcRecordingFailure {}
 /// A scheduling observation or one unchanged native HEVC recording output.
 #[must_use]
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum SupervisedHevcRecordingStep {
     /// No socket exists; absolute time, work limits and live authority still apply.
     Waiting {
@@ -236,6 +239,8 @@ impl SourceEnd {
 pub struct SupervisedHevcRecording {
     schedule: Schedule,
     profile: Option<Profile>,
+    keepalive: ClientCommand,
+    timing_lookahead_enabled: bool,
     active: Option<AutomaticLiveHevcRecording>,
     end: SourceEnd,
     tickets: TimingTickets,
@@ -244,6 +249,8 @@ impl fmt::Debug for SupervisedHevcRecording {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SupervisedHevcRecording")
             .field("status", &self.schedule.status)
+            .field("keepalive", &self.keepalive)
+            .field("timing_lookahead_enabled", &self.timing_lookahead_enabled)
             .field("resources", &self.schedule.resources.state())
             .field("end", &self.end)
             .finish_non_exhaustive()
@@ -260,6 +267,8 @@ impl SupervisedHevcRecording {
         Ok(Self {
             schedule: Schedule::new(binding, policy, now)?,
             profile: None,
+            keepalive: ClientCommand::KeepAlive,
+            timing_lookahead_enabled: false,
             active: None,
             end: SourceEnd::default(),
             tickets: TimingTickets::default(),
@@ -277,6 +286,47 @@ impl SupervisedHevcRecording {
         owner.schedule.resources =
             ReservationLedger::bounded(budget).map_err(ReconnectRefusal::Resources)?;
         Ok(owner)
+    }
+
+    /// Choose OPTIONS or empty-body GET_PARAMETER before the first admitted attempt.
+    /// The whole-run selection survives reconnects and cannot be changed during backoff.
+    /// Refusal consumes no attempt, reservation, work allowance or native I/O.
+    pub fn select_keepalive(&mut self, command: ClientCommand) -> Result<(), ReconnectRefusal> {
+        if !command.is_keepalive() {
+            return Err(ReconnectRefusal::Configuration);
+        }
+        if self.schedule.attempts != 0
+            || !matches!(self.schedule.status, ReconnectStatus::Waiting { .. })
+        {
+            return Err(ReconnectRefusal::Scope);
+        }
+        self.keepalive = command;
+        Ok(())
+    }
+
+    /// Owner-selected liveness command, fixed across every admitted generation.
+    pub fn keepalive_command(&self) -> ClientCommand {
+        self.keepalive
+    }
+
+    /// Require a verified successor before timing each picture in every generation.
+    /// Select before the first admitted attempt; backoff cannot change the policy.
+    /// The owner still supplies its no-reorder declaration and bounded source timing.
+    pub fn enable_timing_lookahead(&mut self) -> Result<(), ReconnectRefusal> {
+        if self.schedule.attempts != 0
+            || !matches!(self.schedule.status, ReconnectStatus::Waiting { .. })
+        {
+            return Err(ReconnectRefusal::Scope);
+        }
+        self.timing_lookahead_enabled = true;
+        Ok(())
+    }
+
+    /// Current generation's verified successor, never a previous generation or EOF tail.
+    pub fn timing_lookahead(&self) -> Option<HevcPictureTimingRequest> {
+        self.active
+            .as_ref()
+            .and_then(AutomaticLiveHevcRecording::timing_lookahead)
     }
 
     /// Scheduling only; Active/Playing are not frame, coverage or custody receipts.
@@ -347,6 +397,7 @@ impl SupervisedHevcRecording {
     /// Reserve one entire native allowance before opening a fresh connection.
     /// An early, stale, profile-changing or resource-refused call opens no socket
     /// and consumes no attempt ordinal. Ordinary scheduler work still consumes a step.
+    #[allow(clippy::result_large_err)]
     pub fn connect(
         &mut self,
         live: LiveHevcConfig,
@@ -380,8 +431,26 @@ impl SupervisedHevcRecording {
         if let Some(profile) = candidate {
             self.profile = Some(profile);
         }
-        match AutomaticLiveHevcRecording::connect(live, recording, now, authority) {
-            Ok(recording) => {
+        match AutomaticLiveHevcRecording::connect_with_keepalive(
+            live,
+            recording,
+            self.keepalive,
+            now,
+            authority,
+        ) {
+            Ok(mut recording) => {
+                if self.timing_lookahead_enabled
+                    && let Err(reason) = recording.enable_timing_lookahead()
+                {
+                    self.schedule.ended(false);
+                    return Err(SupervisedHevcRecordingFailure {
+                        key: attempt.key,
+                        reason: SupervisedHevcRecordingError::Recording(
+                            LiveHevcRecordingError::Capture(reason),
+                        ),
+                        retirement: recording.cancel().map(Box::new),
+                    });
+                }
                 self.active = Some(recording);
                 self.end = SourceEnd::default();
                 Ok(attempt)
@@ -400,6 +469,7 @@ impl SupervisedHevcRecording {
     /// One original recording step. Socket EOF does not skip timing, windows,
     /// trailing originals or capture failure. Retain every returned output before
     /// continuing; a prepared window is never silently published by this wrapper.
+    #[allow(clippy::result_large_err)]
     pub fn poll(
         &mut self,
         readiness: SocketReadiness,
@@ -445,10 +515,25 @@ impl SupervisedHevcRecording {
                         self.schedule.ended(true);
                     }
                 }
-                HevcCapturePoll::Stopped { .. } => {
+                HevcCapturePoll::Stopped {
+                    reason,
+                    error,
+                    retained,
+                } => {
                     self.tickets.clear();
                     self.active = None;
-                    self.schedule.ended(false);
+                    // A BYE invalidates unfinished capture; it must not seal a false EOF.
+                    // Preserve the exact stop event and its originals while distinguishing
+                    // source completion from unrelated capture/authority failures.
+                    if self.end.network_retired
+                        && *reason == CollectionStop::InputDiscontinuity
+                        && error.is_none()
+                        && retained.event.as_deref().is_some_and(source_goodbye)
+                    {
+                        self.schedule.stop(ReconnectStop::SourceEnded);
+                    } else {
+                        self.schedule.ended(false);
+                    }
                 }
                 _ => {}
             },
@@ -467,6 +552,7 @@ impl SupervisedHevcRecording {
     /// reply from an earlier picture within that generation. Use `supply_timing_for`
     /// with `timing_ticket()` when timing can complete asynchronously or be retried.
     /// Success consumes any current ticket; safe value refusals preserve it.
+    #[allow(clippy::result_large_err)]
     pub fn supply_timing(
         &mut self,
         key: StreamKey,
@@ -483,6 +569,7 @@ impl SupervisedHevcRecording {
     /// the same session. Stale/cross-owner tickets leave native work unchanged.
     /// Safe timing-value refusals retain the ticket and original residence deadline.
     /// EOB may carry the final picture; success still does not bypass capture draining.
+    #[allow(clippy::result_large_err)]
     pub fn supply_timing_for(
         &mut self,
         ticket: &HevcTimingTicket,
@@ -503,6 +590,7 @@ impl SupervisedHevcRecording {
 
     // Both public paths have admitted the live supervisor exactly once. Only this
     // native call can consume a held picture or its timing ticket.
+    #[allow(clippy::result_large_err)]
     fn supply_held_timing(
         &mut self,
         timing: HevcRecordingTiming,
@@ -521,6 +609,7 @@ impl SupervisedHevcRecording {
 
     /// Seal only an actually completed prefix in the requested generation.
     /// No EOF, media timing, publication or new connection is manufactured.
+    #[allow(clippy::result_large_err)]
     pub fn seal(
         &mut self,
         key: StreamKey,
@@ -538,6 +627,7 @@ impl SupervisedHevcRecording {
     /// Caller assertion that the previous terminal originals were retained or
     /// explicitly accounted for. This is NOT a publication receipt or resource
     /// refund. A fresh owner time starts backoff only after the capture drain ended.
+    #[allow(clippy::result_large_err)]
     pub fn acknowledge_retirement(
         &mut self,
         now: u64,
@@ -596,6 +686,7 @@ impl SupervisedHevcRecording {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn admit(
         &mut self,
         now: u64,
@@ -616,6 +707,7 @@ impl SupervisedHevcRecording {
         Ok(())
     }
 
+    #[allow(clippy::result_large_err)]
     fn admit_generation(
         &mut self,
         key: StreamKey,
@@ -629,6 +721,7 @@ impl SupervisedHevcRecording {
         Ok(())
     }
 
+    #[allow(clippy::result_large_err)]
     fn settle<T>(
         &mut self,
         result: Result<T, LiveHevcRecordingFailure>,
@@ -651,6 +744,13 @@ impl SupervisedHevcRecording {
 fn retryable(reason: &LiveHevcRecordingError) -> bool {
     matches!(reason, LiveHevcRecordingError::Network(LiveHevcError::Transport(error))
         if retryable_transport(error))
+}
+
+fn source_goodbye(event: &HevcPictureClientPoll) -> bool {
+    matches!(event, HevcPictureClientPoll::Client { event, .. }
+    if matches!(event.as_ref(), HevcClientPoll::Fault {
+        reason: HevcClientError::Session(ClientError::SourceEnded), ..
+    }))
 }
 
 #[cfg(test)]

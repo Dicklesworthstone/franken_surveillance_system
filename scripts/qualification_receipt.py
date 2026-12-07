@@ -124,8 +124,21 @@ LANE_IDS = {
     "privacy": "QL-PRIVACY-001",
     "custody": "QL-RELEASE-001", "security": "QL-PRIVACY-001", "perf": "QL-RUST-001",
     "reference": "QL-LAB-001", "native": "QL-RELEASE-001",
+    "scale-benchmark": "QL-SCALE-001", "macos-parity": "QL-MACOS-001",
     "linux-native": "QL-LINUX-001", "macos-native": "QL-MACOS-001", "windows-native": "QL-WINDOWS-001",
     "release-preflight": "QL-RELEASE-001", "release": "QL-RELEASE-001",
+}
+
+# Dedicated reusable sub-lane identifiers (`docs/LOCAL_QUALIFICATION_WITH_DSR.md`)
+# permitted via explicit `--lane-id` when standalone `scripts/lanes/*.sh` scripts emit
+# their own per-lane receipts (`*-receipt.json`), keeping `LANE_IDS` strictly aligned
+# with `architecture/local_qualification.toml` (REL-INV-001).
+SUBLANE_IDS = {
+    "custody": "QL-CUSTODY-001",
+    "security": "QL-SECURITY-001",
+    "perf": "QL-PERF-001",
+    "reference": "QL-REFERENCE-001",
+    "native": "QL-NATIVE-001",
 }
 
 
@@ -327,7 +340,18 @@ def build_receipt(
     status: str,
     manifest_root: str,
     cargo_lock: Path,
+    lane_id: str | None = None,
 ) -> dict[str, Any]:
+    canonical_lane_id = LANE_IDS[lane]
+    allowed_lane_ids = {canonical_lane_id}
+    if lane in SUBLANE_IDS:
+        allowed_lane_ids.add(SUBLANE_IDS[lane])
+    if lane_id is None:
+        resolved_lane_id = canonical_lane_id
+    elif lane_id in allowed_lane_ids:
+        resolved_lane_id = lane_id
+    else:
+        raise ValueError(f"lane_id {lane_id!r} is not permitted for lane {lane!r} (allowed: {sorted(allowed_lane_ids)})")
     if malformed or status not in RECEIPT_STATUSES:
         status = "failed"
     if not commands:
@@ -351,7 +375,7 @@ def build_receipt(
     return {
         "schema": RECEIPT_SCHEMA,
         "receiptId": f"local:{lane}:{source_commit.split(':', 1)[-1][:16]}",
-        "laneId": LANE_IDS[lane],
+        "laneId": resolved_lane_id,
         "sourceCommit": source_commit,
         "sourceTree": source_tree,
         "siblingClosureDigest": sibling_digest,
@@ -443,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     fin.add_argument("--output", required=True)
     fin.add_argument("--records", required=True)
     fin.add_argument("--lane", required=True, choices=sorted(LANE_IDS))
+    fin.add_argument("--lane-id", default=None, help="optional registered sub-lane ID for standalone lane receipts")
     fin.add_argument("--source-commit", required=True)
     fin.add_argument("--source-tree", required=True)
     fin.add_argument("--sibling-digest", required=True)
@@ -502,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
             status=args.status,
             manifest_root=args.manifest_root,
             cargo_lock=Path(args.cargo_lock),
+            lane_id=args.lane_id,
         )
         write_qualification_receipt(args.output, receipt)
         print(receipt["status"])

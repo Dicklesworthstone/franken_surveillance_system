@@ -205,7 +205,7 @@ pub fn centrality_family(
             meter.tick("dependency_updates")?;
             let sw = sigma[w as usize];
             let dw = delta_ppb[w as usize];
-            if sw > 0 {
+            if sw != 0 {
                 for &(v, arc_idx) in &preds[w as usize] {
                     meter.tick("dependency_updates")?;
                     let sv = sigma[v as usize];

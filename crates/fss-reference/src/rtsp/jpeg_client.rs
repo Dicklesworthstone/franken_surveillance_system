@@ -32,6 +32,7 @@ use super::framed::{
     MAX_WIRE_BUFFER, MAX_WIRE_CHUNK, RetainedRtspWire, RtspWireFrame, RtspWireIntake,
     WireIntakeError,
 };
+use super::tcp::{SenderBinding, SsrcPolicy};
 
 /// Payload-free refusal categories. No URL, token, challenge or media is printed.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,6 +71,9 @@ impl std::error::Error for JpegClientError {}
 /// Terminal accounting for every locally retained layer, not remote TEARDOWN proof.
 #[derive(Debug)]
 pub struct JpegClientRetirement {
+    /// Pinned or actually observed sender. None means LearnOnce never bound a source;
+    /// SSRC zero is an ordinary observed value, never an unbound sentinel.
+    pub source_key: Option<StreamKey>,
     /// Shared session uncertainty and any outstanding request correlation.
     pub session: ClientCloseReceipt,
     /// Separate retirement of queued RTP datagrams and incomplete RTP/JPEG fragments.
@@ -192,7 +196,7 @@ struct HeldFrame {
 pub struct RtspJpegClient {
     session: RtspClientSession,
     intake: RtspWireIntake,
-    key: StreamKey,
+    sender: SenderBinding,
     reorder_limits: ReorderLimits,
     jpeg_limits: JpegLimits,
     jpeg: Option<JpegReceiver>,
@@ -210,7 +214,7 @@ pub struct RtspJpegClient {
 impl fmt::Debug for RtspJpegClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RtspJpegClient")
-            .field("key", &self.key)
+            .field("key", &self.sender.key())
             .field("state", &self.state())
             .field("wire_bytes", &self.buffered_wire_bytes())
             .field("pending_frame_bytes", &self.retained_frame_bytes())
@@ -242,7 +246,7 @@ impl RtspJpegClient {
         Ok(Self {
             session,
             intake: RtspWireIntake::new(),
-            key,
+            sender: SenderBinding::new(key, SsrcPolicy::Pinned),
             reorder_limits,
             jpeg_limits,
             jpeg: None,
@@ -256,6 +260,22 @@ impl RtspJpegClient {
             draining: false,
             closed: false,
         })
+    }
+
+    /// Select pinned or learn-once source identity before any protocol progress.
+    /// Learning changes only SSRC: route, ingress, generation, channel and payload
+    /// retain the same owner-selected checks, and no reconnect is authorized.
+    pub fn new_with_ssrc_policy(
+        config: ClientConfig,
+        key: StreamKey,
+        payload_type: u8,
+        reorder_limits: ReorderLimits,
+        jpeg_limits: JpegLimits,
+        policy: SsrcPolicy,
+    ) -> Result<Self, JpegClientError> {
+        let mut client = Self::new(config, key, payload_type, reorder_limits, jpeg_limits)?;
+        client.sender = SenderBinding::new(key, policy);
+        Ok(client)
     }
 
     /// Pin a credential realm/policy before the first request. Passwords and HA1
@@ -276,6 +296,38 @@ impl RtspJpegClient {
             .map_err(JpegClientError::Authentication)?;
         client.digest_enabled = true;
         Ok(client)
+    }
+
+    /// Pin authentication policy and sender selection in the same untouched owner.
+    /// No challenge, failure or packet can reset the selected sender afterward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_digest_and_ssrc_policy(
+        config: ClientConfig,
+        key: StreamKey,
+        payload_type: u8,
+        reorder_limits: ReorderLimits,
+        jpeg_limits: JpegLimits,
+        realm: &str,
+        digest_policy: DigestPolicy,
+        ssrc_policy: SsrcPolicy,
+    ) -> Result<Self, JpegClientError> {
+        let mut client = Self::with_digest(
+            config,
+            key,
+            payload_type,
+            reorder_limits,
+            jpeg_limits,
+            realm,
+            digest_policy,
+        )?;
+        client.sender = SenderBinding::new(key, ssrc_policy);
+        Ok(client)
+    }
+
+    /// Pinned or actually observed source identity; learning stays None until bound.
+    /// This identifies one stream epoch and does not authenticate its sender.
+    pub fn bound_key(&self) -> Option<StreamKey> {
+        self.sender.key()
     }
 
     /// Shared protocol state only, not frame, source-custody or camera health truth.
@@ -616,17 +668,43 @@ impl RtspJpegClient {
                     } else {
                         RtcpMode::Compound
                     };
-                    let validation = RtcpCompound::parse(span, self.reorder_limits.packet, mode)
-                        .map(|compound| compound.packet_count());
+                    let parsed = RtcpCompound::parse(span, self.reorder_limits.packet, mode);
+                    if parsed.as_ref().is_ok_and(|compound| {
+                        self.sender
+                            .key()
+                            .is_some_and(|key| compound.has_goodbye_for(key.ssrc))
+                    }) {
+                        return self.fault(
+                            JpegClientError::Session(ClientError::SourceEnded),
+                            Some(held.frame),
+                        );
+                    }
+                    let validation = parsed.map(|compound| compound.packet_count());
                     return JpegClientPoll::Rtcp {
                         source: held.frame,
                         validation,
                     };
                 }
-                let result = match &mut self.jpeg {
-                    Some(jpeg) => {
-                        jpeg.ingest_received(self.key, span, held.frame.received_ns(), now)
+                if self.jpeg.is_none() {
+                    let Some(media) = self.session.jpeg_media() else {
+                        return self.fault(JpegClientError::StreamBinding, Some(held.frame));
+                    };
+                    if self
+                        .sender
+                        .packet(span, media.payload_type(), self.reorder_limits.packet)
+                        .is_err()
+                    {
+                        return self.fault(JpegClientError::StreamBinding, Some(held.frame));
                     }
+                    if let Err(error) = self.configure_jpeg() {
+                        return self.fault(error, Some(held.frame));
+                    }
+                }
+                let Some(key) = self.sender.key() else {
+                    return self.fault(JpegClientError::StreamBinding, Some(held.frame));
+                };
+                let result = match &mut self.jpeg {
+                    Some(jpeg) => jpeg.ingest_received(key, span, held.frame.received_ns(), now),
                     None => {
                         return self.fault(JpegClientError::StreamBinding, Some(held.frame));
                     }
@@ -665,20 +743,19 @@ impl RtspJpegClient {
     }
 
     fn configure_jpeg(&mut self) -> Result<(), JpegClientError> {
-        if self
-            .session
-            .server_ssrc()
-            .is_some_and(|ssrc| ssrc != self.key.ssrc)
-        {
-            return Err(JpegClientError::StreamBinding);
-        }
+        self.sender
+            .setup(self.session.server_ssrc())
+            .map_err(|()| JpegClientError::StreamBinding)?;
         let media = self
             .session
             .jpeg_media()
             .ok_or(JpegClientError::StreamBinding)?;
+        let Some(key) = self.sender.key() else {
+            return Ok(());
+        };
         self.jpeg = Some(
             JpegReceiver::new(
-                self.key,
+                key,
                 media.payload_type(),
                 self.reorder_limits,
                 self.jpeg_limits,
@@ -702,6 +779,7 @@ impl RtspJpegClient {
         self.input_ready = false;
         self.pending_cseq = None;
         JpegClientRetirement {
+            source_key: self.sender.key(),
             session: self.session.cancel(),
             jpeg: self.jpeg.take().map(|mut jpeg| jpeg.cancel()),
             wire: self.intake.cancel(),

@@ -4,10 +4,12 @@
 //! Callers must authorize access to the deployment before entering this reference boundary.
 //! A published root without final import authority is not a completed import. Custody of a
 //! recorded file never certifies live coverage, capture-time precision, or absence.
+//! A verified byte cache can be reused only after admitting the current capsule,
+//! logical media digest and backing chunk. Whole-source verification checks all members.
 
 mod matroska;
 mod movie;
-mod root_binding;
+pub(super) mod root_binding;
 
 pub use matroska::RetainedMatroskaSelection;
 pub use movie::{MAX_MOVIE_ORIGIN_READ_BYTES, RetainedMovieSelection};
@@ -20,7 +22,7 @@ use crate::retained_source::RetainedSource;
 use crate::{ReferenceDeployment, ReplayCx};
 use fss_core::{
     BatchId, CanonicalDecoder, CapsuleId, ContentDigest, ContractError, DigestAlgorithm,
-    LedgerAnchor, Plane, Sha256Hasher,
+    LedgerAnchor, ObjectId, Plane, Sha256Hasher,
 };
 use fss_publication::SlotName;
 use std::collections::BTreeSet;
@@ -254,7 +256,15 @@ impl FileImportManifest {
             self.adapter_generation == ADP_FILE_GENERATION
                 && matches!(
                     self.format.as_str(),
-                    "annexb" | "hevc" | "mjpeg" | "mp4avc" | "mp4hevc" | "mkvavc" | "mkvhevc"
+                    "annexb"
+                        | "hevc"
+                        | "mjpeg"
+                        | "avimjpeg"
+                        | "mp4avc"
+                        | "mp4hevc"
+                        | "mkvavc"
+                        | "mkvhevc"
+                        | "flvavc"
                 )
         } else if self.adapter_id == "ADP-WYZE-V4-LAB-001" {
             matches!(self.format.as_str(), "annexb" | "hevc")
@@ -395,6 +405,8 @@ impl FileImportManifest {
         let structure_prefix = match self.format.as_str() {
             "mp4avc" | "mp4hevc" => Some(super::MP4_STRUCTURE_REASON_PREFIX),
             "mkvavc" | "mkvhevc" => Some(super::MKV_STRUCTURE_REASON_PREFIX),
+            "flvavc" => Some(super::FLV_STRUCTURE_REASON_PREFIX),
+            "avimjpeg" => Some(super::AVI_STRUCTURE_REASON_PREFIX),
             _ => None,
         };
         let container = structure_prefix.is_some();
@@ -650,6 +662,18 @@ impl RetainedFileImport {
         Ok(())
     }
 
+    fn admit_media_range(
+        &self,
+        deployment: &dyn RetainedSource,
+        offset: u64,
+        len: u64,
+        cx: &ReplayCx,
+    ) -> Result<(), FileIngestError> {
+        admit_file_media_range(&self.manifest, deployment, offset, len, || {
+            checkpoint(cx, STAGE_RETAINED_CHUNK)
+        })
+    }
+
     /// Returns an exact bounded segment, verifying every touched chunk and the assembled bytes.
     /// Root availability and authority are rechecked on every call. No media decoding is implied.
     pub fn read_segment(
@@ -671,7 +695,9 @@ impl RetainedFileImport {
     /// [`Self::read_segment`] for sequential readers: a chunk already digest-verified into
     /// `chunks` is reused instead of being read and hashed again for every segment it holds.
     /// The assembled segment is still checked against its own digest, and root availability and
-    /// authority are still rechecked on every call.
+    /// authority are still rechecked on every call. An immutable owner's reads belong to its
+    /// opening snapshot. The caller must finish `ImmutableRetainedSource::revalidate` before
+    /// releasing raw bytes or derivatives outside that request.
     pub fn read_segment_cached(
         &self,
         deployment: &dyn RetainedSource,
@@ -681,6 +707,10 @@ impl RetainedFileImport {
         chunks: &mut VerifiedChunkCache,
     ) -> Result<Vec<u8>, FileIngestError> {
         self.revalidate(deployment, limits, cx)?;
+        let span = self.manifest.segment_spans.get(index).ok_or(
+            FileIngestError::SegmentIndexOutOfBounds { index, count: self.manifest.segment_spans.len() },
+        )?;
+        self.admit_media_range(deployment, span.offset, span.len, cx)?;
         let bytes = assemble_segment(&self.manifest, index, limits, chunks, |d, length| {
             checkpoint(cx, STAGE_RETAINED_CHUNK)?;
             let maximum = usize::try_from(length).map_err(|_| invalid("chunk allocation"))?;
@@ -694,13 +724,7 @@ impl RetainedFileImport {
             cx,
             &mut |n| chunks.reserve_source_bytes(n),
         )?;
-        let offset = self
-            .manifest
-            .segment_spans
-            .get(index)
-            .ok_or_else(|| invalid("origin sample index"))?
-            .offset;
-        chunks.verify_origin(deployment, &self.manifest, offset, &bytes, cx)?;
+        chunks.verify_origin(deployment, &self.manifest, span.offset, &bytes, cx)?;
         checkpoint(cx, STAGE_RETAINED_COMPLETE)?;
         Ok(bytes)
     }
@@ -734,6 +758,7 @@ impl RetainedFileImport {
             .omission_spans
             .get(index)
             .ok_or_else(|| invalid("omission span index"))?;
+        self.admit_media_range(deployment, span.offset, span.len, cx)?;
         let mut chunks = VerifiedChunkCache::with_source_budget(budget);
         let bytes = assemble_range(
             &self.manifest,
@@ -761,6 +786,7 @@ impl RetainedFileImport {
         cx: &ReplayCx,
     ) -> Result<ContentDigest, FileIngestError> {
         self.revalidate(deployment, limits, cx)?;
+        self.admit_media_range(deployment, 0, self.manifest.input_bytes, cx)?;
         let result = verify_source_chunks(&self.manifest, |d, length| {
             checkpoint(cx, STAGE_RETAINED_CHUNK)?;
             let maximum = usize::try_from(length).map_err(|_| invalid("chunk allocation"))?;
@@ -786,17 +812,7 @@ pub(crate) fn refuse_deleted(
     deployment: &ReferenceDeployment,
     import_identity: ContentDigest,
 ) -> Result<(), FileIngestError> {
-    if !crate::deletion::has_records(deployment.ledger().batches()) {
-        return Ok(());
-    }
-    let index = crate::deletion::DeletionIndex::read(deployment).map_err(|error| match error {
-        // Keep aggregate read admission machine-readable across the deletion guard.
-        // Missing or corrupt deletion authority still uses the existing fail-closed refusal.
-        crate::deletion::DeletionError::Spool(
-            error @ fss_object::SpoolError::ReadBudgetExceeded { .. },
-        ) => FileIngestError::Spool(error),
-        other => invalid(&format!("deletion record unreadable: {other}")),
-    })?;
+    let Some(index) = file_deletion_index(deployment)? else { return Ok(()) };
     match index.import(import_identity) {
         Some(entry) => Err(FileIngestError::EvidenceDeleted {
             import_identity,
@@ -804,6 +820,81 @@ pub(crate) fn refuse_deleted(
         }),
         None => Ok(()),
     }
+}
+
+pub(crate) fn file_deletion_index(
+    deployment: &ReferenceDeployment,
+) -> Result<Option<crate::deletion::DeletionIndex>, FileIngestError> {
+    if !crate::deletion::has_records(deployment.ledger().batches()) {
+        return Ok(None);
+    }
+    crate::deletion::DeletionIndex::read(deployment).map(Some).map_err(|error| match error {
+        // Keep aggregate read admission machine-readable across the deletion guard.
+        // Missing or corrupt deletion authority still uses the existing fail-closed refusal.
+        crate::deletion::DeletionError::Spool(
+            error @ fss_object::SpoolError::ReadBudgetExceeded { .. },
+        ) => FileIngestError::Spool(error),
+        other => invalid(&format!("deletion record unreadable: {other}")),
+    })
+}
+
+/// Check every logical frame and physical chunk used by an already validated file manifest.
+/// The synchronous legacy reader and context-bound retained readers share this admission.
+pub(super) fn admit_file_media_range(
+    manifest: &FileImportManifest,
+    deployment: &dyn RetainedSource,
+    offset: u64,
+    len: u64,
+    mut check: impl FnMut() -> Result<(), FileIngestError>,
+) -> Result<(), FileIngestError> {
+    let chunks = range_chunk_indices(manifest, offset, len)?;
+    // The immutable manifest validated every span end and established disjoint order.
+    let spans = &manifest.segment_spans;
+    let first = spans.partition_point(|span| span.offset + span.len <= offset);
+    let stop = spans.partition_point(|span| span.offset < offset + len);
+    let overlapping = &spans[first..stop];
+    let mut capsules = Vec::with_capacity(overlapping.len());
+    for span in overlapping {
+        check()?;
+        capsules.push(current_file_capsule(deployment, span)?);
+    }
+    let mut members = std::iter::once(manifest.input_sha256)
+        .chain(capsules)
+        .chain(overlapping.iter().map(|span| span.segment_sha256))
+        .chain(manifest.ordered_chunks[chunks].iter().copied());
+    deployment.check_file_media_members(&mut members)
+}
+
+/// Resolve the current object position as well as the import's historical creation.
+pub(super) fn current_file_capsule(
+    deployment: &dyn RetainedSource,
+    span: &SegmentSpan,
+) -> Result<ContentDigest, FileIngestError> {
+    let id = ObjectId::parse(format!("object:capsule:{}", span.capsule_id.as_str()))?;
+    let revision = deployment.ledger().current().objects.get(&id)
+        .ok_or_else(|| invalid("retained capsule has no current authority"))?;
+    if revision.family == "deletion_tombstone" {
+        return Err(FileIngestError::DeletedMediaMember { digest: span.segment_sha256 });
+    }
+    if revision.family != "sensor_capsule" || revision.plane != Plane::Authority
+        || revision.generation != 1 {
+        return Err(invalid("retained capsule authority was superseded"));
+    }
+    Ok(revision.payload_digest)
+}
+
+fn range_chunk_indices(
+    manifest: &FileImportManifest,
+    offset: u64,
+    len: u64,
+) -> Result<std::ops::RangeInclusive<usize>, FileIngestError> {
+    let end = offset.checked_add(len).filter(|end| len > 0 && *end <= manifest.input_bytes)
+        .ok_or_else(|| invalid("range overflow"))?;
+    if manifest.chunk_bytes == 0 { return Err(invalid("zero chunk size")); }
+    let first = usize::try_from(offset / manifest.chunk_bytes).map_err(|_| invalid("chunk index overflow"))?;
+    let last = usize::try_from((end - 1) / manifest.chunk_bytes).map_err(|_| invalid("chunk index overflow"))?;
+    if last >= manifest.ordered_chunks.len() { return Err(invalid("chunk outside retained manifest")); }
+    Ok(first..=last)
 }
 
 /// Expected digest and exact length of custody chunk `index`.
@@ -1100,14 +1191,10 @@ fn assemble_range(
     bytes
         .try_reserve_exact(size)
         .map_err(|_| invalid("segment allocation refused"))?;
-    let end = offset
-        .checked_add(len)
-        .filter(|end| len > 0 && *end <= manifest.input_bytes)
-        .ok_or_else(|| invalid("range overflow"))?;
-    let first = offset / manifest.chunk_bytes;
-    let last = (end - 1) / manifest.chunk_bytes;
-    for position in first..=last {
-        let chunk_index = usize::try_from(position).map_err(|_| invalid("chunk index overflow"))?;
+    let indices = range_chunk_indices(manifest, offset, len)?;
+    let end = offset + len;
+    for chunk_index in indices {
+        let position = chunk_index as u64;
         let chunk = chunks.chunk(manifest, chunk_index, &mut read)?;
         let chunk_start = position
             .checked_mul(manifest.chunk_bytes)

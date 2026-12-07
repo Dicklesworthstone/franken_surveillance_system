@@ -56,12 +56,44 @@ used to establish camera continuity, absence evidence or decoded-picture support
 The existing parser's finite-file subset and explicit refusals remain unchanged.
 Changes to the extraction/encoding semantics require a new receipt version.
 
+## Explicit M2TS framing
+
+`MpegTsVideo::parse_framed` and `parse_framed_with_checkpoint` accept an explicit
+`TsFraming::Ts188` or `TsFraming::M2ts192`. The existing `parse` and
+`parse_with_checkpoint` entry points keep their 188-byte behavior. M2TS consists
+of a four-byte opaque prefix followed by each 188-byte transport packet; the
+parser does not guess framing, strip a loose header or resynchronize damaged
+files. Source-size and packet-count limits apply to the selected physical framing.
+
+The complete original digest includes every prefix and all unselected packets.
+Payload spans refer to absolute offsets after each prefix in that original file.
+Exact retransmission checks compare only the inner transport packet, so differing
+prefixes on duplicate packets do not create a false continuity conflict. Prefix
+bits are never promoted to capture time, synchronized clock evidence or health.
+
+Standard TS receipts retain the exact `fss.mpeg_ts.extraction_receipt.v1`
+encoding. M2TS uses `fss.mpeg_ts.extraction_receipt.v2` with explicit framing tag
+`2`. V2 also admits tag 3 for DVB and refuses other tags, including an alternate encoding of standard TS.
+Recorded source lengths and packet counts must agree with the selected stride.
+Current-limit intersection and full original replay remain mandatory during
+bounded verification; changing only an opaque prefix invalidates the source pin.
+
+Native import requests likewise preserve the standard v1 encoding and select
+`fss.mpegts_file_import_request.v2` for explicitly framed sources. The retained origin proof checks
+that request framing and extraction-receipt framing agree. A cold reader uses
+that committed framing to reconstruct bytes, without needing the loose source.
+`MpegTsImportRequest::new` still defaults to standard TS; set its `framing` field
+explicitly for M2TS. The operator command is
+`fss-file import-ts ... --ts-framing m2ts192`; see the
+[file import workflow](FILE_IMPORT_WORKFLOW.md#import-a-finite-mpeg-ts-recording).
+
 ## Native retained-import integration
 
 `fss_reference::ingest::mpeg_ts_import::import_mpeg_ts_file` uses this receipt to
 publish one bounded original transport recording through the existing native
 retained-media owners. `MpegTsImportRequest` carries a `FileIngestRequest`, an
-explicit or unambiguous `TsSelection`, and independent `TsLimits`. The caller also
+explicit `TsFraming`, an explicit or unambiguous `TsSelection`, and independent
+`TsLimits`. The caller also
 supplies its existing `ReplayCx` and one cumulative `WorkBudget`.
 
 The `ADP-MPEGTS-FILE-001` publication retains the complete original transport,
@@ -74,19 +106,33 @@ separate 64 MiB ceilings, with at most 65,536 native access units and original
 chunks. Retry can complete an unpublished suffix but cannot repair corrupted
 already-published originals from the loose input.
 
-Five integration contracts in `mpeg_ts_import_contract.rs` exercise this path
-using real native AVC/HEVC decoder fixtures. They are authored but unexecuted;
-run `cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test mpeg_ts_import_contract`
-on the qualification host before claiming retained decode success.
+Eight integration contracts in `mpeg_ts_import_contract.rs` exercise this path
+using real native AVC/HEVC decoder fixtures, including M2TS cold replay, original
+prefix/unselected-byte corruption and refusal before publication. Two additional
+proof-unit cases bind exact request versions and reject framing disagreement.
+These native tests remain unexecuted: the 2026-11-23 metadata-check retry was
+killed while compiling unchanged Asupersync 0.5.0, before reaching the reference
+target. Run
+`cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test mpeg_ts_import_contract`
+on a host that completes the real dependency before claiming retained decode
+success. The passing container suite below has narrower scope.
 
 ## Validation status
 
-Seven focused Rust contracts cover both retained AVC/HEVC transport fixtures,
-exact reconstruction, nonvideo-byte corruption, selection/policy identity, current
-limit narrowing, canonical corruption, forged claims and late cancellation.
-They were authored during an execution-environment outage and have **not yet been
-compiled or run**. The earlier 117 container and 50 packet passing tests are
-unchanged-baseline evidence only.
+The complete focused MPEG-TS Cargo library suite passed **35 tests, zero
+failures** on the pinned compiler on 2026-11-23. An independent harness also
+compared the complete unmodified parser and v1 receipt encoder from commit
+`7286814285fa8c35912d6899f0605f035fcbfdba` with the current implementation and
+established byte-for-byte equality for both AVC and HEVC fixtures (299 bytes each). The
+fixed vectors are retained in `tests/fixtures/avc_i64.receipt-v1.hex` and
+`tests/fixtures/hevc_i64.receipt-v1.hex` under `crates/fss-container`.
+
+The passing focused library suite includes the earlier
+source/selection/policy/corruption/cancellation contracts
+plus explicit M2TS source mappings, prefix custody, continuity, malformed framing,
+exact bounds, receipt version/tag refusals and legacy byte fixtures. This validates
+the finite parser and receipt contracts; native retained-import and operator-command
+execution have separate validation scope.
 
 Required focused command:
 
@@ -97,3 +143,16 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-container --lib mpeg_ts
 The repository-owned qualification entrypoint and native DSR receipts remain
 required for promotion. No broad media or release gate is closed by this source
 increment.
+
+## DVB recordings with 204-byte packets
+
+Use `fss-file import-ts ... --ts-framing dvb204` for a finite recording with a
+188-byte transport packet followed by a 16-byte trailer in every record. A partial
+final record is an error. PAT/PMT, continuity and PES checks apply to the transport
+packets. The parser neither checks nor corrects Reed-Solomon parity. The report
+labels parity `unverified`.
+
+The original-byte digest covers every trailer. Elementary payload spans exclude
+trailers and refer to offsets in the complete 204-byte-stride file. Cold verification
+detects a trailer-only change even when all extracted video bytes match. The v2
+request and receipt encode DVB with framing tag 3.

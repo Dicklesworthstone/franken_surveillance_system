@@ -12,6 +12,10 @@ use super::pgm_stream::private_output::PrivateOutputPath;
 #[path = "jpeg_stream/encoder.rs"]
 mod encoder;
 use encoder::Encoder;
+#[allow(
+    unused_imports,
+    reason = "Shared re-exports used across binary and contract tests"
+)]
 pub(super) use encoder::{
     DEFAULT_ENCODE_WORK_UNITS, DEFAULT_OUTPUT_BYTES, DEFAULT_QUALITY, FRAME_RECEIPTS_DOMAIN,
     FrameInput, StreamReceipt,

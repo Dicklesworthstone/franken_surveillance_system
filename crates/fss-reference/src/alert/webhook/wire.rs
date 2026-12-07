@@ -57,6 +57,36 @@ fn decimal(bytes: &[u8]) -> Result<u64, ()> {
             .ok_or(())
     })
 }
+/// One complete final head after any bounded informational responses. Consumed
+/// bytes include all informational heads and the final head's terminating CRLF.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct HttpResponseHead {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) consumed: usize,
+    pub(crate) content_length: Option<u64>,
+    pub(crate) chunked: bool,
+}
+
+/// Shared narrow field grammar for final headers and chunked trailers.
+pub(crate) fn response_field(line: &[u8]) -> Result<(String, String), ()> {
+    if line.iter().any(|b| *b > 126 || (*b < 32 && *b != b'\t')) {
+        return Err(());
+    }
+    let colon = line.iter().position(|b| *b == b':').ok_or(())?;
+    let name = &line[..colon];
+    if !token(name) {
+        return Err(());
+    }
+    let value = trim(&line[colon + 1..]);
+    Ok((
+        std::str::from_utf8(name)
+            .map_err(|_| ())?
+            .to_ascii_lowercase(),
+        std::str::from_utf8(value).map_err(|_| ())?.to_owned(),
+    ))
+}
+
 /// None is an incomplete prefix, never a successful empty response. A status is
 /// returned only after a complete final head. Same-read body bytes remain evidence
 /// but are not parsed, awaited, or interpreted as a terminal delivery proof.
@@ -64,11 +94,20 @@ pub(super) fn response(bytes: &[u8]) -> Result<Option<u16>, ()> {
     if bytes.len() > 16384 {
         return Err(());
     }
+    response_head(bytes).map(|head| head.map(|head| head.status))
+}
+
+/// Parses at most 16 KiB of response heads, independent of a following body.
+/// The head-only wrapper above retains its original total-prefix byte bound.
+pub(crate) fn response_head(bytes: &[u8]) -> Result<Option<HttpResponseHead>, ()> {
     let mut offset = 0;
     let mut interim = 0;
     loop {
-        let tail = &bytes[offset..];
+        let tail = &bytes[offset..bytes.len().min(16384)];
         let Some(end) = tail.windows(4).position(|b| b == b"\r\n\r\n") else {
+            if bytes.len() > 16384 {
+                return Err(());
+            }
             // Reject invalid line endings/control bytes immediately, while allowing
             // one trailing CR split across reads. Only headers, not body, reach here.
             for (i, b) in tail.iter().copied().enumerate() {
@@ -118,32 +157,26 @@ pub(super) fn response(bytes: &[u8]) -> Result<Option<u16>, ()> {
         let mut length = None;
         let mut transfer = false;
         let mut count = 0;
+        let mut headers = Vec::new();
         for raw in lines {
             count += 1;
             if count > 64 {
                 return Err(());
             }
             let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-            if line.contains(&b'\r') {
-                return Err(());
-            }
-            let colon = line.iter().position(|b| *b == b':').ok_or(())?;
-            let name = &line[..colon];
-            let value = trim(&line[colon + 1..]);
-            if !token(name) {
-                return Err(());
-            }
-            if name.eq_ignore_ascii_case(b"content-length") {
+            let (name, value) = response_field(line)?;
+            if name == "content-length" {
                 if length.is_some() {
                     return Err(());
                 }
-                length = Some(decimal(value)?);
-            } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
-                if transfer || !value.eq_ignore_ascii_case(b"chunked") {
+                length = Some(decimal(value.as_bytes())?);
+            } else if name == "transfer-encoding" {
+                if transfer || !value.eq_ignore_ascii_case("chunked") {
                     return Err(());
                 }
                 transfer = true;
             }
+            headers.push((name, value));
         }
         if transfer && (length.is_some() || status.starts_with(b"HTTP/1.0 "))
             || (code < 200 || code == 204) && (transfer || length.is_some())
@@ -159,7 +192,13 @@ pub(super) fn response(bytes: &[u8]) -> Result<Option<u16>, ()> {
             offset += end + 4;
             continue;
         }
-        return Ok(Some(code));
+        return Ok(Some(HttpResponseHead {
+            status: code,
+            headers,
+            consumed: offset + end + 4,
+            content_length: length,
+            chunked: transfer,
+        }));
     }
 }
 
@@ -198,5 +237,59 @@ pub(super) fn encode_outcome(e: &mut CanonicalEncoder, outcome: WebhookOutcome) 
             e.u8(tag);
             e.u8(detail);
         }
+    }
+}
+
+#[cfg(test)]
+mod parsed_head_tests {
+    use super::{response, response_head};
+
+    #[test]
+    fn final_head_exposes_only_final_headers_and_all_consumed_head_bytes() {
+        let input = b"HTTP/1.1 103 Early Hints\r\nX-Request-Id: interim\r\n\r\nHTTP/1.1 202 Accepted\r\nContent-Length: 4\r\nX-Request-Id:\t final \t\r\n\r\nbody";
+        let parsed = response_head(input)
+            .expect("valid heads")
+            .expect("final head");
+        assert_eq!(parsed.status, 202);
+        assert_eq!(parsed.content_length, Some(4));
+        assert!(!parsed.chunked);
+        assert_eq!(parsed.consumed, input.len() - 4);
+        assert_eq!(
+            parsed.headers,
+            [
+                ("content-length".to_owned(), "4".to_owned()),
+                ("x-request-id".to_owned(), "final".to_owned()),
+            ]
+        );
+        assert_eq!(response(input), Ok(Some(202)));
+    }
+
+    #[test]
+    fn parsed_head_budget_excludes_body_but_plaintext_wrapper_keeps_its_bound() {
+        let mut input = b"HTTP/1.1 202 Accepted\r\nContent-Length: 20000\r\n\r\n".to_vec();
+        let head_end = input.len();
+        input.extend(std::iter::repeat_n(0xff, 20_000));
+        assert_eq!(response(&input), Err(()));
+        let parsed = response_head(&input)
+            .expect("bounded head")
+            .expect("final head");
+        assert_eq!(parsed.consumed, head_end);
+        assert_eq!(parsed.content_length, Some(20_000));
+
+        let mut oversized = b"HTTP/1.1 202 Accepted\r\nX-Large: ".to_vec();
+        oversized.extend(std::iter::repeat_n(b'a', 16_384));
+        oversized.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(response_head(&oversized), Err(()));
+    }
+
+    #[test]
+    fn final_headers_keep_the_existing_field_and_interim_bounds() {
+        let mut many = b"HTTP/1.1 202 Accepted\r\n".to_vec();
+        many.extend_from_slice(&b"X: y\r\n".repeat(65));
+        many.extend_from_slice(b"\r\n");
+        assert_eq!(response_head(&many), Err(()));
+        let mut interim = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(8);
+        interim.extend_from_slice(b"HTTP/1.1 202 Accepted\r\n\r\n");
+        assert_eq!(response(&interim), Ok(Some(202)));
     }
 }

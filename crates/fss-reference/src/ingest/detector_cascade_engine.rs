@@ -973,7 +973,7 @@ impl<'a> DetectorCascade<'a> {
         let labels = &contract.spec().labels;
         let mut results: Vec<(usize, FrameStatus)> = Vec::with_capacity(wanted.len());
         match source.media_format {
-            "mjpeg" => {
+            "mjpeg" | "avimjpeg" => {
                 let retained = RetainedFileImport::open(
                     deployment,
                     source.import_identity,
@@ -1034,7 +1034,7 @@ impl<'a> DetectorCascade<'a> {
                     );
                 }
             }
-            "annexb" | "mp4avc" | "mkvavc" => {
+            "annexb" | "mp4avc" | "mkvavc" | "flvavc" => {
                 for &(first_segment, count) in &ranges {
                     let mut range = RecordedH264Range::open(
                         deployment,

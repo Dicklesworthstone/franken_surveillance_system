@@ -5,6 +5,7 @@
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_FILE_BYTES: usize = 262_144;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_IO_CALLS: usize = 1024;
 const FILE: &str = "ERR-ONVIF-PRIVATE-FILE-001";
 
@@ -359,6 +360,10 @@ mod native {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[allow(
+    dead_code,
+    reason = "Shared private-file stub refuses on unsupported targets"
+)]
 mod native {
     use super::*;
     pub struct InputLease;

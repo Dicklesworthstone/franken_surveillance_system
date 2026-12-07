@@ -46,22 +46,28 @@ mod mpeg_ts;
 mod replay_origin;
 #[path = "fss-file/replay_time.rs"]
 mod replay_time;
+#[path = "fss-file/rtp_fragments.rs"]
+mod rtp_fragments;
 #[path = "fss-file/source_read.rs"]
 mod source_read;
 
-const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-movie|select-matroska|export-movie|decode|read-decoded|verify-decoded|motion|localize|read-localization|verify-localization> [options]\n\
+const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-movie|select-matroska|export-movie|decode|read-decoded|verify-decoded|motion|localize|localize-native|read-localization|verify-localization> [options]\n\
   All commands: --root DIR --site SITE [--principal ID]\n\
   Query retained recorder timestamps without the archive: fss-file query-replay-utc --help.\n\
   Source commands also accept --manifest-out FILE.\n\
   import: --input FILE --sensor ID --stream ID --receive-time-ns N\n\
-          [--media-format auto|mjpeg|annexb|hevc|mp4avc|mp4hevc|mkvavc|mkvhevc|rtpplay|rtsp-transcript]\n\
+          [--media-format auto|mjpeg|avimjpeg|annexb|hevc|mp4avc|mp4hevc|mkvavc|mkvhevc|flvavc|rtpplay|rtsp-transcript]\n\
           (annexb is H.264, hevc is H.265, mp4avc/mp4hevc an MP4/MOV with one H.264 avc1 /\n\
           H.265 hvc1 track, mkvavc/mkvhevc a Matroska/WebM file with one H.264 / H.265 track;\n\
+          flvavc is strict standard AVC FLV with one immutable configuration and observed\n\
+          millisecond timestamps, without inferred UTC or a final-frame duration;\n\
           auto reads the container's video track and refuses an Annex-B stream whose first NAL\n\
           header fits both codecs)\n\
           [--capture-start-ns N --capture-uncertainty-ns N --assumed-fps F]\n\
   import-ts: --input FILE --sensor ID --stream ID --receive-time-ns N\n\
-          Finite 188-byte MPEG-TS with one AVC/HEVC program/video PID; originals are retained.\n\
+          Finite MPEG-TS with one AVC/HEVC program/video PID; originals are retained.\n\
+          [--ts-framing ts188|m2ts192|dvb204] (default ts188); DVB parity is retained unverified\n\
+          per 192-byte packet. Framing is explicit; prefix timestamps remain untrusted.\n\
           [--ts-program N (1..65535)] [--ts-video-pid N (16..8190)]; omitted selection must\n\
           be unambiguous. Same explicit capture hint as import; PTS/DTS are media ticks,\n\
           never UTC or trusted capture time. Segments are native Annex-B access units,\n\
@@ -140,7 +146,7 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
           Every requested frame is checked, including frames excluded by an output window;\n\
           decode retains/reuses each frame's own receipt. A late refusal cannot complete a clip.\n\
           --receipt-out requires one frame; use per-frame receipt/root report fields for ranges.\n\
-  decode of an H.264 (annexb/mp4avc/mkvavc) or H.265 (hevc/mp4hevc/mkvhevc) import:\n\
+  decode of an H.264 (annexb/mp4avc/mkvavc/flvavc) or H.265 (hevc/mp4hevc/mkvhevc) import:\n\
           --segment N must be an IDR access unit (H.265: IDR,\n\
           CRA or BLA) and [--segment-count M] (1..1024) decodes N..N+M in display order;\n\
           RASL pictures of a leading CRA/BLA are skipped and listed; --interpretation ycbcr;\n\
@@ -168,6 +174,17 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
           [--retain-result yes] publishes exact twin/atlas archives, source linkage, recipe\n\
           and candidate receipt as one immutable localization package. V1 requires a flat\n\
           source import; partitioned imports are refused before native work or publication.\n\
+  localize-native: --import-id sha256:HEX --frame-index N\n\
+          Reads one exact zero-based frame from native daemon recording custody.\n\
+          Uses the same pinned twin/atlas, image-mode, camera, raw lens and geometry\n\
+          options as localize, with --report-out FILE.json [--receipt-out FILE].\n\
+          [--max-dimension N --max-pixels N --work-units N] bound native decoding.\n\
+          --max-read-bytes and --max-read-objects bound metadata, prediction sources and\n\
+          final rereads together; a cooperative 60-second deadline bounds the preview.\n\
+          Derives privacy-screened luma and pose candidates without publisher ownership,\n\
+          calibration activation or coverage certification. Reports are new private files\n\
+          outside the deployment; the complete JSON report is capped at 512 KiB.\n\
+          No file-import interpretation, manual range or retain option.\n\
   read-localization/verify-localization: --localization-id sha256:HEX\n\
           --expected-root sha256:HEX --expected-receipt sha256:HEX\n\
           [--geometry-work-units N] [--receipt-out FILE]\n\
@@ -215,6 +232,7 @@ enum Action {
     Movie(movie::Action),
     Matroska(matroska::Action),
     Localize(Box<localize::Action>),
+    NativeLocalize(Box<localize::NativeAction>),
     LocalizationReplay(localization_replay::Action),
 }
 
@@ -226,7 +244,123 @@ struct Options {
     manifest_output: Option<PathBuf>,
     limits: RetainedReadLimits,
     read_limits: ImmutableRetainedReadLimits,
+    json: bool,
     action: Action,
+}
+
+fn is_valid_subcommand(command: &str) -> bool {
+    matches!(
+        command,
+        "import"
+            | "import-ts"
+            | "inspect"
+            | "verify"
+            | "extract"
+            | "select-movie"
+            | "select-matroska"
+    ) || media::is_command(command)
+        || matches!(command, "localize" | "localize-native")
+        || localization_replay::is_command(command)
+}
+
+fn subcommand_help(args: &[OsString]) -> Option<String> {
+    let command = args.first()?.to_str()?;
+    if !is_valid_subcommand(command) {
+        return None;
+    }
+    if !args[1..]
+        .iter()
+        .any(|a| matches!(a.to_str(), Some("--help" | "-h")))
+    {
+        return None;
+    }
+    let detail = match command {
+        "import" => {
+            "--root <dir> --site <site-id> --input <file> --sensor <id> --stream <id> --receive-time-ns <n> [--media-format auto|mjpeg|avimjpeg|annexb|hevc|mp4avc|mp4hevc|mkvavc|mkvhevc|flvavc|rtpplay|rtsp-transcript] [--capture-start-ns <n> --capture-uncertainty-ns <n> --assumed-fps <f>] [--manifest-out <file>] [--principal <id>] [--json] [--help]"
+        }
+        "import-ts" => {
+            "--root <dir> --site <site-id> --input <file> --sensor <id> --stream <id> --receive-time-ns <n> [--ts-framing ts188|m2ts192] [--ts-program <n>] [--ts-video-pid <n>] [--principal <id>] [--json] [--help]"
+        }
+        "inspect" | "verify" => {
+            "--root <dir> --site <site-id> --import-id <sha256> [--max-read-bytes <n>] [--max-read-objects <n>] [--manifest-out <file>] [--principal <id>] [--json] [--help]"
+        }
+        "extract" => {
+            "--root <dir> --site <site-id> --import-id <sha256> --segment <n> --output <file> [--principal <id>] [--json] [--help]"
+        }
+        "decode" | "read-decoded" | "verify-decoded" => {
+            "--root <dir> --site <site-id> --import-id <sha256> --segment <n> [--segment-count <m>] --interpretation gray|ycbcr [--output <file>] [--output-format pgm|mjpeg|gray-mkv] [--principal <id>] [--json] [--help]"
+        }
+        "localize-native" => {
+            "--root <dir> --site <site-id> --import-id <sha256> --frame-index <n> --twin <file> --twin-sha256 <sha256> --scene-sha256 <sha256> --property <n> --revision <n> --atlas <file> --atlas-sha256 <sha256> --atlas-provenance-sha256 <sha256> --image-mode pinhole|raw --camera W,H,FX,FY,CX,CY --image-domain <sha256> --report-out <file> [--receipt-out <file>] [--max-read-bytes <n>] [--max-read-objects <n>] [--principal <id>] [--json] [--help]"
+        }
+        _ => "--root <dir> --site <site-id> [options...] [--principal <id>] [--json] [--help]",
+    };
+    Some(format!(
+        "fss-file {command}\n\nUSAGE:\n  fss-file {command} {detail}\n\n\
+         Default output emits legacy `key=value` lines; pass `--json` for structured JSON (`fss.file_cli.v1`).\n\
+         Use `fss-file --help` for full option bounds and custody semantics.\n"
+    ))
+}
+
+fn format_kv_as_json(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') && fss_cli::json_input::parse(trimmed).is_ok() {
+        return trimmed.to_owned();
+    }
+    let mut keys: Vec<String> = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if !grouped.contains_key(key) {
+                keys.push(key.to_owned());
+            }
+            grouped
+                .entry(key.to_owned())
+                .or_default()
+                .push(value.to_owned());
+        }
+    }
+    let mut fields: Vec<(String, String)> = Vec::with_capacity(keys.len() + 1);
+    if !grouped.contains_key("schema") {
+        fields.push((
+            "schema".to_owned(),
+            fss_cli::json_output::string("fss.file_cli.v1"),
+        ));
+    }
+    for key in keys {
+        if let Some(values) = grouped.get(&key) {
+            let rendered = if values.len() == 1 {
+                render_scalar_kv(&values[0])
+            } else {
+                fss_cli::json_output::strings(values)
+            };
+            fields.push((key, rendered));
+        }
+    }
+    let borrowed: Vec<(&str, String)> = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    fss_cli::json_output::object(&borrowed)
+}
+
+fn render_scalar_kv(val: &str) -> String {
+    if val == "true" || val == "false" {
+        return val.to_owned();
+    }
+    let is_safe_decimal = !val.is_empty()
+        && val.len() <= 15
+        && val.bytes().all(|b| b.is_ascii_digit())
+        && (val.len() == 1 || !val.starts_with('0'));
+    if is_safe_decimal {
+        val.to_owned()
+    } else {
+        fss_cli::json_output::string(val)
+    }
 }
 
 fn value<'a>(values: &'a Values, key: &str) -> ParseResult<&'a OsStr> {
@@ -271,24 +405,18 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         }
         return Ok(None);
     }
-    if !matches!(
-        command,
-        "import"
-            | "import-ts"
-            | "inspect"
-            | "verify"
-            | "extract"
-            | "select-movie"
-            | "select-matroska"
-    ) && !media::is_command(command)
-        && command != "localize"
-        && !localization_replay::is_command(command)
-    {
+    if !is_valid_subcommand(command) {
         return Err((
             ERR_CLI_UNKNOWN_COMMAND,
             "expected import, import-ts, inspect, verify, extract, select-movie, select-matroska, export-movie or a decoded-media command"
                 .to_owned(),
         ));
+    }
+    if args[1..]
+        .iter()
+        .any(|arg| matches!(arg.to_str(), Some("--help" | "-h")))
+    {
+        return Ok(None);
     }
     let common = [
         "--root",
@@ -314,6 +442,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         "--rtp-mode",
     ];
     let mut values = Values::new();
+    let mut json = false;
     let mut index = 1;
     while index < args.len() {
         let key = args[index].to_str().ok_or_else(|| {
@@ -322,9 +451,19 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
                 "option names must be UTF-8".to_owned(),
             )
         })?;
+        if key == "--json" {
+            if json {
+                return Err((ERR_CLI_DUPLICATE_OPTION, "duplicate --json".to_owned()));
+            }
+            json = true;
+            index += 1;
+            continue;
+        }
         let replay = localization_replay::is_command(command);
         let allowed = (common.contains(&key)
-            && !((replay || command == "export-movie") && key == "--manifest-out"))
+            && !((replay || command == "export-movie") && key == "--manifest-out")
+            && !(command == "localize-native" && matches!(key, "--manifest-out"
+                | "--max-source-bytes" | "--chunk-bytes" | "--max-segment-bytes")))
             || (command == "import" && import.contains(&key))
             || mpeg_ts::accepts_option(command, key)
             || (!matches!(command, "import" | "import-ts") && !replay && key == "--import-id")
@@ -413,6 +552,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             request.format_hint = match text(&values, "--media-format")? {
                 "auto" => None,
                 "mjpeg" => Some(FileFormatHint::JpegStream),
+                "avimjpeg" => Some(FileFormatHint::AviMjpeg),
                 "annexb" => Some(FileFormatHint::AnnexB),
                 "hevc" => Some(FileFormatHint::Hevc),
                 "rtpplay" => Some(FileFormatHint::RtpPlay),
@@ -421,9 +561,10 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
                 "mp4hevc" => Some(FileFormatHint::Mp4Hevc),
                 "mkvavc" => Some(FileFormatHint::MkvAvc),
                 "mkvhevc" => Some(FileFormatHint::MkvHevc),
+                "flvavc" => Some(FileFormatHint::FlvAvc),
                 _ => {
                     return Err(malformed(
-                        "media format must be auto, mjpeg, annexb, hevc, mp4avc, mp4hevc, mkvavc, mkvhevc, rtpplay or rtsp-transcript",
+                        "media format must be auto, mjpeg, avimjpeg, annexb, hevc, mp4avc, mp4hevc, mkvavc, mkvhevc, flvavc, rtpplay or rtsp-transcript",
                     ));
                 }
             };
@@ -533,6 +674,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             "select-movie" => Action::Movie(movie::parse(identity, &values)?),
             "select-matroska" => Action::Matroska(matroska::parse(identity, &values)?),
             "localize" => Action::Localize(Box::new(localize::parse(identity, limits, &values)?)),
+            "localize-native" => Action::NativeLocalize(Box::new(localize::parse_native(identity, limits, &values)?)),
             _ => Action::Media(media::parse(command, identity, limits, &values)?),
         }
     };
@@ -543,6 +685,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         manifest_output: values.get("--manifest-out").map(PathBuf::from),
         limits,
         read_limits: source_read::parse_limits(&values)?,
+        json,
         action,
     }))
 }
@@ -573,6 +716,21 @@ fn write_new(path: &Path, bytes: &[u8], deployment_root: &Path, cx: &ReplayCx) -
 }
 
 fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
+    if options.json {
+        let mut buffer = Vec::new();
+        run_inner(options, &mut buffer)?;
+        let raw = String::from_utf8(buffer)?;
+        let rendered = format_kv_as_json(&raw);
+        writeln!(out, "{rendered}")?;
+        return Ok(());
+    }
+    run_inner(options, out)
+}
+
+fn run_inner(options: Options, out: &mut impl Write) -> RunResult<()> {
+    if let Action::NativeLocalize(action) = &options.action {
+        return localize::run_native(action, &options, out);
+    }
     if matches!(
         &options.action,
         Action::Inspect(_)
@@ -673,7 +831,8 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
             | Action::Verify(_)
             | Action::Extract { .. }
             | Action::Movie(_)
-            | Action::Matroska(_) => {
+            | Action::Matroska(_)
+            | Action::NativeLocalize(_) => {
                 return Err("source reads require the immutable inspection path".into());
             }
             Action::Media(action) => (action.identity(), action.name()),
@@ -704,7 +863,8 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
             | Action::Verify(_)
             | Action::Extract { .. }
             | Action::Movie(_)
-            | Action::Matroska(_) => {
+            | Action::Matroska(_)
+            | Action::NativeLocalize(_) => {
                 return Err("source reads require the immutable inspection path".into());
             }
             Action::Media(action) => {
@@ -766,6 +926,7 @@ fn report_rtp_import(
     };
     writeln!(out, "container_end={end}")?;
     writeln!(out, "retired_fragment={}", report.final_discard().is_some())?;
+    rtp_fragments::write_report(report, None, out)?;
     for (index, unit) in units.iter().enumerate() {
         writeln!(
             out,
@@ -962,6 +1123,12 @@ fn main() -> ExitCode {
         return replay_time::dispatch(&args);
     }
     let args: Vec<OsString> = first.into_iter().chain(input).collect();
+    if let Some(help) = subcommand_help(&args) {
+        return match io::stdout().lock().write_all(help.as_bytes()) {
+            Ok(()) => ExitCode::from(ExitIdentity::SUCCESS.code),
+            Err(_) => ExitCode::from(ExitIdentity::RUNTIME_FAILURE.code),
+        };
+    }
     match parse(&args) {
         Ok(None) => match io::stdout().lock().write_all(HELP.as_bytes()) {
             Ok(()) => ExitCode::from(ExitIdentity::SUCCESS.code),
@@ -1641,5 +1808,54 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn subcommand_help_and_json_flag_work_cleanly() {
+        for sub in [
+            "import",
+            "import-ts",
+            "inspect",
+            "verify",
+            "extract",
+            "decode",
+            "read-decoded",
+            "verify-decoded",
+            "motion",
+        ] {
+            let help_args = [OsString::from(sub), OsString::from("--help")];
+            assert!(subcommand_help(&help_args).is_some(), "help for {sub}");
+            assert!(matches!(parse(&help_args), Ok(None)));
+        }
+        let parsed = parse(&args(&["--json"]))
+            .expect("import --json parses")
+            .expect("options");
+        assert!(parsed.json);
+        assert!(parse(&args(&["--json", "--json"])).is_err());
+
+        let json = format_kv_as_json(
+            "operation=created\nimport_identity=sha256:1111\ninput_bytes=256\nabsence_certifiable=false\n",
+        );
+        let doc = fss_cli::json_input::parse(&json).expect("valid JSON");
+        let obj = doc.object().expect("JSON object");
+        assert_eq!(
+            obj.get("schema").and_then(fss_cli::json_input::Value::text),
+            Some("fss.file_cli.v1")
+        );
+        assert_eq!(
+            obj.get("operation")
+                .and_then(fss_cli::json_input::Value::text),
+            Some("created")
+        );
+        assert_eq!(
+            obj.get("input_bytes")
+                .and_then(fss_cli::json_input::Value::integer),
+            Some(256)
+        );
+        assert_eq!(
+            obj.get("absence_certifiable")
+                .and_then(fss_cli::json_input::Value::boolean),
+            Some(false)
+        );
     }
 }

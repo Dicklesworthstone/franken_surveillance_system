@@ -9,6 +9,8 @@ use std::process::ExitCode;
 mod hevc_author;
 #[path = "fss-archive/http.rs"]
 mod http;
+#[path = "fss-archive/mirror_sealed.rs"]
+mod mirror_sealed;
 #[path = "fss-archive/pins.rs"]
 mod pins;
 #[path = "fss-archive/recipes.rs"]
@@ -17,6 +19,8 @@ mod recipes;
 mod replay;
 #[path = "fss-archive/restore_matrix.rs"]
 mod restore_matrix;
+#[path = "fss-archive/s3.rs"]
+mod s3;
 #[path = "fss-archive/upload.rs"]
 mod upload;
 #[path = "fss-archive/work.rs"]
@@ -24,6 +28,9 @@ mod work;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(66).collect();
+    if mirror_sealed::handles(&args) {
+        return mirror_sealed::dispatch(&args);
+    }
     if hevc_author::handles(&args) {
         return hevc_author::dispatch(&args);
     }
@@ -42,6 +49,9 @@ fn main() -> ExitCode {
     if pins::handles(&args) {
         return pins::dispatch(&args);
     }
+    if s3::handles(&args) {
+        return s3::dispatch(&args);
+    }
     if upload::handles(&args) {
         return upload::dispatch(&args);
     }
@@ -50,7 +60,7 @@ fn main() -> ExitCode {
     } else {
         match parse_archive_args(&args) {
             Ok(None) => Ok(format!(
-                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 work::HELP,
                 pins::HELP,
                 recipes::HELP,
@@ -59,7 +69,9 @@ fn main() -> ExitCode {
                 upload::HELP,
                 replay::HELP,
                 replay::TIME_HELP,
-                restore_matrix::HELP
+                restore_matrix::HELP,
+                s3::HELP,
+                mirror_sealed::HELP
             )),
             Ok(Some(options)) => execute_archive(&options),
             Err(error) => Err(error),
@@ -73,8 +85,17 @@ fn main() -> ExitCode {
         Err(error) => {
             let usage = matches!(&error, ArchiveCommandError::Argument { .. });
             let code = error.code();
+            if let Some(report) = error.partial_report() {
+                // Observed partial durability is useful even when the command fails. Never
+                // convert a partial report (or a stdout failure) into a successful exit.
+                let _ = emit(&mut io::stdout().lock(), report.as_bytes());
+            }
             eprintln!("{code}: {error}");
-            if work::handles(&args) {
+            if error.partial_report().is_some() {
+                eprintln!(
+                    "Restoration is incomplete. The new private archive may retain durable windows or catalog pages; preserve it for inspection. Do not treat a visible receipt as durable unless the report acknowledges its sync. No automatic cleanup or retry occurred. Use fss-archive help."
+                );
+            } else if work::handles(&args) {
                 eprintln!(
                     "No complete report was emitted. Only exact checkpointed roots may have committed. Retain the original work pin, inspect storage and reconcile before retrying; no automatic cleanup occurred. Use fss-archive help."
                 );

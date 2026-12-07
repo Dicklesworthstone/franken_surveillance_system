@@ -28,6 +28,7 @@ pub use spool::*;
 pub mod custody_audit;
 #[path = "../../fss-publication/src/ledger.rs"]
 mod ledger;
+#[allow(unused_imports)]
 #[path = "../../fss-publication/src/local/mod.rs"]
 mod local;
 #[path = "../../fss-publication/src/error.rs"]

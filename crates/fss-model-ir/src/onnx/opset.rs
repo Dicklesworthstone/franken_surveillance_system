@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Explicit schema admission at the two supported default-domain opsets.
+//! Explicit schema admission at the three supported default-domain opsets.
 //!
 //! Schema history: https://onnx.ai/onnx/operators/ . Between 13 and 17 the
 //! admitted F32 arithmetic and bounded INT64 controls retain their semantics.
@@ -8,6 +8,9 @@
 //! Reshape-14 and BatchNormalization-15 introduce mode attributes, which must
 //! never be silently interpreted using an earlier schema. Shape-15 adds a
 //! bounded metadata slice. LayerNormalization first exists at opset 17.
+//! The ONNX operator_sets.h version-18 registration changes only ReduceMean,
+//! ReduceL2, Split, Pad and Resize within this closed list. The reduction and
+//! partition, Pad and Resize lowerers receive the original source version.
 
 use super::{OnnxError, Result, SourceNode};
 use crate::AttrValue;
@@ -33,8 +36,11 @@ pub(super) fn admit(version: u64, source: &mut SourceNode<'_>) -> Result<()> {
             Ok(())
         };
     }
-    if version != 17 {
+    if !matches!(version, 17 | 18) {
         return Err(OnnxError::Unsupported);
+    }
+    if version == 18 && source.op == "Resize" {
+        default_mode(source, "antialias")?;
     }
     match source.op.as_str() {
         "Reshape" => default_mode(source, "allowzero"),

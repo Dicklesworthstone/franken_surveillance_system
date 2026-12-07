@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::jpeg::plan::SCHEMA;
+use fss_packet::StreamKey;
 use fss_reference::rtsp::datagram_archive::{DatagramPin, DatagramRecord};
+use fss_reference::rtsp::tcp::SsrcPolicy;
 
 const TERMINAL_RESERVE: usize = 8192;
 
@@ -11,6 +13,7 @@ pub(crate) struct Report {
     pub(crate) result: Result<(), &'static str>,
     pub(crate) pin: Option<DatagramPin>,
     pub(crate) pending: Option<DatagramPin>,
+    pub(super) bound_source: Option<StreamKey>,
     pub(super) pictures: u64,
     pub(super) source_work: u64,
     pub(super) decode_work: u64,
@@ -29,6 +32,8 @@ pub(crate) struct Report {
     pub(super) retired_queued_packets: u64,
     pub(super) retired_queued_bytes: u64,
     pub(super) unretained_wire_bytes: u64,
+    pub(super) unacknowledged_datagrams: u64,
+    pub(super) unacknowledged_datagram_bytes: u64,
     pub(super) received_wire_bytes: u64,
     pub(super) sent_wire_bytes: u64,
     pub(super) withheld_events: u64,
@@ -37,6 +42,9 @@ pub(crate) struct Report {
     sequence: u64,
     io_failed: bool,
     replay: bool,
+    requested_source: StreamKey,
+    automatic_sender: bool,
+    binding_emitted: bool,
 }
 
 impl Report {
@@ -45,6 +53,8 @@ impl Report {
             result: Err(STATE),
             pin: None,
             pending: None,
+            bound_source: (options.scope.binding.ssrc_policy() == SsrcPolicy::Pinned)
+                .then(|| options.scope.binding.key()),
             pictures: 0,
             source_work: 0,
             decode_work: 0,
@@ -63,6 +73,8 @@ impl Report {
             retired_queued_packets: 0,
             retired_queued_bytes: 0,
             unretained_wire_bytes: 0,
+            unacknowledged_datagrams: 0,
+            unacknowledged_datagram_bytes: 0,
             received_wire_bytes: 0,
             sent_wire_bytes: 0,
             withheld_events: 0,
@@ -71,10 +83,61 @@ impl Report {
             sequence: 0,
             io_failed: false,
             replay: options.replay.is_some(),
+            requested_source: options.scope.binding.key(),
+            automatic_sender: options.scope.binding.ssrc_policy() == SsrcPolicy::LearnOnce,
+            binding_emitted: false,
         }
     }
     pub(crate) fn recovery_required(&self) -> bool {
         self.pending.is_some()
+    }
+
+    fn source_binding(&self) -> String {
+        object(&[
+            (
+                "selection",
+                string(if self.automatic_sender {
+                    "learn_once_from_setup_or_selected_rtp"
+                } else {
+                    "pinned"
+                }),
+            ),
+            (
+                "state",
+                string(if self.bound_source.is_some() {
+                    "bound"
+                } else {
+                    "unknown_until_session_observation"
+                }),
+            ),
+            (
+                "ingress",
+                string(&self.requested_source.ingress.to_string()),
+            ),
+            ("generation", self.requested_source.generation.to_string()),
+            (
+                "ssrc",
+                self.bound_source
+                    .map_or_else(|| "null".into(), |key| key.ssrc.to_string()),
+            ),
+            (
+                "scope",
+                self.pin
+                    .map_or_else(|| "null".into(), |pin| string(&pin.scope.to_text())),
+            ),
+        ])
+    }
+
+    pub(super) fn emit_binding(
+        &mut self,
+        owner: &dyn Owner,
+        out: &mut dyn Write,
+    ) -> Result<(), &'static str> {
+        if !self.binding_emitted && self.bound_source.is_some() && self.pin.is_some() {
+            self.emit(owner, out, "source_bound", self.source_binding())?;
+            self.binding_emitted = true;
+        }
+        Ok(())
     }
 
     pub(super) fn emit(
@@ -110,6 +173,7 @@ impl Report {
                 self.result.err().map_or_else(|| "null".into(), string),
             ),
             ("source_prefix", self.pin.map_or_else(|| "null".into(), pin)),
+            ("source_binding", self.source_binding()),
             (
                 "unconfirmed_candidate",
                 self.pending.map_or_else(|| "null".into(), pin),
@@ -146,6 +210,14 @@ impl Report {
             (
                 "unretained_wire_tail_bytes",
                 self.unretained_wire_bytes.to_string(),
+            ),
+            (
+                "unacknowledged_datagrams",
+                self.unacknowledged_datagrams.to_string(),
+            ),
+            (
+                "unacknowledged_datagram_bytes",
+                self.unacknowledged_datagram_bytes.to_string(),
             ),
             (
                 "retired_queued_packets",

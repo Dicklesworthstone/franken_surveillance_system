@@ -232,6 +232,7 @@ impl std::error::Error for ProbeFailure {}
 /// One bounded owner step. No variant contains raw SDP, credentials, session tokens or media.
 #[derive(Debug)]
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 pub enum ProbeStep {
     /// Local work or one bounded native read/write progressed; re-check credential needs.
     Progress,

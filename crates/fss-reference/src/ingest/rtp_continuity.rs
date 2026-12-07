@@ -57,6 +57,9 @@
 //! `packet_loss = 0` yet degrades with `media_reconstruction_gap`: transport continuity alone is
 //! never presented as media continuity.
 //!
+//! An incomplete fragment chain invalidates every sequence window containing its
+//! bytes, including when a later RTCP record expires it or EOF retires it.
+//!
 //! # Absence
 //!
 //! The core coverage witness carries no interval, so a witness that certified absence on its own
@@ -114,15 +117,16 @@ use fss_core::{
     FirstFrameWitness, LedgerAnchor, MAX_HISTORY_LEN, QuiescenceReceipt, SensorCapsule,
     SourceCustody, SourceId, StreamGeneration, TimestampNs, WindowedDegradationEvidence,
 };
-use fss_packet::{H264Status, JitterEstimator, SequenceClass, arrival_ticks};
+use fss_packet::{FragmentDiscard, H264Status, JitterEstimator, SequenceClass, arrival_ticks};
 
 use crate::ReplayCx;
 use crate::ingest::file_adapter::default_adapter_identity;
 use crate::ingest::rtpdump::RtpDumpKind;
 use crate::ingest::rtpdump::import::{
-    ImportEnd, RecordDisposition, RecordReport, RtpFileImportReceipt, VerifiedRtpImport,
+    ImportEnd, RecordDisposition, RecordReport, RtpFileImportReceipt, RtpImportError,
+    RtpImportReport, VerifiedRtpImport,
 };
-use crate::ingest::rtpdump::replay::RestartCause;
+use crate::ingest::rtpdump::replay::{ReplayedNal, RestartCause};
 use crate::ingest::source_coverage::{
     SourceCoverageInput, SourceCoverageRecord, build_source_coverage,
 };
@@ -222,6 +226,10 @@ pub struct RtpContinuityScope {
 /// Refusal of a continuity run. A refused run claims nothing.
 #[derive(Debug)]
 pub enum RtpContinuityError {
+    /// Cold inspection refused the source or exceeded its independent read budget.
+    Custody(RtpImportError),
+    /// Source objects exist but capsule or terminal ledger batches are missing.
+    IncompleteImport,
     /// The policy or scope is invalid.
     Policy,
     /// The verified import and its receipt do not describe the same publication.
@@ -243,6 +251,10 @@ pub enum RtpContinuityError {
 impl fmt::Display for RtpContinuityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Custody(error) => write!(f, "recorded RTP continuity: {error}"),
+            Self::IncompleteImport => {
+                f.write_str("recorded RTP continuity: import ledger incomplete")
+            }
             Self::Policy => f.write_str("recorded RTP continuity: invalid policy or scope"),
             Self::Binding => {
                 f.write_str("recorded RTP continuity: verified import does not match its receipt")
@@ -561,6 +573,8 @@ struct Position {
 enum FaultAt {
     /// The extended sequence of the faulty packet itself.
     Sequence(u64),
+    /// Inclusive source positions of a retired, incomplete NAL.
+    Fragment { first: u64, last: u64 },
     /// Recorder arrival (ns since offset zero) of a fault with no sequence of its own.
     Arrival(u64),
 }
@@ -609,6 +623,20 @@ impl GenerationFacts {
         self.faults.push(Fault { at, dimension });
     }
 
+    fn retire_fragment(&mut self, receipt: &FragmentDiscard) -> Result<(), RtpContinuityError> {
+        if receipt.key.generation != self.generation || receipt.key.ssrc != self.ssrc {
+            return Err(RtpContinuityError::Binding);
+        }
+        self.fault(
+            FaultAt::Fragment {
+                first: receipt.first_sequence,
+                last: receipt.last_sequence,
+            },
+            LOST_MEDIA_RECONSTRUCTION,
+        );
+        Ok(())
+    }
+
     /// Unwrapped media time of `timestamp`, in clock ticks since the generation's first one.
     fn pts(&mut self, timestamp: u32) -> i64 {
         let extended = match self.last_timestamp {
@@ -636,15 +664,15 @@ fn collect_facts(
             || generations
                 .last()
                 .is_none_or(|g| g.generation != record.generation);
+        // Both receipts refer to previously admitted fragments. Even on a
+        // restart the replay retires the old codec before admitting the new epoch.
+        for receipt in record.expired.iter().chain(&record.discarded) {
+            generations
+                .last_mut()
+                .ok_or(RtpContinuityError::Binding)?
+                .retire_fragment(receipt)?;
+        }
         if opens {
-            if let (Some(previous), Some(_)) = (generations.last_mut(), record.discarded.as_ref()) {
-                // The restart retired the old generation's pending fragment, whose last packet is
-                // the old generation's highest position.
-                let at = previous
-                    .highest
-                    .map_or(FaultAt::Arrival(previous.last_arrival), FaultAt::Sequence);
-                previous.fault(at, LOST_MEDIA_RECONSTRUCTION);
-            }
             if generations.len() > crate::ingest::rtpdump::replay::MAX_STREAM_RESTARTS as usize {
                 return Err(RtpContinuityError::Limit);
             }
@@ -751,11 +779,17 @@ fn collect_facts(
             RecordDisposition::H264(H264Status::IgnoredNonIncreasing) => true,
             RecordDisposition::H264(_) => record.gap_before && after_baseline,
             _ => false,
-        } || record.expired.is_some()
-            || (record.discarded.is_some() && record.restart.is_none());
+        } || (record.restart.is_none()
+            && (record.expired.is_some() || record.discarded.is_some()));
         if media_fault {
             facts.fault(FaultAt::Sequence(sequence), LOST_MEDIA_RECONSTRUCTION);
         }
+    }
+    if let Some(receipt) = report.final_discard() {
+        generations
+            .last_mut()
+            .ok_or(RtpContinuityError::Binding)?
+            .retire_fragment(receipt)?;
     }
     Ok(generations)
 }
@@ -773,22 +807,31 @@ struct DecodedFirst {
     dimensions: (u32, u32),
 }
 
+struct PictureSource {
+    first_sequence: u64,
+    last_sequence: u64,
+    vcl_bytes: u64,
+}
+
 /// Feeds the generation's complete NALs, in reconstruction order, to a fresh decoder until it
 /// outputs a picture. A decode error resets the decoder (no picture predicts across it).
 /// Returns the picture and whether any decode was refused before it.
 fn decode_first_picture(
-    import: &VerifiedRtpImport,
+    report: &RtpImportReport,
+    nals: &[ReplayedNal],
     generation: u64,
     policy: &RtpContinuityPolicy,
     cx: &ReplayCx,
 ) -> Result<(Option<DecodedFirst>, bool), RtpContinuityError> {
-    let records = import.report().records();
+    let records = report.records();
     let mut decoder = Decoder::new(policy.decoder).map_err(|_| RtpContinuityError::Policy)?;
-    let mut first_vcl: Option<u64> = None;
-    let mut vcl_bytes: u64 = 0;
+    // One entry per completed picture (bounded by the import's NAL limit).
+    // Output may be delayed, reordered, or suppressed by a later IDR.
+    let mut completed = Vec::new();
+    let mut partial: Option<PictureSource> = None;
     let mut refused = false;
-    let mut last_fed: Option<(u64, usize)> = None;
-    for (nal, replayed) in import.report().nals().iter().zip(import.nals()) {
+    let mut last_fed = None;
+    for (nal, replayed) in report.nals().iter().zip(nals) {
         let (Some(first_span), Some(last_span)) = (nal.spans.first(), nal.spans.last()) else {
             return Err(RtpContinuityError::Binding);
         };
@@ -806,7 +849,6 @@ fn decode_first_picture(
                 stage: "rtp_continuity:decode",
             })?;
         let bytes = replayed.nal.bytes();
-        let is_vcl = bytes.first().is_some_and(|h| matches!(h & 31, 1 | 5));
         let first_sequence = first_record
             .sequence
             .and_then(|o| o.extended_sequence)
@@ -815,47 +857,45 @@ fn decode_first_picture(
             .sequence
             .and_then(|o| o.extended_sequence)
             .ok_or(RtpContinuityError::Binding)?;
-        if is_vcl {
-            first_vcl.get_or_insert(first_sequence);
-            vcl_bytes = vcl_bytes.saturating_add(bytes.len() as u64);
-        }
-        last_fed = Some((last_sequence, last_span.record));
+        last_fed = Some(last_span.record);
+        let before = decoder.pictures_decoded();
+        let slices = decoder.pending_slice_count();
         match decoder.decode_nal(bytes) {
-            Ok(Some(picture)) => {
-                return first_of(
-                    records,
-                    &picture,
-                    first_vcl,
-                    vcl_bytes,
-                    last_sequence,
-                    last_span.record,
-                )
-                .map(|first| (Some(first), refused));
+            Ok(output) => {
+                let finished = decoder.pictures_decoded() > before;
+                if finished || decoder.pending_slice_count() > slices {
+                    let source = partial.get_or_insert(PictureSource {
+                        first_sequence,
+                        last_sequence,
+                        vcl_bytes: 0,
+                    });
+                    source.last_sequence = last_sequence;
+                    source.vcl_bytes += bytes.len() as u64;
+                }
+                if finished {
+                    completed.push(partial.take().ok_or(RtpContinuityError::Binding)?);
+                }
+                if let Some(picture) = output {
+                    return first_of(records, &picture, &completed, last_span.record)
+                        .map(|first| (Some(first), refused));
+                }
             }
-            Ok(None) => {}
             Err(_) => {
                 refused = true;
                 decoder = Decoder::new(policy.decoder).map_err(|_| RtpContinuityError::Policy)?;
-                first_vcl = None;
-                vcl_bytes = 0;
+                partial = None;
+                completed.clear();
             }
         }
     }
     // End of the generation: a picture still held for output is released by `finish`; one
     // missing slices is discarded by the decoder and refused here.
-    if let Some((last_sequence, last_record)) = last_fed {
+    if let Some(last_record) = last_fed {
         match decoder.finish() {
             Ok(pictures) => {
                 if let Some(picture) = pictures.first() {
-                    return first_of(
-                        records,
-                        picture,
-                        first_vcl,
-                        vcl_bytes,
-                        last_sequence,
-                        last_record,
-                    )
-                    .map(|first| (Some(first), refused));
+                    return first_of(records, picture, &completed, last_record)
+                        .map(|first| (Some(first), refused));
                 }
             }
             Err(_) => refused = true,
@@ -867,25 +907,24 @@ fn decode_first_picture(
 fn first_of(
     records: &[RecordReport],
     picture: &fss_codec_h264::Picture,
-    first_vcl: Option<u64>,
-    vcl_bytes: u64,
-    completed_at: u64,
-    completed_record: usize,
+    completed: &[PictureSource],
+    output_record: usize,
 ) -> Result<DecodedFirst, RtpContinuityError> {
-    let sequence = first_vcl.ok_or(RtpContinuityError::Binding)?;
-    // The recorder clock at the completing record: the running maximum of offsets, as replayed.
+    let index = usize::try_from(picture.decode_index()).map_err(|_| RtpContinuityError::Limit)?;
+    let source = completed.get(index).ok_or(RtpContinuityError::Binding)?;
+    // Keep observation time separate from the packets that supplied the picture.
     let completed_arrival = records
         .iter()
-        .take(completed_record.saturating_add(1))
+        .take(output_record.saturating_add(1))
         .map(|r| u64::from(r.offset_ms))
         .max()
         .unwrap_or(0)
         .saturating_mul(1_000_000);
     Ok(DecodedFirst {
-        sequence,
-        completed_at,
+        sequence: source.first_sequence,
+        completed_at: source.last_sequence,
         completed_arrival,
-        vcl_bytes,
+        vcl_bytes: source.vcl_bytes,
         i420_sha256: picture.i420_sha256(),
         dimensions: (picture.width(), picture.height()),
     })
@@ -1079,12 +1118,33 @@ pub fn drive_rtp_continuity(
     cx: &ReplayCx,
 ) -> Result<RtpContinuityReport, RtpContinuityError> {
     checkpoint(cx, "rtp_continuity:start")?;
+    if import.report() != receipt.report() {
+        return Err(RtpContinuityError::Binding);
+    }
+    judge_recording(
+        import.report(),
+        import.nals(),
+        receipt.slot().as_str(),
+        scope,
+        policy,
+        cx,
+    )
+}
+
+pub(crate) fn judge_recording(
+    report: &RtpImportReport,
+    nals: &[ReplayedNal],
+    storage_handle: &str,
+    scope: &RtpContinuityScope,
+    policy: RtpContinuityPolicy,
+    cx: &ReplayCx,
+) -> Result<RtpContinuityReport, RtpContinuityError> {
+    checkpoint(cx, "rtp_continuity:start")?;
     policy.validate()?;
     if scope.failure_domain.is_empty() || scope.negative_predicate.is_empty() {
         return Err(RtpContinuityError::Policy);
     }
-    let report = import.report();
-    if report != receipt.report() || report.nals().len() != import.nals().len() {
+    if report.nals().len() != nals.len() {
         return Err(RtpContinuityError::Binding);
     }
     let facts = collect_facts(report, &policy)?;
@@ -1095,7 +1155,7 @@ pub fn drive_rtp_continuity(
     let custody = SourceCustody::Retained {
         source_digest: report.input_digest(),
         source_bytes: report.input_bytes() as u64,
-        storage_handle: receipt.slot().as_str().to_owned(),
+        storage_handle: storage_handle.to_owned(),
     };
     let records = report.records();
     let mut generations = Vec::with_capacity(facts.len());
@@ -1126,7 +1186,7 @@ pub fn drive_rtp_continuity(
         )?;
         last_at = last_at.max(interval.latest);
         let (decoded, decode_refused) =
-            decode_first_picture(import, generation.generation, &policy, cx)?;
+            decode_first_picture(report, nals, generation.generation, &policy, cx)?;
         // Faults before the first frame's sequence (or with no sequence anchor) and lost
         // positions between the baseline and the first frame keep the generation from a first
         // frame: the core admits no first frame after a degradation.
@@ -1148,6 +1208,7 @@ pub fn drive_rtp_continuity(
                 for fault in &generation.faults {
                     let before = match fault.at {
                         FaultAt::Sequence(at) => at < first.sequence,
+                        FaultAt::Fragment { first: at, .. } => at < first.sequence,
                         FaultAt::Arrival(at) => at <= first_arrival,
                     };
                     if before {
@@ -1262,6 +1323,7 @@ pub fn drive_rtp_continuity(
                 .iter()
                 .filter(|f| match f.at {
                     FaultAt::Sequence(at) => (start..=end).contains(&at),
+                    FaultAt::Fragment { first, last } => first <= end && last >= start,
                     FaultAt::Arrival(at) => {
                         arrivals.contains(&at) || (last_window && at > window_end_arrival)
                     }

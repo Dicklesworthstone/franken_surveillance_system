@@ -8,7 +8,11 @@
 //! Source custody, privacy, storage publication, and authentication remain with
 //! the owner. No codec, socket, filesystem, worker, or external runtime is used.
 
+/// Source-preserving MJPEG AVI indexing and exact rational stream timing.
+pub mod avi;
 mod boxes;
+/// Deterministic, bounded keyframe-aware media chunker (`FSS-056`).
+pub mod chunker;
 /// Deterministic CMAF (`styp` + `moof` + `mdat`) media-segment framing and stream assembly (FSS-115).
 pub mod cmaf;
 /// Indexed or fragmented AVC/HEVC MP4 sample index, source-preserving Annex-B extraction and
@@ -20,6 +24,8 @@ pub mod flv_av;
 pub mod flv_avc;
 mod hevc;
 mod init;
+/// Adversarial malformed compressed-stream corpus and deterministic minimizer (`FSS-125`).
+pub mod malformed_minimizer;
 /// Allocation-free framing for timed, lossless grayscale Matroska derivatives.
 pub mod matroska_gray;
 /// Bounded AVC/HEVC MPEG-TS extraction with checked PSI/PES and original byte spans.
@@ -27,6 +33,8 @@ pub mod mpeg_ts;
 mod mux;
 /// Bounded, allocation-free head probing that names a container family without decoding (FSS-053).
 pub mod probe;
+/// Deterministic decode and timestamp differential oracle (`FSS-060`).
+pub mod timestamp_oracle;
 mod video_codec;
 
 pub use hevc::{

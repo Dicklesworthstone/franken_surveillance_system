@@ -137,6 +137,7 @@ mod work_set_tests {
     };
 
     struct Noop;
+    #[allow(clippy::manual_noop_waker)]
     impl Wake for Noop {
         fn wake(self: Arc<Self>) {}
     }

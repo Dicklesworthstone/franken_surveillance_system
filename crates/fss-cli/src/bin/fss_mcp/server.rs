@@ -1,23 +1,26 @@
 #![forbid(unsafe_code)]
-//! Synchronous MCP reference adapter for native reads and durable agent-session continuity.
-//! No network listener or second runtime.
+//! Bounded MCP decoding and canonical native admission, independent of request execution.
+//! Unix transport owns asynchronous work; the synchronous adapter remains for other platforms.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+#[cfg(any(not(unix), test))]
 use std::io::{self, BufRead, Write};
+#[cfg(any(not(unix), test))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(any(not(unix), test))]
+use fss_cli::execute_live_fss_with_exit;
+#[cfg(any(not(unix), test))]
+use fss_cli::mcp_region::{McpRegionError, McpRequestRegion};
 use fss_cli::mcp_region::{
-    BoundedToolOutput, DEFAULT_REQUEST_DRAIN_TIMEOUT_NS, McpExecutionOutcome, McpRegionError,
-    McpRequestRegion, McpRequestRegionManager, OUTPUT_CEILING_REFUSAL_TEXT, default_request_budget,
+    BoundedToolOutput, DEFAULT_REQUEST_DRAIN_TIMEOUT_NS, McpExecutionOutcome,
+    McpRequestRegionManager, OUTPUT_CEILING_REFUSAL_TEXT, default_request_budget,
     default_server_budget, wire_frame_within_ceiling,
 };
 use fss_cli::protocol_taint::{EGRESS_CONTAINMENT_REFUSAL, verify_protocol_egress_clean};
 use fss_cli::session_cmd::SessionCommand;
-use fss_cli::{
-    ExitIdentity, FssCommand, escape_json_str, execute_live_fss_with_exit, parse_fss_args,
-};
-#[cfg(test)]
+use fss_cli::{ExitIdentity, FssCommand, escape_json_str, parse_fss_args};
 use fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES;
 use fss_core::{ContentDigest, TimestampNs};
 use fss_reference::deployment_session::{
@@ -25,7 +28,12 @@ use fss_reference::deployment_session::{
 };
 use fss_runtime::mcp_escape_guard::{EscapeGuardVerdict, inspect_live_mcp_call};
 
-use super::json::{self, MAX_FRAME_BYTES, Value};
+#[cfg(any(not(unix), test))]
+use super::json::MAX_FRAME_BYTES;
+use super::json::{self, Value};
+
+#[path = "ops.rs"]
+mod ops;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_BUDGET_TOKENS: u64 = 4096;
@@ -43,7 +51,7 @@ const CORE_TOOLS: &str = concat!(
 {"name":"session_orient","description":"AOP-003: inspect an existing deployment through its anchor-pinned SituationCapsule. Returns the existing fss/1 AgentResponseEnvelope unchanged, including coverage gaps, uncertainty, obligations and affordances. Optional session reads the current situation for that owned durable session, preserving its mission and workspace without rebasing. Session-bound admission can append and pin the current host-clock watermark or expiry tombstone; deployment-only orientation remains immutable. No affordance is executed.","inputSchema":{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128,"description":"Optional existing session owned by the fixed principal; omitted for deployment-only orientation."},"view":{"type":"string","enum":["pulse","brief","epistemic_map"]},"budget_tokens":{"type":"integer","minimum":1,"maximum":4096}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},
 {"name":"explain","description":"AOP-011: explain one published event, or inspect one exact captured-learning publication under a currently admitted session of the same principal and immutable mission; the source session may be closed. Learning reads preserve the literal candidate, applicability, counterexamples, validation, expiry and uncertainty after verifying complete custody; no original feedback request, promotion or effect is required. Returns the existing native fss/1 AgentResponseEnvelope unchanged. Explicit question=what_changed compares the exact current event revision with its immediately preceding committed revision after immutable metadata custody verification; complete before/after records and field changes are returned without source-media reads or lifecycle/effect changes. Explicit question=what_if computes complete hypothetical declared failure-domain loss from an exact current revision, explicit raw scores and verified calibration counts; the original event and every numerical assumption remain visible, current metadata is revalidated, and missing physical coverage remains a gap. Session-bound learning admission may persist the host-clock watermark or expiry tombstone; event-only explanations remain immutable.","inputSchema":{"type":"object","properties":{"event_id":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$"},"learning_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71},"view":{"type":"string","enum":["decision_diff","forensic"]},"budget_tokens":{"type":"integer","minimum":1,"maximum":16000},"at":{"type":"string","minLength":1,"maxLength":256,"description":"Event-only exact historical anchor; current restrictions apply."},"custody":{"type":"string","enum":["yes","no"],"description":"Event-only option; selected learning custody is always verified."},"question":{"type":"string","enum":["why","why_not","what_changed","what_if"],"description":"Defaults to why. why_not explains blocking conditions against corroboration, alert escalation, or absence certification for event_id. what_changed requires both exact adjacent revision digests. what_if requires one complete inline counterfactual object and an event_id."},"from_revision_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact immediately preceding revision digest."},"to_revision_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact current committed revision digest."},"counterfactual":{"description":"A bounded inline caller-declared numerical sensitivity request for one exact retained event revision. The native owner enforces at most 32768 UTF-8 bytes before parsing and after canonical normalization, exact calibration reconstruction, integer token spelling without decimal fractions or exponents, and semantic constraints that JSON Schema cannot express. No path, historical-decision replay, source-custody claim or effect authority is admitted.","type":"object","additionalProperties":false,"required":["schema","event_revision_digest","without_domains","score_calibration","domain_scores_ppm"],"properties":{"schema":{"const":"fss.event_counterfactual_request.v1"},"event_revision_digest":{"type":"string","pattern":"^sha256:(?!0{64}$)[0-9a-f]{64}$","description":"Exact nonzero lowercase SHA-256 content identity.","minLength":71,"maxLength":71},"without_domains":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+(?![\\s\\S])","description":"Nonempty control-free declaration identity, at most 256 UTF-8 bytes in the native parser. JSON Schema maxLength is a necessary character bound only and does not replace the stricter byte bound. Exact retained event membership is verified during computation."},"description":"Simultaneous exact contributing declared failure-domain losses. Every selector must be present in domain_scores_ppm and the source event; source/sensor aliases and synthetic common-cause collisions are refused by the owner."},"score_calibration":{"type":"object","additionalProperties":false,"required":["schema","generation","digest","bins"],"properties":{"schema":{"const":"fss.score_calibration.v1"},"generation":{"type":"string","minLength":1,"maxLength":184,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+(?![\\s\\S])","description":"Caller-declared detector/mode/scene/pipeline calibration generation. The native projection accepts at most 184 UTF-8 bytes so '@' plus the 71-byte digest fits its 256-byte calibrated generation. Character maxLength is only a necessary upper bound."},"digest":{"type":"string","pattern":"^sha256:(?!0{64}$)[0-9a-f]{64}$","description":"Exact nonzero lowercase SHA-256 content identity.","minLength":71,"maxLength":71},"true_positives":{"type":"integer","minimum":1,"maximum":999999},"false_positives":{"type":"integer","minimum":1,"maximum":999999},"prior_log_odds_millibans":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"integer","minimum":-100000,"maximum":100000},{"type":"integer","minimum":-100000,"maximum":100000}],"items":false,"description":"Optional computed summary. The owner requires two lexical JSON integers exactly equal to its outward-rounded reconstruction from the bin counts."},"interval":{"const":"wilson_z2_per_bin_not_simultaneous"},"bins":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["lo_ppm","true_positives","false_positives"],"properties":{"lo_ppm":{"type":"integer","minimum":0,"maximum":1000000},"hi_ppm":{"type":"integer","minimum":0,"maximum":1000000},"true_positives":{"type":"integer","minimum":0,"maximum":999999},"false_positives":{"type":"integer","minimum":0,"maximum":999999},"llr_millibans":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"integer","minimum":-100000,"maximum":100000},{"type":"integer","minimum":-100000,"maximum":100000}],"items":false,"description":"Optional computed summary. The owner requires two lexical JSON integers exactly equal to its outward-rounded reconstruction from the bin counts."}}},"description":"Bin lower edges start at zero, strictly ascend and cover 0..=1000000. Both positive and negative totals must be nonzero and their sum at most 1000000. Optional hi_ppm and likelihood bounds must reproduce exactly; the native owner verifies these cross-field constraints and the digest."}},"description":"The native fss.score_calibration.v1 counts artifact. Counts-only input or the complete fss-evaluate projection is accepted. Every supplied derived summary is checked, never trusted. Calibration applicability to the event remains an explicit caller assumption."},"domain_scores_ppm":{"type":"object","minProperties":1,"maxProperties":256,"propertyNames":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+(?![\\s\\S])","description":"Nonempty control-free declaration identity, at most 256 UTF-8 bytes in the native parser. JSON Schema maxLength is a necessary character bound only and does not replace the stricter byte bound. Exact retained event membership is verified during computation."},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000},"description":"Exactly one explicit JSON integer score for every source event domain on Supports or Contradicts evidence edges. No missing, unused, ordinal or alias entries. The parser rejects numeric strings, decimal fractions and exponent notation even when a JSON Schema validator regards their values as integers. Noncontributing source edges remain unchanged in source_event."},"fusion_policy":{"type":"string","pattern":"^(?:0|-?[1-9][0-9]{0,4}|-?100000),(?:0|-?[1-9][0-9]{0,4}|-?100000),(?:0|-?[1-9][0-9]{0,4}|-?100000)(?![\\s\\S])","default":"1000,0,-1000","description":"Canonical signed decimal alert,retain,reject milliban thresholds, each in [-100000,100000], with reject < retain <= alert. The owner verifies ordering. Fixed remaining policy: two independent supporting clusters, no urgent exception, zero wait and look penalty, no operator confirmation."}}}},"oneOf":[{"required":["event_id"],"not":{"anyOf":[{"required":["session"]},{"required":["learning_root"]}]}},{"required":["session","learning_root"],"not":{"anyOf":[{"required":["event_id"]},{"required":["at"]},{"required":["custody"]}]}}],"additionalProperties":false,"allOf":[{"if":{"required":["question"],"properties":{"question":{"const":"what_changed"}}},"then":{"required":["event_id","from_revision_digest","to_revision_digest"],"not":{"anyOf":[{"required":["session"]},{"required":["learning_root"]},{"required":["at"]},{"required":["custody"]},{"required":["counterfactual"]}]}},"else":{"not":{"anyOf":[{"required":["from_revision_digest"]},{"required":["to_revision_digest"]}]}}},{"if":{"required":["question"],"properties":{"question":{"const":"what_if"}}},"then":{"required":["event_id","counterfactual"],"not":{"anyOf":[{"required":["session"]},{"required":["learning_root"]},{"required":["at"]},{"required":["custody"]},{"required":["from_revision_digest"]},{"required":["to_revision_digest"]}]}},"else":{"not":{"required":["counterfactual"]}}}]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},
 {"name":"session_follow","description":"AOP-004: return one exact page of meaningful changes in the unchanged fss/1 envelope. Ordinary follow is read-only; wait_ms bounds synchronous waiting on certified quiet. With session and subscription, retain pending adjacent-history delivery in the agent journal and advance only with its exact acknowledge receipt. Unacknowledged pages survive disconnect and restart. wait_ms also waits at the acknowledged head without a parked journal lock or an implicit acknowledgement; every adjacent history transition returns immediately. Both journals advancing without retained interleaving requires resnapshot; no transition order is invented. Durable session admission and each quiet-wait reacquisition use current host time; clock and expiry records may be appended even without evidence changes.","inputSchema":{"type":"object","properties":{"since":{"type":"string","minLength":1,"maxLength":256},"view":{"type":"string","enum":["pulse","brief"]},"max_entries":{"type":"integer","minimum":1,"maximum":4096},"continuation":{"type":"string","minLength":1,"maxLength":256},"wait_ms":{"type":"integer","minimum":1,"maximum":10000},"session":{"type":"string","minLength":1,"maxLength":128},"subscription":{"type":"string","minLength":1,"maxLength":128},"acknowledge":{"type":"string","minLength":71,"maxLength":71}},"required":["since"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},
-{"name":"query","description":"AOP-005: bounded retained record metadata. Default events; footage returns imported H0 metadata. Native recordings require an operator-bound archive and exact source/clock pins, plus explicit catalog pins or namespace discovery. Choose either decode-clock ticks or an exact retained clock companion and a UTC nanosecond interval. UTC candidates use declared node observation metadata; unannotated windows remain clock_unavailable. Catalog queries perform no source replay or hydration. Trusted clock, camera exposure and physical absence remain unknown. Native FSS envelopes pass through unchanged. Events alone accept historical at; events/footage/tracks/reports support continuation. All 64-bit recording values are exact canonical decimal strings. Decode-clock or retained-clock UTC queries can instead pin up to eight catalogs with catalogs:[{slot,root}]; source/clock scope and request budgets are shared and duplicate window handles retain every membership. Recording discovery verifies all canonical catalog pages in one explicit source/clock namespace without media reads; selected results are complete or refused. UTC discovery also accepts discover_catalogs:true with the exact retained clock companion and UTC bounds; the complete namespace inventory is verified under one allowance, while only selected-page details are projected. UTC session unions accept sessions:[{codec,sensor,stream,generation,source_anchor,receive_clock,decode_clock,time_scale,catalogs:[{slot,root}],clock_slot,clock_root}] with aggregate UTC bounds. Each session preserves independent clock evidence and conditional gaps; all sessions share one budget and complete current deletion checks. ONVIF uses ordered sources:[{kind:xml|rtp,identity,root}], analysis:tracks|lifecycle|zones, and an inline zone_policy only for zones. It never initializes, recovers, writes or locks the deployment. Raw vendor strings and original bytes remain redacted. max_entries bounds every source, frame, object, tracklet and selected analysis row; the complete result is returned or refused, without continuation or physical identity/occupancy/absence claims. Recorder UTC is a distinct mode: replay_root, replay_request, explicit ntp_era and exact utc_start_ns/utc_end_ns strings verify the pinned original AVC/HEVC packet closures only when the server operator launched with --allow-replay-source-verification. Clients cannot grant source reads. Every matching, unknown and source-only row consumes max_query_results (default 32, maximum 128); complete output is limited to 256 KiB or refused. Recorder clock assertions retain rounding uncertainty and do not establish trusted UTC or absence. No original media is disclosed; no publisher lock, recovery or mutation is performed. An explicit retained_import selects completed deployment custody and needs no archive root; the same launcher source-verification grant remains mandatory. QSR requires report_digest for one exact retained screened package-zone report and the separate --allow-qsr-source-verification launcher grant. Optional inline zone_roles annotate area/queue/register zones; lane_stages explicitly orders two to sixteen existing zones. One immutable read owner verifies original encoded evidence and current custody/privacy/deletion without initialization, publisher recovery, locks, inference, pixel decode, network acquisition or publication. It returns complete byte-free epistemic source/frame/zone/sample/dwell/transition/interruption observations and exact handles in the unchanged native cognitive envelope; the protected response must fit 256 KiB or it refuses. Unknown samples remain unknown; observed track counts never certify physical queue length, wait time, service, continuous coverage or absence. No discovery, continuation or at selector. Tracks requires report_digest, an exact model-vocabulary label and the separate --allow-tracks-source-verification launcher grant. It rebuilds the existing native tracker without inference and returns actual matched rows, per-sample confirmation, exact source/model provenance and explicit continuity resets; no predicted-only samples or physical identity claim. Confirmation/miss/IoU recipe values are JSON integers. Reports discovers exact retained detection, zone-report and completed scalar model-run receipt metadata without model, tensor or source-media reads or a source-verification grant. Optional family and source-native declared interval filters apply only after complete bounded index verification. Report discovery max_query_results is a canonical decimal string (1..4096), distinct from recorder result bounds. Both targets preserve protected context, current authority/effect prefixes, exact continuations, one cumulative payload allowance and complete-output refusal at 256 KiB. Discovery does not establish source availability or QSR eligibility. Evidence-hydration expands one exact retained event revision at H0 or H1 through an existing durable session. Require session, exact generation string, event_id, revision_digest, current anchor and level. H1 additionally pins the H0 descriptor_digest; continuation is the complete native cursor JSON string. The server supplies no client-selected grants. It writes only agent session aliases, quoted token charges and replay-protection state; authority/effect/source records remain read-only. Charges synchronize before payload release and are not refunded after a lost response. Non-continuation retries charge again. Open a session with enough cumulative tokens (H0 5000, H1 16000); H2/H3/H4, raw media and source-read grants are not supported by this target. The complete registered hydration objects accompany protected cognitive context, within 256 KiB or payload-free refusal. Existing read-only targets retain their original behavior; the tool-level annotations account for this new durable target. The sources target exposes a complete verified retained capsule inventory through bounded stream pages, exact sensor/stream selection and native continuations. Complete inventory limits apply before filters; protected historical health and deployment context remain visible. No media access, live health, physical coverage, writer lock or recovery is implied. Localizations discovers retained recorded-localization recipe and receipt metadata with exact sensor/stream/import/twin filters and native continuation. The complete bounded index, current source privacy and authority closure are verified before selection. No media or twin/atlas archive read, replay or adoption occurs; payload availability, active calibration, current physical camera position and coverage remain unknown. H0 metadata handles and protected context share one cumulative allowance through final revalidation.","inputSchema":{"type":"object","properties":{"target":{"type":"string","enum":["events","footage","recordings","onvif","qsr","tracks","reports","evidence-hydration","sources","localizations"],"default":"events","description":"events: event records; footage: completed import metadata; recordings: explicitly pinned native AVC/HEVC catalog metadata by decode-clock ticks or retained node-clock UTC candidates. Catalog-set modes union only explicitly selected indexes. onvif: exact retained XML/RTP vendor metadata with tracks, lifecycle or explicitly declared raw-coordinate zone analysis. qsr: complete derived sampled observations over one exact retained screened package-zone report, with separate launcher source-verification authority. tracks: source-verified matched observations over one exact retained detector report and tracking recipe. reports: metadata-only discovery of retained detector and zone-report handles. evidence-hydration: session-owned exact H0/H1 event metadata with durable disclosure charging. sources: metadata-only retained sensor/stream inventory and historical continuity, with current health and source availability explicitly unknown. localizations: metadata-only retained recorded-localization package discovery; no replay, archive-availability, calibration adoption or physical-pose claim."},"sensor":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"stream":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"event_id":{"type":"string","minLength":1,"maxLength":128},"kind":{"type":"string","enum":["perimeter_breach","covert_approach","sensor_tamper","unknown_presence","benign_routine","unclassified"]},"state":{"type":"string","enum":["hypothesized","witnessed","corroborated","adjudicated","alert_delivered","resolved","indeterminate","rejected"]},"zone":{"type":"string","minLength":1,"maxLength":64},"from_ns":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","maxLength":40},"through_ns":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","maxLength":40},"max_entries":{"type":"integer","minimum":1,"maximum":32,"description":"Events, footage, tracks and reports page bound, or ONVIF complete semantic-row bound. ONVIF refuses excess without truncation."},"at":{"type":"string","minLength":1,"maxLength":256,"description":"Event-only exact retained historical anchor; mutually exclusive with the current-head anchor precondition. Current deletion restrictions apply. Footage refuses historical at."},"anchor":{"type":"string","minLength":1,"maxLength":256,"description":"Optional exact current deployment token. For recordings this is distinct from source_anchor."},"continuation":{"type":"string","minLength":1,"maxLength":16384,"description":"Existing paginated targets accept their exact token (at most256 bytes). Evidence-hydration accepts the full native receipt cursor JSON string (at most16KiB). Target branches enforce distinct contracts."},"codec":{"type":"string","enum":["avc","hevc"],"description":"Recordings only: exact native codec family."},"catalog_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Recordings only: exact publication slot; never a filesystem path."},"catalog_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact immutable catalog root."},"source_anchor":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Historical recording source anchor, independent of current deployment anchor."},"receive_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact historical receive-clock identity."},"decode_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: exact native decode-clock identity, required for both tick and UTC modes; never inferred from UTC."},"generation":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings require a nonzero source generation; evidence-hydration requires the exact retained session generation, including zero. Canonical u64 decimal string."},"start_tick":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings only: Inclusive decode-clock interval start, at most 18446744073709551615."},"end_tick":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Exclusive interval end, greater than start_tick and at most 18446744073709551615."},"max_hydration_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Quoted later whole-window hydration budget, at most 2147483648; this query reads no media payload.","default":"1073741824"},"time_scale":{"type":"integer","minimum":1,"maximum":4294967295,"description":"Recordings only: exact decode-clock ticks per second."},"max_windows":{"type":"integer","minimum":1,"maximum":32,"default":32,"description":"Recordings only: complete result bound. UTC candidates and clock-unavailable windows both consume it; excess refuses without truncation."},"clock_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^fssrc1-(avc|hevc)-[0-9a-f]{64}(?![\\s\\S])","description":"Recordings UTC mode only: exact published clock companion slot derived from codec and source/decode scope. Requires clock_root, start_utc_ns and end_utc_ns; excludes tick bounds."},"clock_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings UTC mode only: exact immutable retained clock companion root; no latest lookup or source replay."},"start_utc_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings UTC mode only: inclusive UTC nanoseconds, at most 18446744073709551615. Compares declared closed node observation envelopes; never camera exposure time."},"end_utc_ns":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings UTC mode only: exclusive UTC nanoseconds, greater than start_utc_ns and at most 18446744073709551615."},"catalogs":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"description":"Recordings only: one to eight exact catalog pins sharing all source/clock pins, with either decode-clock bounds or retained-clock UTC bounds. Mutually exclusive with catalog_slot/catalog_root and discovery. One shared request budget, atomic result, unique-window hydration quote; no ambient discovery.","items":{"type":"object","properties":{"slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Exact published slot in the explicit catalog set."},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact immutable catalog root in the set."}},"required":["slot","root"],"additionalProperties":false}},"discover_catalogs":{"type":"boolean","const":true,"description":"Recordings only: discover the complete canonical namespace under exact source/decode-clock pins, with either decode-clock or retained-clock UTC bounds. Excludes manual catalog pins; a changed or incompletely indexed namespace refuses."},"sessions":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"codec":{"type":"string","enum":["avc","hevc"],"description":"Recordings only: exact native codec family."},"sensor":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"stream":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"generation":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Nonzero source generation, at most 18446744073709551615."},"source_anchor":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Historical recording source anchor, independent of current deployment anchor."},"receive_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact historical receive-clock identity."},"decode_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: exact native decode-clock identity, required for both tick and UTC modes; never inferred from UTC."},"time_scale":{"type":"integer","minimum":1,"maximum":4294967295,"description":"Recordings only: exact decode-clock ticks per second."},"catalogs":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"description":"Recordings only: one to eight exact catalog pins sharing all source/clock pins, with either decode-clock bounds or retained-clock UTC bounds. Mutually exclusive with catalog_slot/catalog_root and discovery. One shared request budget, atomic result, unique-window hydration quote; no ambient discovery.","items":{"type":"object","properties":{"slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Exact published slot in the explicit catalog set."},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact immutable catalog root in the set."}},"required":["slot","root"],"additionalProperties":false}},"clock_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^fssrc1-(avc|hevc)-[0-9a-f]{64}(?![\\s\\S])","description":"Exact retained clock publication slot for this capture session; the aggregate UTC interval is supplied at query level."},"clock_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings UTC mode only: exact immutable retained clock companion root; no latest lookup or source replay."}},"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","clock_slot","clock_root"],"additionalProperties":false},"description":"Recordings UTC only: one to eight independently pinned capture sessions of the same sensor and stream, possibly different generations or codecs. One aggregate read/output allowance; no inferred clock equivalence. All source/catalog/clock pins are inside each item; legacy top-level recording selectors are forbidden."},"analysis":{"type":"string","enum":["tracks","lifecycle","zones"],"description":"ONVIF only: unchanged vendor tracklets or additive lifecycle/raw-coordinate zone interpretation."},"sources":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"description":"ONVIF only: exact ordered existing sources; source identities must be unique across the complete request. No filesystem path or discovery selector.","items":{"type":"object","properties":{"kind":{"type":"string","enum":["xml","rtp"]},"identity":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["kind","identity","root"],"additionalProperties":false}},"zone_policy":{"$ref":"https://franken-surveillance-system.invalid/schemas/onvif_vendor_zone_policy.v1.json"},"replay_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact native replay receipt root."},"replay_request":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact request digest retained by the replay receipt."},"ntp_era":{"type":"integer","minimum":0,"maximum":4294967295,"description":"Explicit caller-selected NTP era; never inferred from the query interval."},"utc_start_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":21,"description":"Exact recorder UTC nanoseconds, 0 through year 9999, interpreted with the explicit NTP era. Half-open interval; preserved without floating-point conversion."},"utc_end_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":21,"description":"Exact recorder UTC nanoseconds, 0 through year 9999, interpreted with the explicit NTP era. Half-open interval; preserved without floating-point conversion."},"max_query_windows":{"type":"integer","minimum":1,"maximum":64},"max_query_samples":{"type":"integer","minimum":1,"maximum":16384},"max_query_packets":{"type":"integer","minimum":1,"maximum":262144},"max_query_results":{"anyOf":[{"type":"integer","minimum":1,"maximum":128},{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":4}],"description":"The selected query mode defines the result limit and its default. Replay counts output rows. Reports, sources and localizations bound the complete index before filtering."},"max_query_source_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Exact canonical decimal bound in 1..2147483648; no floating-point conversion."},"max_query_read_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Canonical decimal ceiling for cumulative read bytes. The selected query mode defines the bound and accounting basis."},"max_query_io_calls":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Exact canonical decimal bound in 1..4000000; no floating-point conversion."},"retained_import":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact completed destination import identity; excludes external archive/catalog selectors. Original replay pins remain independently required."},"max_query_read_objects":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Canonical decimal ceiling for cumulative payload-read attempts. The selected query mode defines the bound. Archive replay uses max_query_io_calls."},"report_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact retained report identity: screened package-zone report for qsr, original package-detection report for tracks. Never a file path or latest selector."},"zone_roles":{"type":"array","maxItems":16,"uniqueItems":true,"description":"Optional annotations on existing source zones. Native admission requires unique zone IDs and refuses unknown zones or conflicts with lane_stages. Unannotated zones default to area; lane_stage roles are derived only from lane_stages.","items":{"type":"object","additionalProperties":false,"required":["zone","role"],"properties":{"zone":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+(?![\\s\\S])"},"role":{"enum":["area","queue","register"]}}}},"lane_stages":{"type":"array","maxItems":16,"uniqueItems":true,"anyOf":[{"maxItems":0},{"minItems":2}],"items":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+(?![\\s\\S])"},"description":"Empty or two to sixteen distinct existing source-zone IDs in explicit lane order. Preserves conservative adjacent-stage endpoint observations and typed interruptions; no crossing time, queue wait, transaction or physical-identity claim."},"label":{"type":"string","minLength":1,"maxLength":512,"pattern":"^[^\u0000-\u001f\u007f-\u009f]+(?![\\s\\S])","description":"Exact case-sensitive model-vocabulary member. Native admission enforces a 512 UTF-8-byte bound and refuses unknown labels; no class normalization or physical classification is inferred."},"confirmation_hits":{"type":"integer","minimum":1,"maximum":4294967295,"default":2,"description":"Native association hits required for confirmation. The exact resulting value is bound into the analysis and continuation. Confirmation is not corroboration."},"maximum_missed_frames":{"type":"integer","minimum":1,"maximum":4294967295,"default":1,"description":"Native consecutive-miss retirement policy. Missed-frame predictions are not returned as actual observations."},"minimum_iou_ppm":{"type":"integer","minimum":0,"maximum":1000000,"default":100000,"description":"Native predicted-box association threshold in integer parts per million. Actual assigned source rows are preserved without nearby-row substitution."},"family":{"enum":["package_detection_record","package_zone_report","model_invocation_receipt"],"description":"Exact existing cognition family; omission selects all supported families. Detector rows expose the original package-detection report digest accepted by tracks queries. Zone rows retain v1 versus v2 metadata identity; discovery does not certify QSR eligibility. Model rows describe native fss-infer RecordedInference runs and name the stored receipt SHA; model_run.run_identity is the separate native --run-id. Generic executor-activity receipt schemas are outside this catalog. Model, tensor and source payloads are not read or verified."},"session":{"type":"string","minLength":1,"maxLength":128,"description":"Exact retained session. The fixed server principal must own it and its query/hydration/privacy grants must remain live."},"revision_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact current event revision digest returned by query or explain; never a source-media digest."},"level":{"enum":["H0","H1"],"description":"H0 discovers exact identity, availability and prices; H1 delivers a semantic synopsis of retained metadata. No H2/H3/H4 or media disclosure."},"descriptor_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact H0 descriptor digest, required for H1 and progressive continuation."},"budget_tokens":{"type":"integer","minimum":1,"maximum":16000,"description":"Per-request token ceiling. Native conservative quotes are H0=5000 and H1=16000; the session lifetime budget must also suffice. Charge is durable before disclosure."},"import_id":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact completed source import identity, conjunctive with source and twin selectors. Never a path, latest selector or permission to read original media."},"twin_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact retained twin archive identity pin, conjunctive with source selectors. Does not verify archive availability, adopt a calibration or establish physical camera position."}},"additionalProperties":false,"oneOf":[{"properties":{"target":{"const":"events"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"continuation":{"type":"string","minLength":1,"maxLength":256}},"not":{"anyOf":[{"required":["sensor"]},{"required":["stream"]},{"required":["codec"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["max_windows"]},{"required":["max_hydration_bytes"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]}},{"properties":{"target":{"const":"footage"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"continuation":{"type":"string","minLength":1,"maxLength":256}},"required":["target"],"not":{"anyOf":[{"required":["event_id"]},{"required":["kind"]},{"required":["state"]},{"required":["zone"]},{"required":["at"]},{"required":["codec"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["max_windows"]},{"required":["max_hydration_bytes"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]}},{"properties":{"target":{"const":"recordings"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"generation":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20}},"required":["target"],"not":{"anyOf":[{"required":["event_id"]},{"required":["kind"]},{"required":["state"]},{"required":["zone"]},{"required":["from_ns"]},{"required":["through_ns"]},{"required":["max_entries"]},{"required":["at"]},{"required":["continuation"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]},"oneOf":[{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","start_tick","end_tick","catalog_slot","catalog_root"],"not":{"anyOf":[{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","clock_slot","clock_root","start_utc_ns","end_utc_ns","catalog_slot","catalog_root"],"not":{"anyOf":[{"required":["start_tick"]},{"required":["end_tick"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","start_tick","end_tick"],"not":{"anyOf":[{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","discover_catalogs","start_tick","end_tick"],"not":{"anyOf":[{"required":["catalogs"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","clock_slot","clock_root","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","discover_catalogs","clock_slot","clock_root","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["catalogs"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["sessions","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["codec"]},{"required":["sensor"]},{"required":["stream"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"$ref":"https://franken-surveillance-system.invalid/schemas/agent_recording_replay_query.v1.json"},{"$ref":"https://franken-surveillance-system.invalid/schemas/agent_retained_recording_replay_query.v1.json"}]},{"properties":{"target":{"const":"onvif"}},"$ref":"https://franken-surveillance-system.invalid/schemas/onvif_analysis_query.v1.json"},{"properties":{"target":{"const":"qsr"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_qsr_query.v1.json"},{"properties":{"target":{"const":"tracks"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_tracks_query.v1.json"},{"properties":{"target":{"const":"reports"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_report_catalog_query.v1.json"},{"properties":{"target":{"const":"evidence-hydration"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_event_hydration_query.v1.json"},{"properties":{"target":{"const":"sources"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_sources_query.v1.json"},{"properties":{"target":{"const":"localizations"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_localizations_query.v1.json"}],"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"agent_recording_replay_query":"##,
+{"name":"query","description":"AOP-005: bounded retained record metadata. Default events; footage returns imported H0 metadata. Native recordings require an operator-bound archive and exact source/clock pins, plus explicit catalog pins or namespace discovery. Choose either decode-clock ticks or an exact retained clock companion and a UTC nanosecond interval. UTC candidates use declared node observation metadata; unannotated windows remain clock_unavailable. Catalog queries perform no source replay or hydration. Trusted clock, camera exposure and physical absence remain unknown. Native FSS envelopes pass through unchanged. Events alone accept historical at; events/footage/tracks/reports support continuation. All 64-bit recording values are exact canonical decimal strings. Decode-clock or retained-clock UTC queries can instead pin up to eight catalogs with catalogs:[{slot,root}]; source/clock scope and request budgets are shared and duplicate window handles retain every membership. Recording discovery verifies all canonical catalog pages in one explicit source/clock namespace without media reads; selected results are complete or refused. UTC discovery also accepts discover_catalogs:true with the exact retained clock companion and UTC bounds; the complete namespace inventory is verified under one allowance, while only selected-page details are projected. UTC session unions accept sessions:[{codec,sensor,stream,generation,source_anchor,receive_clock,decode_clock,time_scale,catalogs:[{slot,root}],clock_slot,clock_root}] with aggregate UTC bounds. Each session preserves independent clock evidence and conditional gaps; all sessions share one budget and complete current deletion checks. ONVIF uses ordered sources:[{kind:xml|rtp,identity,root}], analysis:tracks|lifecycle|zones, and an inline zone_policy only for zones. It never initializes, recovers, writes or locks the deployment. Raw vendor strings and original bytes remain redacted. max_entries bounds every source, frame, object, tracklet and selected analysis row; the complete result is returned or refused, without continuation or physical identity/occupancy/absence claims. Recorder UTC is a distinct mode: replay_root, replay_request, explicit ntp_era and exact utc_start_ns/utc_end_ns strings verify the pinned original AVC/HEVC packet closures only when the server operator launched with --allow-replay-source-verification. Clients cannot grant source reads. Every matching, unknown and source-only row consumes max_query_results (default 32, maximum 128); complete output is limited to 256 KiB or refused. Recorder clock assertions retain rounding uncertainty and do not establish trusted UTC or absence. No original media is disclosed; no publisher lock, recovery or mutation is performed. An explicit retained_import selects completed deployment custody and needs no archive root; the same launcher source-verification grant remains mandatory. QSR requires report_digest for one exact retained screened package-zone report and the separate --allow-qsr-source-verification launcher grant. Optional inline zone_roles annotate area/queue/register zones; lane_stages explicitly orders two to sixteen existing zones. One immutable read owner verifies original encoded evidence and current custody/privacy/deletion without initialization, publisher recovery, locks, inference, pixel decode, network acquisition or publication. It returns complete byte-free epistemic source/frame/zone/sample/dwell/transition/interruption observations and exact handles in the unchanged native cognitive envelope; the protected response must fit 256 KiB or it refuses. Unknown samples remain unknown; observed track counts never certify physical queue length, wait time, service, continuous coverage or absence. No discovery, continuation or at selector. Tracks requires report_digest, an exact model-vocabulary label and the separate --allow-tracks-source-verification launcher grant. It rebuilds the existing native tracker without inference and returns actual matched rows, per-sample confirmation, exact source/model provenance and explicit continuity resets; no predicted-only samples or physical identity claim. Confirmation/miss/IoU recipe values are JSON integers. Reports discovers exact retained detection, zone-report and completed scalar model-run receipt metadata without model, tensor or source-media reads or a source-verification grant. Optional family and source-native declared interval filters apply only after complete bounded index verification. Report discovery max_query_results is a canonical decimal string (1..4096), distinct from recorder result bounds. Both targets preserve protected context, current authority/effect prefixes, exact continuations, one cumulative payload allowance and complete-output refusal at 256 KiB. Discovery does not establish source availability or QSR eligibility. Evidence-hydration expands one exact retained event revision at H0 or H1 through an existing durable session. Require session, exact generation string, event_id, revision_digest, current anchor and level. H1 additionally pins the H0 descriptor_digest; continuation is the complete native cursor JSON string. The server supplies no client-selected grants. It writes only agent session aliases, quoted token charges and replay-protection state; authority/effect/source records remain read-only. Charges synchronize before payload release and are not refunded after a lost response. Non-continuation retries charge again. Open a session with enough cumulative tokens (H0 5000, H1 16000); H2/H3/H4, raw media and source-read grants are not supported by this target. The complete registered hydration objects accompany protected cognitive context, within 256 KiB or payload-free refusal. Existing read-only targets retain their original behavior; the tool-level annotations account for this new durable target. The sources target exposes a complete verified retained capsule inventory through bounded stream pages, exact sensor/stream selection and native continuations. Complete inventory limits apply before filters; protected historical health and deployment context remain visible. No media access, live health, physical coverage, writer lock or recovery is implied. Localizations discovers retained recorded-localization recipe and receipt metadata with exact sensor/stream/import/twin filters and native continuation. The complete bounded index, current source privacy and authority closure are verified before selection. No media or twin/atlas archive read, replay or adoption occurs; payload availability, active calibration, current physical camera position and coverage remain unknown. H0 metadata handles and protected context share one cumulative allowance through final revalidation.","inputSchema":{"type":"object","properties":{"target":{"type":"string","enum":["events","footage","recordings","onvif","qsr","tracks","reports","evidence-hydration","sources","localizations"],"default":"events","description":"events: event records; footage: completed import metadata; recordings: explicitly pinned native AVC/HEVC catalog metadata by decode-clock ticks or retained node-clock UTC candidates. Catalog-set modes union only explicitly selected indexes. onvif: exact retained XML/RTP vendor metadata with tracks, lifecycle or explicitly declared raw-coordinate zone analysis. qsr: complete derived sampled observations over one exact retained screened package-zone report, with separate launcher source-verification authority. tracks: source-verified matched observations over one exact retained detector report and tracking recipe. reports: metadata-only discovery of retained detector and zone-report handles. evidence-hydration: session-owned exact H0/H1 metadata, or explicit native_event H2 with exact event/revision/anchor and launcher-only analytic capability. Native H2 replays historical inputs and fusion under current privacy without media or file fallback. sources: metadata-only retained sensor/stream inventory and historical continuity, with current health and source availability explicitly unknown. localizations: metadata-only retained recorded-localization package discovery; no replay, archive-availability, calibration adoption or physical-pose claim."},"sensor":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"stream":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"event_id":{"type":"string","minLength":1,"maxLength":128},"kind":{"type":"string","enum":["perimeter_breach","covert_approach","sensor_tamper","unknown_presence","benign_routine","unclassified"]},"state":{"type":"string","enum":["hypothesized","witnessed","corroborated","adjudicated","alert_delivered","resolved","indeterminate","rejected"]},"zone":{"type":"string","minLength":1,"maxLength":64},"from_ns":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","maxLength":40},"through_ns":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","maxLength":40},"max_entries":{"type":"integer","minimum":1,"maximum":32,"description":"Events, footage, tracks and reports page bound, or ONVIF complete semantic-row bound. ONVIF refuses excess without truncation."},"at":{"type":"string","minLength":1,"maxLength":256,"description":"Event-only exact retained historical anchor; mutually exclusive with the current-head anchor precondition. Current deletion restrictions apply. Footage refuses historical at."},"anchor":{"type":"string","minLength":1,"maxLength":256,"description":"Optional exact current deployment token. For recordings this is distinct from source_anchor."},"continuation":{"type":"string","minLength":1,"maxLength":16384,"description":"Existing paginated targets accept their exact token (at most256 bytes). Evidence-hydration accepts the full native receipt cursor JSON string (at most16KiB). Target branches enforce distinct contracts."},"codec":{"type":"string","enum":["avc","hevc"],"description":"Recordings only: exact native codec family."},"catalog_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Recordings only: exact publication slot; never a filesystem path."},"catalog_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact immutable catalog root."},"source_anchor":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Historical recording source anchor, independent of current deployment anchor."},"receive_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact historical receive-clock identity."},"decode_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: exact native decode-clock identity, required for both tick and UTC modes; never inferred from UTC."},"generation":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings require a nonzero source generation; evidence-hydration requires the exact retained session generation, including zero. Canonical u64 decimal string."},"start_tick":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings only: Inclusive decode-clock interval start, at most 18446744073709551615."},"end_tick":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Exclusive interval end, greater than start_tick and at most 18446744073709551615."},"max_hydration_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Quoted later whole-window hydration budget, at most 2147483648; this query reads no media payload.","default":"1073741824"},"time_scale":{"type":"integer","minimum":1,"maximum":4294967295,"description":"Recordings only: exact decode-clock ticks per second."},"max_windows":{"type":"integer","minimum":1,"maximum":32,"default":32,"description":"Recordings only: complete result bound. UTC candidates and clock-unavailable windows both consume it; excess refuses without truncation."},"clock_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^fssrc1-(avc|hevc)-[0-9a-f]{64}(?![\\s\\S])","description":"Recordings UTC mode only: exact published clock companion slot derived from codec and source/decode scope. Requires clock_root, start_utc_ns and end_utc_ns; excludes tick bounds."},"clock_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings UTC mode only: exact immutable retained clock companion root; no latest lookup or source replay."},"start_utc_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":20,"description":"Recordings UTC mode only: inclusive UTC nanoseconds, at most 18446744073709551615. Compares declared closed node observation envelopes; never camera exposure time."},"end_utc_ns":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings UTC mode only: exclusive UTC nanoseconds, greater than start_utc_ns and at most 18446744073709551615."},"catalogs":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"description":"Recordings only: one to eight exact catalog pins sharing all source/clock pins, with either decode-clock bounds or retained-clock UTC bounds. Mutually exclusive with catalog_slot/catalog_root and discovery. One shared request budget, atomic result, unique-window hydration quote; no ambient discovery.","items":{"type":"object","properties":{"slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Exact published slot in the explicit catalog set."},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact immutable catalog root in the set."}},"required":["slot","root"],"additionalProperties":false}},"discover_catalogs":{"type":"boolean","const":true,"description":"Recordings only: discover the complete canonical namespace under exact source/decode-clock pins, with either decode-clock or retained-clock UTC bounds. Excludes manual catalog pins; a changed or incompletely indexed namespace refuses."},"sessions":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"codec":{"type":"string","enum":["avc","hevc"],"description":"Recordings only: exact native codec family."},"sensor":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"stream":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Footage filter or required exact native recording identity."},"generation":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Recordings only: Nonzero source generation, at most 18446744073709551615."},"source_anchor":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Historical recording source anchor, independent of current deployment anchor."},"receive_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: Exact historical receive-clock identity."},"decode_clock":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings only: exact native decode-clock identity, required for both tick and UTC modes; never inferred from UTC."},"time_scale":{"type":"integer","minimum":1,"maximum":4294967295,"description":"Recordings only: exact decode-clock ticks per second."},"catalogs":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"description":"Recordings only: one to eight exact catalog pins sharing all source/clock pins, with either decode-clock bounds or retained-clock UTC bounds. Mutually exclusive with catalog_slot/catalog_root and discovery. One shared request budget, atomic result, unique-window hydration quote; no ambient discovery.","items":{"type":"object","properties":{"slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9][a-z0-9_-]*(?![\\s\\S])","description":"Exact published slot in the explicit catalog set."},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact immutable catalog root in the set."}},"required":["slot","root"],"additionalProperties":false}},"clock_slot":{"type":"string","minLength":1,"maxLength":128,"pattern":"^fssrc1-(avc|hevc)-[0-9a-f]{64}(?![\\s\\S])","description":"Exact retained clock publication slot for this capture session; the aggregate UTC interval is supplied at query level."},"clock_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Recordings UTC mode only: exact immutable retained clock companion root; no latest lookup or source replay."}},"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","clock_slot","clock_root"],"additionalProperties":false},"description":"Recordings UTC only: one to eight independently pinned capture sessions of the same sensor and stream, possibly different generations or codecs. One aggregate read/output allowance; no inferred clock equivalence. All source/catalog/clock pins are inside each item; legacy top-level recording selectors are forbidden."},"analysis":{"type":"string","enum":["tracks","lifecycle","zones"],"description":"ONVIF only: unchanged vendor tracklets or additive lifecycle/raw-coordinate zone interpretation."},"sources":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"description":"ONVIF only: exact ordered existing sources; source identities must be unique across the complete request. No filesystem path or discovery selector.","items":{"type":"object","properties":{"kind":{"type":"string","enum":["xml","rtp"]},"identity":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["kind","identity","root"],"additionalProperties":false}},"zone_policy":{"$ref":"https://franken-surveillance-system.invalid/schemas/onvif_vendor_zone_policy.v1.json"},"replay_root":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact native replay receipt root."},"replay_request":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact request digest retained by the replay receipt."},"ntp_era":{"type":"integer","minimum":0,"maximum":4294967295,"description":"Explicit caller-selected NTP era; never inferred from the query interval."},"utc_start_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":21,"description":"Exact recorder UTC nanoseconds, 0 through year 9999, interpreted with the explicit NTP era. Half-open interval; preserved without floating-point conversion."},"utc_end_ns":{"type":"string","pattern":"^(0|[1-9][0-9]*)$","maxLength":21,"description":"Exact recorder UTC nanoseconds, 0 through year 9999, interpreted with the explicit NTP era. Half-open interval; preserved without floating-point conversion."},"max_query_windows":{"type":"integer","minimum":1,"maximum":64},"max_query_samples":{"type":"integer","minimum":1,"maximum":16384},"max_query_packets":{"type":"integer","minimum":1,"maximum":262144},"max_query_results":{"anyOf":[{"type":"integer","minimum":1,"maximum":128},{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":4}],"description":"The selected query mode defines the result limit and its default. Replay counts output rows. Reports, sources and localizations bound the complete index before filtering."},"max_query_source_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Exact canonical decimal bound in 1..2147483648; no floating-point conversion."},"max_query_read_bytes":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Canonical decimal ceiling for cumulative read bytes. The selected query mode defines the bound and accounting basis."},"max_query_io_calls":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Exact canonical decimal bound in 1..4000000; no floating-point conversion."},"retained_import":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"description":"Exact completed destination import identity; excludes external archive/catalog selectors. Original replay pins remain independently required."},"max_query_read_objects":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20,"description":"Canonical decimal ceiling for cumulative payload-read attempts. The selected query mode defines the bound. Archive replay uses max_query_io_calls."},"report_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact retained report identity: screened package-zone report for qsr, original package-detection report for tracks. Never a file path or latest selector."},"zone_roles":{"type":"array","maxItems":16,"uniqueItems":true,"description":"Optional annotations on existing source zones. Native admission requires unique zone IDs and refuses unknown zones or conflicts with lane_stages. Unannotated zones default to area; lane_stage roles are derived only from lane_stages.","items":{"type":"object","additionalProperties":false,"required":["zone","role"],"properties":{"zone":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+(?![\\s\\S])"},"role":{"enum":["area","queue","register"]}}}},"lane_stages":{"type":"array","maxItems":16,"uniqueItems":true,"anyOf":[{"maxItems":0},{"minItems":2}],"items":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+(?![\\s\\S])"},"description":"Empty or two to sixteen distinct existing source-zone IDs in explicit lane order. Preserves conservative adjacent-stage endpoint observations and typed interruptions; no crossing time, queue wait, transaction or physical-identity claim."},"label":{"type":"string","minLength":1,"maxLength":512,"pattern":"^[^\u0000-\u001f\u007f-\u009f]+(?![\\s\\S])","description":"Exact case-sensitive model-vocabulary member. Native admission enforces a 512 UTF-8-byte bound and refuses unknown labels; no class normalization or physical classification is inferred."},"confirmation_hits":{"type":"integer","minimum":1,"maximum":4294967295,"default":2,"description":"Native association hits required for confirmation. The exact resulting value is bound into the analysis and continuation. Confirmation is not corroboration."},"maximum_missed_frames":{"type":"integer","minimum":1,"maximum":4294967295,"default":1,"description":"Native consecutive-miss retirement policy. Missed-frame predictions are not returned as actual observations."},"minimum_iou_ppm":{"type":"integer","minimum":0,"maximum":1000000,"default":100000,"description":"Native predicted-box association threshold in integer parts per million. Actual assigned source rows are preserved without nearby-row substitution."},"family":{"enum":["package_detection_record","package_zone_report","model_invocation_receipt"],"description":"Exact existing cognition family; omission selects all supported families. Detector rows expose the original package-detection report digest accepted by tracks queries. Zone rows retain v1 versus v2 metadata identity; discovery does not certify QSR eligibility. Model rows describe native fss-infer RecordedInference runs and name the stored receipt SHA; model_run.run_identity is the separate native --run-id. Generic executor-activity receipt schemas are outside this catalog. Model, tensor and source payloads are not read or verified."},"session":{"type":"string","minLength":1,"maxLength":128,"description":"Exact retained session. The fixed server principal must own it and its query/hydration/privacy grants must remain live."},"revision_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact current event revision digest returned by query or explain; never a source-media digest."},"level":{"enum":["H0","H1","H2"],"description":"H0/H1 use their retained session and durable metadata disclosure. H2 is admitted here only with native_event:true and a launcher-granted CAP-AGENT-HYDRATE-H2-001; it returns verified historical native inputs and fusion with current privacy, without media disclosure."},"native_event":{"type":"boolean","const":true,"description":"Explicit operator-granted native-event H2. Requires the exact current event revision and full anchor; excludes session, generation, descriptor, import and continuation. Never falls back to file provenance or grants authority."},"descriptor_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact H0 descriptor digest, required for H1 and progressive continuation."},"budget_tokens":{"type":"integer","minimum":1,"maximum":1000000,"description":"Per-request token ceiling. H0/H1 additionally require at most16000 and a sufficient durable session lifetime budget. Native-event H2 prices the complete analytic payload and refuses excess without partial disclosure."},"import_id":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact completed source import identity, conjunctive with source and twin selectors. Never a path, latest selector or permission to read original media."},"twin_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact retained twin archive identity pin, conjunctive with source selectors. Does not verify archive availability, adopt a calibration or establish physical camera position."}},"additionalProperties":false,"oneOf":[{"properties":{"target":{"const":"events"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"continuation":{"type":"string","minLength":1,"maxLength":256}},"not":{"anyOf":[{"required":["sensor"]},{"required":["stream"]},{"required":["codec"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["max_windows"]},{"required":["max_hydration_bytes"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]}},{"properties":{"target":{"const":"footage"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"continuation":{"type":"string","minLength":1,"maxLength":256}},"required":["target"],"not":{"anyOf":[{"required":["event_id"]},{"required":["kind"]},{"required":["state"]},{"required":["zone"]},{"required":["at"]},{"required":["codec"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["max_windows"]},{"required":["max_hydration_bytes"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]}},{"properties":{"target":{"const":"recordings"},"max_query_results":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Complete matching, unknown and source-only row inventory; output overflow refuses the whole result."},"generation":{"type":"string","pattern":"^[1-9][0-9]*$","maxLength":20}},"required":["target"],"not":{"anyOf":[{"required":["event_id"]},{"required":["kind"]},{"required":["state"]},{"required":["zone"]},{"required":["from_ns"]},{"required":["through_ns"]},{"required":["max_entries"]},{"required":["at"]},{"required":["continuation"]},{"required":["analysis"]},{"required":["sources"]},{"required":["zone_policy"]},{"required":["report_digest"]},{"required":["zone_roles"]},{"required":["lane_stages"]},{"required":["confirmation_hits"]},{"required":["family"]},{"required":["label"]},{"required":["maximum_missed_frames"]},{"required":["minimum_iou_ppm"]},{"required":["session"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]},{"required":["level"]},{"required":["budget_tokens"]},{"required":["import_id"]},{"required":["twin_digest"]}]},"oneOf":[{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","start_tick","end_tick","catalog_slot","catalog_root"],"not":{"anyOf":[{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","clock_slot","clock_root","start_utc_ns","end_utc_ns","catalog_slot","catalog_root"],"not":{"anyOf":[{"required":["start_tick"]},{"required":["end_tick"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","start_tick","end_tick"],"not":{"anyOf":[{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","discover_catalogs","start_tick","end_tick"],"not":{"anyOf":[{"required":["catalogs"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_utc_ns"]},{"required":["end_utc_ns"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","catalogs","clock_slot","clock_root","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["discover_catalogs"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["codec","sensor","stream","generation","source_anchor","receive_clock","decode_clock","time_scale","discover_catalogs","clock_slot","clock_root","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["catalogs"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["sessions"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"required":["sessions","start_utc_ns","end_utc_ns"],"not":{"anyOf":[{"required":["codec"]},{"required":["sensor"]},{"required":["stream"]},{"required":["generation"]},{"required":["source_anchor"]},{"required":["receive_clock"]},{"required":["decode_clock"]},{"required":["time_scale"]},{"required":["catalog_slot"]},{"required":["catalog_root"]},{"required":["catalogs"]},{"required":["discover_catalogs"]},{"required":["clock_slot"]},{"required":["clock_root"]},{"required":["start_tick"]},{"required":["end_tick"]},{"required":["replay_root"]},{"required":["replay_request"]},{"required":["ntp_era"]},{"required":["utc_start_ns"]},{"required":["utc_end_ns"]},{"required":["max_query_windows"]},{"required":["max_query_samples"]},{"required":["max_query_packets"]},{"required":["max_query_source_bytes"]},{"required":["max_query_results"]},{"required":["max_query_read_bytes"]},{"required":["max_query_io_calls"]},{"required":["retained_import"]},{"required":["max_query_read_objects"]}]}},{"$ref":"https://franken-surveillance-system.invalid/schemas/agent_recording_replay_query.v1.json"},{"$ref":"https://franken-surveillance-system.invalid/schemas/agent_retained_recording_replay_query.v1.json"}]},{"properties":{"target":{"const":"onvif"}},"$ref":"https://franken-surveillance-system.invalid/schemas/onvif_analysis_query.v1.json"},{"properties":{"target":{"const":"qsr"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_qsr_query.v1.json"},{"properties":{"target":{"const":"tracks"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_tracks_query.v1.json"},{"properties":{"target":{"const":"reports"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_report_catalog_query.v1.json"},{"properties":{"target":{"const":"evidence-hydration"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_event_hydration_query.v1.json"},{"properties":{"target":{"const":"sources"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_sources_query.v1.json"},{"properties":{"target":{"const":"localizations"}},"$ref":"https://franken-surveillance-system.invalid/schemas/agent_localizations_query.v1.json"}],"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"agent_recording_replay_query":"##,
     include_str!("../../../../../schemas/agent_recording_replay_query.v1.json"),
     r##","agent_retained_recording_replay_query":"##,
     include_str!("../../../../../schemas/agent_retained_recording_replay_query.v1.json"),
@@ -87,6 +95,117 @@ enum Phase {
     Ready,
 }
 
+/// Identity never passes through floating point. Numeric `-0` and `0` identify the same request;
+/// the separate wire spelling preserves the exact ID in its response.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum RequestKey {
+    Integer(i64),
+    Text(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RequestId {
+    pub(super) key: RequestKey,
+    wire: String,
+}
+
+impl RequestId {
+    fn parse(value: &Value) -> Option<Self> {
+        match value {
+            Value::Text(id) if id.len() <= 128 => Some(Self {
+                key: RequestKey::Text(id.clone()),
+                wire: quote(id),
+            }),
+            Value::Number(id) if integer_id(id) => Some(Self {
+                key: RequestKey::Integer(id.parse().ok()?),
+                wire: id.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn canonical_key(&self) -> String {
+        match &self.key {
+            RequestKey::Integer(value) => value.to_string(),
+            RequestKey::Text(text) => quote(text),
+        }
+    }
+
+    pub(super) fn error(&self, code: i32, message: &str) -> String {
+        error(&self.wire, code, message)
+    }
+
+    pub(super) fn tool_result(&self, output: &str, exit: ExitIdentity) -> String {
+        let bounded = BoundedToolOutput::enforce(output, exit.code != 0);
+        if !bounded.budget_exceeded() && verify_protocol_egress_clean(bounded.text()).is_err() {
+            return self.error(-32603, EGRESS_CONTAINMENT_REFUSAL);
+        }
+        self.tool_result_from_bounded(&bounded)
+    }
+
+    fn tool_result_from_bounded(&self, bounded: &BoundedToolOutput) -> String {
+        let (result, is_h3) = format_tool_result(bounded);
+        if is_h3 {
+            let wire = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}",
+                self.wire
+            );
+            // Authorized H3 structured image replies are explicitly bounded to 6x
+            // MAX_MCP_TOOL_OUTPUT_BYTES, fitting within transport MAX_NATIVE_REPLY_BYTES.
+            if wire.len() < MAX_MCP_TOOL_OUTPUT_BYTES * 6 + 1024 {
+                wire
+            } else {
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+                    self.wire,
+                    tool_result(OUTPUT_CEILING_REFUSAL_TEXT, true)
+                )
+            }
+        } else {
+            self.result(&result)
+        }
+    }
+
+    fn result(&self, result: &str) -> String {
+        let wire = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}",
+            self.wire
+        );
+        if wire_frame_within_ceiling(wire.len()) {
+            wire
+        } else {
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+                self.wire,
+                tool_result(OUTPUT_CEILING_REFUSAL_TEXT, true)
+            )
+        }
+    }
+}
+
+/// Parsing and native admission finish on the transport owner; execution is an owned handoff.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum Dispatch {
+    Ignore,
+    Reply {
+        id: Option<RequestId>,
+        text: String,
+    },
+    Tool {
+        id: RequestId,
+        command: FssCommand,
+    },
+    Cancel(RequestId),
+    /// Stop accepting input, then drain already accepted native work and replies.
+    Exhausted {
+        id: RequestId,
+        text: String,
+    },
+}
+
+/// Permanent request identity retention is bounded for one live transport session.
+pub(super) const MAX_SESSION_REQUESTS: usize = 4096;
+
 pub(super) struct Server {
     root: OsString,
     principal: String,
@@ -94,9 +213,12 @@ pub(super) struct Server {
     allow_replay_source_verification: bool,
     allow_qsr_source_verification: bool,
     allow_tracks_source_verification: bool,
+    allow_visual_hydration: bool,
+    granted_capabilities: Vec<String>,
     phase: Phase,
     region_manager: McpRequestRegionManager,
     logical_clock_ns: i128,
+    request_ids: Option<BTreeSet<RequestKey>>,
 }
 
 impl Server {
@@ -115,9 +237,12 @@ impl Server {
             allow_replay_source_verification: false,
             allow_qsr_source_verification: false,
             allow_tracks_source_verification: false,
+            allow_visual_hydration: false,
+            granted_capabilities: Vec::new(),
             phase: Phase::New,
             region_manager,
             logical_clock_ns: 1_000_000,
+            request_ids: None,
         }
     }
 
@@ -139,8 +264,16 @@ impl Server {
         self.region_manager.active_request_count()
     }
 
+    #[cfg(any(not(unix), test))]
     pub(super) fn drain_on_eof(&mut self) -> usize {
         self.region_manager.cancel_all_active_on_eof()
+    }
+
+    /// Enable the live owner's bounded, permanent request ID reservation.
+    /// Repeated enablement never permits a retired ID to identify new work.
+    #[cfg(unix)]
+    pub(super) fn enable_request_tracking(&mut self) {
+        self.request_ids.get_or_insert_with(BTreeSet::new);
     }
 
     /// The launcher canonicalizes this existing directory before serving requests.
@@ -169,31 +302,83 @@ impl Server {
         self
     }
 
+    /// Separate launcher-owned grant for privacy-masked H3 visual keyframe/crop hydration.
+    pub(super) fn with_visual_hydration(mut self) -> Self {
+        self.allow_visual_hydration = true;
+        self
+    }
+
+    /// Launcher-owned capability grants forwarded exclusively by the server operator.
+    pub(super) fn with_granted_capabilities(mut self, capabilities: Vec<String>) -> Self {
+        self.granted_capabilities = capabilities;
+        self
+    }
+
+    #[cfg(any(not(unix), test))]
     pub(super) fn handle(&mut self, text: &str) -> Option<String> {
         self.handle_with(text, execute_live_fss_with_exit)
     }
 
+    #[cfg(any(not(unix), test))]
     fn handle_with(
         &mut self,
         text: &str,
         mut execute: impl FnMut(FssCommand) -> (String, ExitIdentity),
     ) -> Option<String> {
+        let (dispatch, tool_name) = self.dispatch_inner(text, |_| false);
+        match dispatch {
+            Dispatch::Ignore | Dispatch::Cancel(_) => None,
+            Dispatch::Reply { text, .. } | Dispatch::Exhausted { text, .. } => Some(text),
+            Dispatch::Tool { id, command } => {
+                let Some(tool_name) = tool_name else {
+                    return Some(id.error(-32603, "Admitted command boundary refused dispatch"));
+                };
+                Some(self.execute_in_request_region(&id, &tool_name, command, &mut execute))
+            }
+        }
+    }
+
+    #[cfg(any(not(unix), test))]
+    pub(super) fn dispatch(&mut self, text: &str) -> Dispatch {
+        self.dispatch_reserved(text, |_| false)
+    }
+
+    /// Refuse occupied identities before a request can change protocol state.
+    /// The transport retains each identity through native drain and response delivery.
+    pub(super) fn dispatch_reserved(
+        &mut self,
+        text: &str,
+        reserved: impl Fn(&RequestKey) -> bool,
+    ) -> Dispatch {
+        self.dispatch_inner(text, reserved).0
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        text: &str,
+        reserved: impl Fn(&RequestKey) -> bool,
+    ) -> (Dispatch, Option<String>) {
+        let invalid = |code, message| {
+            (
+                Dispatch::Reply {
+                    id: None,
+                    text: error("null", code, message),
+                },
+                None,
+            )
+        };
         let value = match json::parse(text) {
             Ok(value) => value,
-            Err(()) => return Some(error("null", -32700, "Invalid or over-budget JSON")),
+            Err(()) => return invalid(-32700, "Invalid or over-budget JSON"),
         };
         let Some(request) = value.object() else {
-            return Some(error(
-                "null",
-                -32600,
-                "A single JSON-RPC object is required",
-            ));
+            return invalid(-32600, "A single JSON-RPC object is required");
         };
         if request.get("jsonrpc").and_then(Value::text) != Some("2.0") {
-            return Some(error("null", -32600, "Invalid JSON-RPC version"));
+            return invalid(-32600, "Invalid JSON-RPC version");
         }
         let Some(method) = request.get("method").and_then(Value::text) else {
-            return Some(error("null", -32600, "A method string is required"));
+            return invalid(-32600, "A method string is required");
         };
         let id = match request.get("id") {
             None => {
@@ -204,29 +389,69 @@ impl Server {
                 {
                     self.phase = Phase::Ready;
                 } else if method == "notifications/cancelled"
+                    && self.phase == Phase::Ready
                     && let Ok(p) = params(request)
                     && only(p, &["requestId", "reason", "_meta"])
+                    && p.get("reason")
+                        .is_none_or(|value| value.text().is_some_and(|reason| reason.len() <= 1024))
+                    && let Some(id) = p.get("requestId").and_then(RequestId::parse)
                 {
-                    let cancelled_id = match p.get("requestId") {
-                        Some(Value::Text(id)) if id.len() <= 128 => Some(quote(id)),
-                        Some(Value::Number(id)) if integer_id(id) => Some(id.clone()),
-                        _ => None,
-                    };
-                    if let Some(req_id) = cancelled_id {
+                    if !reserved(&id.key)
+                        && !self
+                            .request_ids
+                            .as_ref()
+                            .is_some_and(|seen| seen.contains(&id.key))
+                    {
                         let reason = p.get("reason").and_then(Value::text);
                         self.region_manager
-                            .record_cancel_notification(&req_id, reason);
+                            .record_cancel_notification(&id.canonical_key(), reason);
                     }
+                    return (Dispatch::Cancel(id), None);
                 }
-                return None;
+                return (Dispatch::Ignore, None);
             }
-            Some(Value::Text(id)) if id.len() <= 128 => quote(id),
-            Some(Value::Number(id)) if integer_id(id) => id.clone(),
-            _ => return Some(error("null", -32600, "Invalid request id")),
+            Some(value) => match RequestId::parse(value) {
+                Some(id) => id,
+                None => return invalid(-32600, "Invalid request id"),
+            },
         };
+        if reserved(&id.key) {
+            // Do not let a duplicate refusal masquerade as the original completion.
+            return invalid(-32600, "Request id is already in flight");
+        }
+        if let Some(seen) = &mut self.request_ids {
+            if seen.contains(&id.key) {
+                // A duplicate refusal must never impersonate the original request's reply.
+                return (
+                    Dispatch::Reply {
+                        id: None,
+                        text: duplicate_request_error(),
+                    },
+                    None,
+                );
+            }
+            if seen.len() >= MAX_SESSION_REQUESTS {
+                let text = id.error(
+                    -32000,
+                    "Session request budget exhausted; restart the transport",
+                );
+                return (Dispatch::Exhausted { id, text }, None);
+            }
+            // Invalid parameters, initialization phase refusals and completed requests still
+            // consume their identity. A late cancellation cannot target replacement work.
+            seen.insert(id.key.clone());
+        }
         let p = match params(request) {
             Ok(p) => p,
-            Err(()) => return Some(error(&id, -32602, "Parameters must be an object")),
+            Err(()) => {
+                return (
+                    Dispatch::Reply {
+                        text: id.error(-32602, "Parameters must be an object"),
+                        id: Some(id),
+                    },
+                    None,
+                );
+            }
         };
         let result = match method {
             "initialize" => self.initialize(p),
@@ -235,23 +460,48 @@ impl Server {
             _ if self.phase != Phase::Ready => Err((-32002, "Complete initialization first")),
             "tools/list" if only(p, &["_meta"]) => Ok(tools_list()),
             "tools/list" => Err((-32602, "This complete tool list has no continuation cursor")),
-            "tools/call" => self.call(&id, p, &mut execute),
+            "tools/call" => match self.call(p) {
+                Ok((tool_name, command)) => {
+                    let cancel_key = id.canonical_key();
+                    if self.region_manager.cancellation_reason(&cancel_key).is_some() {
+                        let open_ts = self.next_timestamp();
+                        if let Ok(region) = self.region_manager.open_request_region(
+                            &cancel_key,
+                            tool_name,
+                            default_request_budget(),
+                            open_ts,
+                        ) {
+                            let close_ts = self.next_timestamp();
+                            let _ = self.region_manager.close_request_region(
+                                region,
+                                McpExecutionOutcome::Cancelled {
+                                    reason: "pre-cancelled before execution".to_owned(),
+                                },
+                                0,
+                                false,
+                                close_ts,
+                            );
+                        }
+                        Err((-32800, "Request cancelled before execution"))
+                    } else {
+                        let tool_name = tool_name.to_owned();
+                        return (Dispatch::Tool { id, command }, Some(tool_name));
+                    }
+                }
+                Err(error) => Err(error),
+            },
             _ => Err((-32601, "Method not found")),
         };
-        Some(match result {
-            Ok(result) => {
-                let wire = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}");
-                if wire_frame_within_ceiling(wire.len()) {
-                    wire
-                } else {
-                    format!(
-                        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{}}}",
-                        tool_result(OUTPUT_CEILING_REFUSAL_TEXT, true)
-                    )
-                }
-            }
-            Err((code, message)) => error(&id, code, message),
-        })
+        (
+            Dispatch::Reply {
+                text: match result {
+                    Ok(result) => id.result(&result),
+                    Err((code, message)) => id.error(code, message),
+                },
+                id: Some(id),
+            },
+            None,
+        )
     }
 
     fn initialize(&mut self, p: &BTreeMap<String, Value>) -> RpcResult {
@@ -288,18 +538,21 @@ impl Server {
             return Err((-32602, "Expected clientInfo name and version"));
         }
         self.phase = Phase::AwaitingInitialized;
+        let identity_policy = if self.request_ids.is_some() {
+            " Request IDs cannot be reused in this session; restart after 4096 requests."
+        } else {
+            ""
+        };
         Ok(format!(
-            "{{\"protocolVersion\":\"{PROTOCOL_VERSION}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"fss-mcp\",\"version\":\"{}\"}},\"instructions\":\"Local reference adapter, not production-qualified. The launching operator fixes the deployment root, optional native archive root and principal audit label. Recording queries require that archive binding and exact source/catalog pins; they disclose metadata only. Tool results retain existing FSS evidence and uncertainty semantics. Sessions, investigations, claims, findings and explicit durable follow update agent continuity state. Session-bound reads also persist host-clock admission or expiry; evidence, workspaces and effects remain unchanged by those clock records. Alert controls require native exact approval; plans and recommendations grant no effect authority. After response loss inspect retained operations with wait and follow native reconciliation guidance before acting again. Request-owned regions with cooperative notifications/cancelled and non-truncating output ceilings are active; no remote network authentication is implemented.\"}}",
+            "{{\"protocolVersion\":\"{PROTOCOL_VERSION}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"fss-mcp\",\"version\":\"{}\"}},\"instructions\":\"Local reference adapter, not production-qualified. The launching operator fixes the deployment root, optional native archive root and principal audit label. Recording queries require that archive binding and exact source/catalog pins; they disclose metadata only. Tool results retain existing FSS evidence and uncertainty semantics. Sessions, investigations, claims, findings and explicit durable follow update agent continuity state. Session-bound reads also persist host-clock admission or expiry; evidence, workspaces and effects remain unchanged by those clock records. Alert controls require native exact approval; plans and recommendations grant no effect authority. After response loss inspect retained operations with wait and follow native reconciliation guidance before acting again. Request-owned regions with cooperative notifications/cancelled and non-truncating output ceilings are active. Unix stdio supports cooperative request cancellation and drains native work before retirement; other platforms retain synchronous stdio. Cancellation never implies rollback of completed native state or effects.{identity_policy} No remote authentication is implemented.\"}}",
             env!("CARGO_PKG_VERSION")
         ))
     }
 
-    fn call(
-        &mut self,
-        request_id: &str,
-        p: &BTreeMap<String, Value>,
-        execute: &mut impl FnMut(FssCommand) -> (String, ExitIdentity),
-    ) -> RpcResult {
+    fn call<'a>(
+        &self,
+        p: &'a BTreeMap<String, Value>,
+    ) -> Result<(&'a str, FssCommand), (i32, &'static str)> {
         if !only(p, &["name", "arguments", "_meta"]) {
             return Err((-32602, "Unexpected tool call field"));
         }
@@ -341,20 +594,37 @@ impl Server {
                 .get("transition")
                 .and_then(Value::text)
                 .ok_or((-32602, "Expected investigation transition"))?;
-            let command = if super::coordination::selects(transition) {
+            let command = if ops::selects_investigate_transition(transition) {
+                ops::investigate_command(
+                    &self.root,
+                    &self.principal,
+                    &self.granted_capabilities,
+                    args,
+                )?
+            } else if super::coordination::selects(transition) {
                 super::coordination::command(&self.root, &self.principal, args)?
             } else {
                 super::investigate::command(&self.root, &self.principal, args)?
             };
-            return self.execute_in_request_region(request_id, name, command, execute);
+            return admit(command).map(|cmd| (name, cmd));
         }
         if matches!(name, "plan" | "commit" | "cancel") {
-            let command = super::control::command(name, &self.root, &self.principal, args)?;
-            return self.execute_in_request_region(request_id, name, command, execute);
+            let command = if ops::selects_control_intent(name, args) {
+                ops::control_command(
+                    name,
+                    &self.root,
+                    &self.principal,
+                    &self.granted_capabilities,
+                    args,
+                )?
+            } else {
+                super::control::command(name, &self.root, &self.principal, args)?
+            };
+            return admit(command).map(|cmd| (name, cmd));
         }
         if name == "feedback" {
             let command = super::feedback::command(&self.root, &self.principal, args)?;
-            return self.execute_in_request_region(request_id, name, command, execute);
+            return admit(command).map(|cmd| (name, cmd));
         }
         let mut argv = match name {
             "session_open" => {
@@ -668,8 +938,22 @@ impl Server {
             "query" if args.get("target").and_then(Value::text) == Some("localizations") => {
                 super::localizations::arguments(args, self.base_args("query"))?
             }
+            "query" if ops::selects_query_target(args) => {
+                let command = ops::query_command(
+                    &self.root,
+                    &self.principal,
+                    &self.granted_capabilities,
+                    args,
+                )?;
+                return admit(command).map(|cmd| (name, cmd));
+            }
             "query" if args.get("target").and_then(Value::text) == Some("evidence-hydration") => {
-                super::event_hydration::arguments(args, self.base_args("query"))?
+                super::event_hydration::arguments(
+                    args,
+                    self.allow_visual_hydration,
+                    &self.granted_capabilities,
+                    self.base_args("query"),
+                )?
             }
             "query" => {
                 if !only(
@@ -752,35 +1036,37 @@ impl Server {
         }
         let command = parse_fss_args(argv)
             .map_err(|_| (-32602, "Arguments refused by the canonical CLI parser"))?;
-        self.execute_in_request_region(request_id, name, command, execute)
+        admit(command).map(|cmd| (name, cmd))
     }
 
+    #[cfg(any(not(unix), test))]
     fn execute_in_request_region(
         &mut self,
-        request_id: &str,
+        id: &RequestId,
         tool_name: &str,
         command: FssCommand,
         execute: &mut impl FnMut(FssCommand) -> (String, ExitIdentity),
-    ) -> RpcResult {
+    ) -> String {
         let open_ts = self.next_timestamp();
+        let cancel_key = id.canonical_key();
         let region: McpRequestRegion = match self.region_manager.open_request_region(
-            request_id,
+            &cancel_key,
             tool_name,
             default_request_budget(),
             open_ts,
         ) {
             Ok(region) => region,
             Err(McpRegionError::PreCancelled { .. }) => {
-                return Err((-32800, "Request cancelled before execution"));
+                return id.error(-32800, "Request cancelled before execution");
             }
             Err(McpRegionError::RequestCapacityExhausted { .. }) => {
-                return Err((-32001, "MCP request region capacity exhausted"));
+                return id.error(-32001, "MCP request region capacity exhausted");
             }
             Err(McpRegionError::UnregisteredTool { .. }) => {
-                return Err((-32602, "Unknown or unavailable tool"));
+                return id.error(-32602, "Unknown or unavailable tool");
             }
             Err(_) => {
-                return Err((-32603, "MCP request region authority refused admission"));
+                return id.error(-32603, "MCP request region authority refused admission");
             }
         };
 
@@ -796,14 +1082,17 @@ impl Server {
                 false,
                 close_ts,
             );
-            return Err((-32603, "Admitted command boundary refused dispatch"));
+            return id.error(-32603, "Admitted command boundary refused dispatch");
         }
 
         let exec_res = catch_unwind(AssertUnwindSafe(|| execute(command)));
         let close_ts = self.next_timestamp();
         match exec_res {
             Ok((output, exit)) => {
-                if verify_protocol_egress_clean(&output).is_err() {
+                let bounded = BoundedToolOutput::enforce(&output, exit.code != 0);
+                if !bounded.budget_exceeded()
+                    && verify_protocol_egress_clean(bounded.text()).is_err()
+                {
                     let _ = self.region_manager.close_request_region(
                         region,
                         McpExecutionOutcome::Failed {
@@ -815,9 +1104,8 @@ impl Server {
                         false,
                         close_ts,
                     );
-                    return Err((-32603, EGRESS_CONTAINMENT_REFUSAL));
+                    return id.error(-32603, EGRESS_CONTAINMENT_REFUSAL);
                 }
-                let bounded = BoundedToolOutput::enforce(&output, exit.code != 0);
                 let outcome = if region.is_cancelled() {
                     McpExecutionOutcome::Cancelled {
                         reason: "cancelled during request execution".to_owned(),
@@ -842,11 +1130,7 @@ impl Server {
                     bounded.budget_exceeded(),
                     close_ts,
                 );
-                Ok(format!(
-                    "{{\"content\":[{{\"type\":\"text\",\"text\":{}}}],\"isError\":{}}}",
-                    quote(bounded.text()),
-                    bounded.is_error()
-                ))
+                id.tool_result_from_bounded(&bounded)
             }
             Err(_) => {
                 let _ = self.region_manager.close_request_region(
@@ -859,10 +1143,10 @@ impl Server {
                     false,
                     close_ts,
                 );
-                Err((
+                id.error(
                     -32603,
                     "Request execution quarantined after internal fault; region drained with zero leaked obligations",
-                ))
+                )
             }
         }
     }
@@ -934,6 +1218,14 @@ fn admitted_command(command: &FssCommand) -> bool {
             SessionCommand::Open(_) | SessionCommand::Handoff(_) | SessionCommand::Resume(_)
         )
     )
+}
+
+fn admit(command: FssCommand) -> Result<FssCommand, (i32, &'static str)> {
+    // A final typed clamp remains even if command parsing gains new operations.
+    if !admitted_command(&command) {
+        return Err((-32603, "Admitted command boundary refused dispatch"));
+    }
+    Ok(command)
 }
 
 type RpcResult = Result<String, (i32, &'static str)>;
@@ -1050,22 +1342,95 @@ fn quote(text: &str) -> String {
     format!("\"{}\"", escape_json_str(text))
 }
 
-fn error(id: &str, code: i32, message: &str) -> String {
+/// A duplicate refusal has no request correlation, preserving the original terminal reply.
+pub(super) fn duplicate_request_error() -> String {
+    error(
+        "null",
+        -32600,
+        "Request id was already used in this session",
+    )
+}
+
+pub(super) fn error(id: &str, code: i32, message: &str) -> String {
     format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{}}}}}",
         quote(message)
     )
 }
 
-fn tool_result(output: &str, failed: bool) -> String {
-    let bounded = BoundedToolOutput::enforce(output, failed);
-    format!(
-        "{{\"content\":[{{\"type\":\"text\",\"text\":{}}}],\"isError\":{}}}",
-        quote(bounded.text()),
-        bounded.is_error()
+fn extract_h3_image_blocks(output: &str) -> Option<Vec<(String, String)>> {
+    use fss_core::json_input::{Value as CoreValue, parse_mcp_reply};
+    let parsed = parse_mcp_reply(output).ok()?;
+    let root = parsed.object()?;
+    if root.get("payloadSchema").and_then(CoreValue::text)
+        != Some(fss_cli::query_cmd::hydration::H3_PAYLOAD_SCHEMA)
+        || root.get("outcome").and_then(CoreValue::text) != Some("ok")
+    {
+        return None;
+    }
+    let frames = root
+        .get("payload")
+        .and_then(CoreValue::object)?
+        .get("frames")
+        .and_then(CoreValue::array)?;
+    if frames.is_empty() || frames.len() > fss_cli::query_cmd::hydration::MAX_H3_FRAMES {
+        return None;
+    }
+    let mut blocks = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let obj = frame.object()?;
+        let data = obj.get("jpegBase64").and_then(CoreValue::text)?;
+        if data.is_empty() {
+            return None;
+        }
+        let mime = obj
+            .get("mimeType")
+            .and_then(CoreValue::text)
+            .unwrap_or("image/jpeg");
+        blocks.push((data.to_owned(), mime.to_owned()));
+    }
+    Some(blocks)
+}
+
+fn format_tool_result(bounded: &BoundedToolOutput) -> (String, bool) {
+    if !bounded.is_error()
+        && let Some(images) = extract_h3_image_blocks(bounded.text())
+    {
+        let mut content = String::new();
+        content.push_str(r#"{"type":"text","text":"#);
+        content.push_str(&quote(bounded.text()));
+        content.push('}');
+        for (data, mime) in &images {
+            content.push_str(r#",{"type":"image","data":"#);
+            content.push_str(&quote(data));
+            content.push_str(r#","mimeType":"#);
+            content.push_str(&quote(mime));
+            content.push('}');
+        }
+        let formatted = format!(
+            "{{\"content\":[{content}],\"structuredContent\":{},\"isError\":false}}",
+            bounded.text()
+        );
+        if formatted.len() <= MAX_MCP_TOOL_OUTPUT_BYTES * 6 {
+            return (formatted, true);
+        }
+    }
+    (
+        format!(
+            "{{\"content\":[{{\"type\":\"text\",\"text\":{}}}],\"isError\":{}}}",
+            quote(bounded.text()),
+            bounded.is_error()
+        ),
+        false,
     )
 }
 
+fn tool_result(output: &str, failed: bool) -> String {
+    let bounded = BoundedToolOutput::enforce(output, failed);
+    format_tool_result(&bounded).0
+}
+
+#[cfg(any(not(unix), test))]
 fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     loop {
@@ -1101,6 +1466,7 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+#[cfg(any(not(unix), test))]
 pub(super) fn serve(
     server: &mut Server,
     mut input: impl BufRead,
@@ -2880,6 +3246,44 @@ mod tests {
         ));
         let bounded = tool_result(&"x".repeat(MAX_MCP_TOOL_OUTPUT_BYTES + 1), false);
         assert!(bounded.len() < 1024 && bounded.contains("\"isError\":true"));
+
+        // H3 visual response emits both MCP image content blocks and structuredContent.
+        let h3_envelope = r#"{"schema":"fss.agent_response_envelope.v1","outcome":"ok","payloadSchema":"fss.agent_hydration_h3.v1","payload":{"frames":[{"segmentIndex":0,"mimeType":"image/jpeg","jpegBase64":"/9j/4AAQ"}]}}"#;
+        let h3_wire = tool_result(h3_envelope, false);
+        let parsed = fss_cli::json_input::parse(&h3_wire).expect("valid MCP JSON");
+        let obj = parsed.object().expect("result object");
+        assert_eq!(
+            obj.get("isError")
+                .and_then(fss_cli::json_input::Value::boolean),
+            Some(false)
+        );
+        assert!(obj.contains_key("structuredContent"));
+        let blocks = obj
+            .get("content")
+            .and_then(fss_cli::json_input::Value::array)
+            .expect("content blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(
+            blocks[0]
+                .object()
+                .and_then(|b| b.get("type"))
+                .and_then(fss_cli::json_input::Value::text),
+            Some("text")
+        );
+        let img = blocks[1].object().expect("image block");
+        assert_eq!(
+            img.get("type").and_then(fss_cli::json_input::Value::text),
+            Some("image")
+        );
+        assert_eq!(
+            img.get("mimeType")
+                .and_then(fss_cli::json_input::Value::text),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            img.get("data").and_then(fss_cli::json_input::Value::text),
+            Some("/9j/4AAQ")
+        );
     }
 
     #[test]
@@ -3478,3 +3882,7 @@ mod onvif_tests;
 #[cfg(test)]
 #[path = "qsr_tests.rs"]
 mod qsr_tests;
+
+#[cfg(all(test, unix))]
+#[path = "server/request_identity_tests.rs"]
+mod request_identity_tests;

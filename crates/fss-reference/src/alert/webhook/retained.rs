@@ -23,6 +23,8 @@ use crate::{DurableEffectError, ReferenceDeployment, ReferenceError, ReplayAdmis
 
 mod codec;
 mod read_only;
+#[cfg(all(test, unix))]
+mod tests;
 
 pub use read_only::{
     read_retained_webhook_evidence_from_root, read_retained_webhook_evidence_from_root_with_io,
@@ -249,6 +251,7 @@ impl RetainedWebhookEvidence {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn checkpoint(
     cx: &ReplayCx<impl ReplayAdmission>,
     stage: &'static str,
@@ -264,6 +267,7 @@ fn checkpoint(
 /// exact opened committed length plus one growth-probe byte. A conservative 4 KiB allowance
 /// covers the intervening framed Committed transition. Reserve this separately from the
 /// exported custody byte envelope; it is never an unlimited or zero-budget fallback.
+#[allow(clippy::result_large_err)]
 pub fn webhook_retention_history_bytes(
     deployment: &ReferenceDeployment,
 ) -> Result<u64, WebhookRetentionError> {
@@ -281,6 +285,7 @@ pub fn webhook_retention_history_bytes(
         .ok_or(WebhookRetentionError::Budget)
 }
 
+#[allow(clippy::result_large_err)]
 fn authorize(
     deployment: &ReferenceDeployment,
     authority: &ContextAuthority,
@@ -327,6 +332,7 @@ fn authorize(
     checkpoint(cx, STAGE_HISTORY)
 }
 
+#[allow(clippy::result_large_err)]
 fn prepared(
     deployment: &ReferenceDeployment,
     operation_id: &OperationId,
@@ -348,6 +354,7 @@ fn prepared(
     Ok(prepared)
 }
 
+#[allow(clippy::result_large_err)]
 fn slot(site: &str, prepared: &PreparedEffect) -> Result<SlotName, WebhookRetentionError> {
     let mut e = CanonicalEncoder::new();
     e.text(WEBHOOK_RETENTION_SLOT_DOMAIN);
@@ -359,6 +366,7 @@ fn slot(site: &str, prepared: &PreparedEffect) -> Result<SlotName, WebhookRetent
         .map_err(|_| WebhookRetentionError::Invalid)
 }
 
+#[allow(clippy::result_large_err)]
 fn verify_commitment(
     deployment: &ReferenceDeployment,
     prepared: &PreparedEffect,
@@ -376,11 +384,16 @@ fn verify_commitment(
     verify_history_binding(report.records(), prepared, observation)
 }
 
+#[allow(clippy::result_large_err)]
 fn verify_history_binding(
     records: &[fss_ledger::JournalRecord],
     prepared: &PreparedEffect,
     observation: &codec::Observation,
 ) -> Result<bool, WebhookRetentionError> {
+    // Validate every record through the one durable replay contract before selectively
+    // reading transitions. Custody metadata is part of this same chain, never an effect;
+    // malformed, duplicated, downgraded or unknown records must not be silently skipped.
+    let _ = crate::durable_effect::replay_records(records)?;
     let position = records
         .iter()
         .position(|record| record.root() == observation.commitment_root)
@@ -405,6 +418,9 @@ fn verify_history_binding(
         _ => EffectState::Indeterminate,
     };
     for record in &records[position + 1..] {
+        if record.kind() == crate::durable_effect::EFFECT_CUSTODY_BINDING_RECORD_KIND {
+            continue;
+        }
         if let EffectJournalTransition::Transition {
             operation_id,
             next,
@@ -423,6 +439,7 @@ fn verify_history_binding(
     Ok(false)
 }
 
+#[allow(clippy::result_large_err)]
 fn current_claim(
     deployment: &ReferenceDeployment,
     slot: &SlotName,
@@ -440,6 +457,7 @@ fn current_claim(
     Ok(Some(revision.payload_digest))
 }
 
+#[allow(clippy::result_large_err)]
 fn read_custody(
     deployment: &ReferenceDeployment,
     slot: &SlotName,
@@ -486,6 +504,7 @@ fn read_custody(
     Ok((manifest, observation))
 }
 
+#[allow(clippy::result_large_err)]
 fn verify_linkage(
     deployment: &ReferenceDeployment,
     slot: &SlotName,
@@ -514,6 +533,7 @@ fn verify_linkage(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
 fn inspect(
     deployment: &ReferenceDeployment,
     prepared: &PreparedEffect,
@@ -550,6 +570,7 @@ fn inspect(
 
 /// Read verified local wire custody without modifying either journal or publication.
 /// This never opens a socket, changes effect state, or creates recording authority.
+#[allow(clippy::result_large_err)]
 pub fn read_retained_webhook_evidence(
     deployment: &ReferenceDeployment,
     operation_id: &OperationId,
@@ -568,6 +589,7 @@ pub fn read_retained_webhook_evidence(
 /// creating a slot or changing either journal. Reserve webhook_retention_history_bytes plus
 /// WEBHOOK_CUSTODY_BYTES before calling. Later retention still needs the original owner's
 /// current clock, cancellation and explicit local cleanup grant; preflight cannot freeze them.
+#[allow(clippy::result_large_err)]
 pub fn check_webhook_retention(
     deployment: &ReferenceDeployment,
     operation_id: &OperationId,
@@ -634,6 +656,7 @@ pub fn check_webhook_retention(
 /// before network commitment. Finite deadlines require with_admission with the original owner.
 /// Exact retries re-read custody without appending; different observations cannot reuse the
 /// slot. Failure leaves the effect journal untouched and never permits another network attempt.
+#[allow(clippy::result_large_err)]
 pub fn retain_webhook_evidence(
     deployment: &mut ReferenceDeployment,
     evidence: &WebhookEvidence,

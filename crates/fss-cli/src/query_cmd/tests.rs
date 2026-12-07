@@ -220,3 +220,182 @@ fn exact_anchor_and_wrong_cursor_refusals_are_not_empty_successes() -> TestResul
     assert_eq!(snapshot(&root)?, before);
     Ok(())
 }
+
+#[test]
+fn cancelled_query_identity_keeps_filters_page_and_history_preconditions() -> TestResult {
+    let (_directory, root) = Directory::deployment("cancelled-identity")?;
+    let snapshot = read_deployment(&root, &OrientLimits::default())?;
+    let token = snapshot_anchor_token(&snapshot);
+    let base = parse(&[])?;
+    let original = cancelled_query(&base, &snapshot);
+    assert_eq!(original.1, ExitIdentity::AGENT_REFUSED);
+    for extra in [
+        vec!["--zone", "door"],
+        vec!["--max-entries", "1"],
+        vec!["--from-ns", "1"],
+        vec!["--through-ns", "2"],
+        vec!["--principal", "principal:another"],
+        vec!["--anchor", token.as_str()],
+        vec!["--at", token.as_str()],
+        vec!["--continuation", "continuation:cancelled"],
+    ] {
+        let changed = cancelled_query(&parse(&extra)?, &snapshot);
+        assert_eq!(changed.1, ExitIdentity::AGENT_REFUSED);
+        let read_id = |body: &str| -> TestResult<String> {
+            let value = crate::json_input::parse(body)?;
+            let object = value.object().ok_or("cancelled response object")?;
+            object
+                .get("requestId")
+                .and_then(crate::json_input::Value::text)
+                .map(str::to_owned)
+                .ok_or_else(|| "cancelled request identity".into())
+        };
+        assert_ne!(read_id(&original.0)?, read_id(&changed.0)?, "{extra:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_during_query_refusal_rendering_keeps_the_cancelled_outcome() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_directory, root) = Directory::deployment("cancelled-refusal-delivery")?;
+    let mut args = parse(&["--continuation", "continuation:wrong-stream"])?;
+    args.root = root.clone();
+    let before = snapshot(&root)?;
+    let observations = AtomicUsize::new(0);
+    let never = || {
+        observations.fetch_add(1, Ordering::AcqRel);
+        false
+    };
+    let (original, exit) = execute_query_with_control(&args, &crate::RequestControl::new(&never));
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{original}");
+    assert!(original.contains("\"outcome\":\"refused\""), "{original}");
+    let checkpoints = observations.load(Ordering::Acquire);
+    assert!(checkpoints > 4);
+    let attempts = AtomicUsize::new(0);
+    let cancel_last = || attempts.fetch_add(1, Ordering::AcqRel) >= checkpoints - 1;
+    let (cancelled, exit) =
+        execute_query_with_control(&args, &crate::RequestControl::new(&cancel_last));
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{cancelled}");
+    assert!(
+        cancelled.contains("\"outcome\":\"cancelled\""),
+        "{cancelled}"
+    );
+    assert!(cancelled.contains("\"payload\":null"), "{cancelled}");
+    assert_eq!(snapshot(&root)?, before);
+    Ok(())
+}
+
+#[test]
+fn ops_query_parser_refuses_duplicates_empty_root_positionals_and_inverted_bounds() -> TestResult {
+    // Duplicate single-valued options must fail closed with DuplicateOption.
+    for extra in [
+        vec!["--target", "cameras", "--root", "/other/root"],
+        vec![
+            "--target",
+            "cameras",
+            "--principal",
+            "principal:a",
+            "--principal",
+            "principal:b",
+        ],
+        vec![
+            "--target",
+            "cameras",
+            "--camera-id",
+            "cam:a",
+            "--camera-id",
+            "cam:b",
+        ],
+        vec![
+            "--target",
+            "graph",
+            "--projection",
+            "SensorCoverageGraph",
+            "--projection",
+            "SensorCoverageGraph",
+        ],
+        vec![
+            "--target",
+            "fusion",
+            "--prior-lo",
+            "-500",
+            "--prior-lo",
+            "-450",
+        ],
+        vec![
+            "--target", "holds", "--sensor", "sensor:a", "--sensor", "sensor:b",
+        ],
+    ] {
+        let err = parse(&extra).expect_err(&format!("duplicate must fail: {extra:?}"));
+        assert!(
+            matches!(err, CliError::DuplicateOption { .. }),
+            "expected DuplicateOption for {extra:?}, got {err:?}"
+        );
+    }
+
+    // Unexpected positional token must fail with UnexpectedPositional.
+    let err = parse(&["--target", "cameras", "stray-positional"])
+        .expect_err("positional token must fail");
+    assert!(
+        matches!(err, CliError::UnexpectedPositional { .. }),
+        "expected UnexpectedPositional, got {err:?}"
+    );
+
+    // Empty --root must be refused.
+    let empty_root_tokens = tokenize_os_args(
+        ["query", "--json", "--target", "cameras", "--root="]
+            .into_iter()
+            .map(OsString::from),
+    )?;
+    assert!(matches!(
+        parse_query_args(&empty_root_tokens),
+        Err(CliError::MalformedValue { .. })
+    ));
+
+    // Inverted attested interval and inverted fusion prior must fail closed.
+    assert!(matches!(
+        parse(&[
+            "--target",
+            "holds",
+            "--attested-earliest-ns",
+            "200",
+            "--attested-latest-ns",
+            "100",
+        ]),
+        Err(CliError::MalformedValue { .. })
+    ));
+    assert!(matches!(
+        parse(&[
+            "--target",
+            "fusion",
+            "--prior-lo",
+            "100",
+            "--prior-hi",
+            "-100",
+        ]),
+        Err(CliError::MalformedValue { .. })
+    ));
+    assert!(matches!(
+        parse(&["--target", "fusion", "--min-independent-support", "0"]),
+        Err(CliError::MalformedValue { .. })
+    ));
+
+    // Empty capability and >32 distinct capabilities must fail closed.
+    assert!(matches!(
+        parse(&["--target", "cameras", "--capability", ""]),
+        Err(CliError::MalformedValue { .. })
+    ));
+    let mut cap_args: Vec<String> = vec!["--target".to_owned(), "cameras".to_owned()];
+    for i in 0..33 {
+        cap_args.push("--capability".to_owned());
+        cap_args.push(format!("CAP-TEST-{i:03}"));
+    }
+    let cap_refs: Vec<&str> = cap_args.iter().map(String::as_str).collect();
+    assert!(matches!(
+        parse(&cap_refs),
+        Err(CliError::MalformedValue { .. })
+    ));
+    Ok(())
+}

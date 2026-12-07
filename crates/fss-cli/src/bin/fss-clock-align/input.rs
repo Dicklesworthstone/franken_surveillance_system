@@ -13,17 +13,17 @@ use fss_geometry::triangulation::CalibratedView;
 use fss_geometry::{PinholeIntrinsics, RigidPose};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Registered JSON schema identifier for clock-alignment offset scan queries.
+/// Registered JSON schema identifier for strict clock-alignment offset scan queries.
 pub const SCHEMA: &str = "fss.clock_alignment_query.v1";
 
-/// Caller-declared camera calibration, pose, and clock generation participating in alignment.
+/// Caller-declared camera calibration, pose, and clock domain participating in alignment.
 #[derive(Clone)]
 pub struct Camera {
-    /// Stable numeric camera identifier.
+    /// Caller-assigned positive numeric camera identifier.
     pub id: u64,
-    /// Clock generation identifier bound to this camera.
+    /// Caller-assigned positive clock-domain identifier bound to this camera.
     pub clock: u64,
-    /// Pinned SHA-256 digest of the camera calibration artifact.
+    /// Pinned SHA-256 digest of the asserted camera calibration artifact.
     pub calibration: ContentDigest,
     /// Pinned SHA-256 digest of the camera image-domain specification.
     pub image_domain: ContentDigest,
@@ -33,31 +33,31 @@ pub struct Camera {
     pub intrinsics: PinholeIntrinsics,
 }
 
-/// Provenance pin for one training or validation observation source row.
+/// Provenance pin for one training or held-out validation observation source row.
 pub struct Source {
     /// Camera identifier that produced the observation.
     pub camera: u64,
-    /// Clock generation identifier active during capture.
+    /// Clock-domain identifier active during capture.
     pub clock: u64,
-    /// Whether this row constrains validation rather than nominal training.
+    /// Whether this row belongs to the held-out validation split rather than nominal training.
     pub validation: bool,
-    /// Original local capture timestamp interval `[earliest_ns, latest_ns]`.
+    /// Inclusive original local capture timestamp interval `[earliest_ns, latest_ns]`.
     pub capture: [i128; 2],
-    /// Declared exposure mode or identifier label.
+    /// Declared exposure mode or timestamp semantics label.
     pub exposure: String,
     /// Pinned SHA-256 digest of the source media artifact.
     pub source: ContentDigest,
-    /// Pinned SHA-256 digest of the derived observation evidence.
+    /// Pinned SHA-256 digest of the supporting observation evidence record.
     pub evidence: ContentDigest,
 }
 
-/// Validated clock-alignment offset scan query ready for bounded geometric evaluation.
+/// Parsed and validated clock-alignment offset scan query over a reference/target camera pair.
 pub struct Query {
     /// Pinned SHA-256 digest of the shared world coordinate basis.
     pub world: ContentDigest,
     /// Pinned SHA-256 digest of the cross-camera association evidence.
     pub association: ContentDigest,
-    /// Reference and target camera definitions.
+    /// Ordered `[reference, target]` calibrated camera definitions.
     pub cameras: [Camera; 2],
     /// Reference/target camera and clock pair identifier.
     pub pair: ClockAlignmentPair,
@@ -65,11 +65,11 @@ pub struct Query {
     pub training: Vec<TimedCalibratedView>,
     /// Interval-bounded calibrated views used for outward-rounded validation checks.
     pub validation: Vec<IntervalCalibratedView>,
-    /// Ordered provenance assertions for every training and validation view.
+    /// Ordered provenance assertions referenced by every training and validation view.
     pub sources: Vec<Source>,
-    /// Candidate target-clock offsets in nanoseconds to evaluate.
+    /// Candidate target-clock offset hypotheses in nanoseconds to evaluate.
     pub offsets: Vec<i128>,
-    /// Bounded solver tolerances and iteration limits.
+    /// Bounded temporal-triangulation solver tolerances and iteration limits.
     pub options: TemporalTriangulationOptions,
 }
 fn fields<'a>(value: &'a Value, keys: &[&str]) -> Result<&'a BTreeMap<String, Value>> {
@@ -185,7 +185,7 @@ fn camera(value: &Value) -> Result<Camera> {
     })
 }
 
-/// Parses and strictly validates a `fss.clock_alignment_query.v1` JSON value into a [`Query`].
+/// Parses and strictly validates a `fss.clock_alignment_query.v1` JSON document into a [`Query`].
 pub fn query(value: &Value) -> Result<Query> {
     let f = fields(
         value,

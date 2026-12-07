@@ -932,6 +932,11 @@
       "id": "ERR-CLI-MISSING-VALUE-001"
     },
     {
+      "description": "A started doctor, event query or unsessioned orientation observed its request owner's cancellation before it could deliver a complete read; no fresh verified response anchor is available",
+      "guidance": "Start a new explicitly owned request if desired. Do not interpret this refusal as a missing/corrupt deployment, healthy doctor verdict, empty query or physical absence. No automatic retry, store initialization, journal repair or effect rollback occurs.",
+      "id": "ERR-CLI-READ-CANCELLED-001"
+    },
+    {
       "description": "runtime error occurred during validated command execution",
       "guidance": "inspect diagnostic and address failure cause",
       "id": "ERR-CLI-RUNTIME-FAILURE-001"
@@ -1747,6 +1752,11 @@
       "id": "ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001"
     },
     {
+      "description": "the complete standard AVC FLV file was refused: malformed framing or previous-tag size, filtered/vendor/non-AVC video, missing or changed configuration, contradictory keyframe assertion, invalid NAL framing, duplicate/reversing/wrapped decoding timestamps, video after end-of-sequence, a torn tag or an exhausted parse bound; no partial import is published",
+      "guidance": "preserve the original; repair or remux a separate copy to the admitted standard AVC profile; do not infer a timestamp epoch, drop tags or retry unchanged",
+      "id": "ERR-INGEST-FLV-REFUSED-001"
+    },
+    {
       "description": "an Annex-B file's first NAL unit header is valid as both H.264 and H.265 and no media format was declared; the importer never guesses the codec",
       "guidance": "re-import with the explicit media format (`annexb` for H.264, `hevc` for H.265)",
       "id": "ERR-INGEST-FORMAT-AMBIGUOUS-001"
@@ -1962,6 +1972,11 @@
       "id": "ERR-LEDGER-SEALED-NAMESPACE-001"
     },
     {
+      "description": "evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained",
+      "guidance": "repair checkpoint storage and retry `force_checkpoint`; do not submit the committed batch as new evidence",
+      "id": "ERR-LEDGER-STORAGE-CHECKPOINT-001"
+    },
+    {
       "description": "mixed or stale model/index generation",
       "guidance": "rebuild/retry at coherent generation",
       "id": "ERR-MODEL-GENERATION-001"
@@ -2115,6 +2130,11 @@
       "description": "attempted non-monotone uncertainty narrowing violating FORMAL-010",
       "guidance": "preserve monotone widening; retain sync evidence",
       "id": "ERR-NON-MONOTONE-NARROWING-001"
+    },
+    {
+      "description": "Real notification dispatch has no explicit durable effect-journal destination",
+      "guidance": "Select exactly one of `--effects-journal` or `--root`, retain that journal across retries, and preview the exact request again if it changed. No credential read or network dispatch occurs.",
+      "id": "ERR-NOTIFY-JOURNAL-REQUIRED-001"
     },
     {
       "description": "Missing, duplicate, unknown or malformed local options",
@@ -4448,7 +4468,7 @@
     },
     {
       "authority": "exact retained event and durable session intent",
-      "compatibilityRule": "AOP-005 selector `target=evidence-hydration`. Closed H0/H1 selector: existing session, generation, event revision, full current authority/effect anchor and per-request token ceiling. H1 requires the native descriptor digest; continuation is the complete issued native cursor. Stored query/hydration grants and privacy are intersected by the sole session owner; transport fields cannot grant source-media or effect authority.",
+      "compatibilityRule": "AOP-005 selector `target=evidence-hydration`. Closed H0/H1 selector: existing session, generation, event revision, full current authority/effect anchor and per-request token ceiling. H1 requires the native descriptor digest; continuation is the complete issued native cursor. A separate explicit native_event=true H2 selector requires the exact current event revision and full anchor, forbids import/session/descriptor/continuation, and uses existing launcher H2 grants without creating session authority. Stored query/hydration grants and privacy are intersected by the sole session owner; transport fields cannot grant source-media or effect authority.",
       "file": "schemas/agent_event_hydration_query.v1.json",
       "id": "SCHEMA-AGENT-EVENT-HYDRATION-QUERY-001",
       "schema": "fss.agent_event_hydration_query.v1"
@@ -4487,6 +4507,13 @@
       "file": "schemas/agent_handoff_capsule.v1.json",
       "id": "SCHEMA-AGENT-HANDOFF-001",
       "schema": "fss.agent_handoff_capsule.v1"
+    },
+    {
+      "authority": "verified native analytic explanation, no effect authority",
+      "compatibilityRule": "Native event H2 binds the current event revision separately from its producing live decision, exact observation pair, topology/geometry, contextual estimator receipts, historical calibration count tables, replayed fusion clusters/exclusions/reasons/margins/counterfactuals and current privacy. Metadata-only source hashes do not certify current raw custody. Explicit native-event mode requires H2 launcher/operator grants and exact current event/revision/anchor, forbidding import/session/descriptor substitution; the existing session-descriptor path and legacy file v1 payload remain unchanged. A complete bounded response or explicit refusal is required.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-HYDRATION-H2-002",
+      "schema": "fss.agent_hydration_h2.v2"
     },
     {
       "authority": "investigation cognition",
@@ -4804,6 +4831,48 @@
       "schema": "fss.coverage_witness.v1"
     },
     {
+      "authority": "operator-declared measured score calibration",
+      "compatibilityRule": "Owner: fss-daemon::calibration. Optional site-manifest object binds the manifest basis excluding itself, actual verified package/execution/head recipe, corpus identity, sampling, complete sensor privacy digest and generation, and per-class measured counts. Native admission rejects unknown fields, wrong scope or vocabulary, duplicate declarations and invalid/bounded counts. Privacy drift disables numeric applicability while recording continues. Canonical retained decoding checks the same bounds and exact reencoding. No field-qualification or effect authority is conferred; absent profiles preserve legacy manifest and receipt bytes.",
+      "file": "schemas/daemon_detector_calibration.v1.json",
+      "id": "SCHEMA-DAEMON-DETECTOR-CALIBRATION-001",
+      "schema": "fss.daemon.detector_calibration.v1"
+    },
+    {
+      "authority": "read-only recipe inspection",
+      "compatibilityRule": "Owner: fss-daemon::perception. Reports actual verified detector and manifest basis, ordered vocabulary, sampling and camera inventory without opening sources or asserting any current mask authority. Contains no measured counts or activation claim.",
+      "file": "schemas/daemon_detector_calibration_basis.v1.json",
+      "id": "SCHEMA-DAEMON-DETECTOR-CALIBRATION-BASIS-001",
+      "schema": "fss.daemon.detector_calibration_basis.v1"
+    },
+    {
+      "authority": "scoped, read-only operator assessment",
+      "compatibilityRule": "The site status command and daemon client expose the last supervisor snapshot for one camera. The response binds the deployment and daemon instance, camera, assessment time, ledger head, stream generation, transport state and independent visual screen. It grants no coverage or effect authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-DAEMON-CAMERA-HEALTH-001",
+      "schema": "fss.daemon_camera_health.v1"
+    },
+    {
+      "authority": "bounded diagnostic projection of retained daemon control bookkeeping",
+      "compatibilityRule": "Owner: fss-daemon::control::journal. At most 1,024 latest admissions preserve exact request identity, acceptance sequence, recovered status and never_started/dispatch_started/subsystem_returned/cancelled_before_execution progress, with total and omitted counts. Native custody verification and bounded replay precede inspection; a report never authorizes redispatch or makes an aggregate semantic-completion claim. Optional nullable idempotency_key distinguishes keyed admissions from legacy unkeyed history; optional nullable outcome retains an immutable original-owner postcondition. Omission remains valid for older v1 producers. An exact key binds admitted authority and intent; connection/request IDs remain correlations.",
+      "file": "schemas/daemon_control_history.v1.json",
+      "id": "SCHEMA-DAEMON-CONTROL-HISTORY-001",
+      "schema": "fss.daemon_control_history.v1"
+    },
+    {
+      "authority": "immutable original daemon executor observation",
+      "compatibilityRule": "Owner: fss-ipc::control_outcome and fss-daemon::control::journal. Canonical domain fss.daemon.control_outcome.v1 binds exact original operation, approval, target, observed canonical head and closed typed postcondition. Approved manifest applied/unchanged, exact retained snapshot custody and verified local camera-stop receipts prove their scoped historical postconditions; refused reload and unavailable snapshot/stop receipts establish known unsuccessful outcomes. Camera stop requires no active local acquisition session, drained sensor work and source tail, final partial GOP publication, and an exact canonical offline liveness row no later than the observation anchor. It excludes physical camera power and daemon-wide shutdown. Additive postcondition tags 6/7 preserve prior tags 1\u20135. The observed anchor is not an effect commit claim. A frame digest or unrelated GOP flush never proves exact snapshot custody. Canonical decoding validates bounds and native admission validates original scope and the complete approved generation pair. Additive IPC response tag 11 and journal tag 6 preserve legacy bytes; cold recovery retains receipts but cannot infer them from current state or regain execution authority.",
+      "file": "schemas/daemon_control_outcome.v1.json",
+      "id": "SCHEMA-DAEMON-CONTROL-OUTCOME-001",
+      "schema": "fss.daemon_control_outcome.v1"
+    },
+    {
+      "authority": "operator assertion and native canonical publication report",
+      "compatibilityRule": "Owner: fss-daemon::event_review_cli. Closed show/preview/commit outcomes identify the exact event revision, lifecycle state, operator_asserted statement and original publication or immutable native approval. Successful writes retain their canonical receipt through projection or cleanup failure; exact duplicates report no new append. Historical evidence remains immutable, external_effects_dispatched and holds_released remain zero, and recovery_required preserves incomplete postcommit maintenance. JSON presentation grants no capability, sensor corroboration, provider truth or retention authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-DAEMON-NATIVE-EVENT-REVIEW-001",
+      "schema": "fss.daemon_native_event_review.v1"
+    },
+    {
       "authority": "policy/evidence",
       "compatibilityRule": "hard constraints and alternatives retained; no silent rewrite",
       "file": "schemas/decision_card.v1.json",
@@ -4872,6 +4941,20 @@
       "file": "schemas/event_counterfactual_request.v1.json",
       "id": "SCHEMA-EVENT-COUNTERFACTUAL-REQUEST-001",
       "schema": "fss.event_counterfactual_request.v1"
+    },
+    {
+      "authority": "anonymous derived cognition over operator assertions",
+      "compatibilityRule": "Owner: fss-core::familiarity::FamiliarityAssessment and fss-cli::fss-event::familiarity. Complete sorted cue inventory, applicability, exact event/authority/privacy/policy pins, explicit logical evaluation time, expiry bound, semantic/raw context references, declared support groups, blockers and protected unknowns. The canonical decision binds semantic context, reference policy, time, disposition, groups and each cue validity/native digest membership plus all blockers/unknowns. All shared domains, including inactive bridges, merge transitively; threat, contrary context and degraded or unknown guards cannot become benign suppression. Supplied evidence is not hydrated and independence remains unverified. Native event state and fingerprint stay unchanged, identity stays unresolved, and alert suppression, absence certification and effects remain unauthorized. Complete output shares final cold custody revalidation; changed meaning requires a new schema.",
+      "file": "CLI output",
+      "id": "SCHEMA-EVENT-FAMILIARITY-ADVICE-001",
+      "schema": "fss.event_familiarity_advice.v1"
+    },
+    {
+      "authority": "explicit operator assertions; no factual or effect authority",
+      "compatibilityRule": "Owner: fss-core::familiarity::FamiliarityContext. Closed 64 KiB input pins the exact site, authority root, privacy scope, event revision and event policy generation. At most 32 complete anonymous cues, eight unique declared domains per cue, nonzero SHA-256 references, finite 24-hour lifetimes and 15-minute opt-in appearance with an exact event model receipt. Native admission checks canonical nanoseconds, whole event-interval coverage, expiry, revocation and generation equality. Semantic identity canonically encodes every typed field with sorted cues/domains; the raw file digest remains separate. Hashes and opt-in fields bind assertions only, not truth, consent, source currency or physical independence. No identity, whitelist, coverage, absence, alert-suppression or effect grant.",
+      "file": "schemas/event_familiarity_context.v1.json",
+      "id": "SCHEMA-EVENT-FAMILIARITY-CONTEXT-001",
+      "schema": "fss.event_familiarity_context.v1"
     },
     {
       "authority": "authority",
@@ -5028,6 +5111,27 @@
       "schema": "fss.http_prefix_capture_sentinel.v1"
     },
     {
+      "authority": "derived native visual evidence with exact historical custody",
+      "compatibilityRule": "Owner: fss-cli::query_cmd::hydration. Dual-gated bounded JPEG derivative; sourceCapsuleDigest is null and nativeSource binds the real canonical import, live root generation, original FSMC frame, host-monotonic timestamp, encoded bytes, decoder and privacy-screened RGB. Current mask precedes crop/resize/encoding; final authority/source/catalog/deletion verification precedes release. Applies to independently decoded frames from an exact native import or the current event\u2019s pinned sources. Predicted frames use the v2 receipt. No invented capsule, new capture or effect grant.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-001",
+      "schema": "fss.hydration.native_h3_receipt.v1"
+    },
+    {
+      "authority": "derived native visual evidence",
+      "compatibilityRule": "The H3 frame digest binds the complete v1 source and mask fields plus the first access-unit index of the prediction range. The region from `predictionStartFrameIndex` through `frameIndex` is contiguous within the authenticated media chunk. Each contributing source must pass deletion and integrity checks. Independent frames retain v1 encoding.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-002",
+      "schema": "fss.hydration.native_h3_receipt.v2"
+    },
+    {
+      "authority": "derived native visual evidence",
+      "compatibilityRule": "Cross-chunk prediction binds an oldest-to-target predictionChain of exact root descriptors, publication generations, chunk/import and metadata digests, commit sequences, consumed frame ranges, logical source digests and current event hold proofs. The selected nativeSource remains the requested frame. All predecessors share the immutable read owner, privacy binding, deletion checks and final custody rehash. Event dependencies require active exact source pins and never expand output selection. Existing v1/v2 bytes remain unchanged.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-003",
+      "schema": "fss.hydration.native_h3_receipt.v3"
+    },
+    {
       "authority": "derived progress",
       "compatibilityRule": "Owner: fss-cli::fss-event::watch::incremental. MJPEG projection over flat FMT-010/FMT-012 or partitioned FMT-021, with the same fields and output ceilings. Bounded JSON (1 MiB plus 16 KiB without calibrated advice) with exact checkpoint body/root pins, complete status, source cursor, remaining/new positions, all seven logical-scan and separately admitted cold-restoration counters, and an exact bounded continuation command. Cold replay is explicit; optional event_report appears only after the original full range completes and uses the existing long-dwell report/approval contract. When a terminal detector is explicitly requested, additive detector_stage and detector_request fields distinguish deferred_until_complete from a completed native stage and describe selection/inference bounds. Partial steps perform no model I/O; complete output requires verified terminal classification under the original remaining scan limits. Model-free output is unchanged. The checkpoint still contains temporal state only; failed terminal attempts preserve it and their retry costs are separately owned. Optional calibrated advice is admitted only from exact pins for an already complete checkpoint, with no new temporal positions, checkpoint append or event publication. It cold-reconstructs the complete native prefix and reruns the explicitly requested terminal classifier under the original remaining scan ceilings; fusion uses the existing version-four dwell profile/report contract. Additive event_report.calibrated_class_advice preserves native episode/proposal fields and separate publication hints. The entire progress wrapper with advice, including its final newline, is at most 2 MiB. Original progress responses without fusion retain their 1 MiB plus 16 KiB bound. Optional conservative screening adds sensor_health_policy, sensor_health_policy_digest, sensor_health_stage, logical_health_scan_work and cold_health_restoration_work (each work object has frames_screened and samples_screened). These counters are separately bounded by the original health sample allowance and cold replay; completed means the requested scan finished, while event_report.sensor_health separately declares diagnostic completeness and the publication block. No completed diagnostic appears for partial prefixes. Screened flat MJPEG requests use FMT-012 and screened partitioned MJPEG requests use FMT-021; neither can change mode on resume. Fusion and separately approved historical-health retention require an already complete checkpoint and the existing health gates; coverage retention remains excluded. Unscreened responses retain their original fields. Checkpoints are not events, absence certificates or alert authority. Changed meaning requires a new schema.",
       "file": "CLI output",
@@ -5040,6 +5144,13 @@
       "file": "schemas/incremental_dwell_progress.v2.json",
       "id": "SCHEMA-INCREMENTAL-DWELL-PROGRESS-002",
       "schema": "fss.incremental_dwell_progress.v2"
+    },
+    {
+      "authority": "derived progress",
+      "compatibilityRule": "Owner: fss-cli::fss-event::watch::incremental. Explicit tolerant AVC/HEVC projection over FMT-025 for flat or partitioned sources. The original coding/display/omission/drain fields remain distinct; step_unit is continuation_items, counting decoded pictures or processed discontinuities. Required recovery contains cumulative continuation_items_processed, discontinuities, refused_segments, complete ordered decode_refusals and independent decode_encoded_bytes/decode_coded_luma_capacity. Cold restoration exposes the exact saved recovery object and original logical work. Gap-only prefixes may have zero decoded frames; all-unusable terminal input refuses. Completion requires native drain and complete displayed/refused/RASL accounting. The original whole-recording event, health, detector and fusion owners remain authoritative; a completed damaged scan grants no occupancy, absence or effect authority. Existing v1/v2 progress bytes and original output ceilings are unchanged.",
+      "file": "schemas/incremental_dwell_progress.v3.json",
+      "id": "SCHEMA-INCREMENTAL-DWELL-PROGRESS-003",
+      "schema": "fss.incremental_dwell_progress.v3"
     },
     {
       "authority": "investigation cognition",
@@ -5063,11 +5174,32 @@
       "schema": "fss.license_inventory.v1"
     },
     {
+      "authority": "pinned historical export intent and native recording selection",
+      "compatibilityRule": "Owner: fss-cli::archive_cmd. An independently pinned COMPLETE.json binds the exact SHA-256 of REQUEST.json and every selected media file. The closed v2 format requires request_sha256. Readers also admit closed legacy v1 operator reports with a distinct semantic-consistency-only request observation. Neither record grants current disclosure authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-LOCAL-ARCHIVE-EXPORT-COMPLETION-002",
+      "schema": "fss.local_archive_export_completion.v2"
+    },
+    {
+      "authority": "independently pinned copied selection plus current local output and privacy authority",
+      "compatibilityRule": "Owner: fss-cli::archive_cmd::restore_export. Bounded operator observations for new native AVC/HEVC publication and cold recovery. Full native preflight precedes exclusive private destination creation; both input passes share one read/I/O allowance and writer/reopen share one destination allowance. Original packet/init/media/index/root bytes survive unchanged; new contiguous ordinals and catalog pages cover only the selected windows. Success requires indexed selection, matching cold snapshot, acknowledged durable completion and current request admission. A nonzero command exit can carry complete=false with acknowledged prefix counts, phase, pending states, cumulative charges and distinct completion visibility/durability; late failure does not erase acknowledged effects. Input v1 request bytes remain semantically consistent observations, not original authorization. No automatic overwrite/resume/deletion, original catalog or clock-index reconstruction, decoded-picture proof, coverage, physical absence, replica or future availability claim.",
+      "file": "schemas/archive_export_restoration.v1.json",
+      "id": "SCHEMA-LOCAL-ARCHIVE-EXPORT-RESTORATION-001",
+      "schema": "fss.local_archive_export_restoration.v1"
+    },
+    {
       "authority": "independently pinned copied bundle plus native source replay",
-      "compatibilityRule": "Owner: fss-cli::archive_cmd::verify_export. Complete bounded read-only Linux/procfs report for an independently supplied COMPLETE.json SHA-256 and caller-selected codec/full recording scope. Strict request/completion parsing, descriptor-anchored exact generated file inventory, every canonical root and child digest, native AVC/HEVC packet reconstruction, exact playback-byte concatenation and final file/directory revalidation share finite read-byte/I/O/time allowances. No pictures are decoded. REQUEST.json is reported as a separate observed digest with semantic consistency only; completion v1 does not pin its exact bytes. The original archive and privacy deployment are not opened. Optional COMPLETE.json.pending must contain identical completion bytes; copied files need not preserve hard-link identity. Success verifies observed copied bytes, not source-archive selection completeness, current disclosure authority, physical continuity, capture UTC, absence, replication or continued future custody. No writes, repairs, recovery, network access or automatic trust in metadata-selected scope.",
+      "compatibilityRule": "Owner: fss-cli::archive_cmd::verify_export. Complete bounded read-only Linux/procfs report for an independently supplied COMPLETE.json SHA-256 and caller-selected codec/full recording scope. Strict request/completion parsing, descriptor-anchored exact generated file inventory, every canonical root and child digest, native AVC/HEVC packet reconstruction, exact playback-byte concatenation and final file/directory revalidation share finite read-byte/I/O/time allowances. No pictures are decoded. New export completions pin the exact REQUEST.json SHA-256. Readers also accept legacy v1 completions and label their request evidence as semantic consistency only. The original archive and privacy deployment are not opened. Optional COMPLETE.json.pending must contain identical completion bytes; copied files need not preserve hard-link identity. Success verifies observed copied bytes, not source-archive selection completeness, current disclosure authority, physical continuity, capture UTC, absence, replication or continued future custody. No writes, repairs, recovery, network access or automatic trust in metadata-selected scope.",
       "file": "CLI output",
       "id": "SCHEMA-LOCAL-ARCHIVE-EXPORT-VERIFICATION-001",
       "schema": "fss.local_archive_export_verification.v1"
+    },
+    {
+      "authority": "completed native selection verification; no transferable disclosure grant",
+      "compatibilityRule": "Owner: fss-cli::archive_cmd::restore_export. Exact UTF-8 RESTORE_COMPLETE.json bytes bind source completion/request observation, original snapshot/query claims, caller-selected codec/full scope, newly source-verified snapshot and native object/page counts. Published exclusively after all source checks, complete catalog indexing and cold reopen. The operator report separately acknowledges file/directory durability and supplies its exact SHA-256; filename visibility alone is not a sync receipt. This is local auxiliary operator metadata, not an EvidenceDeltaBatch, signed proof, original coverage history or authorization for later export. Legacy input remains readable. New exports bind the exact request bytes in their completion. Recording and catalog formats are unchanged.",
+      "file": "schemas/archive_restore_completion.v1.json",
+      "id": "SCHEMA-LOCAL-ARCHIVE-RESTORE-COMPLETION-001",
+      "schema": "fss.local_archive_restore_completion.v1"
     },
     {
       "authority": "test evidence",
@@ -5096,6 +5228,13 @@
       "file": "schemas/model_package_manifest.v1.json",
       "id": "SCHEMA-MODEL-PACKAGE-001",
       "schema": "fss.model_package_manifest.v1"
+    },
+    {
+      "authority": "source-bound unactivated native camera-pose preview",
+      "compatibilityRule": "Owner: fss-cli::fss-file::localize::native. Exact import and zero-based frame selection through the immutable source reader; original root/source/predictor/decode/luma/exposure/privacy identities, authority anchor, complete pinned twin/scene/atlas/descriptor and declared pinhole/raw interpretation, geometry options and owner-local handles, extraction/matching scope, candidates or stable abstention, work and final read usage, and canonical candidate receipt digest. At most 512 KiB. Current source/deletion/privacy revalidation precedes export; every requested output is preflighted as an absent distinct external destination and created privately without overwrite. Reports no deployment mutation, calibration activation or coverage certification. No mutable deployment, retained package, effect or new source authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-TWIN-LOCALIZATION-REPORT-001",
+      "schema": "fss.native_twin_localization_report.v1"
     },
     {
       "authority": "cli report",
@@ -5168,11 +5307,25 @@
       "schema": "fss.onvif_vendor_lifecycle_report.v1"
     },
     {
+      "authority": "immutable source-verified derived cognition over vendor claims",
+      "compatibilityRule": "Complete original tracks-v1 grouping in the v2 immutable custody envelope plus unchanged full lifecycle/document rows and parser policies. Native projections, source handles and disclosure stay unchanged; current authority and separate source/deployment accounting use the immutable snapshot domain. At most 32 MiB, no hidden 32-row query ceiling, publisher opening, journal repair or effect authority.",
+      "file": "schemas/onvif_vendor_lifecycle_report.v2.json",
+      "id": "SCHEMA-ONVIF-VENDOR-LIFECYCLE-REPORT-002",
+      "schema": "fss.onvif_vendor_lifecycle_report.v2"
+    },
+    {
       "authority": "source-verified derived cognition over vendor claims",
       "compatibilityRule": "Complete ordered XML/RTP source pins, current authority anchor, original source/document/frame/object handles, conservative vendor-local ObjectId runs and explicit processing limitations. Both source-reconstruction passes share finite read/work allowances; independent sources, missing observations, unknown lifecycle, clock and transform boundaries prevent continuity. At most 32 source pins, 1024 frames, 4096 object occurrences, 4096 tracklets and 16 MiB complete JSON. Raw module, ObjectId and vendor UTC values are null unless explicitly disclosed; nanosecond timestamps are exact decimal strings. Canonical identities bind frozen generation, source pins, policy, complete rows and accounting; emitted JSON is not an authority credential. No physical identity, authenticated origin, coverage, absence, calibrated geometry, event authority or effect permission.",
       "file": "schemas/onvif_vendor_tracklets_report.v1.json",
       "id": "SCHEMA-ONVIF-VENDOR-TRACKLETS-REPORT-001",
       "schema": "fss.onvif_vendor_tracklets_report.v1"
+    },
+    {
+      "authority": "immutable source-verified derived cognition over vendor claims",
+      "compatibilityRule": "Complete unchanged tracks-v1 source/row/projection identities and disclosure in a writer-independent native envelope. Explicit source closure bytes/all filesystem calls and separate deployment metadata payload-byte/read-attempt accounting, original nonrenewing balances through final revalidation, immutable owner/request/decision commitments and false publisher/recovery flags. Missing/torn journals refuse without repair. At most 32 pins/1024 frames/4096 occurrences and 16 MiB; no synopsis truncation, physical identity, coverage, absence or effect authority. V1 schemas/APIs retain original meanings.",
+      "file": "schemas/onvif_vendor_tracklets_report.v2.json",
+      "id": "SCHEMA-ONVIF-VENDOR-TRACKLETS-REPORT-002",
+      "schema": "fss.onvif_vendor_tracklets_report.v2"
     },
     {
       "authority": "explicit operator raw-coordinate declaration; no calibration",
@@ -5187,6 +5340,13 @@
       "file": "schemas/onvif_vendor_zones_report.v1.json",
       "id": "SCHEMA-ONVIF-VENDOR-ZONES-REPORT-001",
       "schema": "fss.onvif_vendor_zones_report.v1"
+    },
+    {
+      "authority": "immutable source-verified derived cognition over vendor claims",
+      "compatibilityRule": "Complete unchanged native tracks and zone matrices/policies/transition handles in the v2 immutable custody envelope. Exact policy-file bytes remain separately committed; source and deployment allowances remain explicit and nonrenewing. At most 32 MiB; same disclosure/unknown semantics, no publisher opening, journal repair, calibrated geometry, physical identity, coverage or effect authority.",
+      "file": "schemas/onvif_vendor_zones_report.v2.json",
+      "id": "SCHEMA-ONVIF-VENDOR-ZONES-REPORT-002",
+      "schema": "fss.onvif_vendor_zones_report.v2"
     },
     {
       "authority": "effect truth",
@@ -5362,6 +5522,55 @@
       "file": "schemas/rtsp_replay_import_operator.v1.json",
       "id": "SCHEMA-RTSP-REPLAY-IMPORT-OPERATOR-001",
       "schema": "fss.rtsp_replay_import_operator.v1"
+    },
+    {
+      "authority": "independently authorized read-only completion observation",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::observation and fss-object::uploader::CompletionObservation. At most 16 KiB complete JSON binds exact source intent/plan/digest/size, retained minimum and unchanged source journal head, original operation/indeterminate closure and original spend, distinct observation operation and fresh allowance/spend/time, NotObserved/Unknown/Completed result, optional completion digest, separate canonical receipt digest and explicit durability outcome, local work and next action. Source media is not read. Provider writes are unavailable; the old owner remains closed and its budget unchanged. Receipt creation is exclusive, private, bounded, synced and read back. Credentials, object key, provider tokens, paths and response bytes are excluded. Observation does not establish encryption, graph closure or independent retrievability. Changed meaning requires a new schema.",
+      "file": "CLI output",
+      "id": "SCHEMA-S3-COMPLETION-OBSERVATION-CLI-001",
+      "schema": "fss.s3_completion_observation_cli.v1"
+    },
+    {
+      "authority": "independently pinned object restored without a source file or upload journal",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::verification and fss-reference::s3_upload::verification. At most 16 KiB JSON binds independent full-object SHA-256/length, approved route, fresh operation, bounded read allowance/spend/time and canonical verification receipt. Complete signed-range verification and read-owner settlement precede private exclusive output creation, exact readback and file/pinned-parent sync under the original deadline. Empty objects are supported; retained-object memory is admitted before allocation or provider work. Remote verification, durable receipt, output creation, verified local bytes and confirmed durability remain distinct; a durable remote receipt can accompany failed local publication. Partial outputs remain for inspection, and unavailable local accounting is null. JSON excludes media, credentials and paths and grants no authority. No historical upload custody, encryption, graph closure, replica or future availability claim.",
+      "file": "schemas/s3_object_restoration_cli.v1.json",
+      "id": "SCHEMA-S3-OBJECT-RESTORATION-CLI-001",
+      "schema": "fss.s3_object_restoration_cli.v1"
+    },
+    {
+      "authority": "fresh owner-authorized complete object read",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::verification and fss-reference::s3_upload::verification. At most 16 KiB complete JSON binds independent full-object SHA-256/length, exact approved route, fresh operation/read allowance/spend/time, verification result and separate canonical receipt digest/durability, local work and bounded refusal. This standalone command opens neither source media nor an upload journal; the concurrent journal-bound retrieval observation remains unchanged. Success requires full bounded signed-range hashing under exact scoped network/authentication/ReadMedia authority, owner settlement and private immutable receipt custody. Credentials, tokens, paths and raw media are excluded. No encryption, graph closure, replica count or future availability claim.",
+      "file": "schemas/s3_object_verification_cli.v1.json",
+      "id": "SCHEMA-S3-OBJECT-VERIFICATION-CLI-001",
+      "schema": "fss.s3_object_verification_cli.v1"
+    },
+    {
+      "authority": "independently verified archive object restored to a new private local file",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::retrieval and fss-object::uploader::RetrievalObservation. At most 16 KiB JSON preserves completed or independently observed indeterminate upload history and binds fresh bounded part/whole-object verification to explicit separate output creation, exact readback, file/parent durability and canonical retrieval receipt custody. Extra retained-object bytes are admitted before allocation/GET. Output is private and exclusive under exact destination authority and a pinned parent; failed publication may leave a private partial file and never implies success. Late local failures preserve output state; unavailable local accounting is null. JSON excludes media, credentials and paths and grants no authority. Native checks enforce source identity, immutable evidence, scope, deadline, budgets and cross-field facts. No TLS, encryption, graph closure, replica or future availability claim.",
+      "file": "schemas/s3_restoration_cli.v1.json",
+      "id": "SCHEMA-S3-RESTORATION-CLI-001",
+      "schema": "fss.s3_restoration_cli.v1"
+    },
+    {
+      "authority": "independently authorized completed-object media verification",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::retrieval and fss-object::uploader::RetrievalObservation. At most 16 KiB complete JSON binds the unchanged completed upload pin/operation/receipt/intent/plan/root, independent source digest/size, fresh read operation/allowance/spend/time, expected and verified parts, hashed bytes and admitted ranges. NotObserved/Unknown/Mismatch/Verified remain distinct. Only complete native part and whole-digest verification under live ReadMedia authority yields independent_retrievability_verified. The source file is not read; the historical upload and its spend are unchanged. A separate exclusive private canonical receipt has an explicit durability result; success requires verification, settlement and durable receipt. Credentials, provider tokens, paths and media are excluded. No encryption, graph closure, replica or future availability claim. Cross-field authority and custody validation remains native; changed meaning requires a new schema.",
+      "file": "schemas/s3_retrieval_observation_cli.v1.json",
+      "id": "SCHEMA-S3-RETRIEVAL-OBSERVATION-CLI-001",
+      "schema": "fss.s3_retrieval_observation_cli.v1"
+    },
+    {
+      "authority": "independently authorized media verification after observed indeterminate completion",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3::retrieval and fss-object::uploader::RetrievalObservation. At most 16 KiB complete JSON preserves original uncertain-complete/indeterminate state and spend while binding an independently pinned positive completion observation, original indeterminate receipt, exact source journal head, observed completion inventory, origin and independent whole-object digest. Admission checks receipt digest, canonical bounds, source identity, scope, chronology and fresh distinct operation before credentials/provider work. Only complete native part and whole-digest checks under live ReadMedia authority can prove this observation's retrieval; HEAD alone cannot. Both source records remain immutable; no mutation authority, encryption, graph closure, replicas or future-availability claim. v1 remains unchanged for locally completed uploads.",
+      "file": "schemas/s3_retrieval_observation_cli.v2.json",
+      "id": "SCHEMA-S3-RETRIEVAL-OBSERVATION-CLI-002",
+      "schema": "fss.s3_retrieval_observation_cli.v2"
+    },
+    {
+      "authority": "exact owner-approved local object transfer",
+      "compatibilityRule": "Owner: fss-cli::fss-archive::s3 and fss-reference::s3_upload. At most 16 KiB complete JSON for prepare/resume/abort of one SHA-256-verified source object of at most 64 MiB. Binds exact operation, route resource, plan, source digest/length, independent minimum and confirmed journal head, acknowledged parts, cumulative upload/remaining/local work, phase/uncertain operation, optional receipt, local settlement and cold-reopen requirement. Credentials, provider tokens, object key and file paths are excluded. Explicit local plaintext approval and independently retained preparation pin are required before provider writes; source, provider completion, archive graph closure, encryption and independent retrievability remain distinct. Changed meaning requires a new schema.",
+      "file": "CLI output",
+      "id": "SCHEMA-S3-UPLOAD-CLI-001",
+      "schema": "fss.s3_upload_cli.v1"
     },
     {
       "authority": "exact retained-calibration selection",

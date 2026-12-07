@@ -12,6 +12,7 @@ use fss_core::ContentDigest;
 // Share only the credential-reference planner, never the credential or entropy
 // owners. The public surface returns values, not an executor or I/O capability.
 #[doc(hidden)]
+#[allow(dead_code, clippy::duplicate_mod)]
 #[path = "bin/fss-capture-rtsp/authentication_plan.rs"]
 pub mod authentication;
 #[allow(dead_code)]

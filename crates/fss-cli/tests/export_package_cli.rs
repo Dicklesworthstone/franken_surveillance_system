@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
+//! Real process handoff of committed redacted exports; fixtures use real local journals.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-//! Real process handoff of committed redacted exports; fixtures use real local journals.
 
 use std::ffi::OsString;
 use std::fs;
@@ -32,6 +32,9 @@ const RECIPIENT: &str = "recipient:case-7";
 
 #[path = "export_package_cli/show.rs"]
 mod show;
+
+#[path = "export_package_cli/preview.rs"]
+mod preview;
 
 // Avoid another fixture's briefly inherited deployment lock while a test forks a CLI child.
 static SERIAL: Mutex<()> = Mutex::new(());

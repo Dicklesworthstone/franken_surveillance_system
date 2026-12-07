@@ -8,6 +8,7 @@ use crate::ScalarExecCx;
 use crate::ingest::detector_cascade::CascadeConfig;
 use crate::ingest::long_watch::LongWatchDetector;
 use crate::ingest::package_detect::PackageDetectLimits;
+use crate::ingest::recorded_watch::WatchLimits;
 use crate::ingest::rgb_package::RgbDetectorPackage;
 use fss_core::{CanonicalDecoder, CanonicalEncoder};
 
@@ -94,13 +95,22 @@ fn trained_with_limits(
 #[test]
 fn model_free_corroboration_retains_pre_extension_canonical_identities() -> Test {
     // Captured from main 7e64ff7 with the pinned native compiler before the detector refactor.
+    // The recipe hashes decoder budgets, so preserve that capture's JPEG allowance when
+    // production defaults change instead of changing the historical inputs or golden digests.
+    let limits = LongDwellLimits {
+        decode: WatchLimits {
+            jpeg_work_units: 100_000_000,
+            ..WatchLimits::default()
+        },
+        ..LongDwellLimits::default()
+    };
     let mut f = Fixture::new("legacy-identity")?;
     let plan = input(&mut f)?;
     let report = LongCorroborationReport::analyze(
         &f.deployment,
         &plan,
         CorroborationOptions::default(),
-        &LongDwellLimits::default(),
+        &limits,
         &CorroborationDependencies::default(),
         &f.cx,
     )?;
@@ -559,10 +569,12 @@ fn rehashed_ground_entry_and_following_class_reject_another_valid_same_camera_ca
 
 #[test]
 fn rehashed_global_allowance_and_head_work_understatements_cannot_verify() -> Test {
-    let mut limits = PackageDetectLimits::default();
     // Spend a nonzero head charge, then refuse the still-incomplete head. That spent work
     // remains bound across cameras and cannot disappear just because no result completed.
-    limits.detection_work_units = 1;
+    let limits = PackageDetectLimits {
+        detection_work_units: 1,
+        ..PackageDetectLimits::default()
+    };
     let (mut f, original) = trained_with_limits("trained-global-understatement", limits)?;
     for head in [false, true] {
         let mut edits = Vec::new();

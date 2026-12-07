@@ -1,0 +1,233 @@
+#![forbid(unsafe_code)]
+//! Exact migrated deletion bases compose with canonical native tombstones during queries.
+
+use std::cell::Cell;
+
+use fss_core::{BatchId, EvidenceDelta, LedgerAnchor, ObjectId, Plane};
+use fss_pack::{PACK_KIND_METADATA, PackObjectInput};
+use fss_projection_store::{
+    DeletionTarget, DeletionTombstonePayload, EventQueryFilter, FootageQueryFilter,
+    ProjectionRecordPayload,
+};
+use fss_reference::agent_orient::projection_bridge::ProjectionBridge;
+use fss_reference::agent_orient::{DeploymentReadError, OrientLimits};
+
+use super::*;
+
+fn append_native_deletion(root: &Path, target: EventId, fault: &str) -> TestResult<LedgerAnchor> {
+    let packs = PackStore::open(root, PackConfig::default())?;
+    let mut ledger = MerkleEpochLedger::open(
+        root.join("ledger"),
+        SITE,
+        EpochLedgerConfig::default(),
+        IncompleteTailPolicy::Reject,
+    )?;
+    let mut bytes = ProjectionRecordPayload::DeletionTombstone(DeletionTombstonePayload {
+        target: DeletionTarget::Event(target),
+    })
+    .encode_bytes()?;
+    if fault == "malformed" {
+        bytes.push(0);
+    }
+    let digest = ContentDigest::sha256(&bytes);
+    packs.append_batch(&[PackObjectInput::new(PACK_KIND_METADATA, 0, &bytes)])?;
+    let object_id = ObjectId::parse("obj:migration-native-event-deletion")?;
+    let batch = ledger.prepare_batch(
+        BatchId::parse(if fault == "reserved-batch" {
+            "batch:deletion:reserved-native-suffix"
+        } else {
+            "batch:migration-native-event-deletion"
+        })?,
+        vec![EvidenceDelta {
+            delta_id: if fault == "reserved-delta" {
+                format!("delta:deletion-tombstone:{object_id}")
+            } else {
+                "delta:migration-native-event-deletion".to_owned()
+            },
+            family: if fault == "unknown-family" {
+                "deletion_unknown".to_owned()
+            } else {
+                "deletion_tombstone".to_owned()
+            },
+            object_id,
+            prior_generation: None,
+            new_generation: 1,
+            validity: CaptureInterval::point(TimestampNs(30_000)),
+            plane: Plane::Authority,
+            payload_digest: digest,
+            witness_digest: None,
+            operation_id: None,
+        }],
+        [digest],
+    )?;
+    ledger.append_batch(batch)?;
+    Ok(ledger.head_anchor().clone())
+}
+
+#[test]
+fn mixed_native_deletion_after_migration_preserves_queries_and_reference_closure() -> TestResult {
+    let ws = TempWorkspace::new("mixed-native-deletion")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let survivor = EventId::parse("event:migration:unrelated-survivor")?;
+    {
+        let authority = make_authority()?;
+        let cx = ReplayCx::from_context_authority(&authority, fixture.v1_root.clone())?;
+        let mut source = ReferenceDeployment::open(&fixture.v1_root, SITE, &cx)?;
+        source.publish_event(
+            &ReferencePolicyDecision {
+                event: make_event(&survivor, 1, None, EventState::Hypothesized)?,
+                action: ReferencePolicyAction::Hold,
+            },
+            &cx,
+        )?;
+        drop(source);
+        cx.drain_and_finalize();
+    }
+    let destination = ws.0.join("v2-mixed");
+    let receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let head = append_native_deletion(&destination, fixture.event_id.clone(), "valid")?;
+    assert_eq!(head.commit_sequence, receipt.batches_migrated + 1);
+    // Basis reconstruction uses the retained v2 prefix, not a surviving source directory.
+    fs::rename(&fixture.v1_root, ws.0.join("source-offline"))?;
+
+    let bridge = ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default())?;
+    let (events, _) = bridge.query_events(&EventQueryFilter::default(), 32);
+    assert_eq!(events.entries.len(), 1);
+    assert_eq!(events.entries[0].event_id, survivor);
+    let snapshot = bridge.store().snapshot_latest();
+    assert_eq!(snapshot.anchor().commit_sequence, head.commit_sequence);
+    assert_eq!(snapshot.anchor().authority_root, head.state_root);
+    assert!(snapshot.get_event(&fixture.event_id).is_none());
+    assert!(
+        snapshot
+            .get_hold("hold-incident-1")
+            .is_some_and(|hold| hold.active)
+    );
+    let (footage, _) = bridge.query_footage(&FootageQueryFilter::default(), 32);
+    assert!(
+        footage
+            .entries
+            .iter()
+            .any(|row| row.import_id == fixture.held_import)
+    );
+    assert!(
+        !footage
+            .entries
+            .iter()
+            .any(|row| row.import_id == fixture.deleted_import)
+    );
+    assert!(
+        snapshot
+            .get_footage_import(&fixture.deleted_import)
+            .is_none()
+    );
+    assert_eq!(
+        snapshot
+            .get_privacy_mask(&fixture.mask_sensor)
+            .ok_or("mask missing")?
+            .policy_digest,
+        fixture.mask_policy_digest,
+    );
+    drop(snapshot);
+    drop(bridge);
+    let reopened = ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default())?;
+    assert_eq!(
+        reopened
+            .query_events(&EventQueryFilter::default(), 32)
+            .0
+            .entries
+            .len(),
+        1
+    );
+    assert!(
+        reopened
+            .store()
+            .snapshot_latest()
+            .get_footage_import(&fixture.deleted_import)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_native_deletion_after_migration_rejects_malformed_and_reserved_rows() -> TestResult {
+    let ws = TempWorkspace::new("mixed-native-deletion-refusal")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    for fault in [
+        "malformed",
+        "reserved-batch",
+        "reserved-delta",
+        "unknown-family",
+    ] {
+        let destination = ws.0.join(format!("v2-{fault}"));
+        migrate_v1_to_v2(
+            &MigrationRequest::new(&fixture.v1_root, &destination),
+            &|| false,
+        )?;
+        append_native_deletion(&destination, fixture.event_id.clone(), fault)?;
+        let error = ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default())
+            .err()
+            .ok_or_else(|| format!("invalid native suffix accepted: {fault}"))?;
+        assert!(
+            matches!(error, DeploymentReadError::Corrupt { .. }),
+            "{fault}: {error}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_native_deletion_fallback_requires_receipt_bounds_and_cancellation() -> TestResult {
+    let ws = TempWorkspace::new("mixed-native-deletion-proof")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-proof");
+    let mut receipt = migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    append_native_deletion(&destination, fixture.event_id.clone(), "valid")?;
+    let receipt_path = destination.join(MIGRATION_RECEIPT_FILENAME);
+    let original_receipt = fs::read(&receipt_path)?;
+    // A self-consistent receipt is insufficient unless its destination commitment matches
+    // the exact retained prefix. Recompute its digest so this tests the independent check.
+    receipt.dest_v2_history_root = ContentDigest::sha256(b"different migration history");
+    receipt.receipt_digest = receipt.compute_digest()?;
+    receipt.verify_self_digest()?;
+    fs::write(&receipt_path, receipt.to_json())?;
+    assert!(ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default()).is_err());
+    fs::remove_file(&receipt_path)?;
+    assert!(ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default()).is_err());
+    fs::write(&receipt_path, original_receipt)?;
+
+    let limits = OrientLimits::default();
+    let admitted = Cell::new(0_usize);
+    let bridge = ProjectionBridge::open_or_catch_up_cancellable(&destination, &limits, &|| {
+        admitted.set(admitted.get() + 1);
+        false
+    })?;
+    drop(bridge);
+    assert!(admitted.get() > 2);
+    // Stop at the last admitted proof checkpoint, after reconstructing the migrated basis.
+    // A warm projection must not turn a cancelled deletion proof into a successful query view.
+    let calls = Cell::new(0_usize);
+    let error = ProjectionBridge::open_or_catch_up_cancellable(&destination, &limits, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() >= admitted.get()
+    })
+    .err()
+    .ok_or("cancelled mixed deletion proof accepted")?;
+    assert!(
+        error
+            .to_string()
+            .contains("retained read authority cancelled")
+    );
+    let bounded = OrientLimits {
+        max_object_bytes: 1,
+        ..limits
+    };
+    assert!(ProjectionBridge::open_or_catch_up(&destination, &bounded).is_err());
+    Ok(())
+}

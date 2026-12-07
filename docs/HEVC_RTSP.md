@@ -80,6 +80,34 @@ HEVC fragment chain. Each poll performs at most one frame/admission/media step.
 Parameter-set syntax, picture grouping, HEVC decode surfaces and HEVC archive
 publication are still outside this slice; reconstructed NALs are not frames.
 
+## Recording with variable source cadence
+
+The recording owners above the transport layer can retain one verified complete
+successor picture before requesting the current picture's explicit timing. Call
+`enable_timing_lookahead()` before input on `HevcRecordingCapture` or
+`AutomaticLiveHevcRecording`, before the first RTSP request on
+`JournaledLiveHevcArchive`, or before the first attempt on
+`SupervisedHevcRecording`. When a timing request is returned, `timing_lookahead()`
+exposes the successor's source identity and RTP timestamp. The supervisor preserves
+this policy across generations while discarding each old generation's timing state.
+
+The owner still declares that pictures are not reordered and validates positive,
+bounded RTP deltas. The capture bridge does not derive wall time, assign timing from
+EOF, or treat an incomplete final picture as a successor. It retains at most two
+complete picture events under their original deadlines and keeps each picture's
+source-boundary cursor fixed while reading ahead. Sealed output must still pass
+the existing original-packet replay verifier. If input ends without a successor,
+the final picture remains explicit untimed retirement work; an explicit seal can
+publish the already measured prefix.
+
+The operator command exposes this for HEVC and AVC through
+`--source-duration-max-ticks N --source-no-reorder yes`; fixed cadence remains the
+default. See [capture timing and approval](rtsp_capture_cli.md) for the declaration,
+limits and retained-tail behavior. The capture, collector, journaled archive and
+supervised recording contract suites cover this path, including actual loopback
+sockets and cold archive readback. These focused contracts do not qualify camera
+hardware or replace the full release gate.
+
 ## Verification
 
 The focused public API tests are in `rtsp_hevc_session_contract.rs` and

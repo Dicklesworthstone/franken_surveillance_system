@@ -7,23 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fss_core::{ContentDigest, EvidenceDelta, EvidenceDeltaBatch, Plane};
+use fss_core::{ContentDigest, EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor, Plane};
 use fss_publication::ROOT_RETRACTION_FAMILY;
 
 use super::{DeletionEntry, DeletionError};
 use crate::deletion::{DeletionCompletion, DeletionPlan};
-use crate::reference_deployment::{
-    FAMILY_DELETION_COMPLETION, FAMILY_DELETION_RECORD, FAMILY_DELETION_TOMBSTONE,
-};
+use crate::reference_deployment::{FAMILY_DELETION_COMPLETION, FAMILY_DELETION_RECORD};
 
 fn owned_family(family: &str) -> bool {
-    matches!(
-        family,
-        FAMILY_DELETION_RECORD
-            | FAMILY_DELETION_TOMBSTONE
-            | FAMILY_DELETION_COMPLETION
-            | ROOT_RETRACTION_FAMILY
-    )
+    family.starts_with("deletion_") || family == ROOT_RETRACTION_FAMILY
 }
 
 pub(super) fn candidate(batch: &EvidenceDeltaBatch) -> bool {
@@ -154,14 +146,65 @@ pub(super) fn read<E: From<DeletionError>>(
     read_controlled(batches, read, || Ok(()), |_| Ok(()))
 }
 
+pub(super) fn read_native<E: From<DeletionError>>(
+    batches: &[EvidenceDeltaBatch],
+    read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+) -> Result<Vec<DeletionEntry>, E> {
+    read_native_with_basis(
+        batches,
+        read,
+        || Ok(()),
+        |_| Ok(()),
+        |batch, plan| batch == plan,
+    )
+}
+
 /// The same canonical proof, with request-owned cancellation and plan admission. The plan
 /// callback runs after bounded canonical decoding but BEFORE expected transitions are allocated.
 /// No intermediate progress escapes when a callback or the semantic proof refuses.
 pub(in crate::deletion) fn read_controlled<E: From<DeletionError>>(
     batches: &[EvidenceDeltaBatch],
+    read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+    checkpoint: impl FnMut() -> Result<(), E>,
+    admit_plan: impl FnMut(&DeletionPlan) -> Result<(), E>,
+) -> Result<Vec<DeletionEntry>, E> {
+    read_with_basis(batches, read, checkpoint, admit_plan, |batch, plan| {
+        batch == plan
+    })
+}
+
+/// A migrated plan preserves the v1 basis root. Its owner must independently reconstruct
+/// that exact basis. Every other header, transition and completion check is shared.
+pub(super) fn read_with_basis<E: From<DeletionError>>(
+    batches: &[EvidenceDeltaBatch],
+    read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+    checkpoint: impl FnMut() -> Result<(), E>,
+    admit_plan: impl FnMut(&DeletionPlan) -> Result<(), E>,
+    matches_basis: impl Fn(&LedgerAnchor, &LedgerAnchor) -> bool,
+) -> Result<Vec<DeletionEntry>, E> {
+    read_with_basis_inner(batches, read, checkpoint, admit_plan, matches_basis, false)
+}
+
+/// The native classifier and independently reconstructed migration bases compose with the
+/// same exact reference proof. A migrated prefix never exempts later native tombstones from
+/// canonical payload checks or lets reserved reference identities bypass their transcript.
+pub(super) fn read_native_with_basis<E: From<DeletionError>>(
+    batches: &[EvidenceDeltaBatch],
+    read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+    checkpoint: impl FnMut() -> Result<(), E>,
+    admit_plan: impl FnMut(&DeletionPlan) -> Result<(), E>,
+    matches_basis: impl Fn(&LedgerAnchor, &LedgerAnchor) -> bool,
+) -> Result<Vec<DeletionEntry>, E> {
+    read_with_basis_inner(batches, read, checkpoint, admit_plan, matches_basis, true)
+}
+
+fn read_with_basis_inner<E: From<DeletionError>>(
+    batches: &[EvidenceDeltaBatch],
     mut read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
     mut checkpoint: impl FnMut() -> Result<(), E>,
     mut admit_plan: impl FnMut(&DeletionPlan) -> Result<(), E>,
+    matches_basis: impl Fn(&LedgerAnchor, &LedgerAnchor) -> bool,
+    native_projection: bool,
 ) -> Result<Vec<DeletionEntry>, E> {
     let mut states: Vec<Progress> = Vec::new();
     let mut plans: BTreeMap<ContentDigest, usize> = BTreeMap::new();
@@ -169,6 +212,9 @@ pub(in crate::deletion) fn read_controlled<E: From<DeletionError>>(
     for batch in batches {
         checkpoint()?;
         if !candidate(batch) {
+            continue;
+        }
+        if native_projection && super::native::native_only(batch, &mut read, &mut checkpoint)? {
             continue;
         }
         if let Some(marker) = batch
@@ -185,7 +231,7 @@ pub(in crate::deletion) fn read_controlled<E: From<DeletionError>>(
             if plans.contains_key(&digest)
                 || records.contains_key(&object)
                 || batch.batch_id.as_str() != DeletionPlan::record_batch_id(digest)
-                || batch.basis_anchor != plan.basis_anchor
+                || !matches_basis(&batch.basis_anchor, &plan.basis_anchor)
                 || plan.site_lineage != plan.basis_anchor.site_lineage
             {
                 return Err(DeletionError::RecordMismatch.into());

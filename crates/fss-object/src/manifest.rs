@@ -1,8 +1,11 @@
 //! Canonical root-manifest representation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use fss_core::{CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest};
+use fss_core::{
+    CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest, EvidenceAnchorRecordV1,
+    TransferManifestChildV1, TransferManifestError, TransferManifestV1,
+};
 
 use crate::{MAX_MANIFEST_CHILDREN, MAX_MANIFEST_KIND_BYTES, ObjectError};
 
@@ -175,6 +178,149 @@ impl ObjectManifest {
     #[must_use]
     pub fn computed_root(&self) -> ContentDigest {
         ContentDigest::sha256(&self.canonical_bytes())
+    }
+
+    /// Projects this immutable canonical [`ObjectManifest`] into a self-sealed `fss-core`
+    /// `SCHEMA-TRANSFER-MANIFEST-001` (`fss.transfer_manifest.v1`) machine contract.
+    ///
+    /// Fails closed if `child_lengths` is missing any declared child or supplies undeclared child
+    /// digests, if any `repair_groups` entry references an undeclared child, or if total byte
+    /// accounting overflows `u64`.
+    pub fn to_transfer_manifest_v1(
+        &self,
+        child_lengths: &BTreeMap<ContentDigest, u64>,
+        chunking_policy: &str,
+        repair_policy: &str,
+        encryption_context: &str,
+        repair_groups: Option<&BTreeMap<ContentDigest, String>>,
+        source_anchor: Option<EvidenceAnchorRecordV1>,
+    ) -> Result<TransferManifestV1, TransferManifestError> {
+        if child_lengths.len() != self.children.len() {
+            return Err(TransferManifestError::RootLastViolation(format!(
+                "child_lengths count ({}) != manifest children count ({})",
+                child_lengths.len(),
+                self.children.len()
+            )));
+        }
+        if let Some(groups) = repair_groups {
+            for digest in groups.keys() {
+                if !self.children.contains(digest) {
+                    return Err(TransferManifestError::MalformedPayload(format!(
+                        "repair_groups references undeclared child '{digest}'"
+                    )));
+                }
+            }
+        }
+
+        let mut children = Vec::with_capacity(self.children.len());
+        let mut total_bytes: u64 = 0;
+        for digest in &self.children {
+            let Some(&length) = child_lengths.get(digest) else {
+                return Err(TransferManifestError::RootLastViolation(format!(
+                    "missing byte length for declared child '{digest}'"
+                )));
+            };
+            total_bytes = total_bytes.checked_add(length).ok_or_else(|| {
+                TransferManifestError::RootLastViolation(
+                    "sum of declared child lengths overflows u64".to_owned(),
+                )
+            })?;
+            let role = if self.metadata_digest == Some(*digest) {
+                "metadata".to_owned()
+            } else {
+                "child".to_owned()
+            };
+            let repair_group = repair_groups.and_then(|g| g.get(digest).cloned());
+            children.push(TransferManifestChildV1 {
+                id: digest.to_text(),
+                length,
+                role,
+                repair_group,
+            });
+        }
+
+        let root_id = self.root.to_text();
+        let manifest_id = format!("manifest:{}", self.root);
+        TransferManifestV1 {
+            root_id,
+            manifest_id,
+            object_class: self.kind.clone(),
+            children,
+            total_bytes,
+            chunking_policy: chunking_policy.to_owned(),
+            repair_policy: repair_policy.to_owned(),
+            encryption_context: encryption_context.to_owned(),
+            source_anchor,
+            closure_digest: String::new(),
+        }
+        .sealed_closure()
+    }
+
+    /// Independently verifies that a `TransferManifestV1` matches this canonical [`ObjectManifest`]
+    /// across its self-binding `closureDigest`, immutable `rootId`, `objectClass`, exact child
+    /// digest closure, and typed `"metadata"` child role.
+    pub fn verify_transfer_manifest_v1(
+        &self,
+        manifest: &TransferManifestV1,
+    ) -> Result<(), TransferManifestError> {
+        manifest.verify_closure_digest()?;
+        if self.computed_root() != self.root {
+            return Err(TransferManifestError::CompatibilityViolation(
+                "ObjectManifest root does not match recomputed canonical bytes".to_owned(),
+            ));
+        }
+        let expected_root = self.root.to_text();
+        if manifest.root_id != expected_root {
+            return Err(TransferManifestError::CompatibilityViolation(format!(
+                "transfer manifest rootId '{}' != ObjectManifest root '{expected_root}'",
+                manifest.root_id
+            )));
+        }
+        if manifest.object_class != self.kind {
+            return Err(TransferManifestError::CompatibilityViolation(format!(
+                "transfer manifest objectClass '{}' != ObjectManifest kind '{}'",
+                manifest.object_class, self.kind
+            )));
+        }
+        if manifest.children.len() != self.children.len() {
+            return Err(TransferManifestError::RootLastViolation(format!(
+                "transfer manifest child count ({}) != ObjectManifest child count ({})",
+                manifest.children.len(),
+                self.children.len()
+            )));
+        }
+        let expected_set: BTreeSet<ContentDigest> = self.children.iter().copied().collect();
+        let mut observed_set = BTreeSet::new();
+        for child in &manifest.children {
+            let digest = ContentDigest::parse(&child.id).map_err(|_| {
+                TransferManifestError::MalformedPayload(format!(
+                    "transfer manifest child id '{}' is not a canonical ContentDigest",
+                    child.id
+                ))
+            })?;
+            if !expected_set.contains(&digest) {
+                return Err(TransferManifestError::RootLastViolation(format!(
+                    "transfer manifest child '{digest}' not declared in ObjectManifest"
+                )));
+            }
+            if !observed_set.insert(digest) {
+                return Err(TransferManifestError::MalformedPayload(format!(
+                    "duplicate parsed child digest '{digest}'"
+                )));
+            }
+            if self.metadata_digest == Some(digest) && child.role != "metadata" {
+                return Err(TransferManifestError::CompatibilityViolation(format!(
+                    "metadata child '{digest}' must carry role 'metadata', got '{}'",
+                    child.role
+                )));
+            }
+            if self.metadata_digest != Some(digest) && child.role == "metadata" {
+                return Err(TransferManifestError::CompatibilityViolation(format!(
+                    "non-metadata child '{digest}' cannot carry role 'metadata'"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

@@ -16,7 +16,9 @@ use fss_cli::{
 };
 use fss_core::{ContentDigest, DigestAlgorithm};
 use fss_object::incident_retrieval::{ERR_SECRET, contains_secret_or_credential_pattern};
-use fss_object::restore_fault_matrix::{run_restore_fault_matrix, verify_restore_matrix_proof};
+use fss_object::restore_fault_matrix::proof_suite::{
+    run_restore_fault_matrix, verify_restore_matrix_proof,
+};
 
 const DEFAULT_SEED: u64 = 20_261_122_001;
 const DEFAULT_BASIS_LABEL: &str = "contract-basis:fss-069-v1";

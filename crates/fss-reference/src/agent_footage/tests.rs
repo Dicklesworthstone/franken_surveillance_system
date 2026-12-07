@@ -164,6 +164,160 @@ fn paged_read_is_deterministic_exact_and_never_writes_or_claims_payload_availabi
 }
 
 #[test]
+fn footage_pages_link_only_explicit_capsule_edges_from_committed_analysis() -> TestResult {
+    use fss_core::{
+        DecisionPath, EventEvidence, EventHypothesis, EventId, EventKind, EventState,
+        EvidenceClass, EvidenceEdgeRelation, ProbabilityInterval,
+    };
+
+    let (root, _) = fixture("analysis-links")?;
+    let mut req = request()?;
+    req.max_entries = 1;
+    let first = query(&root, &req)?;
+    let row = &first.rows[0];
+    let edge = EventEvidence {
+        digest: ContentDigest::sha256(b"analysis-evidence"),
+        class: EvidenceClass::Derived,
+        failure_domain: "sensor:footage-camera".to_owned(),
+        supports: false,
+        relation: EvidenceEdgeRelation::Contradicts,
+        capsule_digest: Some(row.capsule_digest),
+        identity_digest: None,
+    };
+    let event = EventHypothesis {
+        schema: EventHypothesis::SCHEMA.to_owned(),
+        event_id: EventId::parse("event:footage:analysis")?,
+        revision: 1,
+        supersedes: None,
+        state: EventState::Hypothesized,
+        kind: EventKind::UnknownPresence,
+        interval: row.capsule.capture,
+        uncertainty_reason: None,
+        zone_ids: Vec::new(),
+        track_ids: Vec::new(),
+        probability: ProbabilityInterval::new(0.0, 1.0)?,
+        evidence: vec![
+            edge.clone(),
+            // An equal generic digest, with no typed capsule reference, is insufficient.
+            EventEvidence {
+                digest: row.capsule_digest,
+                capsule_digest: None,
+                ..edge
+            },
+        ],
+        model_receipts: Vec::new(),
+        decision_path: DecisionPath {
+            policy_generation: ContentDigest::sha256(b"policy"),
+            fingerprint: ContentDigest::sha256(b"hold"),
+            abstained: true,
+            abstention_reason: Some("fixture hypothesis".to_owned()),
+        },
+    };
+    let context = cx(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    deployment.publish_event(
+        &crate::ReferencePolicyDecision {
+            event,
+            action: crate::ReferencePolicyAction::Hold,
+        },
+        &context,
+    )?;
+    drop(deployment);
+    let result = query(&root, &req)?;
+    let epistemic = result.epistemic();
+    let links: Vec<_> = epistemic
+        .propositions
+        .iter()
+        .filter(|p| p.id.starts_with("claim:footage:analysis:"))
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert!(
+        links[0]
+            .statement
+            .contains("event_id=event:footage:analysis")
+    );
+    assert!(links[0].statement.contains("relation=contradicts"));
+    assert!(links[0].evidence.contains(&row.capsule_digest.to_text()));
+    req.continuation = Some(
+        result
+            .page
+            .next_cursor
+            .as_ref()
+            .ok_or("second page")?
+            .token()
+            .to_owned(),
+    );
+    assert!(
+        !query(&root, &req)?
+            .epistemic()
+            .propositions
+            .iter()
+            .any(|p| p.id.starts_with("claim:footage:analysis:"))
+    );
+
+    // The optional analysis projection may overflow on one capsule. Supplying a prefix
+    // could hide a contradiction. Keep the verified footage handle and withhold all links.
+    let retained = result
+        .snapshot
+        .events
+        .first()
+        .ok_or("retained event")?
+        .clone();
+    let mut snapshot = result.snapshot.clone();
+    let mut crowded = retained;
+    let edge = crowded.event.evidence[0].clone();
+    crowded.event.evidence = (0..=super::result::MAX_ANALYSIS_LINKS)
+        .map(|index| EventEvidence {
+            digest: ContentDigest::sha256(&index.to_le_bytes()),
+            ..edge.clone()
+        })
+        .collect();
+    snapshot.events = vec![crowded];
+    req.continuation = None;
+    let overflow = super::result::compile(
+        snapshot.clone(),
+        &req,
+        &FootageQueryLimits::default(),
+        result.rows.clone(),
+        0,
+    )?;
+    assert_eq!(overflow.rows, result.rows);
+    let facts = overflow.epistemic();
+    assert!(
+        !facts
+            .propositions
+            .iter()
+            .any(|p| p.id.starts_with("claim:footage:analysis:"))
+    );
+    assert!(
+        facts
+            .propositions
+            .iter()
+            .any(|p| p.id == "claim:footage:analysis-index"
+                && p.state == fss_core::KnowledgeState::Unknown
+                && p.statement.contains("analysis_links_over_budget"))
+    );
+    assert!(
+        overflow
+            .coverage()
+            .omission_reasons
+            .iter()
+            .any(|r| r.contains("analysis_links_over_budget"))
+    );
+    assert_eq!(overflow.coverage().omitted_count, 0);
+    snapshot.events.clear();
+    let empty = super::result::compile(
+        snapshot,
+        &req,
+        &FootageQueryLimits::default(),
+        result.rows,
+        0,
+    )?;
+    assert_ne!(overflow.decision_digest, empty.decision_digest);
+    Ok(())
+}
+
+#[test]
 fn row_identity_binds_adapter_generation_and_declared_origin_without_source_reads() -> TestResult {
     let (root, _) = fixture("adapter-identity")?;
     let result = query(&root, &request()?)?;
@@ -198,10 +352,33 @@ fn conjunctive_source_native_overlap_keeps_unknown_windows_and_empty_is_not_abse
     req.filter.through_ns = Some(2_000_000_000);
     let result = query(&root, &req)?;
     assert_eq!(result.matched_capsules, receipt.capsule_count);
+    assert_eq!(result.metadata_gaps, Some(vec![]));
+    assert!(result.page.next_cursor.is_some());
+    req.continuation = result
+        .page
+        .next_cursor
+        .as_ref()
+        .map(|c| c.token().to_owned());
+    let second = query(&root, &req)?;
+    assert_eq!(second.metadata_gaps, result.metadata_gaps);
+    req.continuation = None;
+    req.filter.from_ns = Some(2_000_000_001);
+    req.filter.through_ns = Some(2_000_000_010);
+    let gap = query(&root, &req)?;
+    assert_eq!(gap.metadata_gaps, Some(vec![2_000_000_001..=2_000_000_010]));
+    let epistemic = gap.epistemic();
+    assert!(epistemic.propositions.iter().any(|p| {
+        p.id == "claim:footage:metadata-gap:0"
+            && p.state == fss_core::KnowledgeState::NotObservable
+            && p.evidence == [gap.selection_witness.to_text()]
+            && p.statement
+                .contains("reason=no_overlapping_admitted_capsule_metadata")
+    }));
     req.filter.from_ns = Some(2_000_000_001);
     req.filter.through_ns = None;
     let empty = query(&root, &req)?;
     assert!(empty.rows.is_empty());
+    assert!(empty.metadata_gaps.is_none());
     assert!(
         empty
             .epistemic()
@@ -218,6 +395,33 @@ fn conjunctive_source_native_overlap_keeps_unknown_windows_and_empty_is_not_abse
     assert!(matches!(
         query(&root, &req),
         Err(FootageQueryError::InvalidRequest(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn complete_metadata_gap_complement_handles_nanosecond_edges_and_refuses_fragment_overflow()
+-> TestResult {
+    use super::result::metadata_gaps;
+
+    let gaps = metadata_gaps(-4, 12, vec![(9, 10), (-20, -3), (6, 7), (6, 8), (0, 0)])?;
+    assert_eq!(gaps, vec![-2..=-1, 1..=5, 11..=12]);
+    assert_eq!(
+        metadata_gaps(i128::MIN, i128::MAX, vec![])?,
+        vec![i128::MIN..=i128::MAX]
+    );
+    assert_eq!(
+        metadata_gaps(i128::MIN, i128::MAX, vec![(i128::MIN, -1), (1, i128::MAX)])?,
+        vec![0..=0],
+    );
+    let alternating: Vec<_> = (1..64).step_by(2).map(|t| (t, t)).collect();
+    assert_eq!(
+        metadata_gaps(0, 63, alternating.clone())?.len(),
+        MAX_FOOTAGE_WINDOW_GAPS
+    );
+    assert!(matches!(
+        metadata_gaps(0, 64, alternating),
+        Err(FootageQueryError::OverBudget)
     ));
     Ok(())
 }
@@ -649,6 +853,151 @@ fn final_admission_cancellation_discards_the_page_without_mutation() -> TestResu
         ));
         assert_eq!(bytes(&root)?, before);
     }
+    Ok(())
+}
+
+fn seed_tutk_import(
+    deployment: &mut ReferenceDeployment,
+    context: &ReplayCx,
+    sensor: &str,
+    stream: &str,
+    frames: u32,
+) -> TestResult<crate::ingest::tutk::AcquisitionSeal> {
+    use crate::ingest::tutk::{AudioPolicy, TutkIngest, TutkIngestConfig, TutkIngestLimits};
+    use fss_tutk::session::{AssembledFrame, SessionConfig, SessionEvent};
+
+    let mut ing = TutkIngest::new(TutkIngestConfig {
+        session: SessionConfig {
+            uid: "SIMCAMSIMCAMSIMCAM11".to_owned(),
+            enr: "sim-enr-16byte!!".to_owned(),
+            mac: "00AA11BB22CC".to_owned(),
+            audio: false,
+            psk_truncated: false,
+            seed: 77,
+            entropy: None,
+            known_tuples: vec![("HL_CAM4".to_owned(), "4.52.17.26".to_owned())],
+        },
+        sensor_id: SensorId::parse(sensor)?,
+        stream_id: StreamId::parse(stream)?,
+        site_lineage: SITE.to_owned(),
+        audio: AudioPolicy::Disabled,
+        limits: TutkIngestLimits::default(),
+        known_tuples: vec![("HL_CAM4".to_owned(), "4.52.17.26".to_owned())],
+    })?;
+    ing.handle_event(
+        SessionEvent::KAuthComplete {
+            camera_info: r#"{"connectionRes":"1"}"#.to_owned(),
+        },
+        1_000,
+    );
+    ing.handle_event(
+        SessionEvent::StreamStarted {
+            payload: b"k10011".to_vec(),
+        },
+        1_100,
+    );
+    for i in 0..frames {
+        let mut au = vec![0x00, 0x00, 0x00, 0x01, if i == 0 { 0x65 } else { 0x41 }];
+        au.extend((0..24 + i as usize).map(|b| (b * 5 + i as usize) as u8));
+        ing.handle_event(
+            SessionEvent::Frame(AssembledFrame {
+                channel: 0x05,
+                frame_no: i,
+                au,
+                info: None,
+                first_recv_ns: 3_000_000_000 + u64::from(i) * 33_333_333,
+                last_recv_ns: 3_000_001_000 + u64::from(i) * 33_333_333,
+                packets: 1,
+                gap_before: false,
+            }),
+            3_000_001_000 + u64::from(i) * 33_333_333,
+        );
+    }
+    Ok(ing.seal_acquisition(deployment, "HL_CAM4/4.52.17.26", context)?)
+}
+
+#[test]
+fn tutk_and_file_imports_coexist_in_unified_footage_index_with_zero_other_adapters() -> TestResult {
+    let (root, file_receipt) = fixture("tutk-unified")?;
+    let context = cx(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    let tutk_seal = seed_tutk_import(
+        &mut deployment,
+        &context,
+        "sensor:tutk-front-porch",
+        "stream:tutk-main",
+        4,
+    )?;
+    drop(deployment);
+
+    let report = crate::doctor::inspect_deployment(&root);
+    assert_eq!(report.verdict, crate::doctor::DoctorVerdict::Healthy);
+
+    let mut req = request()?;
+    req.max_entries = 32;
+    let all = query(&root, &req)?;
+    assert_eq!(all.other_adapter_imports, 0);
+    assert_eq!(all.scanned_capsules, file_receipt.capsule_count + 4);
+    assert_eq!(all.matched_capsules, file_receipt.capsule_count + 4);
+
+    let file_rows: Vec<_> = all
+        .rows
+        .iter()
+        .filter(|r| r.adapter_id == crate::ingest::ADP_FILE_ROW_ID)
+        .collect();
+    let tutk_rows: Vec<_> = all
+        .rows
+        .iter()
+        .filter(|r| r.adapter_id == crate::ingest::tutk::ADAPTER)
+        .collect();
+    assert_eq!(file_rows.len(), file_receipt.capsule_count);
+    assert_eq!(tutk_rows.len(), 4);
+    assert!(file_rows.iter().all(|r| r.adapter_family() == "file"));
+    assert!(tutk_rows.iter().all(|r| {
+        r.adapter_family() == crate::ingest::tutk::ADAPTER_FAMILY
+            && r.adapter_generation == "HL_CAM4/4.52.17.26"
+            && r.import_identity == tutk_seal.import_identity
+            && r.import_root == tutk_seal.import_root
+            && r.manifest_digest == tutk_seal.manifest_digest
+            && r.declared_origin_digest.is_none()
+            && r.capsule.sensor_id.as_str() == "sensor:tutk-front-porch"
+            && r.capsule.stream_id.as_str() == "stream:tutk-main"
+    }));
+    assert!(all.epistemic().propositions.iter().any(|p| {
+        p.id == "claim:footage:record-selection"
+            && p.statement
+                .contains("Other-adapter completed imports outside this scope: 0.")
+    }));
+
+    // Filter down to only the TUTK sensor.
+    req.filter.sensor = Some(SensorId::parse("sensor:tutk-front-porch")?);
+    let filtered = query(&root, &req)?;
+    assert_eq!(filtered.matched_capsules, 4);
+    assert!(
+        filtered
+            .rows
+            .iter()
+            .all(|r| r.adapter_id == crate::ingest::tutk::ADAPTER)
+    );
+
+    // Deletion cleanly removes the TUTK import from footage queries.
+    let context = cx(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    let plan = plan_deletion(&deployment, tutk_seal.import_identity, &context)?;
+    assert!(plan.blockers.is_empty());
+    let digest = plan.digest()?;
+    let approval = approval_digest(digest, SITE, "operator:footage-query")?;
+    commit_deletion(
+        &mut deployment,
+        digest,
+        approval,
+        "operator:footage-query",
+        &context,
+    )?;
+    drop(deployment);
+    let after_delete = query(&root, &req)?;
+    assert_eq!(after_delete.matched_capsules, 0);
+    assert_eq!(after_delete.other_adapter_imports, 0);
     Ok(())
 }
 

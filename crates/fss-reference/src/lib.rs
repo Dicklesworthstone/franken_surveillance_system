@@ -10,7 +10,9 @@ pub mod activity;
 /// Independent original-frame replay of retained native activity computations; cognition only.
 pub mod activity_replay;
 mod adapter_aosu;
-/// Exact-tuple compatibility claims, expiry, drift detection, quarantine, and safe standards alternatives (`DOC-028` / `fss-x4a.5.28`).
+/// Exact-tuple compatibility claims, expiry, drift detection, quarantine, safe standards
+/// alternatives (`DOC-028` / `fss-x4a.5.28`), and live exact-tuple compatibility registry
+/// (`SCHEMA-ADAPTER-CERT-001`, `INV-024`).
 pub mod adapter_compatibility;
 /// North Star Scenario `NS-4` (`fss-x4a.5.58.4`): exact-tuple firmware drift proof matrix, root-last bundle publisher, and standalone verifier.
 pub mod ns_4_exact_tuple_drift;
@@ -69,6 +71,8 @@ mod bundle;
 /// Full-camera screened, per-zone coverage proposals; no effect authority.
 pub mod calibrated_coverage;
 mod calibration;
+/// Calibration invalidators, cross-camera cascade, and two-phase atomic rollback (`FSS-091`).
+pub mod calibration_lifecycle;
 mod capture;
 mod clock;
 mod clock_sync;
@@ -115,12 +119,22 @@ mod hydration;
 /// Scalar image resize/color/normalize reference kernels (FSS-122).
 pub mod image_kernels;
 pub mod ingest;
+/// Static kernel dispatch planner and decision-path receipts (FSS-141).
+pub mod kernel_dispatch;
 /// Bounded, generation-pinned, pressure-aware live preview fan-out (FSS-057).
 pub mod live_preview_fanout;
 mod meaningful_delta;
 pub mod media_fixture;
+/// Non-destructive v1-to-v2 deployment upgrader, format detection, and equivalence receipts.
+pub mod migration;
 mod model;
 pub mod model_receipt;
+/// CPU thermal/pressure-aware model scheduler with hard floors and FSSMMS01 receipts (FSS-150).
+pub mod model_scheduler;
+/// Deterministic staged natural-language to `AgentQueryPlan` compiler (`DOC-033` / `INV-088`).
+pub mod nl_query_compiler;
+/// Production TLS 1.3 HMAC-signed webhooks, multi-channel relays (ntfy, Pushover, SMTP), and escalation policies.
+pub mod notify;
 /// Owner-scoped, read-only ONVIF Media1 negotiation into the native RTSP path.
 pub mod onvif;
 pub mod optimized_executor;
@@ -134,12 +148,18 @@ pub mod plan_obligation_graph;
 pub mod planned_scalar;
 mod policy;
 pub mod preprocess;
+/// Model preprocess/postprocess fusion laws and 0-ULP reference certification (FSS-143).
+pub mod preprocess_fusion;
 /// Fused model preprocessing and dense-head postprocessing laws (FSS-143).
 pub mod preprocess_postprocess_fusion;
+/// Privacy-mask reprojection with conservative uncertainty margins and fail-closed drift redaction (`FSS-092`).
+pub mod privacy_mask_reprojection;
 pub mod reference_deployment;
 /// Retained screened movie derivatives and exact local reviewer access/revocation.
 pub mod review_media;
 pub mod rtsp;
+/// Native, scoped S3-compatible multipart writes to explicitly approved local endpoints.
+pub mod s3_upload;
 pub mod scalar_executor;
 /// Bounded sans-I/O site manifest and probe-receipt onboarding contracts.
 pub mod site;
@@ -209,6 +229,9 @@ pub use adapter_aosu::{
     ADP_AOSU_MAX_BANDWIDTH_BYTES_PER_SEC, ADP_AOSU_MAX_BUFFER_FRAMES, ADP_AOSU_PROMOTION_GATE,
     ADP_AOSU_PROTOCOL_PROFILE, ADP_AOSU_REQUEST_TIMEOUT_NS, ADP_AOSU_ROW_ID, ADP_AOSU_RUNTIME_ID,
     ADP_AOSU_SURFACE, ADP_AOSU_TIER, adapter_identity as adp_aosu_adapter_identity,
+};
+pub use adapter_compatibility::{
+    AdapterCompatibilityRegistry, MAX_ADAPTER_COMPAT_REGISTRY_ENTRIES, MAX_ADAPTER_COMPAT_SEEN_IDS,
 };
 pub use adapter_dji_flip::{
     ADP_DJI_FLIP_CAPABILITIES, ADP_DJI_FLIP_CURRENT_STATE, ADP_DJI_FLIP_GENERATION,
@@ -314,9 +337,11 @@ pub use doctor::{
     DoctorSeverity, DoctorValue, DoctorVerdict, inspect_deployment, inspect_deployment_with,
 };
 pub use durable_effect::{
-    DurableEffectError, DurableEffectJournal, EFFECT_TRANSITION_RECORD_KIND,
-    EFFECT_TRANSITION_V2_RECORD_KIND, EFFECT_TRANSITION_V3_RECORD_KIND, EffectJournalInspection,
-    EffectJournalStatus, IndeterminateOperationInfo, LedgeredObligation, ObligationCounts,
+    DurableEffectError, DurableEffectJournal, EFFECT_CUSTODY_BINDING_RECORD_KIND,
+    EFFECT_TRANSITION_RECORD_KIND, EFFECT_TRANSITION_V2_RECORD_KIND,
+    EFFECT_TRANSITION_V3_RECORD_KIND, EffectJournalCustodyBinding, EffectJournalInspection,
+    EffectJournalStatus, IndeterminateOperationInfo, LedgeredObligation,
+    MAX_EFFECT_CUSTODY_BINDING_BYTES, NATIVE_NOTIFICATION_CUSTODY_NAMESPACE, ObligationCounts,
     ObligationLedgerState, PendingLedgerObligation, RESTART_RECONCILIATION_PENDING_OBSERVATION,
 };
 pub use encoded_fixture::{

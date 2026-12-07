@@ -448,6 +448,7 @@ impl<'a> Staged<'a> {
 
     /// Revalidate, append once, retain and read back one switch record.
     /// Any failure after append may be indeterminate; never retry this stage.
+    #[allow(clippy::result_large_err)]
     pub fn commit(
         mut self,
         mut switch: PinRetainedEffectJournal,

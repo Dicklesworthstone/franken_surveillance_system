@@ -505,12 +505,12 @@ impl SpoolIo for CountingSpoolIo {
         HostSpoolIo.sync_file(file)
     }
     fn open_read(&self, path: &Path) -> io::Result<File> {
-        *self
+        let mut reads = self
             .reads
             .lock()
-            .map_err(|_| io::Error::other("counting spool io mutex poisoned"))?
-            .entry(path.to_path_buf())
-            .or_insert(0) += 1;
+            .map_err(|_| io::Error::other("counting spool io mutex poisoned"))?;
+        *reads.entry(path.to_path_buf()).or_insert(0) += 1;
+        drop(reads);
         HostSpoolIo.open_read(path)
     }
     fn read_bounded(&self, file: &mut File, limit: u64) -> io::Result<Vec<u8>> {

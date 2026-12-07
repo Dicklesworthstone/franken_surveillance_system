@@ -457,6 +457,7 @@ fn serve(listener: &TcpListener, codec: Codec, camera: Camera) -> Test {
             Err(error) => return Err(error.into()),
         }
     };
+    peer.set_nonblocking(false)?;
     peer.set_read_timeout(Some(Duration::from_secs(15)))?;
     peer.set_write_timeout(Some(Duration::from_secs(15)))?;
     peer.set_nodelay(true)?;

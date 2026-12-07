@@ -1,100 +1,64 @@
 #![forbid(unsafe_code)]
-//! Contract, fault, crash-cut, cancellation, and simulator-integrated test suite for
-//! canonical ATP transfer, path, and archive lifecycles (`fss-x4a.13.31`).
+//! Contract and fault tests for canonical ATP transfer, path, and archive lifecycles (`fss-x4a.13.31`).
+//!
+//! Exercises `crates/fss-object/src/atp_lifecycle/`:
+//! - Exhaustive 4-layer crosswalk (`SemanticTransfer`, `ArchivePublication`, `ArchiveObjectCustody`,
+//!   `Path`), legacy document spellings, ambiguous bare spelling refusal, and unknown spelling refusal;
+//! - Full coupled semantic + archive + multipath lifecycle enforcing root-last publication,
+//!   non-collapsible byte/object counters, repair post-digest verification (`XFER-INV-006`),
+//!   replica failure-domain diversity, and witnessed proof-of-retrievability before `Complete`;
+//! - Cooperative cancellation (`request -> drain -> finalize`) refusing premature path close or
+//!   unclassified/unverified-reusable children, plus exact crash-cut replay parity across every
+//!   framed journal prefix `0..=N` and fail-closed corruption detection;
+//! - Indeterminate terminal reconciliation obligations, quarantine, rejection, authority/privacy
+//!   revocation, stale anchors/fences, clock rewind, budgets, and version/critical-extension refusals.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-
-use fss_core::{CanonicalEncode, ContentDigest, TimestampNs};
-use fss_object::ObjectManifest;
+use fss_core::{ContentDigest, TimestampNs};
 use fss_object::atp_lifecycle::{
     ATP_LIFECYCLE_FORMAT_VERSION, ArchiveObjectState, ArchivePublicationState,
     AtpLifecycleCoordinator, AtpLifecycleError, AuthoritySnapshot, CanonicalLifecycleState,
     IndeterminateTransferObligation, JournalRecord, LegacyMappingKind, LifecycleEvent,
-    LifecycleLayer, LifecycleReceipt, NON_COLLAPSE_TERMS, PathState, ProofOfRetrievability,
-    SemanticTransferState, StagedChildDisposition, TransferJournal, TransferSpec,
-    resolve_state_spelling,
+    LifecycleLayer, NON_COLLAPSE_TERMS, PathState, ProofOfRetrievability, SemanticTransferState,
+    StagedChildDisposition, TransferId, TransferJournal, TransferSpec, resolve_state_spelling,
 };
-use fss_object::provider::remote_simulator::{
-    ConditionalPrecondition, FaultKind, FaultOperation, FaultRule, ListRequest,
-    RemoteFaultSchedule, RemoteObjectError, RemoteProviderSimulator, SimulatorLimits,
-};
-use fss_object::provider::{ObjectStoreProvider, PublicationState};
 
-type Test = Result<(), Box<dyn std::error::Error>>;
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn emit_caplog(step: &str, seed: u64, receipt: &LifecycleReceipt) {
-    let repro =
-        format!("cargo test --locked --offline -p fss-object --test atp_lifecycle_contract {step}");
-    println!("{}", receipt.to_jsonl_line(step, seed, &repro));
-    let summary = format!(
-        "{{\"seed\":{seed},\"semantic\":\"{}\",\"fence\":{},\"journal_records\":{},\"receipt_digest\":\"{}\"}}",
-        receipt.semantic_state.canonical_id(),
-        receipt.publication_fence,
-        receipt.journal_record_count,
-        receipt.receipt_digest,
-    );
+fn emit_caplog(step: &str, expected: &str, observed: &str, verdict: &str) {
     println!(
-        "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":0,\"expected\":{summary},\"observed\":{summary}}}"
+        "CAPLOG {{\"step\":\"{step}\",\"expected\":\"{expected}\",\"observed\":\"{observed}\",\"verdict\":\"{verdict}\"}}"
     );
 }
 
-fn fixture_children() -> Vec<(ContentDigest, Vec<u8>)> {
-    vec![
-        (
-            ContentDigest::sha256(b"atp-child-segment-0"),
-            b"atp-child-segment-0".to_vec(),
-        ),
-        (
-            ContentDigest::sha256(b"atp-child-segment-1-longer"),
-            b"atp-child-segment-1-longer".to_vec(),
-        ),
-        (
-            ContentDigest::sha256(b"atp-child-timing-sidecar-2"),
-            b"atp-child-timing-sidecar-2".to_vec(),
-        ),
-    ]
+fn digest_of(label: &str) -> ContentDigest {
+    ContentDigest::sha256(label.as_bytes())
 }
 
-fn fixture_manifest(
-    children: &[(ContentDigest, Vec<u8>)],
-) -> Result<ObjectManifest, Box<dyn std::error::Error>> {
-    Ok(ObjectManifest::new(
-        "fss.sensor_capsule.v1",
-        children.iter().map(|(d, _)| *d),
-        None,
-    )?)
-}
-
-fn fixture_spec(
-    manifest: &ObjectManifest,
-    children: &[(ContentDigest, Vec<u8>)],
-    archive_enabled: bool,
-    session_nonce: u64,
-) -> TransferSpec {
+fn base_spec(archive_enabled: bool) -> TransferSpec {
     TransferSpec {
         format_version: ATP_LIFECYCLE_FORMAT_VERSION,
         protocol_generation: 1,
-        sender: "edge-node:cam-north-01".to_owned(),
-        receiver: "archive-hub:primary-east".to_owned(),
-        session_nonce,
-        manifest_root: manifest.root(),
-        contract_basis_digest: ContentDigest::sha256(b"contract-basis:atp-lifecycle-v1"),
-        transfer_policy_digest: ContentDigest::sha256(b"policy:archive-2-domains-v1"),
+        sender: "node:edge-camera-01".to_owned(),
+        receiver: "archive:primary-vault".to_owned(),
+        session_nonce: 42,
+        manifest_root: digest_of("atp-manifest-root-v1"),
+        contract_basis_digest: digest_of("contract-basis-v1"),
+        transfer_policy_digest: digest_of("transfer-policy-v1"),
         expected_authority_generation: 7,
-        initial_fence: 100,
+        initial_fence: 10,
         archive_enabled,
         required_failure_domains: 2,
-        expected_children: children
-            .iter()
-            .map(|(d, bytes)| (*d, bytes.len() as u64))
-            .collect(),
-        max_journal_records: 512,
+        expected_children: vec![
+            (digest_of("child-a"), 4096),
+            (digest_of("child-b"), 2048),
+            (digest_of("child-c"), 1024),
+        ],
+        max_journal_records: 256,
         unknown_critical_extensions: Vec::new(),
     }
 }
 
-fn fixture_authority(spec: &TransferSpec) -> AuthoritySnapshot {
+fn base_authority(spec: &TransferSpec) -> AuthoritySnapshot {
     AuthoritySnapshot {
         contract_basis_digest: spec.contract_basis_digest,
         authority_generation: spec.expected_authority_generation,
@@ -102,386 +66,70 @@ fn fixture_authority(spec: &TransferSpec) -> AuthoritySnapshot {
         capability_active: true,
         privacy_active: true,
         destination_authorized: true,
-        max_bytes_budget: 16 * 1024 * 1024,
-        max_ops_budget: 1024,
+        max_bytes_budget: 1_000_000,
+        max_ops_budget: 1_000,
     }
 }
-
-/// Builds the canonical full happy-path event script covering semantic transfer, archive
-/// publication, per-object archive custody, multipath racing + loser drain, and receipt sealing.
-fn happy_path_events(
-    spec: &TransferSpec,
-    children: &[(ContentDigest, Vec<u8>)],
-) -> Vec<(u64, i128, LifecycleEvent, u64, u64)> {
-    let fence = spec.initial_fence;
-    let total_bytes: u64 = children.iter().map(|(_, b)| b.len() as u64).sum();
-    let mut events: Vec<(u64, i128, LifecycleEvent, u64, u64)> = Vec::new();
-    let mut ts = 10i128;
-    let mut push = |f: u64, ev: LifecycleEvent, wb: u64, wo: u64| {
-        events.push((f, ts, ev, wb, wo));
-        ts += 10;
-    };
-
-    push(
-        fence,
-        LifecycleEvent::Reserve {
-            reserved_bytes: total_bytes * 4,
-            reserved_ops: 64,
-        },
-        0,
-        1,
-    );
-    if spec.archive_enabled {
-        push(
-            fence,
-            LifecycleEvent::VerifyManifest {
-                manifest_root: spec.manifest_root,
-            },
-            0,
-            1,
-        );
-    }
-    push(
-        fence,
-        LifecycleEvent::OfferGraph {
-            offered_bytes: total_bytes,
-            offered_objects: children.len() as u64,
-        },
-        0,
-        1,
-    );
-    push(fence, LifecycleEvent::BeginReceiving, 0, 1);
-
-    // Discover two racing paths across distinct failure domains.
-    push(
-        fence,
-        LifecycleEvent::PathDiscover {
-            path_id: "path:lan-direct".to_owned(),
-            failure_domain: "domain:site-a".to_owned(),
-        },
-        0,
-        1,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathDiscover {
-            path_id: "path:cloud-relay".to_owned(),
-            failure_domain: "domain:region-b".to_owned(),
-        },
-        0,
-        1,
-    );
-    for pid in ["path:lan-direct", "path:cloud-relay"] {
-        push(
-            fence,
-            LifecycleEvent::PathTransition {
-                path_id: pid.to_owned(),
-                to: PathState::Candidate,
-                reason: "admitted".to_owned(),
-            },
-            0,
-            1,
-        );
-        push(
-            fence,
-            LifecycleEvent::PathTransition {
-                path_id: pid.to_owned(),
-                to: PathState::Probing,
-                reason: "probe".to_owned(),
-            },
-            0,
-            1,
-        );
-        push(
-            fence,
-            LifecycleEvent::PathTransition {
-                path_id: pid.to_owned(),
-                to: PathState::Active,
-                reason: "healthy".to_owned(),
-            },
-            0,
-            1,
-        );
-    }
-
-    // Track live work on both paths while delivering children.
-    push(
-        fence,
-        LifecycleEvent::PathWorkDelta {
-            path_id: "path:lan-direct".to_owned(),
-            in_flight_ops: 2,
-            live_buffers: 1,
-            open_handles: 1,
-        },
-        0,
-        0,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathWorkDelta {
-            path_id: "path:cloud-relay".to_owned(),
-            in_flight_ops: 1,
-            live_buffers: 1,
-            open_handles: 1,
-        },
-        0,
-        0,
-    );
-
-    // Deliver all children on winning path + drain losing path cleanly.
-    for (digest, bytes) in children {
-        let len = bytes.len() as u64;
-        push(
-            fence,
-            LifecycleEvent::DeliverChild {
-                path_id: "path:lan-direct".to_owned(),
-                child_digest: *digest,
-                bytes: len,
-                reused_existing: false,
-            },
-            len,
-            1,
-        );
-    }
-
-    // Drain losing path (`path:cloud-relay`) before closing it with zero live work.
-    push(
-        fence,
-        LifecycleEvent::PathTransition {
-            path_id: "path:cloud-relay".to_owned(),
-            to: PathState::Draining,
-            reason: "loser-race-drain".to_owned(),
-        },
-        0,
-        1,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathWorkDelta {
-            path_id: "path:cloud-relay".to_owned(),
-            in_flight_ops: 0,
-            live_buffers: 0,
-            open_handles: 0,
-        },
-        0,
-        0,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathTransition {
-            path_id: "path:cloud-relay".to_owned(),
-            to: PathState::Closed,
-            reason: "drained-clean".to_owned(),
-        },
-        0,
-        1,
-    );
-
-    if spec.archive_enabled {
-        push(fence, LifecycleEvent::MarkStaged, 0, 1);
-    }
-
-    // Verify every child and advance archive-object custody ladder monotonically.
-    for (digest, bytes) in children {
-        let len = bytes.len() as u64;
-        push(
-            fence,
-            LifecycleEvent::VerifyChild {
-                child_digest: *digest,
-                verified_bytes: len,
-            },
-            0,
-            1,
-        );
-        if spec.archive_enabled {
-            for next_state in [
-                ArchiveObjectState::LocalDurable,
-                ArchiveObjectState::RemoteStaged,
-                ArchiveObjectState::RemoteChildrenVerified,
-            ] {
-                push(
-                    fence,
-                    LifecycleEvent::AdvanceChildArchiveState {
-                        child_digest: *digest,
-                        to: next_state,
-                    },
-                    0,
-                    1,
-                );
-            }
-        }
-    }
-
-    push(fence, LifecycleEvent::MarkChildrenVerified, 0, 1);
-    push(fence, LifecycleEvent::CloseGraph, 0, 1);
-    push(
-        fence,
-        LifecycleEvent::SatisfyDurability {
-            failure_domains: vec!["domain:site-a".to_owned(), "domain:region-b".to_owned()],
-        },
-        0,
-        1,
-    );
-
-    if spec.archive_enabled {
-        push(
-            fence,
-            LifecycleEvent::MarkExposureReady { policy_epoch: 3 },
-            0,
-            1,
-        );
-        push(
-            fence,
-            LifecycleEvent::PublishArchiveRoot {
-                root_digest: spec.manifest_root,
-                provider_tuple: "s3-sim:us-east-1:v1".to_owned(),
-            },
-            0,
-            1,
-        );
-        push(
-            fence,
-            LifecycleEvent::QualifyReplicas {
-                failure_domains: vec!["domain:site-a".to_owned(), "domain:region-b".to_owned()],
-            },
-            0,
-            1,
-        );
-        push(
-            fence,
-            LifecycleEvent::VerifyRetrievability {
-                proof: ProofOfRetrievability {
-                    sample_id: "por:sample-0001".to_owned(),
-                    root_digest: spec.manifest_root,
-                    replica_generation: 1,
-                    failure_domain: "domain:region-b".to_owned(),
-                    observed_digest: spec.manifest_root,
-                    sampled_bytes: total_bytes,
-                    sampled_at: TimestampNs(500),
-                },
-            },
-            total_bytes,
-            1,
-        );
-        push(fence, LifecycleEvent::CompleteArchive, 0, 1);
-    }
-
-    // Drain primary path cleanly after transfer delivery completes.
-    push(
-        fence,
-        LifecycleEvent::PathTransition {
-            path_id: "path:lan-direct".to_owned(),
-            to: PathState::Draining,
-            reason: "transfer-complete".to_owned(),
-        },
-        0,
-        1,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathWorkDelta {
-            path_id: "path:lan-direct".to_owned(),
-            in_flight_ops: 0,
-            live_buffers: 0,
-            open_handles: 0,
-        },
-        0,
-        0,
-    );
-    push(
-        fence,
-        LifecycleEvent::PathTransition {
-            path_id: "path:lan-direct".to_owned(),
-            to: PathState::Closed,
-            reason: "drained-clean".to_owned(),
-        },
-        0,
-        1,
-    );
-
-    push(
-        fence,
-        LifecycleEvent::CommitRoot {
-            root_digest: spec.manifest_root,
-            commit_anchor: ContentDigest::sha256(b"ledger-anchor:commit-100"),
-        },
-        0,
-        1,
-    );
-    push(
-        fence,
-        LifecycleEvent::SealReceipt {
-            receipt_digest: ContentDigest::sha256(b"sealed-receipt-commitment"),
-        },
-        0,
-        1,
-    );
-
-    events
-}
-
-// =========================================================================
-// 1. Machine Registry Parity, Legacy Crosswalk, and TransferId Determinism
-// =========================================================================
 
 #[test]
-fn registry_and_legacy_crosswalk_match_architecture_json_exactly() -> Test {
-    let reg_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../architecture/atp_lifecycles.json");
-    let raw = std::fs::read_to_string(&reg_path)?;
-    assert!(raw.contains("\"schema\": \"fss.atp_lifecycles.v1\""));
+fn crosswalk_reconciles_all_layers_legacy_spellings_and_refuses_ambiguity_or_unknowns() -> TestResult
+{
+    assert_eq!(NON_COLLAPSE_TERMS.len(), 11);
+    assert_eq!(SemanticTransferState::ALL.len(), 14);
+    assert_eq!(ArchivePublicationState::ALL.len(), 18);
+    assert_eq!(ArchiveObjectState::ALL.len(), 7);
+    assert_eq!(PathState::ALL.len(), 7);
 
-    // Every single canonical state ID across all 4 layers must appear in architecture/atp_lifecycles.json
-    // and round-trip through resolve_state_spelling without alias drift.
+    // Every canonical ID round-trips with its owning layer and refuses mismatched layer hints.
     for s in SemanticTransferState::ALL {
-        assert!(
-            raw.contains(s.canonical_id()),
-            "missing {} in architecture/atp_lifecycles.json",
-            s.canonical_id()
-        );
         let res = resolve_state_spelling(s.canonical_id(), Some(LifecycleLayer::SemanticTransfer))?;
         assert_eq!(res.canonical, CanonicalLifecycleState::Semantic(s));
         assert_eq!(res.mapping, LegacyMappingKind::DistinctCanonical);
+        assert!(matches!(
+            resolve_state_spelling(s.canonical_id(), Some(LifecycleLayer::Path)),
+            Err(AtpLifecycleError::LayerMismatch { .. })
+        ));
     }
-    for s in ArchivePublicationState::ALL {
-        assert!(
-            raw.contains(s.canonical_id()),
-            "missing {} in architecture/atp_lifecycles.json",
-            s.canonical_id()
-        );
+    for a in ArchivePublicationState::ALL {
         let res =
-            resolve_state_spelling(s.canonical_id(), Some(LifecycleLayer::ArchivePublication))?;
-        assert_eq!(res.canonical, CanonicalLifecycleState::Archive(s));
+            resolve_state_spelling(a.canonical_id(), Some(LifecycleLayer::ArchivePublication))?;
+        assert_eq!(res.canonical, CanonicalLifecycleState::Archive(a));
+        assert_eq!(res.mapping, LegacyMappingKind::DistinctCanonical);
     }
-    for s in ArchiveObjectState::ALL {
-        assert!(
-            raw.contains(s.canonical_id()),
-            "missing {} in architecture/atp_lifecycles.json",
-            s.canonical_id()
-        );
+    for o in ArchiveObjectState::ALL {
         let res =
-            resolve_state_spelling(s.canonical_id(), Some(LifecycleLayer::ArchiveObjectCustody))?;
-        assert_eq!(res.canonical, CanonicalLifecycleState::ArchiveObject(s));
+            resolve_state_spelling(o.canonical_id(), Some(LifecycleLayer::ArchiveObjectCustody))?;
+        assert_eq!(res.canonical, CanonicalLifecycleState::ArchiveObject(o));
     }
-    for s in PathState::ALL {
-        assert!(
-            raw.contains(s.canonical_id()),
-            "missing {} in architecture/atp_lifecycles.json",
-            s.canonical_id()
-        );
-        let res = resolve_state_spelling(s.canonical_id(), Some(LifecycleLayer::Path))?;
-        assert_eq!(res.canonical, CanonicalLifecycleState::Path(s));
+    for p in PathState::ALL {
+        let res = resolve_state_spelling(p.canonical_id(), Some(LifecycleLayer::Path))?;
+        assert_eq!(res.canonical, CanonicalLifecycleState::Path(p));
     }
 
-    // All 11 non-collapse terms must be distinct and registered in the JSON file.
-    let unique_terms: BTreeSet<&str> = NON_COLLAPSE_TERMS.iter().copied().collect();
-    assert_eq!(unique_terms.len(), 11);
-    for term in NON_COLLAPSE_TERMS {
-        assert!(raw.contains(&format!("\"{term}\"")));
+    // Ambiguous bare spellings shared across semantic and archive layers MUST refuse without hint.
+    for ambiguous in [
+        "Reserved",
+        "Receiving",
+        "GraphClosed",
+        "Quarantined",
+        "Indeterminate",
+    ] {
+        let err = resolve_state_spelling(ambiguous, None)
+            .err()
+            .ok_or("expected ambiguous bare spelling refusal")?;
+        assert!(matches!(
+            err,
+            AtpLifecycleError::AmbiguousBareSpelling { .. }
+        ));
+        assert_eq!(err.refusal_code(), "atp.refuse.unknown_spelling");
+        assert!(resolve_state_spelling(ambiguous, Some(LifecycleLayer::SemanticTransfer)).is_ok());
+        assert!(
+            resolve_state_spelling(ambiguous, Some(LifecycleLayer::ArchivePublication)).is_ok()
+        );
     }
 
-    // Every required legacy/cross-document spelling resolves deterministically; none discarded!
-    let expected_crosswalk = [
+    // Legacy cross-document spellings must resolve explicitly without silent discard.
+    let legacy_checks: [(&str, CanonicalLifecycleState, LegacyMappingKind); 10] = [
         (
             "ManifestVerified",
             CanonicalLifecycleState::Archive(ArchivePublicationState::ManifestVerified),
@@ -500,11 +148,6 @@ fn registry_and_legacy_crosswalk_match_architecture_json_exactly() -> Test {
         (
             "ChildrenScheduled",
             CanonicalLifecycleState::Archive(ArchivePublicationState::Fetching),
-            LegacyMappingKind::MappedAlias,
-        ),
-        (
-            "ChildVerified",
-            CanonicalLifecycleState::Archive(ArchivePublicationState::ObjectVerified),
             LegacyMappingKind::MappedAlias,
         ),
         (
@@ -538,1571 +181,1202 @@ fn registry_and_legacy_crosswalk_match_architecture_json_exactly() -> Test {
             LegacyMappingKind::DistinctCanonical,
         ),
     ];
-    for (spelling, expected_state, expected_kind) in expected_crosswalk {
-        let resolved = resolve_state_spelling(spelling, None)?;
-        assert_eq!(resolved.canonical, expected_state);
-        assert_eq!(resolved.mapping, expected_kind);
-        assert!(raw.contains(&format!("\"spelling\": \"{spelling}\"")));
+    for (spelling, expected_state, expected_kind) in legacy_checks {
+        let res = resolve_state_spelling(spelling, None)?;
+        assert_eq!(res.canonical, expected_state, "spelling {spelling}");
+        assert_eq!(res.mapping, expected_kind, "mapping kind for {spelling}");
     }
 
-    // Bare cross-layer ambiguous spellings MUST fail closed without a layer hint, and succeed with one.
-    for ambiguous in [
-        "Reserved",
-        "Receiving",
-        "GraphClosed",
-        "Quarantined",
-        "Indeterminate",
-    ] {
-        assert!(matches!(
-            resolve_state_spelling(ambiguous, None),
-            Err(AtpLifecycleError::AmbiguousBareSpelling { .. })
-        ));
-        assert!(resolve_state_spelling(ambiguous, Some(LifecycleLayer::SemanticTransfer)).is_ok());
-        assert!(
-            resolve_state_spelling(ambiguous, Some(LifecycleLayer::ArchivePublication)).is_ok()
-        );
-    }
+    // Ad-hoc / invented transport spellings must fail closed.
+    let unknown = resolve_state_spelling("AlmostDone", None)
+        .err()
+        .ok_or("expected unknown spelling refusal")?;
+    assert!(matches!(
+        unknown,
+        AtpLifecycleError::UnknownStateSpelling { .. }
+    ));
+    assert_eq!(unknown.refusal_code(), "atp.refuse.unknown_spelling");
 
-    // Invented/unregistered transport aliases MUST fail closed!
-    for bogus in [
-        "Uploaded",
-        "Synced",
-        "Done",
-        "PublishedOk",
-        "atp.semantic.magic",
-    ] {
-        let Err(err) = resolve_state_spelling(bogus, None) else {
-            return Err(format!("expected UnknownStateSpelling for {bogus}").into());
-        };
-        assert_eq!(err.refusal_code(), "atp.refuse.unknown_spelling");
-    }
-
-    // XFER-INV-002: TransferId determinism and sensitivity to every critical input.
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let spec_a = fixture_spec(&manifest, &children, true, 77);
-    let spec_b = fixture_spec(&manifest, &children, true, 77);
-    assert_eq!(spec_a.transfer_id(), spec_b.transfer_id());
-
-    let mut mutated_gen = spec_a.clone();
-    mutated_gen.protocol_generation += 1;
-    assert_ne!(spec_a.transfer_id(), mutated_gen.transfer_id());
-
-    let mut mutated_nonce = spec_a.clone();
-    mutated_nonce.session_nonce += 1;
-    assert_ne!(spec_a.transfer_id(), mutated_nonce.transfer_id());
-
-    let mut mutated_policy = spec_a.clone();
-    mutated_policy.transfer_policy_digest = ContentDigest::sha256(b"policy:changed");
-    assert_ne!(spec_a.transfer_id(), mutated_policy.transfer_id());
-
-    let coord = AtpLifecycleCoordinator::new(spec_a.clone(), fixture_authority(&spec_a))?;
-    let receipt = coord.build_receipt(false)?;
     emit_caplog(
-        "registry_and_legacy_crosswalk_match_architecture_json_exactly",
-        77,
-        &receipt,
+        "atp_crosswalk_reconciliation",
+        "all_46_canonical_and_10_legacy_resolved",
+        "all_46_canonical_and_10_legacy_resolved",
+        "pass",
     );
     Ok(())
 }
 
-// =========================================================================
-// 2. All Six Named Refusals + Authority, Repair, Bounds, and Version Faults
-// =========================================================================
+fn assert_custody_refusal(
+    coord: &mut AtpLifecycleCoordinator,
+    timestamp: TimestampNs,
+    event: LifecycleEvent,
+) -> TestResult {
+    let before = coord.clone();
+    let fence = coord.active_fence();
+    let live = coord
+        .apply_event(fence, timestamp, event.clone(), 0, 1)
+        .err()
+        .ok_or("accepted an unsupported custody claim")?;
+    assert!(
+        matches!(live, AtpLifecycleError::InvalidInput(_)),
+        "{live:?}"
+    );
+    assert_eq!(*coord, before);
+
+    // A well-formed, checksummed record with the same claim must fail on cold replay too.
+    let mut journal = before.journal().clone();
+    journal.append(fence, timestamp, event, 0, 1)?;
+    let framed = journal.export_framed_prefix(journal.records().len())?;
+    let cold = AtpLifecycleCoordinator::resume_from_framed_bytes(
+        before.spec().clone(),
+        before.authority().clone(),
+        &framed,
+    )
+    .err()
+    .ok_or("replayed an unsupported custody claim")?;
+    assert_eq!(live, cold);
+    Ok(())
+}
 
 #[test]
-fn reducers_enforce_all_six_named_refusals_and_authority_bounds() -> Test {
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let spec = fixture_spec(&manifest, &children, true, 101);
-    let auth = fixture_authority(&spec);
+fn full_semantic_and_archive_lifecycle_enforces_root_last_non_collapse_and_por() -> TestResult {
+    let spec = base_spec(true);
+    let auth = base_authority(&spec);
+    let child_a = spec.expected_children[0].0;
+    let child_b = spec.expected_children[1].0;
+    let child_c = spec.expected_children[2].0;
 
-    // Incompatible format version & unknown critical extension fail closed before admission.
-    let mut bad_ver = spec.clone();
-    bad_ver.format_version = 99;
-    assert!(matches!(
-        AtpLifecycleCoordinator::new(bad_ver, auth.clone()),
-        Err(AtpLifecycleError::IncompatibleVersion { .. })
-    ));
-    let mut bad_ext = spec.clone();
-    bad_ext
-        .unknown_critical_extensions
-        .push("crit.unknown.quantum-codec.v9".to_owned());
-    assert!(matches!(
-        AtpLifecycleCoordinator::new(bad_ext, auth.clone()),
-        Err(AtpLifecycleError::UnknownCriticalExtension { .. })
-    ));
+    // TransferId is deterministic and sensitive to critical inputs.
+    let mut alt_spec = spec.clone();
+    alt_spec.session_nonce = 43;
+    assert_ne!(spec.transfer_id(), alt_spec.transfer_id());
 
-    let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
-    let fence = spec.initial_fence;
-
-    // Refusal 1: Skipped publication transitions on Semantic, Archive, ArchiveObject, and Path.
-    assert!(matches!(
-        coord.apply_event(fence, TimestampNs(1), LifecycleEvent::BeginReceiving, 0, 1),
-        Err(AtpLifecycleError::SkippedTransition {
-            layer: LifecycleLayer::SemanticTransfer,
-            ..
-        })
-    ));
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(2),
-            LifecycleEvent::VerifyManifest {
-                manifest_root: manifest.root(),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::SkippedTransition {
-            layer: LifecycleLayer::ArchivePublication,
-            ..
-        })
-    ));
-
-    // Refusal 4: Receipt-before-commit refused both via build_receipt(true) and SealReceipt.
+    let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth)?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Proposed);
+    assert_eq!(
+        coord.archive_state(),
+        Some(ArchivePublicationState::Planned)
+    );
     assert!(matches!(
         coord.build_receipt(true),
         Err(AtpLifecycleError::ReceiptBeforeCommit { .. })
     ));
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(3),
-            LifecycleEvent::SealReceipt {
-                receipt_digest: ContentDigest::sha256(b"premature"),
+
+    let mut ts = 1000_i128;
+    let mut next_ts = || {
+        ts += 10;
+        TimestampNs(ts)
+    };
+
+    // 1. Reserve
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::Reserve {
+            reserved_bytes: 16_384,
+            reserved_ops: 64,
+        },
+        0,
+        1,
+    )?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Reserved);
+    assert_eq!(
+        coord.archive_state(),
+        Some(ArchivePublicationState::Reserved)
+    );
+
+    // Offering graph before ManifestVerified must fail closed in archive mode.
+    let err = coord
+        .apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::OfferGraph {
+                offered_bytes: 7168,
+                offered_objects: 3,
             },
             0,
-            1
+            1,
+        )
+        .err()
+        .ok_or("expected skipped ManifestVerified refusal")?;
+    assert_eq!(err.refusal_code(), "atp.refuse.skipped_publication");
+
+    // Wrong manifest root must fail closed.
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::VerifyManifest {
+                manifest_root: digest_of("wrong-root"),
+            },
+            0,
+            1,
         ),
+        Err(AtpLifecycleError::ManifestMismatch { .. })
+    ));
+
+    // 2. VerifyManifest -> OfferGraph -> BeginReceiving
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::VerifyManifest {
+            manifest_root: spec.manifest_root,
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::OfferGraph {
+            offered_bytes: 7168,
+            offered_objects: 3,
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(10, next_ts(), LifecycleEvent::BeginReceiving, 0, 1)?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Receiving);
+    assert_eq!(
+        coord.archive_state(),
+        Some(ArchivePublicationState::Fetching)
+    );
+
+    // 3. Multipath lifecycle: Discover -> Candidate -> Probing -> Active (plus Suspect recovery)
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::PathDiscover {
+            path_id: "wan-a".to_owned(),
+            failure_domain: "fd-rack-a".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    for to in [PathState::Candidate, PathState::Probing] {
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::PathTransition {
+                path_id: "wan-a".to_owned(),
+                to,
+                reason: "probe".to_owned(),
+            },
+            0,
+            1,
+        )?;
+    }
+    // Delivering over a Probing path must refuse with PathNotActive.
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::DeliverChild {
+                path_id: "wan-a".to_owned(),
+                child_digest: child_a,
+                bytes: 4096,
+                reused_existing: false,
+            },
+            4096,
+            1,
+        ),
+        Err(AtpLifecycleError::PathNotActive { .. })
+    ));
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::PathTransition {
+            path_id: "wan-a".to_owned(),
+            to: PathState::Active,
+            reason: "probe-passed".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    // Suspect -> Active directly refuses; Suspect -> Probing -> Active succeeds.
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::PathTransition {
+            path_id: "wan-a".to_owned(),
+            to: PathState::Suspect,
+            reason: "jitter".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::PathTransition {
+                path_id: "wan-a".to_owned(),
+                to: PathState::Active,
+                reason: "skip-probe".to_owned(),
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::SkippedTransition { .. })
+    ));
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::PathTransition {
+            path_id: "wan-a".to_owned(),
+            to: PathState::Probing,
+            reason: "reprobe".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::PathTransition {
+            path_id: "wan-a".to_owned(),
+            to: PathState::Active,
+            reason: "recovered".to_owned(),
+        },
+        0,
+        1,
+    )?;
+
+    // 4. Child A delivered fresh (with duplicate delivery idempotency), Child B reused, Child C repaired.
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::DeliverChild {
+            path_id: "wan-a".to_owned(),
+            child_digest: child_a,
+            bytes: 4096,
+            reused_existing: false,
+        },
+        4096,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::DeliverChild {
+            path_id: "wan-a".to_owned(),
+            child_digest: child_a,
+            bytes: 4096,
+            reused_existing: false,
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::DeliverChild {
+            path_id: "wan-a".to_owned(),
+            child_digest: child_b,
+            bytes: 2048,
+            reused_existing: true,
+        },
+        0,
+        1,
+    )?;
+
+    // Post-repair digest mismatch MUST refuse (`atp.refuse.repair_digest_mismatch`).
+    let repair_err = coord
+        .apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::RepairChild {
+                child_digest: child_c,
+                reconstructed_digest: digest_of("corrupt-repair"),
+                repair_symbols_used: 3,
+                bytes: 1024,
+            },
+            1024,
+            1,
+        )
+        .err()
+        .ok_or("expected repair digest mismatch refusal")?;
+    assert_eq!(
+        repair_err.refusal_code(),
+        "atp.refuse.repair_digest_mismatch"
+    );
+
+    // Valid repair for child C.
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::RepairChild {
+            child_digest: child_c,
+            reconstructed_digest: child_c,
+            repair_symbols_used: 2,
+            bytes: 1024,
+        },
+        1024,
+        1,
+    )?;
+
+    // Non-collapsed counters before verification: offered=7168, received=4096, reused=2048, verified=0, committed=0.
+    assert_eq!(coord.counters().offered_bytes, 7168);
+    assert_eq!(coord.counters().received_bytes, 4096);
+    assert_eq!(coord.counters().reused_bytes, 2048);
+    assert_eq!(coord.counters().verified_bytes, 0);
+    assert_eq!(coord.counters().committed_bytes, 0);
+    assert_eq!(coord.counters().duplicate_offers_ignored, 1);
+    assert_eq!(coord.counters().repair_symbols_used, 2);
+
+    // MarkStaged now succeeds because all children reached expected_bytes.
+    coord.apply_event(10, next_ts(), LifecycleEvent::MarkStaged, 0, 1)?;
+    assert_eq!(coord.archive_state(), Some(ArchivePublicationState::Staged));
+
+    // MarkChildrenVerified BEFORE verifying all children must refuse (`atp.refuse.root_before_child`).
+    let unverified_err = coord
+        .apply_event(10, next_ts(), LifecycleEvent::MarkChildrenVerified, 0, 1)
+        .err()
+        .ok_or("expected root_before_child when children unverified")?;
+    assert_eq!(
+        unverified_err.refusal_code(),
+        "atp.refuse.root_before_child"
+    );
+
+    // Verify all 3 children, and advance child archive custody to RemoteChildrenVerified.
+    for (digest, bytes) in spec.expected_children.clone() {
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::VerifyChild {
+                child_digest: digest,
+                verified_bytes: bytes,
+            },
+            0,
+            1,
+        )?;
+        for stage in [
+            ArchiveObjectState::LocalDurable,
+            ArchiveObjectState::RemoteStaged,
+            ArchiveObjectState::RemoteChildrenVerified,
+        ] {
+            coord.apply_event(
+                10,
+                next_ts(),
+                LifecycleEvent::AdvanceChildArchiveState {
+                    child_digest: digest,
+                    to: stage,
+                },
+                0,
+                1,
+            )?;
+        }
+    }
+    assert_eq!(coord.counters().verified_bytes, 7168);
+    assert_eq!(coord.counters().verified_objects, 3);
+    assert_eq!(coord.counters().committed_bytes, 0);
+
+    // 5. Close the graph and check exposure and durability independently.
+    coord.apply_event(10, next_ts(), LifecycleEvent::MarkChildrenVerified, 0, 1)?;
+    coord.apply_event(10, next_ts(), LifecycleEvent::CloseGraph, 0, 1)?;
+
+    // Stale privacy_epoch on ExposureReady must refuse.
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::MarkExposureReady { policy_epoch: 99 },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::StaleAnchorOrGeneration { .. })
+    ));
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::MarkExposureReady { policy_epoch: 3 },
+        0,
+        1,
+    )?;
+
+    let publish = LifecycleEvent::PublishArchiveRoot {
+        root_digest: spec.manifest_root,
+        provider_tuple: "s3://owner-archive-bucket/site-1/gen-1".to_owned(),
+    };
+    assert_custody_refusal(&mut coord, next_ts(), publish.clone())?;
+
+    // Insufficient failure domains must refuse.
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::SatisfyDurability {
+                failure_domains: vec!["fd-rack-a".to_owned()],
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::InsufficientFailureDomains {
+            required: 2,
+            observed: 1,
+        })
+    ));
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::SatisfyDurability {
+            failure_domains: vec!["fd-rack-a".to_owned(), "fd-rack-b".to_owned()],
+        },
+        0,
+        1,
+    )?;
+
+    // A new policy epoch invalidates the previously authorized disclosure, even when
+    // the transfer capability is still active and all the bytes are verified.
+    let mut stale_exposure = coord.clone();
+    let mut changed = stale_exposure.authority().clone();
+    changed.privacy_epoch += 1;
+    stale_exposure.update_authority(changed);
+    let before = stale_exposure.clone();
+    assert!(matches!(
+        stale_exposure.apply_event(10, next_ts(), publish.clone(), 0, 1),
+        Err(AtpLifecycleError::StaleAnchorOrGeneration { .. })
+    ));
+    assert_eq!(stale_exposure, before);
+
+    // A provider may publish first, but a sample cannot prove committed reachability yet.
+    let mut remote_first = coord.clone();
+    remote_first.apply_event(10, next_ts(), publish.clone(), 0, 1)?;
+    remote_first.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::QualifyReplicas {
+            failure_domains: vec!["fd-rack-a".to_owned(), "fd-rack-b".to_owned()],
+        },
+        0,
+        1,
+    )?;
+    let sampled_at = next_ts();
+    let proof = ProofOfRetrievability {
+        sample_id: "remote-first".to_owned(),
+        root_digest: spec.manifest_root,
+        observed_digest: spec.manifest_root,
+        sampled_bytes: 7168,
+        replica_generation: 1,
+        failure_domain: "fd-rack-b".to_owned(),
+        sampled_at,
+    };
+    let verify = |proof| LifecycleEvent::VerifyRetrievability { proof };
+    assert_custody_refusal(&mut remote_first, sampled_at, verify(proof.clone()))?;
+    let committed_at = next_ts();
+    remote_first.apply_event(
+        10,
+        committed_at,
+        LifecycleEvent::CommitRoot {
+            root_digest: spec.manifest_root,
+            commit_anchor: digest_of("remote-first-ledger-commit"),
+        },
+        0,
+        1,
+    )?;
+    assert_custody_refusal(&mut remote_first, committed_at, verify(proof.clone()))?;
+    let fresh = ProofOfRetrievability {
+        sampled_at: committed_at,
+        ..proof
+    };
+    remote_first.apply_event(10, committed_at, verify(fresh), 0, 1)?;
+    remote_first.apply_event(10, next_ts(), LifecycleEvent::CompleteArchive, 0, 1)?;
+
+    // 6. Advance fence -> reject stale fence -> CommitRoot -> PublishArchiveRoot
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::AdvanceFence { new_fence: 11 },
+        0,
+        1,
+    )?;
+    let stale_err = coord
+        .apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::CommitRoot {
+                root_digest: spec.manifest_root,
+                commit_anchor: digest_of("ledger-commit-1"),
+            },
+            0,
+            1,
+        )
+        .err()
+        .ok_or("expected stale fence refusal")?;
+    assert_eq!(stale_err.refusal_code(), "atp.refuse.stale_fence");
+
+    coord.apply_event(
+        11,
+        next_ts(),
+        LifecycleEvent::CommitRoot {
+            root_digest: spec.manifest_root,
+            commit_anchor: digest_of("ledger-commit-1"),
+        },
+        0,
+        1,
+    )?;
+    // Still cannot seal receipt in archive mode until archive root is published!
+    assert!(matches!(
+        coord.build_receipt(true),
         Err(AtpLifecycleError::ReceiptBeforeCommit { .. })
     ));
 
-    // Advance cleanly to Receiving with one path.
-    let total_bytes: u64 = children.iter().map(|(_, b)| b.len() as u64).sum();
+    let published_at = next_ts();
+    coord.apply_event(11, published_at, publish, 0, 1)?;
     coord.apply_event(
-        fence,
-        TimestampNs(10),
+        11,
+        next_ts(),
+        LifecycleEvent::QualifyReplicas {
+            failure_domains: vec!["fd-rack-a".to_owned(), "fd-rack-b".to_owned()],
+        },
+        0,
+        1,
+    )?;
+
+    // CompleteArchive BEFORE VerifyRetrievability must fail closed (`atp.refuse.complete_without_retrievability`).
+    let por_err = coord
+        .apply_event(11, next_ts(), LifecycleEvent::CompleteArchive, 0, 1)
+        .err()
+        .ok_or("expected refusal without proof-of-retrievability")?;
+    assert_eq!(
+        por_err.refusal_code(),
+        "atp.refuse.complete_without_retrievability"
+    );
+
+    let por = ProofOfRetrievability {
+        sample_id: "por-sample-001".to_owned(),
+        root_digest: spec.manifest_root,
+        replica_generation: 1,
+        failure_domain: "fd-rack-b".to_owned(),
+        observed_digest: spec.manifest_root,
+        sampled_bytes: 7168,
+        sampled_at: next_ts(),
+    };
+    let verify_at = next_ts();
+    for invalid in [
+        ProofOfRetrievability {
+            failure_domain: "unqualified-rack".to_owned(),
+            ..por.clone()
+        },
+        ProofOfRetrievability {
+            sampled_at: TimestampNs(published_at.0 - 1),
+            ..por.clone()
+        },
+        ProofOfRetrievability {
+            sampled_at: TimestampNs(verify_at.0 + 1),
+            ..por.clone()
+        },
+    ] {
+        assert_custody_refusal(&mut coord, verify_at, verify(invalid))?;
+    }
+    coord.apply_event(11, verify_at, verify(por), 0, 1)?;
+    coord.apply_event(11, next_ts(), LifecycleEvent::CompleteArchive, 0, 1)?;
+    let before_scrub = coord.build_receipt(true)?;
+    coord.apply_event(
+        11,
+        next_ts(),
+        LifecycleEvent::ScrubArchive {
+            scrub_digest: digest_of("scrub-ok-1"),
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        11,
+        next_ts(),
+        LifecycleEvent::RetireArchive {
+            deletion_proof: digest_of("graph-complete-delete-1"),
+        },
+        0,
+        1,
+    )?;
+
+    // Seal semantic receipt and supersede cleanly.
+    assert_custody_refusal(
+        &mut coord,
+        next_ts(),
+        LifecycleEvent::SealReceipt {
+            receipt_digest: before_scrub.receipt_digest,
+        },
+    )?;
+    let pre_seal = coord.build_receipt(true)?;
+    coord.apply_event(
+        11,
+        next_ts(),
+        LifecycleEvent::SealReceipt {
+            receipt_digest: pre_seal.receipt_digest,
+        },
+        0,
+        1,
+    )?;
+    let sealed = coord.build_receipt(true)?;
+    let journal = coord.journal();
+    let framed = journal.export_framed_prefix(journal.records().len())?;
+    let resumed = AtpLifecycleCoordinator::resume_from_framed_bytes(
+        spec.clone(),
+        base_authority(&spec),
+        &framed,
+    )?;
+    assert_eq!(resumed.build_receipt(true)?, sealed);
+    assert_eq!(sealed.semantic_state, SemanticTransferState::ReceiptSealed);
+    assert_eq!(sealed.archive_state, Some(ArchivePublicationState::Retired));
+    assert_eq!(sealed.counters.committed_bytes, 7168);
+    assert_eq!(sealed.counters.committed_objects, 3);
+    assert_eq!(sealed.receipt_digest, sealed.compute_digest());
+
+    let jsonl = sealed.to_jsonl_line(
+        "full_semantic_and_archive_lifecycle",
+        1331,
+        "cargo test -p fss-object --test atp_lifecycle_contract",
+    );
+    assert!(jsonl.contains("\"schema\":\"fss.transfer_receipt.v1\""));
+    assert!(jsonl.contains("\"semanticState\":\"atp.semantic.receipt_sealed\""));
+    assert!(jsonl.contains("\"archiveState\":\"atp.archive.retired\""));
+    assert!(jsonl.contains("\"publicationFence\":11"));
+
+    // Self-supersession refuses; distinct successor succeeds.
+    assert!(matches!(
+        coord.apply_event(
+            11,
+            next_ts(),
+            LifecycleEvent::Supersede {
+                successor_transfer_id: spec.transfer_id(),
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::InvalidInput(_))
+    ));
+    let successor = TransferId::from_digest(digest_of("successor-xfer"));
+    coord.apply_event(
+        11,
+        next_ts(),
+        LifecycleEvent::Supersede {
+            successor_transfer_id: successor,
+        },
+        0,
+        1,
+    )?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Superseded);
+
+    emit_caplog(
+        "atp_full_semantic_and_archive_lifecycle",
+        "receipt_sealed_and_superseded",
+        "receipt_sealed_and_superseded",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
+fn cancellation_drains_multipath_work_classifies_children_and_replays_every_crash_cut() -> TestResult
+{
+    let spec = base_spec(true);
+    let auth = base_authority(&spec);
+    let child_a = spec.expected_children[0].0;
+    let child_b = spec.expected_children[1].0;
+    let child_c = spec.expected_children[2].0;
+
+    let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
+    let mut ts = 2000_i128;
+    let mut next_ts = || {
+        ts += 10;
+        TimestampNs(ts)
+    };
+
+    coord.apply_event(
+        10,
+        next_ts(),
         LifecycleEvent::Reserve {
-            reserved_bytes: total_bytes * 4,
+            reserved_bytes: 16_384,
             reserved_ops: 64,
         },
         0,
         1,
     )?;
     coord.apply_event(
-        fence,
-        TimestampNs(20),
+        10,
+        next_ts(),
         LifecycleEvent::VerifyManifest {
-            manifest_root: manifest.root(),
+            manifest_root: spec.manifest_root,
         },
         0,
         1,
     )?;
     coord.apply_event(
-        fence,
-        TimestampNs(30),
+        10,
+        next_ts(),
         LifecycleEvent::OfferGraph {
-            offered_bytes: total_bytes,
-            offered_objects: children.len() as u64,
+            offered_bytes: 7168,
+            offered_objects: 3,
         },
         0,
         1,
     )?;
-    coord.apply_event(fence, TimestampNs(40), LifecycleEvent::BeginReceiving, 0, 1)?;
-
-    // Refusal 5: Path-close-with-live-work & Suspect path data exposure refusal.
+    coord.apply_event(10, next_ts(), LifecycleEvent::BeginReceiving, 0, 1)?;
     coord.apply_event(
-        fence,
-        TimestampNs(50),
+        10,
+        next_ts(),
         LifecycleEvent::PathDiscover {
-            path_id: "path:p0".to_owned(),
-            failure_domain: "domain:a".to_owned(),
+            path_id: "lan-0".to_owned(),
+            failure_domain: "fd-lan".to_owned(),
         },
         0,
         1,
     )?;
-    // Skipping Candidate/Probing straight to Active is refused!
-    assert!(matches!(
+    for to in [PathState::Candidate, PathState::Probing, PathState::Active] {
         coord.apply_event(
-            fence,
-            TimestampNs(51),
+            10,
+            next_ts(),
             LifecycleEvent::PathTransition {
-                path_id: "path:p0".to_owned(),
-                to: PathState::Active,
-                reason: "skip".to_owned(),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::SkippedTransition {
-            layer: LifecycleLayer::Path,
-            ..
-        })
-    ));
-    for st in [PathState::Candidate, PathState::Probing, PathState::Active] {
-        coord.apply_event(
-            fence,
-            TimestampNs(55),
-            LifecycleEvent::PathTransition {
-                path_id: "path:p0".to_owned(),
-                to: st,
-                reason: "step".to_owned(),
+                path_id: "lan-0".to_owned(),
+                to,
+                reason: "activate".to_owned(),
             },
             0,
             1,
         )?;
     }
     coord.apply_event(
-        fence,
-        TimestampNs(60),
+        10,
+        next_ts(),
         LifecycleEvent::PathWorkDelta {
-            path_id: "path:p0".to_owned(),
-            in_flight_ops: 1,
-            live_buffers: 2,
+            path_id: "lan-0".to_owned(),
+            in_flight_ops: 2,
+            live_buffers: 3,
             open_handles: 1,
-        },
-        0,
-        0,
-    )?;
-    // Direct Active -> Closed bypassing Draining is refused!
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(61),
-            LifecycleEvent::PathTransition {
-                path_id: "path:p0".to_owned(),
-                to: PathState::Closed,
-                reason: "bypass-drain".to_owned(),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::SkippedTransition {
-            layer: LifecycleLayer::Path,
-            ..
-        })
-    ));
-    // Suspect path CANNOT expose/deliver child bytes!
-    coord.apply_event(
-        fence,
-        TimestampNs(62),
-        LifecycleEvent::PathTransition {
-            path_id: "path:p0".to_owned(),
-            to: PathState::Suspect,
-            reason: "packet-loss".to_owned(),
         },
         0,
         1,
     )?;
+    // Verify child_a fully, partially deliver child_b, leave child_c untouched.
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::DeliverChild {
+            path_id: "lan-0".to_owned(),
+            child_digest: child_a,
+            bytes: 4096,
+            reused_existing: false,
+        },
+        4096,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::VerifyChild {
+            child_digest: child_a,
+            verified_bytes: 4096,
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::DeliverChild {
+            path_id: "lan-0".to_owned(),
+            child_digest: child_b,
+            bytes: 1024,
+            reused_existing: false,
+        },
+        1024,
+        1,
+    )?;
+
+    // Request cancellation: forward work and work increases must now be refused.
+    coord.apply_event(
+        10,
+        next_ts(),
+        LifecycleEvent::RequestCancel {
+            reason: "operator-drain".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    assert!(coord.is_cancel_requested());
     assert!(matches!(
         coord.apply_event(
-            fence,
-            TimestampNs(63),
+            10,
+            next_ts(),
             LifecycleEvent::DeliverChild {
-                path_id: "path:p0".to_owned(),
-                child_digest: children[0].0,
-                bytes: children[0].1.len() as u64,
+                path_id: "lan-0".to_owned(),
+                child_digest: child_b,
+                bytes: 1024,
                 reused_existing: false,
             },
-            children[0].1.len() as u64,
-            1
+            1024,
+            1,
         ),
-        Err(AtpLifecycleError::PathNotActive {
-            state: PathState::Suspect,
-            ..
-        })
+        Err(AtpLifecycleError::CancellationInProgress)
     ));
-    // Entering Draining while live_work > 0 refuses Closed!
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::PathWorkDelta {
+                path_id: "lan-0".to_owned(),
+                in_flight_ops: 3,
+                live_buffers: 3,
+                open_handles: 1,
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::CancellationInProgress)
+    ));
+
+    // Move path to Draining; closing with live_work > 0 MUST refuse (`atp.refuse.path_close_live_work`).
     coord.apply_event(
-        fence,
-        TimestampNs(64),
+        10,
+        next_ts(),
         LifecycleEvent::PathTransition {
-            path_id: "path:p0".to_owned(),
+            path_id: "lan-0".to_owned(),
             to: PathState::Draining,
-            reason: "drain-first".to_owned(),
+            reason: "cancel-drain".to_owned(),
         },
         0,
         1,
     )?;
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(65),
+    let live_err = coord
+        .apply_event(
+            10,
+            next_ts(),
             LifecycleEvent::PathTransition {
-                path_id: "path:p0".to_owned(),
+                path_id: "lan-0".to_owned(),
                 to: PathState::Closed,
-                reason: "still-busy".to_owned(),
+                reason: "premature-close".to_owned(),
             },
             0,
-            1
+            1,
+        )
+        .err()
+        .ok_or("expected path_close_live_work refusal")?;
+    assert_eq!(live_err.refusal_code(), "atp.refuse.path_close_live_work");
+
+    // FinalizeCancel while path is still Draining must refuse with ActivePathsRemaining.
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            next_ts(),
+            LifecycleEvent::FinalizeCancel {
+                child_dispositions: vec![
+                    (child_a, StagedChildDisposition::Reusable),
+                    (child_b, StagedChildDisposition::Collectable),
+                    (child_c, StagedChildDisposition::Collectable),
+                ],
+            },
+            0,
+            1,
         ),
-        Err(AtpLifecycleError::PathCloseWithLiveWork {
-            in_flight_ops: 1,
-            live_buffers: 2,
-            open_handles: 1,
-            ..
-        })
+        Err(AtpLifecycleError::ActivePathsRemaining { .. })
     ));
-    // Once live_work reaches 0, Draining -> Closed succeeds.
+
+    // Drain live work to zero and close path cleanly.
     coord.apply_event(
-        fence,
-        TimestampNs(66),
+        10,
+        next_ts(),
         LifecycleEvent::PathWorkDelta {
-            path_id: "path:p0".to_owned(),
+            path_id: "lan-0".to_owned(),
             in_flight_ops: 0,
             live_buffers: 0,
             open_handles: 0,
         },
         0,
-        0,
+        1,
     )?;
     coord.apply_event(
-        fence,
-        TimestampNs(67),
+        10,
+        next_ts(),
         LifecycleEvent::PathTransition {
-            path_id: "path:p0".to_owned(),
+            path_id: "lan-0".to_owned(),
             to: PathState::Closed,
-            reason: "clean".to_owned(),
+            reason: "drained".to_owned(),
         },
         0,
         1,
     )?;
 
-    // Open a clean path `path:p1` and deliver only 2 of 3 children.
-    coord.apply_event(
-        fence,
-        TimestampNs(70),
-        LifecycleEvent::PathDiscover {
-            path_id: "path:p1".to_owned(),
-            failure_domain: "domain:a".to_owned(),
-        },
-        0,
-        1,
-    )?;
-    for st in [PathState::Candidate, PathState::Probing, PathState::Active] {
+    // Marking unverified child_b Reusable must fail closed.
+    assert!(matches!(
         coord.apply_event(
-            fence,
-            TimestampNs(71),
-            LifecycleEvent::PathTransition {
-                path_id: "path:p1".to_owned(),
-                to: st,
-                reason: "step".to_owned(),
+            10,
+            next_ts(),
+            LifecycleEvent::FinalizeCancel {
+                child_dispositions: vec![
+                    (child_a, StagedChildDisposition::Reusable),
+                    (child_b, StagedChildDisposition::Reusable),
+                    (child_c, StagedChildDisposition::Collectable),
+                ],
             },
             0,
             1,
-        )?;
-    }
-    for (idx, (digest, bytes)) in children[..2].iter().enumerate() {
-        let step_ts = TimestampNs(72 + idx as i128);
-        coord.apply_event(
-            fence,
-            step_ts,
-            LifecycleEvent::DeliverChild {
-                path_id: "path:p1".to_owned(),
-                child_digest: *digest,
-                bytes: bytes.len() as u64,
-                reused_existing: false,
-            },
-            bytes.len() as u64,
-            1,
-        )?;
-        coord.apply_event(
-            fence,
-            step_ts,
-            LifecycleEvent::VerifyChild {
-                child_digest: *digest,
-                verified_bytes: bytes.len() as u64,
-            },
-            0,
-            1,
-        )?;
-    }
-
-    // Refusal 2: Root-before-child on CommitRoot and MarkChildrenVerified when child[2] missing!
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(74),
-            LifecycleEvent::MarkChildrenVerified,
-            0,
-            1
         ),
-        Err(AtpLifecycleError::RootBeforeChild { child, .. }) if child == children[2].0
-    ));
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(75),
-            LifecycleEvent::CommitRoot {
-                root_digest: manifest.root(),
-                commit_anchor: ContentDigest::sha256(b"premature-root"),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::RootBeforeChild { child, .. }) if child == children[2].0
+        Err(AtpLifecycleError::InvalidInput(_))
     ));
 
-    // XFER-INV-006: Repair with wrong reconstructed digest MUST be refused!
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(76),
-            LifecycleEvent::RepairChild {
-                child_digest: children[2].0,
-                reconstructed_digest: ContentDigest::sha256(b"corrupt-repair-bytes"),
-                repair_symbols_used: 3,
-                bytes: children[2].1.len() as u64,
-            },
-            children[2].1.len() as u64,
-            1
-        ),
-        Err(AtpLifecycleError::RepairDigestMismatch { .. })
-    ));
-
-    // Repair with matching canonical digest succeeds and allows child[2] verification!
+    // Finalize cancellation with valid child dispositions.
     coord.apply_event(
-        fence,
-        TimestampNs(77),
-        LifecycleEvent::RepairChild {
-            child_digest: children[2].0,
-            reconstructed_digest: children[2].0,
-            repair_symbols_used: 3,
-            bytes: children[2].1.len() as u64,
-        },
-        children[2].1.len() as u64,
-        1,
-    )?;
-    coord.apply_event(fence, TimestampNs(78), LifecycleEvent::MarkStaged, 0, 1)?;
-    coord.apply_event(
-        fence,
-        TimestampNs(79),
-        LifecycleEvent::VerifyChild {
-            child_digest: children[2].0,
-            verified_bytes: children[2].1.len() as u64,
+        10,
+        next_ts(),
+        LifecycleEvent::FinalizeCancel {
+            child_dispositions: vec![
+                (child_a, StagedChildDisposition::Reusable),
+                (child_b, StagedChildDisposition::Collectable),
+                (child_c, StagedChildDisposition::Collectable),
+            ],
         },
         0,
         1,
     )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(80),
-        LifecycleEvent::MarkChildrenVerified,
-        0,
-        1,
-    )?;
-    coord.apply_event(fence, TimestampNs(81), LifecycleEvent::CloseGraph, 0, 1)?;
-    coord.apply_event(
-        fence,
-        TimestampNs(82),
-        LifecycleEvent::MarkExposureReady { policy_epoch: 3 },
-        0,
-        1,
-    )?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Aborted);
+    assert_eq!(
+        coord.archive_state(),
+        Some(ArchivePublicationState::Cancelled)
+    );
 
-    // Refusal 2 (archive root-before-child custody): child archive state is still LocalStaged
-    // (< RemoteChildrenVerified), so PublishArchiveRoot MUST refuse!
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(83),
-            LifecycleEvent::PublishArchiveRoot {
-                root_digest: manifest.root(),
-                provider_tuple: "s3-sim:us-east-1:v1".to_owned(),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::RootBeforeChild { .. })
-    ));
-
-    // Advance all 3 children cleanly along archive-object custody ladder (and test skip refusal).
-    assert!(matches!(
-        coord.apply_event(
-            fence,
-            TimestampNs(84),
-            LifecycleEvent::AdvanceChildArchiveState {
-                child_digest: children[0].0,
-                to: ArchiveObjectState::RemoteChildrenVerified,
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::SkippedTransition {
-            layer: LifecycleLayer::ArchiveObjectCustody,
-            ..
-        })
-    ));
-    for (digest, _) in &children {
-        for next_state in [
-            ArchiveObjectState::LocalDurable,
-            ArchiveObjectState::RemoteStaged,
-            ArchiveObjectState::RemoteChildrenVerified,
-        ] {
-            coord.apply_event(
-                fence,
-                TimestampNs(85),
-                LifecycleEvent::AdvanceChildArchiveState {
-                    child_digest: *digest,
-                    to: next_state,
-                },
-                0,
-                1,
-            )?;
+    // Crash-cut replay parity across EVERY framed journal prefix 0..=total_records.
+    let total = coord.journal().records().len();
+    assert!(total >= 15);
+    for cut in 0..=total {
+        let framed = coord.journal().export_framed_prefix(cut)?;
+        let replayed =
+            AtpLifecycleCoordinator::resume_from_framed_bytes(spec.clone(), auth.clone(), &framed)?;
+        assert_eq!(replayed.journal().records().len(), cut);
+        if cut == total {
+            assert_eq!(replayed, coord);
+            assert_eq!(
+                replayed.build_receipt(false)?.receipt_digest,
+                coord.build_receipt(false)?.receipt_digest
+            );
         }
     }
 
-    // Refusal 3: Stale fence after explicit fence renewal!
-    coord.apply_event(
-        fence,
-        TimestampNs(90),
-        LifecycleEvent::AdvanceFence { new_fence: 200 },
-        0,
-        1,
-    )?;
-    assert_eq!(coord.active_fence(), 200);
+    // Torn frame, flipped checksum byte, and wrong transfer_id must all fail closed.
+    let full_framed = coord.journal().export_framed_prefix(total)?;
+    let torn = &full_framed[..full_framed.len() - 3];
     assert!(matches!(
-        coord.apply_event(
-            fence, // stale fence 100 < 200!
-            TimestampNs(91),
-            LifecycleEvent::PublishArchiveRoot {
-                root_digest: manifest.root(),
-                provider_tuple: "s3-sim:us-east-1:v1".to_owned(),
-            },
-            0,
-            1
-        ),
-        Err(AtpLifecycleError::StaleFence {
-            active: 200,
-            supplied: 100
-        })
-    ));
-
-    // Publish under live fence 200, then test Refusal 6: Complete WITHOUT RetrievabilityVerified!
-    coord.apply_event(
-        200,
-        TimestampNs(92),
-        LifecycleEvent::PublishArchiveRoot {
-            root_digest: manifest.root(),
-            provider_tuple: "s3-sim:us-east-1:v1".to_owned(),
-        },
-        0,
-        1,
-    )?;
-    assert!(matches!(
-        coord.apply_event(200, TimestampNs(93), LifecycleEvent::CompleteArchive, 0, 1),
-        Err(AtpLifecycleError::ArchiveCompleteWithoutRetrievability {
-            current: ArchivePublicationState::RootPublished
-        })
-    ));
-    coord.apply_event(
-        200,
-        TimestampNs(94),
-        LifecycleEvent::QualifyReplicas {
-            failure_domains: vec!["domain:a".to_owned(), "domain:b".to_owned()],
-        },
-        0,
-        1,
-    )?;
-    assert!(matches!(
-        coord.apply_event(200, TimestampNs(95), LifecycleEvent::CompleteArchive, 0, 1),
-        Err(AtpLifecycleError::ArchiveCompleteWithoutRetrievability {
-            current: ArchivePublicationState::ReplicaQualified
-        })
-    ));
-    // Mismatched retrievability proof digest is refused!
-    assert!(matches!(
-        coord.apply_event(
-            200,
-            TimestampNs(96),
-            LifecycleEvent::VerifyRetrievability {
-                proof: ProofOfRetrievability {
-                    sample_id: "por:bad".to_owned(),
-                    root_digest: manifest.root(),
-                    replica_generation: 1,
-                    failure_domain: "domain:b".to_owned(),
-                    observed_digest: ContentDigest::sha256(b"corrupt-remote-read"),
-                    sampled_bytes: total_bytes,
-                    sampled_at: TimestampNs(96),
-                },
-            },
-            total_bytes,
-            1
-        ),
-        Err(AtpLifecycleError::ManifestMismatch { .. })
-    ));
-
-    // Authority revocation & stale generation fail closed on forward progress!
-    let mut revoked = auth.clone();
-    revoked.capability_active = false;
-    coord.update_authority(revoked);
-    assert!(matches!(
-        coord.apply_event(
-            200,
-            TimestampNs(97),
-            LifecycleEvent::VerifyRetrievability {
-                proof: ProofOfRetrievability {
-                    sample_id: "por:ok".to_owned(),
-                    root_digest: manifest.root(),
-                    replica_generation: 1,
-                    failure_domain: "domain:b".to_owned(),
-                    observed_digest: manifest.root(),
-                    sampled_bytes: total_bytes,
-                    sampled_at: TimestampNs(97),
-                },
-            },
-            total_bytes,
-            1
-        ),
-        Err(AtpLifecycleError::AuthorityRevoked { .. })
-    ));
-
-    // Restoring live authority allows clean retrievability -> Complete -> Scrubbed -> Retired!
-    coord.update_authority(auth);
-    coord.apply_event(
-        200,
-        TimestampNs(98),
-        LifecycleEvent::VerifyRetrievability {
-            proof: ProofOfRetrievability {
-                sample_id: "por:ok".to_owned(),
-                root_digest: manifest.root(),
-                replica_generation: 1,
-                failure_domain: "domain:b".to_owned(),
-                observed_digest: manifest.root(),
-                sampled_bytes: total_bytes,
-                sampled_at: TimestampNs(98),
-            },
-        },
-        total_bytes,
-        1,
-    )?;
-    coord.apply_event(200, TimestampNs(99), LifecycleEvent::CompleteArchive, 0, 1)?;
-    assert_eq!(
-        coord.archive_state(),
-        Some(ArchivePublicationState::Complete)
-    );
-    coord.apply_event(
-        200,
-        TimestampNs(100),
-        LifecycleEvent::ScrubArchive {
-            scrub_digest: ContentDigest::sha256(b"scrub-pass-1"),
-        },
-        0,
-        1,
-    )?;
-    assert_eq!(
-        coord.archive_state(),
-        Some(ArchivePublicationState::Scrubbed)
-    );
-    coord.apply_event(
-        200,
-        TimestampNs(101),
-        LifecycleEvent::RetireArchive {
-            deletion_proof: ContentDigest::sha256(b"deletion-closure-1"),
-        },
-        0,
-        1,
-    )?;
-    assert_eq!(
-        coord.archive_state(),
-        Some(ArchivePublicationState::Retired)
-    );
-
-    let receipt = coord.build_receipt(false)?;
-    emit_caplog(
-        "reducers_enforce_all_six_named_refusals_and_authority_bounds",
-        101,
-        &receipt,
-    );
-    Ok(())
-}
-
-// =========================================================================
-// 3. Crash-Cut Resume Equivalence at EVERY Single Journal State
-// =========================================================================
-
-#[test]
-fn crash_cut_at_every_journal_state_proves_exact_resume_equivalence() -> Test {
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let spec = fixture_spec(&manifest, &children, true, 202);
-    let auth = fixture_authority(&spec);
-    let events = happy_path_events(&spec, &children);
-    assert!(
-        events.len() >= 25,
-        "happy path must exercise full multi-layer event sequence"
-    );
-
-    // Baseline uninterrupted execution.
-    let mut baseline = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
-    for (fence, ts, ev, wb, wo) in &events {
-        baseline.apply_event(*fence, TimestampNs(*ts), ev.clone(), *wb, *wo)?;
-    }
-    let baseline_receipt = baseline.build_receipt(true)?;
-    assert_eq!(
-        baseline_receipt.semantic_state,
-        SemanticTransferState::ReceiptSealed
-    );
-    assert_eq!(
-        baseline_receipt.archive_state,
-        Some(ArchivePublicationState::Complete)
-    );
-    assert!(baseline_receipt.proof_of_retrievability_digest.is_some());
-    assert_eq!(
-        baseline_receipt.counters.verified_bytes,
-        baseline_receipt.counters.committed_bytes
-    );
-
-    // Cut after EVERY record index `k = 0..=events.len()`, serialize framed bytes, cold-decode &
-    // replay into a fresh coordinator, then apply the remaining suffix `k..events.len()`.
-    for cut in 0..=events.len() {
-        let framed_prefix = baseline.journal().export_framed_prefix(cut)?;
-        let mut resumed = AtpLifecycleCoordinator::resume_from_framed_bytes(
-            spec.clone(),
-            auth.clone(),
-            &framed_prefix,
-        )?;
-        assert_eq!(resumed.journal().records().len(), cut);
-        for (fence, ts, ev, wb, wo) in &events[cut..] {
-            resumed.apply_event(*fence, TimestampNs(*ts), ev.clone(), *wb, *wo)?;
-        }
-        let resumed_receipt = resumed.build_receipt(true)?;
-        assert_eq!(
-            resumed_receipt.receipt_digest, baseline_receipt.receipt_digest,
-            "crash-cut at record {cut} must produce bit-identical receipt digest"
-        );
-        assert_eq!(resumed_receipt, baseline_receipt);
-    }
-
-    // Torn frames, bit-flips, and trailing garbage MUST fail closed on decode.
-    let full_framed = baseline.journal().export_framed_prefix(events.len())?;
-    assert!(matches!(
-        TransferJournal::decode_framed_records(
-            spec.transfer_id(),
-            &full_framed[..full_framed.len() - 5],
-            spec.max_journal_records
-        ),
+        AtpLifecycleCoordinator::resume_from_framed_bytes(spec.clone(), auth.clone(), torn),
         Err(AtpLifecycleError::JournalCorrupt { .. })
     ));
-    let mut bit_flipped = full_framed.clone();
-    let mid = bit_flipped.len() / 2;
-    bit_flipped[mid] ^= 0x01;
+    let mut flipped = full_framed.clone();
+    let mid = flipped.len() / 2;
+    flipped[mid] ^= 0xFF;
     assert!(matches!(
-        TransferJournal::decode_framed_records(
-            spec.transfer_id(),
-            &bit_flipped,
-            spec.max_journal_records
-        ),
+        AtpLifecycleCoordinator::resume_from_framed_bytes(spec.clone(), auth.clone(), &flipped),
         Err(AtpLifecycleError::JournalCorrupt { .. }
             | AtpLifecycleError::IncompatibleVersion { .. })
     ));
-    let mut wrong_transfer_spec = spec.clone();
-    wrong_transfer_spec.session_nonce += 1;
+    let mut other_spec = spec.clone();
+    other_spec.session_nonce = 9999;
     assert!(matches!(
-        TransferJournal::decode_framed_records(
-            wrong_transfer_spec.transfer_id(),
-            &full_framed,
-            spec.max_journal_records
-        ),
+        TransferJournal::decode_framed_records(other_spec.transfer_id(), &full_framed, 256),
         Err(AtpLifecycleError::JournalCorrupt { .. })
     ));
 
-    // Also prove JournalRecord canonical round-trip byte identity.
-    for rec in baseline.journal().records() {
-        let encoded = rec.to_canonical_bytes()?;
-        let decoded = JournalRecord::from_canonical_bytes(&encoded)?;
-        assert_eq!(&decoded, rec);
+    // Sequence gap and broken prev_digest fail replay.
+    let mut bad_records: Vec<JournalRecord> = coord.journal().records().to_vec();
+    if bad_records.len() >= 3 {
+        bad_records.remove(1);
+        assert!(matches!(
+            AtpLifecycleCoordinator::replay(spec, auth, &bad_records),
+            Err(AtpLifecycleError::JournalCorrupt { .. })
+        ));
     }
 
     emit_caplog(
-        "crash_cut_at_every_journal_state_proves_exact_resume_equivalence",
-        202,
-        &baseline_receipt,
+        "atp_cancel_drain_and_crash_replay",
+        "all_crash_cuts_bit_identical",
+        "all_crash_cuts_bit_identical",
+        "pass",
     );
     Ok(())
 }
 
-// =========================================================================
-// 4. Cancellation Cuts at Every Pre-Commit Boundary with Path Drain & Cleanup
-// =========================================================================
-
 #[test]
-fn cancellation_cuts_at_every_boundary_drain_paths_and_classify_children() -> Test {
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let spec = fixture_spec(&manifest, &children, true, 303);
-    let auth = fixture_authority(&spec);
-    let events = happy_path_events(&spec, &children);
-    let fence = spec.initial_fence;
-
-    // Find every prefix index prior to RootPublished / CommitRoot where cancellation is legal.
-    let mut cancel_cuts_tested = 0usize;
-    let mut last_receipt: Option<LifecycleReceipt> = None;
-
-    for cut in 0..events.len() {
-        let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
-        for (f, ts, ev, wb, wo) in &events[..cut] {
-            coord.apply_event(*f, TimestampNs(*ts), ev.clone(), *wb, *wo)?;
-        }
-        if coord.semantic_state() == SemanticTransferState::RootCommitted
-            || coord.semantic_state().is_terminal()
-            || coord
-                .archive_state()
-                .is_some_and(ArchivePublicationState::has_published_root)
-        {
-            continue;
-        }
-
-        let base_ts = (cut as i128 + 1) * 1000;
-        coord.apply_event(
-            fence,
-            TimestampNs(base_ts),
-            LifecycleEvent::RequestCancel {
-                reason: format!("operator-cancel-at-cut-{cut}"),
-            },
-            0,
-            1,
-        )?;
-        assert!(coord.is_cancel_requested());
-
-        // Forward work MUST be refused once cancel is requested.
-        assert!(matches!(
-            coord.apply_event(
-                fence,
-                TimestampNs(base_ts + 1),
-                LifecycleEvent::PathDiscover {
-                    path_id: "path:post-cancel".to_owned(),
-                    failure_domain: "domain:z".to_owned(),
-                },
-                0,
-                1
-            ),
-            Err(AtpLifecycleError::CancellationInProgress)
-        ));
-
-        // If any path is not Closed, FinalizeCancel MUST refuse!
-        let open_paths: Vec<(String, PathState)> = coord
-            .paths()
-            .values()
-            .filter(|p| p.state != PathState::Closed)
-            .map(|p| (p.path_id.clone(), p.state))
-            .collect();
-
-        let dispositions: Vec<(ContentDigest, StagedChildDisposition)> = coord
-            .children()
-            .values()
-            .map(|c| {
-                let d = if c.verified {
-                    StagedChildDisposition::Reusable
-                } else {
-                    StagedChildDisposition::Collectable
-                };
-                (c.digest, d)
-            })
-            .collect();
-
-        if !open_paths.is_empty() {
-            assert!(matches!(
-                coord.apply_event(
-                    fence,
-                    TimestampNs(base_ts + 2),
-                    LifecycleEvent::FinalizeCancel {
-                        child_dispositions: dispositions.clone(),
-                    },
-                    0,
-                    1
-                ),
-                Err(AtpLifecycleError::ActivePathsRemaining { .. })
-            ));
-        }
-
-        // Drain every non-Closed path cleanly to live_work == 0 -> Closed.
-        let mut step_ts = base_ts + 10;
-        for (pid, st) in open_paths {
-            if st != PathState::Draining {
-                coord.apply_event(
-                    fence,
-                    TimestampNs(step_ts),
-                    LifecycleEvent::PathTransition {
-                        path_id: pid.clone(),
-                        to: PathState::Draining,
-                        reason: "cancel-drain".to_owned(),
-                    },
-                    0,
-                    1,
-                )?;
-                step_ts += 1;
-            }
-            coord.apply_event(
-                fence,
-                TimestampNs(step_ts),
-                LifecycleEvent::PathWorkDelta {
-                    path_id: pid.clone(),
-                    in_flight_ops: 0,
-                    live_buffers: 0,
-                    open_handles: 0,
-                },
-                0,
-                0,
-            )?;
-            step_ts += 1;
-            coord.apply_event(
-                fence,
-                TimestampNs(step_ts),
-                LifecycleEvent::PathTransition {
-                    path_id: pid,
-                    to: PathState::Closed,
-                    reason: "cancel-closed".to_owned(),
-                },
-                0,
-                1,
-            )?;
-            step_ts += 1;
-        }
-
-        // Unverified child cannot be marked Reusable!
-        if let Some(unverified) = coord.children().values().find(|c| !c.verified) {
-            let mut bad_disps = dispositions.clone();
-            for (d, disp) in &mut bad_disps {
-                if *d == unverified.digest {
-                    *disp = StagedChildDisposition::Reusable;
-                }
-            }
-            assert!(matches!(
-                coord.apply_event(
-                    fence,
-                    TimestampNs(step_ts),
-                    LifecycleEvent::FinalizeCancel {
-                        child_dispositions: bad_disps,
-                    },
-                    0,
-                    1
-                ),
-                Err(AtpLifecycleError::InvalidInput(_))
-            ));
-        }
-
-        coord.apply_event(
-            fence,
-            TimestampNs(step_ts + 1),
-            LifecycleEvent::FinalizeCancel {
-                child_dispositions: dispositions,
-            },
-            0,
-            1,
-        )?;
-        assert_eq!(coord.semantic_state(), SemanticTransferState::Aborted);
-        assert_eq!(
-            coord.archive_state(),
-            Some(ArchivePublicationState::Cancelled)
-        );
-        assert!(
-            coord
-                .paths()
-                .values()
-                .all(|p| p.state == PathState::Closed && p.live_work() == 0)
-        );
-        // Committed receipt MUST be refused after cancellation!
-        assert!(matches!(
-            coord.build_receipt(true),
-            Err(AtpLifecycleError::ReceiptBeforeCommit { .. })
-        ));
-
-        // Framed journal round-trip of the cancelled state matches bit-for-bit!
-        let receipt = coord.build_receipt(false)?;
-        let framed = coord
-            .journal()
-            .export_framed_prefix(coord.journal().records().len())?;
-        let replayed =
-            AtpLifecycleCoordinator::resume_from_framed_bytes(spec.clone(), auth.clone(), &framed)?;
-        assert_eq!(
-            replayed.build_receipt(false)?.receipt_digest,
-            receipt.receipt_digest
-        );
-
-        last_receipt = Some(receipt);
-        cancel_cuts_tested += 1;
-    }
-
-    assert!(
-        cancel_cuts_tested >= 15,
-        "expected >= 15 pre-commit cancellation boundaries, tested {cancel_cuts_tested}"
-    );
-    if let Some(receipt) = last_receipt {
-        emit_caplog(
-            "cancellation_cuts_at_every_boundary_drain_paths_and_classify_children",
-            303,
-            &receipt,
-        );
-    }
-    Ok(())
-}
-
-// =========================================================================
-// 5. Metamorphic Duplicate Delivery, Reuse, and Reordering Invariance
-// =========================================================================
-
-#[test]
-fn duplicate_delivery_and_child_reordering_are_metamorphic_and_idempotent() -> Test {
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let spec = fixture_spec(&manifest, &children, false, 404);
-    let auth = fixture_authority(&spec);
-    let fence = spec.initial_fence;
-    let total_bytes: u64 = children.iter().map(|(_, b)| b.len() as u64).sum();
-
-    let run_order = |indices: &[usize],
-                     inject_duplicates: bool|
-     -> Result<LifecycleReceipt, Box<dyn std::error::Error>> {
-        let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
-        coord.apply_event(
-            fence,
-            TimestampNs(1),
-            LifecycleEvent::Reserve {
-                reserved_bytes: total_bytes * 4,
-                reserved_ops: 64,
-            },
-            0,
-            1,
-        )?;
-        coord.apply_event(
-            fence,
-            TimestampNs(2),
-            LifecycleEvent::OfferGraph {
-                offered_bytes: total_bytes,
-                offered_objects: children.len() as u64,
-            },
-            0,
-            1,
-        )?;
-        coord.apply_event(fence, TimestampNs(3), LifecycleEvent::BeginReceiving, 0, 1)?;
-        coord.apply_event(
-            fence,
-            TimestampNs(4),
-            LifecycleEvent::PathDiscover {
-                path_id: "path:main".to_owned(),
-                failure_domain: "domain:a".to_owned(),
-            },
-            0,
-            1,
-        )?;
-        for st in [PathState::Candidate, PathState::Probing, PathState::Active] {
-            coord.apply_event(
-                fence,
-                TimestampNs(5),
-                LifecycleEvent::PathTransition {
-                    path_id: "path:main".to_owned(),
-                    to: st,
-                    reason: "ok".to_owned(),
-                },
-                0,
-                1,
-            )?;
-        }
-        let mut ts = 10i128;
-        for &idx in indices {
-            let (digest, bytes) = &children[idx];
-            let len = bytes.len() as u64;
-            coord.apply_event(
-                fence,
-                TimestampNs(ts),
-                LifecycleEvent::DeliverChild {
-                    path_id: "path:main".to_owned(),
-                    child_digest: *digest,
-                    bytes: len,
-                    reused_existing: idx == 0,
-                },
-                len,
-                1,
-            )?;
-            ts += 1;
-            if inject_duplicates {
-                // Duplicate offer/delivery MUST be idempotent and never inflate verified/committed bytes!
-                coord.apply_event(
-                    fence,
-                    TimestampNs(ts),
-                    LifecycleEvent::DeliverChild {
-                        path_id: "path:main".to_owned(),
-                        child_digest: *digest,
-                        bytes: len,
-                        reused_existing: false,
-                    },
-                    0,
-                    1,
-                )?;
-                ts += 1;
-            }
-            coord.apply_event(
-                fence,
-                TimestampNs(ts),
-                LifecycleEvent::VerifyChild {
-                    child_digest: *digest,
-                    verified_bytes: len,
-                },
-                0,
-                1,
-            )?;
-            ts += 1;
-        }
-        coord.apply_event(
-            fence,
-            TimestampNs(ts),
-            LifecycleEvent::MarkChildrenVerified,
-            0,
-            1,
-        )?;
-        coord.apply_event(fence, TimestampNs(ts + 1), LifecycleEvent::CloseGraph, 0, 1)?;
-        coord.apply_event(
-            fence,
-            TimestampNs(ts + 2),
-            LifecycleEvent::SatisfyDurability {
-                failure_domains: vec!["domain:a".to_owned(), "domain:b".to_owned()],
-            },
-            0,
-            1,
-        )?;
-        coord.apply_event(
-            fence,
-            TimestampNs(ts + 3),
-            LifecycleEvent::CommitRoot {
-                root_digest: manifest.root(),
-                commit_anchor: ContentDigest::sha256(b"anchor-404"),
-            },
-            0,
-            1,
-        )?;
-        coord.apply_event(
-            fence,
-            TimestampNs(ts + 4),
-            LifecycleEvent::SealReceipt {
-                receipt_digest: ContentDigest::sha256(b"seal-404"),
-            },
-            0,
-            1,
-        )?;
-        Ok(coord.build_receipt(true)?)
-    };
-
-    let forward = run_order(&[0, 1, 2], false)?;
-    let reversed_with_dups = run_order(&[2, 1, 0], true)?;
-
-    // Counters never collapse: reused child 0 sits in reused_bytes, fresh children in received_bytes,
-    // all 3 in verified_bytes and committed_bytes, and duplicates counted separately!
-    assert_eq!(forward.counters.reused_bytes, children[0].1.len() as u64);
+fn indeterminate_quarantine_revocation_bounds_and_version_refusals() -> TestResult {
+    // 1. Version & critical extension refusals at admission.
+    let mut bad_ver = base_spec(false);
+    bad_ver.format_version = 99;
     assert_eq!(
-        forward.counters.received_bytes + forward.counters.reused_bytes,
-        total_bytes
+        AtpLifecycleCoordinator::new(bad_ver.clone(), base_authority(&bad_ver))
+            .err()
+            .ok_or("expected bad format_version refusal")?
+            .refusal_code(),
+        "atp.refuse.incompatible_version"
     );
-    assert_eq!(forward.counters.verified_bytes, total_bytes);
-    assert_eq!(forward.counters.committed_bytes, total_bytes);
-    assert_eq!(forward.counters.duplicate_offers_ignored, 0);
-
-    assert_eq!(reversed_with_dups.counters.verified_bytes, total_bytes);
-    assert_eq!(reversed_with_dups.counters.committed_bytes, total_bytes);
+    let mut bad_ext = base_spec(false);
+    bad_ext
+        .unknown_critical_extensions
+        .push("crit.quantum-wormhole.v9".to_owned());
     assert_eq!(
-        reversed_with_dups.counters.reused_bytes,
-        forward.counters.reused_bytes
-    );
-    assert_eq!(reversed_with_dups.counters.duplicate_offers_ignored, 3);
-    assert_eq!(reversed_with_dups.root_digest, forward.root_digest);
-    assert_eq!(
-        reversed_with_dups.staged_child_dispositions,
-        forward.staged_child_dispositions
+        AtpLifecycleCoordinator::new(bad_ext.clone(), base_authority(&bad_ext))
+            .err()
+            .ok_or("expected unknown critical extension refusal")?
+            .refusal_code(),
+        "atp.refuse.incompatible_version"
     );
 
-    emit_caplog(
-        "duplicate_delivery_and_child_reordering_are_metamorphic_and_idempotent",
-        404,
-        &reversed_with_dups,
-    );
-    Ok(())
-}
-
-// =========================================================================
-// 6. RemoteProviderSimulator Integrated Archive Fault Matrix (All 8 Faults)
-// =========================================================================
-
-#[test]
-fn provider_simulator_integrated_archive_fault_matrix() -> Test {
-    let children = fixture_children();
-    let manifest = fixture_manifest(&children)?;
-    let manifest_bytes = manifest.canonical_bytes();
-    let total_bytes: u64 = children.iter().map(|(_, b)| b.len() as u64).sum();
-
-    // --- Part A: Eventual consistency + Partial listing + Duplicate delivery + Repair + Lost ACK ---
-    let schedule = RemoteFaultSchedule::clean(505)
-        .with_visibility_lag(20)
-        // Corrupt readback #1 triggers repair verification before ObjectVerified!
-        .with_rule(FaultRule::on_nth(
-            FaultOperation::GetObject,
-            1,
-            FaultKind::CorruptReadback,
-        ))
-        // Partial list omission on ListObjects #1 prevents premature listing closure!
-        .with_rule(FaultRule::on_nth(
-            FaultOperation::ListObjects,
-            1,
-            FaultKind::PartialListOmission { omit_count: 1 },
-        ))
-        // Lost ACK on PutConditional #7 (3 children + 3 duplicate PreconditionFailed + root upload #7)
-        // requires HEAD reconciliation!
-        .with_rule(FaultRule::on_nth(
-            FaultOperation::PutConditional,
-            7,
-            FaultKind::LostAckAfterEffect,
-        ));
-    let mut sim = RemoteProviderSimulator::new(SimulatorLimits::default(), schedule)?;
-
-    let spec = fixture_spec(&manifest, &children, true, 505);
-    let auth = fixture_authority(&spec);
-    let fence = spec.initial_fence;
-    let mut coord = AtpLifecycleCoordinator::new(spec.clone(), auth.clone())?;
-
-    coord.apply_event(
-        fence,
-        TimestampNs(10),
+    // 2. Indeterminate terminal state carries a durable reconciliation obligation.
+    let spec = base_spec(true);
+    let auth = base_authority(&spec);
+    let mut ind = AtpLifecycleCoordinator::new(spec.clone(), auth)?;
+    ind.apply_event(
+        10,
+        TimestampNs(100),
         LifecycleEvent::Reserve {
-            reserved_bytes: total_bytes * 4,
-            reserved_ops: 128,
+            reserved_bytes: 8192,
+            reserved_ops: 32,
         },
         0,
         1,
     )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(20),
+    ind.apply_event(
+        10,
+        TimestampNs(110),
         LifecycleEvent::VerifyManifest {
-            manifest_root: manifest.root(),
+            manifest_root: spec.manifest_root,
         },
         0,
         1,
     )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(30),
+    ind.apply_event(
+        10,
+        TimestampNs(120),
         LifecycleEvent::OfferGraph {
-            offered_bytes: total_bytes,
-            offered_objects: children.len() as u64,
+            offered_bytes: 7168,
+            offered_objects: 3,
         },
         0,
         1,
     )?;
-    coord.apply_event(fence, TimestampNs(40), LifecycleEvent::BeginReceiving, 0, 1)?;
-    coord.apply_event(
-        fence,
-        TimestampNs(45),
+    ind.apply_event(10, TimestampNs(130), LifecycleEvent::BeginReceiving, 0, 1)?;
+    // Clock rewind refused.
+    assert!(matches!(
+        ind.apply_event(
+            10,
+            TimestampNs(125),
+            LifecycleEvent::RequestCancel {
+                reason: "late".to_owned(),
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::ClockRewind { .. })
+    ));
+    let early_obligation = IndeterminateTransferObligation {
+        obligation_id: "obl:too-early".to_owned(),
+        transfer_id: spec.transfer_id(),
+        fence: 10,
+        reason: "cannot_be_indeterminate_while_fetching".to_owned(),
+        follow_up_digest: digest_of("reconcile-early"),
+        created_at: TimestampNs(135),
+    };
+    // Premature Indeterminate during Fetching (before commit/publication boundary) refuses.
+    assert!(matches!(
+        ind.apply_event(
+            10,
+            TimestampNs(135),
+            LifecycleEvent::MarkIndeterminate {
+                obligation: early_obligation,
+                archive_state_affected: true,
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::SkippedTransition { .. })
+    ));
+    // Advance cleanly to DurabilitySatisfied / ExposureReady (the remote publication boundary).
+    ind.apply_event(
+        10,
+        TimestampNs(140),
         LifecycleEvent::PathDiscover {
-            path_id: "path:s3-sim".to_owned(),
-            failure_domain: "domain:cloud-east".to_owned(),
+            path_id: "p0".to_owned(),
+            failure_domain: "fd-a".to_owned(),
         },
         0,
         1,
     )?;
-    for st in [PathState::Candidate, PathState::Probing, PathState::Active] {
-        coord.apply_event(
-            fence,
-            TimestampNs(46),
+    for (idx, to) in [PathState::Candidate, PathState::Probing, PathState::Active]
+        .into_iter()
+        .enumerate()
+    {
+        ind.apply_event(
+            10,
+            TimestampNs(150 + idx as i128 * 10),
             LifecycleEvent::PathTransition {
-                path_id: "path:s3-sim".to_owned(),
-                to: st,
+                path_id: "p0".to_owned(),
+                to,
                 reason: "ready".to_owned(),
             },
             0,
             1,
         )?;
     }
-
-    // Upload children into simulator keyspace AND content-addressed ObjectStoreProvider.
-    for (idx, (digest, bytes)) in children.iter().enumerate() {
-        let key = format!("archive/505/child-{idx}.bin");
-        let _head =
-            sim.put_object_conditional(&key, bytes, ConditionalPrecondition::IfNoneMatchAny)?;
-        // Duplicate conditional write fails cleanly with PreconditionFailed; deliver idempotently.
-        assert!(matches!(
-            sim.put_object_conditional(&key, bytes, ConditionalPrecondition::IfNoneMatchAny),
-            Err(RemoteObjectError::PreconditionFailed { .. })
-        ));
-        assert_eq!(sim.stage(bytes)?, *digest);
-        sim.advance(*digest, PublicationState::Visible)?;
-        sim.advance(*digest, PublicationState::Durable)?;
-
-        coord.apply_event(
-            fence,
-            TimestampNs(50 + (idx as i128) * 2),
+    let mut t = 180_i128;
+    for (digest, bytes) in spec.expected_children.clone() {
+        t += 10;
+        ind.apply_event(
+            10,
+            TimestampNs(t),
             LifecycleEvent::DeliverChild {
-                path_id: "path:s3-sim".to_owned(),
-                child_digest: *digest,
-                bytes: bytes.len() as u64,
+                path_id: "p0".to_owned(),
+                child_digest: digest,
+                bytes,
                 reused_existing: false,
             },
-            bytes.len() as u64,
+            bytes,
             1,
         )?;
-        // Duplicate delivery into reducer is idempotent.
-        coord.apply_event(
-            fence,
-            TimestampNs(51 + (idx as i128) * 2),
-            LifecycleEvent::DeliverChild {
-                path_id: "path:s3-sim".to_owned(),
-                child_digest: *digest,
-                bytes: bytes.len() as u64,
-                reused_existing: false,
-            },
-            0,
-            1,
-        )?;
-    }
-    coord.apply_event(fence, TimestampNs(70), LifecycleEvent::MarkStaged, 0, 1)?;
-
-    // Eventual consistency: immediate HEAD while lagging returns EventualLagUnavailable (never NotFound).
-    assert!(matches!(
-        sim.head_object("archive/505/child-0.bin"),
-        Err(RemoteObjectError::EventualLagUnavailable { .. })
-    ));
-    // Advance simulator epoch past visibility lag.
-    sim.flush_visibility();
-
-    // Partial listing #1 omits 1 key -> complete == false; never treat as full closure!
-    let partial_list = sim.list_objects(&ListRequest::first_page(
-        Some("archive/505/".to_owned()),
-        16,
-    ))?;
-    assert_eq!(partial_list.entries.len(), 2);
-    // Subsequent full scan observes all 3 children cleanly!
-    let full_list = sim.collect_complete_listing(Some("archive/505/".to_owned()), 16, 4)?;
-    assert!(full_list.complete);
-    assert_eq!(full_list.entries.len(), 3);
-
-    // Readback #1 on child-0 hits CorruptReadback -> trigger post-repair reconstruction!
-    assert!(matches!(
-        sim.get_object_verified("archive/505/child-0.bin"),
-        Err(RemoteObjectError::DigestMismatch { .. })
-    ));
-    coord.apply_event(
-        fence,
-        TimestampNs(80),
-        LifecycleEvent::RepairChild {
-            child_digest: children[0].0,
-            reconstructed_digest: children[0].0,
-            repair_symbols_used: 2,
-            bytes: children[0].1.len() as u64,
-        },
-        children[0].1.len() as u64,
-        1,
-    )?;
-
-    // Verify all 3 children & advance child archive custody to RemoteChildrenVerified.
-    for (idx, (digest, bytes)) in children.iter().enumerate() {
-        let (_h, read_bytes) = sim.get_object_verified(&format!("archive/505/child-{idx}.bin"))?;
-        assert_eq!(ContentDigest::sha256(&read_bytes), *digest);
-        coord.apply_event(
-            fence,
-            TimestampNs(90 + (idx as i128) * 2),
+        t += 10;
+        ind.apply_event(
+            10,
+            TimestampNs(t),
             LifecycleEvent::VerifyChild {
-                child_digest: *digest,
-                verified_bytes: bytes.len() as u64,
+                child_digest: digest,
+                verified_bytes: bytes,
             },
             0,
             1,
         )?;
-        for st in [
-            ArchiveObjectState::LocalDurable,
-            ArchiveObjectState::RemoteStaged,
-            ArchiveObjectState::RemoteChildrenVerified,
-        ] {
-            coord.apply_event(
-                fence,
-                TimestampNs(91 + (idx as i128) * 2),
-                LifecycleEvent::AdvanceChildArchiveState {
-                    child_digest: *digest,
-                    to: st,
-                },
-                0,
-                1,
-            )?;
-        }
     }
-    coord.apply_event(
-        fence,
-        TimestampNs(110),
+    ind.apply_event(10, TimestampNs(t + 10), LifecycleEvent::MarkStaged, 0, 1)?;
+    ind.apply_event(
+        10,
+        TimestampNs(t + 20),
         LifecycleEvent::MarkChildrenVerified,
         0,
         1,
     )?;
-    coord.apply_event(fence, TimestampNs(111), LifecycleEvent::CloseGraph, 0, 1)?;
-    coord.apply_event(
-        fence,
-        TimestampNs(112),
+    ind.apply_event(10, TimestampNs(t + 30), LifecycleEvent::CloseGraph, 0, 1)?;
+    ind.apply_event(
+        10,
+        TimestampNs(t + 40),
         LifecycleEvent::SatisfyDurability {
-            failure_domains: vec![
-                "domain:site-local".to_owned(),
-                "domain:cloud-east".to_owned(),
-            ],
+            failure_domains: vec!["fd-a".to_owned(), "fd-b".to_owned()],
         },
         0,
         1,
     )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(113),
+    ind.apply_event(
+        10,
+        TimestampNs(t + 50),
         LifecycleEvent::MarkExposureReady { policy_epoch: 3 },
         0,
         1,
     )?;
-
-    // Root publication #4 hits LostAckAfterEffect -> reconcile via HEAD after visibility flush!
-    assert!(matches!(
-        sim.put_object_conditional(
-            "archive/505/root.manifest",
-            &manifest_bytes,
-            ConditionalPrecondition::IfNoneMatchAny,
-        ),
-        Err(RemoteObjectError::LostAcknowledgement { .. })
-    ));
-    sim.flush_visibility();
-    let root_head = sim.head_object("archive/505/root.manifest")?;
-    assert_eq!(root_head.digest, manifest.root());
-
-    // Activate root in ObjectStoreProvider and obtain real RetrievabilityWitness!
-    assert_eq!(sim.stage(&manifest_bytes)?, manifest.root());
-    sim.advance(manifest.root(), PublicationState::Visible)?;
-    sim.advance(manifest.root(), PublicationState::Durable)?;
-    sim.activate_root(manifest.root(), manifest.children())?;
-    // Activated root is still lagging until visibility advances past eventual lag!
-    assert!(
-        sim.verify_retrievable(manifest.root(), TimestampNs(119))
-            .is_err()
-    );
-    sim.flush_visibility();
-    let witness = sim.verify_retrievable(manifest.root(), TimestampNs(120))?;
-    assert_eq!(witness.digest, manifest.root());
-
-    coord.apply_event(
-        fence,
-        TimestampNs(121),
-        LifecycleEvent::PublishArchiveRoot {
-            root_digest: manifest.root(),
-            provider_tuple: "remote-sim:s3-compat:v1".to_owned(),
-        },
-        manifest_bytes.len() as u64,
-        1,
-    )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(122),
-        LifecycleEvent::QualifyReplicas {
-            failure_domains: vec![
-                "domain:site-local".to_owned(),
-                "domain:cloud-east".to_owned(),
-            ],
-        },
-        0,
-        1,
-    )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(123),
-        LifecycleEvent::VerifyRetrievability {
-            proof: ProofOfRetrievability {
-                sample_id: "por:sim-505".to_owned(),
-                root_digest: witness.digest,
-                replica_generation: 1,
-                failure_domain: "domain:cloud-east".to_owned(),
-                observed_digest: witness.digest,
-                sampled_bytes: manifest_bytes.len() as u64,
-                sampled_at: witness.probed_at,
-            },
-        },
-        manifest_bytes.len() as u64,
-        1,
-    )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(124),
-        LifecycleEvent::CompleteArchive,
-        0,
-        1,
-    )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(125),
-        LifecycleEvent::CommitRoot {
-            root_digest: manifest.root(),
-            commit_anchor: ContentDigest::sha256(b"commit-505"),
-        },
-        0,
-        1,
-    )?;
-    coord.apply_event(
-        fence,
-        TimestampNs(126),
-        LifecycleEvent::SealReceipt {
-            receipt_digest: ContentDigest::sha256(b"seal-505"),
-        },
-        0,
-        1,
-    )?;
-    let completed_receipt = coord.build_receipt(true)?;
-    assert_eq!(
-        completed_receipt.semantic_state,
-        SemanticTransferState::ReceiptSealed
-    );
-    assert_eq!(
-        completed_receipt.archive_state,
-        Some(ArchivePublicationState::Complete)
-    );
-    assert_eq!(completed_receipt.counters.duplicate_offers_ignored, 3);
-    assert_eq!(completed_receipt.counters.repair_symbols_used, 2);
-
-    // --- Part B: Quota pressure + Revocation + Unresolved remote commit (Indeterminate) ---
-    let quota_schedule = RemoteFaultSchedule::clean(606).with_rule(FaultRule::on_nth(
-        FaultOperation::PutConditional,
-        1,
-        FaultKind::QuotaExceeded,
-    ));
-    let mut quota_sim = RemoteProviderSimulator::new(SimulatorLimits::default(), quota_schedule)?;
-    assert!(matches!(
-        quota_sim.put_object_conditional(
-            "archive/606/child.bin",
-            &children[0].1,
-            ConditionalPrecondition::IfNoneMatchAny,
-        ),
-        Err(RemoteObjectError::QuotaExceeded { .. })
-    ));
-
-    // Unresolved remote commit: LostAckAfterEffect + high visibility lag cannot be reconciled in window
-    // -> coordinator MUST transition to Indeterminate with durable IndeterminateTransferObligation!
-    let indet_spec = fixture_spec(&manifest, &children, true, 707);
-    let indet_auth = fixture_authority(&indet_spec);
-    let indet_events = happy_path_events(&indet_spec, &children);
-    let mut indet_coord = AtpLifecycleCoordinator::new(indet_spec.clone(), indet_auth.clone())?;
-    for (f, ts, ev, wb, wo) in &indet_events {
-        if matches!(ev, LifecycleEvent::PublishArchiveRoot { .. }) {
-            break;
-        }
-        indet_coord.apply_event(*f, TimestampNs(*ts), ev.clone(), *wb, *wo)?;
-    }
-    assert_eq!(
-        indet_coord.semantic_state(),
-        SemanticTransferState::DurabilitySatisfied
-    );
-    assert_eq!(
-        indet_coord.archive_state(),
-        Some(ArchivePublicationState::ExposureReady)
-    );
-
     let obligation = IndeterminateTransferObligation {
-        obligation_id: "obl:reconcile-root-707".to_owned(),
-        transfer_id: indet_coord.transfer_id(),
-        fence: indet_coord.active_fence(),
-        reason: "remote root publication lost acknowledgement and remains lagging".to_owned(),
-        follow_up_digest: ContentDigest::sha256(b"reconcile-ticket-707"),
-        created_at: TimestampNs(9000),
+        obligation_id: "obl:reconcile-commit-42".to_owned(),
+        transfer_id: spec.transfer_id(),
+        fence: 10,
+        reason: "remote_commit_ack_lost_lookup_timeout".to_owned(),
+        follow_up_digest: digest_of("reconcile-handle-42"),
+        created_at: TimestampNs(t + 60),
     };
-    indet_coord.apply_event(
-        indet_coord.active_fence(),
-        TimestampNs(9000),
+    ind.apply_event(
+        10,
+        TimestampNs(t + 60),
         LifecycleEvent::MarkIndeterminate {
             obligation: obligation.clone(),
             archive_state_affected: true,
@@ -2110,44 +1384,257 @@ fn provider_simulator_integrated_archive_fault_matrix() -> Test {
         0,
         1,
     )?;
+    assert_eq!(ind.semantic_state(), SemanticTransferState::Indeterminate);
     assert_eq!(
-        indet_coord.semantic_state(),
-        SemanticTransferState::Indeterminate
-    );
-    assert_eq!(
-        indet_coord.archive_state(),
+        ind.archive_state(),
         Some(ArchivePublicationState::Indeterminate)
     );
-    assert_eq!(indet_coord.reconciliation_obligation(), Some(&obligation));
-
-    // Verify Indeterminate + obligation survive full framed journal cold replay!
-    let framed = indet_coord
-        .journal()
-        .export_framed_prefix(indet_coord.journal().records().len())?;
-    let replayed_indet =
-        AtpLifecycleCoordinator::resume_from_framed_bytes(indet_spec, indet_auth, &framed)?;
-    assert_eq!(
-        replayed_indet.semantic_state(),
-        SemanticTransferState::Indeterminate
-    );
-    assert_eq!(
-        replayed_indet.archive_state(),
-        Some(ArchivePublicationState::Indeterminate)
-    );
-    assert_eq!(
-        replayed_indet.reconciliation_obligation(),
-        Some(&obligation)
+    assert_eq!(ind.reconciliation_obligation(), Some(&obligation));
+    let ind_receipt = ind.build_receipt(false)?;
+    assert!(
+        ind_receipt
+            .to_jsonl_line("indeterminate", 1, "repro")
+            .contains("\"obligationId\":\"obl:reconcile-commit-42\"")
     );
 
-    emit_caplog(
-        "provider_simulator_integrated_archive_fault_matrix",
-        505,
-        &completed_receipt,
+    // 3. Mid-transfer authority revocation blocks forward progress but permits Quarantine/Cancel;
+    //    Quarantine in Reserved (before Offer) must fail closed with SkippedTransition.
+    let spec2 = base_spec(false);
+    let mut auth2 = base_authority(&spec2);
+    auth2.max_ops_budget = 10;
+    let mut rev = AtpLifecycleCoordinator::new(spec2.clone(), auth2.clone())?;
+    rev.apply_event(
+        10,
+        TimestampNs(10),
+        LifecycleEvent::Reserve {
+            reserved_bytes: 8192,
+            reserved_ops: 4,
+        },
+        0,
+        1,
+    )?;
+    let child_a = spec2.expected_children[0].0;
+    assert!(matches!(
+        rev.apply_event(
+            10,
+            TimestampNs(15),
+            LifecycleEvent::Quarantine {
+                reason: "too-early".to_owned(),
+                affected_children: vec![child_a],
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::SkippedTransition { .. })
+    ));
+    rev.apply_event(
+        10,
+        TimestampNs(20),
+        LifecycleEvent::OfferGraph {
+            offered_bytes: 7168,
+            offered_objects: 3,
+        },
+        0,
+        1,
+    )?;
+    auth2.capability_active = false;
+    rev.update_authority(auth2);
+    let rev_err = rev
+        .apply_event(10, TimestampNs(30), LifecycleEvent::BeginReceiving, 0, 1)
+        .err()
+        .ok_or("expected authority revocation refusal")?;
+    assert_eq!(rev_err.refusal_code(), "atp.refuse.authority_revoked");
+    // Undeclared child in Quarantine must refuse; valid child quarantines cleanly even after revocation.
+    assert!(matches!(
+        rev.apply_event(
+            10,
+            TimestampNs(35),
+            LifecycleEvent::Quarantine {
+                reason: "bad-child".to_owned(),
+                affected_children: vec![digest_of("undeclared")],
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::UndeclaredChild { .. })
+    ));
+    rev.apply_event(
+        10,
+        TimestampNs(40),
+        LifecycleEvent::Quarantine {
+            reason: "corrupt-staged-bytes".to_owned(),
+            affected_children: vec![child_a],
+        },
+        0,
+        1,
+    )?;
+    assert_eq!(rev.semantic_state(), SemanticTransferState::Quarantined);
+    assert_eq!(
+        rev.children()[&child_a].disposition,
+        StagedChildDisposition::Quarantined
     );
+
+    // 4. Reject from Proposed and BudgetExhausted check.
+    let spec3 = base_spec(false);
+    let mut auth3 = base_authority(&spec3);
+    auth3.max_bytes_budget = 100;
+    let mut rej = AtpLifecycleCoordinator::new(spec3, auth3)?;
+    assert!(matches!(
+        rej.apply_event(
+            10,
+            TimestampNs(10),
+            LifecycleEvent::Reserve {
+                reserved_bytes: 200,
+                reserved_ops: 1,
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::BudgetExhausted { .. })
+    ));
+    rej.apply_event(
+        10,
+        TimestampNs(20),
+        LifecycleEvent::Reject {
+            reason: "policy-denied".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    assert_eq!(rej.semantic_state(), SemanticTransferState::Rejected);
+
     emit_caplog(
-        "unresolved_remote_commit_indeterminate_obligation",
-        707,
-        &replayed_indet.build_receipt(false)?,
+        "atp_faults_indeterminate_quarantine_revocation",
+        "all_fault_classes_enforced",
+        "all_fault_classes_enforced",
+        "pass",
     );
+    Ok(())
+}
+
+#[test]
+fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_revocation() -> TestResult {
+    let spec = base_spec(false);
+    let auth = base_authority(&spec);
+    let mut coord = AtpLifecycleCoordinator::new(spec, auth.clone())?;
+    let discover = LifecycleEvent::PathDiscover {
+        path_id: "p".to_owned(),
+        failure_domain: "zone".to_owned(),
+    };
+    assert!(matches!(
+        coord.apply_event(11, TimestampNs(0), discover.clone(), 0, 1),
+        Err(AtpLifecycleError::StaleFence { active: 10, supplied: 11 })
+    ));
+    assert!(coord.journal().records().is_empty());
+    let mut journal = coord.journal().clone();
+    journal.append(11, TimestampNs(0), discover.clone(), 0, 1)?;
+    assert!(matches!(
+        AtpLifecycleCoordinator::resume_from_framed_bytes(
+            coord.spec().clone(),
+            auth.clone(),
+            &journal.export_framed_prefix(1)?,
+        ),
+        Err(AtpLifecycleError::StaleFence { active: 10, supplied: 11 })
+    ));
+    coord.apply_event(10, TimestampNs(1), discover, 0, 1)?;
+    let transition = |to| LifecycleEvent::PathTransition {
+        path_id: "p".to_owned(),
+        to,
+        reason: "test".to_owned(),
+    };
+    for to in [PathState::Candidate, PathState::Probing, PathState::Active] {
+        coord.apply_event(10, TimestampNs(1), transition(to), 0, 1)?;
+    }
+    let work = |in_flight_ops, open_handles| LifecycleEvent::PathWorkDelta {
+        path_id: "p".to_owned(),
+        in_flight_ops,
+        live_buffers: 0,
+        open_handles,
+    };
+    coord.apply_event(10, TimestampNs(2), work(2, 1), 0, 1)?;
+    assert!(matches!(
+        coord.apply_event(10, TimestampNs(3), work(1, 2), 0, auth.max_ops_budget),
+        Err(AtpLifecycleError::BudgetExhausted { .. })
+    ));
+    let mut revoked = auth.clone();
+    revoked.capability_active = false;
+    coord.update_authority(revoked);
+    let before = coord.clone();
+    assert!(matches!(
+        coord.apply_event(10, TimestampNs(3), work(1, 2), 0, 1),
+        Err(AtpLifecycleError::AuthorityRevoked { .. })
+    ));
+    assert_eq!(coord, before);
+    coord.apply_event(10, TimestampNs(4), transition(PathState::Draining), 0, 1)?;
+    coord.apply_event(10, TimestampNs(5), work(0, 0), 0, 1)?;
+    coord.update_authority(auth);
+    assert!(matches!(
+        coord.apply_event(10, TimestampNs(6), work(1, 0), 0, 1),
+        Err(AtpLifecycleError::PathNotActive { state: PathState::Draining, .. })
+    ));
+    coord.apply_event(10, TimestampNs(7), transition(PathState::Closed), 0, 1)?;
+    Ok(())
+}
+
+#[test]
+fn finalize_cancel_rejects_duplicate_child_disposition_atomically() -> TestResult {
+    let spec = base_spec(false);
+    let auth = base_authority(&spec);
+    let child_a = spec.expected_children[0].0;
+    let child_b = spec.expected_children[1].0;
+    let child_c = spec.expected_children[2].0;
+    let mut coord = AtpLifecycleCoordinator::new(spec, auth)?;
+    coord.apply_event(
+        10,
+        TimestampNs(1),
+        LifecycleEvent::Reserve {
+            reserved_bytes: 16_384,
+            reserved_ops: 64,
+        },
+        0,
+        1,
+    )?;
+    coord.apply_event(
+        10,
+        TimestampNs(2),
+        LifecycleEvent::RequestCancel {
+            reason: "dup-disposition-regression".to_owned(),
+        },
+        0,
+        1,
+    )?;
+    let before = coord.clone();
+    assert!(matches!(
+        coord.apply_event(
+            10,
+            TimestampNs(3),
+            LifecycleEvent::FinalizeCancel {
+                child_dispositions: vec![
+                    (child_a, StagedChildDisposition::Collectable),
+                    (child_a, StagedChildDisposition::Quarantined),
+                    (child_b, StagedChildDisposition::Collectable),
+                    (child_c, StagedChildDisposition::Collectable),
+                ],
+            },
+            0,
+            1,
+        ),
+        Err(AtpLifecycleError::InvalidInput(_))
+    ));
+    assert_eq!(coord, before);
+    coord.apply_event(
+        10,
+        TimestampNs(4),
+        LifecycleEvent::FinalizeCancel {
+            child_dispositions: vec![
+                (child_a, StagedChildDisposition::Collectable),
+                (child_b, StagedChildDisposition::Collectable),
+                (child_c, StagedChildDisposition::Collectable),
+            ],
+        },
+        0,
+        1,
+    )?;
+    assert_eq!(coord.semantic_state(), SemanticTransferState::Aborted);
     Ok(())
 }

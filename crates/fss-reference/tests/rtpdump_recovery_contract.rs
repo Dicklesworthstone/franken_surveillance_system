@@ -4,6 +4,7 @@ mod rtpdump_support;
 use fss_core::{CanonicalEncode, CaptureInterval, ContentDigest, SensorId, StreamId, TimestampNs};
 use fss_publication::SlotName;
 use fss_reference::ReferenceDeployment;
+use fss_reference::ingest::rtp_continuity::{RtpContinuityError, RtpContinuityPolicy};
 use fss_reference::ingest::rtpdump::{import::*, recovery::*};
 use rtpdump_support::*;
 
@@ -95,6 +96,57 @@ fn complete_import_survives_loss_of_receipt_and_original_path() -> TestResult {
 }
 
 #[test]
+fn cold_continuity_reads_retained_original_and_preserves_sequence_gaps() -> TestResult {
+    let dir = directory("cold-continuity")?;
+    let cx = cx()?;
+    let mut planned = packetize(4, 300, 65_534, 7, 90_000, 0);
+    planned.remove(46);
+    let bytes = dump_planned(&planned);
+    let mut dep = ReferenceDeployment::open(&dir, "site:cold-continuity", &cx)?;
+    let receipt = publish_rtp_import(
+        prepare_rtp_import(
+            &bytes,
+            scope()?,
+            config_for(7),
+            RtpImportLimits::default(),
+            &cx,
+        )?,
+        &cx,
+        &mut dep,
+    )?;
+    let root = receipt.root();
+    let anchor = receipt.anchor().clone();
+    drop(receipt);
+    drop(dep);
+    let dep = ReferenceDeployment::reopen(&dir, "site:cold-continuity", &cx)?;
+    let policy = RtpContinuityPolicy {
+        window_packets: 16,
+        ..Default::default()
+    };
+    let (original, continuity) =
+        inspect_rtp_continuity(root, RtpRecoveryPolicy::default(), policy, &cx, &dep)?;
+    assert_eq!(original.root(), root);
+    assert_eq!(original.source(), bytes);
+    assert_eq!(continuity.generations().len(), 1);
+    assert!(continuity.generations()[0].first_picture.is_some());
+    let gap = continuity
+        .windows()
+        .iter()
+        .find(|w| (w.start_seq..=w.end_seq).contains(&(65_534 + 46)))
+        .ok_or("lost packet has no window")?;
+    assert_eq!(gap.outcome.as_str(), "degraded");
+    assert_eq!(gap.missing_positions, 1);
+    assert!(
+        continuity
+            .windows()
+            .iter()
+            .any(|w| { w.start_seq > gap.end_seq && w.outcome.as_str() == "verified" })
+    );
+    assert_eq!(dep.current_anchor(), &anchor);
+    Ok(())
+}
+
+#[test]
 fn root_only_publication_is_pending_until_explicit_idempotent_resume() -> TestResult {
     let dir = directory("pending")?;
     let cx = cx()?;
@@ -112,6 +164,17 @@ fn root_only_publication_is_pending_until_explicit_idempotent_resume() -> TestRe
         }
     );
     assert_eq!(dep.current_anchor(), &before);
+    assert_eq!(dep.ledger().batches().len(), count);
+    assert!(matches!(
+        inspect_rtp_continuity(
+            root,
+            RtpRecoveryPolicy::default(),
+            RtpContinuityPolicy::default(),
+            &cx,
+            &dep,
+        ),
+        Err(RtpContinuityError::IncompleteImport)
+    ));
     assert_eq!(dep.ledger().batches().len(), count);
     let receipt = recovered.resume(&cx, &mut dep)?;
     assert_eq!(receipt.root(), root);

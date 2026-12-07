@@ -118,6 +118,7 @@ class FaultSchedule:
     drop_from_remote_list: str | None = None
     inject_extra_remote_asset: str | None = None
     lost_ack_on_root_publish: bool = False
+    fail_post_publish_root_check: bool = False
     store_unavailable: bool = False
     partial_write_asset: str | None = None
 
@@ -266,7 +267,7 @@ class PublicationJournal:
         lines = path.read_text(encoding="utf-8").splitlines()
         for idx, line in enumerate(lines, start=1):
             if not line.strip():
-                continue
+                raise ValueError(f"journal line {idx} is blank/malformed")
             try:
                 entry = json.loads(line)
             except ValueError as exc:
@@ -307,10 +308,11 @@ class PublicationJournal:
         }
         entry_digest = _sha256_bytes(_canonical_json_bytes(body))
         entry = {**body, "entryDigest": entry_digest}
-        self.entries.append(entry)
+        next_entries = [*self.entries, entry]
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        serialized = "\n".join(json.dumps(e, sort_keys=True, separators=(",", ":")) for e in self.entries) + "\n"
+        serialized = "\n".join(json.dumps(e, sort_keys=True, separators=(",", ":")) for e in next_entries) + "\n"
         atomic_write_bytes(self.path, serialized.encode("utf-8"))
+        self.entries = next_entries
         return entry
 
     def highest_lease_fence(self) -> int:
@@ -826,6 +828,11 @@ def publish_release(cfg: PublishConfig) -> dict[str, Any]:
             journalHeadDigest=journal.head_digest(),
         )
 
+    if cfg.faults.fail_post_publish_root_check:
+        return _mark_post_publish_indeterminate(
+            "post_publish_readback_failed",
+            "post-publish root manifest readback failed (injected); outcome is indeterminate",
+        )
     try:
         fetched_root = store.get_root()
     except RemoteStoreError as exc:

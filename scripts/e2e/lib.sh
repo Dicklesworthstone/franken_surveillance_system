@@ -1425,11 +1425,18 @@ e2e_cargo_test() {
     start_ms=$(_e2e_now_ms)
 
     local test_exit=0
-    local cmd_args=(rch exec -- cargo test)
-    if [[ -n "${FSS_E2E_CARGO_JOBS:-}" ]]; then
-        cmd_args+=(-j "$FSS_E2E_CARGO_JOBS")
+    local cmd_args=(rch exec -- cargo test -p "$crate" --test "$target" --locked --offline)
+    # An explicit job count lets the dispatcher reserve the same capacity Cargo will use.
+    local cargo_jobs=""
+    if [[ "${FSS_E2E_CARGO_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        cargo_jobs="$FSS_E2E_CARGO_JOBS"
+    elif [[ "${CARGO_BUILD_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        cargo_jobs="$CARGO_BUILD_JOBS"
     fi
-    cmd_args+=(-p "$crate" --test "$target" --locked --offline -- --nocapture)
+    if [[ -n "$cargo_jobs" ]]; then
+        cmd_args+=(-j "$cargo_jobs")
+    fi
+    cmd_args+=(-- --nocapture)
     if [[ -n "$filter" ]]; then
         cmd_args+=("$filter")
     fi

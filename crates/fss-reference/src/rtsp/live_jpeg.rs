@@ -8,8 +8,8 @@
 
 use std::fmt;
 
-use fss_packet::ReorderLimits;
 use fss_packet::jpeg::JpegLimits;
+use fss_packet::{ReorderLimits, StreamKey};
 
 use super::authentication::{DigestCredentials, DigestPolicy};
 use super::client::{ClientCommand, ClientConfig, ClientRequest, ClientState};
@@ -29,7 +29,7 @@ use super::tcp::{
 pub struct LiveJpegConfig {
     /// Exact presentation and permitted control subtree; the server cannot redirect them.
     pub protocol: ClientConfig,
-    /// Caller-resolved peer, stream epoch, expected SSRC and explicit plaintext approval.
+    /// Caller-resolved peer, stream epoch, sender selection and explicit plaintext approval.
     pub binding: TcpBinding,
     /// Independent socket byte, allocation and call limits.
     pub transport: TcpLimits,
@@ -230,10 +230,7 @@ impl LiveJpegConnection {
             reason,
             connection_attempted: false,
         };
-        if config.max_steps == 0
-            || now >= config.deadline_ns
-            || config.binding.ssrc_policy() != super::tcp::SsrcPolicy::Pinned
-        {
+        if config.max_steps == 0 || now >= config.deadline_ns {
             return Err(refused(LiveJpegError::Configuration));
         }
         let presentation = uri_authority(&config.protocol.presentation_uri);
@@ -243,7 +240,7 @@ impl LiveJpegConnection {
             return Err(refused(LiveJpegError::Configuration));
         }
         let protocol = if digest {
-            RtspJpegClient::with_digest(
+            RtspJpegClient::with_digest_and_ssrc_policy(
                 config.protocol,
                 config.binding.key(),
                 config.payload_type,
@@ -251,14 +248,16 @@ impl LiveJpegConnection {
                 config.jpeg,
                 &config.realm,
                 config.digest_policy,
+                config.binding.ssrc_policy(),
             )
         } else {
-            RtspJpegClient::new(
+            RtspJpegClient::new_with_ssrc_policy(
                 config.protocol,
                 config.binding.key(),
                 config.payload_type,
                 config.reorder,
                 config.jpeg,
+                config.binding.ssrc_policy(),
             )
         }
         .map_err(|e| refused(LiveJpegError::Protocol(e)))?;
@@ -294,6 +293,12 @@ impl LiveJpegConnection {
     /// permission to borrow configuration from another media offer or stream generation.
     pub fn media(&self) -> Option<&super::client::jpeg::JpegClientMedia> {
         self.active.as_ref().and_then(|a| a.protocol.media())
+    }
+    /// Actually selected source key while live. Before automatic binding this is None;
+    /// after retirement the original value is retained in the protocol retirement.
+    /// Selecting a sender never changes the native TCP authority binding.
+    pub fn bound_key(&self) -> Option<StreamKey> {
+        self.active.as_ref().and_then(|a| a.protocol.bound_key())
     }
     /// Remaining connection-wide work, independent of socket-call and byte ceilings.
     pub fn remaining_steps(&self) -> u64 {

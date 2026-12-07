@@ -4,6 +4,8 @@
 
 #[path = "long_event_replay_immutable_contract/fixtures.rs"]
 mod fixtures;
+#[path = "long_event_replay_immutable_contract/native.rs"]
+mod native;
 #[path = "cascade_support/mod.rs"]
 mod support;
 
@@ -37,6 +39,7 @@ fn inspect(
     )?)
 }
 
+#[allow(clippy::result_large_err)]
 fn finish(source: &ImmutableRetainedSource<'_>) -> Result<(), FileIngestError> {
     source.revalidate_snapshot_metadata()?;
     source.revalidate()

@@ -154,6 +154,7 @@ pub(super) fn geometry_reason(error: GeometryError) -> &'static str {
     }
 }
 
+#[allow(clippy::result_large_err)]
 pub(super) fn encode(
     b: &RecordedLocalizationBinding,
     native_receipt: &[u8],
@@ -195,17 +196,40 @@ pub(super) fn encode(
         e.u32(n);
     }
     e.bytes(native_receipt);
-    hash(&mut e, plan.twin.digest());
-    hash(&mut e, plan.atlas.digest());
-    hash(&mut e, fss_twin::localization::native::descriptor_domain());
-    mode(&mut e, plan.image);
-    options(&mut e, plan.options);
+    computation(&mut e, plan, result, rectification)?;
+    e.u64(work);
+    let bytes = e.finish_checked().map_err(RecordedDecodeError::from)?;
+    if bytes.len() > MAX_RECEIPT_BYTES {
+        return Err(RecordedLocalizationError::InvalidRequest);
+    }
+    Ok(bytes)
+}
+
+/// The complete native geometry computation, shared by distinct source owners. Keeping
+/// this exact field order preserves existing recorded-localization v1 receipt bytes.
+#[allow(clippy::result_large_err)]
+pub(crate) fn computation(
+    e: &mut CanonicalEncoder,
+    plan: RecordedLocalizationPlan<'_>,
+    result: &ImageLocalization,
+    rectification: Option<&RectificationReceipt>,
+) -> Result<()> {
+    if result.localization.matches.decisions.len() > 512
+        || result.localization.matches.correspondences.len() > 512
+    {
+        return Err(RecordedLocalizationError::InvalidRequest);
+    }
+    hash(e, plan.twin.digest());
+    hash(e, plan.atlas.digest());
+    hash(e, fss_twin::localization::native::descriptor_domain());
+    mode(e, plan.image);
+    options(e, plan.options);
     e.bool(rectification.is_some());
     if let Some(r) = rectification {
-        self::rectified(&mut e, r);
+        self::rectified(e, r);
     }
     let selection = result.selection;
-    hash(&mut e, selection.mask_digest);
+    hash(e, selection.mask_digest);
     e.u8(selection.threshold);
     e.u64(selection.maximum_features as u64);
     e.u32(u32::from(selection.separation));
@@ -219,12 +243,12 @@ pub(super) fn encode(
         e.u64(n as u64);
     }
     let matches = &result.localization.matches;
-    hash(&mut e, matches.atlas);
-    image(&mut e, matches.query);
+    hash(e, matches.atlas);
+    image(e, matches.query);
     e.u64(matches.decisions.len() as u64);
     for decision in &matches.decisions {
         e.u64(decision.image_feature);
-        optional_u64(&mut e, decision.landmark);
+        optional_u64(e, decision.landmark);
         e.u8(match decision.rejection {
             None => 0,
             Some(MatchRejection::TooDistant) => 1,
@@ -232,7 +256,7 @@ pub(super) fn encode(
             Some(MatchRejection::NonMutual) => 3,
         });
         e.u32(u32::from(decision.distance));
-        optional_u64(&mut e, decision.runner_up_distance.map(u64::from));
+        optional_u64(e, decision.runner_up_distance.map(u64::from));
     }
     match &result.localization.outcome {
         LocalizationOutcome::InsufficientMatches => e.u8(0),
@@ -248,14 +272,14 @@ pub(super) fn encode(
             e.u64(search.candidates().len() as u64);
             for candidate in search.candidates() {
                 for n in candidate.pose().center() {
-                    number(&mut e, n);
+                    number(e, n);
                 }
                 for row in candidate.pose().rotation() {
                     for n in row {
-                        number(&mut e, n);
+                        number(e, n);
                     }
                 }
-                number(&mut e, candidate.rms_px());
+                number(e, candidate.rms_px());
                 e.u64(candidate.inlier_landmarks().len() as u64);
                 for id in candidate.inlier_landmarks() {
                     e.u64(*id);
@@ -263,10 +287,5 @@ pub(super) fn encode(
             }
         }
     }
-    e.u64(work);
-    let bytes = e.finish_checked().map_err(RecordedDecodeError::from)?;
-    if bytes.len() > MAX_RECEIPT_BYTES {
-        return Err(RecordedLocalizationError::InvalidRequest);
-    }
-    Ok(bytes)
+    Ok(())
 }

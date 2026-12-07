@@ -464,6 +464,7 @@ pub(super) struct CaptureContext<'a> {
 }
 
 /// Called while the feedback command still holds its admitted session journal lock.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
     context: CaptureContext<'_>,
     request: &FeedbackRequest,
@@ -769,11 +770,15 @@ pub(super) fn capture(
 }
 
 mod inspect;
-pub use inspect::{InspectLearningRequest, LearningInspection, inspect_learning};
+pub use inspect::{
+    InspectLearningRequest, LearningInspection, inspect_learning, inspect_learning_cancellable,
+};
 
 mod inventory;
 pub use inventory::MAX_CAPTURED_LEARNING;
-pub(super) use inventory::{CapturedLearningInventory, captured_inventory};
+pub(super) use inventory::{
+    CapturedLearningInventory, captured_inventory, preflight_publication_inventory,
+};
 
 mod recovery;
 pub(crate) use recovery::{decode_experience, verify_recovery_closure};

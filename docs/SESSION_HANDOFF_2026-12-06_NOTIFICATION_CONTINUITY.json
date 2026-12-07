@@ -1,0 +1,151 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-06",
+  "date_timezone": "America/New_York",
+  "mission": "Implement critical remaining functionality from the comprehensive plan and beads, committing meaningful changes directly to main through the GitHub connector without pull requests.",
+  "situation_roots": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "start_commit": "02093c2b94a689e35f5c99eade853d97cf1beebe",
+    "requirements": [
+      "FSS-085",
+      "FSS-086"
+    ],
+    "related_beads": [
+      "fss-x4a.16.5",
+      "fss-x4a.16.6",
+      "fss-x4a.31.4.3"
+    ],
+    "selection": "Close native notification eligibility after migration, false no-send classifications, incomplete HTTP response handling, and parent-request substitution during fallback preparation."
+  },
+  "cases": [
+    {
+      "feature": "Preserve post-send uncertainty",
+      "commit": "62f989592025b13511d22e06fed313e6b309c258",
+      "finding": "HTTP rejection responses could be treated as pre-send failures, incorrectly closing obligations and permitting failed-only fallback.",
+      "implementation": "HTTP 4xx and all post-write TLS errors remain indeterminate; final response acceptance rechecks cancellation/deadline. Durable restart, no-resend and failed-only escalation refusal coverage includes six rejection statuses."
+    },
+    {
+      "feature": "Native notification continuity after verified migration",
+      "commit": "f7bd81980925517f1a3a82f9fa55b4704ddf43dc",
+      "finding": "Native notification history/privacy decoding refused admitted original event records, reference tombstones and raw mask policies.",
+      "implementation": "Use exact-delta VerifiedMigrationBasis and verified reference-deletion resolution; retain native source/pin/derivative requirements; revalidate original migration receipt at preview and commit.",
+      "new_regressions": 5
+    },
+    {
+      "feature": "Bounded final HTTPS response completion",
+      "commit": "110c11a9f02c622c22573c42f4d8bdc5f6383936",
+      "finding": "HTTPS response parsing accepted ambiguous headers and did not correctly handle informational/chunked framing.",
+      "implementation": "Share strict head grammar, isolate final receipt headers and finish declared/chunked bodies within one aggregate allowance; preserve explicit unframed head-only behavior.",
+      "new_regressions": 12
+    },
+    {
+      "feature": "Fallback inherits the exact original notification",
+      "commit": "this_commit",
+      "finding": "A parent's failure or missing acknowledgement could justify a different supplied notification payload, and generic child preparation could discard explicit authority.",
+      "implementation": "Require original primary-route digest, exact stored request/identity/class/policy binding, visual receipt verification and system-default parent authority before any child write.",
+      "new_regressions": 3
+    }
+  ],
+  "authority": {
+    "repository": "User explicitly authorized direct main commits with no PRs. Remote publication uses expected_sha and force=false.",
+    "history": "Only exact receipt-admitted historical deltas gain legacy decoding; migration compatibility does not authorize legacy target events.",
+    "effects": "Native target admission, real sources, event-owned pins, privacy derivatives, deletion/restore fences and route approval remain required.",
+    "uncertainty": "No automatic resend or failed-only fallback follows an uncertain transmitted request; 2xx remains adapter acceptance only.",
+    "escalation": "Generic preparation refuses any parent whose principal, capability or lease fence cannot be preserved by its legacy effect-store API."
+  },
+  "invalidations": [
+    "Missing or corrupt migration receipt and incomplete-migration sentinel refuse before effect closure.",
+    "Original mask payload corruption and valid-CRC pack-kind substitution refuse.",
+    "Canonical cross-event tamper remains a native notification veto.",
+    "Malformed/truncated HTTP response framing and exhausted aggregate allowance remain indeterminate.",
+    "Substituted parent payload, route, class, primary policy channel or explicit effect authority refuse without appending a child."
+  ],
+  "budgets": {
+    "authority_metadata_bytes": 67108864,
+    "individual_metadata_bytes": 1048576,
+    "migration_receipt_bytes": 16777216,
+    "http_head_bytes": 16384,
+    "http_fields_per_head": 64,
+    "http_informational_heads": 8,
+    "http_trailer_bytes": 16384,
+    "http_trailer_fields": 64,
+    "http_total": "The existing configured maximum_response_bytes bounds all consumed heads, body, chunk framing and trailers."
+  },
+  "validation": {
+    "completed": [
+      "Comprehensive plan, beads, current status and relevant retained handoffs read before gap selection.",
+      "Pinned nightly-2026-08-31 Rust formatting/parsing and git diff --check.",
+      "Independent implementation and test API reviews for all four changes.",
+      "All 12 pure parser tests passed in an isolated exact-source harness under the pinned Rust compiler."
+    ],
+    "isolated_parser_scope": "Exact shared head parsing functions plus byte-identical production decoder/tests; only NotifyError stubbed. This is not Cargo linkage, complete crate compilation or TLS integration.",
+    "native_attempt": {
+      "command": "cargo check --locked --offline -j1 -p fss-daemon --lib --bin fss-daemon",
+      "configuration": "Pinned nightly-2026-08-31, debug/incremental disabled, RUSTFLAGS=-Zthreads=1.",
+      "result": "fss-core checked; unchanged virtue-next compilation stopped with ENOSPC before changed daemon code. Repeated host disconnects removed temporary dependency/build caches."
+    },
+    "unexecuted": [
+      "Five real-migration notification regressions",
+      "Full TLS integration contract, including six added HTTP rejection cases",
+      "Three generic escalation binding regressions"
+    ],
+    "test_quality_limit": "The complete-response cancellation test can observe cancellation at an earlier read checkpoint; it does not deterministically isolate the final checkpoint.",
+    "qualification": "No complete changed-code Cargo check, native integration, physical-hardware, DSR or release qualification is claimed."
+  },
+  "api_change": "prepare_escalation now requires primary_route_digest immediately after parent_payload (eight arguments total). All five pre-existing repository call sites were updated.",
+  "plans": [
+    "Publish each reviewed feature as a separate meaningful direct-main commit.",
+    "Preserve broad FSS-085/FSS-086 implementation and qualification obligations."
+  ],
+  "obligations": [
+    {
+      "state": "pending validation",
+      "owner": "native qualification host",
+      "work": "Run the final exact tree's migration, notification TLS and escalation tests under the pinned toolchain, then required repository qualification without weakening gates."
+    },
+    {
+      "state": "remaining feature",
+      "owner": "live native alert delivery",
+      "work": "Implement explicitly approved delivery while the recorder runs. Current native commands remain offline and hold the retention/publication gate through network I/O; a live worker needs bounded scheduling, durable effect ownership and a safe source/authority handoff."
+    },
+    {
+      "state": "remaining transport bound",
+      "owner": "DNS/TLS transport",
+      "work": "Propagate a total deadline through host DNS and TLS internal record loops; current cooperative outer checks are not a hard wall-clock bound."
+    },
+    {
+      "state": "remaining native workflow",
+      "owner": "native escalation and acknowledgement",
+      "work": "Provide native durable child escalation/acknowledgement orchestration. The generic fallback binding fix does not add that native feature."
+    }
+  ],
+  "unknowns": [
+    "Full Cargo linkage and runtime behavior of the final changed tree remain unverified.",
+    "Live fleet behavior and provider delivery were not exercised."
+  ],
+  "continuations": [
+    "cargo test --locked --offline -p fss-daemon --lib notification_authority",
+    "cargo test --locked --offline -p fss-daemon --test migrated_native_deployment_contract",
+    "cargo test --locked --offline -p fss-reference --test notify_tls_relays_contract",
+    "cargo test --locked --offline -p fss-reference --lib notify::webhook::response",
+    "cargo test --locked --offline -p fss-reference --lib alert::webhook",
+    "cargo test --locked --offline -p fss-reference --lib escalation_binding"
+  ],
+  "valid_next_affordances": [
+    {
+      "action": "Run exact-tree native validation",
+      "requires": "A stable host with the pinned toolchain, dependencies and sufficient disk/memory."
+    },
+    {
+      "action": "Design live native delivery ownership",
+      "requires": "Retained source authority across a bounded asynchronous attempt without blocking the recorder's storage gate."
+    }
+  ],
+  "bead_updates": "No broad implementation or qualification bead was closed.",
+  "operator_docs": [
+    "docs/DAEMON_NATIVE_ALERTS.md",
+    "docs/NOTIFICATION_TRANSPORT_OUTCOMES.md"
+  ]
+}

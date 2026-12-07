@@ -323,6 +323,7 @@ fn playing(l: &TcpListener, codec: &str) -> Test<TcpStream> {
             Err(e) => return Err(e.into()),
         }
     };
+    peer.set_nonblocking(false)?;
     peer.set_nodelay(true)?;
     peer.set_read_timeout(Some(Duration::from_secs(8)))?;
     peer.set_write_timeout(Some(Duration::from_secs(8)))?;

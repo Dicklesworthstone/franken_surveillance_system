@@ -6,6 +6,8 @@ operation states rather than generic errors.
 
 | ID | Meaning | Retry policy |
 |---|---|---|
+| `ERR-NOTIFY-JOURNAL-REQUIRED-001` | Real notification dispatch has no explicit durable effect-journal destination | Select exactly one of `--effects-journal` or `--root`, retain that journal across retries, and preview the exact request again if it changed. No credential read or network dispatch occurs. |
+| `ERR-LEDGER-STORAGE-CHECKPOINT-001` | evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained | repair checkpoint storage and retry `force_checkpoint`; do not submit the committed batch as new evidence |
 | `ERR-MPEGTS-IMPORT-REQUEST-001` | Explicit finite MPEG-TS import scope, capture assumption, selection or resource ceiling is invalid | Correct the complete request; no automatic limit widening. |
 | `ERR-MPEGTS-IMPORT-SOURCE-001` | Native transport parsing or extraction-receipt verification refused the source | Inspect the original recording and declared program/PID; do not strip packets or bypass provenance. |
 | `ERR-MPEGTS-IMPORT-CUSTODY-001` | Existing source, cancellation, aggregate-work or root-last publication owner refused the MPEG-TS import | Preserve visible roots and committed originals; retry only under fresh authorized bounds and intact exact custody. |
@@ -128,6 +130,7 @@ operation states rather than generic errors.
 | `ERR-INGEST-FORMAT-AMBIGUOUS-001` | an Annex-B file's first NAL unit header is valid as both H.264 and H.265 and no media format was declared; the importer never guesses the codec | re-import with the explicit media format (`annexb` for H.264, `hevc` for H.265) |
 | `ERR-INGEST-MP4-REFUSED-001` | the MP4 demuxer refused the file whole: encrypted or sample-grouped fragments, externally referenced, not exactly one `avc1` H.264 or `hvc1`/`hev1` base-layer H.265 video track, malformed boxes, sample tables or NAL framing, samples out of decode order in the file, an indexed movie cut short, or a parse bound; nothing is retained (a fragmented movie that merely ends early keeps its complete fragments, with a `container_truncated_tail` omission) | remux to an indexed single-video-track `avc1`/`hvc1` MP4 without transcoding (or import the Annex-B elementary stream); do not retry unchanged |
 | `ERR-INGEST-MKV-REFUSED-001` | the Matroska/WebM demuxer refused the file whole: content-encoded (compressed, header-stripped or encrypted) or track-operation video, laced, invisible or encrypted blocks, a codec-state change, not exactly one `V_MPEG4/ISO/AVC` H.264 or `V_MPEGH/ISO/HEVC` base-layer H.265 video track, a CRC-32 mismatch, more than one Segment or trailing bytes, malformed elements or NAL framing, no complete video frame before a truncation, or a parse bound; nothing is retained (a file that merely ends early is recovered up to its last complete Cluster or block, with a `container_truncated_tail` omission) | remux to a single-video-track Matroska (or MP4) without transcoding, or import the Annex-B elementary stream; do not retry unchanged |
+| `ERR-INGEST-FLV-REFUSED-001` | the complete standard AVC FLV file was refused: malformed framing or previous-tag size, filtered/vendor/non-AVC video, missing or changed configuration, contradictory keyframe assertion, invalid NAL framing, duplicate/reversing/wrapped decoding timestamps, video after end-of-sequence, a torn tag or an exhausted parse bound; no partial import is published | preserve the original; repair or remux a separate copy to the admitted standard AVC profile; do not infer a timestamp epoch, drop tags or retry unchanged |
 | `ERR-INGEST-FORMAT-CONFLICT-001` | the declared media format contradicts the file's signature (e.g. `hevc` declared for a stream whose first header is only valid H.264) | declare the format the file actually holds; do not retry unchanged |
 | `ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001` | a file import's operator capture hint would place capture after the bytes were received: the hint starts after `receive_time` (`CaptureHintAfterReceive`) or some frame's interval `start + i / fps + uncertainty` would end after it (`CaptureHintLatestAfterReceive`, fss-roeq0); refused before anything is staged and never clamped, since receive time bounds capture; an interval ending exactly at `receive_time` is admitted | correct the hint (earlier start, smaller uncertainty, or the true frame rate) or the receive time; do not retry unchanged |
 | `ERR-RTSP-TRANSCRIPT-AUTH-OUT-OF-SCOPE-001` | recorded RTSP transcript presented a 401 or 407 authentication challenge; credentialed transcript ingest is out of scope, no credentials are computed or stored, and nothing was staged or published | acquire an unauthenticated recorded transcript or use the explicitly authorized live Digest client; do not retry unchanged |
@@ -681,6 +684,7 @@ Stable process exit identities map command-line interface outcomes to determinis
 Canonical machine error codes returned by `ContractError::code()` (AGT-LAYER-002, INV-003):
 | Error code | Meaning | Stable identity |
 |---|---|---|
+| `object_plane_conflict` | A successor changes an existing object's established semantic plane; reports object identity and both planes, refuses the whole batch, and never repairs an invalid committed prefix implicitly | `ERR-LEDGER-OBJECT-PLANE-CONFLICT-001` |
 | `source_evidence_missing_anchor` | Source evidence record missing authoritative anchor | `ERR-SOURCE-EVIDENCE-MISSING-ANCHOR-001` |
 | `source_evidence_omission_required` | Not-retained source evidence must declare an explicit omission reason | `ERR-SOURCE-EVIDENCE-OMISSION-REQUIRED-001` |
 | `source_evidence_retained_with_omission` | Retained source evidence cannot declare an omission reason | `ERR-SOURCE-EVIDENCE-RETAINED-WITH-OMISSION-001` |
@@ -872,13 +876,8 @@ original's custody verification.
 | `ERR-SITE-RIGHTS-VERDICT-UNRESOLVED-001` | Signed FLDT verdict is `unresolved`, naming exact unresolved constraints | Resolve the cited open facts/clauses in FLDT; FSS remains default-deny while unresolved. |
 | `ERR-SITE-RIGHTS-CROSS-PROPERTY-PENDING-F9-001` | `cross_property_same_tenant` linkage requested while FLDT multi-site use context (Plan Decision D4 / bead request F9) has not yet landed | Stay single-site until FLDT F9 lands and a site `FootageRightsProfile` explicitly allows multi-site linkage. |
 | `ERR-SITE-RIGHTS-CROSS-TENANT-FORBIDDEN-001` | `cross_tenant` identity linkage is unconditionally forbidden | Cross-tenant identity linkage is never admitted; do not retry. |
-
 ## Exact-tuple adapter compatibility, drift, expiry, and quarantine (`DOC-028`)
-
 `DOC-028` reuses `ERR-AUTH-DENIED-001`, `ERR-DEVICE-UNSUPPORTED-001`, `ERR-FIRMWARE-DRIFT-001`, and `ERR-ADAPTER-PROTOCOL-001` above alongside the compatibility lifecycle error identities below:
-
-| Stable error | Meaning | Recovery |
-|---|---|---|
 | `ERR-COMPAT-INPUT-001` | Compatibility certificate, observation, or request failed strict schema, exact-tuple, wildcard, moving-alias, or interval validation | Supply exact pinned values matching the registered schema; never use wildcards or `latest`/`nightly`/`auto`. |
 | `ERR-COMPAT-LIMIT-001` | Compatibility input, list cardinality, validity window (> 365 days), or journal record exceeded a hard bound | Reduce input size or split operations within declared bounds; never truncate structured objects. |
 | `ERR-COMPAT-SENSITIVE-001` | Compatibility input contained raw credentials, bearer tokens, private keys, credentialed URIs, raw media data URIs, or a Luhn-valid PAN | Strip raw secrets and sensitive material; use opaque `secret_ref` handles only; diagnostics echo zero input bytes. |
@@ -894,3 +893,23 @@ original's custody verification.
 | `ERR-COMPAT-SCHEMA-UNSUPPORTED-001` | Certificate or store schema version is unsupported (or legacy v1 requires explicit migration) | Run `fss adapter-compat migrate` for v1 certificates or upgrade to a supported schema version. |
 | `ERR-COMPAT-STORE-LOCKED-001` | Exclusive `compat/LOCK` is held by another active writer | Wait for the active writer to finish or verify no live writer exists before recovering. |
 | `ERR-COMPAT-STORE-CORRUPT-001` | `compat/ROOT`, `compat/journal.fssj`, or a referenced immutable object failed digest, hash-chain, or symlink verification | Run `fss adapter-compat recover` to quarantine torn tail bytes and rebuild `ROOT` from verified journal history. |
+## Immutable native ONVIF reads
+| `onvif.native_read.invalid_request` | Invalid exact deployment root, site, source pins or explicit limits | Correct the explicit request before retrying. No source fallback is selected. |
+| `onvif.native_read.deployment` | Opening or final deployment metadata is missing, corrupt or unreadable | Inspect the retained deployment; refusal does not establish an empty result. |
+| `onvif.native_read.incomplete_history` | The effects journal is absent or either authority journal has an uncommitted tail | Complete explicit owner recovery and make a fresh read. This read never repairs journals. |
+| `onvif.native_read.changed` | Authority, layout, effect history or deletion restrictions changed during the read | Make a fresh complete read against current authority. No partial report is released. |
+| `onvif.native_read.cancelled` | Native admission refused a cooperative cancellation, authority or deadline checkpoint | Use a fresh authorized owner if a new read is desired; the interrupted request returns no partial report. |
+| `onvif.native_read.metadata_budget` | The single deployment metadata allowance was exhausted or poisoned | Narrow the request or explicitly admit a larger bounded allowance. Opening and final verification do not refill it. |
+Source refusals retain their existing `onvif.query`, `onvif.tracks`,
+`onvif.lifecycle` and `onvif.zones` identities. Metadata read failures after a
+cooperative refusal can retain their underlying deployment or budget classification;
+none permits partial result delivery.
+## Cooperative metadata-read cancellation
+| `ERR-CLI-READ-CANCELLED-001` | A started doctor, event query or unsessioned orientation observed its request owner's cancellation before it could deliver a complete read; no fresh verified response anchor is available | Start a new explicitly owned request if desired. Do not interpret this refusal as a missing/corrupt deployment, healthy doctor verdict, empty query or physical absence. No automatic retry, store initialization, journal repair or effect rollback occurs. |
+This diagnostic uses `fss.cli_diagnostic.v1` and `EXIT-AGENT-REFUSED-005`.
+A query or unsessioned orientation that already has a complete verified snapshot
+uses the existing agent response envelope with `outcome: cancelled`, null payload
+and no continuation or affordances. Its anchor describes that completed observation;
+rendering cancellation never reopens storage to manufacture a fresher anchor.
+Cancellation is cooperative at bounded read boundaries and cannot preempt an
+in-progress operating-system call or pure bounded projection phase.

@@ -22,16 +22,22 @@ use fss_reference::ingest::rtpdump::recovery::checked_decode::{
     CheckedRetainedRtpH264Decoder, RtpCustodyDecodeLimits,
 };
 use fss_reference::ingest::rtpdump::recovery::decode::{
-    RetainedRtpDecodeRequest, RetainedRtpDecodeStats, RetainedRtpDecodeStep, RetainedRtpH264Decoder,
+    RetainedAvcParameters, RetainedRtpDecodeRequest, RetainedRtpDecodeStats, RetainedRtpDecodeStep,
+    RetainedRtpH264Decoder,
 };
 use fss_reference::ingest::rtpdump::recovery::{
-    RtpRecoveryPolicy, RtpRecoveryState, inspect_rtp_import,
+    RecoveredRtpImport, RtpRecoveryPolicy, RtpRecoveryState, inspect_existing_rtp_import,
+    inspect_rtp_import,
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
 
 #[path = "fss-file/pgm_stream.rs"]
 mod pgm_stream;
+#[path = "fss-file/rtp_fragments.rs"]
+mod rtp_fragments;
 
+#[path = "fss-decode-rtp/continuity.rs"]
+mod continuity;
 #[path = "fss-decode-rtp/detect_cmd.rs"]
 mod detect_cmd;
 #[path = "fss-decode-rtp/motion_cmd.rs"]
@@ -41,8 +47,18 @@ mod receipt_cmd;
 #[path = "fss-decode-rtp/track_cmd.rs"]
 mod track_cmd;
 
-const HELP: &str = "fss-decode-rtp <inspect|decode|receipts|verify-receipts|motion|detect|cascade|track|track-stream|verify-tracks> --root DIR --site SITE --source-root sha256:HEX\n\
+const HELP: &str = "fss-decode-rtp <inspect|continuity|decode|receipts|verify-receipts|motion|detect|cascade|track|track-stream|verify-tracks> --root DIR --site SITE --source-root sha256:HEX\n\
   inspect: verifies one retained original RTP graph and lists in-source SPS/PPS candidates.\n\
+    [--fragment-offset N] lists up to 32 retired fragment chains from zero-based index N,\n\
+    with generation, packet range and reason. Totals include expiry, interruption and EOF.\n\
+  inspect and continuity use the existing publisher lock and local publisher recovery.\n\
+    Both preserve the authority and effect journals and require an established deployment.\n\
+  continuity: measure transport windows from a completed retained AVC import.\n\
+    [--window-packets 2..65536] [--reorder-tolerance 0..127] [--max-jitter-ns N]\n\
+    [--window-offset N] [--generation-offset N] page windows and generations independently (32 each). Totals cover the recording.\n\
+    [--from-offset-ns FIRST --through-offset-ns LAST] asks about the entire inclusive interval.\n\
+    The query covers all windows, independently of the displayed page.\n\
+    Times are recorder offsets; verified windows do not establish live coverage or absence.\n\
   decode: native ordered AVC decoding from completed retained custody, with current privacy.\n\
     [--sps sha256:HEX --pps sha256:HEX] (omit only for one unambiguous pair)\n\
     [--output FRAMES.pgm] [--recovery stop|next-idr] [--max-frames N]\n\
@@ -92,12 +108,14 @@ type Values = BTreeMap<String, OsString>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
     Inspect,
+    Continuity(continuity::Settings),
     Decode,
 }
 
 #[derive(Debug)]
 struct Options {
     mode: Mode,
+    fragment_offset: Option<usize>,
     root: PathBuf,
     site: String,
     source_root: ContentDigest,
@@ -136,10 +154,22 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
     if args.is_empty() || (args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h"))) {
         return Ok(None);
     }
-    let mode = match args[0].to_str() {
+    if args.len() == 2
+        && args[0] == "continuity"
+        && matches!(args[1].to_str(), Some("-h" | "--help"))
+    {
+        return Ok(None);
+    }
+    let mut mode = match args[0].to_str() {
         Some("inspect") => Mode::Inspect,
+        Some("continuity") => Mode::Continuity(continuity::Settings::default()),
         Some("decode") => Mode::Decode,
-        _ => return Err((ERR_CLI_UNKNOWN_COMMAND, "expected inspect or decode")),
+        _ => {
+            return Err((
+                ERR_CLI_UNKNOWN_COMMAND,
+                "expected inspect, continuity or decode",
+            ));
+        }
     };
     let common = [
         "--root",
@@ -171,7 +201,11 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         let key = args[at]
             .to_str()
             .ok_or((ERR_CLI_INVALID_UNICODE, "option name must be UTF-8"))?;
-        if !common.contains(&key) && !(mode == Mode::Decode && decoding.contains(&key)) {
+        let supported = common.contains(&key)
+            || (matches!(mode, Mode::Continuity(_)) && continuity::OPTIONS.contains(&key))
+            || (mode == Mode::Decode && decoding.contains(&key))
+            || (mode == Mode::Inspect && key == "--fragment-offset");
+        if !supported {
             return Err((
                 ERR_CLI_UNKNOWN_OPTION,
                 "option not supported by this command",
@@ -184,6 +218,9 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             return Err((ERR_CLI_DUPLICATE_OPTION, "duplicate option"));
         }
         at += 2;
+    }
+    if let Mode::Continuity(settings) = &mut mode {
+        settings.read_options(&values)?;
     }
     let root = PathBuf::from(required(&values, "--root")?);
     let site = text(&values, "--site")?.to_owned();
@@ -285,8 +322,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             "a bounded custody read allowance requires --custody current",
         ));
     }
+    let fragment_offset = if values.contains_key("--fragment-offset") {
+        Some(number(&values, "--fragment-offset", 0_usize)?)
+    } else {
+        None
+    };
     Ok(Some(Options {
         mode,
+        fragment_offset,
         root,
         site,
         source_root,
@@ -329,7 +372,12 @@ fn run_with<W: Write>(
         anchor_universe: options.source_root,
         generation: 1,
     })?;
-    let cx = ReplayCx::from_context_authority(&authority, &root)?;
+    let cx = match options.mode {
+        Mode::Inspect | Mode::Continuity(_) => {
+            ReplayCx::from_context_authority_read_only(&authority, &root)?
+        }
+        Mode::Decode => ReplayCx::from_context_authority(&authority, &root)?,
+    };
     let result = execute(&options, &root, &cx, out);
     cx.drain_and_finalize();
     result
@@ -371,19 +419,17 @@ impl DecodeOwner<'_> {
         }
     }
 }
-fn execute(
-    options: &Options,
-    root: &std::path::Path,
+fn write_import_summary(
+    mode: Mode,
+    retained: &RecoveredRtpImport,
     cx: &ReplayCx,
     out: &mut impl Write,
-) -> Result<()> {
-    let deployment = ReferenceDeployment::reopen(root, &options.site, cx)?;
-    let retained = inspect_rtp_import(options.source_root, 1, options.policy, cx, &deployment)?;
+) -> Result<RetainedAvcParameters> {
     let candidates = retained.h264_parameters(cx)?;
     writeln!(
         out,
         "operation=retained_rtp_{:?}\nsource_root={}\nsource_sha256={}\nsource_bytes={}",
-        options.mode,
+        mode,
         retained.root(),
         retained.report().input_digest(),
         retained.report().input_bytes()
@@ -410,9 +456,33 @@ fn execute(
     for digest in &candidates.picture {
         writeln!(out, "pps_candidate={digest}")?;
     }
-    if options.mode == Mode::Inspect {
-        return Ok(());
+    Ok(candidates)
+}
+
+fn execute(
+    options: &Options,
+    root: &std::path::Path,
+    cx: &ReplayCx,
+    out: &mut impl Write,
+) -> Result<()> {
+    match options.mode {
+        Mode::Continuity(settings) => return continuity::run(options, settings, cx, out),
+        Mode::Inspect => {
+            let retained = inspect_existing_rtp_import(
+                &options.site,
+                options.source_root,
+                options.policy,
+                cx,
+            )?;
+            write_import_summary(options.mode, &retained, cx, out)?;
+            rtp_fragments::write_report(retained.report(), options.fragment_offset, out)?;
+            return Ok(());
+        }
+        Mode::Decode => {}
     }
+    let deployment = ReferenceDeployment::reopen(root, &options.site, cx)?;
+    let retained = inspect_rtp_import(options.source_root, 1, options.policy, cx, &deployment)?;
+    let candidates = write_import_summary(options.mode, &retained, cx, out)?;
     let parameters = options
         .parameters
         .or_else(|| candidates.unique_pair())

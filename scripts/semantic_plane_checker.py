@@ -1105,7 +1105,8 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
     """Extracts type aliases from Rust source code, skipping impl/trait associated types.
 
     When ``pub_only`` is True, only ``pub``/``pub(...)`` aliases are returned so module-private
-    aliases (e.g. ``type Error = ...`` or ``type Test<T> = ...``) cannot leak across files.
+    aliases (e.g. ``type Error = ...`` or ``type Test<T> = ...``) and trait associated types
+    cannot pollute cross-module workspace alias resolution.
     Returns dict mapping alias name to clean target type string.
     """
     if "type" not in content:

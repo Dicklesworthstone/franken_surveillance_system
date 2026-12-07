@@ -39,6 +39,8 @@ pub enum CalibrationGateError {
     InvalidInput,
     /// Basis digests/identifiers disagree between camera, monitor report, or query.
     BasisMismatch,
+    /// A legacy or imported report lacks the exact native frozen-input binding.
+    Unbound,
     /// Current monitor evidence invalidated the frozen calibration.
     Invalidated,
     /// Monitor evidence was too sparse or uneven to judge the calibration.
@@ -56,6 +58,7 @@ impl std::fmt::Display for CalibrationGateError {
         f.write_str(match self {
             Self::InvalidInput => "invalid calibration gate input",
             Self::BasisMismatch => "calibration gate basis mismatch",
+            Self::Unbound => "calibration monitor report has no exact computation binding",
             Self::Invalidated => "camera calibration invalidated by current monitor evidence",
             Self::Indeterminate => {
                 "camera calibration not currently observable enough for world projection"
@@ -136,6 +139,8 @@ impl MonitoredTrackingCamera {
 /// (nonzero identifiers, all-zero digests rejected, ordered capture interval), the basis
 /// exactly matches the monitor report and camera metadata, the checked capture interval lies
 /// within the camera's validity interval, and the report disposition is `ValidUnderPolicy`.
+/// The exact native monitor binding must match the supplied pose, full intrinsics, image
+/// domain and geometry revision. Legacy/imported unbound reports cannot authorize this use.
 pub fn admit_tracking_camera(
     camera: TrackingCamera,
     report: &CalibrationMonitorReport,
@@ -155,6 +160,19 @@ pub fn admit_tracking_camera(
         || basis.checked_capture[0] > basis.checked_capture[1]
     {
         return Err(CalibrationGateError::InvalidInput);
+    }
+    let binding = report
+        .binding
+        .as_ref()
+        .ok_or(CalibrationGateError::Unbound)?;
+    let frozen = binding.frozen_calibration();
+    if !binding.matches_report(report)
+        || camera.geometry != binding.geometry()
+        || camera.pose != frozen.pose
+        || camera.intrinsics != frozen.camera.intrinsics
+        || basis.image_domain_digest != frozen.camera.image_domain
+    {
+        return Err(CalibrationGateError::BasisMismatch);
     }
     if report.twin_digest != basis.twin_digest
         || report.atlas_digest != basis.atlas_digest

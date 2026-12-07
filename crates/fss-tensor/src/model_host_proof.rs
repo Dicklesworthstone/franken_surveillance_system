@@ -30,7 +30,7 @@ use crate::accounting::{
     BufferAccountingLedger, BufferAccountingPolicy, BufferClass, BufferOwnerId, BufferPressureBand,
 };
 use crate::dtype::DType;
-use crate::frame_pool::{
+use crate::frame_pool::generation_pool::{
     FrameLease, FramePoolError, FramePoolPolicy, FramePublishSpec, GenerationFramePool, PixelLayout,
 };
 use crate::mechanical_sympathy::OperationCostVector;

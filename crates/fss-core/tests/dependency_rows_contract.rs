@@ -19,6 +19,7 @@ use std::error::Error;
 
 const CONSTITUTION_JSON: &str = include_str!("../../../architecture/dependency_constitution.json");
 const DEPENDENCIES_JSON: &str = include_str!("../../../architecture/dependencies.json");
+const DEPENDENCY_AUTHORITY_PY: &str = include_str!("../../../scripts/dependency_authority.py");
 const DOCTRINE_MD: &str = include_str!("../../../docs/DEPENDENCY_CONSTITUTION.md");
 
 /// The ten DEP-INV invariants of the 30.88 family.
@@ -89,13 +90,20 @@ fn invariants_are_declared_in_the_doctrine() {
 
 #[test]
 fn freeze_digest_matches_checker_expectation() {
-    // The value scripts/dependency_registry_checker.py verifies against
-    // (its run is the family's deterministic cross-registry validation).
+    // Both architecture/dependencies.json and scripts/dependency_authority.py
+    // must pin the exact same gen:fss1:dependencies-v2 freeze digest.
+    const PINNED_DIGEST: &str =
+        "sha256:4ae20998cafa4a3f47262ef278349a3626111b89b1a76b63951df2cc07326e6e";
     assert!(
-        DEPENDENCIES_JSON
-            .contains("sha256:4ae20998cafa4a3f47262ef278349a3626111b89b1a76b63951df2cc07326e6e")
+        DEPENDENCIES_JSON.contains(PINNED_DIGEST),
+        "architecture/dependencies.json freezeDigest drifted from {PINNED_DIGEST}"
+    );
+    assert!(
+        DEPENDENCY_AUTHORITY_PY.contains(PINNED_DIGEST),
+        "scripts/dependency_authority.py BASELINE_DEPENDENCIES_FREEZE_DIGEST drifted from {PINNED_DIGEST}"
     );
     assert!(DEPENDENCIES_JSON.contains("gen:fss1:dependencies-v2"));
+    assert!(DEPENDENCIES_JSON.contains("\"id\": \"DEP-CLOSURE-001\""));
 }
 
 #[test]
@@ -129,6 +137,44 @@ fn tampering_is_detectable() {
         assert_eq!(
             count, 1,
             "{id} appears {count} times in dependency_constitution.json"
+        );
+    }
+}
+
+#[test]
+fn dep_inv_010_optimization_cannot_expand_authority_contract() {
+    // DEP-INV-010 normative doctrine: SIMD/accelerators/zero-copy paths may reduce cost only
+    // behind the exact same semantic interface and output digest as the safe scalar/reference
+    // implementation, without expanding unsafe, FFI, dynamic loading, or policy semantics.
+    let marker = "### `DEP-INV-010`";
+    let start = DOCTRINE_MD
+        .find(marker)
+        .expect("DEP-INV-010 heading missing from DEPENDENCY_CONSTITUTION.md");
+    let section = &DOCTRINE_MD[start..DOCTRINE_MD.len().min(start + 500)];
+    for required_clause in [
+        "same semantic interface and output digest as the safe scalar/reference implementation",
+        "may reduce cost",
+        "may not change evidence, ordering, tie-break, precision policy, or",
+        "cancellation semantics without a new policy epoch",
+    ] {
+        assert!(
+            section.contains(required_clause),
+            "DEP-INV-010 missing required clause '{required_clause}'"
+        );
+    }
+
+    // Machine constitution production bounds enforce that no optimization path can introduce
+    // unsafe code, C/C++ FFI, dynamic loading, or foreign executables.
+    for required_bound in [
+        "\"unsafe\": \"forbidden-in-all-fss-crates\"",
+        "\"cCppFfi\": false",
+        "\"dynamicLoading\": false",
+        "\"foreignExecutables\": false",
+        "\"closedUniverse\": true",
+    ] {
+        assert!(
+            CONSTITUTION_JSON.contains(required_bound),
+            "dependency_constitution.json missing DEP-INV-010 authority bound {required_bound}"
         );
     }
 }

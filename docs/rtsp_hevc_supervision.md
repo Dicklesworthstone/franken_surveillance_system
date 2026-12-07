@@ -92,9 +92,14 @@ live authority. Every attempt starts fresh DESCRIBE/authentication/SETUP/PLAY.
 HEVC EOB is an observed bitstream end, not a camera outage. Its final picture can
 still need explicit timing and publication; after native draining it stops with
 `ReconnectStop::SourceEnded` rather than reconnecting. This additive stop variant
-must be handled by callers exhaustively matching `ReconnectStop`. Existing AVC
-classification, budgets and constructor signatures are unchanged. No canonical
-recording, journal or durable schema bytes change.
+must be handled by callers exhaustively matching `ReconnectStop`. A fully
+validated RTCP BYE naming the exact bound source also stops AVC connection and
+AVC/HEVC recording supervisors with `SourceEnded`. BYE returns original transport
+and pending-capture retirement without completing a picture or sealing EOF.
+Other protocol faults retain their existing classification. Cancellation cannot
+overwrite an already established terminal cause. Budgets and constructor
+signatures are unchanged; no canonical recording, journal or durable schema
+bytes change.
 
 RTP markers and TCP EOF cannot complete an HEVC picture. Unverified tails remain
 in their original events; they do not become selected samples or false continuity.

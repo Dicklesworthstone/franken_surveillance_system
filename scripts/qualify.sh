@@ -105,7 +105,7 @@ WRITE_RECEIPT=1
 usage() {
   cat >&2 <<'USAGE'
 Usage: scripts/qualify.sh [--lane LANE] [--receipt-dir DIR] [--no-receipt]
-       scripts/qualify.sh [policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release]
+       scripts/qualify.sh [policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release]
        scripts/qualify.sh --recording-lifecycle
 
 The repository-local qualifier is the semantic qualification entrypoint. Doodlestein
@@ -114,9 +114,9 @@ Workflow YAML is a portable supplementary job graph and contains no unique relea
 --recording-lifecycle runs supplemental locked, offline recorder, review, and event contracts.
 
 Implemented now: policy, docs, rust, full, release-preflight, release, plus claim/reusable lanes
-under scripts/lanes/ (lab, adapter, media, archive, model, geometry, threat, agent, privacy,
-custody, security, perf, reference, native, linux-native, macos-native, windows-native).
-Any missing lane script fails closed.
+under scripts/lanes/ (reference, lab, adapter, media, archive, model, geometry, threat, agent,
+privacy, security, custody, perf, scale-benchmark, macos-parity, native, linux-native,
+macos-native, windows-native). Any missing lane script fails closed.
 USAGE
 }
 
@@ -126,14 +126,14 @@ while (($#)); do
     --receipt-dir) RECEIPT_DIR="${2:?missing directory after --receipt-dir}"; shift 2 ;;
     --no-receipt) WRITE_RECEIPT=0; shift ;;
     -h|--help) usage; exit 0 ;;
-    policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release)
+    policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release)
       LANE="$1"; shift ;;
     *) printf 'unknown argument or lane: %s\n' "$1" >&2; usage; exit 4 ;;
   esac
 done
 
 case "$LANE" in
-  policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release) ;;
+  policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release) ;;
   *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; usage; exit 4 ;;
 esac
 
@@ -363,9 +363,20 @@ policy_lane() {
   run semantic-plane-checker python3 scripts/semantic_plane_checker.py
   run semantic-plane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_semantic_plane_checker.py
   run semantic-plane-doctests semantic_plane_doctest_map
+  run asupersync-concurrency-guard python3 scripts/asupersync_concurrency_guard.py
+  run asupersync-concurrency-guard-selftest python3 scripts/asupersync_concurrency_guard.py --self-test
   run standards-first-adapter-checker python3 scripts/standards_first_adapter_checker.py
   run standards-first-adapter-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_standards_first_adapter_checker.py
   run release-artifact-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_release_artifacts.py
+  run release-publication-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_release_publication.py
+  run github-unavailable-release-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_fss_194_github_unavailable_release.py
+  run fss-118-lab-differential-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_fss_118_ffmpeg_lab_differential.py
+  run ql-custody-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_custody_lane.py
+  run ql-reference-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_reference_lane.py
+  run ql-security-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_security_lane.py
+  run ql-perf-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_perf_lane.py
+  run ql-agent-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_agent_lane.py
+  run ql-threat-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_threat_lane.py
   run robot-docs python3 scripts/robot_docs_checker.py
   run robot-docs-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_robot_docs.py
   run json-instance-validate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_json_instance_validate.py
@@ -442,19 +453,45 @@ policy_lane() {
     scripts/e2e/cap_lab_no_private_stack.sh scripts/e2e/cap_lab_real_crates.sh scripts/e2e/cap_lab_rtsp_ingest.sh \
     scripts/e2e/cap_pipeline.sh scripts/e2e/cap_reference_deployment.sh scripts/e2e/cap_rtsp_parser.sh \
     scripts/e2e/cap_status.sh scripts/e2e/cap_twin_localization.sh \
+    scripts/e2e/doc_039_mechanical_sympathy_doctrine.sh \
+    scripts/e2e/doc_041_media_derivative_receipt.sh scripts/e2e/doc_049_bocpd_regime_monitor.sh \
+    scripts/e2e/doc_052_media_delivery_decision_card.sh scripts/e2e/doc_054_frame_pyramid_tiling.sh \
+    scripts/e2e/fss_035_backup_restore_manifest.sh scripts/e2e/fss_053_media_probe.sh \
+    scripts/e2e/fss_054_pure_rust_decode_engine.sh scripts/e2e/fss_055_encode_rendition_kernels.sh \
+    scripts/e2e/fss_056_keyframe_chunker.sh scripts/e2e/fss_057_preview_fanout.sh \
+    scripts/e2e/fss_058_buffer_accounting.sh \
+    scripts/e2e/fss_060_decode_timestamp_oracle.sh scripts/e2e/fss_064_multipart_idempotency.sh \
+    scripts/e2e/fss_068_incident_retrieval.sh scripts/e2e/fss_069_restore_fault_matrix.sh \
+    scripts/e2e/fss_115_fragmented_mp4_cmaf.sh scripts/e2e/fss_117_mjpeg_vertical_slice.sh \
+    scripts/e2e/fss_118_ffmpeg_lab_differential.sh \
+    scripts/e2e/fss_119_frame_pool.sh scripts/e2e/fss_120_source_to_tensor_lineage.sh \
+    scripts/e2e/fss_121_media_pressure_ladder.sh \
+    scripts/e2e/fss_124_h264_profile_decoder.sh scripts/e2e/fss_125_malformed_corpus_minimizer.sh \
+    scripts/e2e/fss_141_kernel_dispatch_receipts.sh scripts/e2e/fss_142_packed_tiled_matrix_kernels.sh \
+    scripts/e2e/fss_143_preprocess_postprocess_fusion.sh scripts/e2e/fss_150_thermal_pressure_scheduler.sh \
+    scripts/e2e/fss_192_release_publication.sh scripts/e2e/fss_194_github_unavailable_release.sh \
+    scripts/e2e/fss_195_claim_evaluator.sh scripts/e2e/fss_241_contract_basis.sh \
+    scripts/e2e/model_invariants_proof.sh \
+    scripts/e2e/test_media_malformed_001.sh scripts/e2e/test_model_host_001.sh \
+    scripts/e2e/test_schedule_001.sh scripts/e2e/typed_universes_publication.sh \
+    scripts/e2e/xfer_invariants_proof.sh \
     scripts/lanes/adapter.sh scripts/lanes/agent.sh scripts/lanes/archive.sh \
     scripts/lanes/custody.sh scripts/lanes/geometry.sh scripts/lanes/lab.sh \
     scripts/lanes/media.sh scripts/lanes/model.sh scripts/lanes/privacy.sh \
     scripts/lanes/security.sh scripts/lanes/threat.sh scripts/lanes/perf.sh \
-    scripts/lanes/reference.sh scripts/lanes/native.sh \
-    scripts/lanes/linux_native.sh scripts/lanes/macos_native.sh scripts/lanes/windows_native.sh
+    scripts/lanes/reference.sh scripts/lanes/scale_benchmark.sh scripts/lanes/macos_parity.sh \
+    scripts/lanes/native.sh scripts/lanes/linux_native.sh scripts/lanes/macos_native.sh \
+    scripts/lanes/windows_native.sh
   run python-syntax env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 -m py_compile \
     scripts/check-policy.py scripts/dependency_audit.py scripts/manifest_audit.py scripts/stable_id_audit.py \
     scripts/schema_validate.py scripts/slo_validate.py scripts/architecture_registry_consistency.py \
     scripts/dependency_dag_checker.py scripts/claim_proof_bundle_checker.py scripts/unsafe_prohibition_checker.py \
     scripts/dependency_closure_scanner.py scripts/semantic_plane_checker.py scripts/qualification_receipt.py \
     scripts/standards_first_adapter_checker.py scripts/generate_robot_docs.py scripts/robot_docs_checker.py \
-    scripts/generate-manifest.py scripts/release_artifacts.py scripts/json_instance_validate.py \
+    scripts/asupersync_concurrency_guard.py scripts/verify_website_showcase.py scripts/soak_live_daemon.py \
+    scripts/generate-manifest.py scripts/release_artifacts.py scripts/release_publication.py \
+    scripts/offline_github_unavailable_drill.py scripts/json_instance_validate.py \
+    scripts/lab/ffmpeg_media_differential.py \
     scripts/lab_oracle_absence.py scripts/foreign_model_runtime_absence.py \
     scripts/capacity_check.py scripts/netseal_selftest.py \
     scripts/agent_abstraction_checker.py scripts/agent_hydration_profile_checker.py \
@@ -490,6 +527,10 @@ policy_lane() {
     tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
     tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
+    tests/test_release_publication.py tests/test_fss_194_github_unavailable_release.py \
+    tests/test_fss_118_ffmpeg_lab_differential.py \
+    tests/test_ql_agent_lane.py tests/test_ql_custody_lane.py tests/test_ql_perf_lane.py \
+    tests/test_ql_reference_lane.py tests/test_ql_security_lane.py tests/test_ql_threat_lane.py \
     tests/test_schema_validate.py tests/test_slo_validate.py tests/test_slo_operation_cost_consistency.py \
     tests/test_architecture_registry_consistency.py tests/test_dependency_dag_checker.py \
     tests/test_claim_proof_bundle_checker.py tests/test_unsafe_prohibition_checker.py \
@@ -536,7 +577,14 @@ claim_lane() {
   if [[ -z "${!env_var:-}" ]]; then
     export "$env_var=$lane_bundle_dir"
   fi
-  run "$LANE" "$script"
+  case "$LANE" in
+    agent|custody|perf|reference|security|threat)
+      run "$LANE" "$script" --receipt-dir "$RECEIPT_DIR/lane-receipt-${script_stem}"
+      ;;
+    *)
+      run "$LANE" "$script"
+      ;;
+  esac
 }
 
 clean_tree_lane() {
@@ -624,7 +672,7 @@ case "$LANE" in
   docs) docs_lane ;;
   rust) policy_lane; rust_lane ;;
   full) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh" ;;
-  lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native) claim_lane ;;
+  reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native) claim_lane ;;
   release-preflight) policy_lane; clean_tree_lane; rust_lane ;;
   release) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh"; clean_tree_lane ;;
   *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; exit 4 ;;

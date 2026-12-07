@@ -8,9 +8,21 @@ use fss_codec_jpeg_encode::{
 };
 use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher};
 
+#[allow(
+    dead_code,
+    reason = "Shared encoder constants are used across binary and test targets"
+)]
 pub(crate) const DEFAULT_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+#[allow(
+    dead_code,
+    reason = "Shared encoder constants are used across binary and test targets"
+)]
 pub(crate) const DEFAULT_ENCODE_WORK_UNITS: u64 = 2_000_000_000;
+#[allow(
+    dead_code,
+    reason = "Shared encoder constants are used across binary and test targets"
+)]
 pub(crate) const DEFAULT_QUALITY: u8 = 85;
 pub(crate) const FRAME_RECEIPTS_DOMAIN: &str = "fss.file_mjpeg_frame_receipts.v1";
 const WRITE_CHUNK: usize = 4096;
@@ -20,6 +32,10 @@ fn refused(message: &'static str) -> io::Error {
 }
 
 /// A complete, ordered local derivation. This grants no custody or delivery authority.
+#[allow(
+    dead_code,
+    reason = "Shared receipt fields are selectively read by binary and test targets"
+)]
 pub(crate) struct StreamReceipt {
     pub bytes: u64,
     pub frames: usize,

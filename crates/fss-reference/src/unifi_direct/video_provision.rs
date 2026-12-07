@@ -46,6 +46,7 @@ pub struct ProvisioningSession<'scope, 'task, IO> {
 
 /// One camera, storage admission, or completed-creation outcome.
 #[must_use = "account for the complete control and storage outcomes"]
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     /// Cancellation was requested; drain and recover all retained owners.
     /// No new camera, rollover, or creation work is started by this driver.
@@ -186,6 +187,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ProvisioningSession<'sco
 
     /// Install one bounded caller-authorized generation plan without I/O.
     /// An existing plan is never replaced or silently restarted.
+    #[allow(clippy::result_large_err)]
     pub fn set_plan(
         &mut self,
         plan: av_rollover_generation::Plan,
@@ -290,6 +292,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ProvisioningSession<'sco
     /// Advance one bounded step, polling creation without waiting before
     /// allowing the managed camera session to run. Completion and control
     /// outcomes are returned on separate calls and never discarded.
+    #[allow(clippy::too_many_arguments)]
     pub async fn step(
         &mut self,
         owner: &mut conversation::Owner<'_, 'scope, 'task>,

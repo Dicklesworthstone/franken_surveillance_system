@@ -173,9 +173,13 @@ Unapproved short entry, short dwell and whole-recording watch/dwell previews can
 capture process holds the deployment's publisher lock. They open one immutable retained snapshot
 without acquiring a writer or repairing state. This includes each mode's existing optional
 detector cascade, calibrated class advice, privacy masking, sensor-health screening and tolerant
-decode behavior. Short dwell still refuses sensor-health screening. The original plan, candidate,
-coverage and approval identities are unchanged. Sources must already be completed retained
-imports; short ranges remain at most 128 segments and whole-recording ranges at most 65,536.
+decode behavior. Short dwell accepts `conservative-v1` and `conservative-optical-v1`: suspect
+runs and affected tracks lose dwell support, and recovery starts a fresh episode. Both the
+complete health receipt and exact policy are bound into screened dwell approvals; changing or
+dropping screening requires a fresh approval. Unscreened identities are unchanged. Optical
+screening remains unavailable for whole-recording and incremental modes. Sources must already
+be completed retained imports; short ranges remain at most 128 segments and whole-recording
+ranges at most 65,536.
 
 `--max-read-bytes N` and `--max-read-objects N` bound the entire retained read, including metadata,
 source verification and final custody/authority checks. Defaults are 1 GiB and 1,000,000 read
@@ -186,7 +190,9 @@ trace budgets. A cooperative 60-second deadline is checked at bounded retained-r
 The complete JSON report is buffered until the original source, all supporting capsules, privacy
 policy and authority snapshot pass final validation. Quiet scans, zero dwell episodes and
 health-degraded diagnostics follow the same final custody path. Health findings remain readable
-as diagnostics while still blocking event publication and calibrated class advice. An exhausted
+as diagnostics; affected support cannot supply event candidates. Short modes may propose an
+independent surviving episode, while whole-recording health screening keeps its existing complete-scan
+publication gate. An exhausted
 allowance, cancellation, changed authority, damaged payload or incomplete journal tail produces
 neither stdout nor a new `--report-out` file, and leaves deployment files untouched. An authority
 change during capture requires a fresh preview of a stable completed snapshot.
@@ -229,7 +235,7 @@ fss-event corroborate --root DIR --site SITE \
   [watch thresholds and budgets] [--approve sha256:P[,sha256:Q]] [--report-out FILE]
 ```
 
-Unapproved short corroboration previews can run while capture owns the deployment's publisher
+Unapproved short and `--stream-corroborate` whole-recording previews can run while capture owns the deployment's publisher
 lock. Both recordings share one sealed immutable snapshot. The existing detector cascade,
 calibrated class advice, failure-domain declarations, owner poses, retained calibration
 adoptions, covariance-aware coverage, scene occlusion, privacy masks and sensor-health
@@ -245,10 +251,12 @@ calibration currency, snapshot metadata and registered payloads pass final valid
 
 A failed final check, exhausted allowance, cancellation or incomplete journal tail produces no
 stdout or new report export, and does not repair or mutate the deployment. Concurrent authority
-changes require a new preview at a stable committed snapshot. These aggregate limits apply only
-to short previews without `--approve`, `--retain-coverage` or `--retain-health`; approval hints
-omit preview-only limits. Approved publication, retention and `--stream-corroborate` keep their
-existing writer ownership and authority checks.
+changes require a new preview at a stable committed snapshot. These aggregate limits apply to
+previews without `--approve`, `--retain-coverage` or `--retain-health`; approval hints omit
+preview-only limits. Whole-recording previews also retain their separate per-camera scan and
+global detector ceilings. Approved publication and retention keep their existing writer
+ownership and authority checks. See [whole-recording corroboration](long_recording_corroboration.md)
+for persistent tracking, native codec recovery and trained class-advice scope.
 
 Each recording (1..128 frames) runs the watch pipeline over the whole decoded frame. The foot
 point (bottom centre of each confirmed track's filtered box) is projected through the camera's
@@ -758,6 +766,16 @@ fss-event prepare --root DIR --site SITE --report ./package-analysis.bin \
   --report-digest sha256:ANALYSIS --track sha256:TRACK
 fss-event publish ... --proposal-digest sha256:PROPOSAL
 ```
+
+Without `--retain yes`, `package-detect` produces an immutable preview, including
+its short and whole-recording sentinel modes. Capture may keep its writer open;
+the preview performs no initialization, journal recovery or effect reconciliation.
+It withholds the report until final custody and privacy checks confirm the original
+committed head. Concurrent changes or exhausted read allowances refuse the result.
+See the [preview limits](SENTINEL_DETECTION.md#preview-while-capture-owns-the-writer)
+for the shared byte/attempt budget and cooperative deadline. Preview reports are
+not retained inputs to `fss-event report`; the explicit `--retain yes` workflow
+above continues to require the exclusive writer.
 
 1. `--retain yes` retains the exact report JSON and a canonical `FSSPDET1` record
    (`fss.package_detection_record.v1`) root-last with one cognition-plane

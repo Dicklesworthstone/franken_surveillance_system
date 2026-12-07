@@ -12,6 +12,10 @@
 #   3. Content-addressed proof manifest emission + independent fail-closed verification over the
 #      snapshotted case log (proving all 10 required cases passed, zero leaks, pinned
 #      toolchain/Cargo.lock/TESTS.md, and secret-free logs), retained alongside the run log.
+#   4. 128-seed RTSP/TUTK/daemon/alert deterministic fault campaign (`asupersync_lab_fault_campaign`),
+#      cancellation completion/drain contracts (`cancellation_completion_contract`), blocking-pool
+#      drain (`drained_blocking_contract`), and nested-region FORMAL-001/FORMAL-008 schedule proof
+#      manifest verification (`test_schedule_001_proof_family`).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,9 +24,12 @@ source "${SCRIPT_DIR}/lib.sh"
 _E2E_SCRIPT_PATH="scripts/e2e/test_schedule_001.sh"
 e2e_init "test_schedule_001" "fss-x4a.28.3" "$@"
 
-export FSS_EXPECTED_ROSTER="ts001_multi_seed_deterministic_replay,ts001_multi_worker_canonical_convergence,ts001_virtual_time_advancement_and_deadlines,ts001_cancellation_interleavings_drain_all_obligations,ts001_effect_commit_cancel_and_lease_revocation_races,ts001_hierarchical_region_cancel_and_non_cooperative_indeterminate,ts001_crash_cut_points_and_cold_journal_recovery,ts001_concurrent_budget_pressure_and_atomic_overdraft_refusal,ts001_adversarial_stale_snapshot_duplicate_and_formal_008_cancel_staging,ts001_owned_async_task_effect_cancel_and_obligation_isolation"
+ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml" 2>/dev/null || true)"
+if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 
-e2e_cargo_test "fss-runtime" "lab_schedule_exploration"
+FSS_EXPECTED_ROSTER="ts001_multi_seed_deterministic_replay,ts001_multi_worker_canonical_convergence,ts001_virtual_time_advancement_and_deadlines,ts001_cancellation_interleavings_drain_all_obligations,ts001_effect_commit_cancel_and_lease_revocation_races,ts001_hierarchical_region_cancel_and_non_cooperative_indeterminate,ts001_crash_cut_points_and_cold_journal_recovery,ts001_concurrent_budget_pressure_and_atomic_overdraft_refusal,ts001_adversarial_stale_snapshot_duplicate_and_formal_008_cancel_staging,ts001_owned_async_task_effect_cancel_and_obligation_isolation" \
+  e2e_cargo_test "fss-runtime" "lab_schedule_exploration"
 
 e2e_step "test_schedule_001_proof_verifier_unit_tests" -- \
   python3 -m unittest -v tests/test_schedule_001_proof_verifier.py
@@ -34,16 +41,36 @@ if [[ -z "${_E2E_ONLY:-}" && "${_E2E_LIST:-0}" -eq 0 ]]; then
   cp "${_E2E_LOG_FILE}" "${CAPTURED_LOG}"
 
   e2e_step "test_schedule_001_build_proof_manifest" -- \
-    python3 scripts/test_schedule_001_proof.py build \
+    python3 "${ROOT}/scripts/test_schedule_001_proof.py" build \
       --log "${CAPTURED_LOG}" \
       --output "${MANIFEST_PATH}"
   e2e_expect_exit "test_schedule_001_build_proof_manifest" 0
 
   e2e_step "test_schedule_001_verify_proof_manifest" -- \
-    python3 scripts/test_schedule_001_proof.py verify \
+    python3 "${ROOT}/scripts/test_schedule_001_proof.py" verify \
       --manifest "${MANIFEST_PATH}" \
       --log "${CAPTURED_LOG}"
   e2e_expect_exit "test_schedule_001_verify_proof_manifest" 0
 fi
+
+e2e_step "asupersync_lab_fault_campaign" -- \
+  env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
+  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-runtime --test asupersync_lab_fault_campaign -- --nocapture
+e2e_expect_exit "asupersync_lab_fault_campaign" 0
+
+e2e_step "cancellation_completion_contract" -- \
+  env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
+  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-runtime --test cancellation_completion_contract -- --nocapture
+e2e_expect_exit "cancellation_completion_contract" 0
+
+e2e_step "drained_blocking_contract" -- \
+  env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
+  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-runtime --test drained_blocking_contract -- --nocapture
+e2e_expect_exit "drained_blocking_contract" 0
+
+e2e_step "test_schedule_001_proof_family" -- \
+  env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
+  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-runtime --test test_schedule_001_proof_family -- --nocapture
+e2e_expect_exit "test_schedule_001_proof_family" 0
 
 e2e_summary

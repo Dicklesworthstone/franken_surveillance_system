@@ -8,7 +8,11 @@ use super::{
         IMPORT_REPORT_DOMAIN, MANIFEST_KIND, RtpFileImportReceipt, RtpImportError, RtpImportLimits,
         RtpImportReport, RtpImportScope, prepare_rtp_import, publish_rtp_import,
     },
-    replay::RtpReplayConfig,
+    replay::{ReplayedNal, RtpReplayConfig},
+};
+use crate::ingest::rtp_continuity::{
+    RtpContinuityError, RtpContinuityPolicy, RtpContinuityReport, RtpContinuityScope,
+    judge_recording,
 };
 use crate::{ReferenceDeployment, ReplayCx};
 use fss_core::{
@@ -184,6 +188,16 @@ pub fn inspect_rtp_import(
     cx: &ReplayCx,
     deployment: &ReferenceDeployment,
 ) -> Result<RecoveredRtpImport> {
+    Ok(inspect_with_nals(root, ingress, policy, cx, deployment)?.0)
+}
+
+fn inspect_with_nals(
+    root: ContentDigest,
+    ingress: u128,
+    policy: RtpRecoveryPolicy,
+    cx: &ReplayCx,
+    deployment: &ReferenceDeployment,
+) -> Result<(RecoveredRtpImport, Vec<ReplayedNal>)> {
     checkpoint(cx)?;
     policy.validate()?;
     if ingress == 0 || root.algorithm() != DigestAlgorithm::Sha256 {
@@ -257,7 +271,7 @@ pub fn inspect_rtp_import(
     }
     // Only the bounded replay recipe was decoded. The entire remaining report is
     // validated by recomputation, never trusted as a serialized state-machine snapshot.
-    let report = {
+    let (report, nals) = {
         let plan = prepare_rtp_import(
             &source,
             recipe.scope.clone(),
@@ -281,18 +295,101 @@ pub fn inspect_rtp_import(
                 return Err(RtpImportError::Digest);
             }
         }
-        plan.report().clone()
+        plan.into_replay()
     };
     let state = ledger_state(root, metadata, &report, &recipe.scope, deployment)?;
     checkpoint(cx)?;
-    Ok(RecoveredRtpImport {
-        root,
-        source,
-        report,
-        recipe,
-        state,
-        basis: deployment.current_anchor().clone(),
-    })
+    Ok((
+        RecoveredRtpImport {
+            root,
+            source,
+            report,
+            recipe,
+            state,
+            basis: deployment.current_anchor().clone(),
+        },
+        nals,
+    ))
+}
+
+/// Measure recorded AVC packet continuity directly from an exact durable root. All custody
+/// and ledger checks use the same read budget as inspection. The virtual device and source
+/// are local to this recording, and time zero is recorder offset zero. This read never
+/// appends transitions to the ledger, exposes decoded pixels or certifies live coverage.
+pub fn inspect_rtp_continuity(
+    root: ContentDigest,
+    recovery_policy: RtpRecoveryPolicy,
+    continuity_policy: RtpContinuityPolicy,
+    cx: &ReplayCx,
+    deployment: &ReferenceDeployment,
+) -> std::result::Result<(RecoveredRtpImport, RtpContinuityReport), RtpContinuityError> {
+    use fss_core::{DeviceId, SourceId};
+
+    let (retained, nals) = inspect_with_nals(root, 1, recovery_policy, cx, deployment)
+        .map_err(RtpContinuityError::Custody)?;
+    let RtpRecoveryState::Complete { anchor } = retained.state() else {
+        return Err(RtpContinuityError::IncompleteImport);
+    };
+    let hex = root_hex(root);
+    let slot = root_slot(root).map_err(RtpContinuityError::Custody)?;
+    let scope = RtpContinuityScope {
+        source_id: SourceId::parse(format!("src:recording:{hex}"))?,
+        device_id: DeviceId::parse(format!("device:recording:{hex}"))?,
+        // Separate imports may originate from the same device or recorder.
+        failure_domain: "domain:recorded-rtp-import".to_owned(),
+        recording_origin: TimestampNs(0),
+        basis: anchor.clone(),
+        negative_predicate: "recorded_source_only".to_owned(),
+    };
+    let report = judge_recording(
+        retained.report(),
+        &nals,
+        slot.as_str(),
+        &scope,
+        continuity_policy,
+        cx,
+    )?;
+    Ok((retained, report))
+}
+
+/// Inspects an existing import at the deployment bound to `cx`. The publisher lock and
+/// local publisher recovery apply. Opening this inspection preserves both journals and
+/// refuses an uninitialized directory.
+pub fn inspect_existing_rtp_import(
+    site_lineage: &str,
+    root: ContentDigest,
+    recovery_policy: RtpRecoveryPolicy,
+    cx: &ReplayCx,
+) -> Result<RecoveredRtpImport> {
+    let deployment = existing_inspection_deployment(site_lineage, cx)?;
+    inspect_rtp_import(root, 1, recovery_policy, cx, &deployment)
+}
+
+/// Measures one retained recording at the deployment bound to `cx`, using the same
+/// existing-only open as [`inspect_existing_rtp_import`].
+pub fn inspect_existing_rtp_continuity(
+    site_lineage: &str,
+    root: ContentDigest,
+    recovery_policy: RtpRecoveryPolicy,
+    continuity_policy: RtpContinuityPolicy,
+    cx: &ReplayCx,
+) -> std::result::Result<(RecoveredRtpImport, RtpContinuityReport), RtpContinuityError> {
+    let deployment =
+        existing_inspection_deployment(site_lineage, cx).map_err(RtpContinuityError::Custody)?;
+    inspect_rtp_continuity(root, recovery_policy, continuity_policy, cx, &deployment)
+}
+
+fn existing_inspection_deployment(
+    site_lineage: &str,
+    cx: &ReplayCx,
+) -> Result<ReferenceDeployment> {
+    Ok(
+        ReferenceDeployment::open_existing_without_effect_reconciliation(
+            cx.root_dir(),
+            site_lineage,
+            cx,
+        )?,
+    )
 }
 
 fn checkpoint(cx: &ReplayCx) -> Result<()> {

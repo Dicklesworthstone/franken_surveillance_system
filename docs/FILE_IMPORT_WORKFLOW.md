@@ -1,7 +1,7 @@
 # Retained camera-file workflow
 
 `fss-file` is an operator utility over the persistent reference deployment and the existing
-ADP-FILE adapter. It imports JPEG/MJPEG or Annex-B H.264 source bytes, reopens the resulting
+ADP-FILE adapter. It imports JPEG/MJPEG, MJPEG AVI or Annex-B H.264 source bytes, reopens the resulting
 ledgered import without the original file, verifies retained custody, and extracts exact
 source segments. It does not run a model, certify live coverage, or claim that H.264 was decoded.
 
@@ -37,6 +37,22 @@ The command reports the actual retained manifest and completion anchor, rather t
 newly reconstructed retry receipt as stored truth. A successful import also performs a complete
 source-byte verification. Save the printed `import_identity=sha256:...` for subsequent commands.
 
+## Import MJPEG AVI recordings
+
+The same `import` command accepts finite classic RIFF AVI recordings with one
+MJPEG video stream, with optional interleaved audio. Auto detection identifies
+the container bytes; `--media-format avimjpeg` is the explicit selector. The
+retained format is `avimjpeg`. Original headers, padding, audio and JPEG frame
+bytes stay under the source digest, and selected frame ranges feed the existing
+native JPEG decode and recorded analysis paths after cold reopening.
+
+AVI's rational stream rate supplies relative sample timing. Capture time remains
+unknown without the full operator capture-hint tuple; that tuple does not replace
+AVI's relative timing with its assumed frame rate. OpenDML continuation files,
+multiple video streams, dropped frames and index-directed ordering refuse. See
+[AVI_MJPEG_IMPORT.md](AVI_MJPEG_IMPORT.md) for commands, the admitted profile and
+custody contracts.
+
 ## Import a finite MPEG-TS recording
 
 Use the explicit `import-ts` operation for a bounded, owner-provided transport file:
@@ -52,6 +68,29 @@ The command selects one unambiguous AVC or HEVC program/video stream. If the
 recording contains multiple candidates, supply `--ts-program N` and/or
 `--ts-video-pid N` using decimal numbers. Generic `--media-format` and recorded-RTP
 binding options do not apply to this operation.
+
+Standard 188-byte TS is the default. For a recording whose packets have a
+four-byte M2TS prefix followed by the 188-byte TS packet, explicitly select
+`--ts-framing m2ts192`:
+
+```sh
+cargo run -p fss-cli --bin fss-file -- import-ts \
+  --root ./camera-evidence --site site:home \
+  --input ./recording.m2ts --sensor sensor:driveway --stream stream:main \
+  --receive-time-ns 1000000000 --ts-framing m2ts192
+```
+
+For 204-byte DVB transport recordings, pass `--ts-framing dvb204`. Every
+16-byte trailer is covered by the original recording digest. Parity is unverified.
+
+The accepted values are `ts188`, `m2ts192` and `dvb204`. No framing is guessed from a filename,
+sync pattern or file length. Truncated packets and incorrect sync positions refuse.
+Every four-byte prefix is retained and covered by the original source digest.
+Elementary byte mappings use offsets in the complete original M2TS file, while
+transport duplicate checks compare only the inner 188-byte packets. The prefix
+clock remains opaque and untrusted; it does not establish capture time or live
+continuity. Reports identify `ts_framing`, and M2TS reports explicitly state
+`source_m2ts_prefix_clock=opaque_untrusted`.
 
 Both the original transport file and reconstructed elementary stream have separate
 64 MiB ceilings. The original includes unselected audio, transport headers, exact
@@ -86,9 +125,12 @@ I/O reservations, including final verification; it defaults to 1 GiB and is capp
 at 4 GiB. These units are not elapsed time or CPU instructions. Cancellation is
 checked at bounded native work and publication boundaries.
 
-Source implementation and focused contracts are present, but the new import and
-CLI tests were not compiled or executed during the execution-environment outage.
-Decoder support remains the existing native subset. See
+The focused container parser/receipt suite passed 35 tests on the pinned compiler.
+Native retained-import and CLI tests are authored but remain uncompiled/unexecuted
+in this session: after a shared-disk failure was resolved, the genuine native
+metadata check was killed in unchanged Asupersync 0.5.0 before reaching these
+targets. No source diagnostic or native decode pass is claimed. Decoder support
+remains the existing native subset. See
 [MPEG_TS_RECEIPTS.md](MPEG_TS_RECEIPTS.md) for the extraction receipt contract.
 
 ## Reopen, verify and extract

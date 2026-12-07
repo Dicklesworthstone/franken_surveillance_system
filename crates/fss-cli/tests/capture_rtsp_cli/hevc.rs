@@ -20,7 +20,7 @@ use fss_reference::rtsp::recording::hevc::local::load_hevc_recording;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::Output;
 use std::thread;
@@ -1087,7 +1087,7 @@ fn hevc_no_auth_capture_refuses_challenges_without_retry_or_secret_disclosure() 
 mod authenticated {
     use super::*;
     use std::collections::BTreeMap;
-    use std::io::Read;
+    use std::io::{self, Read};
     use std::os::unix::fs::PermissionsExt;
 
     // Synthetic fixture credentials only. The ordinary private-file lease is the only route

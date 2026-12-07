@@ -38,7 +38,7 @@ use crate::accounting::{
     AccountingError, AccountingState, BufferAccountingLedger, BufferAccountingPolicy, BufferClass,
     BufferOwnerId, BufferPressureBand, BufferReservationSpec,
 };
-use crate::frame_pool::{
+use crate::frame_pool::generation_pool::{
     FramePoolError, FramePoolPolicy, FramePoolState, FramePublishSpec, GenerationFramePool,
     PixelLayout,
 };

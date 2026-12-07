@@ -1,6 +1,10 @@
 //! Immutable sensor evidence, witnessed absence, and append-only reference MVCC.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+mod append;
+pub use append::{LedgerAppendGuard, PreparedLedgerAppend, ResumeLedgerAppendError};
 
 use crate::{
     BatchId, CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, CapsuleId,
@@ -291,7 +295,9 @@ pub struct EvidenceDelta {
     pub new_generation: u64,
     /// Validity interval.
     pub validity: CaptureInterval,
-    /// Plane that owns the object.
+    /// Plane that owns the object, fixed by its first committed generation.
+    /// A successor must preserve this owner; validated cross-plane publication uses a distinct
+    /// target object identity and its own authority checks.
     pub plane: Plane,
     /// Digest of the immutable object payload.
     pub payload_digest: ContentDigest,
@@ -358,6 +364,18 @@ pub struct ObjectRevision {
     pub payload_digest: ContentDigest,
     /// Validity interval.
     pub validity: CaptureInterval,
+}
+
+impl From<&EvidenceDelta> for ObjectRevision {
+    fn from(delta: &EvidenceDelta) -> Self {
+        Self {
+            generation: delta.new_generation,
+            family: delta.family.clone(),
+            plane: delta.plane,
+            payload_digest: delta.payload_digest,
+            validity: delta.validity,
+        }
+    }
 }
 
 impl CanonicalEncode for ObjectRevision {
@@ -429,27 +447,86 @@ pub struct LedgerSnapshot {
     pub objects: BTreeMap<ObjectId, ObjectRevision>,
 }
 
+/// Which committed object-map materializations a reference ledger keeps resident.
+///
+/// This changes memory ownership only. Every canonical batch and committed batch identity is
+/// retained in either mode; no evidence, journal record or object-retention policy is changed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LedgerSnapshotRetention {
+    /// Retain every materialized commit, including genesis, for [`ReferenceLedger::snapshot_at`].
+    #[default]
+    FullHistory,
+    /// Retain only the current materialized commit. Historical states can be replayed from batches.
+    CurrentOnly,
+}
+
 /// Single-threaded deterministic reference ledger.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ReferenceLedger {
     snapshots: Vec<LedgerSnapshot>,
+    snapshot_retention: LedgerSnapshotRetention,
     batches: Vec<EvidenceDeltaBatch>,
     committed_batches: BTreeMap<BatchId, ContentDigest>,
+    // Private live identity, never encoded or used as canonical evidence. A
+    // cloned reference branch cannot install another owner's suspended stage.
+    append_owner: Arc<()>,
+}
+
+impl Clone for ReferenceLedger {
+    fn clone(&self) -> Self {
+        Self {
+            snapshots: self.snapshots.clone(),
+            snapshot_retention: self.snapshot_retention,
+            batches: self.batches.clone(),
+            committed_batches: self.committed_batches.clone(),
+            append_owner: Arc::new(()),
+        }
+    }
 }
 
 impl ReferenceLedger {
-    /// Creates an empty ledger.
+    /// Creates an empty ledger that retains every historical materialized snapshot.
     #[must_use]
     pub fn new(site_lineage: impl Into<String>) -> Self {
+        Self::new_with_snapshot_retention(site_lineage, LedgerSnapshotRetention::FullHistory)
+    }
+
+    /// Creates an empty ledger with explicit resident snapshot ownership.
+    ///
+    /// `CurrentOnly` keeps exactly one committed object map, initially genesis. A staged append
+    /// privately owns one additional successor until it commits or is abandoned. Canonical
+    /// batches and their identity index remain complete, independent of the selected mode.
+    #[must_use]
+    pub fn new_with_snapshot_retention(
+        site_lineage: impl Into<String>,
+        snapshot_retention: LedgerSnapshotRetention,
+    ) -> Self {
         let anchor = LedgerAnchor::genesis(site_lineage);
         Self {
             snapshots: vec![LedgerSnapshot {
                 anchor,
                 objects: BTreeMap::new(),
             }],
+            snapshot_retention,
             batches: Vec::new(),
             committed_batches: BTreeMap::new(),
+            append_owner: Arc::new(()),
         }
+    }
+
+    /// Selected resident snapshot ownership; fixed for this live ledger's lifetime.
+    #[must_use]
+    pub const fn snapshot_retention(&self) -> LedgerSnapshotRetention {
+        self.snapshot_retention
+    }
+
+    /// Number of resident committed object maps, excluding a privately staged successor.
+    ///
+    /// This is one in `CurrentOnly` mode. It does not count canonical batches or identity entries,
+    /// which remain resident in both modes, and is not a total-memory measurement.
+    #[must_use]
+    pub fn retained_snapshot_count(&self) -> usize {
+        self.snapshots.len()
     }
 
     /// Returns the latest complete snapshot.
@@ -464,7 +541,10 @@ impl ReferenceLedger {
         &self.batches
     }
 
-    /// Returns a snapshot at an exact commit sequence in the current epoch.
+    /// Returns a retained snapshot at an exact commit sequence in the current epoch.
+    ///
+    /// The default `FullHistory` mode retains every committed sequence. `CurrentOnly` returns
+    /// `None` for older sequences even though their complete canonical batches remain available.
     #[must_use]
     pub fn snapshot_at(&self, sequence: u64) -> Option<&LedgerSnapshot> {
         self.snapshots
@@ -505,48 +585,7 @@ impl ReferenceLedger {
 
     /// Atomically verifies and publishes a prepared batch.
     pub fn append(&mut self, batch: EvidenceDeltaBatch) -> Result<&LedgerSnapshot, ContractError> {
-        let offered_digest = batch.computed_digest();
-        if let Some(committed_digest) = self.committed_batches.get(&batch.batch_id)
-            && offered_digest != *committed_digest
-        {
-            return Err(ContractError::IdempotencyConflict);
-        }
-        if batch.basis_anchor != self.current().anchor {
-            return Err(ContractError::StaleAnchor);
-        }
-        let expected_sequence = batch
-            .basis_anchor
-            .commit_sequence
-            .checked_add(1)
-            .ok_or(ContractError::InvalidAnchorSuccessor)?;
-        if batch.new_anchor.site_lineage != batch.basis_anchor.site_lineage
-            || batch.new_anchor.ledger_epoch != batch.basis_anchor.ledger_epoch
-            || batch.new_anchor.commit_sequence != expected_sequence
-            || batch.new_anchor.adapter_registry_epoch != batch.basis_anchor.adapter_registry_epoch
-            || batch.new_anchor.schema_epoch != batch.basis_anchor.schema_epoch
-            || batch.new_anchor.policy_epoch != batch.basis_anchor.policy_epoch
-            || batch.new_anchor.privacy_epoch != batch.basis_anchor.privacy_epoch
-        {
-            return Err(ContractError::InvalidAnchorSuccessor);
-        }
-        if !batch.is_canonically_ordered() {
-            return Err(ContractError::NonCanonicalOrdering);
-        }
-        if offered_digest != batch.batch_digest {
-            return Err(ContractError::DigestMismatch);
-        }
-        let next_objects = apply_deltas(&self.current().objects, &batch.deltas)?;
-        if state_root(&next_objects) != batch.new_anchor.state_root {
-            return Err(ContractError::DigestMismatch);
-        }
-        self.snapshots.push(LedgerSnapshot {
-            anchor: batch.new_anchor.clone(),
-            objects: next_objects,
-        });
-        self.committed_batches
-            .insert(batch.batch_id.clone(), batch.batch_digest);
-        self.batches.push(batch);
-        Ok(self.current())
+        Ok(self.stage_append(batch)?.commit())
     }
 
     /// Replays a sequence of batches into a fresh ledger and returns its terminal anchor.
@@ -554,7 +593,22 @@ impl ReferenceLedger {
         site_lineage: impl Into<String>,
         batches: impl IntoIterator<Item = EvidenceDeltaBatch>,
     ) -> Result<Self, ContractError> {
-        let mut ledger = Self::new(site_lineage);
+        Self::replay_with_snapshot_retention(
+            site_lineage,
+            LedgerSnapshotRetention::FullHistory,
+            batches,
+        )
+    }
+
+    /// Replays every batch with the ordinary semantic checks and explicit snapshot ownership.
+    ///
+    /// Both modes preserve the exact terminal state and full canonical batch/identity history.
+    pub fn replay_with_snapshot_retention(
+        site_lineage: impl Into<String>,
+        snapshot_retention: LedgerSnapshotRetention,
+        batches: impl IntoIterator<Item = EvidenceDeltaBatch>,
+    ) -> Result<Self, ContractError> {
+        let mut ledger = Self::new_with_snapshot_retention(site_lineage, snapshot_retention);
         for batch in batches {
             let _ = ledger.append(batch)?;
         }
@@ -787,6 +841,13 @@ fn apply_deltas(
                 {
                     return Err(ContractError::GenerationConflict);
                 }
+                if delta.plane != current.plane {
+                    return Err(ContractError::ObjectPlaneConflict {
+                        object_id: delta.object_id.clone(),
+                        committed_plane: current.plane,
+                        delta_plane: delta.plane,
+                    });
+                }
             }
             None => {
                 if delta.prior_generation.is_some() || delta.new_generation != 1 {
@@ -794,21 +855,14 @@ fn apply_deltas(
                 }
             }
         }
-        next.insert(
-            delta.object_id.clone(),
-            ObjectRevision {
-                generation: delta.new_generation,
-                family: delta.family.clone(),
-                plane: delta.plane,
-                payload_digest: delta.payload_digest,
-                validity: delta.validity,
-            },
-        );
+        next.insert(delta.object_id.clone(), ObjectRevision::from(delta));
     }
     Ok(next)
 }
 
-fn state_root(objects: &BTreeMap<ObjectId, ObjectRevision>) -> ContentDigest {
+/// Computes the canonical v1 reference-state commitment for a materialized object map.
+#[must_use]
+pub fn state_root(objects: &BTreeMap<ObjectId, ObjectRevision>) -> ContentDigest {
     let mut encoder = CanonicalEncoder::new();
     encoder.text("fss.reference_state.v1");
     encoder.u64(objects.len() as u64);

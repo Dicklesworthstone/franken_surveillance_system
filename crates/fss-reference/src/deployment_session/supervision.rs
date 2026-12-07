@@ -236,6 +236,7 @@ impl SupervisionSessionHead {
 
 /// One complete result. Inspection, acknowledgement and discard never return a successor.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum SupervisionSessionOutcome {
     /// Existing subscription descriptors only; no historical report bytes or source assertion.
     Inspected,

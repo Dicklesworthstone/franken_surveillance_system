@@ -22,6 +22,7 @@ use fss_codec_mjpeg::color::{DecodedRgb, RgbDecodeLimits, RgbDecodeReceipt, deco
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget};
 use fss_core::{ContentDigest, DigestAlgorithm, SensorCapsule};
 
+use super::package_event::{PackageDetectionRecord, PackageEventError};
 use super::privacy_mask::{MaskBinding, current_mask};
 use super::recorded_decode::h264::{DecoderLimits, RecordedH264Range, RecordedH264Request};
 use super::recorded_decode::h265::{
@@ -35,7 +36,7 @@ use super::rgb_detections::{
 use super::rgb_inference::{RgbInference, RgbRunLimits, RgbSourceBinding};
 use super::rgb_package::RgbDetectorPackage;
 use super::{RetainedFileImport, RetainedReadLimits};
-use crate::{ExecBudget, ReferenceDeployment, ReplayCx, ScalarExecCx};
+use crate::{ExecBudget, ReplayCx, RetainedSource, ScalarExecCx};
 
 /// Motion-independent, budgeted detector bursts with no tracking across sampling gaps.
 pub mod sentinel;
@@ -82,10 +83,11 @@ pub struct PackageDetectLimits {
 }
 impl Default for PackageDetectLimits {
     fn default() -> Self {
+        let jpeg = RgbDecodeLimits::default();
         Self {
             read: RetainedReadLimits::default(),
-            jpeg: RgbDecodeLimits::default(),
-            jpeg_work_units: 1_000_000_000,
+            jpeg,
+            jpeg_work_units: jpeg.rgb_work_bound(),
             h264: DecoderLimits::default(),
             h265: H265DecoderLimits::default(),
             run: RgbRunLimits {
@@ -161,6 +163,10 @@ pub struct PackageDetectFrame {
 }
 
 /// Complete report over the requested range.
+///
+/// Reports can only be constructed by the native detector. Public fields remain inspectable,
+/// but changing them invalidates the private producer binding: a modified report cannot be
+/// converted into a native detection record or retained as one.
 #[derive(Debug)]
 pub struct PackageDetectReport {
     /// Exact completed import.
@@ -185,6 +191,46 @@ pub struct PackageDetectReport {
     pub digest: ContentDigest,
     /// Privacy mask binding applied to every frame.
     pub privacy: MaskBinding,
+    // Never serialized or supplied by callers. The unbound state exists only while
+    // `finish_report` is constructing a report; no unbound report leaves that function.
+    producer_binding: Option<PackageDetectProducerBinding>,
+}
+
+/// In-process provenance from the native computation, independent of the mutable public view.
+/// The record seals every retained field and the exact rendered JSON digest. Full capsule
+/// metadata and privacy policy are also bound, including fields absent from the record schema.
+#[derive(Debug)]
+struct PackageDetectProducerBinding {
+    record_digest: ContentDigest,
+    capsule_metadata: Vec<ContentDigest>,
+    privacy: MaskBinding,
+}
+
+impl PackageDetectReport {
+    /// Validate a freshly reconstructed record against the native producer's private binding.
+    /// This is a verifier only: no caller-accessible path can mint or replace the binding.
+    pub(in crate::ingest) fn verify_producer_record(
+        &self,
+        record: &PackageDetectionRecord,
+    ) -> Result<(), PackageEventError> {
+        let binding = self
+            .producer_binding
+            .as_ref()
+            .ok_or(PackageEventError::Mismatch)?;
+        if self.digest != ContentDigest::sha256(self.json.as_bytes())
+            || binding.privacy != self.privacy
+            || binding.capsule_metadata.len() != self.frames.len()
+            || binding
+                .capsule_metadata
+                .iter()
+                .zip(&self.frames)
+                .any(|(digest, frame)| *digest != frame.capsule.metadata_digest())
+            || binding.record_digest != ContentDigest::sha256(&record.encode()?)
+        {
+            return Err(PackageEventError::Mismatch);
+        }
+        Ok(())
+    }
 }
 
 fn frame_error<E: Error + 'static>(segment: usize) -> impl FnOnce(E) -> PackageDetectError {
@@ -397,8 +443,13 @@ impl FrameRun<'_> {
 
 /// Run a verified package over a retained range. `scalar` owns inference cancellation.
 /// Frames are decoded and inferred one at a time; no decoded range is buffered.
+/// The source and context must belong to the same deployment; the authority head is checked
+/// before and after computation. Immutable callers keep the original owner through
+/// [`crate::retained_source::ImmutableRetainedSource::revalidate_snapshot_metadata`] and
+/// [`crate::retained_source::ImmutableRetainedSource::revalidate`] before releasing the report.
+/// Those final reads share the original allowance. This function never acquires a publisher.
 pub fn run_package_detection(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     package: &RgbDetectorPackage,
     request: &PackageDetectRequest,
     limits: &PackageDetectLimits,
@@ -431,7 +482,7 @@ pub fn run_package_detection(
 // complete. Its caller must partition the outputs into fully observed contiguous bursts.
 #[allow(clippy::too_many_arguments)]
 fn run_selected_detection<T>(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn RetainedSource,
     package: &RgbDetectorPackage,
     request: &PackageDetectRequest,
     limits: &PackageDetectLimits,
@@ -447,6 +498,9 @@ fn run_selected_detection<T>(
     ) -> Result<T, PackageDetectError>,
 ) -> Result<T, PackageDetectError> {
     cx.checkpoint("package_detect:begin")
+        .map_err(|_| PackageDetectError::Cancelled)?;
+    scalar
+        .checkpoint("package_detect:begin")
         .map_err(|_| PackageDetectError::Cancelled)?;
     if request.segment_count == 0
         || request.segment_count > MAX_PACKAGE_DETECT_FRAMES
@@ -477,6 +531,7 @@ fn run_selected_detection<T>(
         }
     };
     let first = request.first_segment;
+    validate_source_owner(deployment, cx, first)?;
     let retained = RetainedFileImport::open(deployment, request.import_identity, limits.read, cx)
         .map_err(frame_error(first))?;
     let end = first + request.segment_count;
@@ -502,7 +557,7 @@ fn run_selected_detection<T>(
     };
     let mut frames = Vec::with_capacity(request.segment_count);
     match media_format.as_str() {
-        "mjpeg" => {
+        "mjpeg" | "avimjpeg" => {
             let mut budget = DecodeBudget::new(limits.jpeg_work_units);
             let mut chunks = super::VerifiedChunkCache::default();
             for segment in first..end {
@@ -534,7 +589,7 @@ fn run_selected_detection<T>(
                 )?)?);
             }
         }
-        "annexb" | "mp4avc" | "mkvavc" => {
+        "annexb" | "mp4avc" | "mkvavc" | "flvavc" => {
             let h264 = DecoderLimits {
                 max_pictures: request.segment_count as u64,
                 ..limits.h264
@@ -618,9 +673,27 @@ fn run_selected_detection<T>(
     }
     admission.finish()?;
     let result = finish(contract, import_root, media_format, frames, privacy)?;
+    validate_source_owner(deployment, cx, first)?;
     cx.checkpoint("package_detect:complete")
         .map_err(|_| PackageDetectError::Cancelled)?;
+    scalar
+        .checkpoint("package_detect:complete")
+        .map_err(|_| PackageDetectError::Cancelled)?;
     Ok(result)
+}
+
+fn validate_source_owner(
+    deployment: &dyn RetainedSource,
+    cx: &ReplayCx,
+    segment: usize,
+) -> Result<(), PackageDetectError> {
+    if cx.root_dir() != deployment.root() || !cx.io_authority().is_valid() {
+        return Err(PackageDetectError::Frame {
+            segment,
+            source: "source context does not own this deployment".into(),
+        });
+    }
+    deployment.verify_read_head().map_err(frame_error(segment))
 }
 
 // Shared canonical rendering: ordinary detection and every sentinel burst use identical bytes.
@@ -635,7 +708,7 @@ pub(in crate::ingest) fn finish_report(
 ) -> Result<PackageDetectReport, PackageDetectError> {
     let json = render(package, request, contract, &media_format, &frames, &privacy)
         .map_err(|_| PackageDetectError::InvalidRequest)?;
-    Ok(PackageDetectReport {
+    let mut report = PackageDetectReport {
         import_identity: request.import_identity,
         import_root,
         media_format,
@@ -647,7 +720,27 @@ pub(in crate::ingest) fn finish_report(
         json,
         frames,
         privacy,
-    })
+        producer_binding: None,
+    };
+    // Seal the actual computation before exposing any mutable report fields. Neither a
+    // caller-recomputed JSON hash nor genuine results transplanted from another frame can
+    // manufacture this binding. Reuse the existing canonical record encoding; no durable
+    // format or honest report identity changes.
+    let record = PackageDetectionRecord::from_native_report_fields(package, &report)
+        .map_err(frame_error(request.first_segment))?;
+    let record_bytes = record
+        .encode()
+        .map_err(frame_error(request.first_segment))?;
+    report.producer_binding = Some(PackageDetectProducerBinding {
+        record_digest: ContentDigest::sha256(&record_bytes),
+        capsule_metadata: report
+            .frames
+            .iter()
+            .map(|frame| frame.capsule.metadata_digest())
+            .collect(),
+        privacy: report.privacy.clone(),
+    });
+    Ok(report)
 }
 
 // Enforce exact selected identities before RGB conversion/inference, including when a video
@@ -809,4 +902,90 @@ fn render(
     }
     s.push_str("],\"complete\":true,\"model_outputs\":\"uncalibrated\",\"quality_claim\":\"none\",\"absence_certifiable\":false,\"effects_authorized\":false}\n");
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fss_codec_mjpeg::DecodeError;
+
+    /// Minimal synthetic baseline 4:4:4 YCbCr JPEG encoder for testing default work bounds on
+    /// full 4MP UniFi G4 dimensions (2688x1512) without external crates.
+    fn synthetic_444_jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut out = vec![0xff, 0xd8];
+        let push_seg = |buf: &mut Vec<u8>, marker: u8, payload: &[u8]| {
+            buf.extend_from_slice(&[0xff, marker]);
+            buf.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            buf.extend_from_slice(payload);
+        };
+        let mut dqt = vec![8_u8; 65];
+        dqt[0] = 0;
+        push_seg(&mut out, 0xdb, &dqt);
+        // DC Huffman: 1 symbol of length 1 -> code 0 = category 0 (zero diff).
+        // AC Huffman: 1 symbol of length 1 -> code 0 = EOB (0x00).
+        let mut dht = vec![0_u8; 17];
+        dht[1] = 1;
+        dht.push(0);
+        let mut ac = vec![0_u8; 17];
+        ac[0] = 0x10;
+        ac[1] = 1;
+        ac.push(0);
+        dht.extend_from_slice(&ac);
+        push_seg(&mut out, 0xc4, &dht);
+        let mut sof = vec![8];
+        sof.extend_from_slice(&height.to_be_bytes());
+        sof.extend_from_slice(&width.to_be_bytes());
+        sof.push(3);
+        sof.extend_from_slice(&[1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        push_seg(&mut out, 0xc0, &sof);
+        push_seg(&mut out, 0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+        // Each block takes 2 zero bits (DC cat 0 + AC EOB), 3 blocks/MCU = 6 zero bits/MCU.
+        let mcus = usize::from(width).div_ceil(8) * usize::from(height).div_ceil(8);
+        let total_bits = mcus * 6;
+        let full_bytes = total_bits / 8;
+        let rem_bits = total_bits % 8;
+        out.resize(out.len() + full_bytes, 0);
+        if rem_bits != 0 {
+            // Pad remaining low bits with 1s per JPEG byte alignment rule.
+            out.push((1_u8 << (8 - rem_bits)) - 1);
+        }
+        out.extend_from_slice(&[0xff, 0xd9]);
+        out
+    }
+
+    #[test]
+    fn default_limits_admit_2688x1512_444_jpeg_without_budget_exhaustion() -> Result<(), DecodeError>
+    {
+        let limits = PackageDetectLimits::default();
+        assert!(limits.jpeg_work_units >= limits.jpeg.rgb_work_bound());
+        let bytes = synthetic_444_jpeg(2688, 1512);
+        let digest = ContentDigest::sha256(&bytes).bytes();
+        let mut budget = DecodeBudget::new(limits.jpeg_work_units);
+        let decoded = decode_rgb(
+            &bytes,
+            digest,
+            ComponentInterpretation::YCbCr,
+            limits.jpeg,
+            &mut budget,
+        )?;
+        assert_eq!(decoded.dimensions(), [2688, 1512]);
+        assert_eq!(decoded.receipt().mcus, 63_504);
+        assert_eq!(decoded.receipt().entropy_blocks, 190_512);
+        assert!(budget.used() > 1_480_000_000);
+        assert!(budget.used() <= limits.jpeg_work_units);
+
+        // Explicit tiny caller override still exhausts and fails closed.
+        let mut tiny = DecodeBudget::new(100_000);
+        assert!(matches!(
+            decode_rgb(
+                &bytes,
+                digest,
+                ComponentInterpretation::YCbCr,
+                limits.jpeg,
+                &mut tiny,
+            ),
+            Err(DecodeError::BudgetExhausted)
+        ));
+        Ok(())
+    }
 }

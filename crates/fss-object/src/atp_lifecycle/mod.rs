@@ -16,11 +16,15 @@ pub mod crosswalk;
 pub mod journal;
 pub mod reducer;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
-    ContractError, TimestampNs,
+    ContractError, TimestampNs, TransferArchiveStateV1, TransferCountersV1, TransferManifestV1,
+    TransferPathStateEntryV1, TransferPathStateV1, TransferReceiptError, TransferReceiptStateV1,
+    TransferReceiptV1, TransferReconciliationObligationV1, TransferRepairV1,
+    TransferSemanticStateV1, TransferVerificationV1,
 };
 
 pub use crosswalk::{
@@ -28,7 +32,10 @@ pub use crosswalk::{
     LegacyMappingKind, LifecycleLayer, NON_COLLAPSE_TERMS, PathState, SemanticTransferState,
     resolve_state_spelling,
 };
-pub use journal::{JournalRecord, LifecycleEvent, MAX_JOURNAL_RECORD_BYTES, TransferJournal};
+pub use journal::{
+    JournalRecord, LifecycleEvent, MAX_JOURNAL_FILE_BYTES, MAX_JOURNAL_RECORD_BYTES,
+    TransferJournal,
+};
 pub use reducer::AtpLifecycleCoordinator;
 
 /// Canonical digest domain for deterministic transfer identities (`XFER-INV-002`).
@@ -52,8 +59,11 @@ pub const MAX_TRANSFER_PATHS: usize = 64;
 /// Maximum append-only journal records retained for one transfer.
 pub const MAX_JOURNAL_RECORDS: usize = 8_192;
 
-/// Maximum UTF-8 bytes in labels (sender, receiver, path_id, failure_domain, reason).
+/// Maximum UTF-8 bytes in labels (sender, receiver, failure_domain, reason, provider_tuple).
 pub const MAX_LABEL_BYTES: usize = 256;
+
+/// Maximum UTF-8 bytes in schema-bounded identifiers (`pathId`, `obligationId`, `errorId`).
+pub const MAX_ID_LABEL_BYTES: usize = 128;
 
 /// Maximum distinct failure domains tracked per transfer.
 pub const MAX_FAILURE_DOMAINS: usize = 32;
@@ -160,6 +170,81 @@ impl TransferSpec {
             self.contract_basis_digest,
             self.transfer_policy_digest,
         )
+    }
+
+    /// Constructs a validated [`TransferSpec`] directly from a self-verified `fss-core`
+    /// `SCHEMA-TRANSFER-MANIFEST-001` ([`TransferManifestV1`]) contract, pinning its immutable
+    /// `rootId`, every declared `(child_digest, length)`, and a canonical policy digest derived
+    /// from `(chunkingPolicy, repairPolicy, encryptionContext, closureDigest)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_transfer_manifest_v1(
+        manifest: &TransferManifestV1,
+        protocol_generation: u64,
+        sender: impl Into<String>,
+        receiver: impl Into<String>,
+        session_nonce: u64,
+        contract_basis_digest: ContentDigest,
+        expected_authority_generation: u64,
+        initial_fence: u64,
+        archive_enabled: bool,
+        required_failure_domains: u32,
+        max_journal_records: usize,
+    ) -> Result<Self, AtpLifecycleError> {
+        manifest
+            .verify_closure_digest()
+            .map_err(|err| AtpLifecycleError::InvalidInput(err.to_string()))?;
+        if manifest.children.is_empty() || manifest.children.len() > MAX_TRANSFER_CHILDREN {
+            return Err(AtpLifecycleError::InvalidInput(format!(
+                "transfer manifest child count ({}) must be within 1..={MAX_TRANSFER_CHILDREN}",
+                manifest.children.len()
+            )));
+        }
+        let manifest_root = ContentDigest::parse(&manifest.root_id).map_err(|_| {
+            AtpLifecycleError::InvalidInput(format!(
+                "transfer manifest rootId '{}' is not a canonical ContentDigest",
+                manifest.root_id
+            ))
+        })?;
+        let mut expected_children = Vec::with_capacity(manifest.children.len());
+        for child in &manifest.children {
+            let digest = ContentDigest::parse(&child.id).map_err(|_| {
+                AtpLifecycleError::InvalidInput(format!(
+                    "transfer manifest child id '{}' is not a canonical ContentDigest",
+                    child.id
+                ))
+            })?;
+            expected_children.push((digest, child.length));
+        }
+
+        let mut policy_enc = CanonicalEncoder::new();
+        policy_enc.text("fss.canonical.v1");
+        policy_enc.text(TransferManifestV1::DIGEST_DOMAIN);
+        policy_enc.text("transfer_policy");
+        policy_enc.text(&manifest.chunking_policy);
+        policy_enc.text(&manifest.repair_policy);
+        policy_enc.text(&manifest.encryption_context);
+        policy_enc.text(&manifest.closure_digest);
+        let transfer_policy_digest = ContentDigest::sha256(&policy_enc.finish());
+
+        let spec = Self {
+            format_version: ATP_LIFECYCLE_FORMAT_VERSION,
+            protocol_generation,
+            sender: sender.into(),
+            receiver: receiver.into(),
+            session_nonce,
+            manifest_root,
+            contract_basis_digest,
+            transfer_policy_digest,
+            expected_authority_generation,
+            initial_fence,
+            archive_enabled,
+            required_failure_domains,
+            expected_children,
+            max_journal_records,
+            unknown_critical_extensions: Vec::new(),
+        };
+        spec.validate()?;
+        Ok(spec)
     }
 }
 
@@ -465,7 +550,7 @@ impl IndeterminateTransferObligation {
         expected_fence: u64,
     ) -> Result<(), AtpLifecycleError> {
         if self.obligation_id.is_empty()
-            || self.obligation_id.len() > MAX_LABEL_BYTES
+            || self.obligation_id.len() > MAX_ID_LABEL_BYTES
             || self.reason.is_empty()
             || self.reason.len() > MAX_LABEL_BYTES
         {
@@ -599,9 +684,7 @@ impl LifecycleReceipt {
             Some(a) => format!("\"{}\"", a.canonical_id()),
             None => "null".to_owned(),
         };
-        let state_str = self
-            .archive_state
-            .map_or("planned", ArchivePublicationState::receipt_state_str);
+        let state_str = self.receipt_state_str();
         let provider_json = match &self.provider_tuple {
             Some(pt) => format!("\"{}\"", json_escape(pt)),
             None => "null".to_owned(),
@@ -673,6 +756,408 @@ impl LifecycleReceipt {
             self.receipt_digest,
             json_escape(repro_cmd),
         )
+    }
+    /// Returns the `schemas/transfer_receipt.v1.json` `state` enum spelling for this receipt.
+    #[must_use]
+    pub const fn receipt_state_str(&self) -> &'static str {
+        if let Some(archive) = self.archive_state {
+            return archive.receipt_state_str();
+        }
+        match self.semantic_state {
+            SemanticTransferState::Proposed => "planned",
+            SemanticTransferState::Reserved | SemanticTransferState::Offered => "reserved",
+            SemanticTransferState::Receiving => "fetching",
+            SemanticTransferState::ChildrenVerified => "object_verified",
+            SemanticTransferState::GraphClosed => "graph_closed",
+            SemanticTransferState::DurabilitySatisfied => "exposure_ready",
+            SemanticTransferState::RootCommitted => "root_published",
+            SemanticTransferState::ReceiptSealed | SemanticTransferState::Superseded => "complete",
+            SemanticTransferState::Rejected => "failed",
+            SemanticTransferState::Aborted => "cancelled",
+            SemanticTransferState::Quarantined => "quarantined",
+            SemanticTransferState::Indeterminate => "indeterminate",
+        }
+    }
+
+    /// Projects this sealed ATP [`LifecycleReceipt`] into its canonical `fss-core`
+    /// `SCHEMA-TRANSFER-RECEIPT-001` (`fss.transfer_receipt.v1`) machine contract.
+    ///
+    /// Preserves every distinct lifecycle layer (path, repair, closure, publication, and
+    /// retrievability) and validates all schema bounds and non-collapse invariants fail-closed.
+    pub fn to_transfer_receipt_v1(
+        &self,
+        timestamps: &[(&str, i128)],
+        error_id: Option<&str>,
+    ) -> Result<TransferReceiptV1, TransferReceiptError> {
+        let state = TransferReceiptStateV1::parse(self.receipt_state_str()).ok_or_else(|| {
+            TransferReceiptError::MalformedPayload(format!(
+                "unmapped transfer receipt state '{}'",
+                self.receipt_state_str()
+            ))
+        })?;
+        let semantic_state = Some(
+            TransferSemanticStateV1::parse(self.semantic_state.canonical_id()).ok_or_else(
+                || {
+                    TransferReceiptError::MalformedPayload(format!(
+                        "unmapped semantic state '{}'",
+                        self.semantic_state.canonical_id()
+                    ))
+                },
+            )?,
+        );
+        let archive_state = match self.archive_state {
+            Some(a) => Some(
+                TransferArchiveStateV1::parse(a.canonical_id()).ok_or_else(|| {
+                    TransferReceiptError::MalformedPayload(format!(
+                        "unmapped archive state '{}'",
+                        a.canonical_id()
+                    ))
+                })?,
+            ),
+            None => None,
+        };
+
+        let mut path_states = Vec::with_capacity(self.path_states.len());
+        let mut paths = Vec::with_capacity(self.path_states.len());
+        for (pid, st, work) in &self.path_states {
+            let parsed_st = TransferPathStateV1::parse(st.canonical_id()).ok_or_else(|| {
+                TransferReceiptError::MalformedPayload(format!(
+                    "unmapped path state '{}'",
+                    st.canonical_id()
+                ))
+            })?;
+            path_states.push(TransferPathStateEntryV1 {
+                path_id: pid.clone(),
+                state: parsed_st,
+                live_work: *work,
+            });
+            paths.push(pid.clone());
+        }
+
+        let manifest_verified = self.archive_transitions.iter().any(|s| {
+            matches!(
+                s,
+                ArchivePublicationState::ManifestVerified
+                    | ArchivePublicationState::Fetching
+                    | ArchivePublicationState::Staged
+                    | ArchivePublicationState::ObjectVerified
+                    | ArchivePublicationState::GraphClosed
+                    | ArchivePublicationState::ExposureReady
+                    | ArchivePublicationState::RootPublished
+                    | ArchivePublicationState::ReplicaQualified
+                    | ArchivePublicationState::RetrievabilityVerified
+                    | ArchivePublicationState::Complete
+                    | ArchivePublicationState::Scrubbed
+                    | ArchivePublicationState::Retired
+            )
+        }) || self.semantic_transitions.iter().any(|s| {
+            matches!(
+                s,
+                SemanticTransferState::Offered
+                    | SemanticTransferState::Receiving
+                    | SemanticTransferState::ChildrenVerified
+                    | SemanticTransferState::GraphClosed
+                    | SemanticTransferState::DurabilitySatisfied
+                    | SemanticTransferState::RootCommitted
+                    | SemanticTransferState::ReceiptSealed
+                    | SemanticTransferState::Superseded
+            )
+        });
+        let quarantined = self.semantic_state == SemanticTransferState::Quarantined
+            || self.archive_state == Some(ArchivePublicationState::Quarantined);
+        let objects_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::ChildrenVerified
+                        | SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let closure_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let root_verified = !quarantined
+            && (self.commit_anchor.is_some()
+                || self.archive_state.is_some_and(|a| {
+                    matches!(
+                        a,
+                        ArchivePublicationState::RootPublished
+                            | ArchivePublicationState::ReplicaQualified
+                            | ArchivePublicationState::RetrievabilityVerified
+                            | ArchivePublicationState::Complete
+                            | ArchivePublicationState::Scrubbed
+                            | ArchivePublicationState::Retired
+                    )
+                }));
+        let retrievability = match (
+            quarantined,
+            self.archive_state,
+            self.proof_of_retrievability_digest,
+        ) {
+            (true, Some(_), _) => Some(false),
+            (true, None, _) => None,
+            (false, _, Some(_)) => Some(true),
+            (false, Some(_), None) => Some(false),
+            (false, None, None) => None,
+        };
+
+        let mut ts_map = BTreeMap::new();
+        for (k, v) in timestamps {
+            if ts_map.insert((*k).to_owned(), *v).is_some() {
+                return Err(TransferReceiptError::MalformedPayload(format!(
+                    "duplicate timestamp key '{k}'"
+                )));
+            }
+        }
+
+        let receipt = TransferReceiptV1 {
+            transfer_id: self.transfer_id.to_string(),
+            root_digest: self.root_digest,
+            state,
+            semantic_state,
+            archive_state,
+            path_states: Some(path_states),
+            publication_fence: Some(self.publication_fence),
+            contract_basis_digest: Some(self.contract_basis_digest),
+            counters: Some(TransferCountersV1 {
+                offered_bytes: self.counters.offered_bytes,
+                received_bytes: self.counters.received_bytes,
+                verified_bytes: self.counters.verified_bytes,
+                committed_bytes: self.counters.committed_bytes,
+                reused_bytes: self.counters.reused_bytes,
+                offered_objects: self.counters.offered_objects,
+                verified_objects: self.counters.verified_objects,
+                committed_objects: self.counters.committed_objects,
+            }),
+            provider_tuple: self.provider_tuple.clone(),
+            proof_of_retrievability: self.proof_of_retrievability_digest,
+            reconciliation_obligation: self.reconciliation_obligation.as_ref().map(|ob| {
+                TransferReconciliationObligationV1 {
+                    obligation_id: ob.obligation_id.clone(),
+                    fence: ob.fence,
+                    reason: ob.reason.clone(),
+                }
+            }),
+            source: self.source.clone(),
+            destination: self.destination.clone(),
+            bytes: self.counters.verified_bytes,
+            objects: self.counters.verified_objects,
+            paths: Some(paths),
+            repair: Some(TransferRepairV1 {
+                symbols_used: Some(self.counters.repair_symbols_used),
+                post_repair_digest: (self.counters.repair_symbols_used > 0 && objects_verified)
+                    .then_some(self.root_digest),
+            }),
+            verification: TransferVerificationV1 {
+                manifest: manifest_verified,
+                objects: objects_verified,
+                closure: closure_verified,
+                root: root_verified,
+                retrievability,
+            },
+            timestamps: ts_map,
+            journal_digest: self.journal_head_digest,
+            error_id: error_id.map(str::to_owned),
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    /// Emits a strict, secret-free JSON object conforming to `schemas/transfer_receipt.v1.json`
+    /// (`additionalProperties: false`, required `verification` and `timestamps` fields).
+    #[must_use]
+    pub fn to_transfer_receipt_v1_json(
+        &self,
+        timestamps: &[(&str, i128)],
+        error_id: Option<&str>,
+    ) -> String {
+        let paths_json: Vec<String> = self
+            .path_states
+            .iter()
+            .map(|(pid, st, work)| {
+                format!(
+                    "{{\"pathId\":\"{}\",\"state\":\"{}\",\"liveWork\":{work}}}",
+                    json_escape(pid),
+                    st.canonical_id()
+                )
+            })
+            .collect();
+        let path_names_json: Vec<String> = self
+            .path_states
+            .iter()
+            .map(|(pid, _, _)| format!("\"{}\"", json_escape(pid)))
+            .collect();
+
+        let manifest_verified = self.archive_transitions.iter().any(|s| {
+            matches!(
+                s,
+                ArchivePublicationState::ManifestVerified
+                    | ArchivePublicationState::Fetching
+                    | ArchivePublicationState::Staged
+                    | ArchivePublicationState::ObjectVerified
+                    | ArchivePublicationState::GraphClosed
+                    | ArchivePublicationState::ExposureReady
+                    | ArchivePublicationState::RootPublished
+                    | ArchivePublicationState::ReplicaQualified
+                    | ArchivePublicationState::RetrievabilityVerified
+                    | ArchivePublicationState::Complete
+                    | ArchivePublicationState::Scrubbed
+                    | ArchivePublicationState::Retired
+            )
+        }) || self.semantic_transitions.iter().any(|s| {
+            matches!(
+                s,
+                SemanticTransferState::Offered
+                    | SemanticTransferState::Receiving
+                    | SemanticTransferState::ChildrenVerified
+                    | SemanticTransferState::GraphClosed
+                    | SemanticTransferState::DurabilitySatisfied
+                    | SemanticTransferState::RootCommitted
+                    | SemanticTransferState::ReceiptSealed
+                    | SemanticTransferState::Superseded
+            )
+        });
+        let quarantined = self.semantic_state == SemanticTransferState::Quarantined
+            || self.archive_state == Some(ArchivePublicationState::Quarantined);
+        let objects_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::ChildrenVerified
+                        | SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let closure_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let root_verified = !quarantined
+            && (self.commit_anchor.is_some()
+                || self.archive_state.is_some_and(|a| {
+                    matches!(
+                        a,
+                        ArchivePublicationState::RootPublished
+                            | ArchivePublicationState::ReplicaQualified
+                            | ArchivePublicationState::RetrievabilityVerified
+                            | ArchivePublicationState::Complete
+                            | ArchivePublicationState::Scrubbed
+                            | ArchivePublicationState::Retired
+                    )
+                }));
+        let retrievability_json = match (
+            quarantined,
+            self.archive_state,
+            self.proof_of_retrievability_digest,
+        ) {
+            (true, Some(_), _) => "false",
+            (true, None, _) => "null",
+            (false, _, Some(_)) => "true",
+            (false, Some(_), None) => "false",
+            (false, None, None) => "null",
+        };
+        let ts_entries: Vec<String> = timestamps
+            .iter()
+            .map(|(k, v)| format!("\"{}\":{v}", json_escape(k)))
+            .collect();
+
+        let mut fields: Vec<String> = Vec::with_capacity(24);
+        fields.push("\"schema\":\"fss.transfer_receipt.v1\"".to_owned());
+        fields.push(format!("\"transferId\":\"{}\"", self.transfer_id));
+        fields.push(format!("\"rootDigest\":\"{}\"", self.root_digest));
+        fields.push(format!("\"state\":\"{}\"", self.receipt_state_str()));
+        fields.push(format!(
+            "\"semanticState\":\"{}\"",
+            self.semantic_state.canonical_id()
+        ));
+        if let Some(archive) = self.archive_state {
+            fields.push(format!("\"archiveState\":\"{}\"", archive.canonical_id()));
+        }
+        fields.push(format!("\"pathStates\":[{}]", paths_json.join(",")));
+        fields.push(format!("\"publicationFence\":{}", self.publication_fence));
+        fields.push(format!(
+            "\"contractBasisDigest\":\"{}\"",
+            self.contract_basis_digest
+        ));
+        fields.push(format!(
+            "\"counters\":{{\"offeredBytes\":{},\"receivedBytes\":{},\"verifiedBytes\":{},\"committedBytes\":{},\"reusedBytes\":{},\"offeredObjects\":{},\"verifiedObjects\":{},\"committedObjects\":{}}}",
+            self.counters.offered_bytes,
+            self.counters.received_bytes,
+            self.counters.verified_bytes,
+            self.counters.committed_bytes,
+            self.counters.reused_bytes,
+            self.counters.offered_objects,
+            self.counters.verified_objects,
+            self.counters.committed_objects,
+        ));
+        if let Some(pt) = &self.provider_tuple {
+            fields.push(format!("\"providerTuple\":\"{}\"", json_escape(pt)));
+        }
+        match self.proof_of_retrievability_digest {
+            Some(d) => fields.push(format!("\"proofOfRetrievability\":\"{d}\"")),
+            None => fields.push("\"proofOfRetrievability\":null".to_owned()),
+        }
+        match &self.reconciliation_obligation {
+            Some(ob) => fields.push(format!(
+                "\"reconciliationObligation\":{{\"obligationId\":\"{}\",\"fence\":{},\"reason\":\"{}\"}}",
+                json_escape(&ob.obligation_id),
+                ob.fence,
+                json_escape(&ob.reason),
+            )),
+            None => fields.push("\"reconciliationObligation\":null".to_owned()),
+        }
+        fields.push(format!("\"source\":\"{}\"", json_escape(&self.source)));
+        fields.push(format!(
+            "\"destination\":\"{}\"",
+            json_escape(&self.destination)
+        ));
+        fields.push(format!("\"bytes\":{}", self.counters.verified_bytes));
+        fields.push(format!("\"objects\":{}", self.counters.verified_objects));
+        fields.push(format!("\"paths\":[{}]", path_names_json.join(",")));
+        fields.push(format!(
+            "\"repair\":{{\"symbolsUsed\":{},\"postRepairDigest\":{}}}",
+            self.counters.repair_symbols_used,
+            if self.counters.repair_symbols_used > 0 && objects_verified {
+                format!("\"{}\"", self.root_digest)
+            } else {
+                "null".to_owned()
+            }
+        ));
+        fields.push(format!(
+            "\"verification\":{{\"manifest\":{manifest_verified},\"objects\":{objects_verified},\"closure\":{closure_verified},\"root\":{root_verified},\"retrievability\":{retrievability_json}}}"
+        ));
+        fields.push(format!("\"timestamps\":{{{}}}", ts_entries.join(",")));
+        match self.journal_head_digest {
+            Some(d) => fields.push(format!("\"journalDigest\":\"{d}\"")),
+            None => fields.push("\"journalDigest\":null".to_owned()),
+        }
+        match error_id {
+            Some(eid) => fields.push(format!("\"errorId\":\"{}\"", json_escape(eid))),
+            None => fields.push("\"errorId\":null".to_owned()),
+        }
+        format!("{{{}}}", fields.join(","))
     }
 }
 

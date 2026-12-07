@@ -20,6 +20,8 @@ use asupersync::{
     types::Time,
 };
 use fss_core::{ContentDigest, DigestAlgorithm, OperationId};
+#[cfg(test)]
+use std::ops::Index;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt,
@@ -150,7 +152,7 @@ impl fmt::Debug for Enrollment {
 pub enum State {
     /// One unconflicted claim matched the owner inventory in this window.
     Ready {
-        /// Index of the matched discovery candidate in the current sweep.
+        /// Matched candidate index in the discovery report.
         candidate: usize,
     },
     /// This completed window did not observe the MAC; absence is not proven.
@@ -159,12 +161,12 @@ pub enum State {
     Conflicted,
     /// An attempt was entered and may have been cancelled or interrupted.
     InFlight {
-        /// Index of the discovery candidate with an in-flight setup attempt.
+        /// Candidate index currently being set up.
         candidate: usize,
     },
     /// The setup future returned; its outcome and trace remain caller-owned.
     Finished {
-        /// Index of the discovery candidate whose setup attempt finished.
+        /// Candidate index whose setup future completed.
         candidate: usize,
     },
 }
@@ -342,9 +344,10 @@ impl Records {
         self.len() == 0
     }
     fn get(&self, index: usize) -> Option<&Record> {
-        (index < self.len())
-            .then(|| self.slots.get(index).and_then(OnceCell::get))
-            .flatten()
+        self.slots
+            .get(index)
+            .filter(|_| index < self.len())
+            .and_then(OnceCell::get)
     }
     fn iter(&self) -> impl Iterator<Item = &Record> {
         self.slots[..self.len()].iter().filter_map(OnceCell::get)
@@ -359,7 +362,7 @@ impl Records {
 }
 
 #[cfg(test)]
-impl std::ops::Index<usize> for Records {
+impl Index<usize> for Records {
     type Output = Record;
     fn index(&self, index: usize) -> &Self::Output {
         let Some(record) = self.get(index) else {
@@ -536,6 +539,7 @@ type AcceptFuture<'fleet, 'scope, 'task, 'policy> = Pin<
 
 /// One routed connection or one bounded, payload-free admission refusal.
 #[must_use = "handle or retire the routed socket or refusal"]
+#[allow(clippy::large_enum_variant)]
 pub enum RouterEvent<'scope, 'task, 'policy> {
     /// The caller owns this connection, including its active slot.
     Ready(controller_listener::Routed<'scope, 'task, 'policy>),

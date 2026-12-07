@@ -20,7 +20,7 @@ use crate::ingest::recorded_watch::{
 use crate::ingest::rgb_package::{MAX_RGB_PACKAGE_BYTES, RgbDetectorPackage};
 use crate::ingest::sensor_health::{policy_bytes, policy_digest};
 use crate::retained_source::RetainedSource;
-use crate::{ReferenceDeployment, ReplayCx, ScalarExecCx};
+use crate::{ReplayCx, ScalarExecCx};
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CaptureInterval, ContentDigest, EventHypothesis, EventState,
     EvidenceClass, EvidenceEdgeRelation, LedgerAnchor, SensorId,
@@ -91,7 +91,7 @@ impl WatchReplayRecipe {
 
     pub(super) fn analyze(
         &self,
-        deployment: &ReferenceDeployment,
+        deployment: &dyn RetainedSource,
         cx: &ReplayCx,
     ) -> Result<LongWatchReport> {
         let Some(retained) = &self.detector else {
@@ -159,7 +159,15 @@ pub(super) fn count(d: &mut CanonicalDecoder<'_>, maximum: usize) -> Result<usiz
 pub(super) fn media_format(value: &str) -> Result<String> {
     if !matches!(
         value,
-        "mjpeg" | "annexb" | "hevc" | "mp4avc" | "mp4hevc" | "mkvavc" | "mkvhevc"
+        "mjpeg"
+            | "avimjpeg"
+            | "annexb"
+            | "hevc"
+            | "mp4avc"
+            | "mp4hevc"
+            | "mkvavc"
+            | "flvavc"
+            | "mkvhevc"
     ) {
         return Err(Error::UnsupportedProfile);
     }

@@ -805,7 +805,7 @@ impl H1SemanticSynopsis {
         }
         HydrationArtifact::publish(
             HydrationLevel::H1,
-            "application/fss.h1_semantic_synopsis.v1",
+            HydrationArtifact::H1_CONTENT_TYPE,
             canonical_bytes,
             proof_roots,
             self.quality.completeness(),
@@ -970,6 +970,11 @@ impl H1SemanticSynopsis {
         decoder.ensure_finished()?;
         Ok(synopsis)
     }
+}
+
+impl HydrationArtifact {
+    /// Registered media type for a canonical H1 semantic synopsis.
+    pub const H1_CONTENT_TYPE: &'static str = "application/fss.h1_semantic_synopsis.v1";
 }
 
 impl TryFrom<H1SemanticSynopsis> for HydrationArtifact {

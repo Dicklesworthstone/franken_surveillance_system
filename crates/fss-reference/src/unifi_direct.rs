@@ -106,6 +106,8 @@ pub mod motion;
 pub mod owner;
 /// Bounded task-owned TCP ingress to in-memory recording pipeline.
 pub mod pipeline;
+/// Native pure-Rust UniFi Protect live snapshot and stream acquisition adapter.
+pub mod protect_live;
 /// Bounded WebSocket-to-controller observation owner.
 pub mod receive;
 /// Bounded source-preserving FLV-to-MP4 segment owner.
@@ -975,7 +977,7 @@ impl Controller {
                 }
                 if continuing_exchange {
                     let Some(clock) = self.continuing_clock.as_mut() else {
-                        return Err(Error::InvalidConfiguration);
+                        return Err(Error::UnexpectedMessage);
                     };
                     if clock.request_ids[..clock.request_len].contains(&id) {
                         return Err(Error::UnexpectedMessage);

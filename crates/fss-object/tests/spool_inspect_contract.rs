@@ -1025,7 +1025,7 @@ fn test_spool_limit_10k_orphaned_entries() -> TestResult {
     // constant number of reads beyond `max_scan`, never with one read per orphan.
     let dir_reads = recording.call_count(SpoolIoCall::NextDirEntry);
     println!(
-        "spool_limit_10k_orphaned_entries: next_dir_entry_calls={dir_reads} bound={}",
+        "Spool inspection: {dir_reads} directory reads for {orphans} orphan files (bound={})",
         max_scan + 1 + 16
     );
     step.check(

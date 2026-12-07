@@ -7,6 +7,7 @@
 //! excluded analysis and must not be promoted to sensor failure, quietness or physical absence.
 //! Withdrawn calibration bases retain explicit sensor/zone rows but contribute no intervals at
 //! the requested committed prefix, including after a replacement calibration is adopted.
+//! A diagnostic scan with a finding withholds every overlapping witness for its exact source.
 //! Legacy movie records with unverified presentation timing also contribute no intervals.
 
 use std::path::Path;
@@ -20,6 +21,7 @@ use fss_graph_algorithms::coverage_timeline::{
 };
 use fss_graph_algorithms::{GraphBudget, GraphError};
 
+use crate::agent_orient::coverage::{HealthWithdrawals, WitnessSelection};
 use crate::agent_orient::{DeploymentSnapshot, OrientLimits};
 use crate::coverage_graph::{CoverageGraphError, CoverageGraphReport, read_coverage_head};
 use crate::ingest::recorded_coverage::CoverageRecord;
@@ -91,7 +93,7 @@ fn projection_identity(
 fn analyse_records<'a>(
     site: &str,
     anchor: &LedgerAnchor,
-    records: impl Iterator<Item = (&'a CoverageRecord, bool)>,
+    records: impl Iterator<Item = (&'a CoverageRecord, WitnessSelection<'a>)>,
     window: CaptureInterval,
     budget: GraphBudget,
 ) -> Result<CoverageTimelineReport, CoverageGraphError> {
@@ -105,7 +107,7 @@ fn analyse_records<'a>(
     let mut record_count = 0;
     let mut witness_count = 0_usize;
     let mut source_operations = 0;
-    for (record, excluded) in records {
+    for (record, selection) in records {
         charge_source(&mut source_operations, 1, budget.max_operations)?;
         record_count += 1;
         if record_count > MAX_TIMELINE_FACTS {
@@ -133,7 +135,7 @@ fn analyse_records<'a>(
                 covered: zone
                     .witnesses
                     .iter()
-                    .filter(|_| !excluded)
+                    .filter(|witness| selection.allows(witness))
                     .map(|witness| witness.covered)
                     .collect(),
             });
@@ -192,13 +194,15 @@ pub fn coverage_timeline(
     window: CaptureInterval,
     budget: GraphBudget,
 ) -> Result<CoverageTimelineReport, CoverageGraphError> {
+    let health = HealthWithdrawals::new(&snapshot.historical_health)
+        .map_err(CoverageGraphError::Contract)?;
     analyse_records(
         &snapshot.site_lineage,
         &snapshot.anchor,
         snapshot
             .coverage
             .iter()
-            .map(|retained| (&retained.record, !retained.supports_coverage_decisions())),
+            .map(|retained| (&retained.record, health.selection(retained))),
         window,
         budget,
     )
@@ -306,7 +310,7 @@ mod tests {
         let result = analyse_records(
             "site:timeline-tests",
             &anchor,
-            records.iter().map(|record| (record, false)),
+            records.iter().map(|record| (record, WitnessSelection::ALL)),
             window(0, 1200),
             budget(),
         )?;
@@ -353,7 +357,7 @@ mod tests {
         let result = analyse_records(
             "site:timeline-tests",
             &anchor,
-            [(&record, false)].into_iter(),
+            [(&record, WitnessSelection::ALL)].into_iter(),
             window(-1, 191),
             budget(),
         )?;
@@ -383,14 +387,14 @@ mod tests {
         let a = analyse_records(
             "site:timeline-tests",
             &anchor,
-            records.iter().map(|record| (record, false)),
+            records.iter().map(|record| (record, WitnessSelection::ALL)),
             window(60, 120),
             budget(),
         )?;
         let b = analyse_records(
             "site:timeline-tests",
             &anchor,
-            records.iter().map(|record| (record, false)),
+            records.iter().map(|record| (record, WitnessSelection::ALL)),
             window(70, 110),
             budget(),
         )?;
@@ -442,7 +446,7 @@ mod tests {
         let result = analyse_records(
             "site:timeline-tests",
             &anchor,
-            records.iter().map(|record| (record, false)),
+            records.iter().map(|record| (record, WitnessSelection::ALL)),
             window(0, 1200),
             budget(),
         )?;
@@ -451,7 +455,10 @@ mod tests {
             analyse_records(
                 "site:timeline-tests",
                 &anchor,
-                records.iter().rev().map(|record| (record, false)),
+                records
+                    .iter()
+                    .rev()
+                    .map(|record| (record, WitnessSelection::ALL)),
                 window(0, 1200),
                 budget()
             )?
@@ -465,7 +472,7 @@ mod tests {
             analyse_records(
                 "site:timeline-tests",
                 &anchor,
-                records.iter().map(|record| (record, false)),
+                records.iter().map(|record| (record, WitnessSelection::ALL)),
                 window(0, 1200),
                 exact
             )?
@@ -474,7 +481,7 @@ mod tests {
             analyse_records(
                 "site:timeline-tests",
                 &anchor,
-                records.iter().map(|record| (record, false)),
+                records.iter().map(|record| (record, WitnessSelection::ALL)),
                 window(0, 1200),
                 GraphBudget {
                     max_operations: result.operations - 1,

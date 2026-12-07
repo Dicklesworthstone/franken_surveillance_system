@@ -71,6 +71,9 @@ pub struct HevcCaptureRetirement {
     pub collection: HevcCollectionRetirement,
     /// One held event/picture, including any unprocessed source or terminal receipts.
     pub event: Option<Box<Event>>,
+    /// Earlier complete picture waiting for a verified successor's timing witness.
+    /// Its original event, including terminal receipts, is never synthesized or discarded.
+    pub picture_event: Option<Box<Event>>,
 }
 
 /// One bounded capture step; no return silently loses a source-bearing receiver event.
@@ -113,10 +116,11 @@ pub enum HevcCapturePoll {
     },
 }
 
-/// One-event/one-picture bridge over the existing collector and HEVC client event vocabulary.
+/// Bounded bridge over the existing collector and HEVC client event vocabulary.
 ///
 /// Offer every upstream event in order and drain this bridge before polling the
-/// client again. Complete pictures require supply_timing. Control/authentication
+/// client again. Complete pictures require supply_timing; optional lookahead holds
+/// the current picture plus one successor under their original deadlines. Control/authentication
 /// and RTCP events retain their original ownership and meaning. The bridge has
 /// no mutable collector escape hatch or alternate injected picture API. It does
 /// not open sockets, infer source authority, or replace the upstream timer owner.
@@ -125,6 +129,12 @@ pub struct HevcRecordingCapture {
     collector: HevcRecordingCollector,
     event: Option<Box<Event>>,
     event_deadline_ns: Option<u64>,
+    event_witness_sequence: Option<u64>,
+    picture_event: Option<Box<Event>>,
+    picture_deadline_ns: Option<u64>,
+    picture_witness_sequence: Option<u64>,
+    lookahead_enabled: bool,
+    input_accepted: bool,
     timing_required: bool,
     blocked: bool,
     input_ended: bool,
@@ -136,6 +146,7 @@ impl HevcRecordingCapture {
     /// Initial sender selection only; no pending or historical source can be relabeled.
     pub(super) fn bind_initial_sender(&mut self, key: StreamKey) -> Result<(), CaptureError> {
         if self.event.is_some()
+            || self.picture_event.is_some()
             || self.timing_required
             || self.input_ended
             || self.finished
@@ -149,10 +160,25 @@ impl HevcRecordingCapture {
     }
     /// Take exclusive collection ownership; no I/O or effect capability is granted.
     pub fn new(collector: HevcRecordingCollector) -> Self {
+        Self::with_selected_timing(collector, false)
+    }
+    /// The selected-media archive fixes this policy before its first RTSP request.
+    /// Its collector may already retain the verified in-band parameter prefix,
+    /// but no capture event or picture has yet been admitted to this bridge.
+    pub(super) fn with_selected_timing(
+        collector: HevcRecordingCollector,
+        lookahead_enabled: bool,
+    ) -> Self {
         Self {
             collector,
             event: None,
             event_deadline_ns: None,
+            event_witness_sequence: None,
+            picture_event: None,
+            picture_deadline_ns: None,
+            picture_witness_sequence: None,
+            lookahead_enabled,
+            input_accepted: false,
             timing_required: false,
             blocked: false,
             input_ended: false,
@@ -164,6 +190,34 @@ impl HevcRecordingCapture {
     /// Read-only source/window accounting; mutation must use the ordered event contract.
     pub fn collector(&self) -> &HevcRecordingCollector {
         &self.collector
+    }
+    /// Enable one complete-picture timing lookahead before any input is accepted.
+    /// The owner must separately assert no picture reordering and validate RTP deltas;
+    /// this bridge never converts RTP time to DTS or guesses an unwitnessed tail's duration.
+    pub fn enable_timing_lookahead(&mut self) -> Result<(), CaptureError> {
+        if self.input_accepted
+            || self.event.is_some()
+            || self.picture_event.is_some()
+            || self.input_ended
+            || self.finished
+            || self.closed
+            || !self.collector.is_pristine()
+        {
+            return Err(CaptureError::Backpressure);
+        }
+        self.lookahead_enabled = true;
+        Ok(())
+    }
+    /// The next verified complete picture, exposed only alongside a timing request.
+    /// EOF tails and packet/control timestamps are never accepted as timing witnesses.
+    pub fn timing_lookahead(&self) -> Option<HevcPictureTimingRequest> {
+        if !self.lookahead_enabled || !self.timing_required {
+            return None;
+        }
+        self.event
+            .as_deref()
+            .and_then(picture)
+            .map(HevcPictureTimingRequest::new)
     }
     /// Whether already-owned input/output must drain before another upstream event or command.
     /// This read-only admission hint does not bypass timing, source or terminal checks.
@@ -186,7 +240,10 @@ impl HevcRecordingCapture {
         {
             return Some(self.last_ns);
         }
-        earlier(self.collector.next_wake_ns(), self.event_deadline_ns)
+        earlier(
+            self.collector.next_wake_ns(),
+            earlier(self.event_deadline_ns, self.picture_deadline_ns),
+        )
     }
     /// Retain exactly one event. All refused events are returned intact and must
     /// be retried before the owner requests more upstream progress.
@@ -216,6 +273,8 @@ impl HevcRecordingCapture {
         };
         self.event = Some(Box::new(event));
         self.event_deadline_ns = Some(deadline);
+        self.event_witness_sequence = None;
+        self.input_accepted = true;
         self.blocked = false;
         self.last_ns = now;
         Ok(())
@@ -231,19 +290,42 @@ impl HevcRecordingCapture {
         if !self.timing_required {
             return Err(CaptureError::NoPicture);
         }
-        let picture = self
-            .event
+        let current = if self.lookahead_enabled {
+            &self.picture_event
+        } else {
+            &self.event
+        };
+        let picture = current
             .as_deref()
             .and_then(picture)
             .ok_or(CaptureError::NoPicture)?;
-        let admission = self
-            .collector
-            .push_picture(picture, timing, now)
-            .map_err(CaptureError::Collection)?;
-        let event = self.event.take().ok_or(CaptureError::NoPicture)?;
+        let admission = if self.lookahead_enabled {
+            self.collector.push_picture_with_witness(
+                picture,
+                timing,
+                self.picture_witness_sequence
+                    .ok_or(CaptureError::NoPicture)?,
+                now,
+            )
+        } else {
+            self.collector.push_picture(picture, timing, now)
+        }
+        .map_err(CaptureError::Collection)?;
+        let event = if self.lookahead_enabled {
+            let event = self.picture_event.take().ok_or(CaptureError::NoPicture)?;
+            self.picture_event = self.event.take();
+            self.picture_deadline_ns = self.event_deadline_ns.take();
+            self.picture_witness_sequence = self.event_witness_sequence.take();
+            self.input_ended |= self.picture_event.as_deref().is_some_and(terminal);
+            event
+        } else {
+            self.event.take().ok_or(CaptureError::NoPicture)?
+        };
         self.input_ended |= terminal(&event);
         self.timing_required = false;
         self.event_deadline_ns = None;
+        self.event_witness_sequence = None;
+        self.blocked = false;
         self.last_ns = now;
         Ok(TimedHevcCapture { admission, event })
     }
@@ -277,7 +359,7 @@ impl HevcRecordingCapture {
                 collection,
             ));
         }
-        if self.event_deadline_ns.is_some_and(|at| now >= at) {
+        if earlier(self.event_deadline_ns, self.picture_deadline_ns).is_some_and(|at| now >= at) {
             let collection = self.collector.retire(CollectionStop::Deadline);
             return Ok(self.stopped(
                 CollectionStop::Deadline,
@@ -300,7 +382,7 @@ impl HevcRecordingCapture {
         }
         if self.timing_required {
             let p = self
-                .event
+                .timed_event()
                 .as_deref()
                 .and_then(picture)
                 .ok_or(CaptureError::NoPicture)?;
@@ -309,6 +391,10 @@ impl HevcRecordingCapture {
             ));
         }
         if self.input_ended && self.event.is_none() {
+            if self.picture_event.is_some() {
+                let collection = self.collector.retire(CollectionStop::EndOfInput);
+                return Ok(self.stopped(CollectionStop::EndOfInput, None, collection));
+            }
             let sealed = self
                 .collector
                 .finish(now)
@@ -342,11 +428,63 @@ impl HevcRecordingCapture {
         }
         if let Some(p) = picture(&event) {
             let request = HevcPictureTimingRequest::new(p);
+            if self.lookahead_enabled {
+                if p.boundary() == HevcBoundary::EndOfInputUnverified || p.discontinuity_before() {
+                    self.event = Some(event);
+                    let collection = self.collector.invalidate();
+                    return Ok(self.stopped(
+                        CollectionStop::InputDiscontinuity,
+                        Some(CollectorError::UnverifiedPicture),
+                        collection,
+                    ));
+                }
+                let witness = match self.collector.picture_witness_sequence() {
+                    Ok(witness) => witness,
+                    Err(error) => {
+                        self.event = Some(event);
+                        let collection = self.collector.invalidate();
+                        return Ok(self.stopped(
+                            CollectionStop::InputDiscontinuity,
+                            Some(error),
+                            collection,
+                        ));
+                    }
+                };
+                if self.picture_event.is_none() {
+                    self.input_ended |= terminal(&event);
+                    self.picture_event = Some(event);
+                    self.picture_deadline_ns = self.event_deadline_ns.take();
+                    self.picture_witness_sequence = Some(witness);
+                    if self.input_ended {
+                        let collection = self.collector.retire(CollectionStop::EndOfInput);
+                        return Ok(self.stopped(CollectionStop::EndOfInput, None, collection));
+                    }
+                    return Ok(HevcCapturePoll::Pending {
+                        wake_at_ns: self.next_wake_ns(),
+                    });
+                }
+                self.event = Some(event);
+                self.event_witness_sequence = Some(witness);
+                self.timing_required = true;
+                let current = self
+                    .picture_event
+                    .as_deref()
+                    .and_then(picture)
+                    .ok_or(CaptureError::NoPicture)?;
+                return Ok(HevcCapturePoll::TimingRequired(
+                    HevcPictureTimingRequest::new(current),
+                ));
+            }
             self.event = Some(event);
             self.timing_required = true;
             return Ok(HevcCapturePoll::TimingRequired(request));
         }
         self.input_ended |= terminal(&event);
+        if self.lookahead_enabled && self.input_ended && self.picture_event.is_some() {
+            self.event = Some(event);
+            let collection = self.collector.retire(CollectionStop::EndOfInput);
+            return Ok(self.stopped(CollectionStop::EndOfInput, None, collection));
+        }
         self.event_deadline_ns = None;
         self.blocked = false;
         Ok(HevcCapturePoll::Receiver(event))
@@ -356,10 +494,12 @@ impl HevcRecordingCapture {
     pub fn cancel(&mut self) -> HevcCaptureRetirement {
         self.closed = true;
         self.event_deadline_ns = None;
+        self.picture_deadline_ns = None;
         self.timing_required = false;
         HevcCaptureRetirement {
             collection: self.collector.cancel(),
             event: self.event.take(),
+            picture_event: self.picture_event.take(),
         }
     }
     fn stopped(
@@ -370,6 +510,7 @@ impl HevcRecordingCapture {
     ) -> HevcCapturePoll {
         self.closed = true;
         self.event_deadline_ns = None;
+        self.picture_deadline_ns = None;
         self.timing_required = false;
         HevcCapturePoll::Stopped {
             reason,
@@ -377,6 +518,7 @@ impl HevcRecordingCapture {
             retained: Box::new(HevcCaptureRetirement {
                 collection,
                 event: self.event.take(),
+                picture_event: self.picture_event.take(),
             }),
         }
     }
@@ -385,7 +527,7 @@ impl HevcRecordingCapture {
         if self.closed || self.finished {
             return Err(CaptureError::Closed);
         }
-        if self.event_deadline_ns.is_some_and(|at| now >= at) {
+        if earlier(self.event_deadline_ns, self.picture_deadline_ns).is_some_and(|at| now >= at) {
             return Err(CaptureError::Collection(CollectorError::Deadline));
         }
         self.collector
@@ -397,6 +539,13 @@ impl HevcRecordingCapture {
             Err(CaptureError::Collection(CollectorError::ClockReversed))
         } else {
             Ok(())
+        }
+    }
+    fn timed_event(&self) -> &Option<Box<Event>> {
+        if self.lookahead_enabled {
+            &self.picture_event
+        } else {
+            &self.event
         }
     }
 }
@@ -588,6 +737,7 @@ pub mod live {
     /// One request preparation, native step or collection step; never hidden bulk progress.
     #[must_use]
     #[derive(Debug)]
+    #[allow(clippy::large_enum_variant)]
     pub enum AutomaticHevcRecordingStep {
         /// One automatically prepared request; any consumed challenge transfers with it.
         Queued(QueuedHevcRequest),
@@ -636,6 +786,8 @@ pub mod live {
         last_ns: u64,
         remaining_steps: u64,
         next: Option<Control>,
+        keepalive: ClientCommand,
+        control_started: bool,
         control_blocked: bool,
         network_ended: bool,
         closed: bool,
@@ -648,6 +800,22 @@ pub mod live {
             now: u64,
             authority: &dyn TcpAuthority,
         ) -> Result<Self, LiveHevcRecordingConnectFailure> {
+            Self::connect_with_keepalive(live, recording, ClientCommand::KeepAlive, now, authority)
+        }
+
+        pub(crate) fn connect_with_keepalive(
+            live: LiveHevcConfig,
+            recording: LiveHevcRecordingConfig,
+            keepalive: ClientCommand,
+            now: u64,
+            authority: &dyn TcpAuthority,
+        ) -> Result<Self, LiveHevcRecordingConnectFailure> {
+            if !keepalive.is_keepalive() {
+                return Err(LiveHevcRecordingConnectFailure {
+                    reason: LiveHevcRecordingError::Network(LiveHevcError::Configuration),
+                    connection_attempted: false,
+                });
+            }
             // This legacy caller-supplied collector owner has no provisional
             // source contract. The journaled archive owner supports LearnOnce.
             if live.binding.ssrc_policy() != super::super::tcp::SsrcPolicy::Pinned {
@@ -691,11 +859,42 @@ pub mod live {
                 last_ns: now,
                 remaining_steps,
                 next: Some(Control::Request(ClientCommand::Describe)),
+                keepalive,
+                control_started: false,
                 control_blocked: false,
                 network_ended: false,
                 closed: false,
             })
         }
+        /// Choose OPTIONS or empty-body GET_PARAMETER before the first request is prepared.
+        /// No implicit fallback is allowed. The choice is immutable through authentication
+        /// and cannot be changed even while the first queued request remains unsent.
+        /// Selection performs no I/O, borrows no credentials and consumes no work allowance.
+        pub fn select_keepalive(
+            &mut self,
+            command: ClientCommand,
+        ) -> Result<(), LiveHevcRecordingFailure> {
+            if !command.is_keepalive()
+                || self.closed
+                || self.control_started
+                || self.state() != ClientState::Idle
+                || !self.totals().is_some_and(|totals| {
+                    totals.read_calls == 0 && totals.write_calls == 0 && totals.sent_bytes == 0
+                })
+            {
+                return Err(safe(LiveHevcRecordingError::Network(
+                    LiveHevcError::Configuration,
+                )));
+            }
+            self.keepalive = command;
+            Ok(())
+        }
+
+        /// Owner-selected liveness command, fixed after automatic control begins.
+        pub fn keepalive_command(&self) -> ClientCommand {
+            self.keepalive
+        }
+
         /// Original protocol state, not camera health or durable custody.
         pub fn state(&self) -> ClientState {
             self.connection.state()
@@ -703,6 +902,15 @@ pub mod live {
         /// Read-only collector accounting; no injection path bypasses ordered event admission.
         pub fn collector(&self) -> &HevcRecordingCollector {
             self.capture.collector()
+        }
+        /// Opt into one verified successor picture before any capture input is accepted.
+        /// The caller still owns no-reorder declarations and bounded timestamp conversion.
+        pub fn enable_timing_lookahead(&mut self) -> Result<(), CaptureError> {
+            self.capture.enable_timing_lookahead()
+        }
+        /// Payload-free successor of the currently requested picture, when enabled.
+        pub fn timing_lookahead(&self) -> Option<HevcPictureTimingRequest> {
+            self.capture.timing_lookahead()
         }
         /// Actual native transport observations, absent after terminal transfer.
         pub fn totals(&self) -> Option<TcpTotals> {
@@ -795,6 +1003,11 @@ pub mod live {
             if let Some(action) = self.next.filter(|_| !self.control_blocked) {
                 let result = match action {
                     Control::Request(command) => {
+                        let command = if command == ClientCommand::KeepAlive {
+                            self.keepalive
+                        } else {
+                            command
+                        };
                         self.connection
                             .request(command, credentials, cnonce, now, authority)
                     }
@@ -804,6 +1017,7 @@ pub mod live {
                 };
                 return match result {
                     Ok(queued) => {
+                        self.control_started = true;
                         self.next = None;
                         Ok(AutomaticHevcRecordingStep::Queued(queued))
                     }

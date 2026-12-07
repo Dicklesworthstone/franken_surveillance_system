@@ -64,6 +64,9 @@ pub mod enforce;
 /// Coverage honesty over masked zones.
 pub mod coverage;
 
+/// Pixel coverage changes in a proposed mask declaration.
+pub mod impact;
+
 /// The sensor's current mask on live, recording and replay decode paths.
 pub mod live;
 
@@ -353,12 +356,19 @@ pub fn binding_digest(policy: Option<ContentDigest>) -> ContentDigest {
 /// never share an identity.
 #[must_use]
 pub fn lineage_digest(label: &str, base: ContentDigest, binding: ContentDigest) -> ContentDigest {
+    ContentDigest::sha256(&lineage_bytes(label, base, binding))
+}
+
+/// Canonical bytes behind the privacy lineage digest, for retaining a verifiable derivation
+/// link alongside the source receipt and its privacy proof. Existing digest bytes are unchanged.
+#[must_use]
+pub fn lineage_bytes(label: &str, base: ContentDigest, binding: ContentDigest) -> Vec<u8> {
     let mut e = CanonicalEncoder::new();
     e.text(MASK_LINEAGE_DOMAIN);
     e.text(label);
     e.digest(base);
     e.digest(binding);
-    ContentDigest::sha256(&e.finish())
+    e.finish()
 }
 
 /// Canonical encoding of an optional policy digest inside a receipt: tag, then digest.
@@ -493,24 +503,28 @@ fn retained_generations_from_batches(
     sensor: &SensorId,
 ) -> Result<Vec<(u64, ContentDigest, Option<u64>)>, PrivacyMaskError> {
     let object = mask_object_id(sensor)?;
-    let mut generations: Vec<(u64, ContentDigest, Option<u64>)> = batches
+    // Inspect the reserved object in ledger order. Filtering on family first would
+    // turn a malformed first generation into permission to export unmasked media.
+    let mut generations = Vec::new();
+    let mut prior: Option<u64> = None;
+    for delta in batches
         .iter()
-        .flat_map(|batch| batch.deltas.iter())
-        .filter(|delta| delta.family == FAMILY_PRIVACY_MASK_POLICY && delta.object_id == object)
-        .map(|delta| {
-            (
-                delta.new_generation,
-                delta.payload_digest,
-                delta.prior_generation,
-            )
-        })
-        .collect();
-    generations.sort_unstable();
-    for (index, (generation, _, prior)) in generations.iter().enumerate() {
-        let expected_prior = index.checked_sub(1).map(|p| p as u64 + 1);
-        if *generation != index as u64 + 1 || *prior != expected_prior {
+        .flat_map(|batch| &batch.deltas)
+        .filter(|delta| delta.object_id == object)
+    {
+        let next = prior
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(PrivacyMaskError::InvalidRecord)?;
+        if delta.family != FAMILY_PRIVACY_MASK_POLICY
+            || delta.plane != Plane::Authority
+            || delta.prior_generation != prior
+            || delta.new_generation != next
+        {
             return Err(PrivacyMaskError::InvalidRecord);
         }
+        generations.push((next, delta.payload_digest, prior));
+        prior = Some(next);
     }
     Ok(generations)
 }
@@ -663,6 +677,8 @@ pub struct MaskDeclaration {
     pub generation: Option<u64>,
     /// The policy digest this declaration replaces (`None`: no policy was retained).
     pub replaces: Option<ContentDigest>,
+    /// Change from the mask in force immediately before this call.
+    pub impact: impact::MaskImpact,
 }
 
 /// Previews a declaration: computes the policy and approval digests; writes nothing.
@@ -674,10 +690,11 @@ pub fn preview_mask(
     let digest = policy.digest();
     let current = generations.last().map(|(g, d, _)| (*g, *d));
     let already = current.is_some_and(|(_, d)| d == digest);
-    // Validate the current record's custody before proposing to replace it.
-    if let Some((generation, current_digest)) = current {
-        read_policy(deployment, policy.sensor_id(), generation, current_digest)?;
-    }
+    // Compare with the actual retained policy after verifying its custody.
+    let previous = current
+        .map(|(generation, digest)| read_policy(deployment, policy.sensor_id(), generation, digest))
+        .transpose()?;
+    let impact = impact::MaskImpact::between(previous.as_ref().map(|r| &r.policy), policy);
     Ok(MaskDeclaration {
         policy: policy.clone(),
         policy_digest: digest,
@@ -689,6 +706,7 @@ pub fn preview_mask(
         },
         generation: current.map(|(g, _)| g),
         replaces: current.map(|(_, d)| d).filter(|d| *d != digest),
+        impact,
     })
 }
 

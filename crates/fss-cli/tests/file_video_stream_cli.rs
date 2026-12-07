@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-#![cfg(target_os = "linux")]
 //! Real file imports and budgeted AVC/HEVC streaming decode through fresh native processes.
+#![cfg(target_os = "linux")]
 
 use fss_core::ContentDigest;
 use std::collections::BTreeMap;

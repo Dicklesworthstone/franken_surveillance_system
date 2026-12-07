@@ -1,5 +1,5 @@
-//! Certification suite for the remaining 8 algorithms of the 27-algorithm Certified Graph Atlas
-//! (`fss-esder`, `fss-9mxru`, `fss-8d1g1`, `fss-6gf89`).
+//! Certification suite for the remaining 8 algorithms of the 36-algorithm Certified Graph Atlas
+//! (`fss-esder`, `fss-9mxru`, `fss-8d1g1`, `fss-6gf89`, extended by `fss-x4a.23.70`).
 #![forbid(unsafe_code)]
 
 mod common;
@@ -34,7 +34,7 @@ fn emit_log(algorithm_id: &str, cases: u64, status: &str) {
 }
 
 #[test]
-fn all_27_graph_algorithms_are_registered_and_implemented() -> TestResult {
+fn all_36_graph_algorithms_are_registered_and_implemented() -> TestResult {
     assert_registered(&ppr::IDENTITY)?;
     assert_registered(&hits::IDENTITY)?;
     assert_registered(&centrality::IDENTITY)?;
@@ -51,14 +51,14 @@ fn all_27_graph_algorithms_are_registered_and_implemented() -> TestResult {
     let implemented_count = registry_text.matches("\"status\": \"implemented\"").count();
     let specified_count = registry_text.matches("\"status\": \"specified\"").count();
     assert_eq!(
-        implemented_count, 27,
-        "all 27 registered graph algorithms must have status=implemented"
+        implemented_count, 36,
+        "all 36 registered graph algorithms must have status=implemented"
     );
     assert_eq!(
         specified_count, 0,
         "no registered graph algorithm may remain status=specified"
     );
-    emit_log("ALL-27-ATLAS", 27, "certified");
+    emit_log("ALL-36-ATLAS", 36, "certified");
     Ok(())
 }
 
