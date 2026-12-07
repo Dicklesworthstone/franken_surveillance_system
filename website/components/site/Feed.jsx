@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { matchesDigest } from "../../lib/night/digest";
 import { boxAt } from "../../lib/watch/take";
@@ -84,13 +84,14 @@ export function FilmFailure({ message, retry }) {
  * The console keeps one element per camera and moves the selected one into the
  * large slot, so a cut between cameras never reloads a film.
  */
-export default function Feed({
+const Feed = memo(function Feed({
   camera,
   take,
   summary,
   clock,
   detections,
   large,
+  slotIndex,
   wanted = true,
   showStaged = true,
   showMeasured = true,
@@ -102,10 +103,26 @@ export default function Feed({
   // mediaTime is the PTS of the picture sent to the compositor. currentTime can already be
   // at a seek destination and the console clock keeps moving if the browser stalls this film.
   const lastPicture = useRef(null);
+  const displayedRef = useRef(null);
+  const catchupRef = useRef({ active: false, settledAt: 0 });
   const [displayed, setDisplayed] = useState(null);
+  const commitDisplayed = (next) => {
+    displayedRef.current = next;
+    setDisplayed(next);
+  };
   const [decodeFailure, setDecodeFailure] = useState(null);
   const decodingFailed = Boolean(source && decodeFailure === source);
   const picture = source && !decodingFailed && displayed?.source === source ? displayed.frame : null;
+  const computedStyle = useMemo(
+    () =>
+      style ??
+      (slotIndex != null
+        ? large
+          ? { gridColumn: "1 / -1", gridRow: 1 }
+          : { gridColumn: slotIndex + 1, gridRow: 3 }
+        : undefined),
+    [style, large, slotIndex],
+  );
   const reportPicture = useEffectEvent((frame) => {
     const timingAvailable = Boolean(video.current?.requestVideoFrameCallback);
     setPresentation?.((previous) =>
@@ -121,11 +138,13 @@ export default function Feed({
       const frame = Math.round(metadata.mediaTime * summary.fps);
       const sample = Number.isFinite(frame) && frame >= 0 && frame < summary.frames ? { source, frame } : null;
       lastPicture.current = sample;
-      if (!v.seeking && !v.error && v.currentSrc === source) {
+      const prev = displayedRef.current;
+      const unchanged = prev?.source === sample?.source && prev?.frame === sample?.frame;
+      if (!v.seeking && !v.error && v.currentSrc === source && !unchanged) {
         // Commit the SVG during the compositor callback. A deferred React update can
         // otherwise leave the previous frame's outline in the next browser paint.
         flushSync(() => {
-          setDisplayed(sample);
+          commitDisplayed(sample);
           reportPicture(sample?.frame ?? null);
         });
       }
@@ -136,11 +155,15 @@ export default function Feed({
   }, [source, summary.fps, summary.frames]);
   const finishSeek = (event) => {
     const v = event.currentTarget;
+    if (catchupRef.current.active) {
+      catchupRef.current.active = false;
+      catchupRef.current.settledAt = performance.now();
+    }
     // The presentation callback may have run during this seek. Reuse only a picture
     // observed at its destination. Otherwise wait for the compositor's next callback.
     const sample = lastPicture.current;
     const target = Math.floor(v.currentTime * summary.fps + 0.0001);
-    if (!v.seeking && !v.error && v.currentSrc === source && sample?.source === source && sample.frame === target) setDisplayed(sample);
+    if (!v.seeking && !v.error && v.currentSrc === source && sample?.source === source && sample.frame === target) commitDisplayed(sample);
   };
   useEffect(() => {
     reportPicture(picture);
@@ -152,19 +175,29 @@ export default function Feed({
       const t = Math.min(clock.time(), (v.duration || clock.duration) - 0.05);
       if (clock.playing()) {
         if (v.paused) v.play().catch(() => {});
-        // Let the decoder finish its current seek before requesting another.
-        if (!v.seeking && Math.abs(v.currentTime - t) > 0.3) v.currentTime = t;
+        // Let the decoder finish its current seek and present the settled frame
+        // briefly before issuing another catch-up seek, avoiding seek storms when
+        // a single camera stalls while keeping playing cameras tightly synchronized.
+        const cooled = performance.now() - catchupRef.current.settledAt >= 140;
+        if (!v.seeking && Math.abs(v.currentTime - t) > 0.15 && cooled) {
+          v.currentTime = t;
+          catchupRef.current.active = v.seeking;
+        }
       } else {
+        catchupRef.current.active = false;
+        catchupRef.current.settledAt = 0;
         if (!v.paused) v.pause();
         if (Math.abs(v.currentTime - t) > 0.03) v.currentTime = t;
       }
     };
+    catchupRef.current = { active: false, settledAt: 0 };
     sync();
     v?.addEventListener("loadeddata", sync);
     const stop = clock.subscribe(sync);
     return () => {
       stop();
       v?.removeEventListener("loadeddata", sync);
+      catchupRef.current = { active: false, settledAt: 0 };
     };
   }, [clock, source]);
 
@@ -175,16 +208,23 @@ export default function Feed({
     : [];
   const live = detections?.[picture] ?? [];
   return (
-    <div className={"feed" + (large ? " feed--large" : "") + (picture == null ? " is-finding" : "")} style={style}>
+    <div className={"feed" + (large ? " feed--large" : "") + (picture == null ? " is-finding" : "")} style={computedStyle}>
       <span className="feed__picture" style={{ aspectRatio: `${camera.width} / ${camera.height}` }}>
         {camera.video ? (
           <video
             key={source ?? "waiting"}
             ref={video}
             onSeeked={finishSeek}
-            onSeeking={() => setDisplayed(null)}
-            onEmptied={() => { lastPicture.current = null; setDisplayed(null); }}
-            onError={() => { if (source) setDecodeFailure(source); }}
+            onSeeking={() => commitDisplayed(null)}
+            onEmptied={() => {
+              lastPicture.current = null;
+              catchupRef.current = { active: false, settledAt: 0 };
+              commitDisplayed(null);
+            }}
+            onError={() => {
+              catchupRef.current = { active: false, settledAt: 0 };
+              if (source) setDecodeFailure(source);
+            }}
             src={source ?? undefined}
             muted
             playsInline
@@ -229,4 +269,6 @@ export default function Feed({
       </span>
     </div>
   );
-}
+});
+
+export default Feed;

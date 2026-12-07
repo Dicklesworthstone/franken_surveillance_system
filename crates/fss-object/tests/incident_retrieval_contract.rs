@@ -572,6 +572,90 @@ fn fss068_remote_provider_simulator_eventual_lag_convergence_and_corrupt_readbac
     assert_eq!(rep_conv.witnesses.len(), 3);
     verify_retrieval_receipt(&rep_conv, &store_conv)?;
 
+    // Duplicate verified_objects forgery (hiding missing closure member behind duplicate root) fails closed.
+    let mut dup_receipt = rep_conv.clone();
+    let root_rec = dup_receipt
+        .verified_objects
+        .iter()
+        .find(|r| r.digest == dup_receipt.root_digest)
+        .cloned()
+        .ok_or("root record present")?;
+    dup_receipt.verified_objects = vec![root_rec; 3];
+    dup_receipt.closure_digest = Some(fss_object::incident_retrieval::compute_closure_digest(
+        dup_receipt.root_digest,
+        &dup_receipt.verified_objects,
+        &dup_receipt.witnesses,
+        dup_receipt.encryption_manifest_digest,
+    ));
+    dup_receipt.receipt_digest = dup_receipt.compute_digest();
+    assert_eq!(
+        verify_retrieval_receipt(&dup_receipt, &store_conv)
+            .expect_err("duplicate verified_objects must fail closed")
+            .code,
+        fss_object::incident_retrieval::ERR_TAMPER
+    );
+
+    // Rogue unrelated object substitution forgery (same count, valid bytes in target store,
+    // resealed closure + receipt digests, but wrong closure member) fails closed!
+    let rogue_bytes = b"unrelated-rogue-object-outside-incident-closure";
+    let rogue_digest = store_conv.put_verified(rogue_bytes)?;
+    let mut subst_receipt = rep_conv.clone();
+    for rec in &mut subst_receipt.verified_objects {
+        if rec.digest == leaf2 {
+            rec.digest = rogue_digest;
+            rec.byte_len = rogue_bytes.len() as u64;
+        }
+    }
+    subst_receipt.closure_digest = Some(fss_object::incident_retrieval::compute_closure_digest(
+        subst_receipt.root_digest,
+        &subst_receipt.verified_objects,
+        &subst_receipt.witnesses,
+        subst_receipt.encryption_manifest_digest,
+    ));
+    subst_receipt.receipt_digest = subst_receipt.compute_digest();
+    assert_eq!(
+        verify_retrieval_receipt(&subst_receipt, &store_conv)
+            .expect_err("rogue closure substitution must fail closed")
+            .code,
+        fss_object::incident_retrieval::ERR_TAMPER
+    );
+
+    // Witness claiming zero readable_copies in Verified receipt fails closed even if resealed!
+    let mut zero_copy_receipt = rep_conv.clone();
+    zero_copy_receipt.witnesses[0].readable_copies = 0;
+    zero_copy_receipt.closure_digest =
+        Some(fss_object::incident_retrieval::compute_closure_digest(
+            zero_copy_receipt.root_digest,
+            &zero_copy_receipt.verified_objects,
+            &zero_copy_receipt.witnesses,
+            zero_copy_receipt.encryption_manifest_digest,
+        ));
+    zero_copy_receipt.receipt_digest = zero_copy_receipt.compute_digest();
+    assert_eq!(
+        verify_retrieval_receipt(&zero_copy_receipt, &store_conv)
+            .expect_err("zero-copy witness in Verified receipt must fail closed")
+            .code,
+        fss_object::incident_retrieval::ERR_TAMPER
+    );
+
+    // Witness claiming Retired publication state in Verified receipt fails closed even if resealed!
+    let mut retired_wit_receipt = rep_conv.clone();
+    retired_wit_receipt.witnesses[0].state = PublicationState::Retired;
+    retired_wit_receipt.closure_digest =
+        Some(fss_object::incident_retrieval::compute_closure_digest(
+            retired_wit_receipt.root_digest,
+            &retired_wit_receipt.verified_objects,
+            &retired_wit_receipt.witnesses,
+            retired_wit_receipt.encryption_manifest_digest,
+        ));
+    retired_wit_receipt.receipt_digest = retired_wit_receipt.compute_digest();
+    assert_eq!(
+        verify_retrieval_receipt(&retired_wit_receipt, &store_conv)
+            .expect_err("retired witness in Verified receipt must fail closed")
+            .code,
+        fss_object::incident_retrieval::ERR_TAMPER
+    );
+
     // Part B: Simulator injects CorruptReadback on leaf2 -> QuarantinedCorrupt!
     let mut corrupt_schedule = RemoteFaultSchedule::clean(2026112208);
     corrupt_schedule.rules.push(

@@ -4,6 +4,7 @@
 .console {
   position: relative;
   display: grid;
+  contain: layout style;
   border: 1px solid var(--line-strong);
   border-radius: 30px;
   /* Not clipped to its corners: a rounded clip round five films makes the browser draw the whole

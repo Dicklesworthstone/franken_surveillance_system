@@ -5,22 +5,25 @@ import { fileURLToPath } from "node:url";
 import { verifyWatchTake } from "./verify-watch-evidence.mjs";
 import { verifyRenderedTake } from "../lib/watch/retained.mjs";
 import { readArchivePause } from "../lib/watch/archive-pause.mjs";
+import { readBounceStrobes } from "../lib/watch/bounce-strobes.mjs";
+import { readCompareTakes } from "../lib/watch/compare-takes.mjs";
+import { readContactSheet } from "../lib/watch/contact-sheet.mjs";
 import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
+import { readDoorstepClocks } from "../lib/watch/doorstep-clocks.mjs";
 import { readEvidenceRead } from "../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../lib/watch/inference-budget.mjs";
-import { readWildlifeUnclassified } from "../lib/watch/wildlife-unclassified.mjs";
-import { readContactSheet } from "../lib/watch/contact-sheet.mjs";
-import { readCompareTakes } from "../lib/watch/compare-takes.mjs";
-import { readShutterBlur } from "../lib/watch/shutter-blur.mjs";
-import { readThreeSurfaces } from "../lib/watch/three-surfaces.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
-import { readResolutionGrid } from "../lib/watch/resolution-grid.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
+import { readResolutionGrid } from "../lib/watch/resolution-grid.mjs";
+import { readShutterBlur } from "../lib/watch/shutter-blur.mjs";
+import { readStereoEllipse } from "../lib/watch/stereo-ellipse.mjs";
 import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
+import { readThreeSurfaces } from "../lib/watch/three-surfaces.mjs";
+import { readWildlifeUnclassified } from "../lib/watch/wildlife-unclassified.mjs";
 import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
-const live = new Set(["watch"]);
+const live = new Set(["watch", "_headers"]); // the media the page plays, and Cloudflare's cache rules
 const out = join(web, "out");
 const take = join(out, "watch", "intrusion");
 const verified = verifyWatchTake(take);
@@ -70,6 +73,18 @@ const threeSurfaces = readThreeSurfaces(join(out, "watch/three-surfaces"), join(
 const surfacePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="three-surfaces"'));
 assert.ok(surfacePanels.length === 1 && surfacePanels[0].includes(` data-three-surfaces-digest="${threeSurfaces.digest}"`),
   "Rendered three-surfaces exhibit and exported surface-physics receipts belong to different generations");
+const stereoEllipse = readStereoEllipse(join(out, "watch/stereo-ellipse"));
+const stereoPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="stereo-ellipse"'));
+assert.ok(stereoPanels.length === 1 && stereoPanels[0].includes(` data-stereo-ellipse-digest="${stereoEllipse.digest}"`),
+  "Rendered stereo-ellipse exhibit and exported native covariance reports belong to different generations");
+const bounceStrobes = readBounceStrobes(join(out, "watch/bounce-strobes"));
+const strobePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="bounce-strobes"'));
+assert.ok(strobePanels.length === 1 && strobePanels[0].includes(` data-bounce-strobes-digest="${bounceStrobes.digest}"`),
+  "Rendered bounce-strobes chronophotograph and exported film pairs belong to different generations");
+const doorstepClocks = readDoorstepClocks(join(out, "watch/doorstep-clocks"));
+const clockPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="doorstep-clocks"'));
+assert.ok(clockPanels.length === 1 && clockPanels[0].includes(` data-doorstep-clocks-digest="${doorstepClocks.digest}"`),
+  "Rendered doorstep-clocks exhibit and exported native corroboration reports belong to different generations");
 const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
 const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
 assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),

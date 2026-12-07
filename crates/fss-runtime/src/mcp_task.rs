@@ -1364,7 +1364,7 @@ impl TaskJournalStore for FaultInjectingTaskJournal {
 #[derive(Clone, Debug, PartialEq)]
 enum TaskJournalEvent {
     Staged {
-        spec: DurableTaskSpec,
+        spec: Box<DurableTaskSpec>,
         created_at: TimestampNs,
         detail_note: String,
     },
@@ -1714,7 +1714,7 @@ impl<S: TaskJournalStore> DurableTaskLedger<S> {
 
         let task_id = spec.task_id.clone();
         self.commit_event(TaskJournalEvent::Staged {
-            spec,
+            spec: Box::new(spec),
             created_at,
             detail_note,
         })?;
@@ -1902,6 +1902,7 @@ impl<S: TaskJournalStore> DurableTaskLedger<S> {
     }
 
     /// Updates one owned obligation on an active or cancelling task with an optional proof digest.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_obligation(
         &mut self,
         task_id: &TaskId,
@@ -2043,6 +2044,7 @@ impl<S: TaskJournalStore> DurableTaskLedger<S> {
     }
 
     /// Completes a `Running` task once all owned obligations are `ObligationState::Verified`.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete_task(
         &mut self,
         task_id: &TaskId,
@@ -2092,6 +2094,7 @@ impl<S: TaskJournalStore> DurableTaskLedger<S> {
 
     /// Records a terminal domain failure (`panic_quarantined = false`) or quarantined panic unwind
     /// (`panic_quarantined = true`) with a forensic root digest.
+    #[allow(clippy::too_many_arguments)]
     pub fn fail_task(
         &mut self,
         task_id: &TaskId,
@@ -2173,6 +2176,7 @@ impl<S: TaskJournalStore> DurableTaskLedger<S> {
     }
 
     /// Resolves an `Indeterminate` task to `ReconciledTerminal` with explicit proof and disposition.
+    #[allow(clippy::too_many_arguments)]
     pub fn reconcile_indeterminate(
         &mut self,
         task_id: &TaskId,
@@ -4090,7 +4094,7 @@ fn decode_event(d: &mut CanonicalDecoder<'_>) -> Result<TaskJournalEvent, Durabl
             validate_detail_text(&detail_note, "detail_note")
                 .map_err(|_| DurableTaskError::CorruptJournal("invalid detail note"))?;
             Ok(TaskJournalEvent::Staged {
-                spec,
+                spec: Box::new(spec),
                 created_at,
                 detail_note,
             })
@@ -4323,7 +4327,7 @@ mod unit_tests {
             DurableTaskState::ReconciledTerminal,
         ];
         for s in states {
-            assert_eq!(DurableTaskState::from_tag(s.tag()).unwrap(), s);
+            assert_eq!(DurableTaskState::from_tag(s.tag()), Ok(s));
         }
         assert!(DurableTaskState::from_tag(0).is_err());
         assert!(DurableTaskState::from_tag(99).is_err());
@@ -4338,7 +4342,7 @@ mod unit_tests {
             TaskEffectOutcome::Indeterminate,
         ];
         for o in outcomes {
-            assert_eq!(TaskEffectOutcome::from_tag(o.tag()).unwrap(), o);
+            assert_eq!(TaskEffectOutcome::from_tag(o.tag()), Ok(o));
         }
         assert!(TaskEffectOutcome::from_tag(77).is_err());
     }

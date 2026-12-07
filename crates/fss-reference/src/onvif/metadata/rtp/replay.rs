@@ -502,7 +502,7 @@ pub(super) fn analyze(
                         let reason = transport_reason(cause);
                         replay.report.records[index].result = reason;
                         replay.note(reason, Some(index), record.span());
-                        replay.retirement(retired);
+                        replay.retirement(*retired);
                         replay.stop("receiver_invalidated", record.span().end);
                         break;
                     }

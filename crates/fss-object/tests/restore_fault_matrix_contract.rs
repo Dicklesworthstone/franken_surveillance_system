@@ -135,6 +135,29 @@ fn fss069_standalone_verifier_rejects_tampered_proof_hidden_exclusions_and_eleva
         ERR_TAMPER
     );
 
+    // 5. Duplicating one passing scenario 14 times to omit fault scenarios fails closed even if resealed.
+    let mut dup_scenarios = proof.clone();
+    let nominal = dup_scenarios.cases[0].clone();
+    dup_scenarios.cases = vec![nominal; RestoreMatrixScenario::ALL.len()];
+    dup_scenarios.proof_digest = dup_scenarios.compute_digest();
+    assert_eq!(
+        verify_restore_matrix_proof(&dup_scenarios)
+            .expect_err("duplicate scenarios omitting fault coverage must fail verification")
+            .code,
+        ERR_TAMPER
+    );
+
+    // 6. Empty claim_limits fails closed even if resealed.
+    let mut empty_limits = proof.clone();
+    empty_limits.claim_limits = "   ".to_owned();
+    empty_limits.proof_digest = empty_limits.compute_digest();
+    assert_eq!(
+        verify_restore_matrix_proof(&empty_limits)
+            .expect_err("blank claim_limits must fail verification")
+            .code,
+        ERR_TAMPER
+    );
+
     emit_caplog(
         "fss069_standalone_verifier_rejects_tampered_proof_hidden_exclusions_and_elevated_claims",
         seed,

@@ -39,8 +39,8 @@ use fss_core::media_pressure::{
     MediaDegradationRung, MediaPressureLadderPolicy, MediaSchedulingLane,
 };
 use fss_core::{
-    CanonicalEncoder, ContentDigest, DigestAlgorithm, Generation, KnowledgeState, ProvenanceClass,
-    TimestampNs, sha256,
+    CanonicalEncoder, Completeness, ContentDigest, DigestAlgorithm, Generation, KnowledgeState,
+    ProvenanceClass, TimestampNs, sha256,
 };
 
 use crate::live_preview_fanout::{
@@ -427,7 +427,7 @@ pub struct LiveGateFixtureSpec {
     pub target_p95_ms: f64,
     /// Minimum required nominal sample count (`>= 60`).
     pub min_nominal_trials: usize,
-    /// Minimum required Wilson 95% lower confidence bound on nominal delivery (`0.94`).
+    /// Minimum required Wilson 95% lower confidence bound on nominal delivery (`0.93`; exact `60/60` is `0.9398`).
     pub min_wilson_lcb_95: f64,
     /// Explicit flag confirming vendor-cloud relay is excluded from LAN denominator.
     pub exclude_vendor_cloud_relay: bool,
@@ -466,7 +466,7 @@ impl LiveGateFixtureSpec {
             expires_at_ns: issued_at_ns.saturating_add(DEFAULT_LIVE_VALIDITY_WINDOW_NS),
             target_p95_ms: SLO_LIVE_001_TARGET_P95_MS,
             min_nominal_trials: MIN_NOMINAL_LIVE_TRIALS,
-            min_wilson_lcb_95: 0.94,
+            min_wilson_lcb_95: 0.93,
             exclude_vendor_cloud_relay: true,
             source_digest,
             toolchain_digest,
@@ -1485,11 +1485,20 @@ fn run_fault_regime(
                 .poll_next(&slow, TimestampNs(10_000_000_000), &view_auth)
                 .map_err(|e| format!("{e:?}"))?;
             let rcpt_digest = match poll {
-                FanoutPoll::DiscontinuityGap { receipt, .. } => {
-                    if receipt.knowledge_state != KnowledgeState::NotObservable
+                FanoutPoll::DiscontinuityGap {
+                    skipped_fragments,
+                    receipt,
+                    ..
+                } => {
+                    if skipped_fragments == 0
+                        || receipt.completeness != Completeness::Partial
+                        || !matches!(
+                            receipt.knowledge_state,
+                            KnowledgeState::NotObservable | KnowledgeState::Estimated
+                        )
                         || receipt.certifies_physical_absence()
                     {
-                        return Err("discontinuity gap lost NotObservable honesty".to_owned());
+                        return Err("discontinuity gap lost partial/non-absence honesty".to_owned());
                     }
                     format_digest_hex(receipt.receipt_digest())
                 }

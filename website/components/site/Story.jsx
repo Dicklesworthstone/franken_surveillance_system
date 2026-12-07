@@ -1,38 +1,44 @@
 import { join } from "node:path";
 import { readArchivePause } from "../../lib/watch/archive-pause.mjs";
+import { readBounceStrobes } from "../../lib/watch/bounce-strobes.mjs";
+import { readCompareTakes } from "../../lib/watch/compare-takes.mjs";
+import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
+import { readDoorstepClocks } from "../../lib/watch/doorstep-clocks.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
-import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
-import { readCompareTakes } from "../../lib/watch/compare-takes.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
-import { readResolutionGrid } from "../../lib/watch/resolution-grid.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
-import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
-import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
+import { readResolutionGrid } from "../../lib/watch/resolution-grid.mjs";
 import { readShutterBlur } from "../../lib/watch/shutter-blur.mjs";
+import { readStereoEllipse } from "../../lib/watch/stereo-ellipse.mjs";
+import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
 import { readThreeSurfaces } from "../../lib/watch/three-surfaces.mjs";
+import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
 import ArchivePause from "./ArchivePause";
+import BounceStrobes from "./BounceStrobes";
+import CompareTakes from "./CompareTakes";
+import ContactSheet from "./ContactSheet";
 import DeliveryDropout from "./DeliveryDropout";
+import DoorstepClocks from "./DoorstepClocks";
 import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
 import InferenceBudget from "./InferenceBudget";
-import WildlifeUnclassified from "./WildlifeUnclassified";
-import CompareTakes from "./CompareTakes";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
-import ResolutionGrid from "./ResolutionGrid";
 import PrivateExport from "./PrivateExport";
-import ContactSheet from "./ContactSheet";
-import SurveyMarks from "./SurveyMarks";
+import ResolutionGrid from "./ResolutionGrid";
 import ShutterBlur from "./ShutterBlur";
+import StereoEllipse from "./StereoEllipse";
+import SurveyMarks from "./SurveyMarks";
 import ThreeSurfaces from "./ThreeSurfaces";
+import WildlifeUnclassified from "./WildlifeUnclassified";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -265,6 +271,10 @@ export default function Story({ summary, story, native, architecture, status }) 
           </Figure>
         </Section>
 
+        <DoorstepClocks
+          replay={readDoorstepClocks(join(process.cwd(), "public/watch/doorstep-clocks"))}
+        />
+
         <SurveyMarks
           replay={readSurveyMarks(join(process.cwd(), "public/watch/survey-marks"))}
         />
@@ -314,6 +324,14 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Drawer>
           )}
         </Section>
+
+        <StereoEllipse
+          replay={readStereoEllipse(join(process.cwd(), "public/watch/stereo-ellipse"))}
+        />
+
+        <BounceStrobes
+          replay={readBounceStrobes(join(process.cwd(), "public/watch/bounce-strobes"))}
+        />
       </Chapter>
 
       <Chapter chapter={chapter("evidence")}>
@@ -380,8 +398,8 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="A probability you can [take apart]."
           when={when(b.a_leaves_drive + 2.2, "The agent weighs what this is")}
           standing={[
-            ["runs", "Exact integer milliban fusion with Wilson score intervals, split conformal prediction, sequential e-processes and automatic counterfactual recomputation without each shared failure domain."],
-            ["built", "Pure-Rust frozen Model IR, offline ONNX importer and a CPU executor 16x faster than the scalar reference and bit-identical to it (0 ULP), shipping YOLOX-Nano COCO-80. Accuracy on real camera footage has not been measured."],
+            ["runs", "Exact integer milliban fusion with Wilson score intervals, split conformal prediction, sequential e-processes and automatic counterfactual recomputation without each shared failure domain. A pure-Rust frozen Model IR, offline ONNX importer and a CPU executor 16x faster than the scalar reference and bit-identical to it (0 ULP), shipping YOLOX-Nano COCO-80."],
+            ["built", "Real-footage detection recall, AUPRC and score calibration for YOLOX-Nano. Accuracy on real camera footage has not been measured."],
           ]}
           words={
             <>

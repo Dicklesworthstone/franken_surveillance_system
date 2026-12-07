@@ -16,3 +16,6 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test slo_recall_001_qualification_contract \
   --test slo_false_alert_001_qualification_contract \
   --test test_model_quality_001_proof_family
+# SLO-ALERT-001 alert delivery latency & containment qualification contract:
+"${RUN[@]}" cargo --offline test -q -p fss-reference \
+  --test slo_alert_001_qualification_contract

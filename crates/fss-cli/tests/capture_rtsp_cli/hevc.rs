@@ -180,7 +180,7 @@ fn accept(listener: TcpListener) -> Test<TcpStream> {
                 thread::sleep(Duration::from_millis(2));
             }
             Err(error) => {
-                return Err(format!("fixture accepted no connection in 10s: {error}").into())
+                return Err(format!("fixture accepted no connection in 10s: {error}").into());
             }
         }
     };

@@ -11,19 +11,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { checkArchivePause } from "./check-archive-pause-browser.mjs";
+import { checkBounceStrobes } from "./check-bounce-strobes-browser.mjs";
+import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
+import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
+import { checkDoorstepClocks } from "./check-doorstep-clocks-browser.mjs";
 import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
 import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
-import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
-import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
-import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
-import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
-import { checkThreeSurfaces } from "./check-three-surfaces-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
-import { checkResolutionGrid } from "./check-resolution-grid-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
+import { checkResolutionGrid } from "./check-resolution-grid-browser.mjs";
+import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
+import { checkStereoEllipse } from "./check-stereo-ellipse-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
+import { checkThreeSurfaces } from "./check-three-surfaces-browser.mjs";
+import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -76,15 +79,87 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "resolution-grid", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "status"])
+    for (const id of ["minute", "how", "inputs", "doorstep-clocks", "survey-marks", "shutter-blur", "three-surfaces", "fusion", "stereo-ellipse", "bounce-strobes", "coverage", "belief", "resolution-grid", "inference-budget", "wildlife-unclassified", "compare-takes", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "contact-sheet", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
+    // Before any scrolling the page has fetched only what its first screen needs: the site renders
+    // further down wait until their section comes near, and the one image it preloads is the hero still.
+    const early = await page.evaluate(() => ({
+      renders: performance.getEntriesByType("resource").map((e) => e.name).filter((name) => /\/twin\/[^/]+\.jpg$/.test(name)),
+      preloads: [...document.querySelectorAll('link[rel="preload"][as="image"]')].map((l) => l.getAttribute("href") ?? l.getAttribute("imagesrcset")),
+    }));
+    assert.deepEqual(early.renders, [], `no site render fetched before scrolling at ${width}`);
+    assert.deepEqual(early.preloads, ["/watch/intrusion/hero-still.jpg"], `the hero still is the only image preloaded at ${width}`);
+    // The first screen reaches the hero's buttons. Below 900 px the dock waits under the screen so
+    // that it covers nothing there, and rises once the buttons have scrolled by.
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.animationName !== "rise" || a.playState === "finished"));
+    const first = await page.evaluate(() => {
+      const lamp = document.querySelector(".hero__actions .button--lamp").getBoundingClientRect();
+      const dock = document.querySelector(".dock");
+      return {
+        lamp: [Math.round(lamp.top), Math.round(lamp.bottom)],
+        window: innerHeight,
+        dock: getComputedStyle(dock).display === "none" ? null : Math.round(dock.querySelector("ul").getBoundingClientRect().top),
+      };
+    });
+    assert.ok(first.lamp[0] >= 0 && first.lamp[1] <= first.window, `the hero's first button is on the first screen at ${width}: ${JSON.stringify(first)}`);
+    if (first.dock !== null) assert.ok(first.dock >= first.window, `the dock waits below the first screen at ${width}: ${JSON.stringify(first)}`);
+    // Step down the page. The page scrolls smoothly by default, so each step says "instant": smooth
+    // steps 60 ms apart never arrived, and the last one glided on toward the foot for a second or
+    // more, carrying away any jump made in the meantime.
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
-        scrollTo(0, y);
+        scrollTo({ top: y, behavior: "instant" });
         await new Promise((r) => setTimeout(r, 60));
       }
     });
     await page.waitForLoadState("networkidle");
+    if (first.dock !== null) {
+      const risen = await page
+        .waitForFunction(
+          () => {
+            const list = document.querySelector(".dock ul");
+            return list.getBoundingClientRect().bottom <= innerHeight && getComputedStyle(list).opacity === "1";
+          },
+          null,
+          { timeout: 5000 },
+        )
+        .then(() => true, () => false);
+      assert.ok(risen, `the dock is up once the hero's buttons have gone by at ${width}`);
+    }
+    if (width <= 1080) {
+      // The evidence sum's rows and the position bench's plan can be taller than the window, so with
+      // their controls at the top of the screen the answer has to be in view too, clear of the dock.
+      for (const [controls, answer] of [[".belief__rows", ".belief__foot"], [".bench__plan", ".bench__metrics"]]) {
+        // Jump, and again if the controls are not still at the top a moment later: a busy machine
+        // can leave the page settling after the steps above.
+        const held = await page.evaluate(async (sel) => {
+          const el = document.querySelector(sel);
+          for (let i = 0; i < 20; i++) {
+            scrollTo({ top: el.getBoundingClientRect().top + scrollY - 76, behavior: "instant" });
+            await new Promise((r) => setTimeout(r, 250));
+            if (Math.abs(el.getBoundingClientRect().top - 76) <= 2) return true;
+          }
+          return false;
+        }, controls);
+        assert.ok(held, `${controls} stays at the top of the screen at ${width}`);
+        const seen = await page.evaluate(
+          (sel) =>
+            new Promise((done) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
+                  const el = document.querySelector(sel);
+                  const r = el.getBoundingClientRect();
+                  const dock = document.querySelector(".dock");
+                  const floor = getComputedStyle(dock).display === "none" ? innerHeight : dock.querySelector("ul").getBoundingClientRect().top;
+                  done({ top: Math.round(r.top), bottom: Math.round(r.bottom), floor: Math.round(floor), shown: el.contains(document.elementFromPoint(innerWidth / 2, r.top + r.height / 2)) });
+                }),
+              ),
+            ),
+          answer,
+        );
+        assert.ok(seen.top >= 0 && seen.bottom <= seen.floor + 1 && seen.shown, `${answer} in view with ${controls} at the top at ${width}: ${JSON.stringify(seen)}`);
+      }
+    }
     const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(extra, 0, `no sideways scroll at ${width}`);
     // The header and the dock are fixed, so running past the edge of the window would not make the page scroll.
@@ -112,7 +187,7 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `home-${width}.png`) });
     await context.close();
   }
-  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request.`);
+  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by. Up to 1080 px the evidence sum and the position bench keep their answer in view beside their controls.`);
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const { page, errors } = await open(context);
@@ -129,12 +204,50 @@ try {
   assert.equal(await page.locator("details.drawer[open]").count(), drawerCount, "every drawer opens");
   pass(`${drawerCount} drawers of supporting figures open.`);
 
-  // Copy rules the owner set: no estate name, no dash punctuation in prose.
+  // Copy rules the owner set: no estate name, no dash punctuation in prose. The estates' working
+  // names (Alder House, and Juniper House with its court) also stay out of copy that is not on
+  // screen: hidden panels and SVG titles, alt text, labels and titles, the titles and descriptions
+  // link previews read, and each chapter's share page. Addresses in metadata and attributes are
+  // not copy and are not searched.
   const text = await page.evaluate(() => document.body.innerText);
-  assert.ok(!/alder/i.test(text), "estate name absent");
+  const unseen = await page.evaluate(() => {
+    // Text nodes in place: a cloned body would clone the films and start fetching them again.
+    const words = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.parentElement?.closest("script, style, noscript")) words.push(node.data);
+    }
+    // Metadata and attribute values that are addresses (og:image, og:url) are skipped; page text
+    // never is, even when it starts with a slash.
+    const values = [
+      document.title,
+      ...[...document.querySelectorAll("meta[name=description], meta[property^='og:'], meta[name^='twitter:']")].map((m) => m.content),
+      ...[...document.querySelectorAll("[alt], [aria-label], [title]")].flatMap((e) =>
+        ["alt", "aria-label", "title"].map((name) => e.getAttribute(name)),
+      ),
+    ].filter((value) => value && !/^(https?:)?\//.test(value));
+    return [...words, ...values].join("\n");
+  });
+  const shares = [...new Set(await page.locator('a[href^="/chapter/"]').evaluateAll((links) => links.map((a) => a.getAttribute("href"))))];
+  assert.ok(shares.length >= 5, `every chapter links its share page (${shares.length} found)`);
+  const shareCopy = [];
+  for (const share of shares) {
+    const response = await page.request.get(absolute(share));
+    assert.equal(response.status(), 200, `${share} is served`);
+    const html = await response.text();
+    const body = html.match(/<body[^>]*>([\s\S]*)<\/body>/)?.[1];
+    assert.ok(body, `${share} has a body to read`);
+    shareCopy.push(
+      body.replace(/<(script|style)[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, " "),
+      ...[...html.matchAll(/<title>([^<]*)<\/title>|<meta [^>]*content="([^"]*)"/g)]
+        .map((m) => m[1] ?? m[2])
+        .filter((copy) => !/^(https?:)?\//.test(copy)),
+    );
+  }
+  for (const copy of [text, unseen, shareCopy.join("\n")]) assert.doesNotMatch(copy, /alder|juniper/i, "estate name absent");
   assert.ok(!/[—–]/.test(text), "no em or en dash in the page text");
   assert.match(await page.title(), /^Franken Surveillance/);
-  pass("Page text has no estate name and no dash punctuation.");
+  pass(`Page text, labels and ${shares.length} share pages have no estate name, and the text has no dash punctuation.`);
 
   // Every picture and film the page names is served.
   const media = await page.evaluate(() => [
@@ -150,7 +263,16 @@ try {
     assert.equal(status, 200, url);
   }
   assert.equal(scene.cameras.length, 5, "five cameras");
-  pass(`${media.length} pictures and ${scene.cameras.length} films are served.`);
+  // A browser that does not take the SVG icon asks for /favicon.ico, and a phone saving the page to
+  // its home screen takes the apple-touch-icon. Both carry the mark.
+  const touchIcon = await page.evaluate(() => document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute("href"));
+  assert.ok(touchIcon, "the page names an apple-touch-icon");
+  for (const [url, type] of [["/favicon.ico", /icon/], [touchIcon, /^image\/png/]]) {
+    const response = await page.request.get(absolute(url));
+    assert.equal(response.status(), 200, url);
+    assert.match(response.headers()["content-type"] ?? "", type, url);
+  }
+  pass(`${media.length} pictures and ${scene.cameras.length} films are served, and so are the favicon and the home-screen icon.`);
 
   // Every size a picture is offered in is served, and is as wide as the page tells the browser it is.
   const offered = await page.evaluate(() =>
@@ -693,8 +815,41 @@ try {
     const status = (await probe.request.get(absolute(path))).status();
     assert.equal(status, 404, path);
   }
+  // What such an address shows: the site's own page, not Next's default, which drew the site's light
+  // text on its own white background and so read as blank. It must be legible, lead back to the top and
+  // to every chapter, keep the copy rules and fit a phone.
+  const lost = await probe.newPage();
+  await lost.setViewportSize({ width: 390, height: 844 });
+  await lost.goto(absolute("/404.html"), { waitUntil: "load" });
+  const missing = await lost.evaluate(() => {
+    const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const lum = (c) =>
+      rgb(c)
+        .map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const h1 = document.querySelector("h1");
+    const [hi, lo] = [lum(getComputedStyle(h1).color), lum(getComputedStyle(document.body).backgroundColor)].sort((a, b) => b - a);
+    return {
+      heading: h1.innerText.trim(),
+      contrast: (hi + 0.05) / (lo + 0.05),
+      home: document.querySelectorAll('a[href="/"]').length,
+      chapters: [...document.querySelectorAll('a[href^="/#"]')].map((a) => a.getAttribute("href").slice(2)),
+      text: document.body.innerText,
+      sideways: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  await lost.close();
+  assert.ok(missing.heading, "the missing page has a heading");
+  assert.ok(missing.contrast >= 4.5, `the missing page's heading is legible (contrast ${missing.contrast.toFixed(2)})`);
+  assert.ok(missing.home >= 1, "the missing page links back to the top");
+  const homeHtml = await (await probe.request.get(absolute("/"))).text();
+  assert.equal(missing.chapters.length, 5, "the missing page links every chapter");
+  for (const id of missing.chapters) assert.ok(homeHtml.includes(`id="${id}"`), `chapter #${id} exists on the home page`);
+  assert.doesNotMatch(missing.text, /alder|juniper/i, "estate name absent from the missing page");
+  assert.ok(!/[—–]/.test(missing.text), "no em or en dash on the missing page");
+  assert.ok(!missing.sideways, "the missing page fits a phone");
   await probe.close();
-  pass(`${RETIRED.length} retired addresses return 404.`);
+  pass(`${RETIRED.length} retired addresses return 404. A missing address shows the site's own page, legible, with a way back to the top and to all 5 chapters.`);
   await checkDeliveryDropout(browser, origin);
   pass("The courier recording loses and regains its picture at the measured gap boundaries. Swapped previews are rejected and retry restores both.");
   await checkHandoffChange(browser, origin);
@@ -717,13 +872,16 @@ try {
   pass("The shutter-blur exhibit compares 1/30, 1/120, and 1/480 s linear-light renders with stationary-point stability, projected blur alignment, reduced-motion phone toggles, and per-window sources.");
   await checkThreeSurfaces(browser, origin);
   pass("The three-surfaces exhibit compares hard court (e=0.82), damped rubber (e=0.62), and soft turf (e=0.39) with verified free-flight contact times, synchronized contact/miss film strips, keyboard cues, and a no-WebGL side elevation.");
-
+  await checkStereoEllipse(browser, origin);
+  pass("The stereo covariance ellipsoid exhibit compares 1x vs 25x magnification across frames, hides missing estimates, and discloses all 9 native noise exclusions.");
+  await checkBounceStrobes(browser, origin);
+  pass("The bounce strobes chronophotograph composites six exposures over one static floor plate, supports keyboard pose selection, and opens each verified Garden and Patio camera pair.");
+  await checkDoorstepClocks(browser, origin);
+  pass("The doorstep clocks exhibit steps capture clocks across both sides of the fixed 500 ms gate while holding pixels and live policy identical.");
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");
-
   await checkArchivePause(browser, origin);
   pass("The archive pause exhibit stops after the first child object on a disposable archive, verifies the old root remains readable mid-write, and resumes to publish one audited root.");
-
   await checkResolutionGrid(browser, origin);
   pass("The resolution grid exhibit compares native MOD-YOLOXNANO-001 boxes across four scales (4 -> 2 -> 1 -> 0 proposals) and retains all three ERR-DECODE-001 unsupported-size refusals.");
 

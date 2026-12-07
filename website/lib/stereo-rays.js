@@ -25,6 +25,33 @@ export function stereoRays() {
     }),
   );
   group.add(marker);
+
+  // Native 3D pixel-noise covariance ellipsoid (hidden automatically when estimate is absent).
+  const ellipsoidGroup = new T.Group();
+  const ellipsoidShell = new T.Mesh(
+    new T.SphereGeometry(1, 28, 20),
+    new T.MeshBasicMaterial({
+      color: 0xffb454,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  const ellipsoidWire = new T.Mesh(
+    new T.SphereGeometry(1, 16, 12),
+    new T.MeshBasicMaterial({
+      color: 0xffd28a,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.65,
+      toneMapped: false,
+    }),
+  );
+  ellipsoidGroup.add(ellipsoidShell, ellipsoidWire);
+  ellipsoidGroup.visible = false;
+  group.add(ellipsoidGroup);
+
   return {
     group,
     update(solution) {
@@ -51,6 +78,25 @@ export function stereoRays() {
       }
       marker.visible = solution.status === "fit";
       if (marker.visible) marker.position.copy(v(solution.point));
+
+      const cov = solution.ellipsoid;
+      const showEllipsoid = Boolean(solution.status === "fit" && cov?.visible);
+      ellipsoidGroup.visible = showEllipsoid;
+      if (showEllipsoid) {
+        ellipsoidGroup.position.copy(v(cov.positionYUp));
+        const basis = new T.Matrix4().makeBasis(
+          v(cov.axesYUp[0]),
+          v(cov.axesYUp[1]),
+          v(cov.axesYUp[2]),
+        );
+        ellipsoidGroup.quaternion.setFromRotationMatrix(basis);
+        const [sx, sy, sz] = cov.displayedSemiAxesMetres;
+        ellipsoidGroup.scale.set(
+          Math.max(1e-4, sx),
+          Math.max(1e-4, sy),
+          Math.max(1e-4, sz),
+        );
+      }
     },
   };
 }

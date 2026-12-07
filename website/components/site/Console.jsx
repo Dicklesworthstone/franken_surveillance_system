@@ -109,7 +109,7 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
   const positions = useVerifiedJson(sceneUrl, sceneDigest, true, adapt);
   const take = positions.value;
 
-  // Films are only fetched once the console is close to the viewport.
+  // Films and the site renders are only fetched once the console is close to the viewport.
   const root = useRef(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
@@ -178,7 +178,15 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
   };
 
   return (
-    <div className="console" id="console" ref={root} tabIndex={-1} onKeyDown={onConsoleKeyDown}>
+    <div
+      className="console"
+      id="console"
+      ref={root}
+      role="region"
+      aria-labelledby="console-title"
+      tabIndex={-1}
+      onKeyDown={onConsoleKeyDown}
+    >
       {positions.error && (
         <p className="console__error" role="alert">
           Staged positions unavailable. {positions.error} <button type="button" onClick={positions.retry}>Retry positions</button>
@@ -192,7 +200,9 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
       <div className="console__bar">
         <div className="console__id">
           <span className="console__rec" aria-hidden="true" />
-          <p className="micro">Replay, five films on one clock</p>
+          <p className="micro" id="console-title">
+            Replay, five films on one clock
+          </p>
         </div>
         <div className="console__controls-bar">
           {boxesUrl && (
@@ -227,10 +237,10 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
               detections={detector.value?.[cam.id]?.person}
               wanted={near}
               large={cam.id === selected}
+              slotIndex={i}
               showStaged={overlayMode !== "measured"}
               showMeasured={overlayMode !== "staged"}
               setPresentation={cam.id === selected ? setPresentation : undefined}
-              style={cam.id === selected ? { gridColumn: "1 / -1", gridRow: 1 } : { gridColumn: i + 1, gridRow: 3 }}
             />
           ))}
           <div className="console__caption">
@@ -274,7 +284,7 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
           })}
         </div>
         <div className="console__site">
-          <SiteTwin summary={summary} take={take} frame={frame} selected={selected} onSelect={pick} mode={view} />
+          <SiteTwin summary={summary} take={take} frame={frame} selected={selected} onSelect={pick} mode={view} backdrop={near} />
           {summary.twin.front && (
             <div className="switch console__view" role="group" aria-label="View of the site">
               <button type="button" aria-pressed={view === "model"} onClick={() => setView("model")}>

@@ -1185,7 +1185,10 @@ fn json_escape(input: &str) -> String {
     out
 }
 
-fn compute_closure_digest(
+/// Computes the canonical SHA-256 closure digest over a verified root, object records,
+/// retrievability witnesses, and optional encryption-context manifest binding.
+#[must_use]
+pub fn compute_closure_digest(
     root: ContentDigest,
     records: &[VerifiedObjectRecord],
     witnesses: &[RetrievabilityWitness],
@@ -2588,7 +2591,54 @@ pub fn verify_retrieval_receipt(
                 ),
             });
         }
+        let mut expected_closure = BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(receipt.root_digest);
+        while let Some(d) = queue.pop_front() {
+            if !expected_closure.insert(d) {
+                continue;
+            }
+            if expected_closure.len() > MAX_RETRIEVAL_OBJECTS {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: "target store closure exceeds MAX_RETRIEVAL_OBJECTS".to_owned(),
+                });
+            }
+            if let Ok(m) = target_store.published_manifest(d) {
+                for &child in m.children() {
+                    if !expected_closure.contains(&child) {
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+        let mut seen_verified = BTreeSet::new();
         for rec in &receipt.verified_objects {
+            if !seen_verified.insert(rec.digest) {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: format!(
+                        "duplicate verified object {} in receipt hides missing closure member",
+                        rec.digest
+                    ),
+                });
+            }
+            if rec.digest == receipt.root_digest && !rec.is_manifest {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: "root_digest verified record must have is_manifest=true".to_owned(),
+                });
+            }
+            let is_published_manifest = target_store.published_manifest(rec.digest).is_ok();
+            if rec.is_manifest != is_published_manifest {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: format!(
+                        "verified record {} is_manifest={} disagrees with published manifest state {}",
+                        rec.digest, rec.is_manifest, is_published_manifest
+                    ),
+                });
+            }
             let bytes =
                 target_store
                     .read_verified(rec.digest)
@@ -2605,6 +2655,44 @@ pub fn verify_retrieval_receipt(
                     detail: format!(
                         "object {} length or SHA-256 mismatch during standalone verification",
                         rec.digest
+                    ),
+                });
+            }
+        }
+        if seen_verified != expected_closure {
+            return Err(RetrievalVerificationError {
+                code: ERR_TAMPER,
+                detail: "verified_objects set differs from exact published closure of root_digest"
+                    .to_owned(),
+            });
+        }
+        let mut seen_witnesses = BTreeSet::new();
+        for w in &receipt.witnesses {
+            if !seen_witnesses.insert(w.digest) {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: format!("duplicate retrievability witness for {}", w.digest),
+                });
+            }
+            if !seen_verified.contains(&w.digest) {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: format!(
+                        "retrievability witness references object {} outside verified closure",
+                        w.digest
+                    ),
+                });
+            }
+            if w.readable_copies == 0
+                || w.state == PublicationState::Retired
+                || w.state.rank() < PublicationState::Visible.rank()
+            {
+                return Err(RetrievalVerificationError {
+                    code: ERR_TAMPER,
+                    detail: format!(
+                        "retrievability witness for {} reports non-retrievable state {} or zero copies in Verified state",
+                        w.digest,
+                        w.state.as_str()
                     ),
                 });
             }

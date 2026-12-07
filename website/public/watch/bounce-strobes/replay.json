@@ -1,0 +1,620 @@
+{
+  "schema": "fss.website.bounce_strobes.v1",
+  "fps": 24,
+  "plateSize": [
+    1280,
+    720
+  ],
+  "pairImageSize": [
+    896,
+    504
+  ],
+  "lockedCamera": {
+    "id": "wide",
+    "label": "Locked court elevation (wide)",
+    "position": [
+      1.35,
+      1.72,
+      6.28
+    ],
+    "target": [
+      0,
+      1.04,
+      0
+    ],
+    "fovDeg": 33
+  },
+  "passParameters": {
+    "name": "Bounce pass",
+    "style": "bounce",
+    "spacing": 4.2,
+    "speed": 4.8,
+    "rebound": 0.82,
+    "height": 1.8
+  },
+  "physicsTimeline": {
+    "releaseSeconds": 0.8,
+    "firstContactSeconds": 1.13085,
+    "arrivalSeconds": 1.551634,
+    "caught": true,
+    "crossingHeightMetres": 0.8879,
+    "contactsAtArrival": 1,
+    "contactBallMetres": [
+      -0.0482,
+      0.119,
+      0
+    ],
+    "contactWidePx": [
+      631.28,
+      529.32
+    ]
+  },
+  "sourceFilms": {
+    "garden": {
+      "file": "/court/garden.mp4",
+      "sha256": "sha256:9d1726a2f040c797e452ab4e8646091a811f4ce5759fa4dbf4356783c16067a6",
+      "camera": {
+        "position": [
+          4.8,
+          2.8,
+          2.6
+        ],
+        "target": [
+          0.15,
+          0.85,
+          0
+        ],
+        "fov": 47
+      }
+    },
+    "patio": {
+      "file": "/court/patio.mp4",
+      "sha256": "sha256:62527e3718c6709c2ea4df20d40795ff7d9331a7a8a32e4d56d309cc6d8d18e7",
+      "camera": {
+        "position": [
+          -4.65,
+          2.05,
+          3
+        ],
+        "target": [
+          -0.15,
+          1.03,
+          0
+        ],
+        "fov": 48
+      }
+    }
+  },
+  "assets": {
+    "chronophotograph": "chronophotograph.png",
+    "staticFloorPlate": "plate-floor.png"
+  },
+  "floorSingleCompositeProof": {
+    "floorCompositeCount": 1,
+    "totalPixels": 921600,
+    "foregroundPixelsComposited": 54603,
+    "untouchedFloorAndBackgroundPixels": 866997,
+    "untouchedFraction": 0.940752,
+    "maxAbsChannelDiffAcrossControls": 0,
+    "controlPatches": [
+      {
+        "id": "front-left-apron",
+        "rect": [
+          40,
+          620,
+          260,
+          700
+        ],
+        "pixelCount": 17600,
+        "changedPixels": 0,
+        "maxAbsChannelDiff": 0
+      },
+      {
+        "id": "bottom-center-slab",
+        "rect": [
+          500,
+          645,
+          780,
+          708
+        ],
+        "pixelCount": 17640,
+        "changedPixels": 0,
+        "maxAbsChannelDiff": 0
+      },
+      {
+        "id": "front-right-apron",
+        "rect": [
+          1020,
+          620,
+          1240,
+          700
+        ],
+        "pixelCount": 17600,
+        "changedPixels": 0,
+        "maxAbsChannelDiff": 0
+      }
+    ],
+    "exposureForegroundPixels": {
+      "19": {
+        "playerPixels": 36561,
+        "ballPixels": 1515
+      },
+      "23": {
+        "playerPixels": 37260,
+        "ballPixels": 1543
+      },
+      "27": {
+        "playerPixels": 36710,
+        "ballPixels": 1585
+      },
+      "30": {
+        "playerPixels": 36080,
+        "ballPixels": 1657
+      },
+      "34": {
+        "playerPixels": 35617,
+        "ballPixels": 1760
+      },
+      "38": {
+        "playerPixels": 35520,
+        "ballPixels": 1864
+      }
+    }
+  },
+  "arcWidePx": [
+    [
+      366.4,
+      333.8
+    ],
+    [
+      379,
+      338.5
+    ],
+    [
+      391.7,
+      343.6
+    ],
+    [
+      404.3,
+      349.2
+    ],
+    [
+      416.9,
+      355.2
+    ],
+    [
+      429.6,
+      361.6
+    ],
+    [
+      442.2,
+      368.6
+    ],
+    [
+      454.8,
+      375.9
+    ],
+    [
+      467.4,
+      383.8
+    ],
+    [
+      480,
+      392
+    ],
+    [
+      492.6,
+      400.8
+    ],
+    [
+      505.2,
+      410
+    ],
+    [
+      517.7,
+      419.7
+    ],
+    [
+      530.3,
+      429.8
+    ],
+    [
+      542.8,
+      440.4
+    ],
+    [
+      555.3,
+      451.5
+    ],
+    [
+      567.8,
+      463
+    ],
+    [
+      580.2,
+      475
+    ],
+    [
+      592.6,
+      487.4
+    ],
+    [
+      605,
+      500.3
+    ],
+    [
+      617.4,
+      513.7
+    ],
+    [
+      629.7,
+      527.5
+    ],
+    [
+      642,
+      520.4
+    ],
+    [
+      654.3,
+      510.5
+    ],
+    [
+      666.6,
+      501
+    ],
+    [
+      679,
+      491.8
+    ],
+    [
+      691.4,
+      483.1
+    ],
+    [
+      703.7,
+      474.7
+    ],
+    [
+      716.1,
+      466.8
+    ],
+    [
+      728.5,
+      459.2
+    ],
+    [
+      740.9,
+      452.1
+    ],
+    [
+      753.3,
+      445.3
+    ],
+    [
+      765.7,
+      439
+    ],
+    [
+      778.2,
+      433.1
+    ],
+    [
+      790.6,
+      427.6
+    ],
+    [
+      803,
+      422.5
+    ],
+    [
+      815.4,
+      417.9
+    ],
+    [
+      827.9,
+      413.7
+    ],
+    [
+      840.3,
+      410
+    ],
+    [
+      852.7,
+      406.6
+    ],
+    [
+      865.1,
+      403.8
+    ],
+    [
+      877.5,
+      401.4
+    ],
+    [
+      889.9,
+      399.4
+    ],
+    [
+      902.3,
+      397.9
+    ],
+    [
+      914.6,
+      396.8
+    ],
+    [
+      927,
+      396.3
+    ],
+    [
+      939.3,
+      396.2
+    ],
+    [
+      951.6,
+      396.5
+    ],
+    [
+      963.9,
+      397.3
+    ]
+  ],
+  "exposures": [
+    {
+      "id": "pose-1-release",
+      "index": 1,
+      "frame": 19,
+      "shortLabel": "Release",
+      "cue": "Passer extends at release",
+      "timeSeconds": 0.791667,
+      "sinceReleaseSeconds": -0.008333,
+      "playerAlpha": 0.34,
+      "ballAlpha": 0.78,
+      "phase": "Preparing",
+      "contacts": 0,
+      "ballMetres": [
+        -1.5604,
+        1.1519,
+        0
+      ],
+      "wideBallPx": [
+        366.29,
+        333.84
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-19.jpg",
+          "filmPtsSeconds": 0.791667,
+          "projectedBallPx": [
+            378.61,
+            185.77
+          ]
+        },
+        "patio": {
+          "image": "patio-19.jpg",
+          "filmPtsSeconds": 0.791667,
+          "projectedBallPx": [
+            345.69,
+            264.78
+          ]
+        }
+      }
+    },
+    {
+      "id": "pose-2-descent",
+      "index": 2,
+      "frame": 23,
+      "shortLabel": "Early descent",
+      "cue": "Descending toward floor",
+      "timeSeconds": 0.958333,
+      "sinceReleaseSeconds": 0.158333,
+      "playerAlpha": 0.44,
+      "ballAlpha": 0.84,
+      "phase": "In flight",
+      "contacts": 0,
+      "ballMetres": [
+        -0.8178,
+        0.7916,
+        0
+      ],
+      "wideBallPx": [
+        494.03,
+        401.8
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-23.jpg",
+          "filmPtsSeconds": 0.958333,
+          "projectedBallPx": [
+            405.8,
+            230.96
+          ]
+        },
+        "patio": {
+          "image": "patio-23.jpg",
+          "filmPtsSeconds": 0.958333,
+          "projectedBallPx": [
+            406.09,
+            290.16
+          ]
+        }
+      }
+    },
+    {
+      "id": "pose-3-contact",
+      "index": 3,
+      "frame": 27,
+      "shortLabel": "Floor contact",
+      "cue": "28 mm above court surface",
+      "timeSeconds": 1.125,
+      "sinceReleaseSeconds": 0.325,
+      "playerAlpha": 0.56,
+      "ballAlpha": 0.92,
+      "phase": "In flight",
+      "contacts": 0,
+      "ballMetres": [
+        -0.0736,
+        0.1466,
+        0
+      ],
+      "wideBallPx": [
+        626.68,
+        524.08
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-27.jpg",
+          "filmPtsSeconds": 1.125,
+          "projectedBallPx": [
+            437.63,
+            308.4
+          ]
+        },
+        "patio": {
+          "image": "patio-27.jpg",
+          "filmPtsSeconds": 1.125,
+          "projectedBallPx": [
+            452.18,
+            336.59
+          ]
+        }
+      }
+    },
+    {
+      "id": "pose-4-rebound",
+      "index": 4,
+      "frame": 30,
+      "shortLabel": "Rebound rise",
+      "cue": "Rising after first bounce",
+      "timeSeconds": 1.25,
+      "sinceReleaseSeconds": 0.45,
+      "playerAlpha": 0.7,
+      "ballAlpha": 0.94,
+      "phase": "After bounce",
+      "contacts": 1,
+      "ballMetres": [
+        0.4605,
+        0.5129,
+        0
+      ],
+      "wideBallPx": [
+        725.26,
+        461.17
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-30.jpg",
+          "filmPtsSeconds": 1.25,
+          "projectedBallPx": [
+            463.87,
+            294.9
+          ]
+        },
+        "patio": {
+          "image": "patio-30.jpg",
+          "filmPtsSeconds": 1.25,
+          "projectedBallPx": [
+            479.43,
+            290.42
+          ]
+        }
+      }
+    },
+    {
+      "id": "pose-5-approach",
+      "index": 5,
+      "frame": 34,
+      "shortLabel": "Approach",
+      "cue": "Receiver reaches to meet ball",
+      "timeSeconds": 1.416667,
+      "sinceReleaseSeconds": 0.616667,
+      "playerAlpha": 0.84,
+      "ballAlpha": 0.97,
+      "phase": "After bounce",
+      "contacts": 1,
+      "ballMetres": [
+        1.1423,
+        0.8304,
+        0
+      ],
+      "wideBallPx": [
+        857.42,
+        405.5
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-34.jpg",
+          "filmPtsSeconds": 1.416667,
+          "projectedBallPx": [
+            505.67,
+            289.64
+          ]
+        },
+        "patio": {
+          "image": "patio-34.jpg",
+          "filmPtsSeconds": 1.416667,
+          "projectedBallPx": [
+            509.5,
+            251.73
+          ]
+        }
+      }
+    },
+    {
+      "id": "pose-6-capture",
+      "index": 6,
+      "frame": 38,
+      "shortLabel": "Capture",
+      "cue": "Ball secured in hands",
+      "timeSeconds": 1.583333,
+      "sinceReleaseSeconds": 0.783333,
+      "playerAlpha": 1,
+      "ballAlpha": 1,
+      "phase": "Caught",
+      "contacts": 1,
+      "ballMetres": [
+        1.6722,
+        0.8912,
+        0
+      ],
+      "wideBallPx": [
+        964.36,
+        396.7
+      ],
+      "pair": {
+        "garden": {
+          "image": "garden-38.jpg",
+          "filmPtsSeconds": 1.583333,
+          "projectedBallPx": [
+            545.6,
+            306.92
+          ]
+        },
+        "patio": {
+          "image": "patio-38.jpg",
+          "filmPtsSeconds": 1.583333,
+          "projectedBallPx": [
+            529.5,
+            240.34
+          ]
+        }
+      }
+    }
+  ],
+  "files": {
+    "chronophotograph.png": "sha256:315f7738733966fd515c894db2b160a6259e1a4007c5f65df0126b415d7ff7e1",
+    "garden-19.jpg": "sha256:45239403f726776b7039f51b8a5063ee2edef763e8797abb6bf575b09d74cd10",
+    "garden-23.jpg": "sha256:7b3298031daae2535da8a16670cae871210ec79e967ff0a5b004ea31c9d6678a",
+    "garden-27.jpg": "sha256:b02c5e70df643bf23b619e8b2abb61727b6b7a716ca6c3de2233a140feb7ab9a",
+    "garden-30.jpg": "sha256:a990457626d8698a26e1396ced894b12bfbcfd8ecc65e8212d6b7faae6b14c57",
+    "garden-34.jpg": "sha256:780ff19dfb4b6825e7ffb0cce80cf57b9e7c2d151661d19fae6994f3e2a38db2",
+    "garden-38.jpg": "sha256:a1c67aedcb3be55d1ac1770f341023c18054aaf6fd00e9dbe6819878e1a562ab",
+    "patio-19.jpg": "sha256:4e456064a55079af39afb4896a29e32f711aac0a705cac92acbbdc3516966851",
+    "patio-23.jpg": "sha256:61ac6b24ab48126c7e3f5fb12ac3fc9eda0fc57d4abb4c03458a7ad30d760ec3",
+    "patio-27.jpg": "sha256:3bb50d9946edac0d7fef31bcb36743358ab7467b8cbe74577f3d698f24833800",
+    "patio-30.jpg": "sha256:035b2af9f5b10be3816feb9ab74729aab025bbda523a8dbcbb7b23f3a5b92b81",
+    "patio-34.jpg": "sha256:980719538a1b77623a5afbb4401035fb7dccf5e5a53fac9f041a26384fecf4cf",
+    "patio-38.jpg": "sha256:4b79ddc07af9083fbe49b8b2686f6987de2996ddaf7751c1ef204a9eee7e59af",
+    "plate-floor.png": "sha256:05a454b3a30c13c3d78685b13bfb321503e334a4957b092f5c086a93fdc2a0f0"
+  }
+}

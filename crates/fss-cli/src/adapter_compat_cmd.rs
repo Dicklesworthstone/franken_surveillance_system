@@ -421,28 +421,60 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
         });
     }
 
-    let root = PathBuf::from(req_opt(&options, "--root", command_label, "deployment root directory")?);
+    let root = PathBuf::from(req_opt(
+        &options,
+        "--root",
+        command_label,
+        "deployment root directory",
+    )?);
 
     match action_name {
         "register" => Ok(AdapterCompatCommand::Register {
             root,
-            cert: PathBuf::from(req_opt(&options, "--cert", command_label, "v2 certificate JSON file")?),
+            cert: PathBuf::from(req_opt(
+                &options,
+                "--cert",
+                command_label,
+                "v2 certificate JSON file",
+            )?),
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
             expected_seq: opt_u64_opt(&options, "--expected-seq", command_label)?,
             budget,
         }),
         "migrate" => Ok(AdapterCompatCommand::Migrate {
             root,
-            cert: PathBuf::from(req_opt(&options, "--cert", command_label, "v1 certificate JSON file")?),
+            cert: PathBuf::from(req_opt(
+                &options,
+                "--cert",
+                command_label,
+                "v1 certificate JSON file",
+            )?),
             valid_until_unix_ns: req_u64_opt(&options, "--valid-until-unix-ns", command_label)?,
-            region: req_opt(&options, "--region", command_label, "exact deployment region")?,
+            region: req_opt(
+                &options,
+                "--region",
+                command_label,
+                "exact deployment region",
+            )?,
             account_generation: take(&options, "--account-generation").map(|(_, v, _)| v.clone()),
-            evidence_generation: take(&options, "--evidence-generation")
-                .map_or_else(|| DEFAULT_EVIDENCE_GENERATION.to_owned(), |(_, v, _)| v.clone()),
+            evidence_generation: take(&options, "--evidence-generation").map_or_else(
+                || DEFAULT_EVIDENCE_GENERATION.to_owned(),
+                |(_, v, _)| v.clone(),
+            ),
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
             budget,
         }),
@@ -456,7 +488,12 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
                 "observed tuple JSON file",
             )?),
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             expected_seq: opt_u64_opt(&options, "--expected-seq", command_label)?,
             budget,
         }),
@@ -471,16 +508,22 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
             root,
             cert_id: req_opt(&options, "--cert-id", command_label, "certificate ID")?,
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
             budget,
         }),
         "promote" => {
-            let (_, raw_rec, idx) = take(&options, "--shadow-receipt").ok_or_else(|| CliError::MissingValue {
-                option: "--shadow-receipt".to_owned(),
-                command: Some(command_label.to_owned()),
-                expected: "sha256:<64 lowercase hex> soak receipt digest".to_owned(),
-            })?;
+            let (_, raw_rec, idx) =
+                take(&options, "--shadow-receipt").ok_or_else(|| CliError::MissingValue {
+                    option: "--shadow-receipt".to_owned(),
+                    command: Some(command_label.to_owned()),
+                    expected: "sha256:<64 lowercase hex> soak receipt digest".to_owned(),
+                })?;
             let shadow_receipt = parse_sha256_digest("shadowReceipt", raw_rec).map_err(|_| {
                 CliError::MalformedValue {
                     option: "--shadow-receipt".to_owned(),
@@ -495,14 +538,24 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
                 cert_id: req_opt(&options, "--cert-id", command_label, "certificate ID")?,
                 shadow_receipt,
                 authority,
-                idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+                idempotency_key: req_opt(
+                    &options,
+                    "--idempotency-key",
+                    command_label,
+                    "idempotency key",
+                )?,
                 now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
                 budget,
             })
         }
         "rollback" => Ok(AdapterCompatCommand::Rollback {
             root,
-            cert_id: req_opt(&options, "--cert-id", command_label, "current certificate ID")?,
+            cert_id: req_opt(
+                &options,
+                "--cert-id",
+                command_label,
+                "current certificate ID",
+            )?,
             target_cert_id: req_opt(
                 &options,
                 "--target-cert-id",
@@ -510,7 +563,12 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
                 "prior verified certificate ID",
             )?,
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
             budget,
         }),
@@ -519,7 +577,12 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
             cert_id: req_opt(&options, "--cert-id", command_label, "certificate ID")?,
             reason: req_opt(&options, "--reason", command_label, "revocation reason")?,
             authority,
-            idempotency_key: req_opt(&options, "--idempotency-key", command_label, "idempotency key")?,
+            idempotency_key: req_opt(
+                &options,
+                "--idempotency-key",
+                command_label,
+                "idempotency key",
+            )?,
             now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
             budget,
         }),
@@ -575,7 +638,9 @@ pub fn execute_adapter_compat(command: &AdapterCompatCommand) -> (String, ExitId
     }
 }
 
-fn execute_inner(command: &AdapterCompatCommand) -> Result<(String, ExitIdentity), CompatibilityError> {
+fn execute_inner(
+    command: &AdapterCompatCommand,
+) -> Result<(String, ExitIdentity), CompatibilityError> {
     match command {
         AdapterCompatCommand::Register {
             root,
@@ -696,7 +761,8 @@ fn execute_inner(command: &AdapterCompatCommand) -> Result<(String, ExitIdentity
         } => {
             let mut store = CompatibilityStore::open_or_init(root)?;
             let mut b = budget.clone();
-            let receipt = store.enter_shadow(cert_id, authority, idempotency_key, *now_unix_ns, &mut b)?;
+            let receipt =
+                store.enter_shadow(cert_id, authority, idempotency_key, *now_unix_ns, &mut b)?;
             Ok((receipt.to_json(), ExitIdentity::SUCCESS))
         }
         AdapterCompatCommand::Promote {
@@ -779,9 +845,8 @@ fn execute_inner(command: &AdapterCompatCommand) -> Result<(String, ExitIdentity
             now_unix_ns,
             budget,
         } => {
-            authority.require_capability(
-                fss_reference::adapter_compatibility::CAP_COMPAT_EVALUATE,
-            )?;
+            authority
+                .require_capability(fss_reference::adapter_compatibility::CAP_COMPAT_EVALUATE)?;
             let mut cfg = Ns4RunConfig::reference_default(*now_unix_ns);
             cfg.seed = *seed;
             cfg.principal_id = authority.principal_id.clone();
@@ -848,9 +913,8 @@ fn read_bounded_utf8(path: &Path) -> Result<String, CompatibilityError> {
             "encode compatibility JSON inputs in UTF-8",
         )
     })?;
-    reject_sensitive_material("input_file", &text).map_err(|e| {
-        CompatibilityError::new(ERR_COMPAT_SENSITIVE, e.detail, e.repair_guidance)
-    })?;
+    reject_sensitive_material("input_file", &text)
+        .map_err(|e| CompatibilityError::new(ERR_COMPAT_SENSITIVE, e.detail, e.repair_guidance))?;
     Ok(text)
 }
 
@@ -879,30 +943,32 @@ fn parse_authority_options(
     };
     let authority_anchor = match take(options, "--authority-anchor") {
         None => ContentDigest::sha256(b"fss.adapter_compat.default_authority_anchor.v1"),
-        Some((_, raw, idx)) => parse_sha256_digest("authorityAnchor", raw).map_err(|_| {
-            CliError::MalformedValue {
+        Some((_, raw, idx)) => {
+            parse_sha256_digest("authorityAnchor", raw).map_err(|_| CliError::MalformedValue {
                 option: "--authority-anchor".to_owned(),
                 value: sanitize_cli_err_value(raw),
                 reason: "must be sha256:<64 lowercase hex>".to_owned(),
                 command: Some(command.to_owned()),
                 index: *idx,
-            }
-        })?,
+            })?
+        }
     };
     let expected_contract_basis = match take(options, "--contract-basis") {
         None => ContentDigest::sha256(b"fss.contract_basis.reference.v1"),
-        Some((_, raw, idx)) => parse_sha256_digest("contractBasis", raw).map_err(|_| {
-            CliError::MalformedValue {
+        Some((_, raw, idx)) => {
+            parse_sha256_digest("contractBasis", raw).map_err(|_| CliError::MalformedValue {
                 option: "--contract-basis".to_owned(),
                 value: sanitize_cli_err_value(raw),
                 reason: "must be sha256:<64 lowercase hex>".to_owned(),
                 command: Some(command.to_owned()),
                 index: *idx,
-            }
-        })?,
+            })?
+        }
     };
-    let expected_policy_generation = take(options, "--policy-generation")
-        .map_or_else(|| DEFAULT_POLICY_GENERATION.to_owned(), |(_, v, _)| v.clone());
+    let expected_policy_generation = take(options, "--policy-generation").map_or_else(
+        || DEFAULT_POLICY_GENERATION.to_owned(),
+        |(_, v, _)| v.clone(),
+    );
     Ok(CompatibilityAuthority {
         principal_id,
         capabilities,

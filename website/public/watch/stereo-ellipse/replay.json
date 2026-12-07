@@ -1,0 +1,28 @@
+{
+  "schema": "fss.website.stereo_ellipse.v1",
+  "fps": 24,
+  "coordinateFrameNative": "RH_Z_UP",
+  "coordinateFrameDisplay": "RH_Y_UP",
+  "frames": [
+    24,
+    28,
+    38
+  ],
+  "files": {
+    "capture.json": "sha256:bf5b367a0f92a72d0cecbc0106d33662662d183bd1ee5bc1b9e9d7afee088589",
+    "garden-24.png": "sha256:7a77a6269d5ba67f1d5cfc6b3878229fa7873d34c4408f0f889786c05b3ad929",
+    "garden-28.png": "sha256:5f03477a79c03cd72c16ba36d0942289a6bb6f2b7a7037cfde7a8f55b7cd1d0f",
+    "garden-38.png": "sha256:6789b1de5a57a7a4662849a4faccc36a1e176baae55453c5f8c72c9e8ab78660",
+    "missing-estimate.json": "sha256:e76364f9aad14d1aff186e5588f386894e80dd7d8bb76a2cb9bf41067dd27563",
+    "patio-24.png": "sha256:1551cd1bfedd7544239e05251da0b6ceaef62eca0905146e24b09fc173c50f12",
+    "patio-28.png": "sha256:4482517cc803c31c22ecacd0b2de7c0e7da35e8750514c67741c6a57f4250f39",
+    "patio-38.png": "sha256:710b0893e47ee91790ac660c98de1ff799fc9c2fa6a505328cc0ce060a0ce9f4",
+    "query-24.json": "sha256:8bf26afa6ecbcaf3af6d985452d1112f4b49aa6408060f0785b99c322c6ae89d",
+    "query-28.json": "sha256:60010d4ea03d92ae893edb50fcd215f82d6d8c4b52e127dcc2746257d15a17e8",
+    "query-38.json": "sha256:0f7a3e9d1ef3aa1a6a844a5fe4bb1cd3a918d6396d26eb98df5cbc1a0ca6499b",
+    "report-24.json": "sha256:7d89845284d1c76cf43eda04dcc746c0cc2fdf90c4c22fa4f260a579a1377c19",
+    "report-28.json": "sha256:72ba694eea03347c1ad386b4141d1dba9727f586b3e77bfd264c3a3c1dc35df8",
+    "report-38.json": "sha256:0d9ae26e4f5b7800e3bca853fecfce44274394b39a9ad8a01a3fa403d6f2b05a",
+    "rig.json": "sha256:64adb93bec430f74a99a20f3f499a0d736c252b81c498afec984c168fbc4475f"
+  }
+}

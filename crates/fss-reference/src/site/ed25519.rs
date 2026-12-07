@@ -173,30 +173,30 @@ const GF1: Gf = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// `d = -121665 / 121666 mod p`.
 const D: Gf = [
-    0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079,
-    0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203,
+    0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7,
+    0xfe73, 0x2b6f, 0x6cee, 0x5203,
 ];
 
 /// `2 * d mod p`.
 const D2: Gf = [
-    0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2,
-    0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406,
+    0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e,
+    0xfce7, 0x56df, 0xd9dc, 0x2406,
 ];
 
 /// `sqrt(-1) = 2^((p - 1) / 4) mod p`.
 const SQRT_M1: Gf = [
-    0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099,
-    0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83,
+    0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099, 0x2b4d,
+    0xdf0b, 0x4fc1, 0x2480, 0x2b83,
 ];
 
 /// Base point `B` coordinates `(Bx, By)`.
 const BX: Gf = [
-    0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231,
-    0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169,
+    0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231, 0xc0a4,
+    0x53fe, 0xcd6e, 0x36d3, 0x2169,
 ];
 const BY: Gf = [
-    0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
-    0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+    0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+    0x6666, 0x6666, 0x6666, 0x6666,
 ];
 
 /// Prime `p = 2^255 - 19` in little-endian bytes.
@@ -643,12 +643,10 @@ mod tests {
     #[test]
     fn rfc8032_section_7_1_test_vectors_1_2_3_match_byte_exact() {
         // Test Vector 1 (empty message)
-        let sk1 = hex_decode::<32>(
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-        );
-        let pk1 = hex_decode::<32>(
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        );
+        let sk1 =
+            hex_decode::<32>("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let pk1 =
+            hex_decode::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         let sig1 = hex_decode::<64>(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
              5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
@@ -659,12 +657,10 @@ mod tests {
         assert!(!ed25519_verify(&pk1, b"x", &sig1));
 
         // Test Vector 2 (1-byte message 0x72)
-        let sk2 = hex_decode::<32>(
-            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
-        );
-        let pk2 = hex_decode::<32>(
-            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-        );
+        let sk2 =
+            hex_decode::<32>("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+        let pk2 =
+            hex_decode::<32>("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
         let sig2 = hex_decode::<64>(
             "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
              085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
@@ -674,12 +670,10 @@ mod tests {
         assert!(ed25519_verify(&pk2, &[0x72], &sig2));
 
         // Test Vector 3 (2-byte message 0xaf82)
-        let sk3 = hex_decode::<32>(
-            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
-        );
-        let pk3 = hex_decode::<32>(
-            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
-        );
+        let sk3 =
+            hex_decode::<32>("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7");
+        let pk3 =
+            hex_decode::<32>("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
         let sig3 = hex_decode::<64>(
             "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
              18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
@@ -691,9 +685,8 @@ mod tests {
 
     #[test]
     fn rejects_malleable_s_and_small_order_keys() {
-        let sk = hex_decode::<32>(
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-        );
+        let sk =
+            hex_decode::<32>("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
         let pk = ed25519_public_key(&sk);
         let sig = ed25519_sign(&sk, b"lease");
         assert!(ed25519_verify(&pk, b"lease", &sig));

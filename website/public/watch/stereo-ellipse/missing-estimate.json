@@ -1,0 +1,54 @@
+{
+  "schema": "fss.website.stereo_missing_estimate.v1",
+  "frame": 24,
+  "reference_time_ns": "1000000000",
+  "derivedFromQuery": "query-24.json",
+  "derivedFromQuerySha256": "sha256:8bf26afa6ecbcaf3af6d985452d1112f4b49aa6408060f0785b99c322c6ae89d",
+  "outcome": "refused",
+  "knowledge": "unknown",
+  "reason": "insufficient_views_single_camera",
+  "detail": "Only one camera view (garden) is supplied; fss-scene-fuse triangulation requires min_views=2. No 3D point or covariance ellipsoid is estimated or rendered.",
+  "retainedObservation": {
+    "source_digest": "sha256:7a77a6269d5ba67f1d5cfc6b3878229fa7873d34c4408f0f889786c05b3ad929",
+    "evidence_digest": "sha256:83fad0cfc7c69d3b3ecf071660f6667ae71e08feb4ee2838007cd41e43c51621",
+    "camera": 1,
+    "track": 1,
+    "exposure": 24,
+    "image_domain": 1,
+    "capture_ns": [
+      1000000000,
+      1000000000
+    ],
+    "pixel_min": [
+      413.4867265253249,
+      247.3498503525546
+    ],
+    "pixel_max": [
+      413.4867265253249,
+      247.3498503525546
+    ],
+    "visible_contact": true,
+    "sigma_pixels": 0.5
+  },
+  "omittedCamera": "patio",
+  "estimate": null,
+  "assumptions": {
+    "source_custody": "caller_supplied_handles_not_fetched_or_authenticated",
+    "correspondence": "caller_supplied_common_feature_hypotheses_not_person_identity",
+    "calibration": "authored_nominal_camera_rig_not_activated_or_physically_validated",
+    "time": "caller_supplied_capture_clock_mapping_and_intervals_not_receive_times",
+    "covariance_scope": "conditional_independent_isotropic_pixel_noise_only",
+    "covariance_excludes": [
+      "camera_pose",
+      "intrinsics",
+      "clock",
+      "pixel_rectangle",
+      "correspondence",
+      "motion_model",
+      "rolling_shutter",
+      "shared_failure_modes",
+      "map_error"
+    ],
+    "scene_claim": "derived_hypotheses_in_one_frame_and_reference_time_no_world_publication"
+  }
+}

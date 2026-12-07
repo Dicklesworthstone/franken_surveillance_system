@@ -1410,13 +1410,39 @@ pub fn verify_restore_matrix_proof(
             ),
         });
     }
+    if proof.claim_limits.trim().is_empty() {
+        return Err(RestoreMatrixProofError {
+            code: ERR_TAMPER,
+            detail: "proof claim_limits must be non-empty".to_owned(),
+        });
+    }
     if contains_secret_or_credential_pattern(&proof.claim_limits) {
         return Err(RestoreMatrixProofError {
             code: ERR_SECRET,
             detail: "proof claim_limits contains secret/credential pattern".to_owned(),
         });
     }
+    let mut seen_scenarios = BTreeSet::new();
     for (idx, case) in proof.cases.iter().enumerate() {
+        if !seen_scenarios.insert(case.scenario.as_str()) {
+            return Err(RestoreMatrixProofError {
+                code: ERR_TAMPER,
+                detail: format!(
+                    "duplicate scenario '{}' in matrix proof",
+                    case.scenario.as_str()
+                ),
+            });
+        }
+        if case.reproducer.scenario != case.scenario.as_str() {
+            return Err(RestoreMatrixProofError {
+                code: ERR_TAMPER,
+                detail: format!(
+                    "case[{idx}] reproducer scenario '{}' disagrees with '{}'",
+                    case.reproducer.scenario,
+                    case.scenario.as_str()
+                ),
+            });
+        }
         if case.case_digest != case.compute_digest() {
             return Err(RestoreMatrixProofError {
                 code: ERR_TAMPER,
@@ -1441,6 +1467,17 @@ pub fn verify_restore_matrix_proof(
                 detail: format!(
                     "case[{idx}] ({}) contains forbidden secret/credential pattern",
                     case.scenario.as_str()
+                ),
+            });
+        }
+    }
+    for required in RestoreMatrixScenario::ALL {
+        if !seen_scenarios.contains(required.as_str()) {
+            return Err(RestoreMatrixProofError {
+                code: ERR_TAMPER,
+                detail: format!(
+                    "required matrix scenario '{}' absent from proof",
+                    required.as_str()
                 ),
             });
         }

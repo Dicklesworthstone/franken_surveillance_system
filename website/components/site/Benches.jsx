@@ -6,7 +6,10 @@ import { ellipse, information } from "../../lib/watch/geometry";
 import { lensOf, stamp } from "../../lib/watch/take";
 import { Badge, Figure } from "./ui";
 
-/** Moves the console's clock to a moment and brings the console into view. */
+/**
+ * Moves the console's clock to a moment and brings the console into view. Focus goes with it, so a
+ * keyboard user can press Space to play from there rather than staying on a button off screen.
+ */
 export function SeekLink({ t, clock, children }) {
   return (
     <button
@@ -14,7 +17,9 @@ export function SeekLink({ t, clock, children }) {
       className="seek"
       onClick={() => {
         window.dispatchEvent(new CustomEvent("fss:seek", { detail: t }));
-        (document.getElementById("console") ?? document.getElementById("minute"))?.scrollIntoView({ block: "start" });
+        const target = document.getElementById("console") ?? document.getElementById("minute");
+        target?.scrollIntoView({ block: "start" });
+        target?.focus({ preventScroll: true });
       }}
     >
       <span className="data">
@@ -125,6 +130,16 @@ export function FusionBench({ summary }) {
   const [a, , c, , e, f] = plan.affine;
   const image = { x: -c / a, y: -f / e, width: 1 / a, height: 1 / e };
   const svg = useRef(null);
+  // The plan render is 0.4 MB and an SVG image cannot be lazy, so it is drawn once the bench is close to the viewport.
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const watcher = new IntersectionObserver(
+      (entries) => entries.some((entry) => entry.isIntersecting) && setNear(true),
+      { rootMargin: "700px" },
+    );
+    watcher.observe(svg.current);
+    return () => watcher.disconnect();
+  }, []);
   const [at, setAt] = useState([-5.5, 10]);
   const [on, setOn] = useState(() => Object.fromEntries(summary.cameras.map((cam) => [cam.id, true])));
   const drag = useRef(false);
@@ -192,7 +207,7 @@ export function FusionBench({ summary }) {
         }}
         onPointerCancel={() => (drag.current = tap.current = false)}
       >
-        <image href={plan.dark} {...image} preserveAspectRatio="none" className="twin__plate" />
+        {near && <image href={plan.dark} {...image} preserveAspectRatio="none" className="twin__plate" />}
         {summary.cameras.map((cam) => (
           <polygon
             key={cam.id}

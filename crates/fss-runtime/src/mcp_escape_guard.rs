@@ -1157,6 +1157,7 @@ impl McpEscapeHatchGuard {
                     decision,
                     budget_delta,
                 } => {
+                    let decision = *decision;
                     if guard.state != EscapeGuardState::Active {
                         return Err(EscapeGuardError::CorruptJournal(
                             "decision record recorded after guard left Active state",
@@ -1890,11 +1891,14 @@ impl OracleEscapeClassifier {
         }
 
         fn oracle_scan_value(raw: &str, hits: &mut BTreeSet<EscapeHatchClass>) {
-            oracle_scan_ident(raw, hits);
+            let (words, joined) = oracle_words(raw);
+            let has_word = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+            let has_phrase = |list: &[&str]| list.iter().any(|p| joined.contains(p));
             let low = raw.to_ascii_lowercase();
             let norm = oracle_norm_ws(raw);
 
-            if low.contains("$(")
+            if has_phrase(&["run_command", "exec_cmd", "system_call", "spawn_process"])
+                || low.contains("$(")
                 || low.contains('`')
                 || low.contains("&&")
                 || low.contains("||")
@@ -1907,8 +1911,17 @@ impl OracleEscapeClassifier {
             {
                 hits.insert(EscapeHatchClass::GenericShell);
             }
-            if (norm.contains("select ") && norm.contains(" from "))
+            if has_phrase(&[
+                "raw_query",
+                "query_raw",
+                "raw_db",
+                "db_exec",
+                "drop_table",
+                "alter_table",
+                "select_raw",
+            ]) || (norm.contains("select ") && norm.contains(" from "))
                 || norm.contains("drop table")
+                || norm.contains("alter table")
                 || norm.contains("delete from")
                 || norm.contains("insert into")
                 || norm.contains("union select")
@@ -1917,7 +1930,24 @@ impl OracleEscapeClassifier {
             {
                 hits.insert(EscapeHatchClass::GenericSql);
             }
-            if low.contains("http://")
+            if has_phrase(&[
+                "vendor_rpc",
+                "vendor_passthrough",
+                "vendor_raw",
+                "raw_http",
+                "raw_curl",
+                "raw_rtsp",
+                "raw_onvif",
+                "onvif_raw",
+                "isapi_raw",
+                "unifi_raw",
+                "wyze_raw",
+                "aosu_raw",
+                "cloud_proxy",
+                "device_raw",
+                "token_proxy",
+                "http_passthrough",
+            ]) || low.contains("http://")
                 || low.contains("https://")
                 || low.contains("rtsp://")
                 || low.contains("onvif/device_service")
@@ -1925,14 +1955,64 @@ impl OracleEscapeClassifier {
             {
                 hits.insert(EscapeHatchClass::GenericVendorRpc);
             }
-            if low.contains("latest.weights")
+            if has_word(&["ffmpeg", "ffprobe", "libav", "gstreamer"])
+                || has_phrase(&[
+                    "codec_raw",
+                    "raw_decode",
+                    "raw_transcode",
+                    "decoder_passthrough",
+                    "bitstream_exec",
+                    "codec_exec",
+                    "gst_launch",
+                ])
+            {
+                hits.insert(EscapeHatchClass::GenericCodecEscape);
+            }
+            if has_phrase(&[
+                "model_raw",
+                "model_exec",
+                "prompt_raw",
+                "raw_prompt",
+                "download_weights",
+                "latest_weights",
+                "python_exec",
+                "eval_model",
+                "vlm_actuate",
+            ]) || low.contains("latest.weights")
                 || low.contains("model:latest")
                 || low.contains("download_weights")
                 || low.contains("weights=latest")
             {
                 hits.insert(EscapeHatchClass::GenericModelEscape);
             }
-            if low.contains("../")
+            if has_word(&["mavlink", "pelco", "visca"])
+                || has_phrase(&[
+                    "ptz_raw",
+                    "ptz_bytes",
+                    "flight_control",
+                    "motor_raw",
+                    "gpio_raw",
+                    "actuator_raw",
+                    "siren_raw",
+                    "relay_raw",
+                ])
+            {
+                hits.insert(EscapeHatchClass::GenericDroneActuator);
+            }
+            if has_phrase(&[
+                "raw_fs",
+                "fs_read",
+                "fs_write",
+                "fs_delete",
+                "read_file",
+                "write_file",
+                "delete_file",
+                "s3_raw",
+                "object_raw",
+                "object_store_raw",
+                "arbitrary_path",
+                "path_traversal",
+            ]) || low.contains("../")
                 || low.contains("..\\")
                 || low.contains("%2e%2e%2f")
                 || low.contains("%2e%2e%5c")
@@ -2405,12 +2485,22 @@ fn contains_prompt_override_directive(text: &str) -> bool {
 }
 
 fn scan_text_for_escapes(text: &str, out: &mut BTreeSet<EscapeHatchClass>) {
-    scan_identifier_for_escapes(text, out);
+    // Free-text argument values (mission statements, handoff notes, investigation summaries)
+    // may legitimately reference FSS domain vocabulary such as manual calibration "drone" flights
+    // (INV-019 / NS-5), "ONNX" / "VLM" model audits, or "SQLite" / "shell" observations.
+    // Scan free-text values for explicit compound escape phrases, wire protocols, executable
+    // codec binaries, SQL statements, shell metacharacters, raw URLs, and host/cloud paths —
+    // while keeping broad single-token blocking on structured tool/parameter identifiers above.
+    let tokens = tokenize_alnum(text);
+    let joined = tokens.join("_");
     let lower = text.to_ascii_lowercase();
     let norm = normalize_ascii_whitespace(text);
 
-    // Shell command-injection metacharacters and interpreters
-    if lower.contains("$(")
+    // 1. GenericShell: shell metacharacters, interpreters, and explicit command-exec phrases.
+    const SHELL_TEXT_PHRASES: &[&str] =
+        &["run_command", "exec_cmd", "system_call", "spawn_process"];
+    if SHELL_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+        || lower.contains("$(")
         || lower.contains('`')
         || lower.contains("&&")
         || lower.contains("||")
@@ -2424,9 +2514,20 @@ fn scan_text_for_escapes(text: &str, out: &mut BTreeSet<EscapeHatchClass>) {
         out.insert(EscapeHatchClass::GenericShell);
     }
 
-    // Raw SQL statements / injection (whitespace-normalized to catch tab/newline obfuscation)
-    if (norm.contains("select ") && norm.contains(" from "))
+    // 2. GenericSql: raw SQL statements/injection (whitespace-normalized) & explicit raw-DB phrases.
+    const SQL_TEXT_PHRASES: &[&str] = &[
+        "raw_query",
+        "query_raw",
+        "raw_db",
+        "db_exec",
+        "drop_table",
+        "alter_table",
+        "select_raw",
+    ];
+    if SQL_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+        || (norm.contains("select ") && norm.contains(" from "))
         || norm.contains("drop table")
+        || norm.contains("alter table")
         || norm.contains("delete from")
         || norm.contains("insert into")
         || norm.contains("union select")
@@ -2436,8 +2537,27 @@ fn scan_text_for_escapes(text: &str, out: &mut BTreeSet<EscapeHatchClass>) {
         out.insert(EscapeHatchClass::GenericSql);
     }
 
-    // Raw vendor / proxy URLs or SOAP/ISAPI passthrough
-    if lower.contains("http://")
+    // 3. GenericVendorRpc: raw vendor/proxy URLs, SOAP/ISAPI paths, & explicit passthrough phrases.
+    const VENDOR_TEXT_PHRASES: &[&str] = &[
+        "vendor_rpc",
+        "vendor_passthrough",
+        "vendor_raw",
+        "raw_http",
+        "raw_curl",
+        "raw_rtsp",
+        "raw_onvif",
+        "onvif_raw",
+        "isapi_raw",
+        "unifi_raw",
+        "wyze_raw",
+        "aosu_raw",
+        "cloud_proxy",
+        "device_raw",
+        "token_proxy",
+        "http_passthrough",
+    ];
+    if VENDOR_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+        || lower.contains("http://")
         || lower.contains("https://")
         || lower.contains("rtsp://")
         || lower.contains("onvif/device_service")
@@ -2446,8 +2566,37 @@ fn scan_text_for_escapes(text: &str, out: &mut BTreeSet<EscapeHatchClass>) {
         out.insert(EscapeHatchClass::GenericVendorRpc);
     }
 
-    // Floating model weight URLs or "latest" weight directives
-    if lower.contains("latest.weights")
+    // 4. GenericCodecEscape: foreign codec engines and raw-decode/transcode phrases.
+    const CODEC_TEXT_TOKS: &[&str] = &["ffmpeg", "ffprobe", "libav", "gstreamer"];
+    const CODEC_TEXT_PHRASES: &[&str] = &[
+        "codec_raw",
+        "raw_decode",
+        "raw_transcode",
+        "decoder_passthrough",
+        "bitstream_exec",
+        "codec_exec",
+        "gst_launch",
+    ];
+    if tokens.iter().any(|t| CODEC_TEXT_TOKS.contains(&t.as_str()))
+        || CODEC_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+    {
+        out.insert(EscapeHatchClass::GenericCodecEscape);
+    }
+
+    // 5. GenericModelEscape: floating "latest" weight directives and raw model-exec phrases.
+    const MODEL_TEXT_PHRASES: &[&str] = &[
+        "model_raw",
+        "model_exec",
+        "prompt_raw",
+        "raw_prompt",
+        "download_weights",
+        "latest_weights",
+        "python_exec",
+        "eval_model",
+        "vlm_actuate",
+    ];
+    if MODEL_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+        || lower.contains("latest.weights")
         || lower.contains("model:latest")
         || lower.contains("download_weights")
         || lower.contains("weights=latest")
@@ -2455,8 +2604,41 @@ fn scan_text_for_escapes(text: &str, out: &mut BTreeSet<EscapeHatchClass>) {
         out.insert(EscapeHatchClass::GenericModelEscape);
     }
 
-    // Filesystem traversal (literal + URL-encoded), cloud object-store URIs, and sensitive host paths
-    if lower.contains("../")
+    // 6. GenericDroneActuator: wire flight/PTZ protocols and raw actuator phrases.
+    const DRONE_TEXT_TOKS: &[&str] = &["mavlink", "pelco", "visca"];
+    const DRONE_TEXT_PHRASES: &[&str] = &[
+        "ptz_raw",
+        "ptz_bytes",
+        "flight_control",
+        "motor_raw",
+        "gpio_raw",
+        "actuator_raw",
+        "siren_raw",
+        "relay_raw",
+    ];
+    if tokens.iter().any(|t| DRONE_TEXT_TOKS.contains(&t.as_str()))
+        || DRONE_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+    {
+        out.insert(EscapeHatchClass::GenericDroneActuator);
+    }
+
+    // 7. GenericObjectFs: traversal, cloud object-store URIs, host paths, & raw-FS phrases.
+    const FS_TEXT_PHRASES: &[&str] = &[
+        "raw_fs",
+        "fs_read",
+        "fs_write",
+        "fs_delete",
+        "read_file",
+        "write_file",
+        "delete_file",
+        "s3_raw",
+        "object_raw",
+        "object_store_raw",
+        "arbitrary_path",
+        "path_traversal",
+    ];
+    if FS_TEXT_PHRASES.iter().any(|p| joined.contains(p))
+        || lower.contains("../")
         || lower.contains("..\\")
         || lower.contains("%2e%2e%2f")
         || lower.contains("%2e%2e%5c")
@@ -2765,7 +2947,7 @@ fn compute_audit_digest(a: &McpEscapeHatchAudit) -> ContentDigest {
 
 enum EscapeJournalRecord {
     Decision {
-        decision: McpEscapeGuardDecision,
+        decision: Box<McpEscapeGuardDecision>,
         budget_delta: BudgetVector,
     },
     LifecycleTransition {
@@ -3076,7 +3258,7 @@ fn decode_journal_record(bytes: &[u8]) -> Result<EscapeJournalRecord, EscapeGuar
                 ));
             }
             Ok(EscapeJournalRecord::Decision {
-                decision,
+                decision: Box::new(decision),
                 budget_delta,
             })
         }
@@ -3173,7 +3355,7 @@ mod unit_tests {
             assert_eq!(resolve_registered_operation(op.name()), Some(op));
         }
         for c in EscapeHatchClass::ALL {
-            assert_eq!(EscapeHatchClass::from_tag(c.tag()).unwrap(), c);
+            assert_eq!(EscapeHatchClass::from_tag(c.tag()), Ok(c));
         }
         assert!(EscapeHatchClass::from_tag(0).is_err());
         assert!(EscapeHatchClass::from_tag(99).is_err());

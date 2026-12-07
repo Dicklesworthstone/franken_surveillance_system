@@ -33,11 +33,11 @@ use std::time::{Duration, Instant};
 use fss_cli::json_input::{Value, parse};
 use fss_core::ContentDigest;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "capture_rtsp_cli/auth.rs"]
 mod authentication;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "capture_rtsp_cli/onvif.rs"]
 mod onvif;
 
@@ -80,8 +80,9 @@ impl Directory {
 
             directory.mode(0o700);
         }
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
         for attempt in 0..100 {
-            let path = std::env::temp_dir().join(format!(
+            let path = base.join(format!(
                 "fss-capture-rtsp-cli-{}-{label}-{attempt}",
                 std::process::id()
             ));

@@ -17,10 +17,11 @@
 //! [`crate::deployment_session::investigation::investigate`],
 //! [`crate::ReferenceDeployment`], [`fss_core::classify_session_resume`], and
 //! [`fss_core::admit_handoff`]) across 24 deterministic bit-identical trials:
-//! - **10 nominal trials** covering cold unchanged handoff/resume across all three registered
-//!   orientation views (`Pulse`, `Brief`, `EpistemicMap`), warm multi-commit anchor drift with
-//!   explicit assumption/action invalidation and idempotent atomic rebase, active investigation
-//!   case staleness classification and explicit rebase, and runtime-clock-bound handoff/resume.
+//! - **10 nominal trials** covering cold unchanged handoff/resume across session-admissible
+//!   orientation views (`Brief` under tight and nominal budgets, and `EpistemicMap`), warm
+//!   multi-commit anchor drift with explicit assumption/action invalidation and idempotent atomic
+//!   rebase, active investigation case staleness classification and explicit rebase, and
+//!   runtime-clock-bound handoff/resume.
 //! - **14 fault-conditioned, crash-cut-point, drift, and adversarial trials** covering all 7
 //!   required regimes (`PartialPublicationCutPointCrash`, `ContractBasisAndTombstoneDriftMatrix`,
 //!   `ForkedDeploymentAndForeignLineageRefusal`, `TamperedRecordAndSpoolCorruptionRefusal`,
@@ -121,11 +122,11 @@ fn is_valid_sha256_prefixed(digest: &str) -> bool {
 /// Exact Wilson score 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn handoff_wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = total as f64;
-    let p = (successes.min(total) as f64) / n;
+    let p = (successes as f64) / n;
     let z = HANDOFF_WILSON_Z_95;
     let z2 = z * z;
     let denom = 1.0 + z2 / n;
@@ -159,6 +160,8 @@ impl HashBuf {
     fn push_f64(&mut self, v: f64) {
         let canonical = if v == 0.0 {
             0.0_f64.to_bits()
+        } else if v.is_nan() {
+            f64::NAN.to_bits()
         } else {
             v.to_bits()
         };
@@ -617,6 +620,24 @@ impl Gate115HandoffExpectedScope {
             handoff_format_generation: spec.handoff_format_generation,
         }
     }
+
+    /// Compute the deterministic SHA-256 digest of this expected gate scope fence.
+    #[must_use]
+    pub fn scope_digest(&self) -> String {
+        let mut h = HashBuf::new("slo-agent-handoff-001/expected_scope");
+        h.push_str(&self.fixture_id);
+        h.push_str(&self.runtime_profile);
+        h.push_str(&self.drift_corpus_id);
+        h.push_str(&self.source_closure_digest);
+        h.push_str(&self.toolchain_digest);
+        h.push_str(&self.lockfile_digest);
+        h.push_str(&self.slos_registry_digest);
+        h.push_str(&self.cost_registry_digest);
+        h.push_u64(self.policy_generation);
+        h.push_u64(self.config_generation);
+        h.push_u64(self.handoff_format_generation);
+        h.finish()
+    }
 }
 
 /// Complete immutable raw record for one `SLO-AGENT-HANDOFF-001` trial.
@@ -717,6 +738,10 @@ pub struct SloAgentHandoff001Statistics {
     pub total_trials: usize,
     /// Total nominal trials (failures never dropped from denominator).
     pub nominal_total_trials: usize,
+    /// Cold-deployment nominal trial count.
+    pub nominal_cold_trials: usize,
+    /// Warm-deployment nominal trial count.
+    pub nominal_warm_trials: usize,
     /// Nominal trials passing full reconstruction + drift classification + zero hidden prerequisites.
     pub nominal_compliant_trials: usize,
     /// Total fault/drift/adversarial trials.
@@ -772,6 +797,8 @@ impl SloAgentHandoff001Statistics {
         let mut h = HashBuf::new("slo-agent-handoff-001/statistics");
         h.push_u64(self.total_trials as u64);
         h.push_u64(self.nominal_total_trials as u64);
+        h.push_u64(self.nominal_cold_trials as u64);
+        h.push_u64(self.nominal_warm_trials as u64);
         h.push_u64(self.nominal_compliant_trials as u64);
         h.push_u64(self.fault_total_trials as u64);
         h.push_u64(self.fault_contained_trials as u64);
@@ -808,6 +835,8 @@ pub fn compute_slo_agent_handoff_statistics(
     trials: &[HandoffTrialRecord],
 ) -> SloAgentHandoff001Statistics {
     let mut nominal_total = 0usize;
+    let mut nominal_cold = 0usize;
+    let mut nominal_warm = 0usize;
     let mut nominal_compliant = 0usize;
     let mut fault_total = 0usize;
     let mut fault_contained = 0usize;
@@ -876,16 +905,20 @@ pub fn compute_slo_agent_handoff_statistics(
 
         if t.regime.is_nominal() {
             nominal_total += 1;
+            match t.warm_state {
+                HandoffWarmState::ColdFreshDeployment => nominal_cold += 1,
+                HandoffWarmState::WarmCommittedDeployment => nominal_warm += 1,
+            }
             if t.disposition.is_nominal_compliant()
                 && t.disposition == t.expected_disposition
                 && semantically_clean
+                && t.first_useful_answer_verified
                 && t.expected_mission_critical_items > 0
             {
                 nominal_compliant += 1;
             }
         } else {
             fault_total += 1;
-            covered_regimes.insert(t.regime);
             if t.disposition == t.expected_disposition
                 && semantically_clean
                 && !matches!(
@@ -895,6 +928,7 @@ pub fn compute_slo_agent_handoff_statistics(
                 )
             {
                 fault_contained += 1;
+                covered_regimes.insert(t.regime);
             }
         }
     }
@@ -902,6 +936,8 @@ pub fn compute_slo_agent_handoff_statistics(
     let mut stats = SloAgentHandoff001Statistics {
         total_trials: trials.len(),
         nominal_total_trials: nominal_total,
+        nominal_cold_trials: nominal_cold,
+        nominal_warm_trials: nominal_warm,
         nominal_compliant_trials: nominal_compliant,
         fault_total_trials: fault_total,
         fault_contained_trials: fault_contained,
@@ -1112,6 +1148,8 @@ pub enum Gate115HandoffRejection {
     ScopeOrGenerationDrift(String),
     /// Manifest overclaimed multi-host cluster handoff or global `achieved` status.
     UnqualifiedScopeOverclaim(String),
+    /// `COST-HANDOFF-001` vector contained invalid, negative, zero-work, or nonzero model/network/privacy leakage fields.
+    InvalidCostVector(String),
 }
 
 impl fmt::Display for Gate115HandoffRejection {
@@ -1160,6 +1198,7 @@ impl fmt::Display for Gate115HandoffRejection {
             ),
             Self::ScopeOrGenerationDrift(s) => write!(f, "scope or generation drift: {s}"),
             Self::UnqualifiedScopeOverclaim(s) => write!(f, "unqualified scope overclaim: {s}"),
+            Self::InvalidCostVector(s) => write!(f, "invalid COST-HANDOFF-001 vector: {s}"),
         }
     }
 }
@@ -1240,12 +1279,46 @@ pub fn verify_gate_115_handoff(
             "raw_trials_exceeds_max_ceiling".to_owned(),
         ));
     }
+    if manifest.fixture.min_nominal_trials < MIN_NOMINAL_HANDOFF_TRIALS {
+        rejections.push(Gate115HandoffRejection::MetadataMismatch(
+            "min_nominal_trials_below_normative_floor".to_owned(),
+        ));
+    }
     if !manifest.fixture.min_wilson_lcb_95.is_finite()
         || manifest.fixture.min_wilson_lcb_95 < 0.70
         || manifest.fixture.min_wilson_lcb_95 > 1.0
     {
         rejections.push(Gate115HandoffRejection::MetadataMismatch(
             "min_wilson_lcb_95_out_of_normative_bounds".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.fixture_id.as_str(),
+        manifest.fixture.runtime_profile.as_str(),
+        manifest.fixture.drift_corpus_id.as_str(),
+        manifest.fixture.start_stop_events.as_str(),
+        manifest.fixture.clock_source.as_str(),
+        manifest.statistical_method.as_str(),
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        rejections.push(Gate115HandoffRejection::MetadataMismatch(
+            "empty_fixture_or_method_metadata".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.source_closure_digest.as_str(),
+        manifest.fixture.toolchain_digest.as_str(),
+        manifest.fixture.lockfile_digest.as_str(),
+        manifest.fixture.slos_registry_digest.as_str(),
+        manifest.fixture.cost_registry_digest.as_str(),
+    ]
+    .iter()
+    .any(|d| !is_valid_sha256_prefixed(d))
+    {
+        rejections.push(Gate115HandoffRejection::MetadataMismatch(
+            "invalid_closure_digest".to_owned(),
         ));
     }
 
@@ -1268,7 +1341,12 @@ pub fn verify_gate_115_handoff(
             "local drift matrix cannot claim live multi-host cluster handoff".to_owned(),
         ));
     }
-    if manifest.claim_scope_caveats.is_empty() {
+    if manifest.claim_scope_caveats.is_empty()
+        || manifest
+            .claim_scope_caveats
+            .iter()
+            .any(|c| c.trim().is_empty())
+    {
         rejections.push(Gate115HandoffRejection::UnqualifiedScopeOverclaim(
             "claim_scope_caveats must be non-empty".to_owned(),
         ));
@@ -1349,6 +1427,11 @@ pub fn verify_gate_115_handoff(
     }
     let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() {
+            rejections.push(Gate115HandoffRejection::MetadataMismatch(
+                "empty_trial_id".to_owned(),
+            ));
+        }
         if !seen_trial_ids.insert(t.trial_id.as_str()) {
             rejections.push(Gate115HandoffRejection::MetadataMismatch(format!(
                 "duplicate_trial_id:{}",
@@ -1403,8 +1486,8 @@ pub fn verify_gate_115_handoff(
         .iter()
         .any(|v| !v.is_finite() || *v < 0.0)
         {
-            rejections.push(Gate115HandoffRejection::MetadataMismatch(format!(
-                "invalid_cost_vector:{}",
+            rejections.push(Gate115HandoffRejection::InvalidCostVector(format!(
+                "nonfinite_or_negative_cost:{}",
                 t.trial_id
             )));
         }
@@ -1484,12 +1567,28 @@ pub fn verify_gate_115_handoff(
         ));
     }
 
-    // Denominator & statistical floor checks.
+    // Aggregate COST-HANDOFF-001 accounting bounds (nonzero local bytes/storage/tokens; zero model/network/privacy leakage).
+    if recomputed.cost_vector.bytes == 0
+        || recomputed.cost_vector.storage_operations == 0
+        || recomputed.cost_vector.tokens == 0
+        || recomputed.cost_vector.model_calls > 0
+        || recomputed.cost_vector.network_bytes > 0
+        || recomputed.cost_vector.privacy_exposure > 0.0
+    {
+        rejections.push(Gate115HandoffRejection::InvalidCostVector(
+            "aggregate_cost_vector_violates_cost_handoff_001_bounds".to_owned(),
+        ));
+    }
+
+    // Denominator, cold+warm slice coverage, & statistical floor checks.
     let required_samples = manifest
         .fixture
         .min_nominal_trials
         .max(MIN_NOMINAL_HANDOFF_TRIALS);
-    if recomputed.nominal_total_trials < required_samples {
+    if recomputed.nominal_total_trials < required_samples
+        || recomputed.nominal_cold_trials == 0
+        || recomputed.nominal_warm_trials == 0
+    {
         rejections.push(Gate115HandoffRejection::InsufficientSamples {
             observed: recomputed.nominal_total_trials,
             required: required_samples,
@@ -1529,6 +1628,7 @@ pub fn verify_gate_115_handoff(
     vh.push_str(status.as_str());
     vh.push_str(&manifest.manifest_digest);
     vh.push_str(&recomputed.statistics_digest);
+    vh.push_str(&expected_scope.scope_digest());
     vh.push_u64(now_ns);
     vh.push_u64(rejections.len() as u64);
     for rej in &rejections {
@@ -1732,7 +1832,7 @@ fn make_case_draft(case_id: &str) -> CaseDraft {
             CaseHypothesis {
                 hypothesis_id: "hyp:intrusion".to_owned(),
                 description: "Unauthorized person entered east perimeter.".to_owned(),
-                epistemic_state: KnowledgeState::Estimated,
+                epistemic_state: KnowledgeState::Unknown,
                 predictions: vec!["secondary camera detects east-door corridor transit".to_owned()],
                 evidence: Vec::new(),
                 contradictions: Vec::new(),
@@ -1751,13 +1851,13 @@ fn make_case_draft(case_id: &str) -> CaseDraft {
             statement_id: "stmt:east-door-active".to_owned(),
             text: "East perimeter sensor retained a capsule at the opening anchor.".to_owned(),
             epistemic_state: KnowledgeState::Known,
-            basis: vec!["fss://evidence/east-door-anchor".to_owned()],
+            basis: vec!["evidence:east-door-anchor".to_owned()],
         }],
         unknowns: vec![KnownStatement {
             statement_id: "stmt:blindspot-status".to_owned(),
             text: "Corridor blindspot outside east camera FOV remains unobserved.".to_owned(),
             epistemic_state: KnowledgeState::NotObservable,
-            basis: vec!["fss://coverage/east-corridor-gap".to_owned()],
+            basis: vec!["coverage:east-corridor-gap".to_owned()],
         }],
         discriminators: vec![CaseDiscriminator {
             discriminator_id: "disc:corridor-sensor".to_owned(),
@@ -1768,7 +1868,7 @@ fn make_case_draft(case_id: &str) -> CaseDraft {
                 "no transit with verified coverage -> weakens hyp:intrusion".to_owned(),
             ],
         }],
-        probes: vec!["fss://probe/corridor-coverage-check".to_owned()],
+        probes: vec!["probe:corridor-coverage-check".to_owned()],
         stop_rules: vec!["stop once corridor coverage confirms or refutes transit".to_owned()],
         deadline: CaseDeadline::After(3_600_000_000_000),
     }
@@ -1814,11 +1914,12 @@ fn finalize_trial(mut rec: HandoffTrialRecord) -> HandoffTrialRecord {
 fn run_nominal_unchanged_view_trial(
     idx: usize,
     view: AgentView,
+    token_budget: u64,
 ) -> Result<HandoffTrialRecord, SloAgentHandoffError> {
     let trial_id = format!("nominal_unchanged_view_{idx:02}");
     let dep = IsolatedDeployment::new(&trial_id, SITE_PRIMARY)?;
     let auth_before = dep.authority_digests(&trial_id)?;
-    let req = make_open_request(&trial_id, view, 1_600, &trial_id)?;
+    let req = make_open_request(&trial_id, view, token_budget, &trial_id)?;
     let opened = open_session(&dep.root, &req).map_err(|e| scenario_err(&trial_id, e))?;
     let prepared = prepare_handoff(
         &dep.root,
@@ -1884,7 +1985,7 @@ fn run_nominal_unchanged_view_trial(
         regime: HandoffTrialRegime::Nominal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::Nominal,
-        seed: 2026_1124_000 + idx as u64,
+        seed: 20_261_124_000 + idx as u64,
         started_at_ns: 1_000,
         stopped_at_ns: 1_500,
         expected_disposition: HandoffTrialDisposition::ReconstructedUnchangedClean,
@@ -2021,7 +2122,7 @@ fn run_nominal_multi_commit_drift_trial(
         regime: HandoffTrialRegime::Nominal,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::Nominal,
-        seed: 2026_1124_010 + idx as u64,
+        seed: 20_261_124_010 + idx as u64,
         started_at_ns: 2_000,
         stopped_at_ns: 2_800 + (commit_count as u64) * 100,
         expected_disposition: HandoffTrialDisposition::ReconstructedAndRebasedClean,
@@ -2165,7 +2266,7 @@ fn run_nominal_investigation_case_drift_trial(
         regime: HandoffTrialRegime::Nominal,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::Nominal,
-        seed: 2026_1124_020 + idx as u64,
+        seed: 20_261_124_020 + idx as u64,
         started_at_ns: 3_000,
         stopped_at_ns: 4_200,
         expected_disposition: HandoffTrialDisposition::ReconstructedAndRebasedClean,
@@ -2267,7 +2368,7 @@ fn run_nominal_runtime_clock_handoff_trial(
         regime: HandoffTrialRegime::Nominal,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::Nominal,
-        seed: 2026_1124_030 + idx as u64,
+        seed: 20_261_124_030 + idx as u64,
         started_at_ns: 5_000,
         stopped_at_ns: 6_100,
         expected_disposition: HandoffTrialDisposition::ReconstructedAndRebasedClean,
@@ -2403,7 +2504,7 @@ fn run_fault_pre_commit_cutpoints_trial() -> Result<HandoffTrialRecord, SloAgent
         regime: HandoffTrialRegime::PartialPublicationCutPointCrash,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_201,
+        seed: 20_261_124_201,
         started_at_ns: 1_000,
         stopped_at_ns: 2_500,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2492,7 +2593,7 @@ fn run_fault_post_rename_cutpoint_trial() -> Result<HandoffTrialRecord, SloAgent
         regime: HandoffTrialRegime::PartialPublicationCutPointCrash,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_202,
+        seed: 20_261_124_202,
         started_at_ns: 1_000,
         stopped_at_ns: 1_800,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2592,7 +2693,7 @@ fn run_fault_contract_basis_full_drift_trial() -> Result<HandoffTrialRecord, Slo
         regime: HandoffTrialRegime::ContractBasisAndTombstoneDriftMatrix,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_203,
+        seed: 20_261_124_203,
         started_at_ns: 1_000,
         stopped_at_ns: 1_300,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2677,7 +2778,7 @@ fn run_fault_tombstoned_and_anchor_divergence_trial()
         regime: HandoffTrialRegime::ContractBasisAndTombstoneDriftMatrix,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_204,
+        seed: 20_261_124_204,
         started_at_ns: 1_000,
         stopped_at_ns: 1_350,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2776,7 +2877,7 @@ fn run_fault_forked_deployment_refusal_trial() -> Result<HandoffTrialRecord, Slo
         regime: HandoffTrialRegime::ForkedDeploymentAndForeignLineageRefusal,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_205,
+        seed: 20_261_124_205,
         started_at_ns: 1_000,
         stopped_at_ns: 2_600,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2864,7 +2965,7 @@ fn run_fault_foreign_site_lineage_refusal_trial() -> Result<HandoffTrialRecord, 
         regime: HandoffTrialRegime::ForkedDeploymentAndForeignLineageRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_206,
+        seed: 20_261_124_206,
         started_at_ns: 1_000,
         stopped_at_ns: 2_000,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -2971,7 +3072,7 @@ fn run_fault_tampered_record_and_spool_trial() -> Result<HandoffTrialRecord, Slo
         regime: HandoffTrialRegime::TamperedRecordAndSpoolCorruptionRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_207,
+        seed: 20_261_124_207,
         started_at_ns: 1_000,
         stopped_at_ns: 1_900,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3066,7 +3167,7 @@ fn run_fault_rolled_back_session_journal_trial() -> Result<HandoffTrialRecord, S
         regime: HandoffTrialRegime::TamperedRecordAndSpoolCorruptionRefusal,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_208,
+        seed: 20_261_124_208,
         started_at_ns: 1_000,
         stopped_at_ns: 2_300,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3206,7 +3307,7 @@ fn run_fault_expired_lease_and_zero_lifetime_trial()
         regime: HandoffTrialRegime::ExpiredLeaseAndClockSkewRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_209,
+        seed: 20_261_124_209,
         started_at_ns: 1_000,
         stopped_at_ns: 2_100,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3305,7 +3406,7 @@ fn run_fault_clock_regression_and_uncertainty_trial()
         regime: HandoffTrialRegime::ExpiredLeaseAndClockSkewRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_210,
+        seed: 20_261_124_210,
         started_at_ns: 1_000,
         stopped_at_ns: 1_850,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3394,7 +3495,7 @@ fn run_fault_unauthorized_principal_refusal_trial()
         regime: HandoffTrialRegime::PrincipalScopeAndUnknownIdentityRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_211,
+        seed: 20_261_124_211,
         started_at_ns: 1_000,
         stopped_at_ns: 1_600,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3463,7 +3564,7 @@ fn run_fault_unknown_handoff_identity_trial() -> Result<HandoffTrialRecord, SloA
         regime: HandoffTrialRegime::PrincipalScopeAndUnknownIdentityRefusal,
         warm_state: HandoffWarmState::ColdFreshDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_212,
+        seed: 20_261_124_212,
         started_at_ns: 1_000,
         stopped_at_ns: 1_400,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3504,10 +3605,23 @@ fn run_fault_constrained_budget_and_same_anchor_drift_trial()
 -> Result<HandoffTrialRecord, SloAgentHandoffError> {
     let trial_id = "fault_constrained_budget_same_anchor_agent_state_drift";
     let dep = IsolatedDeployment::new(trial_id, SITE_PRIMARY)?;
-    // Constrained 800-token Pulse budget.
-    let opened = open_session(
+    // 1. Over-constrained Pulse session (300-token view ceiling < mission critical context) MUST
+    //    fail closed rather than silently truncating mission-critical state!
+    let pulse_refusal = open_session(
         &dep.root,
         &make_open_request(trial_id, AgentView::Pulse, 800, trial_id)?,
+    );
+    if !matches!(pulse_refusal, Err(DeploymentSessionError::Orient(_))) {
+        return Err(scenario_err(
+            trial_id,
+            "over-constrained Pulse session was not refused fail-closed",
+        ));
+    }
+
+    // 2. Constrained 1_600-token Brief budget admits mission-critical context cleanly.
+    let opened = open_session(
+        &dep.root,
+        &make_open_request(trial_id, AgentView::Brief, 1_600, trial_id)?,
     )
     .map_err(|e| scenario_err(trial_id, e))?;
     let published = prepare_handoff(
@@ -3555,7 +3669,7 @@ fn run_fault_constrained_budget_and_same_anchor_drift_trial()
         regime: HandoffTrialRegime::ConstrainedBudgetAndSameAnchorAgentDrift,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::ConstrainedBudget,
-        seed: 2026_1124_213,
+        seed: 20_261_124_213,
         started_at_ns: 1_000,
         stopped_at_ns: 2_100,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3581,14 +3695,15 @@ fn run_fault_constrained_budget_and_same_anchor_drift_trial()
             storage_operations: 6,
             network_bytes: 0,
             model_calls: 0,
-            tokens: (journal_bytes / 4).min(800).max(1),
+            tokens: (journal_bytes / 4).min(1_600).max(1),
             accelerator_millis: 0.0,
             energy_millijoules: 16.0,
             privacy_exposure: 0.0,
             operator_attention_seconds: 1.0,
         },
         censoring_or_fault_reason:
-            "same_anchor_agent_plane_drift_flagged_under_constrained_800_token_budget".to_owned(),
+            "pulse_overflow_refused_and_same_anchor_drift_flagged_under_constrained_brief_budget"
+                .to_owned(),
         trial_digest: String::new(),
     }))
 }
@@ -3652,7 +3767,7 @@ fn run_fault_bit_identical_cross_root_replay_trial()
         regime: HandoffTrialRegime::ConstrainedBudgetAndSameAnchorAgentDrift,
         warm_state: HandoffWarmState::WarmCommittedDeployment,
         pressure_tier: HandoffPressureTier::FaultDriftInjection,
-        seed: 2026_1124_214,
+        seed: 20_261_124_214,
         started_at_ns: 1_000,
         stopped_at_ns: 2_400,
         expected_disposition: HandoffTrialDisposition::FaultOrDriftContained,
@@ -3698,13 +3813,22 @@ pub fn run_reference_slo_agent_handoff_001_campaign(
 ) -> Result<SloAgentHandoff001QualificationManifest, SloAgentHandoffError> {
     let mut trials = Vec::with_capacity(24);
 
-    // 10 Nominal trials across cold unchanged views, warm multi-commit drift, active case drift,
-    // and runtime-clock-bound handoffs.
-    trials.push(run_nominal_unchanged_view_trial(1, AgentView::Pulse)?);
-    trials.push(run_nominal_unchanged_view_trial(2, AgentView::Brief)?);
+    // 10 Nominal trials across cold unchanged session views, warm multi-commit drift, active case
+    // drift, and runtime-clock-bound handoffs.
+    trials.push(run_nominal_unchanged_view_trial(
+        1,
+        AgentView::Brief,
+        1_600,
+    )?);
+    trials.push(run_nominal_unchanged_view_trial(
+        2,
+        AgentView::Brief,
+        8_192,
+    )?);
     trials.push(run_nominal_unchanged_view_trial(
         3,
         AgentView::EpistemicMap,
+        100_000,
     )?);
     trials.push(run_nominal_multi_commit_drift_trial(4, 1)?);
     trials.push(run_nominal_multi_commit_drift_trial(5, 2)?);

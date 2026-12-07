@@ -1897,11 +1897,12 @@ impl OracleSubscriberModel {
             return SubscriberDeliveryOutcome::SkippedAwaitingKeyframe;
         }
         let used: u64 = self.queued.iter().map(|(_, b, _)| *b).sum();
-        if pressure == ResourcePressure::Elevated && !is_keyframe {
-            if used + byte_len > (self.max_bytes * 3) / 4 {
-                self.state = SubscriberState::ResyncRequired;
-                return SubscriberDeliveryOutcome::DroppedPressure;
-            }
+        if pressure == ResourcePressure::Elevated
+            && !is_keyframe
+            && used + byte_len > (self.max_bytes * 3) / 4
+        {
+            self.state = SubscriberState::ResyncRequired;
+            return SubscriberDeliveryOutcome::DroppedPressure;
         }
         if !is_keyframe {
             if self.queued.len() >= self.max_frames || used + byte_len > self.max_bytes {

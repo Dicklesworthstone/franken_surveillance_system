@@ -122,6 +122,8 @@ impl HashBuf {
     fn push_f64(&mut self, v: f64) {
         let bits = if v == 0.0 {
             0.0_f64.to_bits()
+        } else if v.is_nan() {
+            f64::NAN.to_bits()
         } else {
             v.to_bits()
         };
@@ -582,6 +584,24 @@ impl Gate115ExpectedScope {
             runtime_format_generation: spec.runtime_format_generation,
         }
     }
+
+    /// Compute the deterministic SHA-256 digest of this expected gate scope fence.
+    #[must_use]
+    pub fn scope_digest(&self) -> String {
+        let mut h = HashBuf::new("slo-agent-obligation-001/expected_scope");
+        h.push_str(&self.fixture_id);
+        h.push_str(&self.runtime_profile);
+        h.push_str(&self.schedule_corpus_id);
+        h.push_str(&self.source_closure_digest);
+        h.push_str(&self.toolchain_digest);
+        h.push_str(&self.lockfile_digest);
+        h.push_str(&self.slos_registry_digest);
+        h.push_str(&self.cost_registry_digest);
+        h.push_u64(self.policy_generation);
+        h.push_u64(self.config_generation);
+        h.push_u64(self.runtime_format_generation);
+        h.finish()
+    }
 }
 
 /// Complete immutable raw record for one `SLO-AGENT-OBLIGATION-001` trial.
@@ -841,13 +861,13 @@ pub fn compute_slo_agent_obligation_statistics(
             if t.disposition.is_nominal_compliant()
                 && t.disposition == t.expected_disposition
                 && semantically_clean
+                && t.first_useful_answer_verified
                 && t.started_tasks_and_effects > 0
             {
                 nominal_compliant += 1;
             }
         } else {
             fault_total += 1;
-            covered_regimes.insert(t.regime);
             if t.disposition == t.expected_disposition
                 && semantically_clean
                 && t.started_tasks_and_effects > 0
@@ -858,6 +878,7 @@ pub fn compute_slo_agent_obligation_statistics(
                 )
             {
                 fault_contained += 1;
+                covered_regimes.insert(t.regime);
             }
         }
     }
@@ -1200,12 +1221,46 @@ pub fn verify_gate_115(
             "raw_trials_exceeds_max_ceiling".to_owned(),
         ));
     }
+    if manifest.fixture.min_nominal_trials < MIN_NOMINAL_OBLIGATION_TRIALS {
+        rejections.push(Gate115Rejection::MetadataMismatch(
+            "min_nominal_trials_below_normative_floor".to_owned(),
+        ));
+    }
     if !manifest.fixture.min_wilson_lcb_95.is_finite()
         || manifest.fixture.min_wilson_lcb_95 < 0.70
         || manifest.fixture.min_wilson_lcb_95 > 1.0
     {
         rejections.push(Gate115Rejection::MetadataMismatch(
             "min_wilson_lcb_95_out_of_normative_bounds".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.fixture_id.as_str(),
+        manifest.fixture.runtime_profile.as_str(),
+        manifest.fixture.schedule_corpus_id.as_str(),
+        manifest.fixture.start_stop_events.as_str(),
+        manifest.fixture.clock_source.as_str(),
+        manifest.statistical_method.as_str(),
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        rejections.push(Gate115Rejection::MetadataMismatch(
+            "empty_fixture_or_method_metadata".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.source_closure_digest.as_str(),
+        manifest.fixture.toolchain_digest.as_str(),
+        manifest.fixture.lockfile_digest.as_str(),
+        manifest.fixture.slos_registry_digest.as_str(),
+        manifest.fixture.cost_registry_digest.as_str(),
+    ]
+    .iter()
+    .any(|d| !is_valid_sha256_prefixed(d))
+    {
+        rejections.push(Gate115Rejection::MetadataMismatch(
+            "invalid_closure_digest".to_owned(),
         ));
     }
 
@@ -1230,7 +1285,12 @@ pub fn verify_gate_115(
                 .to_owned(),
         ));
     }
-    if manifest.claim_scope_caveats.is_empty() {
+    if manifest.claim_scope_caveats.is_empty()
+        || manifest
+            .claim_scope_caveats
+            .iter()
+            .any(|c| c.trim().is_empty())
+    {
         rejections.push(Gate115Rejection::UnqualifiedScopeOverclaim(
             "claim_scope_caveats must be non-empty".to_owned(),
         ));
@@ -1311,6 +1371,11 @@ pub fn verify_gate_115(
     }
     let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() {
+            rejections.push(Gate115Rejection::MetadataMismatch(
+                "empty_trial_id".to_owned(),
+            ));
+        }
         if !seen_trial_ids.insert(t.trial_id.as_str()) {
             rejections.push(Gate115Rejection::MetadataMismatch(format!(
                 "duplicate_trial_id:{}",
@@ -1435,6 +1500,17 @@ pub fn verify_gate_115(
         )));
     }
 
+    // Aggregate COST-AGENT-PLAN-001 accounting sanity (nonzero local bytes/storage/tokens; zero privacy leak).
+    if recomputed.cost_vector.bytes == 0
+        || recomputed.cost_vector.storage_operations == 0
+        || recomputed.cost_vector.tokens == 0
+        || recomputed.cost_vector.privacy_exposure > 0.0
+    {
+        rejections.push(Gate115Rejection::MetadataMismatch(
+            "aggregate_cost_vector_violates_cost_agent_plan_001_bounds".to_owned(),
+        ));
+    }
+
     // Denominator & statistical floor checks.
     let required_samples = manifest
         .fixture
@@ -1480,6 +1556,7 @@ pub fn verify_gate_115(
     vh.push_str(status.as_str());
     vh.push_str(&manifest.manifest_digest);
     vh.push_str(&recomputed.statistics_digest);
+    vh.push_str(&expected_scope.scope_digest());
     vh.push_u64(now_ns);
     vh.push_u64(rejections.len() as u64);
     for rej in &rejections {
@@ -1682,7 +1759,7 @@ fn run_nominal_durable_task_trial(
     delegated: bool,
 ) -> Result<ObligationTrialRecord, SloAgentObligationError> {
     let trial_id = format!("nominal_durable_task_{idx:02}");
-    let seed = 2026_1123_000 + idx as u64;
+    let seed = 20_261_123_000 + idx as u64;
     let mut ledger = DurableTaskLedger::new(InMemoryTaskJournal::new())
         .map_err(|e| scenario_err(&trial_id, e))?;
 
@@ -1901,7 +1978,7 @@ fn run_nominal_effect_coordinator_trial(
     idx: usize,
 ) -> Result<ObligationTrialRecord, SloAgentObligationError> {
     let trial_id = format!("nominal_effect_coordinator_{idx:02}");
-    let seed = 2026_1123_100 + idx as u64;
+    let seed = 20_261_123_100 + idx as u64;
     let op_str = format!("op:eff-nom-{idx:02}");
     let (mut auth, mut tree) = make_effect_authority(
         &trial_id,
@@ -2023,7 +2100,7 @@ fn run_nominal_effect_coordinator_trial(
         disposition: ObligationTrialDisposition::OwnedTerminalVerified,
         started_tasks_and_effects: 2,
         owned_tasks_and_effects: 2,
-        terminal_or_reconciled_obligations: qproof.total_obligations as u64,
+        terminal_or_reconciled_obligations: qproof.total_obligations,
         delegated_obligations: 0,
         explicit_indeterminate_with_note: 0,
         leaked_or_orphaned_obligations: leaked,
@@ -2132,7 +2209,7 @@ fn run_cooperative_cancel_task_trial() -> Result<ObligationTrialRecord, SloAgent
         regime: ObligationTrialRegime::CooperativeCancellationDrain,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_201,
+        seed: 20_261_123_201,
         started_at_ns: 1_000,
         stopped_at_ns: 1_500,
         expected_disposition: ObligationTrialDisposition::CancelledDrainedZeroLeak,
@@ -2255,14 +2332,14 @@ fn run_cooperative_cancel_effect_trial() -> Result<ObligationTrialRecord, SloAge
         regime: ObligationTrialRegime::CooperativeCancellationDrain,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_202,
+        seed: 20_261_123_202,
         started_at_ns: 1_200,
         stopped_at_ns: 1_600,
         expected_disposition: ObligationTrialDisposition::CancelledDrainedZeroLeak,
         disposition: ObligationTrialDisposition::CancelledDrainedZeroLeak,
         started_tasks_and_effects: 2,
         owned_tasks_and_effects: 2,
-        terminal_or_reconciled_obligations: qproof.total_obligations as u64,
+        terminal_or_reconciled_obligations: qproof.total_obligations,
         delegated_obligations: 0,
         explicit_indeterminate_with_note: 0,
         leaked_or_orphaned_obligations: leaked,
@@ -2387,7 +2464,7 @@ fn run_non_cooperative_drain_task_trial() -> Result<ObligationTrialRecord, SloAg
         regime: ObligationTrialRegime::NonCooperativeDrainIndeterminate,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_203,
+        seed: 20_261_123_203,
         started_at_ns: 1_000,
         stopped_at_ns: 2_200,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -2550,7 +2627,7 @@ fn run_non_cooperative_effect_inv006_trial()
         regime: ObligationTrialRegime::NonCooperativeDrainIndeterminate,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_204,
+        seed: 20_261_123_204,
         started_at_ns: 1_200,
         stopped_at_ns: 1_600,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -2678,7 +2755,7 @@ fn run_crash_restart_effectful_trial() -> Result<ObligationTrialRecord, SloAgent
         regime: ObligationTrialRegime::CrashRestartRecovery,
         warm_state: ObligationWarmState::WarmReopenedRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_205,
+        seed: 20_261_123_205,
         started_at_ns: 1_000,
         stopped_at_ns: 2_300,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -2802,7 +2879,7 @@ fn run_crash_restart_readonly_trial() -> Result<ObligationTrialRecord, SloAgentO
         regime: ObligationTrialRegime::CrashRestartRecovery,
         warm_state: ObligationWarmState::WarmReopenedRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_206,
+        seed: 20_261_123_206,
         started_at_ns: 1_000,
         stopped_at_ns: 2_300,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -2920,7 +2997,7 @@ fn run_lost_ack_no_silent_resend_trial() -> Result<ObligationTrialRecord, SloAge
         regime: ObligationTrialRegime::LostAckAndAmbiguousWritePoison,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_207,
+        seed: 20_261_123_207,
         started_at_ns: 1_000,
         stopped_at_ns: 1_600,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -3046,7 +3123,7 @@ fn run_ambiguous_write_poison_recovery_trial()
         regime: ObligationTrialRegime::LostAckAndAmbiguousWritePoison,
         warm_state: ObligationWarmState::WarmReopenedRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_208,
+        seed: 20_261_123_208,
         started_at_ns: 1_000,
         stopped_at_ns: 2_200,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -3171,7 +3248,7 @@ fn run_panic_quarantine_task_trial() -> Result<ObligationTrialRecord, SloAgentOb
         regime: ObligationTrialRegime::PanicQuarantineAndContainment,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_209,
+        seed: 20_261_123_209,
         started_at_ns: 1_000,
         stopped_at_ns: 1_500,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -3243,9 +3320,14 @@ fn run_panic_unwind_region_containment_trial()
                 started_at: TimestampNs(1_100),
             },
             |cx| {
-                cx.register_obligation(ob, TimestampNs(1_150))
-                    .expect("register obligation");
-                panic!("simulated worker panic before resolution");
+                if cx.register_obligation(ob, TimestampNs(1_150)).is_ok() {
+                    std::panic::resume_unwind(Box::new("simulated worker panic before resolution"));
+                }
+                TaskCompletion {
+                    output: (),
+                    outcome: TaskOutcome::Success,
+                    completed_at: TimestampNs(1_160),
+                }
             },
         );
     }));
@@ -3308,7 +3390,7 @@ fn run_panic_unwind_region_containment_trial()
         regime: ObligationTrialRegime::PanicQuarantineAndContainment,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_210,
+        seed: 20_261_123_210,
         started_at_ns: 1_100,
         stopped_at_ns: 1_400,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -3453,7 +3535,7 @@ fn run_ownership_rollback_immutability_trial()
         regime: ObligationTrialRegime::OwnershipRollbackAndPressureFaults,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::FaultScheduleInjection,
-        seed: 2026_1123_211,
+        seed: 20_261_123_211,
         started_at_ns: 1_000,
         stopped_at_ns: 1_500,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,
@@ -3639,7 +3721,7 @@ fn run_budget_and_output_ceiling_pressure_trial()
         regime: ObligationTrialRegime::OwnershipRollbackAndPressureFaults,
         warm_state: ObligationWarmState::ColdEmptyRuntime,
         pressure_tier: ObligationPressureTier::ConstrainedBudget,
-        seed: 2026_1123_212,
+        seed: 20_261_123_212,
         started_at_ns: 1_000,
         stopped_at_ns: 1_550,
         expected_disposition: ObligationTrialDisposition::FaultContainedReconciled,

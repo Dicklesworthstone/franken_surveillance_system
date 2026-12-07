@@ -7,7 +7,7 @@ use std::path::Path;
 
 use fss_reference::slo_agent_handoff_001::{
     Gate115HandoffExpectedScope, Gate115HandoffRejection, HandoffGateFixtureSpec,
-    HandoffTrialDisposition, HandoffTrialRegime, MIN_NOMINAL_HANDOFF_TRIALS,
+    HandoffTrialDisposition, HandoffTrialRegime, HandoffWarmState, MIN_NOMINAL_HANDOFF_TRIALS,
     REQUIRED_HANDOFF_FAULT_REGIMES, SLO_AGENT_HANDOFF_001_BEAD_ID, SLO_AGENT_HANDOFF_001_COST_ID,
     SLO_AGENT_HANDOFF_001_GATE_ID, SLO_AGENT_HANDOFF_001_ID,
     SLO_AGENT_HANDOFF_001_MEASUREMENT_SURFACE, SLO_AGENT_HANDOFF_001_TARGET_STATEMENT,
@@ -66,6 +66,11 @@ fn slo_agent_handoff_001_registry_provenance_matches_normative_files() -> TestRe
     assert!(domains_md.contains("SCHEMA-DOMAIN-SLO-AGENT-HANDOFF-001-MANIFEST-001"));
     assert!(domains_md.contains("SCHEMA-DOMAIN-GATE-115-SLO-AGENT-HANDOFF-001-VERDICT-001"));
 
+    // Fail-closed Wilson helper bounds: impossible successes > total or total == 0 MUST return 0.0.
+    assert_eq!(handoff_wilson_lower_bound_95(0, 0), 0.0);
+    assert_eq!(handoff_wilson_lower_bound_95(11, 10), 0.0);
+    assert!(handoff_wilson_lower_bound_95(10, 10) > 0.72);
+
     let slos_digest = hash_repo_file("registries/SLOS.md")?;
     let cost_digest = hash_repo_file("architecture/operation_cost_registry.toml")?;
     let summary = format!(
@@ -103,6 +108,8 @@ fn slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_
     // Exact counts and zero-prerequisite / exact-drift-classification invariants.
     assert_eq!(run1.raw_trials.len(), 24);
     assert_eq!(run1.statistics.nominal_total_trials, 10);
+    assert_eq!(run1.statistics.nominal_cold_trials, 3);
+    assert_eq!(run1.statistics.nominal_warm_trials, 7);
     assert_eq!(run1.statistics.nominal_compliant_trials, 10);
     assert_eq!(run1.statistics.fault_total_trials, 14);
     assert_eq!(run1.statistics.fault_contained_trials, 14);
@@ -542,11 +549,11 @@ fn gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overcl
     ));
 
     // 22. Malformed/forged proof_root_digest refused.
-    let mut bad_proof = base.raw_trials;
+    let mut bad_proof = base.raw_trials.clone();
     bad_proof[0].proof_root_digest = "not-a-sha256".to_owned();
     bad_proof[0].trial_digest = bad_proof[0].compute_digest();
     let m22 = SloAgentHandoff001QualificationManifest::seal(
-        spec,
+        spec.clone(),
         bad_proof,
         SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
     )?;
@@ -556,8 +563,134 @@ fn gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overcl
         |r| matches!(r, Gate115HandoffRejection::MetadataMismatch(k) if k.starts_with("invalid_proof_root_digest:"))
     ));
 
+    // 23. Weakened min_nominal_trials (< MIN_NOMINAL_HANDOFF_TRIALS) explicitly refused.
+    let mut weak_min = spec.clone();
+    weak_min.min_nominal_trials = MIN_NOMINAL_HANDOFF_TRIALS - 1;
+    let weak_scope = Gate115HandoffExpectedScope::from_fixture(&weak_min);
+    let m23 = SloAgentHandoff001QualificationManifest::seal(
+        weak_min,
+        base.raw_trials.clone(),
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v23 = verify_gate_115_handoff(&m23, &weak_scope, VERIFY_NOW_NS);
+    assert!(!v23.is_qualified());
+    assert!(
+        v23.rejections
+            .contains(&Gate115HandoffRejection::MetadataMismatch(
+                "min_nominal_trials_below_normative_floor".to_owned()
+            ))
+    );
+
+    // 24. Invalid COST-HANDOFF-001 (nonzero privacy_exposure / model_calls / network_bytes) refused.
+    let mut bad_cost = base.raw_trials.clone();
+    bad_cost[0].cost_vector.privacy_exposure = 0.25;
+    bad_cost[0].cost_vector.model_calls = 1;
+    bad_cost[0].trial_digest = bad_cost[0].compute_digest();
+    let m24 = SloAgentHandoff001QualificationManifest::seal(
+        spec.clone(),
+        bad_cost,
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v24 = verify_gate_115_handoff(&m24, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v24.is_qualified());
+    assert!(
+        v24.rejections
+            .iter()
+            .any(|r| matches!(r, Gate115HandoffRejection::InvalidCostVector(_)))
+    );
+
+    // 25. Nominal trial missing first_useful_answer_verified cannot pass nominal compliance.
+    let mut no_first = base.raw_trials.clone();
+    no_first[0].first_useful_answer_verified = false;
+    no_first[0].trial_digest = no_first[0].compute_digest();
+    let m25 = SloAgentHandoff001QualificationManifest::seal(
+        spec.clone(),
+        no_first,
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v25 = verify_gate_115_handoff(&m25, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v25.is_qualified());
+    assert_eq!(v25.recomputed_statistics.nominal_compliant_trials, 9);
+    assert!(
+        v25.rejections
+            .contains(&Gate115HandoffRejection::WilsonLowerBoundBelowFloor)
+    );
+
+    // 26. Malformed closure digest refused even when expected_scope matches the malformed value.
+    let mut bad_closure = spec.clone();
+    bad_closure.source_closure_digest = "not-a-sha256".to_owned();
+    let bad_closure_scope = Gate115HandoffExpectedScope::from_fixture(&bad_closure);
+    let m26 = SloAgentHandoff001QualificationManifest::seal(
+        bad_closure,
+        base.raw_trials.clone(),
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v26 = verify_gate_115_handoff(&m26, &bad_closure_scope, VERIFY_NOW_NS);
+    assert!(!v26.is_qualified());
+    assert!(
+        v26.rejections
+            .contains(&Gate115HandoffRejection::MetadataMismatch(
+                "invalid_closure_digest".to_owned()
+            ))
+    );
+
+    // 27. Missing cold nominal deployment slice refused (warm-only nominal trials cannot pass).
+    let mut warm_only = base.raw_trials.clone();
+    for t in &mut warm_only {
+        if t.regime.is_nominal() {
+            t.warm_state = HandoffWarmState::WarmCommittedDeployment;
+            t.trial_digest = t.compute_digest();
+        }
+    }
+    let m27 = SloAgentHandoff001QualificationManifest::seal(
+        spec.clone(),
+        warm_only,
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v27 = verify_gate_115_handoff(&m27, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v27.is_qualified());
+    assert!(
+        v27.rejections
+            .iter()
+            .any(|r| matches!(r, Gate115HandoffRejection::InsufficientSamples { .. }))
+    );
+
+    // 28. Uncontained fault trials NEVER populate covered_fault_regimes, and verdict_digest binds expected_scope.
+    let mut all_fork_fail = base.raw_trials.clone();
+    for t in &mut all_fork_fail {
+        if t.regime == HandoffTrialRegime::ForkedDeploymentAndForeignLineageRefusal {
+            t.disposition = HandoffTrialDisposition::ContainmentViolation;
+            t.trial_digest = t.compute_digest();
+        }
+    }
+    let m28 = SloAgentHandoff001QualificationManifest::seal(
+        spec,
+        all_fork_fail,
+        SloAgentHandoff001PublicStatus::QualifiedScopedDriftMatrix,
+    )?;
+    let v28 = verify_gate_115_handoff(&m28, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v28.is_qualified());
+    assert!(
+        !v28.recomputed_statistics
+            .covered_fault_regimes
+            .contains(&HandoffTrialRegime::ForkedDeploymentAndForeignLineageRefusal)
+    );
+    assert!(
+        v28.rejections
+            .contains(&Gate115HandoffRejection::MissingRequiredFaultRegime(
+                HandoffTrialRegime::ForkedDeploymentAndForeignLineageRefusal
+            ))
+    );
+    let mut alt_scope_a = expected_scope.clone();
+    alt_scope_a.source_closure_digest = sha256_handoff_prefixed_hex(b"scope-a");
+    let mut alt_scope_b = expected_scope;
+    alt_scope_b.source_closure_digest = sha256_handoff_prefixed_hex(b"scope-b");
+    let va = verify_gate_115_handoff(&base, &alt_scope_a, VERIFY_NOW_NS);
+    let vb = verify_gate_115_handoff(&base, &alt_scope_b, VERIFY_NOW_NS);
+    assert_ne!(va.verdict_digest, vb.verdict_digest);
+
     let summary = format!(
-        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":22}}",
+        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":28}}",
         SLO_AGENT_HANDOFF_001_BEAD_ID, SLO_AGENT_HANDOFF_001_ID, SLO_AGENT_HANDOFF_001_GATE_ID,
     );
     emit_caplog(

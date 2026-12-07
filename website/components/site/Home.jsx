@@ -78,7 +78,8 @@ export default function Home() {
   const heroTake = { start: summary.start, zone: summary.zone, cameras: summary.cameras.map(({ id, name }) => ({ id, name })) };
   return (
     <>
-      <TopBar />
+      {/* On a phone the dock would sit over the hero's readout and buttons, so it waits until the buttons have gone by. */}
+      <TopBar dockWaits />
       <RevealController />
       <main id="top" data-take-digest={renderDigest}>
         <section className="hero" data-outside aria-labelledby="hero-title">
@@ -96,7 +97,7 @@ export default function Home() {
               model of your property. It records what it saw, says what it could not see, and gives an AI agent a bounded
               place to watch and act. No vendor cloud.
             </p>
-            <div className="hero__actions rise" style={{ "--delay": "210ms" }}>
+            <div className="hero__actions rise" style={{ "--delay": "210ms" }} data-dock-after>
               <a className="button button--lamp" href="#console">
                 Watch one minute at 02:14 <ArrowDown aria-hidden="true" />
               </a>

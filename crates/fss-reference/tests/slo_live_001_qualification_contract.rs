@@ -304,8 +304,8 @@ fn slo_live_001_never_drops_nominal_failures_and_excludes_vendor_cloud_relay() -
     let scope = Gate020ExpectedScope::from_fixture(&spec);
     let mut manifest = run_reference_slo_live_001_campaign(spec)?;
 
-    // Statistical primitive unit checks.
-    assert!(wilson_lower_bound_95(60, 60) > 0.94);
+    // Statistical primitive unit checks (exact 60/60 two-sided 95% Wilson LCB is ~0.9398).
+    assert!(wilson_lower_bound_95(60, 60) > 0.93);
     assert_eq!(wilson_lower_bound_95(0, 0), 0.0);
     let small: Vec<f64> = (1..=30).map(|v| v as f64).collect();
     assert!(

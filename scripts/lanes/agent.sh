@@ -13,7 +13,14 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test context_metadata_identity_contract \
   --test context_expansion_metadata_contract \
   --test context_expansion_binding_contract \
+  --test slo_agent_accretion_001_qualification_contract \
   --test slo_agent_compression_001_qualification_contract \
+  --test slo_agent_decision_001_qualification_contract \
+  --test slo_agent_resume_001_qualification_contract \
+  --test slo_agent_robustness_001_qualification_contract \
+  --test slo_cost_001_qualification_contract \
+  --test slo_cost_002_qualification_contract \
+  --test slo_query_001_qualification_contract \
   --test semantic_hydration_contract \
   --test hydration_admission_contract \
   --test hydration_availability_contract \
@@ -24,6 +31,8 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test agent_event_hydration_contract \
   --test hydration_catalog_contract \
   --test source_hydration_contract \
+  --test slo_agent_001_qualification_contract \
+  --test slo_agent_orient_001_qualification_contract \
   --test slo_agent_follow_001_qualification_contract \
   --test slo_agent_handoff_001_qualification_contract
 "${RUN[@]}" cargo --offline test -q -p fss-runtime \
@@ -34,4 +43,6 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test agent_effect_cli_contract \
   --test agent_rehearsal_contract \
   --test event_hydration_query_cli_contract \
+  --test fss_177_mcp_request_regions_contract \
+  --test fss_179_protocol_taint_conformance \
   --test hydration_rehearsal

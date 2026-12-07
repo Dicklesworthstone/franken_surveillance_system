@@ -1519,13 +1519,15 @@ impl CrossCameraAssociator {
             }
         }
 
-        // Idempotency check.
+        // Canonical order-independent idempotency check.
+        let mut fp_nodes: Vec<&CameraTrackletNode> = req.tracklets.iter().collect();
+        fp_nodes.sort_by(|a, b| a.tracklet_id.cmp(&b.tracklet_id));
         let mut fp_enc = CanonicalEncoder::new();
         fp_enc.text(CROSS_CAMERA_ASSOC_RECEIPT_DOMAIN);
         fp_enc.text("window_fp");
         fp_enc.u64(req.idempotency_key);
-        fp_enc.u32(u32::try_from(req.tracklets.len()).unwrap_or(u32::MAX));
-        for t in req.tracklets {
+        fp_enc.u32(u32::try_from(fp_nodes.len()).unwrap_or(u32::MAX));
+        for t in &fp_nodes {
             fp_enc.text(&t.tracklet_id);
             fp_enc.digest(t.tracker_receipt_digest);
         }

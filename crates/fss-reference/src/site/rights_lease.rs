@@ -710,7 +710,10 @@ impl FootageRightsVerdictLease {
     }
 
     /// Verifies payload structure, trusted key lookup, and strict RFC 8032 Ed25519 signature.
-    pub fn verify_signature(&self, keyring: &RightsVerifyingKeyring) -> Result<(), RightsLeaseError> {
+    pub fn verify_signature(
+        &self,
+        keyring: &RightsVerifyingKeyring,
+    ) -> Result<(), RightsLeaseError> {
         let msg = self.payload.canonical_signing_bytes()?;
         let Some(pk) = keyring.get(&self.payload.signing_key_id) else {
             return Err(RightsLeaseError::UntrustedSigningKey);
@@ -1048,7 +1051,8 @@ pub fn evaluate_site_rights_admission(
 
     // Index all supplied leases, verifying structure, uniqueness, and signature.
     let mut seen_lease_ids = BTreeSet::new();
-    let mut by_key: BTreeMap<(&str, RightsUseContext), &FootageRightsVerdictLease> = BTreeMap::new();
+    let mut by_key: BTreeMap<(&str, RightsUseContext), &FootageRightsVerdictLease> =
+        BTreeMap::new();
     for lease in leases {
         lease.verify_signature(keyring).map_err(|e| (None, e))?;
         let p = &lease.payload;
@@ -1105,8 +1109,8 @@ pub fn evaluate_site_rights_admission(
             )
             .map_err(|e| (Some(idx), e))?;
             if let Some(ev_digest) = evidence_digest {
-                let bound = bind_evidence_object(&binding, ev_digest)
-                    .map_err(|e| (Some(idx), e))?;
+                let bound =
+                    bind_evidence_object(&binding, ev_digest).map_err(|e| (Some(idx), e))?;
                 bound_evidence.push(bound);
             }
             admitted_grants.push(binding);

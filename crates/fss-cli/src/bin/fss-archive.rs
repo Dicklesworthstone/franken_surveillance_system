@@ -15,6 +15,8 @@ mod pins;
 mod recipes;
 #[path = "fss-archive/replay.rs"]
 mod replay;
+#[path = "fss-archive/restore_matrix.rs"]
+mod restore_matrix;
 #[path = "fss-archive/upload.rs"]
 mod upload;
 #[path = "fss-archive/work.rs"]
@@ -34,6 +36,9 @@ fn main() -> ExitCode {
     if replay::handles(&args) {
         return replay::dispatch(&args);
     }
+    if restore_matrix::handles(&args) {
+        return restore_matrix::dispatch(&args);
+    }
     if pins::handles(&args) {
         return pins::dispatch(&args);
     }
@@ -45,7 +50,7 @@ fn main() -> ExitCode {
     } else {
         match parse_archive_args(&args) {
             Ok(None) => Ok(format!(
-                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 work::HELP,
                 pins::HELP,
                 recipes::HELP,
@@ -53,7 +58,8 @@ fn main() -> ExitCode {
                 hevc_author::HELP,
                 upload::HELP,
                 replay::HELP,
-                replay::TIME_HELP
+                replay::TIME_HELP,
+                restore_matrix::HELP
             )),
             Ok(Some(options)) => execute_archive(&options),
             Err(error) => Err(error),

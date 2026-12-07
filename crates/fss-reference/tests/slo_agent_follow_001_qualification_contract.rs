@@ -6,14 +6,14 @@ use std::fs;
 use std::path::Path;
 
 use fss_reference::slo_agent_follow_001::{
-    FollowGateFixtureSpec, FollowTrialDisposition, FollowTrialRegime, Gate115FollowExpectedScope,
-    Gate115FollowRejection, MIN_NOMINAL_FOLLOW_TRIALS, REQUIRED_FOLLOW_FAULT_REGIMES,
-    SLO_AGENT_FOLLOW_001_BEAD_ID, SLO_AGENT_FOLLOW_001_COST_ID, SLO_AGENT_FOLLOW_001_GATE_ID,
-    SLO_AGENT_FOLLOW_001_ID, SLO_AGENT_FOLLOW_001_MEASUREMENT_SURFACE,
-    SLO_AGENT_FOLLOW_001_TARGET_P95_MS, SLO_AGENT_FOLLOW_001_TARGET_STATEMENT,
-    SloAgentFollow001PublicStatus, SloAgentFollow001QualificationManifest,
-    compute_slo_agent_follow_statistics, follow_binomial_p95_ucb_95_ms,
-    follow_nearest_rank_percentile_ms, follow_wilson_lower_bound_95,
+    FollowGateFixtureSpec, FollowTrialDisposition, FollowTrialRegime, FollowWarmState,
+    Gate115FollowExpectedScope, Gate115FollowRejection, MIN_NOMINAL_FOLLOW_TRIALS,
+    REQUIRED_FOLLOW_FAULT_REGIMES, SLO_AGENT_FOLLOW_001_BEAD_ID, SLO_AGENT_FOLLOW_001_COST_ID,
+    SLO_AGENT_FOLLOW_001_GATE_ID, SLO_AGENT_FOLLOW_001_ID,
+    SLO_AGENT_FOLLOW_001_MEASUREMENT_SURFACE, SLO_AGENT_FOLLOW_001_TARGET_P95_MS,
+    SLO_AGENT_FOLLOW_001_TARGET_STATEMENT, SloAgentFollow001PublicStatus,
+    SloAgentFollow001QualificationManifest, compute_slo_agent_follow_statistics,
+    follow_binomial_p95_ucb_95_ms, follow_nearest_rank_percentile_ms, follow_wilson_lower_bound_95,
     run_reference_slo_agent_follow_001_campaign, sha256_follow_prefixed_hex,
     verify_gate_115_follow,
 };
@@ -67,9 +67,27 @@ fn slo_agent_follow_001_registry_provenance_matches_normative_files() -> TestRes
     assert!(domains_md.contains("SCHEMA-DOMAIN-SLO-AGENT-FOLLOW-001-MANIFEST-001"));
     assert!(domains_md.contains("SCHEMA-DOMAIN-GATE-115-SLO-AGENT-FOLLOW-001-VERDICT-001"));
 
-    // Verify statistical helper edge cases (n < 59 -> +inf fail-closed; nearest-rank exact).
+    // Verify exact statistical helper edge cases across small and large n (no IEEE-754 underflow!).
     assert!(follow_binomial_p95_ucb_95_ms(&[10.0; 58]).is_infinite());
-    assert!(follow_binomial_p95_ucb_95_ms(&[10.0; 60]).is_finite());
+    assert_eq!(
+        follow_binomial_p95_ucb_95_ms(&(1..=59).map(|x| x as f64).collect::<Vec<_>>()),
+        59.0
+    );
+    assert_eq!(
+        follow_binomial_p95_ucb_95_ms(&(1..=60).map(|x| x as f64).collect::<Vec<_>>()),
+        60.0
+    );
+    assert_eq!(
+        follow_binomial_p95_ucb_95_ms(&(1..=100).map(|x| x as f64).collect::<Vec<_>>()),
+        99.0
+    );
+    // At n = 300, naive forward 0.05^300 underflows to 0.0; exact reverse upper-tail selects order stat 292.
+    assert_eq!(
+        follow_binomial_p95_ucb_95_ms(&(1..=300).map(|x| x as f64).collect::<Vec<_>>()),
+        292.0
+    );
+    assert_eq!(follow_wilson_lower_bound_95(0, 0), 0.0);
+    assert_eq!(follow_wilson_lower_bound_95(61, 60), 0.0);
     assert_eq!(
         follow_nearest_rank_percentile_ms(&[10.0, 20.0, 30.0, 40.0, 50.0], 0.95),
         50.0
@@ -545,12 +563,12 @@ fn gate_115_follow_rejects_all_22_latency_coalescing_capture_tamper_expiry_and_o
     );
 
     // 22. Malformed proof_root_digest and nonzero COST-FOLLOW-001 privacy leakage refused.
-    let mut bad_proof = base.raw_trials;
+    let mut bad_proof = base.raw_trials.clone();
     bad_proof[0].proof_root_digest = "not-a-sha256".to_owned();
     bad_proof[0].cost_vector.privacy_exposure = 0.5;
     bad_proof[0].trial_digest = bad_proof[0].compute_digest();
     let m22 = SloAgentFollow001QualificationManifest::seal(
-        spec,
+        spec.clone(),
         bad_proof,
         SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
     )?;
@@ -565,8 +583,111 @@ fn gate_115_follow_rejects_all_22_latency_coalescing_capture_tamper_expiry_and_o
             .any(|r| matches!(r, Gate115FollowRejection::InvalidCostVector(_)))
     );
 
+    // 23. Weakened min_nominal_trials (< 60) explicitly refused.
+    let mut weak_min = spec.clone();
+    weak_min.min_nominal_trials = MIN_NOMINAL_FOLLOW_TRIALS - 1;
+    let weak_scope = Gate115FollowExpectedScope::from_fixture(&weak_min);
+    let m23 = SloAgentFollow001QualificationManifest::seal(
+        weak_min,
+        base.raw_trials.clone(),
+        SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
+    )?;
+    let v23 = verify_gate_115_follow(&m23, &weak_scope, VERIFY_NOW_NS);
+    assert!(!v23.is_qualified());
+    assert!(
+        v23.rejections
+            .contains(&Gate115FollowRejection::MetadataMismatch(
+                "min_nominal_trials_below_normative_floor".to_owned()
+            ))
+    );
+
+    // 24. Nominal trial with first_useful_answer_verified = false counts as failed (+inf UCB!).
+    let mut no_first = base.raw_trials.clone();
+    no_first[0].first_useful_answer_verified = false;
+    no_first[0].trial_digest = no_first[0].compute_digest();
+    let m24 = SloAgentFollow001QualificationManifest::seal(
+        spec.clone(),
+        no_first,
+        SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
+    )?;
+    let v24 = verify_gate_115_follow(&m24, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v24.is_qualified());
+    assert_eq!(v24.recomputed_statistics.nominal_failed_trials, 1);
+    assert!(
+        v24.recomputed_statistics
+            .p95_delivery_ucb_95_ms
+            .is_infinite()
+    );
+
+    // 25. Warm-state / regime mismatch (NominalCold labeled WarmActiveSubscription) refused.
+    let mut bad_warm = base.raw_trials.clone();
+    bad_warm[0].warm_state = FollowWarmState::WarmActiveSubscription;
+    bad_warm[0].trial_digest = bad_warm[0].compute_digest();
+    let m25 = SloAgentFollow001QualificationManifest::seal(
+        spec.clone(),
+        bad_warm,
+        SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
+    )?;
+    let v25 = verify_gate_115_follow(&m25, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v25.is_qualified());
+    assert!(v25.rejections.iter().any(
+        |r| matches!(r, Gate115FollowRejection::MetadataMismatch(k) if k.starts_with("warm_state_regime_mismatch:"))
+    ));
+
+    // 26. Malformed closure digest refused even when expected_scope matches the malformed string.
+    let mut bad_closure = spec.clone();
+    bad_closure.source_closure_digest = "not-a-sha256".to_owned();
+    let bad_closure_scope = Gate115FollowExpectedScope::from_fixture(&bad_closure);
+    let m26 = SloAgentFollow001QualificationManifest::seal(
+        bad_closure,
+        base.raw_trials.clone(),
+        SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
+    )?;
+    let v26 = verify_gate_115_follow(&m26, &bad_closure_scope, VERIFY_NOW_NS);
+    assert!(!v26.is_qualified());
+    assert!(
+        v26.rejections
+            .contains(&Gate115FollowRejection::MetadataMismatch(
+                "invalid_closure_digest".to_owned()
+            ))
+    );
+
+    // 27. Uncontained fault trials NEVER claim regime coverage, and verdict_digest binds expected_scope.
+    let mut all_cov_fail = base.raw_trials.clone();
+    for t in &mut all_cov_fail {
+        if t.regime == FollowTrialRegime::CoverageLossNonCoalesced {
+            t.disposition = FollowTrialDisposition::ContainmentViolation;
+            t.trial_digest = t.compute_digest();
+        }
+    }
+    let m27 = SloAgentFollow001QualificationManifest::seal(
+        spec,
+        all_cov_fail,
+        SloAgentFollow001PublicStatus::QualifiedScopedLocalFollow,
+    )?;
+    let v27 = verify_gate_115_follow(&m27, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v27.is_qualified());
+    assert!(
+        !v27.recomputed_statistics
+            .covered_fault_regimes
+            .contains(&FollowTrialRegime::CoverageLossNonCoalesced)
+    );
+    assert!(
+        v27.rejections
+            .contains(&Gate115FollowRejection::MissingRequiredFaultRegime(
+                FollowTrialRegime::CoverageLossNonCoalesced
+            ))
+    );
+    let mut alt_scope_a = expected_scope.clone();
+    alt_scope_a.source_closure_digest = sha256_follow_prefixed_hex(b"scope-a");
+    let mut alt_scope_b = expected_scope;
+    alt_scope_b.source_closure_digest = sha256_follow_prefixed_hex(b"scope-b");
+    let va = verify_gate_115_follow(&base, &alt_scope_a, VERIFY_NOW_NS);
+    let vb = verify_gate_115_follow(&base, &alt_scope_b, VERIFY_NOW_NS);
+    assert_ne!(va.verdict_digest, vb.verdict_digest);
+
     let summary = format!(
-        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":22}}",
+        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":27}}",
         SLO_AGENT_FOLLOW_001_BEAD_ID, SLO_AGENT_FOLLOW_001_ID, SLO_AGENT_FOLLOW_001_GATE_ID,
     );
     emit_caplog(

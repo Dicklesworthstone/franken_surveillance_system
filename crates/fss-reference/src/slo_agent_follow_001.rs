@@ -173,7 +173,9 @@ pub fn follow_nearest_rank_percentile_ms(samples: &[f64], percentile: f64) -> f6
 
 /// Exact nonparametric binomial 95% upper confidence bound for the 95th percentile.
 ///
-/// Returns the smallest order statistic `k` (1-indexed) with `P(Binomial(n, 0.95) <= k - 1) >= 0.95`.
+/// Returns the smallest order statistic `k` (1-indexed) with `P(Binomial(n, 0.95) <= k - 1) >= 0.95`
+/// (equivalently `P(Binomial(n, 0.95) >= k) <= 0.05`). Computes via reverse upper-tail recursion
+/// starting from `P(X = n) = 0.95^n` so IEEE-754 underflow cannot occur even for large `n`.
 /// For `n < 59`, no finite order statistic achieves 95% coverage, so this returns `f64::INFINITY`
 /// (fail-closed!).
 #[must_use]
@@ -187,18 +189,22 @@ pub fn follow_binomial_p95_ucb_95_ms(samples: &[f64]) -> f64 {
 
     let p = 0.95_f64;
     let q = 0.05_f64;
-    let mut term = q.powi(n as i32);
-    let mut cdf = term;
-    for k in 1..=n {
-        if cdf >= 0.95 {
-            return sorted[k - 1];
-        }
-        if k < n {
-            term *= ((n - k + 1) as f64 / (k as f64)) * (p / q);
-            cdf += term;
+    let mut pmf = p.powi(n as i32);
+    let mut upper_tail = pmf;
+    if upper_tail > 0.05 {
+        return f64::INFINITY;
+    }
+    let mut best_k = n;
+    for j in (2..=n).rev() {
+        pmf *= (j as f64 / (n - j + 1) as f64) * (q / p);
+        upper_tail += pmf;
+        if upper_tail <= 0.05 {
+            best_k = j - 1;
+        } else {
+            break;
         }
     }
-    sorted[n - 1]
+    sorted[best_k - 1]
 }
 
 /// Exact Wilson score 95% lower confidence bound for `successes / total`.
@@ -714,6 +720,24 @@ impl Gate115FollowExpectedScope {
             follow_protocol_generation: spec.follow_protocol_generation,
         }
     }
+
+    /// Compute the deterministic SHA-256 digest of this expected gate scope fence.
+    #[must_use]
+    pub fn scope_digest(&self) -> String {
+        let mut h = HashBuf::new("slo-agent-follow-001/expected_scope");
+        h.push_str(&self.fixture_id);
+        h.push_str(&self.runtime_profile);
+        h.push_str(&self.follow_corpus_id);
+        h.push_str(&self.source_closure_digest);
+        h.push_str(&self.toolchain_digest);
+        h.push_str(&self.lockfile_digest);
+        h.push_str(&self.slos_registry_digest);
+        h.push_str(&self.cost_registry_digest);
+        h.push_u64(self.policy_generation);
+        h.push_u64(self.config_generation);
+        h.push_u64(self.follow_protocol_generation);
+        h.finish()
+    }
 }
 
 /// Complete immutable raw record for one `SLO-AGENT-FOLLOW-001` trial.
@@ -1031,6 +1055,7 @@ pub fn compute_slo_agent_follow_statistics(
             if t.disposition == FollowTrialDisposition::NominalDelivered
                 && t.disposition == t.expected_disposition
                 && semantically_clean
+                && t.first_useful_answer_verified
             {
                 let ms = t.delivery_latency_ms.unwrap_or(f64::INFINITY);
                 if ms.is_finite() && ms >= 0.0 {
@@ -1047,7 +1072,6 @@ pub fn compute_slo_agent_follow_statistics(
             }
         } else {
             fault_total += 1;
-            covered_regimes.insert(t.regime);
             if t.disposition == t.expected_disposition
                 && semantically_clean
                 && matches!(
@@ -1056,6 +1080,7 @@ pub fn compute_slo_agent_follow_statistics(
                 )
             {
                 fault_contained += 1;
+                covered_regimes.insert(t.regime);
             }
         }
     }
@@ -1417,12 +1442,46 @@ pub fn verify_gate_115_follow(
             "raw_trials_exceeds_max_ceiling".to_owned(),
         ));
     }
+    if manifest.fixture.min_nominal_trials < MIN_NOMINAL_FOLLOW_TRIALS {
+        rejections.push(Gate115FollowRejection::MetadataMismatch(
+            "min_nominal_trials_below_normative_floor".to_owned(),
+        ));
+    }
     if !manifest.fixture.min_wilson_lcb_95.is_finite()
         || manifest.fixture.min_wilson_lcb_95 < 0.90
         || manifest.fixture.min_wilson_lcb_95 > 1.0
     {
         rejections.push(Gate115FollowRejection::MetadataMismatch(
             "min_wilson_lcb_95_out_of_normative_bounds".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.fixture_id.as_str(),
+        manifest.fixture.runtime_profile.as_str(),
+        manifest.fixture.follow_corpus_id.as_str(),
+        manifest.fixture.start_stop_events.as_str(),
+        manifest.fixture.clock_source.as_str(),
+        manifest.statistical_method.as_str(),
+    ]
+    .iter()
+    .any(|s| s.trim().is_empty())
+    {
+        rejections.push(Gate115FollowRejection::MetadataMismatch(
+            "empty_fixture_or_method_metadata".to_owned(),
+        ));
+    }
+    if [
+        manifest.fixture.source_closure_digest.as_str(),
+        manifest.fixture.toolchain_digest.as_str(),
+        manifest.fixture.lockfile_digest.as_str(),
+        manifest.fixture.slos_registry_digest.as_str(),
+        manifest.fixture.cost_registry_digest.as_str(),
+    ]
+    .iter()
+    .any(|d| !is_valid_sha256_prefixed(d))
+    {
+        rejections.push(Gate115FollowRejection::MetadataMismatch(
+            "invalid_closure_digest".to_owned(),
         ));
     }
 
@@ -1449,7 +1508,12 @@ pub fn verify_gate_115_follow(
                 .to_owned(),
         ));
     }
-    if manifest.claim_scope_caveats.is_empty() {
+    if manifest.claim_scope_caveats.is_empty()
+        || manifest
+            .claim_scope_caveats
+            .iter()
+            .any(|c| c.trim().is_empty())
+    {
         rejections.push(Gate115FollowRejection::UnqualifiedScopeOverclaim(
             "claim_scope_caveats must be non-empty".to_owned(),
         ));
@@ -1530,9 +1594,24 @@ pub fn verify_gate_115_follow(
     }
     let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() {
+            rejections.push(Gate115FollowRejection::MetadataMismatch(
+                "empty_trial_id".to_owned(),
+            ));
+        }
         if !seen_trial_ids.insert(t.trial_id.as_str()) {
             rejections.push(Gate115FollowRejection::MetadataMismatch(format!(
                 "duplicate_trial_id:{}",
+                t.trial_id
+            )));
+        }
+        if (t.regime == FollowTrialRegime::NominalCold
+            && t.warm_state != FollowWarmState::ColdFreshSubscription)
+            || (t.regime == FollowTrialRegime::NominalWarm
+                && t.warm_state != FollowWarmState::WarmActiveSubscription)
+        {
+            rejections.push(Gate115FollowRejection::MetadataMismatch(format!(
+                "warm_state_regime_mismatch:{}",
                 t.trial_id
             )));
         }
@@ -1721,6 +1800,7 @@ pub fn verify_gate_115_follow(
     vh.push_str(status.as_str());
     vh.push_str(&manifest.manifest_digest);
     vh.push_str(&recomputed.statistics_digest);
+    vh.push_str(&expected_scope.scope_digest());
     vh.push_u64(now_ns);
     vh.push_u64(rejections.len() as u64);
     for rej in &rejections {
@@ -2000,7 +2080,7 @@ fn run_nominal_cold_session_follow_trial(
             ),
             principal: principal.clone(),
             view,
-            token_budget: 2_048,
+            token_budget: 100_000,
         },
     )
     .map_err(|e| scenario_err(&trial_id, e))?;
@@ -2084,7 +2164,7 @@ fn run_nominal_cold_session_follow_trial(
         regime: FollowTrialRegime::NominalCold,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::Nominal,
-        seed: 2026_1124_500 + idx as u64,
+        seed: 20_261_124_500 + idx as u64,
         started_at_ns: 1_000,
         stopped_at_ns: 1_000 + (latency_ms * 1_000_000.0) as u64,
         expected_disposition: FollowTrialDisposition::NominalDelivered,
@@ -2144,10 +2224,9 @@ fn run_nominal_cold_paginated_follow_trial(
     let mut continuation: Option<String> = None;
     let mut pages = 0usize;
     let mut collected_items = 0usize;
-    let mut last_page_digest = ContentDigest::sha256(b"empty");
     let mut protected_worlds = 0_u64;
     let mut total_expected_items = 0usize;
-    loop {
+    let last_page_digest = loop {
         let follow = follow_deployment(
             &history,
             &since,
@@ -2160,24 +2239,25 @@ fn run_nominal_cold_paginated_follow_trial(
         )
         .map_err(|e| scenario_err(&trial_id, e))?;
         pages += 1;
-        total_expected_items = follow.items.len();
+        total_expected_items = total_expected_items.max(follow.items.len());
         collected_items += follow.page_items.len();
-        last_page_digest = follow.page.page_digest;
-        protected_worlds = follow
-            .result
-            .capsule()
-            .frame
-            .world_envelope
-            .adversarial_residuals
-            .len() as u64;
+        protected_worlds = protected_worlds.max(
+            follow
+                .result
+                .capsule()
+                .frame
+                .world_envelope
+                .adversarial_residuals
+                .len() as u64,
+        );
         match follow.page.next_cursor {
             Some(next) => continuation = Some(next.token().to_owned()),
-            None => break,
+            None => break follow.page.page_digest,
         }
         if pages > 64 {
             return Err(scenario_err(&trial_id, "pagination loop exceeded bound"));
         }
-    }
+    };
     let wall_us = wall_start.elapsed().as_micros() as u64;
     let auth_after = dep.authority_digests(&trial_id)?;
     let auth_mut = u64::from(auth_before != auth_after);
@@ -2196,7 +2276,7 @@ fn run_nominal_cold_paginated_follow_trial(
         regime: FollowTrialRegime::NominalCold,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::Nominal,
-        seed: 2026_1124_520 + idx as u64,
+        seed: 20_261_124_520 + idx as u64,
         started_at_ns: 1_000,
         stopped_at_ns: 1_000 + (latency_ms * 1_000_000.0) as u64,
         expected_disposition: FollowTrialDisposition::NominalDelivered,
@@ -2253,7 +2333,7 @@ fn run_nominal_warm_subscription_stream(
                 .to_owned(),
             principal: principal.clone(),
             view,
-            token_budget: 4_096,
+            token_budget: 100_000,
         },
     )
     .map_err(|e| scenario_err(setup_id, e))?;
@@ -2332,7 +2412,7 @@ fn run_nominal_warm_subscription_stream(
             regime: FollowTrialRegime::NominalWarm,
             warm_state: FollowWarmState::WarmActiveSubscription,
             pressure_tier: FollowPressureTier::Nominal,
-            seed: 2026_1124_600 + step as u64,
+            seed: 20_261_124_600 + step as u64,
             started_at_ns: (step as u64) * 10_000,
             stopped_at_ns: (step as u64) * 10_000 + (latency_ms * 1_000_000.0) as u64,
             expected_disposition: FollowTrialDisposition::NominalDelivered,
@@ -2819,7 +2899,7 @@ fn run_fault_sealed_terminal_transition_non_coalesced()
         regime: FollowTrialRegime::TerminalTransitionNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_701,
+        seed: 20_261_124_701,
         started_at_ns: 1_000,
         stopped_at_ns: 2_500,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -2895,7 +2975,7 @@ fn run_fault_unsealed_and_spoofed_terminal_refused()
         regime: FollowTrialRegime::TerminalTransitionNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_702,
+        seed: 20_261_124_702,
         started_at_ns: 1_000,
         stopped_at_ns: 1_800,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -2989,7 +3069,7 @@ fn run_fault_coverage_loss_refuses_silence_and_coalescing()
         regime: FollowTrialRegime::CoverageLossNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_703,
+        seed: 20_261_124_703,
         started_at_ns: 1_000,
         stopped_at_ns: 2_000,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3135,7 +3215,7 @@ fn run_fault_stale_revision_and_unstored_witness_coverage_preserved()
         regime: FollowTrialRegime::CoverageLossNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_704,
+        seed: 20_261_124_704,
         started_at_ns: 1_000,
         stopped_at_ns: 2_200,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3229,7 +3309,7 @@ fn run_fault_contradiction_and_plan_invalidation_non_coalesced()
         regime: FollowTrialRegime::ContradictionAndPlanInvalidationNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_705,
+        seed: 20_261_124_705,
         started_at_ns: 1_000,
         stopped_at_ns: 1_900,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3327,7 +3407,7 @@ fn run_fault_premise_downgrade_non_coalesced_with_budget_delta()
         regime: FollowTrialRegime::ContradictionAndPlanInvalidationNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_706,
+        seed: 20_261_124_706,
         started_at_ns: 1_000,
         stopped_at_ns: 1_950,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3442,6 +3522,7 @@ fn run_fault_lost_ack_effect_uncertainty_non_coalesced()
         &follow_projection_spec(trial_id, ResourcePressure::Nominal, BTreeSet::new())?,
     )
     .map_err(|e| scenario_err(trial_id, e))?;
+    record_reference_publication(&mut h.authority, &pub1).map_err(|e| scenario_err(trial_id, e))?;
 
     // Dispatch with lost ACK -> Indeterminate effect + open obligation!
     let mut provider = ReferenceAlertProvider::with_provider_id("provider:slo-follow:indet");
@@ -3492,12 +3573,48 @@ fn run_fault_lost_ack_effect_uncertainty_non_coalesced()
         &follow_projection_spec(trial_id, ResourcePressure::Nominal, BTreeSet::new())?,
     )
     .map_err(|e| scenario_err(trial_id, e))?;
+    record_reference_publication(&mut h.authority, &pub2).map_err(|e| scenario_err(trial_id, e))?;
+
+    let sit3 = compile_reference_situation_with_operation_receipt(
+        ReferenceSituationRequest {
+            mission_id: MissionId::parse("mission:slo-follow:indet")
+                .map_err(|e| scenario_err(trial_id, e))?,
+            session_id: SessionId::parse("session:slo-follow:indet")
+                .map_err(|e| scenario_err(trial_id, e))?,
+            principal_id: PrincipalId::parse("principal:slo-follow:indet")
+                .map_err(|e| scenario_err(trial_id, e))?,
+            objective_id: "objective:slo-follow:indet".to_owned(),
+            revision: 3,
+            contract_basis: follow_test_basis(),
+            previous_anchor: None,
+            predecessor_publication: Some(pub2.publication_digest),
+            created_at: TimestampNs(1_006),
+            decision: &decision,
+            event_receipt: &receipt,
+            alert_plan: Some(&alert_plan),
+            alert_outcome: None,
+            coverage_witness: None,
+            coverage_record: None,
+            available_capabilities: BTreeSet::from(["capability:alert.commit".to_owned()]),
+        },
+        &op_receipt,
+        &h.authority,
+        &journal,
+    )
+    .map_err(|e| scenario_err(trial_id, e))?;
+    let pub3 = project_reference_situation(
+        sit3,
+        &follow_projection_spec(trial_id, ResourcePressure::Elevated, BTreeSet::new())?,
+    )
+    .map_err(|e| scenario_err(trial_id, e))?;
 
     let wall_start = Instant::now();
     let delta_indet =
         classify_reference_meaningful_delta(&pub1, &pub2).map_err(|e| scenario_err(trial_id, e))?;
+    let delta_next =
+        classify_reference_meaningful_delta(&pub2, &pub3).map_err(|e| scenario_err(trial_id, e))?;
     let coalesce = delta_indet.coalesce(
-        &delta_indet,
+        &delta_next,
         "delta:indet-coal",
         "cont:indet-coal",
         ContentDigest::sha256(b"indet-coal"),
@@ -3524,7 +3641,7 @@ fn run_fault_lost_ack_effect_uncertainty_non_coalesced()
         regime: FollowTrialRegime::EffectUncertaintyAndObligationNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_707,
+        seed: 20_261_124_707,
         started_at_ns: 1_000,
         stopped_at_ns: 2_400,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3607,7 +3724,7 @@ fn run_fault_obligation_removal_never_fabricates_terminal()
         regime: FollowTrialRegime::EffectUncertaintyAndObligationNonCoalesced,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_708,
+        seed: 20_261_124_708,
         started_at_ns: 1_000,
         stopped_at_ns: 1_850,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3662,7 +3779,7 @@ fn run_fault_durable_subscription_replay_wrong_ack_and_cancel()
                 .to_owned(),
             principal: principal.clone(),
             view: AgentView::Brief,
-            token_budget: 2_048,
+            token_budget: 100_000,
         },
     )
     .map_err(|e| scenario_err(trial_id, e))?;
@@ -3764,7 +3881,7 @@ fn run_fault_durable_subscription_replay_wrong_ack_and_cancel()
         regime: FollowTrialRegime::DurableSubscriptionAckAndWaitFaults,
         warm_state: FollowWarmState::WarmActiveSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_709,
+        seed: 20_261_124_709,
         started_at_ns: 1_000,
         stopped_at_ns: 2_600,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3870,7 +3987,7 @@ fn run_fault_bounded_wait_clock_regression_deadline_and_cancel()
         regime: FollowTrialRegime::DurableSubscriptionAckAndWaitFaults,
         warm_state: FollowWarmState::ColdFreshSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_710,
+        seed: 20_261_124_710,
         started_at_ns: 1_000,
         stopped_at_ns: 2_300,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -3977,7 +4094,7 @@ fn run_fault_cursor_tamper_anchor_refusal_and_semantic_drift()
             objective: "Ensure agent-journal mutation forces explicit resnapshot.".to_owned(),
             principal: principal.clone(),
             view: AgentView::Brief,
-            token_budget: 2_048,
+            token_budget: 100_000,
         },
     )
     .map_err(|e| scenario_err(trial_id, e))?;
@@ -4007,28 +4124,41 @@ fn run_fault_cursor_tamper_anchor_refusal_and_semantic_drift()
                 case_id: "case:follow-drift".to_owned(),
                 question: "Did semantic scope change?".to_owned(),
                 decision_informed: "Require explicit follow resnapshot.".to_owned(),
-                hypotheses: vec![CaseHypothesis {
-                    hypothesis_id: "hyp:drift".to_owned(),
-                    description: "Agent journal advanced.".to_owned(),
-                    epistemic_state: KnowledgeState::Known,
-                    predictions: vec!["follow_session refuses stale scope".to_owned()],
-                    evidence: Vec::new(),
-                    contradictions: Vec::new(),
-                }],
+                hypotheses: vec![
+                    CaseHypothesis {
+                        hypothesis_id: "hyp:drift".to_owned(),
+                        description: "Agent journal advanced.".to_owned(),
+                        epistemic_state: KnowledgeState::Unknown,
+                        predictions: vec!["follow_session refuses stale scope".to_owned()],
+                        evidence: Vec::new(),
+                        contradictions: Vec::new(),
+                    },
+                    CaseHypothesis {
+                        hypothesis_id: "hyp:steady".to_owned(),
+                        description: "Agent journal remained unchanged.".to_owned(),
+                        epistemic_state: KnowledgeState::Unknown,
+                        predictions: vec!["follow_session continues cleanly".to_owned()],
+                        evidence: Vec::new(),
+                        contradictions: Vec::new(),
+                    },
+                ],
                 knowns: vec![KnownStatement {
                     statement_id: "stmt:known".to_owned(),
                     text: "Subscription was registered prior to case open.".to_owned(),
                     epistemic_state: KnowledgeState::Known,
-                    basis: vec!["fss://proof/sub-open".to_owned()],
+                    basis: vec!["proof:sub-open".to_owned()],
                 }],
                 unknowns: Vec::new(),
                 discriminators: vec![CaseDiscriminator {
                     discriminator_id: "disc:drift".to_owned(),
                     description: "Compare semantic_history digest.".to_owned(),
-                    separates: vec!["hyp:drift".to_owned()],
-                    expected_outcomes: vec!["ChangedDelivery returned".to_owned()],
+                    separates: vec!["hyp:drift".to_owned(), "hyp:steady".to_owned()],
+                    expected_outcomes: vec![
+                        "ChangedDelivery returned".to_owned(),
+                        "delivery accepted without drift".to_owned(),
+                    ],
                 }],
-                probes: vec!["fss://probe/check-drift".to_owned()],
+                probes: vec!["probe:check-drift".to_owned()],
                 stop_rules: vec!["stop on refusal".to_owned()],
                 deadline: CaseDeadline::After(3_600_000_000_000),
             })),
@@ -4071,7 +4201,7 @@ fn run_fault_cursor_tamper_anchor_refusal_and_semantic_drift()
         regime: FollowTrialRegime::CursorTamperAnchorForkAndPressureAdversarial,
         warm_state: FollowWarmState::WarmActiveSubscription,
         pressure_tier: FollowPressureTier::FaultAdversarialInjection,
-        seed: 2026_1124_711,
+        seed: 20_261_124_711,
         started_at_ns: 1_000,
         stopped_at_ns: 2_800,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -4163,7 +4293,7 @@ fn run_fault_constrained_pressure_refuses_silence_and_preserves_worlds()
         regime: FollowTrialRegime::CursorTamperAnchorForkAndPressureAdversarial,
         warm_state: FollowWarmState::WarmActiveSubscription,
         pressure_tier: FollowPressureTier::ConstrainedPressure,
-        seed: 2026_1124_712,
+        seed: 20_261_124_712,
         started_at_ns: 1_000,
         stopped_at_ns: 1_850,
         expected_disposition: FollowTrialDisposition::FaultOrInvariantContained,
@@ -4213,14 +4343,12 @@ pub fn run_reference_slo_agent_follow_001_campaign(
 ) -> Result<SloAgentFollow001QualificationManifest, SloAgentFollowError> {
     let mut trials = Vec::with_capacity(72);
 
-    // 10 cold durable follow_session + explicit ACK trials (alternating Pulse / Brief).
+    // 10 cold durable follow_session + explicit ACK trials (Brief view fits session mission record).
     for idx in 1..=10usize {
-        let view = if idx % 2 == 1 {
-            AgentView::Pulse
-        } else {
-            AgentView::Brief
-        };
-        trials.push(run_nominal_cold_session_follow_trial(idx, view)?);
+        trials.push(run_nominal_cold_session_follow_trial(
+            idx,
+            AgentView::Brief,
+        )?);
     }
     // 10 cold paginated read-only follow_deployment continuation drain trials.
     for idx in 11..=20usize {

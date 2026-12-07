@@ -25,7 +25,7 @@ pub enum OnvifMetadataReceiveError {
         /// Exact transport reason; no untrusted bytes or text are printed.
         cause: ReorderError,
         /// Both derivative layers were retired; source custody remains the owner's.
-        retired: OnvifMetadataReceiveCancellation,
+        retired: Box<OnvifMetadataReceiveCancellation>,
     },
 }
 impl fmt::Display for OnvifMetadataReceiveError {
@@ -194,11 +194,12 @@ impl OnvifMetadataReceiver {
         let transport = match self.reorder.ingest_received(key, wire, received_ns, now_ns) {
             Ok(value) => value,
             Err(cause @ ReorderError::Packet(_)) => {
-                let retired = self.invalidate(OnvifMetadataDiscardReason::InvalidPacket);
+                let retired = Box::new(self.invalidate(OnvifMetadataDiscardReason::InvalidPacket));
                 return Err(OnvifMetadataReceiveError::Invalidated { cause, retired });
             }
             Err(cause @ ReorderError::ConflictingDuplicate) => {
-                let retired = self.invalidate(OnvifMetadataDiscardReason::ConflictingPacket);
+                let retired =
+                    Box::new(self.invalidate(OnvifMetadataDiscardReason::ConflictingPacket));
                 return Err(OnvifMetadataReceiveError::Invalidated { cause, retired });
             }
             Err(error) => return Err(OnvifMetadataReceiveError::Transport(error)),

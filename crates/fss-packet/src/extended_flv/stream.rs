@@ -603,14 +603,14 @@ impl Framer {
             if tag.kind() == 18 {
                 name_probe_charge(work_remaining, tag.payload().len())?;
                 let claim = super::metadata::parse(tag).map_err(NameProbeError::Metadata)?;
-                if claim.event() == expected_event {
-                    if let Some(name) = claim.stream_name() {
-                        return Ok(if name == expected_name {
-                            NameProbe::Matched { tag_index: index }
-                        } else {
-                            NameProbe::Mismatched { tag_index: index }
-                        });
-                    }
+                if claim.event() == expected_event
+                    && let Some(name) = claim.stream_name()
+                {
+                    return Ok(if name == expected_name {
+                        NameProbe::Matched { tag_index: index }
+                    } else {
+                        NameProbe::Mismatched { tag_index: index }
+                    });
                 }
             }
             position += tag.wire_bytes().len();

@@ -26,10 +26,13 @@ export const CHAPTERS = [
       "Cheap cameras disagree about the time and each sees one angle. Their streams go onto one record first. Then every sighting goes onto one model of the property, where a person is counted once.",
     sections: [
       ["inputs", "Five makers, five clocks"],
+      ["doorstep-clocks", "Two clocks at the doorstep"],
       ["survey-marks", "Line up the survey marks"],
       ["shutter-blur", "Expose a moving ball for longer"],
       ["three-surfaces", "One pass on three surfaces"],
       ["fusion", "One person, counted once"],
+      ["stereo-ellipse", "See the uncertainty around a point"],
+      ["bounce-strobes", "Freeze a bounce into six poses"],
     ],
   },
   {

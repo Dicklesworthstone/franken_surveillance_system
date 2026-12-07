@@ -153,7 +153,9 @@ fn serve_replay(
                 // A poll miss can arrive as a raw EAGAIN on macOS; keep waiting until the deadline.
                 thread::sleep(Duration::from_millis(2));
             }
-            Err(error) => return Err(format!("fixture accepted no connection in 10s: {error}").into()),
+            Err(error) => {
+                return Err(format!("fixture accepted no connection in 10s: {error}").into());
+            }
         }
     };
     // macOS inherits O_NONBLOCK from a non-blocking listener onto the accepted peer.
@@ -382,7 +384,11 @@ fn verify_saved_receipt(
     // approval is admitted. Keep that approval while reading native scope/bounds.
     let preview = preview
         .object()
-        .and_then(|fields| fields.get("capture").or_else(|| fields.get("native_capture")))
+        .and_then(|fields| {
+            fields
+                .get("capture")
+                .or_else(|| fields.get("native_capture"))
+        })
         .unwrap_or(preview);
     let accepted = detail(rows, "replay_accepted")?;
     assert_eq!(

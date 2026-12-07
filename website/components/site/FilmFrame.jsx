@@ -49,9 +49,11 @@ export default function FilmFrame({ camera, t, caption }) {
   return (
     <figure className="frame" ref={box}>
       <span className="frame__picture" style={{ "--shape": `${camera.width} / ${camera.height}` }}>
+        {/* Until the film is fetched, its bytes checked and this moment found, the slot says which
+            it is waiting on, as the console's slots do. Black could pass for a dark picture. */}
         {camera.video && !shown && !failure && !decodingFailed && (
           <span className="frame__waiting data" aria-hidden="true">
-            Verifying frame...
+            {!near ? "Not loaded yet" : source ? "Finding this moment" : "Fetching and checking this film"}
           </span>
         )}
         {camera.video ? (

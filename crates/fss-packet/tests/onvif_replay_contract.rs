@@ -27,8 +27,8 @@ fn parse(bytes: &[u8]) -> Result<ReplayHeaderExtension, Error> {
     .ok_or(Error::Length)
 }
 
-fn observed(seconds: u32, fraction: u32) -> ReplayHeaderExtension {
-    parse(&extension(seconds, fraction, 0, 7)).expect("fixed valid fixture")
+fn observed(seconds: u32, fraction: u32) -> Result<ReplayHeaderExtension, Error> {
+    parse(&extension(seconds, fraction, 0, 7))
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn absent_header_is_not_repaired_from_payload_timestamp_marker_or_ssrc() -> Test
 
 #[test]
 fn play_correlation_checks_only_low_bits_and_exposes_the_256_sequence_ambiguity() -> Test {
-    let value = observed(UNIX_EPOCH_NTP_SECONDS, 0);
+    let value = observed(UNIX_EPOCH_NTP_SECONDS, 0)?;
     value.correlate_play(7)?;
     value.correlate_play(263)?;
     value.correlate_play(0xFFFF_FF07)?;
@@ -220,7 +220,7 @@ fn utc_conversion_preserves_exact_whole_half_and_binary_fractional_seconds() -> 
         (0x0080_0000, 1_953_125),
     ] {
         assert_eq!(
-            observed(UNIX_EPOCH_NTP_SECONDS + 12, fraction).utc_for_era(0)?,
+            observed(UNIX_EPOCH_NTP_SECONDS + 12, fraction)?.utc_for_era(0)?,
             RecordedUtcInterval {
                 earliest_ns: 12_000_000_000 + nanos,
                 latest_ns: 12_000_000_000 + nanos,
@@ -240,7 +240,7 @@ fn sub_nanosecond_fractions_round_outward_including_the_next_second() -> Test {
         (u32::MAX, 999_999_999, 1_000_000_000),
     ] {
         assert_eq!(
-            observed(UNIX_EPOCH_NTP_SECONDS, fraction).utc_for_era(0)?,
+            observed(UNIX_EPOCH_NTP_SECONDS, fraction)?.utc_for_era(0)?,
             RecordedUtcInterval {
                 earliest_ns,
                 latest_ns,
@@ -252,7 +252,7 @@ fn sub_nanosecond_fractions_round_outward_including_the_next_second() -> Test {
 
 #[test]
 fn explicit_era_changes_numeric_time_without_using_a_replay_or_host_clock_hint() -> Test {
-    let value = observed(UNIX_EPOCH_NTP_SECONDS, 1);
+    let value = observed(UNIX_EPOCH_NTP_SECONDS, 1)?;
     let era_zero = value.utc_for_era(0)?;
     let era_one = value.utc_for_era(1)?;
     assert_eq!(era_zero.earliest_ns, 0);
@@ -272,14 +272,14 @@ fn explicit_era_changes_numeric_time_without_using_a_replay_or_host_clock_hint()
 
 #[test]
 fn era_rollover_requires_explicit_bases_and_never_turns_zero_into_a_valid_date() -> Test {
-    let before = observed(u32::MAX, u32::MAX).utc_for_era(0)?;
-    let after = observed(0, 1).utc_for_era(1)?;
+    let before = observed(u32::MAX, u32::MAX)?.utc_for_era(0)?;
+    let after = observed(0, 1)?.utc_for_era(1)?;
     assert_eq!(before.earliest_ns, 2_085_978_495_999_999_999);
     assert_eq!(before.latest_ns, 2_085_978_496_000_000_000);
     assert_eq!(after.earliest_ns, 2_085_978_496_000_000_000);
     assert_eq!(after.latest_ns, 2_085_978_496_000_000_001);
-    assert_eq!(observed(0, 1).utc_for_era(0), Err(Error::UtcRange));
-    assert_eq!(observed(0, 0).utc_for_era(1), Err(Error::UnknownTimestamp));
+    assert_eq!(observed(0, 1)?.utc_for_era(0), Err(Error::UtcRange));
+    assert_eq!(observed(0, 0)?.utc_for_era(1), Err(Error::UnknownTimestamp));
     Ok(())
 }
 
@@ -299,11 +299,11 @@ fn unknown_time_preserves_flags_and_correlation_without_creating_epoch_evidence(
 #[test]
 fn unsupported_utc_and_maximum_era_values_refuse_without_overflow_or_clamping() -> Test {
     assert_eq!(
-        observed(UNIX_EPOCH_NTP_SECONDS - 1, u32::MAX).utc_for_era(0),
+        observed(UNIX_EPOCH_NTP_SECONDS - 1, u32::MAX)?.utc_for_era(0),
         Err(Error::UtcRange)
     );
     assert_eq!(
-        observed(u32::MAX, u32::MAX).utc_for_era(u32::MAX),
+        observed(u32::MAX, u32::MAX)?.utc_for_era(u32::MAX),
         Err(Error::UtcRange)
     );
 
@@ -312,7 +312,7 @@ fn unsupported_utc_and_maximum_era_values_refuse_without_overflow_or_clamping() 
     let seconds = last_ntp_second as u32;
     assert_eq!(era, 59);
     assert_eq!(
-        observed(seconds, 0).utc_for_era(era)?,
+        observed(seconds, 0)?.utc_for_era(era)?,
         RecordedUtcInterval {
             earliest_ns: 253_402_300_799_000_000_000,
             latest_ns: 253_402_300_799_000_000_000,
@@ -321,11 +321,11 @@ fn unsupported_utc_and_maximum_era_values_refuse_without_overflow_or_clamping() 
     // The final fraction rounds its upper endpoint into year 10000. This
     // bounded profile refuses instead of clipping away that uncertainty.
     assert_eq!(
-        observed(seconds, u32::MAX).utc_for_era(era),
+        observed(seconds, u32::MAX)?.utc_for_era(era),
         Err(Error::UtcRange)
     );
     assert_eq!(
-        observed(seconds + 1, 0).utc_for_era(era),
+        observed(seconds + 1, 0)?.utc_for_era(era),
         Err(Error::UtcRange)
     );
     assert_eq!(MAX_RECORDED_UTC_NS, 253_402_300_799_999_999_999);
@@ -353,7 +353,7 @@ fn integer_interval_encloses_the_exact_rational_value_without_float_or_wrap() ->
     let scale = 1_i128 << 32;
     for era in [0_u32, 1, 2, 58] {
         for fraction in fractions {
-            let value = observed(UNIX_EPOCH_NTP_SECONDS, fraction);
+            let value = observed(UNIX_EPOCH_NTP_SECONDS, fraction)?;
             let result = value.utc_for_era(era)?;
             let exact_numerator = i128::from(era) * scale * 1_000_000_000 * scale
                 + i128::from(fraction) * 1_000_000_000;

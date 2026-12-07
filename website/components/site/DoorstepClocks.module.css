@@ -1,0 +1,373 @@
+.exhibit {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.inner {
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.inner > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stepBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.stepBar button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: rgb(11 16 24 / 0.85);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+
+.stepBar button small {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--soft);
+}
+
+.stepInside[aria-pressed="true"] {
+  border-color: rgb(110 231 183 / 0.75);
+  background: rgb(110 231 183 / 0.14);
+  color: #fff;
+}
+
+.stepOutside[aria-pressed="true"] {
+  border-color: rgb(251 146 60 / 0.8);
+  background: rgb(251 146 60 / 0.16);
+  color: #fff;
+}
+
+.sliderRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 0.84rem;
+  color: var(--soft);
+}
+
+.sliderRow input[type="range"] {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sliderRow output {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.gaugeCard,
+.camBox,
+.tableWrap {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: #06090f;
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
+.gaugeCard {
+  padding: 16px;
+}
+
+.gaugeHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+}
+
+.verdictPass,
+.verdictMiss {
+  font-family: var(--mono);
+  font-size: 0.73rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 5px 10px;
+  border-radius: 7px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.verdictPass {
+  background: rgb(110 231 183 / 0.16);
+  border: 1px solid rgb(110 231 183 / 0.55);
+  color: #a7f3d0;
+}
+
+.verdictMiss {
+  background: rgb(251 146 60 / 0.18);
+  border: 1px solid rgb(251 146 60 / 0.58);
+  color: #fed7aa;
+}
+
+.sepReadout {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.sepReadout strong {
+  color: #fff;
+}
+
+.gaugeTrack {
+  position: relative;
+  height: 22px;
+  border-radius: 8px;
+  background: #0f1724;
+  border: 1px solid var(--line);
+  margin: 18px 0 16px;
+}
+
+.gaugeFillPass,
+.gaugeFillMiss {
+  height: 100%;
+  border-radius: 7px;
+  transition: width 180ms ease;
+}
+
+.gaugeFillPass {
+  background: linear-gradient(90deg, #34d399, #6ee7b7);
+}
+
+.gaugeFillMiss {
+  background: linear-gradient(90deg, #f59e0b, #fb923c);
+}
+
+.gateLine {
+  position: absolute;
+  top: -18px;
+  bottom: -4px;
+  width: 2px;
+  background: #fff;
+}
+
+.gateLine span {
+  position: absolute;
+  top: -2px;
+  right: 6px;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: #fff;
+}
+
+.intervalGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 10px 14px;
+  margin: 0;
+}
+
+.intervalGrid div {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.intervalGrid dt {
+  font-size: 0.76rem;
+  color: var(--soft);
+  margin-bottom: 3px;
+}
+
+.intervalGrid dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.pixelStrip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.camHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.84rem;
+  color: #fff;
+}
+
+.camHead span {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: #a9f5f0;
+  overflow-wrap: anywhere;
+}
+
+.camBody {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+  align-items: center;
+}
+
+.camBody img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  image-rendering: auto;
+}
+
+.genMeta {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.genMeta dt {
+  font-size: 0.72rem;
+  color: var(--soft);
+}
+
+.genMeta dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.table th {
+  color: var(--soft);
+  font-weight: 500;
+  background: #090e17;
+}
+
+.table td {
+  color: #fff;
+}
+
+.table a {
+  color: #ffd599;
+}
+
+.activeRow {
+  background: rgb(255 180 84 / 0.1);
+}
+
+.pillPass,
+.pillMiss {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+}
+
+.pillPass {
+  background: rgb(110 231 183 / 0.16);
+  color: #a7f3d0;
+}
+
+.pillMiss {
+  background: rgb(251 146 60 / 0.18);
+  color: #fed7aa;
+}
+
+.drawer {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  font-size: 0.84rem;
+  color: var(--soft);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.drawer p,
+.drawer code,
+.drawer a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.drawer summary {
+  cursor: pointer;
+  color: #fff;
+  font-weight: 560;
+}
+
+.drawer ul {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+}
+
+.drawer li {
+  overflow-wrap: anywhere;
+}
+
+.drawer a {
+  color: #ffd599;
+}
+
+@media (max-width: 820px) {
+  .pixelStrip {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 500px) {
+  .camBody {
+    grid-template-columns: 1fr;
+  }
+}

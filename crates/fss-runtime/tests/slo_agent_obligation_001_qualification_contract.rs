@@ -555,11 +555,11 @@ fn gate_115_rejects_all_15_leak_unowned_inv006_tamper_expiry_drift_and_overclaim
     ));
 
     // 22. Malformed/forged proof_root_digest fails closed.
-    let mut bad_proof_trials = base.raw_trials;
+    let mut bad_proof_trials = base.raw_trials.clone();
     bad_proof_trials[0].proof_root_digest = "not-a-sha256-digest".to_owned();
     bad_proof_trials[0].trial_digest = bad_proof_trials[0].compute_digest();
     let m22 = SloAgentObligation001QualificationManifest::seal(
-        spec,
+        spec.clone(),
         bad_proof_trials,
         SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
     )?;
@@ -569,8 +569,104 @@ fn gate_115_rejects_all_15_leak_unowned_inv006_tamper_expiry_drift_and_overclaim
         |r| matches!(r, Gate115Rejection::MetadataMismatch(k) if k.starts_with("invalid_proof_root_digest:"))
     ));
 
+    // 23. Weakened min_nominal_trials (< MIN_NOMINAL_OBLIGATION_TRIALS) fails closed even if matched by expected_scope.
+    let mut weak_min_spec = spec.clone();
+    weak_min_spec.min_nominal_trials = MIN_NOMINAL_OBLIGATION_TRIALS - 1;
+    let weak_min_scope = Gate115ExpectedScope::from_fixture(&weak_min_spec);
+    let m23 = SloAgentObligation001QualificationManifest::seal(
+        weak_min_spec,
+        base.raw_trials.clone(),
+        SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
+    )?;
+    let v23 = verify_gate_115(&m23, &weak_min_scope, VERIFY_NOW_NS);
+    assert!(!v23.is_qualified());
+    assert!(v23.rejections.contains(&Gate115Rejection::MetadataMismatch(
+        "min_nominal_trials_below_normative_floor".to_owned()
+    )));
+
+    // 24. Nominal trial with first_useful_answer_verified = false fails closed (drops nominal_compliant).
+    let mut unverified_first = base.raw_trials.clone();
+    unverified_first[0].first_useful_answer_verified = false;
+    unverified_first[0].trial_digest = unverified_first[0].compute_digest();
+    let m24 = SloAgentObligation001QualificationManifest::seal(
+        spec.clone(),
+        unverified_first,
+        SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
+    )?;
+    let v24 = verify_gate_115(&m24, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v24.is_qualified());
+    assert_eq!(v24.recomputed_statistics.nominal_compliant_trials, 9);
+    assert!(
+        v24.rejections
+            .contains(&Gate115Rejection::WilsonLowerBoundBelowFloor)
+    );
+
+    // 25. Malformed closure digest refused even when expected_scope echoes the malformed string.
+    let mut bad_closure = spec.clone();
+    bad_closure.source_closure_digest = "not-a-sha256".to_owned();
+    let bad_closure_scope = Gate115ExpectedScope::from_fixture(&bad_closure);
+    let m25 = SloAgentObligation001QualificationManifest::seal(
+        bad_closure,
+        base.raw_trials.clone(),
+        SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
+    )?;
+    let v25 = verify_gate_115(&m25, &bad_closure_scope, VERIFY_NOW_NS);
+    assert!(!v25.is_qualified());
+    assert!(v25.rejections.contains(&Gate115Rejection::MetadataMismatch(
+        "invalid_closure_digest".to_owned()
+    )));
+
+    // 26. Nonzero privacy_exposure violates aggregate COST-AGENT-PLAN-001 bounds and fails closed.
+    let mut leaky_cost = base.raw_trials.clone();
+    leaky_cost[0].cost_vector.privacy_exposure = 0.25;
+    leaky_cost[0].trial_digest = leaky_cost[0].compute_digest();
+    let m26 = SloAgentObligation001QualificationManifest::seal(
+        spec.clone(),
+        leaky_cost,
+        SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
+    )?;
+    let v26 = verify_gate_115(&m26, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v26.is_qualified());
+    assert!(v26.rejections.contains(&Gate115Rejection::MetadataMismatch(
+        "aggregate_cost_vector_violates_cost_agent_plan_001_bounds".to_owned()
+    )));
+
+    // 27. Uncontained fault trials NEVER populate covered_fault_regimes, and verdict_digest binds expected_scope.
+    let mut all_crash_fail = base.raw_trials.clone();
+    for t in &mut all_crash_fail {
+        if t.regime == ObligationTrialRegime::CrashRestartRecovery {
+            t.disposition = ObligationTrialDisposition::ContainmentViolation;
+            t.trial_digest = t.compute_digest();
+        }
+    }
+    let m27 = SloAgentObligation001QualificationManifest::seal(
+        spec,
+        all_crash_fail,
+        SloAgentObligation001PublicStatus::QualifiedScopedRuntimeSchedules,
+    )?;
+    let v27 = verify_gate_115(&m27, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v27.is_qualified());
+    assert!(
+        !v27.recomputed_statistics
+            .covered_fault_regimes
+            .contains(&ObligationTrialRegime::CrashRestartRecovery)
+    );
+    assert!(
+        v27.rejections
+            .contains(&Gate115Rejection::MissingRequiredFaultRegime(
+                ObligationTrialRegime::CrashRestartRecovery
+            ))
+    );
+    let mut alt_scope_a = expected_scope.clone();
+    alt_scope_a.source_closure_digest = sha256_prefixed_hex(b"scope-a");
+    let mut alt_scope_b = expected_scope;
+    alt_scope_b.source_closure_digest = sha256_prefixed_hex(b"scope-b");
+    let va = verify_gate_115(&base, &alt_scope_a, VERIFY_NOW_NS);
+    let vb = verify_gate_115(&base, &alt_scope_b, VERIFY_NOW_NS);
+    assert_ne!(va.verdict_digest, vb.verdict_digest);
+
     let summary = format!(
-        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":22}}",
+        "{{\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":27}}",
         SLO_AGENT_OBLIGATION_001_BEAD_ID,
         SLO_AGENT_OBLIGATION_001_ID,
         SLO_AGENT_OBLIGATION_001_GATE_ID,

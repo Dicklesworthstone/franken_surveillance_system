@@ -306,6 +306,39 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
         EscapeGuardVerdict::RefusedUnregisteredSurface
     );
 
+    // Legitimate FSS domain vocabulary in free-text mission/note values (manual calibration drone,
+    // ONNX/VLM audit discussion, SQLite backup note, shell/eval wording) must NEVER trigger
+    // false-positive escape-hatch refusals (while structured tool/parameter names remain blocked).
+    for (idx, benign_text) in [
+        "Review manual drone calibration pass over north yard (NS-5)",
+        "Audit ONNX YOLOX-Nano calibration and keep VLM outputs advisory",
+        "Inspect SQLite receipt backup and eval metrics after shell casing check",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            inspect_live_mcp_call(
+                "session_open",
+                &["mission", "objective"],
+                &[benign_text, "verify"]
+            ),
+            Ok(AgentOperation::SessionOpen),
+            "benign FSS domain mission must not trigger false positive: {benign_text}"
+        );
+        let benign_inv = make_invocation(
+            &format!("idem:benign-domain-{idx}"),
+            "session_open",
+            Some(AgentOperation::SessionOpen),
+            BTreeMap::from([("mission".to_owned(), benign_text.to_owned())]),
+            false,
+            ts + 1 + idx as i128,
+        );
+        let (oracle_v, oracle_c) = OracleEscapeClassifier::classify(&benign_inv);
+        assert_eq!(oracle_v, EscapeGuardVerdict::Admitted);
+        assert!(oracle_c.is_empty());
+    }
+
     let audit = guard.audit(TimestampNs(ts + 50));
     verify_audit(&audit)?;
     assert_eq!(audit.admitted_count, 14);

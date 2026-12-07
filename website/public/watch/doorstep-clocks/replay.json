@@ -1,0 +1,180 @@
+{
+  "schema": "fss.website.doorstep_clocks.v1",
+  "siteId": "site:juniper-doorstep-clocks",
+  "baseCaptureNs": "1700000000000000000",
+  "captureUncertaintyNs": 1000000,
+  "timeGateNs": 500000000,
+  "distanceGateMetres": 1.0,
+  "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+  "sources": {
+    "drive": {
+      "sha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "bytes": 133911,
+      "still": "drive-frame-23.jpg",
+      "segment": 23
+    },
+    "porch": {
+      "sha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "bytes": 145631,
+      "still": "porch-frame-22.jpg",
+      "segment": 22
+    }
+  },
+  "steps": [
+    {
+      "id": "minus-250ms",
+      "label": "-250 ms (exact arrival alignment)",
+      "offsetMs": -250,
+      "driveCaptureStartNs": "1699999999750000000",
+      "porchCaptureStartNs": "1700000000000000000",
+      "driveImportFile": "drive-import-minus-250ms.txt",
+      "porchImportFile": "porch-import.txt",
+      "pairReportFile": "pair-minus-250ms.json",
+      "driveImportIdentity": "sha256:60f56b48d2d299856832c8249c122818e0c573180f4484b191d0dcf2df3b8a3b",
+      "driveImportRoot": "sha256:e7148112567bc03f196ae7b0b59b05aad0ec5c58bafbf343ab5fc4b4b0ff05a3",
+      "porchImportIdentity": "sha256:6f9b3e6ae2a8e1b2036c2c3f144dae397c20d3226dde03832d6a152b4dafb37b",
+      "porchImportRoot": "sha256:73c51220a6b1b28ddc00641c605de912db8737975d827ffe0b5a47b216f6df96",
+      "driveSourceSha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "porchSourceSha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+      "candidateCount": 1,
+      "driveEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "porchEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "driveDisposition": "shared_failure_domain",
+      "porchDisposition": "shared_failure_domain"
+    },
+    {
+      "id": "zero-ms",
+      "label": "0 ms (nominal take)",
+      "offsetMs": 0,
+      "driveCaptureStartNs": "1700000000000000000",
+      "porchCaptureStartNs": "1700000000000000000",
+      "driveImportFile": "drive-import-zero-ms.txt",
+      "porchImportFile": "porch-import.txt",
+      "pairReportFile": "pair-zero-ms.json",
+      "driveImportIdentity": "sha256:f65327a0122b2bc9c42e8262a51cdd40cdc46551b7bcde9be7060dfa365f3ab3",
+      "driveImportRoot": "sha256:d9b0bd24db8be4ede163dda5fd8c4934af61c12f9191dc20b4d1d8d8469cfdec",
+      "porchImportIdentity": "sha256:6f9b3e6ae2a8e1b2036c2c3f144dae397c20d3226dde03832d6a152b4dafb37b",
+      "porchImportRoot": "sha256:73c51220a6b1b28ddc00641c605de912db8737975d827ffe0b5a47b216f6df96",
+      "driveSourceSha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "porchSourceSha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+      "candidateCount": 1,
+      "driveEntryCaptureNs": [
+        "1700000005749000000",
+        "1700000005751000000"
+      ],
+      "porchEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "driveDisposition": "shared_failure_domain",
+      "porchDisposition": "shared_failure_domain"
+    },
+    {
+      "id": "plus-200ms",
+      "label": "+200 ms (near arrival gate edge)",
+      "offsetMs": 200,
+      "driveCaptureStartNs": "1700000000200000000",
+      "porchCaptureStartNs": "1700000000000000000",
+      "driveImportFile": "drive-import-plus-200ms.txt",
+      "porchImportFile": "porch-import.txt",
+      "pairReportFile": "pair-plus-200ms.json",
+      "driveImportIdentity": "sha256:33e6334acb9647797502c614526449c51a91b8a9e00401b1a2a8819943644a97",
+      "driveImportRoot": "sha256:1578024e5727c1834e171ab484bf9ca9f5b38f7d4b1aeedf1b8492c661f08fb0",
+      "porchImportIdentity": "sha256:6f9b3e6ae2a8e1b2036c2c3f144dae397c20d3226dde03832d6a152b4dafb37b",
+      "porchImportRoot": "sha256:73c51220a6b1b28ddc00641c605de912db8737975d827ffe0b5a47b216f6df96",
+      "driveSourceSha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "porchSourceSha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+      "candidateCount": 2,
+      "driveEntryCaptureNs": [
+        "1700000005949000000",
+        "1700000005951000000"
+      ],
+      "porchEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "driveDisposition": "shared_failure_domain",
+      "porchDisposition": "shared_failure_domain"
+    },
+    {
+      "id": "plus-250ms",
+      "label": "+250 ms (arrival 2 ms past gate)",
+      "offsetMs": 250,
+      "driveCaptureStartNs": "1700000000250000000",
+      "porchCaptureStartNs": "1700000000000000000",
+      "driveImportFile": "drive-import-plus-250ms.txt",
+      "porchImportFile": "porch-import.txt",
+      "pairReportFile": "pair-plus-250ms.json",
+      "driveImportIdentity": "sha256:8b0e487b2c468a01a1b885e865503fdf1f41589b414c620c876e58b2fe32ba8b",
+      "driveImportRoot": "sha256:493fa830b9c25097a5fc796c2fa8d2007e1804edd90447ac7f26eb9e27ada16e",
+      "porchImportIdentity": "sha256:6f9b3e6ae2a8e1b2036c2c3f144dae397c20d3226dde03832d6a152b4dafb37b",
+      "porchImportRoot": "sha256:73c51220a6b1b28ddc00641c605de912db8737975d827ffe0b5a47b216f6df96",
+      "driveSourceSha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "porchSourceSha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+      "candidateCount": 1,
+      "driveEntryCaptureNs": [
+        "1700000005999000000",
+        "1700000006001000000"
+      ],
+      "porchEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "driveDisposition": "time_gate_uncertain",
+      "porchDisposition": "time_gate_uncertain"
+    },
+    {
+      "id": "plus-1500ms",
+      "label": "+1500 ms (all pairs outside gate)",
+      "offsetMs": 1500,
+      "driveCaptureStartNs": "1700000001500000000",
+      "porchCaptureStartNs": "1700000000000000000",
+      "driveImportFile": "drive-import-plus-1500ms.txt",
+      "porchImportFile": "porch-import.txt",
+      "pairReportFile": "pair-plus-1500ms.json",
+      "driveImportIdentity": "sha256:e81304df8fc3c6c0f48edf9fb9fd7f19fb23e4a6a577d81bd7a4298cef288e8d",
+      "driveImportRoot": "sha256:40d6ec8813258126fdcf0aba9763487deba3afb593f6d5f95617784d3050befa",
+      "porchImportIdentity": "sha256:6f9b3e6ae2a8e1b2036c2c3f144dae397c20d3226dde03832d6a152b4dafb37b",
+      "porchImportRoot": "sha256:73c51220a6b1b28ddc00641c605de912db8737975d827ffe0b5a47b216f6df96",
+      "driveSourceSha256": "sha256:f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+      "porchSourceSha256": "sha256:89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+      "policyDigest": "sha256:32d6945790ed6e5e2ce1c879bb9af0614d0218ad68d521c1531eb1e3f18993d9",
+      "candidateCount": 0,
+      "driveEntryCaptureNs": [
+        "1700000007249000000",
+        "1700000007251000000"
+      ],
+      "porchEntryCaptureNs": [
+        "1700000005499000000",
+        "1700000005501000000"
+      ],
+      "driveDisposition": "no_admissible_counterpart",
+      "porchDisposition": "no_admissible_counterpart"
+    }
+  ],
+  "files": {
+    "drive-frame-23.jpg": "sha256:36d79b8eee764165e9eb91c94f171e616bc88e066dfcb892b2fcdd0fa34a59b1",
+    "drive-import-minus-250ms.txt": "sha256:85f671f329a890d3e8d5680cb8bd35bb558463d5b1bab22494d9aa50c11f56dd",
+    "drive-import-plus-1500ms.txt": "sha256:07d2190c966157130d37be975c8963d2210d372b4a33c3c898c6ae0bdfd89baa",
+    "drive-import-plus-200ms.txt": "sha256:bfcde7532bfa5ef57b86e64bc238b7ebb8740ac06b5e3c3c7151894cbffb3f6b",
+    "drive-import-plus-250ms.txt": "sha256:b4e481bb8cca8c3a62858f3f5b5d60d5d9c4df2a420f9ebcb5ac7f4ce4235f32",
+    "drive-import-zero-ms.txt": "sha256:544a1656d439bf4e1ba2d756c4bc9da3d61e3d41b988ca5c80047c6824060631",
+    "pair-minus-250ms.json": "sha256:0b8d6e203be68faaf0d4fc987152309aab486f0ac517ea40271c7bfef458a8e0",
+    "pair-plus-1500ms.json": "sha256:bdda1e01c549791d4ddf336ec77627a898c2b9bc338d29916b1bebefe14bc6cf",
+    "pair-plus-200ms.json": "sha256:88897c836dd2bb956737f17cbb944f57c74c5f59619291457e4f527f39e8695d",
+    "pair-plus-250ms.json": "sha256:78c35f621bb2b4bb9205506f1b1cab99eeb35a0d63002a1d40d31e8fc343ef61",
+    "pair-zero-ms.json": "sha256:2f552f6cc0fd2ff88f628f901e057ce295b6de83ab0459852559781998d3d9a3",
+    "porch-frame-22.jpg": "sha256:da5816363a9b1224f63e08065dbabbd368d72a85289f12aceda6f23a7de90486",
+    "porch-import.txt": "sha256:986537fd9bf02e28461343510c26ef30ec88f339425806b67c56ee34a0ce7230"
+  }
+}

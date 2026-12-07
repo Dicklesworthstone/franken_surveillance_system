@@ -3448,6 +3448,21 @@ mod tests {
             calls, 0,
             "prohibited escape hatches must never reach backend execution"
         );
+
+        // 4. Legitimate FSS domain vocabulary in mission/note values (manual calibration drone,
+        //    ONNX/VLM audit wording, SQLite/eval notes) must pass FSS-180 without false positives.
+        let benign_req = r#"{"jsonrpc":"2.0","id":970,"method":"tools/call","params":{"name":"session_open","arguments":{"mission":"Review manual drone calibration flight and ONNX model eval notes","objective":"Verify SQLite backup receipts"}}}"#;
+        let benign_resp = server
+            .handle_with(benign_req, |_| {
+                calls += 1;
+                (r#"{"ok":true}"#.to_owned(), ExitIdentity::SUCCESS)
+            })
+            .ok_or("missing response")?;
+        assert!(
+            !benign_resp.contains("ERR-MCP-ESCAPE"),
+            "benign FSS mission falsely refused: {benign_resp}"
+        );
+        assert_eq!(calls, 1, "benign FSS mission must reach backend execution");
         Ok(())
     }
 }

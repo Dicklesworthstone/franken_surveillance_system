@@ -652,7 +652,10 @@ fn vit003_approved_rtsp_probe_avc_hevc_jpeg_and_digest_auth_to_plan() -> TestRes
     let mut combined_out = Vec::new();
 
     for (codec, use_digest) in [
-        (Codec::Avc, cfg!(target_os = "linux")),
+        (
+            Codec::Avc,
+            cfg!(any(target_os = "linux", target_os = "macos")),
+        ),
         (Codec::Hevc, false),
         (Codec::Jpeg, false),
     ] {
