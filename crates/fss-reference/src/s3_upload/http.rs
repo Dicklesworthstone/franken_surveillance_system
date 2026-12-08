@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -18,9 +18,149 @@ use asupersync::{
 };
 use fss_core::{RuntimeGrant, TimestampNs};
 use fss_object::multipart::TransportCx;
+use fss_vault::OsEntropy;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{S3Clock, S3Endpoint, S3Error, S3Limits};
+use crate::notify::tls13::{Tls13Error, Tls13Stream};
+
+use super::{S3Clock, S3Endpoint, S3Error, S3Limits, S3TransportMode};
+
+/// Maximum resolved candidate socket addresses tried for one HTTPS DNS lookup.
+const MAX_RESOLVED_S3_ADDRS: usize = 8;
+
+enum S3Stream {
+    Plain(TcpStream),
+    Tls {
+        stream: Box<Tls13Stream<TcpStream>>,
+        timeout_fd: TcpStream,
+    },
+}
+
+impl S3Stream {
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(sock) => sock.set_write_timeout(timeout),
+            Self::Tls { timeout_fd, .. } => timeout_fd.set_write_timeout(timeout),
+        }
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(sock) => sock.set_read_timeout(timeout),
+            Self::Tls { timeout_fd, .. } => timeout_fd.set_read_timeout(timeout),
+        }
+    }
+}
+
+impl Read for S3Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(sock) => sock.read(buf),
+            Self::Tls { stream, .. } => stream.read_application_data(buf).map_err(|err| match err {
+                Tls13Error::Io(io_err) => io_err,
+                other => std::io::Error::other(other.to_string()),
+            }),
+        }
+    }
+}
+
+impl Write for S3Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(sock) => sock.write(buf),
+            Self::Tls { stream, .. } => {
+                stream
+                    .write_application_data(buf)
+                    .map_err(|err| match err {
+                        Tls13Error::Io(io_err) => io_err,
+                        other => std::io::Error::other(other.to_string()),
+                    })?;
+                Ok(buf.len())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(sock) => sock.flush(),
+            Self::Tls { .. } => Ok(()),
+        }
+    }
+}
+
+fn connect_s3_stream<B: Boundary>(
+    endpoint: &S3Endpoint,
+    limits: S3Limits,
+    gate: &mut Gate<'_, B>,
+) -> Result<S3Stream, S3Error> {
+    match &endpoint.transport {
+        S3TransportMode::PlaintextLocal { peer } => {
+            let timeout = gate.timeout(limits.connect_timeout_ns)?;
+            let socket = TcpStream::connect_timeout(peer, timeout).map_err(|_| S3Error::Io)?;
+            Ok(S3Stream::Plain(socket))
+        }
+        S3TransportMode::HttpsTls13 {
+            pinned_peer,
+            port,
+            sni_host,
+            trust,
+        } => {
+            let candidates: Vec<SocketAddr> = if let Some(addr) = pinned_peer {
+                vec![*addr]
+            } else {
+                let _ = gate.boundary()?;
+                let resolved: Vec<SocketAddr> = (sni_host.as_str(), *port)
+                    .to_socket_addrs()
+                    .map_err(|_| S3Error::Io)?
+                    .take(MAX_RESOLVED_S3_ADDRS)
+                    .collect();
+                if resolved.is_empty() {
+                    return Err(S3Error::Io);
+                }
+                resolved
+            };
+            let mut connected = None;
+            for addr in candidates {
+                let timeout = gate.timeout(limits.connect_timeout_ns)?;
+                if let Ok(sock) = TcpStream::connect_timeout(&addr, timeout) {
+                    connected = Some(sock);
+                    break;
+                }
+            }
+            let tcp = connected.ok_or(S3Error::Io)?;
+            let timeout_fd = tcp.try_clone().map_err(|_| S3Error::Io)?;
+            let hs_timeout = gate.timeout(limits.connect_timeout_ns)?;
+            timeout_fd
+                .set_read_timeout(Some(hs_timeout))
+                .map_err(|_| S3Error::Io)?;
+            timeout_fd
+                .set_write_timeout(Some(hs_timeout))
+                .map_err(|_| S3Error::Io)?;
+            let now = gate.boundary()?;
+            let mut entropy = OsEntropy::new();
+            let tls = Tls13Stream::connect_client_with_alpn(
+                tcp,
+                sni_host,
+                trust,
+                now,
+                &mut entropy,
+                &[b"http/1.1"],
+            )
+            .map_err(|err| match err {
+                Tls13Error::Io(_) => S3Error::Io,
+                Tls13Error::BudgetExceeded(_) => S3Error::Limit,
+                Tls13Error::Certificate(_)
+                | Tls13Error::Protocol(_)
+                | Tls13Error::PeerAlert { .. }
+                | Tls13Error::EntropyFailed => S3Error::Protocol,
+            })?;
+            Ok(S3Stream::Tls {
+                stream: Box::new(tls),
+                timeout_fd,
+            })
+        }
+    }
+}
 
 pub(super) struct Reply(pub(super) Response);
 impl Reply {
@@ -136,7 +276,7 @@ impl<B: Boundary> Gate<'_, B> {
 
     fn write(
         &mut self,
-        socket: &mut TcpStream,
+        socket: &mut S3Stream,
         mut bytes: &[u8],
         maximum: usize,
         timeout_ns: u64,
@@ -333,11 +473,10 @@ pub(super) fn exchange_with_boundary<B: Boundary>(
         deadline,
         remaining: limits.io_calls,
     };
-    let timeout = gate.timeout(limits.connect_timeout_ns)?;
-    let mut socket =
-        TcpStream::connect_timeout(&endpoint.peer, timeout).map_err(|_| S3Error::Io)?;
+    let mut socket = connect_s3_stream(endpoint, limits, &mut gate)?;
     gate.write(&mut socket, head, limits.io_bytes, limits.io_timeout_ns)?;
     gate.write(&mut socket, body, limits.io_bytes, limits.io_timeout_ns)?;
+    let _ = socket.flush();
 
     let mut codec = Http1ClientCodec::new()
         .max_headers_size(limits.header_bytes)
@@ -476,5 +615,278 @@ mod tests {
             decode_head(&mut oversized, limits),
             Err(S3Error::Limit)
         ));
+    }
+
+    struct FixedBoundary {
+        now: TimestampNs,
+        deadline: TimestampNs,
+    }
+
+    impl Boundary for FixedBoundary {
+        fn checkpoint(&mut self) -> Result<TimestampNs, S3Error> {
+            Ok(self.now)
+        }
+
+        fn deadline(&self) -> Result<Option<TimestampNs>, S3Error> {
+            Ok(Some(self.deadline))
+        }
+    }
+
+    #[test]
+    fn https_endpoint_validation_and_object_lock_policy_enforce_strict_bounds() {
+        use super::super::{S3ObjectLockMode, S3ObjectLockPolicy};
+        use crate::notify::x509::TlsTrustPolicy;
+        use fss_core::ContentDigest;
+
+        let pin = ContentDigest::sha256(b"s3-leaf-spki-pin");
+        let trust = TlsTrustPolicy::from_pinned_leaf_spki(pin);
+        let empty = TlsTrustPolicy {
+            trusted_ca_certs_der: Vec::new(),
+            pinned_leaf_spki_sha256: Vec::new(),
+        };
+        assert_eq!(
+            S3Endpoint::new_https(
+                None,
+                "acc123.r2.cloudflarestorage.com",
+                443,
+                "auto",
+                "fss-cold-packs",
+                "site/p1.fspk.enc",
+                empty,
+            )
+            .unwrap_err(),
+            S3Error::Configuration
+        );
+        let r2 = S3Endpoint::new_https(
+            None,
+            "acc123.r2.cloudflarestorage.com",
+            443,
+            "auto",
+            "fss-cold-packs",
+            "site/p1.fspk.enc",
+            trust.clone(),
+        )
+        .unwrap();
+        assert!(r2.is_https());
+        assert_eq!(r2.host(), "acc123.r2.cloudflarestorage.com");
+
+        let b2 = S3Endpoint::new_https(
+            None,
+            "s3.us-west-004.backblazeb2.com",
+            8443,
+            "us-west-004",
+            "fss-cold-packs",
+            "site/p1.fspk.enc",
+            trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(b2.host(), "s3.us-west-004.backblazeb2.com:8443");
+
+        // Reject userinfo / invalid DNS labels / port 0
+        for bad in ["user@s3.example.com", "bad..host", "-lead.example.com", ""] {
+            assert_eq!(
+                S3Endpoint::new_https(None, bad, 443, "us-east-1", "bucket-a", "k", trust.clone())
+                    .unwrap_err(),
+                S3Error::Configuration,
+                "host `{bad}` must fail closed"
+            );
+        }
+        assert_eq!(
+            S3Endpoint::new_https(None, "s3.example.com", 0, "us-east-1", "bucket-a", "k", trust)
+                .unwrap_err(),
+            S3Error::Configuration
+        );
+
+        // Strict ISO-8601 UTC Object Lock policy validation
+        let lock =
+            S3ObjectLockPolicy::new(S3ObjectLockMode::Compliance, "2028-02-29T23:59:59Z").unwrap();
+        assert_eq!(lock.mode(), S3ObjectLockMode::Compliance);
+        assert_eq!(lock.retain_until_utc(), "2028-02-29T23:59:59Z");
+        for bad_ts in [
+            "2027-02-29T00:00:00Z", // non-leap year
+            "2027-13-01T00:00:00Z",
+            "2027-01-01 00:00:00Z",
+            "2027-01-01T00:00:00+00:00",
+            "2027-01-01T24:00:00Z",
+        ] {
+            assert_eq!(
+                S3ObjectLockPolicy::new(S3ObjectLockMode::Governance, bad_ts).unwrap_err(),
+                S3Error::Configuration,
+                "timestamp `{bad_ts}` must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn https_tls13_loopback_exchange_signs_object_lock_and_refuses_untrusted_or_wrong_sni() {
+        use super::super::{S3Credentials, S3ObjectLockMode, S3ObjectLockPolicy, signing};
+        use crate::notify::ed25519::Ed25519SigningKey;
+        use crate::notify::x509::{CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der};
+        use fss_core::ContentDigest;
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let now_s: i64 = 1_760_000_000;
+        let now = TimestampNs(i128::from(now_s) * 1_000_000_000);
+        let leaf_sk = Ed25519SigningKey::from_seed([0x42_u8; 32]);
+        let leaf_vk = leaf_sk.verifying_key();
+        let cert_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 7,
+                issuer_cn: "fss-s3-test.local",
+                subject_cn: "fss-s3-test.local",
+                san_dns: &["fss-s3-test.local"],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: false,
+            },
+            &leaf_vk,
+            &leaf_sk,
+        );
+        let wrong_ca_sk = Ed25519SigningKey::from_seed([0x99_u8; 32]);
+        let wrong_ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 9,
+                issuer_cn: "untrusted-ca.local",
+                subject_cn: "untrusted-ca.local",
+                san_dns: &["untrusted-ca.local"],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: true,
+            },
+            &wrong_ca_sk.verifying_key(),
+            &wrong_ca_sk,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel::<String>();
+        let server_cert = cert_der.clone();
+        let server_handle = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (tcp, _) = listener.accept().unwrap();
+                let mut entropy = OsEntropy::new();
+                let res = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_cert),
+                    &leaf_sk,
+                    &mut entropy,
+                );
+                if idx == 0 {
+                    let mut tls = res.unwrap();
+                    let mut buf = [0_u8; 4096];
+                    let n = tls.read_application_data(&mut buf).unwrap();
+                    let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let _ = tx.send(req_text);
+                    let xml = b"<InitiateMultipartUploadResult><Bucket>fss-worm</Bucket><Key>p/1.fspk</Key><UploadId>up-tls-1</UploadId></InitiateMultipartUploadResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    tls.write_application_data(resp.as_bytes()).unwrap();
+                    tls.write_application_data(xml).unwrap();
+                } else {
+                    // Client fails certificate verification during handshake.
+                    let _ = res;
+                }
+            }
+        });
+
+        let limits = S3Limits::default();
+        let creds = S3Credentials::new("AKIAFSSTEST12345", "secret-key-test-material", None).unwrap();
+        let lock =
+            S3ObjectLockPolicy::new(S3ObjectLockMode::Compliance, "2028-06-01T00:00:00Z").unwrap();
+
+        // 1. Valid pinned CA + matching SNI + SigV4 Object Lock headers
+        let ok_ep = S3Endpoint::new_https(
+            Some(addr),
+            "fss-s3-test.local",
+            addr.port(),
+            "auto",
+            "fss-worm",
+            "p/1.fspk",
+            TlsTrustPolicy::from_ca_certs_der(vec![cert_der.clone()]),
+        )
+        .unwrap();
+        let head = signing::request_head(
+            &ok_ep,
+            &creds,
+            now,
+            "POST",
+            "uploads=",
+            &lock.headers(),
+            ContentDigest::sha256(b""),
+            0,
+            limits.header_bytes,
+        )
+        .unwrap();
+        let mut boundary = FixedBoundary {
+            now,
+            deadline: TimestampNs(now.0 + 10_000_000_000),
+        };
+        let reply =
+            exchange_with_boundary(&ok_ep, limits, &mut boundary, now, &head, b"", false).unwrap();
+        assert_eq!(reply.0.status, 200);
+        let received = rx.recv().unwrap();
+        assert!(
+            received.contains("x-amz-object-lock-mode: COMPLIANCE\r\n"),
+            "missing object-lock-mode header: {received}"
+        );
+        assert!(
+            received.contains("x-amz-object-lock-retain-until-date: 2028-06-01T00:00:00Z\r\n"),
+            "missing retain-until-date header: {received}"
+        );
+        assert!(
+            received.contains("x-amz-object-lock-mode;x-amz-object-lock-retain-until-date"),
+            "object lock headers must be included in SigV4 SignedHeaders: {received}"
+        );
+
+        // 2. Untrusted CA must fail closed
+        let bad_ca_ep = S3Endpoint::new_https(
+            Some(addr),
+            "fss-s3-test.local",
+            addr.port(),
+            "auto",
+            "fss-worm",
+            "p/1.fspk",
+            TlsTrustPolicy::from_ca_certs_der(vec![wrong_ca_der]),
+        )
+        .unwrap();
+        let mut b2 = FixedBoundary {
+            now,
+            deadline: TimestampNs(now.0 + 10_000_000_000),
+        };
+        assert_eq!(
+            exchange_with_boundary(&bad_ca_ep, limits, &mut b2, now, &head, b"", false)
+                .err()
+                .unwrap(),
+            S3Error::Protocol
+        );
+
+        // 3. Wrong SNI hostname must fail closed even with trusted cert
+        let bad_sni_ep = S3Endpoint::new_https(
+            Some(addr),
+            "other-host.local",
+            addr.port(),
+            "auto",
+            "fss-worm",
+            "p/1.fspk",
+            TlsTrustPolicy::from_ca_certs_der(vec![cert_der]),
+        )
+        .unwrap();
+        let mut b3 = FixedBoundary {
+            now,
+            deadline: TimestampNs(now.0 + 10_000_000_000),
+        };
+        assert_eq!(
+            exchange_with_boundary(&bad_sni_ep, limits, &mut b3, now, &head, b"", false)
+                .err()
+                .unwrap(),
+            S3Error::Protocol
+        );
+
+        server_handle.join().unwrap();
     }
 }

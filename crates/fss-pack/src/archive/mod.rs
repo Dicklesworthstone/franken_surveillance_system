@@ -37,8 +37,10 @@ pub use manifest::{
 };
 pub use recovery::{MAX_COLD_MANIFEST_DOWNLOAD_BYTES, fetch_cold_pack_manifest};
 pub use s3_pack::{
-    ColdGetResponse, ColdPackTransport, ColdPutReceipt, ColdRangeResponse, ColdS3Credentials,
-    ColdS3Endpoint, ColdS3Limits, PACK_COLD_ENDPOINT_DOMAIN, S3CompatiblePackTransport,
+    ColdGetResponse, ColdObjectLockMode, ColdObjectLockPolicy, ColdPackTransport, ColdPutReceipt,
+    ColdRangeResponse, ColdS3Credentials, ColdS3Endpoint, ColdS3Limits, ColdStream,
+    ColdStreamConnector, PACK_COLD_ENDPOINT_DOMAIN, PACK_COLD_HTTPS_ENDPOINT_DOMAIN,
+    S3CompatiblePackTransport,
 };
 
 /// Wire upload strategy executed for a cold pack archive transfer.

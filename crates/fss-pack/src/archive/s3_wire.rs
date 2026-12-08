@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 
 use fss_core::{ContentDigest, TimestampNs};
 use fss_vault::hmac_sha256;
@@ -74,7 +73,10 @@ pub(super) fn validate_object_key(key: &str) -> Result<(), PackError> {
     Ok(())
 }
 
-pub(super) fn write_socket_all(stream: &mut TcpStream, mut bytes: &[u8]) -> Result<(), PackError> {
+pub(super) fn write_socket_all<W: Write + ?Sized>(
+    stream: &mut W,
+    mut bytes: &[u8],
+) -> Result<(), PackError> {
     while !bytes.is_empty() {
         match stream.write(bytes) {
             Ok(0) => {
@@ -94,8 +96,8 @@ pub(super) fn write_socket_all(stream: &mut TcpStream, mut bytes: &[u8]) -> Resu
     Ok(())
 }
 
-pub(super) fn read_http1_response(
-    stream: &mut TcpStream,
+pub(super) fn read_http1_response<R: Read + ?Sized>(
+    stream: &mut R,
     max_header_bytes: usize,
     max_body_bytes: usize,
 ) -> Result<HttpReply, PackError> {

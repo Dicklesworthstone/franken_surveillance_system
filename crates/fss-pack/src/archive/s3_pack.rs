@@ -9,6 +9,7 @@
 //! - ZERO credentials, signing keys, or raw provider bodies in error messages or `Debug` output.
 
 use std::fmt;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -26,16 +27,182 @@ use crate::archive::s3_wire::{
 };
 use crate::error::PackError;
 
-/// Canonical digest domain binding an explicitly approved cold S3/R2/B2 endpoint route.
+/// Canonical digest domain binding an explicitly approved local plaintext cold S3/R2/B2 endpoint route.
 pub const PACK_COLD_ENDPOINT_DOMAIN: &str = "fss.pack.cold_endpoint.v1";
+/// Canonical digest domain binding an explicitly approved HTTPS TLS 1.3 cold S3/R2/B2 endpoint route.
+pub const PACK_COLD_HTTPS_ENDPOINT_DOMAIN: &str = "fss.pack.cold_https_endpoint.v1";
+
+/// S3 Object Lock WORM retention mode signed on cold archive uploads (`x-amz-object-lock-mode`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColdObjectLockMode {
+    /// Governance mode (`GOVERNANCE`).
+    Governance,
+    /// Compliance mode (`COMPLIANCE`).
+    Compliance,
+}
+
+impl ColdObjectLockMode {
+    /// Parses exact uppercase S3 Object Lock mode spelling (`GOVERNANCE` or `COMPLIANCE`).
+    pub fn parse(raw: &str) -> Result<Self, PackError> {
+        match raw {
+            "GOVERNANCE" => Ok(Self::Governance),
+            "COMPLIANCE" => Ok(Self::Compliance),
+            _ => Err(PackError::InvalidConfig {
+                detail: "invalid Object Lock mode (expected GOVERNANCE or COMPLIANCE)".to_owned(),
+            }),
+        }
+    }
+
+    /// Canonical AWS S3 header value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Governance => "GOVERNANCE",
+            Self::Compliance => "COMPLIANCE",
+        }
+    }
+}
+
+/// Optional S3 Object Lock WORM retention policy (`YYYY-MM-DDTHH:MM:SSZ`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColdObjectLockPolicy {
+    mode: ColdObjectLockMode,
+    retain_until_utc: String,
+}
+
+impl ColdObjectLockPolicy {
+    /// Validates and constructs an Object Lock retention policy.
+    pub fn new(mode: ColdObjectLockMode, retain_until_utc: &str) -> Result<Self, PackError> {
+        if !is_valid_iso8601_utc_second(retain_until_utc) {
+            return Err(PackError::InvalidConfig {
+                detail: "invalid Object Lock retain-until timestamp (expected YYYY-MM-DDTHH:MM:SSZ)"
+                    .to_owned(),
+            });
+        }
+        Ok(Self {
+            mode,
+            retain_until_utc: retain_until_utc.to_owned(),
+        })
+    }
+
+    /// Configured WORM mode.
+    #[must_use]
+    pub const fn mode(&self) -> ColdObjectLockMode {
+        self.mode
+    }
+
+    /// Validated `YYYY-MM-DDTHH:MM:SSZ` retention timestamp.
+    #[must_use]
+    pub fn retain_until_utc(&self) -> &str {
+        &self.retain_until_utc
+    }
+
+    fn push_headers(&self, target: &mut Vec<(&'static str, String)>) {
+        target.push(("x-amz-object-lock-mode", self.mode.as_str().to_owned()));
+        target.push((
+            "x-amz-object-lock-retain-until-date",
+            self.retain_until_utc.clone(),
+        ));
+    }
+}
+
+fn is_valid_iso8601_utc_second(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return false;
+    }
+    let parse_u32 = |slice: &[u8]| -> Option<u32> {
+        std::str::from_utf8(slice)
+            .ok()
+            .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|s| s.parse::<u32>().ok())
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        parse_u32(&b[0..4]),
+        parse_u32(&b[5..7]),
+        parse_u32(&b[8..10]),
+        parse_u32(&b[11..13]),
+        parse_u32(&b[14..16]),
+        parse_u32(&b[17..19]),
+    ) else {
+        return false;
+    };
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return false;
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= max_day
+}
+
+fn validate_sni_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Bidirectional stream returned by a [`ColdStreamConnector`] (for example verified TLS 1.3).
+pub trait ColdStream: Read + Write + Send {}
+impl<T: Read + Write + Send> ColdStream for T {}
+
+/// Pluggable transport connector keeping `fss-pack` free of upper-layer TLS crate dependencies.
+pub trait ColdStreamConnector: Send + Sync {
+    /// Connects to `endpoint` with enforced `connect_timeout`, `io_timeout`, and verification `now_ns`.
+    fn connect(
+        &self,
+        endpoint: &ColdS3Endpoint,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+        now_ns: TimestampNs,
+    ) -> Result<Box<dyn ColdStream>, PackError>;
+}
 
 /// Explicitly approved S3 / Cloudflare R2 / Backblaze B2 compatible cold endpoint.
 ///
-/// Connects directly to `peer` with zero ambient DNS lookup and sends `host` unchanged in HTTP/1.1.
+/// Local plaintext routes require a loopback/private/link-local pinned `SocketAddr`.
+/// HTTPS routes allow public IPs and validated DNS hostnames when paired with an explicit TLS
+/// [`ColdStreamConnector`].
 #[derive(Clone)]
 pub struct ColdS3Endpoint {
     provider: ColdProviderKind,
     peer: SocketAddr,
+    pinned_peer: Option<SocketAddr>,
+    port: u16,
+    sni_host: String,
+    https: bool,
     host: String,
     region: String,
     bucket: String,
@@ -65,6 +232,95 @@ impl ColdS3Endpoint {
             });
         }
         Self::build_validated(provider, peer, host, region, bucket, endpoint_approval)
+    }
+
+    /// Validates and constructs an explicitly approved HTTPS (TLS 1.3) cold S3/R2/B2 endpoint
+    /// supporting public IPv4/IPv6 addresses and DNS hostnames. Requires pairing with a TLS
+    /// [`ColdStreamConnector`] via [`S3CompatiblePackTransport::with_connector`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_https_approved(
+        provider: ColdProviderKind,
+        pinned_peer: Option<SocketAddr>,
+        host: &str,
+        port: u16,
+        region: &str,
+        bucket: &str,
+        trust_binding: ContentDigest,
+        endpoint_approval: ContentDigest,
+    ) -> Result<Self, PackError> {
+        let normalized = host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(host);
+        if port == 0
+            || pinned_peer.is_some_and(|addr| addr.port() == 0)
+            || !validate_sni_host(normalized)
+            || region.is_empty()
+            || region.len() > 63
+            || !region
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !(3..=63).contains(&bucket.len())
+            || !bucket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+            || !bucket.as_bytes()[0].is_ascii_alphanumeric()
+            || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+            || trust_binding.algorithm() != DigestAlgorithm::Sha256
+            || trust_binding.bytes() == [0_u8; 32]
+            || endpoint_approval.algorithm() != DigestAlgorithm::Sha256
+            || endpoint_approval.bytes() == [0_u8; 32]
+        {
+            return Err(PackError::InvalidConfig {
+                detail: "invalid HTTPS cold S3/R2/B2 endpoint configuration, trust binding, or approval digest"
+                    .to_owned(),
+            });
+        }
+        let is_ipv6 = matches!(normalized.parse::<IpAddr>(), Ok(IpAddr::V6(_)));
+        let host_header = match (is_ipv6, port) {
+            (true, 443) => format!("[{normalized}]"),
+            (true, p) => format!("[{normalized}]:{p}"),
+            (false, 443) => normalized.to_owned(),
+            (false, p) => format!("{normalized}:{p}"),
+        };
+        if host_header.len() > 253 {
+            return Err(PackError::InvalidConfig {
+                detail: "HTTPS cold S3 Host header exceeds 253 bytes".to_owned(),
+            });
+        }
+
+        let mut enc = CanonicalEncoder::new();
+        enc.text(PACK_COLD_HTTPS_ENDPOINT_DOMAIN);
+        enc.tag(provider.to_tag());
+        match pinned_peer {
+            Some(addr) => {
+                enc.bool(true);
+                enc.text(&addr.to_string());
+            }
+            None => enc.bool(false),
+        }
+        enc.text(normalized);
+        enc.u64(u64::from(port));
+        enc.text(&host_header);
+        enc.text(region);
+        enc.text(bucket);
+        enc.digest(trust_binding);
+        enc.digest(endpoint_approval);
+        let endpoint_digest = ContentDigest::sha256(&enc.finish_checked()?);
+
+        Ok(Self {
+            provider,
+            peer: pinned_peer.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], port))),
+            pinned_peer,
+            port,
+            sni_host: normalized.to_owned(),
+            https: true,
+            host: host_header,
+            region: region.to_owned(),
+            bucket: bucket.to_owned(),
+            endpoint_approval,
+            endpoint_digest,
+        })
     }
 
     fn build_validated(
@@ -114,12 +370,40 @@ impl ColdS3Endpoint {
         Ok(Self {
             provider,
             peer,
+            pinned_peer: Some(peer),
+            port: peer.port(),
+            sni_host: host.to_owned(),
+            https: false,
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
             endpoint_approval,
             endpoint_digest,
         })
+    }
+
+    /// Returns whether this endpoint requires verified TLS 1.3 HTTPS transport.
+    #[must_use]
+    pub const fn is_https(&self) -> bool {
+        self.https
+    }
+
+    /// Returns the optional pinned socket address (`None` indicates DNS resolution of `sni_host:port`).
+    #[must_use]
+    pub const fn pinned_peer(&self) -> Option<SocketAddr> {
+        self.pinned_peer
+    }
+
+    /// Returns the target TCP port.
+    #[must_use]
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Returns the SNI / DNS hostname (without brackets or `:port`).
+    #[must_use]
+    pub fn sni_host(&self) -> &str {
+        &self.sni_host
     }
 
     /// Returns the provider family (`AwsS3`, `CloudflareR2`, `BackblazeB2`, `LocalS3Compatible`).
@@ -396,19 +680,49 @@ pub trait ColdPackTransport {
     ) -> Result<ColdGetResponse, PackError>;
 }
 
-/// Pure-Rust HTTP/1.1 + AWS SigV4 cold-tier S3 / Cloudflare R2 / Backblaze B2 transport.
+/// Pure-Rust HTTP/1.1 (or pluggable TLS 1.3 HTTPS) + AWS SigV4 cold-tier S3 / Cloudflare R2 /
+/// Backblaze B2 transport.
 pub struct S3CompatiblePackTransport {
     endpoint: ColdS3Endpoint,
     credentials: ColdS3Credentials,
     limits: ColdS3Limits,
+    connector: Option<Box<dyn ColdStreamConnector>>,
+    object_lock: Option<ColdObjectLockPolicy>,
 }
 
 impl S3CompatiblePackTransport {
-    /// Creates a new transport bound to an approved [`ColdS3Endpoint`] and [`ColdS3Credentials`].
+    /// Creates a new transport bound to an approved local plaintext [`ColdS3Endpoint`] and
+    /// [`ColdS3Credentials`]. Refuses HTTPS endpoints unless a TLS connector is supplied via
+    /// [`Self::with_connector`].
     pub fn new(
         endpoint: ColdS3Endpoint,
         credentials: ColdS3Credentials,
         limits: ColdS3Limits,
+    ) -> Result<Self, PackError> {
+        if endpoint.is_https() {
+            return Err(PackError::InvalidConfig {
+                detail: "HTTPS cold S3 endpoint requires an explicit TLS ColdStreamConnector"
+                    .to_owned(),
+            });
+        }
+        Self::build_inner(endpoint, credentials, limits, None)
+    }
+
+    /// Creates a new transport using an explicit [`ColdStreamConnector`] (required for HTTPS TLS 1.3).
+    pub fn with_connector(
+        endpoint: ColdS3Endpoint,
+        credentials: ColdS3Credentials,
+        limits: ColdS3Limits,
+        connector: Box<dyn ColdStreamConnector>,
+    ) -> Result<Self, PackError> {
+        Self::build_inner(endpoint, credentials, limits, Some(connector))
+    }
+
+    fn build_inner(
+        endpoint: ColdS3Endpoint,
+        credentials: ColdS3Credentials,
+        limits: ColdS3Limits,
+        connector: Option<Box<dyn ColdStreamConnector>>,
     ) -> Result<Self, PackError> {
         if limits.max_header_bytes < 1024
             || limits.max_response_bytes == 0
@@ -423,7 +737,16 @@ impl S3CompatiblePackTransport {
             endpoint,
             credentials,
             limits,
+            connector,
+            object_lock: None,
         })
+    }
+
+    /// Attaches an optional S3 Object Lock WORM retention policy signed on uploads.
+    #[must_use]
+    pub fn with_object_lock(mut self, policy: ColdObjectLockPolicy) -> Self {
+        self.object_lock = Some(policy);
+        self
     }
 
     /// Returns the bound [`ColdS3Endpoint`].
@@ -460,6 +783,22 @@ impl S3CompatiblePackTransport {
 
         let connect_timeout = Duration::from_millis(self.limits.connect_timeout_ms);
         let io_timeout = Duration::from_millis(self.limits.io_timeout_ms);
+        let effective_max = max_response_bytes.min(self.limits.max_response_bytes);
+        if let Some(connector) = &self.connector {
+            let mut stream =
+                connector.connect(&self.endpoint, connect_timeout, io_timeout, now_ns)?;
+            write_socket_all(stream.as_mut(), &req_head)?;
+            if !body.is_empty() {
+                write_socket_all(stream.as_mut(), body)?;
+            }
+            let _ = stream.flush();
+            return read_http1_response(stream.as_mut(), self.limits.max_header_bytes, effective_max);
+        }
+        if self.endpoint.is_https() {
+            return Err(PackError::ArchiveTransport {
+                detail: "refusing plaintext connect for HTTPS cold S3 endpoint".to_owned(),
+            });
+        }
         let mut stream =
             TcpStream::connect_timeout(&self.endpoint.peer, connect_timeout).map_err(|_| {
                 PackError::ArchiveTransport {
@@ -482,7 +821,6 @@ impl S3CompatiblePackTransport {
             write_socket_all(&mut stream, body)?;
         }
 
-        let effective_max = max_response_bytes.min(self.limits.max_response_bytes);
         read_http1_response(&mut stream, self.limits.max_header_bytes, effective_max)
     }
 
@@ -531,14 +869,18 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             });
         }
         let checksum_b64 = encode_base64(&content_sha256.bytes());
+        let mut headers = vec![
+            ("content-type", "application/octet-stream".to_owned()),
+            ("x-amz-checksum-sha256", checksum_b64),
+        ];
+        if let Some(lock) = &self.object_lock {
+            lock.push_headers(&mut headers);
+        }
         let reply = self.execute_signed(
             "PUT",
             object_key,
             "",
-            &[
-                ("content-type", "application/octet-stream".to_owned()),
-                ("x-amz-checksum-sha256", checksum_b64),
-            ],
+            &headers,
             body,
             content_sha256,
             now_ns,
@@ -584,11 +926,15 @@ impl ColdPackTransport for S3CompatiblePackTransport {
         }
         let whole_sha = ContentDigest::sha256(body);
 
+        let mut init_headers = vec![("x-amz-checksum-algorithm", "SHA256".to_owned())];
+        if let Some(lock) = &self.object_lock {
+            lock.push_headers(&mut init_headers);
+        }
         let init_reply = self.execute_signed(
             "POST",
             object_key,
             "uploads=",
-            &[("x-amz-checksum-algorithm", "SHA256".to_owned())],
+            &init_headers,
             b"",
             ContentDigest::sha256(b""),
             now_ns,

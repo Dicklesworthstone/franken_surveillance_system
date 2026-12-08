@@ -15,23 +15,26 @@
 //! - `verify` on plaintext sealed packs is strictly read-only and lock-free.
 
 use std::fs::{self, File};
-use std::io::Read;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm};
+use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm, TimestampNs};
 use fss_pack::crypto::pack_io::{decrypt_and_verify_sealed_pack_file, encrypt_pack_file_with_pin};
 use fss_pack::packfile::{verify_sealed_pack_bytes, verify_sealed_pack_with_digest};
 use fss_pack::{
-    ColdArchivePolicy, ColdPackArchiveManifest, ColdProviderKind, ColdS3Credentials,
-    ColdS3Endpoint, ColdS3Limits, ColdStorageTier, ColdUploadMode, DEFAULT_ENCRYPTION_CHUNK_BYTES,
-    DekId, DurabilityMode, ERR_CRYPTO_AUTH_FAILED_001, ERR_CRYPTO_KEY_ERASED_001,
-    EncryptedStreamKind, KeyEncryptionKey, KeyEnvelopeCatalog, KeyEpoch,
-    MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PackConfig, PackError, PackId, PackStore,
-    S3CompatiblePackTransport, SCHEMA_EPOCH_PACKFILE, archive_sealed_pack_with_pin,
+    ColdArchivePolicy, ColdObjectLockMode, ColdObjectLockPolicy, ColdPackArchiveManifest,
+    ColdProviderKind, ColdS3Credentials, ColdS3Endpoint, ColdS3Limits, ColdStorageTier, ColdStream,
+    ColdStreamConnector, ColdUploadMode, DEFAULT_ENCRYPTION_CHUNK_BYTES, DekId, DurabilityMode,
+    ERR_CRYPTO_AUTH_FAILED_001, ERR_CRYPTO_KEY_ERASED_001, EncryptedStreamKind, KeyEncryptionKey,
+    KeyEnvelopeCatalog, KeyEpoch, MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PackConfig, PackError, PackId,
+    PackStore, S3CompatiblePackTransport, SCHEMA_EPOCH_PACKFILE, archive_sealed_pack_with_pin,
     decrypt_and_verify_pack_bytes, fetch_cold_pack_manifest, restore_cold_pack_to_dir,
     verify_sealed_pack,
 };
+use fss_reference::notify::tls13::{Tls13Error, Tls13Stream};
+use fss_reference::notify::x509::TlsTrustPolicy;
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, ERR_SECRET_INVALID_INPUT_001, LocalEncryptedVault,
     OsEntropy, SecretId, SecretScope,
@@ -80,6 +83,13 @@ struct ArchiveOpts {
     site_id: String,
     s3_peer: Option<SocketAddr>,
     s3_host: Option<String>,
+    s3_port: u16,
+    s3_https: bool,
+    tls_system_roots: bool,
+    tls_ca_pem: Option<PathBuf>,
+    tls_pin_spki: Option<ContentDigest>,
+    object_lock_mode: Option<ColdObjectLockMode>,
+    object_lock_retain_until: Option<String>,
     s3_region: String,
     s3_bucket: Option<String>,
     s3_provider: ColdProviderKind,
@@ -166,6 +176,13 @@ fn parse_archive_opts(
         site_id: "site:default".to_owned(),
         s3_peer: None,
         s3_host: None,
+        s3_port: 443,
+        s3_https: false,
+        tls_system_roots: false,
+        tls_ca_pem: None,
+        tls_pin_spki: None,
+        object_lock_mode: None,
+        object_lock_retain_until: None,
         s3_region: "us-east-1".to_owned(),
         s3_bucket: None,
         s3_provider: ColdProviderKind::LocalS3Compatible,
@@ -317,6 +334,65 @@ fn parse_archive_opts(
                 })?);
             }
             "--host" => opts.s3_host = Some(next_val(&mut i, "--host")?),
+            "--port" => {
+                let s = next_val(&mut i, "--port")?;
+                let port = s.parse::<u16>().map_err(|_| {
+                    err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "invalid --port (expected 1..=65535)",
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?;
+                if port == 0 {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "--port must be nonzero (1..=65535)",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+                opts.s3_port = port;
+            }
+            "--https" => {
+                if inline.is_some() {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "`--https` takes no value",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+                opts.s3_https = true;
+            }
+            "--system-roots" => {
+                if inline.is_some() {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "`--system-roots` takes no value",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+                opts.tls_system_roots = true;
+                opts.s3_https = true;
+            }
+            "--ca-pem" => {
+                opts.tls_ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?));
+                opts.s3_https = true;
+            }
+            "--pin-spki" => {
+                opts.tls_pin_spki = Some(parse_digest(
+                    "--pin-spki",
+                    &next_val(&mut i, "--pin-spki")?,
+                )?);
+                opts.s3_https = true;
+            }
+            "--object-lock-mode" => {
+                let raw = next_val(&mut i, "--object-lock-mode")?;
+                opts.object_lock_mode =
+                    Some(ColdObjectLockMode::parse(&raw).map_err(pack_err_to_json)?);
+            }
+            "--object-lock-retain-until" => {
+                opts.object_lock_retain_until =
+                    Some(next_val(&mut i, "--object-lock-retain-until")?);
+            }
             "--region" => opts.s3_region = next_val(&mut i, "--region")?,
             "--bucket" => opts.s3_bucket = Some(next_val(&mut i, "--bucket")?),
             "--provider" => {
@@ -767,24 +843,49 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
         Err(err) => return pack_err_to_json(err),
     };
     let whole_sha = ContentDigest::new(DigestAlgorithm::Sha256, footer.whole_pack_sha256);
-    let endpoint = match build_s3_endpoint(&opts) {
-        Ok(e) => e,
+    let (endpoint, tls_trust) = match build_s3_endpoint_with_trust(&opts) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let object_lock = match build_object_lock_policy(&opts) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     let policy = match build_archive_policy(&opts) {
         Ok(p) => p,
         Err(e) => return e,
     };
-    let expected_approval =
-        compute_upload_approval(pack_id, whole_sha, endpoint.endpoint_digest(), &policy);
+    let expected_approval = compute_upload_approval(
+        pack_id,
+        whole_sha,
+        endpoint.endpoint_digest(),
+        &policy,
+        object_lock.as_ref(),
+    );
 
     let Some(supplied) = opts.approve else {
+        let endpoint_flags = if endpoint.is_https() {
+            match endpoint.pinned_peer() {
+                Some(peer) => format!(
+                    "--https --peer {} --host {} --port {}",
+                    peer,
+                    endpoint.sni_host(),
+                    endpoint.port()
+                ),
+                None => format!(
+                    "--https --host {} --port {}",
+                    endpoint.sni_host(),
+                    endpoint.port()
+                ),
+            }
+        } else {
+            format!("--peer {} --host {}", endpoint.peer(), endpoint.host())
+        };
         let approve_cmd = format!(
-            "fss archive upload --packs-dir {} --pack-id {} --peer {} --host {} --bucket {} --region {} --approve {} --key-catalog <file.fskc> --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --s3-secret-id <id> --access-key-id <id> --json",
+            "fss archive upload --packs-dir {} --pack-id {} {} --bucket {} --region {} --approve {} --key-catalog <file.fskc> --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --s3-secret-id <id> --access-key-id <id> --json",
             packs_dir.display(),
             pack_id,
-            endpoint.peer(),
-            endpoint.host(),
+            endpoint_flags,
             endpoint.bucket(),
             endpoint.region(),
             expected_approval.to_text(),
@@ -843,11 +944,11 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
         }
     };
     let mut transport =
-        match S3CompatiblePackTransport::new(endpoint, s3_creds, ColdS3Limits::default()) {
+        match build_s3_transport(endpoint, s3_creds, tls_trust, object_lock) {
             Ok(t) => t,
             Err(err) => {
                 vault.lock();
-                return pack_err_to_json(err);
+                return err;
             }
         };
     let mut entropy = OsEntropy::new();
@@ -943,8 +1044,8 @@ fn exec_restore(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Stri
         }
         None => None,
     };
-    let endpoint = match build_s3_endpoint(&opts) {
-        Ok(e) => e,
+    let (endpoint, tls_trust) = match build_s3_endpoint_with_trust(&opts) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     let (mut vault, kek, _kek_scope, s3_creds) =
@@ -959,14 +1060,13 @@ fn exec_restore(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Stri
             return pack_err_to_json(err);
         }
     };
-    let mut transport =
-        match S3CompatiblePackTransport::new(endpoint, s3_creds, ColdS3Limits::default()) {
-            Ok(t) => t,
-            Err(err) => {
-                vault.lock();
-                return pack_err_to_json(err);
-            }
-        };
+    let mut transport = match build_s3_transport(endpoint, s3_creds, tls_trust, None) {
+        Ok(t) => t,
+        Err(err) => {
+            vault.lock();
+            return err;
+        }
+    };
     if control.is_cancelled() {
         vault.lock();
         return err_json(
@@ -1202,14 +1302,206 @@ fn resolve_packs_dir(opts: &ArchiveOpts) -> Result<PathBuf, (String, ExitIdentit
     }
 }
 
-fn build_s3_endpoint(opts: &ArchiveOpts) -> Result<ColdS3Endpoint, (String, ExitIdentity)> {
-    let peer = opts.s3_peer.ok_or_else(|| {
-        err_json(
-            "ERR-CLI-MISSING-VALUE-001",
-            "`--peer <ip:port>` is required for S3-compatible cold transport",
-            ExitIdentity::MISSING_VALUE,
+const MAX_CA_PEM_BYTES: u64 = 256 * 1024;
+const MAX_RESOLVED_COLD_ADDRS: usize = 8;
+
+struct Tls13ColdStream(Tls13Stream<TcpStream>);
+
+impl Read for Tls13ColdStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read_application_data(buf).map_err(|err| match err {
+            Tls13Error::Io(io_err) => io_err,
+            other => std::io::Error::other(other.to_string()),
+        })
+    }
+}
+
+impl Write for Tls13ColdStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .write_application_data(buf)
+            .map_err(|err| match err {
+                Tls13Error::Io(io_err) => io_err,
+                other => std::io::Error::other(other.to_string()),
+            })?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Tls13ColdStreamConnector {
+    trust: TlsTrustPolicy,
+}
+
+impl ColdStreamConnector for Tls13ColdStreamConnector {
+    fn connect(
+        &self,
+        endpoint: &ColdS3Endpoint,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+        now_ns: TimestampNs,
+    ) -> Result<Box<dyn ColdStream>, PackError> {
+        let candidates: Vec<SocketAddr> = if let Some(addr) = endpoint.pinned_peer() {
+            vec![addr]
+        } else {
+            let resolved: Vec<SocketAddr> = (endpoint.sni_host(), endpoint.port())
+                .to_socket_addrs()
+                .map_err(|_| PackError::ArchiveTransport {
+                    detail: "DNS resolution for HTTPS cold S3 endpoint failed".to_owned(),
+                })?
+                .take(MAX_RESOLVED_COLD_ADDRS)
+                .collect();
+            if resolved.is_empty() {
+                return Err(PackError::ArchiveTransport {
+                    detail: "DNS resolution returned zero addresses for HTTPS cold S3 endpoint"
+                        .to_owned(),
+                });
+            }
+            resolved
+        };
+        let mut connected = None;
+        for addr in candidates {
+            if let Ok(sock) = TcpStream::connect_timeout(&addr, connect_timeout) {
+                connected = Some(sock);
+                break;
+            }
+        }
+        let tcp = connected.ok_or_else(|| PackError::ArchiveTransport {
+            detail: "TCP connect to HTTPS cold S3 endpoint failed".to_owned(),
+        })?;
+        tcp.set_read_timeout(Some(io_timeout))
+            .map_err(|_| PackError::ArchiveTransport {
+                detail: "failed to configure HTTPS socket read timeout".to_owned(),
+            })?;
+        tcp.set_write_timeout(Some(io_timeout))
+            .map_err(|_| PackError::ArchiveTransport {
+                detail: "failed to configure HTTPS socket write timeout".to_owned(),
+            })?;
+        let mut entropy = OsEntropy::new();
+        let tls = Tls13Stream::connect_client_with_alpn(
+            tcp,
+            endpoint.sni_host(),
+            &self.trust,
+            now_ns,
+            &mut entropy,
+            &[b"http/1.1"],
         )
-    })?;
+        .map_err(|err| PackError::ArchiveTransport {
+            detail: format!("TLS 1.3 handshake/verification failed for cold S3 endpoint: {err}"),
+        })?;
+        Ok(Box::new(Tls13ColdStream(tls)))
+    }
+}
+
+fn load_tls_trust_policy(opts: &ArchiveOpts) -> Result<TlsTrustPolicy, (String, ExitIdentity)> {
+    let mut trusted_ca_certs_der = Vec::new();
+    let mut pinned_leaf_spki_sha256 = Vec::new();
+    if opts.tls_system_roots {
+        let sys = TlsTrustPolicy::from_system_roots().map_err(|err| {
+            err_json(
+                "ERR-NOTIFY-TLS-CERT-001",
+                &format!("failed to load OS system root CA bundle: {err}"),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        })?;
+        trusted_ca_certs_der.extend(sys.trusted_ca_certs_der);
+    }
+    if let Some(ca_path) = &opts.tls_ca_pem {
+        let meta = fs::symlink_metadata(ca_path).map_err(|err| {
+            err_json(
+                "ERR-CLI-MALFORMED-VALUE-001",
+                &format!("cannot read `--ca-pem`: {err}"),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_CA_PEM_BYTES {
+            return Err(err_json(
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "`--ca-pem` must be a regular non-symlink file in 1..=262144 bytes",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        let mut pem = String::new();
+        File::open(ca_path)
+            .and_then(|f| f.take(MAX_CA_PEM_BYTES + 1).read_to_string(&mut pem))
+            .map_err(|err| {
+                err_json(
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    &format!("failed reading `--ca-pem`: {err}"),
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+        let bundle = TlsTrustPolicy::from_pem_bundle(&pem).map_err(|err| {
+            err_json(
+                "ERR-NOTIFY-TLS-CERT-001",
+                &format!("invalid `--ca-pem` bundle: {err}"),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        trusted_ca_certs_der.extend(bundle.trusted_ca_certs_der);
+    }
+    if let Some(pin) = opts.tls_pin_spki {
+        pinned_leaf_spki_sha256.push(pin);
+    }
+    if trusted_ca_certs_der.is_empty() && pinned_leaf_spki_sha256.is_empty() {
+        return Err(err_json(
+            "ERR-CLI-MISSING-VALUE-001",
+            "`--https` requires at least one trust anchor (`--system-roots`, `--ca-pem <file>`, or `--pin-spki <sha256>`)",
+            ExitIdentity::MISSING_VALUE,
+        ));
+    }
+    Ok(TlsTrustPolicy {
+        trusted_ca_certs_der,
+        pinned_leaf_spki_sha256,
+    })
+}
+
+fn tls_trust_binding_digest(trust: &TlsTrustPolicy) -> ContentDigest {
+    let mut ca_digests: Vec<ContentDigest> = trust
+        .trusted_ca_certs_der
+        .iter()
+        .map(|der| ContentDigest::sha256(der))
+        .collect();
+    ca_digests.sort_by_key(|d| d.bytes());
+    let mut pin_digests = trust.pinned_leaf_spki_sha256.clone();
+    pin_digests.sort_by_key(|d| d.bytes());
+    let mut enc = CanonicalEncoder::new();
+    enc.text("fss.canonical.v1");
+    enc.text(PACK_ARCHIVE_CLI_APPROVAL_DOMAIN);
+    enc.text("tls_trust");
+    enc.u64(ca_digests.len() as u64);
+    for d in &ca_digests {
+        enc.digest(*d);
+    }
+    enc.u64(pin_digests.len() as u64);
+    for d in &pin_digests {
+        enc.digest(*d);
+    }
+    ContentDigest::sha256(&enc.finish())
+}
+
+fn build_object_lock_policy(
+    opts: &ArchiveOpts,
+) -> Result<Option<ColdObjectLockPolicy>, (String, ExitIdentity)> {
+    match (&opts.object_lock_mode, &opts.object_lock_retain_until) {
+        (None, None) => Ok(None),
+        (Some(mode), Some(until)) => ColdObjectLockPolicy::new(*mode, until)
+            .map(Some)
+            .map_err(pack_err_to_json),
+        _ => Err(err_json(
+            "ERR-CLI-MISSING-VALUE-001",
+            "`--object-lock-mode` and `--object-lock-retain-until` must be supplied together",
+            ExitIdentity::MISSING_VALUE,
+        )),
+    }
+}
+
+fn build_s3_endpoint_with_trust(
+    opts: &ArchiveOpts,
+) -> Result<(ColdS3Endpoint, Option<TlsTrustPolicy>), (String, ExitIdentity)> {
     let host = opts.s3_host.as_deref().ok_or_else(|| {
         err_json(
             "ERR-CLI-MISSING-VALUE-001",
@@ -1224,6 +1516,48 @@ fn build_s3_endpoint(opts: &ArchiveOpts) -> Result<ColdS3Endpoint, (String, Exit
             ExitIdentity::MISSING_VALUE,
         )
     })?;
+    if opts.s3_https {
+        let trust = load_tls_trust_policy(opts)?;
+        let trust_binding = tls_trust_binding_digest(&trust);
+        let port = opts.s3_peer.map_or(opts.s3_port, |addr| addr.port());
+        let approval = opts.endpoint_approval.unwrap_or_else(|| {
+            let mut enc = CanonicalEncoder::new();
+            enc.text("fss.canonical.v1");
+            enc.text(PACK_ARCHIVE_CLI_APPROVAL_DOMAIN);
+            enc.text("https_endpoint");
+            if let Some(peer) = opts.s3_peer {
+                enc.bool(true);
+                enc.text(&peer.to_string());
+            } else {
+                enc.bool(false);
+            }
+            enc.text(host);
+            enc.u64(u64::from(port));
+            enc.text(&opts.s3_region);
+            enc.text(bucket);
+            enc.digest(trust_binding);
+            ContentDigest::sha256(&enc.finish())
+        });
+        let endpoint = ColdS3Endpoint::new_https_approved(
+            opts.s3_provider,
+            opts.s3_peer,
+            host,
+            port,
+            &opts.s3_region,
+            bucket,
+            trust_binding,
+            approval,
+        )
+        .map_err(pack_err_to_json)?;
+        return Ok((endpoint, Some(trust)));
+    }
+    let peer = opts.s3_peer.ok_or_else(|| {
+        err_json(
+            "ERR-CLI-MISSING-VALUE-001",
+            "`--peer <ip:port>` is required for plaintext S3 transport (or pass `--https` with `--system-roots` / `--ca-pem` / `--pin-spki`)",
+            ExitIdentity::MISSING_VALUE,
+        )
+    })?;
     let approval = opts.endpoint_approval.unwrap_or_else(|| {
         let mut enc = CanonicalEncoder::new();
         enc.text("fss.canonical.v1");
@@ -1235,7 +1569,7 @@ fn build_s3_endpoint(opts: &ArchiveOpts) -> Result<ColdS3Endpoint, (String, Exit
         enc.text(bucket);
         ContentDigest::sha256(&enc.finish())
     });
-    ColdS3Endpoint::new_local_approved(
+    let endpoint = ColdS3Endpoint::new_local_approved(
         opts.s3_provider,
         peer,
         host,
@@ -1243,7 +1577,31 @@ fn build_s3_endpoint(opts: &ArchiveOpts) -> Result<ColdS3Endpoint, (String, Exit
         bucket,
         approval,
     )
-    .map_err(pack_err_to_json)
+    .map_err(pack_err_to_json)?;
+    Ok((endpoint, None))
+}
+
+fn build_s3_transport(
+    endpoint: ColdS3Endpoint,
+    credentials: ColdS3Credentials,
+    tls_trust: Option<TlsTrustPolicy>,
+    object_lock: Option<ColdObjectLockPolicy>,
+) -> Result<S3CompatiblePackTransport, (String, ExitIdentity)> {
+    let mut transport = if let Some(trust) = tls_trust {
+        S3CompatiblePackTransport::with_connector(
+            endpoint,
+            credentials,
+            ColdS3Limits::default(),
+            Box::new(Tls13ColdStreamConnector { trust }),
+        )
+    } else {
+        S3CompatiblePackTransport::new(endpoint, credentials, ColdS3Limits::default())
+    }
+    .map_err(pack_err_to_json)?;
+    if let Some(lock) = object_lock {
+        transport = transport.with_object_lock(lock);
+    }
+    Ok(transport)
 }
 
 fn build_archive_policy(opts: &ArchiveOpts) -> Result<ColdArchivePolicy, (String, ExitIdentity)> {
@@ -1403,6 +1761,7 @@ fn compute_upload_approval(
     whole_pack_sha256: ContentDigest,
     endpoint_digest: ContentDigest,
     policy: &ColdArchivePolicy,
+    object_lock: Option<&ColdObjectLockPolicy>,
 ) -> ContentDigest {
     let mut enc = CanonicalEncoder::new();
     enc.text("fss.canonical.v1");
@@ -1414,6 +1773,11 @@ fn compute_upload_approval(
     enc.digest(endpoint_digest);
     enc.text(policy.storage_tier.as_str());
     enc.text(&policy.key_prefix);
+    if let Some(lock) = object_lock {
+        enc.text("object_lock_v1");
+        enc.text(lock.mode().as_str());
+        enc.text(lock.retain_until_utc());
+    }
     ContentDigest::sha256(&enc.finish())
 }
 

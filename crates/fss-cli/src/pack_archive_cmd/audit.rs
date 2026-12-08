@@ -46,16 +46,14 @@ fn run(args: &[ArgToken], control: &crate::RequestControl<'_>) -> Result<Respons
     } else {
         None
     };
-    let endpoint = build_s3_endpoint(&opts)?;
+    let (endpoint, tls_trust) = build_s3_endpoint_with_trust(&opts)?;
     if control.is_cancelled() {
         return Err(cancelled());
     }
     let mut vault = open_archive_vault(&opts)?;
     let credentials = load_s3_credentials(&opts, &endpoint, "op:archive:audit", &vault);
     vault.lock();
-    let mut transport =
-        S3CompatiblePackTransport::new(endpoint, credentials?, ColdS3Limits::default())
-            .map_err(pack_err_to_json)?;
+    let mut transport = build_s3_transport(endpoint, credentials?, tls_trust, None)?;
     if control.is_cancelled() {
         return Err(cancelled());
     }

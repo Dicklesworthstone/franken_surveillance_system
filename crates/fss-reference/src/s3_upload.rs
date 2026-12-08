@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
-//! Native, serial S3-compatible multipart writes to an explicitly approved local endpoint.
+//! Native, serial S3-compatible multipart writes to an explicitly approved local plaintext
+//! endpoint or a verified RFC 8446 TLS 1.3 HTTPS endpoint (AWS S3, Cloudflare R2, Backblaze B2).
 //!
 //! This is the wire adapter for the existing durable multipart owner, not another
 //! upload state machine or an archive-root/retrievability claim. Each operation
 //! uses its real TransportCx and one owned, bounded socket. Public-address
-//! plaintext, DNS, redirects, credential discovery, automatic retries and TLS
-//! are deliberately unsupported. A lost acknowledgement remains uncertain;
+//! plaintext, redirects, credential discovery and automatic retries remain
+//! refused fail-closed. HTTPS routes support optional DNS resolution and
+//! explicit trust anchors (`TlsTrustPolicy`: OS root CAs, PEM bundle, or SPKI pin).
+//! Optional S3 Object Lock WORM headers (`GOVERNANCE` / `COMPLIANCE`) are signed
+//! via SigV4 on `InitiateMultipartUpload`. A lost acknowledgement remains uncertain;
 //! a read-only HEAD bound to journal origin, intent and checksum can prove an
 //! uncertain completion. Legacy objects without origin metadata stay uncertain.
 //! A complete checksum-bound ListParts response can also recover a lost part
@@ -35,6 +39,181 @@ use fss_object::multipart::{
 };
 use fss_object::planner::PlannedChunk;
 use zeroize::Zeroizing;
+
+use crate::notify::x509::TlsTrustPolicy;
+
+/// Canonical digest domain binding an HTTPS TLS 1.3 S3-compatible multipart endpoint route.
+pub const S3_HTTPS_ENDPOINT_DOMAIN: &str = "fss.s3_https_endpoint.v1";
+
+/// S3 Object Lock WORM retention mode signed on `InitiateMultipartUpload` (`x-amz-object-lock-mode`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum S3ObjectLockMode {
+    /// Governance mode (`GOVERNANCE`): deletion/shortening requires privileged bypass permission.
+    Governance,
+    /// Compliance mode (`COMPLIANCE`): immutable until `retain_until_utc` for all principals including root.
+    Compliance,
+}
+
+impl S3ObjectLockMode {
+    /// Parses exact uppercase S3 Object Lock header mode spelling.
+    pub fn parse(raw: &str) -> Result<Self, S3Error> {
+        match raw {
+            "GOVERNANCE" => Ok(Self::Governance),
+            "COMPLIANCE" => Ok(Self::Compliance),
+            _ => Err(S3Error::Configuration),
+        }
+    }
+
+    /// Canonical AWS S3 header value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Governance => "GOVERNANCE",
+            Self::Compliance => "COMPLIANCE",
+        }
+    }
+}
+
+/// Optional S3 Object Lock WORM retention policy (`x-amz-object-lock-mode` and
+/// `x-amz-object-lock-retain-until-date` in strict `YYYY-MM-DDTHH:MM:SSZ` UTC format).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct S3ObjectLockPolicy {
+    mode: S3ObjectLockMode,
+    retain_until_utc: String,
+}
+
+impl S3ObjectLockPolicy {
+    /// Validates and constructs an S3 Object Lock retention policy.
+    pub fn new(mode: S3ObjectLockMode, retain_until_utc: &str) -> Result<Self, S3Error> {
+        if !is_valid_iso8601_utc_second(retain_until_utc) {
+            return Err(S3Error::Configuration);
+        }
+        Ok(Self {
+            mode,
+            retain_until_utc: retain_until_utc.to_owned(),
+        })
+    }
+
+    /// Configured WORM retention mode.
+    #[must_use]
+    pub const fn mode(&self) -> S3ObjectLockMode {
+        self.mode
+    }
+
+    /// Validated `YYYY-MM-DDTHH:MM:SSZ` retention expiration timestamp.
+    #[must_use]
+    pub fn retain_until_utc(&self) -> &str {
+        &self.retain_until_utc
+    }
+
+    pub(super) fn headers(&self) -> [(&'static str, String); 2] {
+        [
+            ("x-amz-object-lock-mode", self.mode.as_str().to_owned()),
+            (
+                "x-amz-object-lock-retain-until-date",
+                self.retain_until_utc.clone(),
+            ),
+        ]
+    }
+}
+
+fn is_valid_iso8601_utc_second(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return false;
+    }
+    let parse_u32 = |slice: &[u8]| -> Option<u32> {
+        std::str::from_utf8(slice)
+            .ok()
+            .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|s| s.parse::<u32>().ok())
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        parse_u32(&b[0..4]),
+        parse_u32(&b[5..7]),
+        parse_u32(&b[8..10]),
+        parse_u32(&b[11..13]),
+        parse_u32(&b[14..16]),
+        parse_u32(&b[17..19]),
+    ) else {
+        return false;
+    };
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return false;
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= max_day
+}
+
+fn validate_s3_sni_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn validate_s3_common_parts(region: &str, bucket: &str, key: &str) -> bool {
+    !region.is_empty()
+        && region.len() <= 63
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (3..=63).contains(&bucket.len())
+        && bucket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+        && bucket.as_bytes()[0].is_ascii_alphanumeric()
+        && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+        && !key.is_empty()
+        && key.len() <= 1024
+        && !key.chars().any(char::is_control)
+}
+
+#[derive(Clone)]
+pub(super) enum S3TransportMode {
+    PlaintextLocal {
+        peer: SocketAddr,
+    },
+    HttpsTls13 {
+        pinned_peer: Option<SocketAddr>,
+        port: u16,
+        sni_host: String,
+        trust: TlsTrustPolicy,
+    },
+}
 
 /// Payload-free transport refusal. No credential, object key or provider body is included.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,11 +248,11 @@ impl fmt::Display for S3Error {
 }
 impl std::error::Error for S3Error {}
 
-/// Pinned path-style local S3 route. Private address space is not authentication;
-/// the independent approval must cover this exact trust boundary and route.
+/// Pinned path-style S3 route (either owner-approved local plaintext HTTP/1.1 or verified
+/// RFC 8446 TLS 1.3 HTTPS with optional DNS resolution for AWS S3, Cloudflare R2, and Backblaze B2).
 #[derive(Clone)]
 pub struct S3Endpoint {
-    peer: SocketAddr,
+    transport: S3TransportMode,
     host: String,
     region: String,
     bucket: String,
@@ -105,20 +284,7 @@ impl S3Endpoint {
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-            || region.is_empty()
-            || region.len() > 63
-            || !region
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || !(3..=63).contains(&bucket.len())
-            || !bucket
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-            || !bucket.as_bytes()[0].is_ascii_alphanumeric()
-            || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
-            || key.is_empty()
-            || key.len() > 1024
-            || key.chars().any(char::is_control)
+            || !validate_s3_common_parts(region, bucket, key)
             || plaintext_approval.algorithm() != DigestAlgorithm::Sha256
             || plaintext_approval.bytes() == [0; 32]
         {
@@ -134,7 +300,7 @@ impl S3Endpoint {
         e.digest(plaintext_approval);
         let digest = ContentDigest::sha256(&e.finish());
         Ok(Self {
-            peer,
+            transport: S3TransportMode::PlaintextLocal { peer },
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
@@ -144,13 +310,118 @@ impl S3Endpoint {
         })
     }
 
+    /// Validate an HTTPS (RFC 8446 TLS 1.3) S3-compatible endpoint supporting public IPv4/IPv6
+    /// literals and DNS hostnames (AWS S3, Cloudflare R2, Backblaze B2).
+    ///
+    /// Fails closed unless `trust` contains at least one trusted CA certificate or pinned leaf
+    /// SPKI SHA-256 digest. When `pinned_peer` is `None`, `(host, port)` is resolved via host DNS
+    /// strictly at connection time under the caller's bounded `TransportCx` deadline. All trust
+    /// anchors are bound canonically into [`S3Endpoint::digest`] and [`S3Endpoint::resource`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_https(
+        pinned_peer: Option<SocketAddr>,
+        host: &str,
+        port: u16,
+        region: &str,
+        bucket: &str,
+        key: &str,
+        trust: TlsTrustPolicy,
+    ) -> Result<Self, S3Error> {
+        let normalized_host = host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(host);
+        if port == 0
+            || pinned_peer.is_some_and(|addr| addr.port() == 0)
+            || !validate_s3_sni_host(normalized_host)
+            || !validate_s3_common_parts(region, bucket, key)
+            || (trust.trusted_ca_certs_der.is_empty() && trust.pinned_leaf_spki_sha256.is_empty())
+            || trust
+                .pinned_leaf_spki_sha256
+                .iter()
+                .any(|d| d.algorithm() != DigestAlgorithm::Sha256 || d.bytes() == [0; 32])
+        {
+            return Err(S3Error::Configuration);
+        }
+        let is_ipv6 = matches!(normalized_host.parse::<IpAddr>(), Ok(IpAddr::V6(_)));
+        let host_header = match (is_ipv6, port) {
+            (true, 443) => format!("[{normalized_host}]"),
+            (true, p) => format!("[{normalized_host}]:{p}"),
+            (false, 443) => normalized_host.to_owned(),
+            (false, p) => format!("{normalized_host}:{p}"),
+        };
+        if host_header.len() > 253 {
+            return Err(S3Error::Configuration);
+        }
+
+        let mut ca_digests: Vec<ContentDigest> = trust
+            .trusted_ca_certs_der
+            .iter()
+            .map(|der| ContentDigest::sha256(der))
+            .collect();
+        ca_digests.sort_by_key(|d| d.bytes());
+        let mut pin_digests = trust.pinned_leaf_spki_sha256.clone();
+        pin_digests.sort_by_key(|d| d.bytes());
+
+        let mut e = CanonicalEncoder::new();
+        e.text(S3_HTTPS_ENDPOINT_DOMAIN);
+        match pinned_peer {
+            Some(addr) => {
+                e.bool(true);
+                e.text(&addr.to_string());
+            }
+            None => e.bool(false),
+        }
+        e.text(normalized_host);
+        e.u64(u64::from(port));
+        e.text(&host_header);
+        e.text(region);
+        e.text(bucket);
+        e.text(key);
+        e.u64(ca_digests.len() as u64);
+        for d in &ca_digests {
+            e.digest(*d);
+        }
+        e.u64(pin_digests.len() as u64);
+        for d in &pin_digests {
+            e.digest(*d);
+        }
+        let digest = ContentDigest::sha256(&e.finish());
+        Ok(Self {
+            transport: S3TransportMode::HttpsTls13 {
+                pinned_peer,
+                port,
+                sni_host: normalized_host.to_owned(),
+                trust,
+            },
+            host: host_header,
+            region: region.to_owned(),
+            bucket: bucket.to_owned(),
+            key: key.to_owned(),
+            digest,
+            resource: format!("archive:s3:{}", signing::hex(&digest.bytes())),
+        })
+    }
+
+    /// Returns `true` when this route uses verified RFC 8446 TLS 1.3 HTTPS transport.
+    #[must_use]
+    pub const fn is_https(&self) -> bool {
+        matches!(self.transport, S3TransportMode::HttpsTls13 { .. })
+    }
+
+    /// Canonical HTTP `Host` header value bound to this route.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// Exact route-specific resource used for network, object and secret grants.
     #[must_use]
     pub fn resource(&self) -> &str {
         &self.resource
     }
 
-    /// Route and independent plaintext-approval binding; no secret is included.
+    /// Route and approval/TLS-trust binding; no secret is included.
     #[must_use]
     pub const fn digest(&self) -> ContentDigest {
         self.digest
@@ -327,6 +598,7 @@ pub struct NativeS3Transport<C: S3Clock> {
     credentials: S3Credentials,
     limits: S3Limits,
     clock: C,
+    object_lock: Option<S3ObjectLockPolicy>,
     intent: Option<UploadIntent>,
     origin: Option<ContentDigest>,
     upload: Option<UploadId>,
@@ -359,6 +631,7 @@ impl<C: S3Clock> NativeS3Transport<C> {
             credentials,
             limits,
             clock,
+            object_lock: None,
             intent: None,
             origin: None,
             upload: None,
@@ -368,6 +641,13 @@ impl<C: S3Clock> NativeS3Transport<C> {
             phase: MultipartPhase::Prepared,
             retrieval: retrieval::ReadState::default(),
         })
+    }
+
+    /// Attach an optional S3 Object Lock WORM retention policy signed on `InitiateMultipartUpload`.
+    #[must_use]
+    pub fn with_object_lock(mut self, policy: S3ObjectLockPolicy) -> Self {
+        self.object_lock = Some(policy);
+        self
     }
 
     /// Bind inert verified journal data. It grants no authority or network I/O.
@@ -564,6 +844,9 @@ impl<C: S3Clock> NativeS3Transport<C> {
         ];
         if let Some(origin) = self.origin {
             headers.push(("x-amz-meta-fss-origin", signing::hex(&origin.bytes())));
+        }
+        if let Some(lock) = &self.object_lock {
+            headers.extend(lock.headers());
         }
         let response = self.exchange(
             cx,
