@@ -837,7 +837,7 @@ fn loopback_tls13_ntfy_and_pushover_relays_e2e_with_canary_audit()
                 return Err("ntfy redacted H3 JPEG attachment bytes mismatch".to_owned());
             }
             tls.write_application_data(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nX-Message-Id: ntfy-99\r\n\r\n{\"id\":\"ntfy99\"}",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nX-Message-Id: ntfy-99\r\n\r\n{\"id\":\"ntfy99\"}",
             )
             .map_err(|e| e.to_string())?;
             let _ = tls.close_notify();
