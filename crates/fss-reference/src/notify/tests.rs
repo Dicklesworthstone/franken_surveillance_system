@@ -2741,4 +2741,905 @@ mod webpki_tls13 {
         assert!(parse_client_hello_for_test(&bad_comp_ch).is_err());
         Ok(())
     }
+
+    #[test]
+    fn pass3_smtp_post_data_5xx_indeterminate_pre_send_parse_dot_stuff_and_ehlo() -> TestResult {
+        use fss_core::{
+            BudgetVector, ContextAuthority, IdempotencyKey, OperationId, RootAuthoritySpec,
+        };
+        use fss_vault::{
+            CAP_SECRET_READ_001, CAP_SECRET_WRITE_001, KdfParams, LocalEncryptedVault,
+            SecretAccessCx, SecretBytes, SecretId, SecretStore,
+        };
+
+        use super::super::smtp::{
+            SmtpSecurityMode, SmtpTlsTarget, dispatch_smtp_tls, dot_stuff_rfc5321,
+            try_parse_complete_smtp_reply,
+        };
+        use super::super::{
+            DisclosureProfile, DnsResolutionReceipt, DnsResolver, ERR_NOTIFY_INDETERMINATE_001,
+            ERR_NOTIFY_TRANSPORT_001, NotifyDeadlineCx, NotifyError, NotifyLimits, NotifyPayload,
+            PinnedDnsResolver,
+        };
+
+        struct EmptyDnsResolver;
+        impl DnsResolver for EmptyDnsResolver {
+            fn resolve(
+                &self,
+                hostname: &str,
+                port: u16,
+                now: TimestampNs,
+            ) -> Result<DnsResolutionReceipt, NotifyError> {
+                Ok(DnsResolutionReceipt {
+                    hostname: hostname.to_ascii_lowercase(),
+                    port,
+                    resolved_addrs: Vec::new(),
+                    resolved_at_ns: now,
+                    resolution_digest: ContentDigest::sha256(b"empty-dns-smtp"),
+                })
+            }
+        }
+
+        fn read_tls_until(
+            tls: &mut Tls13Stream<TcpStream>,
+            buf: &mut Vec<u8>,
+            delim: &[u8],
+        ) -> Result<Vec<u8>, String> {
+            let mut tmp = [0_u8; 512];
+            loop {
+                if let Some(pos) = buf.windows(delim.len()).position(|w| w == delim) {
+                    let rest = buf.split_off(pos + delim.len());
+                    return Ok(core::mem::replace(buf, rest));
+                }
+                let n = tls
+                    .read_application_data(&mut tmp)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Err("unexpected EOF reading TLS SMTP command".to_owned());
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+        }
+
+        // Bare \r and bare \n normalized to \r\n BEFORE dot-stuffing (CVE-2023-51764).
+        assert_eq!(dot_stuff_rfc5321(b"a\r.\r\n"), b"a\r\n..\r\n.\r\n");
+        assert_eq!(dot_stuff_rfc5321(b"a\n.\n"), b"a\r\n..\r\n.\r\n");
+        assert_eq!(dot_stuff_rfc5321(b"a\r\r.\r\n"), b"a\r\n\r\n..\r\n.\r\n");
+        assert_eq!(dot_stuff_rfc5321(b"a\r"), b"a\r\n.\r\n");
+        assert_eq!(
+            dot_stuff_rfc5321(b".lead\r\na.b\r\n"),
+            b"..lead\r\na.b\r\n.\r\n"
+        );
+
+        // Pre-DATA malformed SMTP replies classify as pre_send; post-DATA as Indeterminate.
+        for bad in [&b"250 \xff\r\n"[..], b"XYZ ok\r\n", b"250?ok\r\n"] {
+            let pre = try_parse_complete_smtp_reply(bad, false);
+            assert!(pre.is_err_and(|e| e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001));
+            let post = try_parse_complete_smtp_reply(bad, true);
+            assert!(
+                post.is_err_and(|e| !e.is_pre_send_failure() && e.code == ERR_NOTIFY_INDETERMINATE_001)
+            );
+        }
+        assert_eq!(
+            try_parse_complete_smtp_reply(b"250-hello\r\n250 ok\r\n", false)?,
+            Some((250, "250-hello\n250 ok".to_owned()))
+        );
+
+        let ca_sk = Ed25519SigningKey::from_seed([0xd1; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0xd2; 32]);
+        let ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 1,
+                issuer_cn: "SMTP Pass3 CA",
+                subject_cn: "SMTP Pass3 CA",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let leaf_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 2,
+                issuer_cn: "SMTP Pass3 CA",
+                subject_cn: "smtp.fss.test",
+                san_dns: &["smtp.fss.test"],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+        let trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der]);
+        let user_sid = SecretId::parse("secret:relay:smtp-pass3-user")?;
+        let pass_sid = SecretId::parse("secret:relay:smtp-pass3-pass")?;
+
+        // client_ehlo_domain containing ASCII space (0x20) rejected pre-send.
+        let bad_ehlo = SmtpTlsTarget::new(
+            "smtp-bad-ehlo",
+            "smtp.fss.test",
+            465,
+            SmtpSecurityMode::ImplicitTls,
+            "bad host.local",
+            "alerts@fss.test",
+            vec!["owner@fss.test".to_owned()],
+            user_sid.clone(),
+            pass_sid.clone(),
+            trust.clone(),
+            DisclosureProfile::ReferencesV1,
+            None,
+            None,
+        );
+        assert!(
+            bad_ehlo.is_err_and(|e| e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001)
+        );
+
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let target = SmtpTlsTarget::new(
+            "smtp-5xx",
+            "smtp.fss.test",
+            addr.port(),
+            SmtpSecurityMode::ImplicitTls,
+            "site.fss.local",
+            "alerts@fss.test",
+            vec!["owner@fss.test".to_owned()],
+            user_sid.clone(),
+            pass_sid.clone(),
+            trust,
+            DisclosureProfile::ReferencesV1,
+            None,
+            None,
+        )?;
+
+        let td = TempDirGuard::new("pass3_smtp_5xx")?;
+        let master = SecretBytes::from_slice(b"pass3-smtp-vault-passphrase")?;
+        let mut vault = LocalEncryptedVault::open_with_entropy(
+            td.path().join("vault"),
+            KdfParams::for_testing(1)?,
+            LabEntropy::from_seed([0xd3; 32]),
+        );
+        vault.initialize(&master)?;
+        let authority = ContextAuthority::new_root(RootAuthoritySpec {
+            trace_id: "trace:notify-pass3-smtp".to_owned(),
+            operation_id: OperationId::parse("op:vault:notify-pass3-smtp")?,
+            principal: "principal:operator:pass3".to_owned(),
+            capabilities: vec![
+                CAP_SECRET_READ_001.to_owned(),
+                CAP_SECRET_WRITE_001.to_owned(),
+            ],
+            deadline: None,
+            priority: 100,
+            budgets: BudgetVector::default(),
+            privacy_scope: "privacy:owner".to_owned(),
+            retention_scope: "retention:standard".to_owned(),
+            anchor_universe: ContentDigest::sha256(b"universe"),
+            generation: 1,
+        })?;
+        let secret_cx = SecretAccessCx::new(authority, target.secret_scope.clone(), now)?;
+        vault.store(&secret_cx, &user_sid, SecretBytes::from_slice(b"relay-user")?)?;
+        vault.store(&secret_cx, &pass_sid, SecretBytes::from_slice(b"relay-pass")?)?;
+
+        let payload = NotifyPayload {
+            operation_id: OperationId::parse("op:notify:smtp:pass3:5xx")?,
+            idempotency_key: IdempotencyKey::parse("idempotency:notify:smtp:pass3:5xx")?,
+            event_root: ContentDigest::sha256(b"evt-root-5xx"),
+            event_revision_digest: ContentDigest::sha256(b"evt-rev-5xx"),
+            channel: "smtp-5xx".to_owned(),
+            event_metadata: None,
+            visual_attachment: None,
+        };
+
+        // Empty DNS resolved_addrs fails closed pre-send instead of panicking.
+        let empty_deadline = NotifyDeadlineCx::new(now, Duration::from_secs(5))?;
+        let mut empty_ent = LabEntropy::from_seed([0xd4; 32]);
+        let empty_err = dispatch_smtp_tls(
+            &target,
+            &payload,
+            &vault,
+            &secret_cx,
+            &EmptyDnsResolver,
+            &empty_deadline,
+            NotifyLimits::default(),
+            &mut empty_ent,
+        );
+        assert!(empty_err.is_err_and(|e| {
+            e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001 && e.dns_receipt.is_some()
+        }));
+
+        // Post-DATA SMTP 550 MUST classify as Indeterminate (bytes already hit the wire).
+        let dns = PinnedDnsResolver::new().with_entry("smtp.fss.test", addr);
+        let deadline = NotifyDeadlineCx::new(now, Duration::from_secs(5))?;
+        let mut cli_ent = LabEntropy::from_seed([0xd5; 32]);
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der];
+            let sk = leaf_sk;
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
+                let mut srv_ent = LabEntropy::from_seed([0xd6; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut srv_ent)
+                    .map_err(|e| e.to_string())?;
+                srv.write_application_data(b"220 smtp.fss.test ESMTP\r\n")
+                    .map_err(|e| e.to_string())?;
+                let mut buf = Vec::new();
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n")?; // EHLO
+                srv.write_application_data(b"250 smtp.fss.test\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n")?; // AUTH PLAIN
+                srv.write_application_data(b"235 Auth OK\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n")?; // MAIL FROM
+                srv.write_application_data(b"250 OK\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n")?; // RCPT TO
+                srv.write_application_data(b"250 OK\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n")?; // DATA
+                srv.write_application_data(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n.\r\n")?; // body
+                srv.write_application_data(b"550 5.7.1 rejected after DATA\r\n")
+                    .map_err(|e| e.to_string())?;
+                let _ = read_tls_until(&mut srv, &mut buf, b"\r\n"); // best-effort QUIT
+                let _ = srv.close_notify();
+                Ok(())
+            });
+            let res = dispatch_smtp_tls(
+                &target,
+                &payload,
+                &vault,
+                &secret_cx,
+                &dns,
+                &deadline,
+                NotifyLimits::default(),
+                &mut cli_ent,
+            );
+            assert!(res.is_err_and(|e| {
+                !e.is_pre_send_failure()
+                    && e.code == ERR_NOTIFY_INDETERMINATE_001
+                    && e.dns_receipt.is_some()
+            }));
+            h.join().map_err(|_| "SMTP 5xx server panicked")??;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn pass3_x509_rejects_ca_leaf_and_non_ca_key_cert_sign() -> TestResult {
+        const OID_KU: &[u8] = &[0x55, 0x1d, 0x0f];
+        const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+        const OID_BC: &[u8] = &[0x55, 0x1d, 0x13];
+        const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
+        const OID_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+
+        let ca_sk = Ed25519SigningKey::from_seed([0xe1; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0xe2; 32]);
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+
+        let bc_ca = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[0x01, 0x01, 0xff]));
+        let bc_leaf = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[]));
+        let san_leaf = test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"ca-leaf.test")));
+        let ku_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x04]));
+        let ku_ds_and_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x84]));
+        let eku_srv = test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH)));
+
+        let root_ca = build_custom_ed25519_cert(
+            1,
+            "Root CA",
+            "Root CA",
+            &ca_sk,
+            &ca_sk,
+            &[ku_ca.clone(), bc_ca.clone()].concat(), // KU before BC must still parse cleanly
+        );
+        assert!(parse_x509_der(&root_ca)?.is_ca);
+
+        // Leaf asserting BasicConstraints cA = TRUE rejected under CA trust AND SPKI pin trust.
+        let ca_flagged_leaf = build_custom_ed25519_cert(
+            2,
+            "Root CA",
+            "ca-leaf.test",
+            &leaf_sk,
+            &ca_sk,
+            &[bc_ca.clone(), san_leaf.clone(), ku_ds_and_ca.clone(), eku_srv].concat(),
+        );
+        let ca_leaf_spki = parse_x509_der(&ca_flagged_leaf)?.spki_sha256;
+        assert!(
+            verify_certificate_chain(
+                std::slice::from_ref(&ca_flagged_leaf),
+                &TlsTrustPolicy::from_ca_certs_der(vec![root_ca]),
+                "ca-leaf.test",
+                now,
+            )
+            .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+        );
+        assert!(
+            verify_certificate_chain(
+                std::slice::from_ref(&ca_flagged_leaf),
+                &TlsTrustPolicy::from_pinned_leaf_spki(ca_leaf_spki),
+                "ca-leaf.test",
+                now,
+            )
+            .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+        );
+
+        // Self-signed CA root directly pinned in trust roots cannot be presented as a leaf.
+        let self_signed_ca_with_san = build_custom_ed25519_cert(
+            3,
+            "ca-leaf.test",
+            "ca-leaf.test",
+            &ca_sk,
+            &ca_sk,
+            &[bc_ca, san_leaf.clone(), ku_ds_and_ca].concat(),
+        );
+        assert!(
+            verify_certificate_chain(
+                std::slice::from_ref(&self_signed_ca_with_san),
+                &TlsTrustPolicy::from_ca_certs_der(vec![self_signed_ca_with_san.clone()]),
+                "ca-leaf.test",
+                now,
+            )
+            .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+        );
+
+        // Non-CA certificate asserting KeyUsage keyCertSign rejected (with or without BC).
+        let non_ca_with_bc = build_custom_ed25519_cert(
+            4,
+            "Root CA",
+            "ca-leaf.test",
+            &leaf_sk,
+            &ca_sk,
+            &[bc_leaf, san_leaf.clone(), ku_ca.clone()].concat(),
+        );
+        assert!(
+            parse_x509_der(&non_ca_with_bc)
+                .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+        );
+        let non_ca_no_bc = build_custom_ed25519_cert(
+            5,
+            "Root CA",
+            "ca-leaf.test",
+            &leaf_sk,
+            &ca_sk,
+            &[san_leaf, ku_ca].concat(),
+        );
+        assert!(
+            parse_x509_der(&non_ca_no_bc)
+                .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pass3_tls13_key_update_cap_half_close_client_nst_ccs_and_fatal_io() -> TestResult {
+        let ca_sk = Ed25519SigningKey::from_seed([0xe5; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0xe6; 32]);
+        let ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 1,
+                issuer_cn: "TLS Pass3 CA",
+                subject_cn: "TLS Pass3 CA",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let leaf_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 2,
+                issuer_cn: "TLS Pass3 CA",
+                subject_cn: "pass3.fss.local",
+                san_dns: &["pass3.fss.local"],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+        let trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der]);
+
+        // 1. Per-connection KeyUpdate cap (<= 32 succeeds even across app data; 33rd fails + fatal).
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
+                let mut ent = LabEntropy::from_seed([0xe7; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                for _ in 0..32 {
+                    srv.send_test_key_update(0).map_err(|e| e.to_string())?;
+                    srv.write_application_data(b"x")
+                        .map_err(|e| e.to_string())?;
+                }
+                srv.send_test_key_update(0).map_err(|e| e.to_string())?;
+                let _ = srv.write_application_data(b"y");
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xe8; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent)?;
+            let mut buf = [0_u8; 8];
+            for _ in 0..32 {
+                let n = cli.read_application_data(&mut buf)?;
+                assert_eq!(&buf[..n], b"x");
+            }
+            assert!(matches!(
+                cli.read_application_data(&mut buf),
+                Err(Tls13Error::BudgetExceeded(_))
+            ));
+            assert!(matches!(
+                cli.write_application_data(b"poisoned"),
+                Err(Tls13Error::Protocol(_))
+            ));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 2. Half-closed KeyUpdate(1) after client close_notify rotates recv without writing reply.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let (tx_closed, rx_closed) = std::sync::mpsc::channel::<()>();
+            let (tx_done, rx_done) = std::sync::mpsc::channel::<()>();
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
+                let mut ent = LabEntropy::from_seed([0xe9; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                rx_closed
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| e.to_string())?;
+                srv.send_test_key_update(1).map_err(|e| e.to_string())?;
+                srv.write_application_data(b"after-half-close")
+                    .map_err(|e| e.to_string())?;
+                rx_done
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| e.to_string())?;
+                let mut rbuf = [0_u8; 16];
+                let rn = srv
+                    .read_application_data(&mut rbuf)
+                    .map_err(|e| e.to_string())?;
+                if rn != 0 {
+                    return Err(format!("expected close_notify EOF, got {rn} bytes"));
+                }
+                let mut raw: &TcpStream = srv.get_ref();
+                let mut trailing = [0_u8; 16];
+                let tn = raw.read(&mut trailing).map_err(|e| e.to_string())?;
+                if tn != 0 {
+                    return Err(format!("client emitted {tn} bytes after close_notify"));
+                }
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xea; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent)?;
+            cli.close_notify()?;
+            tx_closed.send(())?;
+            let mut buf = [0_u8; 32];
+            let n = cli.read_application_data(&mut buf)?;
+            assert_eq!(&buf[..n], b"after-half-close");
+            drop(cli);
+            tx_done.send(())?;
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 3. Client-sent NewSessionTicket rejected on server stream.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut ent = LabEntropy::from_seed([0xeb; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                let mut rbuf = [0_u8; 16];
+                if matches!(
+                    srv.read_application_data(&mut rbuf),
+                    Err(Tls13Error::Protocol(_))
+                ) {
+                    Ok(())
+                } else {
+                    Err("server must reject client-sent NewSessionTicket".to_owned())
+                }
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xec; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent)?;
+            cli.send_test_new_session_ticket(b"client-nst")?;
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 4. Plaintext ChangeCipherSpec interleaved inside fragmented ServerHello rejected.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = read_plaintext_hs(&mut sock)?;
+                let mut ent = LabEntropy::from_seed([0xed; 32]);
+                let srv_sk = X25519SecretKey::generate(&mut ent).map_err(|e| e.to_string())?;
+                let sh = build_sh_aes128(&[0x44; 32], &srv_sk.public_key());
+                write_raw_hs(&mut sock, &sh[..10])?;
+                sock.write_all(&[20, 0x03, 0x03, 0x00, 0x01, 0x01])
+                    .map_err(|e| e.to_string())?;
+                let _ = sock.flush();
+                let _ = write_raw_hs(&mut sock, &sh[10..]);
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xee; 32]);
+            let err = Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent);
+            assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 5. consecutive_empty_app persists across TimedOut without resetting.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let (tx_sent3, rx_sent3) = std::sync::mpsc::channel::<()>();
+            let (tx_more, rx_more) = std::sync::mpsc::channel::<()>();
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let mut ent = LabEntropy::from_seed([0xef; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                for _ in 0..3 {
+                    srv.send_test_empty_app_data().map_err(|e| e.to_string())?;
+                }
+                tx_sent3.send(()).map_err(|e| e.to_string())?;
+                rx_more
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| e.to_string())?;
+                for _ in 0..2 {
+                    srv.send_test_empty_app_data().map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xf0; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent)?;
+            rx_sent3.recv_timeout(Duration::from_secs(5))?;
+            cli.get_ref()
+                .set_read_timeout(Some(Duration::from_millis(120)))?;
+            let mut buf = [0_u8; 8];
+            let first = cli.read_application_data(&mut buf);
+            assert!(matches!(
+                &first,
+                Err(Tls13Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+            ));
+            cli.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(5)))?;
+            tx_more.send(())?;
+            assert!(matches!(
+                cli.read_application_data(&mut buf),
+                Err(Tls13Error::BudgetExceeded(_))
+            ));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 6. UnexpectedEof at record boundary latches fatal = true.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der];
+            let sk = leaf_sk;
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let mut ent = LabEntropy::from_seed([0xf1; 32]);
+                let srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                drop(srv);
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xf2; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "pass3.fss.local", &trust, now, &mut ent)?;
+            let mut buf = [0_u8; 8];
+            let eof_err = cli.read_application_data(&mut buf);
+            assert!(matches!(
+                &eof_err,
+                Err(Tls13Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
+            ));
+            assert!(matches!(
+                cli.read_application_data(&mut buf),
+                Err(Tls13Error::Protocol(_))
+            ));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn pass3_url_ntfy_approvals_json_len_empty_dns_and_aop013() -> TestResult {
+        use fss_core::{
+            BudgetVector, CanonicalEncode, CanonicalEncoder, ContextAuthority, EventId,
+            IdempotencyKey, OperationId, RootAuthoritySpec,
+        };
+        use fss_vault::{
+            CAP_SECRET_READ_001, CAP_SECRET_WRITE_001, KdfParams, LocalEncryptedVault,
+            SecretAccessCx, SecretBytes, SecretId, SecretStore,
+        };
+
+        use super::super::relays::NtfyTarget;
+        use super::super::webhook::{
+            HttpsWebhookTarget, ValidatedHttpsUrl, WebhookFeedbackAction, WebhookStandingMetadata,
+            build_webhook_json_body_with_standing, dispatch_https_webhook,
+        };
+        use super::super::{
+            DisclosureProfile, DnsResolutionReceipt, DnsResolver, ERR_NOTIFY_DISCLOSURE_001,
+            ERR_NOTIFY_TRANSPORT_001, NOTIFY_WEBHOOK_ROUTE_DOMAIN, NotifyDeadlineCx, NotifyError,
+            NotifyEventMetadata, NotifyLimits, NotifyPayload, json_str_encoded_len, push_json_str,
+        };
+
+        // Invalid bracketed hosts refused; valid IPv6 accepted.
+        for bad in ["https://[]/h", "https://[bad!]/h", "https://[127.0.0.1]/h"] {
+            assert!(
+                ValidatedHttpsUrl::parse_production(bad)
+                    .is_err_and(|e| e.code == ERR_NOTIFY_TRANSPORT_001),
+                "expected refusal for {bad}"
+            );
+        }
+        let v6 = ValidatedHttpsUrl::parse_production("https://[::1]:8443/h")?;
+        assert_eq!(v6.host, "::1");
+        assert_eq!(v6.port, 8443);
+        assert_eq!(v6.path, "/h");
+
+        // Dot segments before '?' refused; '..' strictly inside query string accepted.
+        for bad in [
+            "https://hooks.fss.test/v1/..?x=1",
+            "https://hooks.fss.test/v1/.?x=1",
+        ] {
+            assert!(
+                ValidatedHttpsUrl::parse_production(bad)
+                    .is_err_and(|e| e.code == ERR_NOTIFY_TRANSPORT_001),
+                "expected refusal for {bad}"
+            );
+        }
+        let with_query =
+            ValidatedHttpsUrl::parse_production("https://hooks.fss.test/v1/hook?ref=../ok")?;
+        assert_eq!(with_query.path, "/v1/hook?ref=../ok");
+
+        // ntfy rejects base URLs with query strings.
+        let trust = TlsTrustPolicy::from_pinned_leaf_spki(ContentDigest::sha256(b"spki-pass3"));
+        let ntfy_sid = SecretId::parse("secret:relay:ntfy-pass3")?;
+        for bad_base in [
+            "https://ntfy.fss.test/base?foo=1",
+            "https://ntfy.fss.test/?foo=1",
+        ] {
+            let err = NtfyTarget::new(
+                "ntfy-q",
+                bad_base,
+                "alerts",
+                ntfy_sid.clone(),
+                trust.clone(),
+                DisclosureProfile::ReferencesV1,
+                None,
+                None,
+                4,
+                Vec::new(),
+            );
+            assert!(err.is_err_and(|e| e.code == ERR_NOTIFY_TRANSPORT_001));
+        }
+
+        // Laboratory approval digests refused fail-closed.
+        let real = ContentDigest::sha256(b"approval-real-pass3");
+        let lab = real.with_laboratory(true);
+        assert!(
+            DisclosureProfile::EventMetadataV1
+                .validate_approvals(Some(lab), None)
+                .is_err_and(|e| e.code == ERR_NOTIFY_DISCLOSURE_001)
+        );
+        assert!(
+            DisclosureProfile::EventMetadataVisualV1
+                .validate_approvals(Some(lab), Some(real))
+                .is_err_and(|e| e.code == ERR_NOTIFY_DISCLOSURE_001)
+        );
+        assert!(
+            DisclosureProfile::EventMetadataVisualV1
+                .validate_approvals(Some(real), Some(lab))
+                .is_err_and(|e| e.code == ERR_NOTIFY_DISCLOSURE_001)
+        );
+        DisclosureProfile::EventMetadataVisualV1.validate_approvals(Some(real), Some(real))?;
+
+        // Exact JSON string length helper matches push_json_str across escapes and UTF-8.
+        for sample in [
+            "",
+            "plain",
+            "a\"b\\c\nd\re\tf\x00\x1f",
+            "caf\u{00e9}-\u{1f600}",
+        ] {
+            let mut rendered = String::new();
+            push_json_str(&mut rendered, sample);
+            assert_eq!(json_str_encoded_len(sample), Some(rendered.len()));
+        }
+
+        // SSO-01: webhook feedback payload and route_digest bind AOP-013 (never AOP-014).
+        let rev_digest = ContentDigest::sha256(b"evt-standing-rev-1");
+        let standing = WebhookStandingMetadata {
+            corroboration: None,
+            policy_basis: None,
+            rule_id: None,
+            feedback: Some(WebhookFeedbackAction {
+                event_id: "evt:standing:1".to_owned(),
+                revision_digest: rev_digest,
+                verdicts: vec!["confirmed".to_owned(), "false_alarm".to_owned()],
+            }),
+        };
+        let payload = NotifyPayload {
+            operation_id: OperationId::parse("op:notify:wh:aop013")?,
+            idempotency_key: IdempotencyKey::parse("idempotency:notify:wh:aop013")?,
+            event_root: ContentDigest::sha256(b"evt-root-aop013"),
+            event_revision_digest: rev_digest,
+            channel: "wh-aop013".to_owned(),
+            event_metadata: Some(NotifyEventMetadata {
+                event_id: EventId::parse("evt:standing:1")?,
+                revision: 1,
+                kind: "unknown_presence".to_owned(),
+                lifecycle: "observed".to_owned(),
+                zone_ids: vec!["entry".to_owned()],
+                summary: "Standing alert feedback check".to_owned(),
+            }),
+            visual_attachment: None,
+        };
+        let body = build_webhook_json_body_with_standing(
+            &payload,
+            DisclosureProfile::EventMetadataV1,
+            Some(&standing),
+        )?;
+        assert!(body.contains("\"feedback\":{\"op\":\"AOP-013\",\"event_id\":\"evt:standing:1\""));
+        assert!(!body.contains("AOP-014"));
+
+        let wh_sid = SecretId::parse("secret:webhook:aop013")?;
+        let target = HttpsWebhookTarget::new(
+            "wh-aop013",
+            "https://hooks.fss.test/alert",
+            wh_sid.clone(),
+            trust.clone(),
+            DisclosureProfile::EventMetadataV1,
+            Some(real),
+            None,
+        )?
+        .with_standing_metadata(standing);
+
+        let expected_digest = |op_code: &str| {
+            let mut enc = CanonicalEncoder::new();
+            enc.text(NOTIFY_WEBHOOK_ROUTE_DOMAIN);
+            enc.text("wh-aop013");
+            enc.text("hooks.fss.test");
+            enc.u32(443);
+            enc.text("/alert");
+            wh_sid.encode_canonical(&mut enc);
+            enc.digest(trust.digest());
+            enc.text(DisclosureProfile::EventMetadataV1.as_str());
+            enc.bool(true);
+            enc.digest(real);
+            enc.bool(false);
+            enc.text("standing_metadata");
+            enc.bool(false);
+            enc.bool(false);
+            enc.bool(false);
+            enc.bool(true);
+            enc.text(op_code);
+            enc.text("evt:standing:1");
+            enc.digest(rev_digest);
+            enc.u64(2);
+            enc.text("confirmed");
+            enc.text("false_alarm");
+            ContentDigest::sha256(&enc.finish())
+        };
+        assert_eq!(target.route_digest, expected_digest("AOP-013"));
+        assert_ne!(target.route_digest, expected_digest("AOP-014"));
+
+        // Empty DNS resolved_addrs on webhook fails closed pre-send instead of panicking.
+        struct EmptyDnsResolver;
+        impl DnsResolver for EmptyDnsResolver {
+            fn resolve(
+                &self,
+                hostname: &str,
+                port: u16,
+                now: TimestampNs,
+            ) -> Result<DnsResolutionReceipt, NotifyError> {
+                Ok(DnsResolutionReceipt {
+                    hostname: hostname.to_ascii_lowercase(),
+                    port,
+                    resolved_addrs: Vec::new(),
+                    resolved_at_ns: now,
+                    resolution_digest: ContentDigest::sha256(b"empty-dns-wh"),
+                })
+            }
+        }
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+        let td = TempDirGuard::new("pass3_wh_dns")?;
+        let master = SecretBytes::from_slice(b"pass3-wh-vault-passphrase")?;
+        let mut vault = LocalEncryptedVault::open_with_entropy(
+            td.path().join("vault"),
+            KdfParams::for_testing(1)?,
+            LabEntropy::from_seed([0xf3; 32]),
+        );
+        vault.initialize(&master)?;
+        let authority = ContextAuthority::new_root(RootAuthoritySpec {
+            trace_id: "trace:notify-pass3-wh".to_owned(),
+            operation_id: OperationId::parse("op:vault:notify-pass3-wh")?,
+            principal: "principal:operator:pass3".to_owned(),
+            capabilities: vec![
+                CAP_SECRET_READ_001.to_owned(),
+                CAP_SECRET_WRITE_001.to_owned(),
+            ],
+            deadline: None,
+            priority: 100,
+            budgets: BudgetVector::default(),
+            privacy_scope: "privacy:owner".to_owned(),
+            retention_scope: "retention:standard".to_owned(),
+            anchor_universe: ContentDigest::sha256(b"universe"),
+            generation: 1,
+        })?;
+        let secret_cx = SecretAccessCx::new(authority, target.secret_scope.clone(), now)?;
+        vault.store(&secret_cx, &wh_sid, SecretBytes::from_slice(b"hmac-secret-pass3")?)?;
+        let deadline = NotifyDeadlineCx::new(now, Duration::from_secs(5))?;
+        let mut ent = LabEntropy::from_seed([0xf4; 32]);
+        let err = dispatch_https_webhook(
+            &target,
+            &payload,
+            &vault,
+            &secret_cx,
+            &EmptyDnsResolver,
+            &deadline,
+            NotifyLimits::default(),
+            &mut ent,
+        );
+        assert!(err.is_err_and(|e| {
+            e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001 && e.dns_receipt.is_some()
+        }));
+        Ok(())
+    }
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fss_core::{DeltaPriority, MeaningfulDeltaClass, SensorId, TimestampNs};
+use fss_core::{CaptureInterval, DeltaPriority, MeaningfulDeltaClass, SensorId, TimestampNs};
 use fss_pack::PackReadBudget;
 use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
@@ -84,33 +84,39 @@ impl DaemonSupervisor {
             )?;
             self.commit_perception_decisions(&outcome.decisions, &bindings, &evidence)?;
             if !forced_probe {
-                let cleared_refusal = self.perception_privacy_refusal.is_some()
-                    || self.perception_event_history_refusal.is_some();
-                let mut still_pending_recovery = false;
-                if cleared_refusal {
+                self.perception_privacy_refusal = None;
+                self.perception_event_history_refusal = None;
+                if !self.pending_coverage_recovery.is_empty() {
                     let admitted_sensors: BTreeSet<&SensorId> =
                         frames.iter().map(|frame| &frame.sensor_id).collect();
                     let now = TimestampNs(self.last_now_ns);
                     let snapshot = self.storage.projection().try_snapshot_latest()?;
                     let mut recoverable = Vec::new();
-                    for (sid, slot) in &self.sensors {
+                    let mut to_remove = Vec::new();
+                    for sid in &self.pending_coverage_recovery {
+                        let Some(slot) = self.sensors.get(sid) else {
+                            to_remove.push(sid.clone());
+                            continue;
+                        };
                         let unmasked = matches!(bindings.get(sid), Some(MaskBinding::NoPolicy));
-                        let healthy = slot.state == SensorState::Streaming
-                            && slot.active_gaps == 0
+                        let currently_unobservable = snapshot
+                            .get_coverage(sid, &slot.entry.primary_zone)
+                            .is_some_and(|cov| cov.status == CoverageStatus::NotObservable);
+                        if !(unmasked
+                            && currently_unobservable
+                            && slot.state == SensorState::Streaming)
+                        {
+                            to_remove.push(sid.clone());
+                            continue;
+                        }
+                        let healthy = slot.active_gaps == 0
                             && !slot.retention_blocked
                             && (!slot.has_sender_timestamps() || slot.sender_clock.ready())
                             && slot
                                 .health
                                 .as_ref()
                                 .is_none_or(|health| health.allows_coverage());
-                        let currently_unobservable = snapshot
-                            .get_coverage(sid, &slot.entry.primary_zone)
-                            .is_some_and(|cov| cov.status == CoverageStatus::NotObservable);
-                        if !(unmasked && healthy && currently_unobservable) {
-                            continue;
-                        }
-                        if !admitted_sensors.contains(sid) {
-                            still_pending_recovery = true;
+                        if !healthy || !admitted_sensors.contains(sid) {
                             continue;
                         }
                         let observed_at = slot.last_observation.unwrap_or(now);
@@ -125,9 +131,13 @@ impl DaemonSupervisor {
                         ));
                     }
                     drop(snapshot);
+                    for sid in to_remove {
+                        self.pending_coverage_recovery.remove(&sid);
+                    }
+                    let point_window = CaptureInterval::point(now);
                     for (sid, zone, observed_at, health_evidence) in recoverable {
                         let receipt = if let Some(evidence) = health_evidence {
-                            self.storage.commit_health_coverage_and_liveness(
+                            self.storage.commit_health_window(
                                 &sid,
                                 &zone,
                                 CoverageStatus::Covered,
@@ -135,36 +145,41 @@ impl DaemonSupervisor {
                                 0,
                                 0,
                                 observed_at,
-                                now,
+                                point_window,
                                 &evidence,
                                 self.regions.storage_ledger_cx(),
                                 self.regions.region_tree(),
                             )?
                         } else {
-                            self.storage.commit_coverage_and_liveness(
+                            self.storage.commit_coverage_window(
                                 &sid,
                                 &zone,
                                 CoverageStatus::Covered,
                                 SensorLivenessStatus::Online,
                                 0,
                                 observed_at,
-                                now,
+                                point_window,
                                 self.regions.storage_ledger_cx(),
                                 self.regions.region_tree(),
                             )?
                         };
-                        self.broadcast_delta(
-                            receipt.commit_sequence,
-                            receipt.batch_digest,
-                            MeaningfulDeltaClass::CoverageRecovery,
-                            DeltaPriority::Normal,
-                            format!("perception_coverage_recovered sensor={}", sid.as_str()),
-                        );
+                        let effective_covered = self
+                            .storage
+                            .projection()
+                            .try_snapshot_latest()?
+                            .get_coverage(&sid, &zone)
+                            .is_some_and(|cov| cov.status == CoverageStatus::Covered);
+                        self.pending_coverage_recovery.remove(&sid);
+                        if effective_covered {
+                            self.broadcast_delta(
+                                receipt.commit_sequence,
+                                receipt.batch_digest,
+                                MeaningfulDeltaClass::CoverageRecovery,
+                                DeltaPriority::Normal,
+                                format!("perception_coverage_recovered sensor={}", sid.as_str()),
+                            );
+                        }
                     }
-                }
-                if !still_pending_recovery {
-                    self.perception_privacy_refusal = None;
-                    self.perception_event_history_refusal = None;
                 }
             }
             Ok(Some(outcome))
@@ -216,6 +231,9 @@ impl DaemonSupervisor {
             self.regions.storage_ledger_cx(),
             self.regions.region_tree(),
         )?;
+        for (sid, _) in &sensors {
+            self.pending_coverage_recovery.insert(sid.clone());
+        }
         if self.perception_event_history_refusal != Some(EVENT_HISTORY_BUDGET_ERROR_ID) {
             let head = self.storage.head_snapshot()?;
             self.broadcast_delta(
@@ -254,6 +272,9 @@ impl DaemonSupervisor {
             self.regions.storage_ledger_cx(),
             self.regions.region_tree(),
         )?;
+        for (sid, _) in &sensors {
+            self.pending_coverage_recovery.insert(sid.clone());
+        }
         // Only the operational notification is deduplicated, never the coverage check.
         if self.perception_privacy_refusal != Some(error_id) {
             let head = self.storage.head_snapshot()?;
@@ -414,14 +435,13 @@ mod forced_probe_recovery_tests {
         drop(snap_after_probe);
 
         // On tick 3, stall unmasked sensor:b while masked sensor:a contributes a frame:
-        // sensor:b has not yet contributed a fresh admitted frame, so it stays NotObservable and
-        // refusal recovery stays pending.
+        // the active privacy refusal clears honestly because the epoch succeeded, while
+        // sensor:b has not yet contributed a fresh admitted frame, so it stays NotObservable
+        // in `pending_coverage_recovery`.
         controls[1].push_spec(SyntheticFrameSpec::Stall);
         let tick3 = supervisor.step_tick(START_NS + 300_000_000)?;
-        assert_eq!(
-            tick3.perception_privacy_refusal.as_deref(),
-            Some("ERR-PRIVACY-MASK-001")
-        );
+        assert!(tick3.perception_privacy_refusal.is_none());
+        assert!(supervisor.pending_coverage_recovery.contains(&sensor_b));
         let snap_tick3 = supervisor.storage.projection().try_snapshot_latest()?;
         assert_eq!(
             snap_tick3
@@ -432,18 +452,20 @@ mod forced_probe_recovery_tests {
         );
         drop(snap_tick3);
 
-        // On tick 4, sensor:b emits a fresh frame -> recovers to Covered at last_now_ns and clears
-        // the pending refusal.
+        // On tick 4, sensor:b emits a fresh frame -> recovers to Covered with a point window at
+        // last_now_ns and drains `pending_coverage_recovery`.
         let tick4_ns = START_NS + 400_000_000;
         let tick4 = supervisor.step_tick(tick4_ns)?;
         assert!(tick4.perception_privacy_refusal.is_none());
+        assert!(supervisor.pending_coverage_recovery.is_empty());
         let snap_tick4 = supervisor.storage.projection().try_snapshot_latest()?;
+        let cov_b = snap_tick4
+            .get_coverage(&sensor_b, "entry")
+            .ok_or("missing sensor:b coverage")?;
+        assert_eq!(cov_b.status, CoverageStatus::Covered);
         assert_eq!(
-            snap_tick4
-                .get_coverage(&sensor_b, "entry")
-                .ok_or("missing sensor:b coverage")?
-                .status,
-            CoverageStatus::Covered
+            cov_b.window,
+            fss_core::CaptureInterval::point(TimestampNs(tick4_ns))
         );
         assert_eq!(
             snap_tick4
@@ -460,6 +482,165 @@ mod forced_probe_recovery_tests {
             CoverageStatus::NotObservable
         );
         drop(snap_tick4);
+        supervisor.shutdown_graceful()?;
+        Ok(())
+    }
+
+    #[test]
+    fn retention_blocked_sibling_recovers_with_point_window_and_rerefusal_emits_high_delta()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use fss_core::{CaptureInterval, DeltaPriority, MeaningfulDeltaClass};
+
+        let dir = TempDir::new()?;
+        let (mut supervisor, _controls) = start_two_camera_supervisor(&dir)?;
+        let initial_seq = supervisor.storage.head_snapshot()?.commit_sequence;
+        let sensor_a = SensorId::parse("sensor:a")?;
+        let sensor_b = SensorId::parse("sensor:b")?;
+        let policy1 = PrivacyMaskPolicy::new(sensor_a.clone(), [32, 32], &[[0, 0, 8, 8]])?;
+
+        // Refuse ticks 1..=2 with missing policy1 bytes; High delta emitted once.
+        supervisor.storage.declare_privacy_policy_for_test(
+            &supervisor.regions,
+            &sensor_a,
+            policy1.digest(),
+        )?;
+        for tick in 1..=2 {
+            let rep = supervisor.step_tick(START_NS + i128::from(tick) * 100_000_000)?;
+            assert_eq!(
+                rep.perception_privacy_refusal.as_deref(),
+                Some("ERR-PRIVACY-MASK-001")
+            );
+        }
+        let count_high_refusals = |sup: &DaemonSupervisor| -> usize {
+            sup.control_shared
+                .as_ref()
+                .map(|shared| {
+                    shared
+                        .snapshot_delta_summaries_since_for_test(initial_seq)
+                        .into_iter()
+                        .filter(|ev| {
+                            ev.priority == DeltaPriority::High
+                                && ev.summary.contains(
+                                    "perception_privacy_refused error_id=ERR-PRIVACY-MASK-001",
+                                )
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        assert_eq!(count_high_refusals(&supervisor), 1);
+
+        // Repair policy1, mark unmasked sibling sensor:b temporarily retention_blocked, and run
+        // a successful non-probe epoch with only sensor:a's buffered frame.
+        supervisor
+            .storage
+            .pack_store()
+            .append_batch(&[PackObjectInput::new(
+                PACK_KIND_METADATA,
+                0,
+                &policy1.to_bytes(),
+            )])?;
+        supervisor
+            .sensors
+            .get_mut(&sensor_b)
+            .ok_or("missing sensor:b")?
+            .retention_blocked = true;
+        let frame_a1 = supervisor
+            .sensors
+            .get(&sensor_a)
+            .and_then(|slot| slot.ring.latest())
+            .ok_or("missing sensor:a frame")?;
+        supervisor.last_now_ns = START_NS + 300_000_000;
+        assert!(supervisor.run_privacy_perception(&[frame_a1], false)?.is_some());
+        assert!(
+            supervisor.perception_privacy_refusal.is_none(),
+            "successful non-probe epoch must clear active refusal"
+        );
+        assert!(
+            supervisor.pending_coverage_recovery.contains(&sensor_b),
+            "retention_blocked unmasked sibling must remain pending coverage recovery"
+        );
+        assert!(!supervisor.pending_coverage_recovery.contains(&sensor_a));
+
+        // A subsequent re-refusal with the SAME error_id MUST emit a fresh High delta.
+        let policy2 = PrivacyMaskPolicy::new(sensor_a.clone(), [32, 32], &[[0, 0, 12, 12]])?;
+        supervisor.storage.declare_privacy_policy_for_test(
+            &supervisor.regions,
+            &sensor_a,
+            policy2.digest(),
+        )?;
+        let rerefused = supervisor.step_tick(START_NS + 400_000_000)?;
+        assert_eq!(
+            rerefused.perception_privacy_refusal.as_deref(),
+            Some("ERR-PRIVACY-MASK-001")
+        );
+        assert_eq!(count_high_refusals(&supervisor), 2);
+
+        // Repair policy2; keep sensor:b retention_blocked during sensor:a's recovery epoch so
+        // perception_privacy_refusal clears while sensor:b stays in pending_coverage_recovery.
+        supervisor
+            .storage
+            .pack_store()
+            .append_batch(&[PackObjectInput::new(
+                PACK_KIND_METADATA,
+                0,
+                &policy2.to_bytes(),
+            )])?;
+        supervisor
+            .sensors
+            .get_mut(&sensor_b)
+            .ok_or("missing sensor:b")?
+            .retention_blocked = true;
+        let frame_a2 = supervisor
+            .sensors
+            .get(&sensor_a)
+            .and_then(|slot| slot.ring.latest())
+            .ok_or("missing sensor:a frame 2")?;
+        let frame_b2 = supervisor
+            .sensors
+            .get(&sensor_b)
+            .and_then(|slot| slot.ring.latest())
+            .ok_or("missing sensor:b frame 2")?;
+        supervisor.last_now_ns = START_NS + 500_000_000;
+        assert!(supervisor.run_privacy_perception(&[frame_a2], false)?.is_some());
+        assert!(supervisor.perception_privacy_refusal.is_none());
+        assert!(supervisor.pending_coverage_recovery.contains(&sensor_b));
+
+        // Once retention_blocked clears and sensor:b's older frame (observed at 400ms) is
+        // admitted at 600ms, coverage recovers with a POINT window at 600ms (never backdated to
+        // 400ms) and emits CoverageRecovery.
+        supervisor
+            .sensors
+            .get_mut(&sensor_b)
+            .ok_or("missing sensor:b")?
+            .retention_blocked = false;
+        let recover_ns = START_NS + 600_000_000;
+        supervisor.last_now_ns = recover_ns;
+        assert!(supervisor.run_privacy_perception(&[frame_b2], false)?.is_some());
+        assert!(supervisor.pending_coverage_recovery.is_empty());
+        let snap = supervisor.storage.projection().try_snapshot_latest()?;
+        let cov_b = snap
+            .get_coverage(&sensor_b, "entry")
+            .ok_or("missing sensor:b coverage")?;
+        assert_eq!(cov_b.status, CoverageStatus::Covered);
+        assert_eq!(cov_b.window, CaptureInterval::point(TimestampNs(recover_ns)));
+        drop(snap);
+
+        let recovered_deltas = supervisor
+            .control_shared
+            .as_ref()
+            .map(|shared| {
+                shared
+                    .snapshot_delta_summaries_since_for_test(initial_seq)
+                    .into_iter()
+                    .filter(|ev| {
+                        ev.delta_class == MeaningfulDeltaClass::CoverageRecovery
+                            && ev.summary == "perception_coverage_recovered sensor=sensor:b"
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(recovered_deltas, 1);
         supervisor.shutdown_graceful()?;
         Ok(())
     }

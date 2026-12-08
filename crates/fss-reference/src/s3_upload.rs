@@ -251,8 +251,69 @@ fn is_valid_s3_dns_label(label: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn is_forbidden_s3_ip(ip: IpAddr) -> bool {
-    ip.is_unspecified() || ip.is_multicast()
+fn is_numeric_or_hex_s3_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
+fn is_valid_s3_dns_hostname(lower: &str) -> bool {
+    if lower.is_empty()
+        || lower.len() > 253
+        || lower.starts_with('.')
+        || lower.ends_with('.')
+        || lower.contains("..")
+    {
+        return false;
+    }
+    let Some(last) = lower.rsplit('.').next() else {
+        return false;
+    };
+    !is_numeric_or_hex_s3_label(last) && lower.split('.').all(is_valid_s3_dns_label)
+}
+
+fn is_ipv4_like_s3_bucket(bucket: &str) -> bool {
+    let mut parts = 0_usize;
+    for part in bucket.split('.') {
+        parts += 1;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    parts == 4
+}
+
+fn is_valid_s3_bucket(bucket: &str) -> bool {
+    (3..=63).contains(&bucket.len())
+        && bucket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+        && bucket.as_bytes()[0].is_ascii_alphanumeric()
+        && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+        && !bucket.contains("..")
+        && !bucket.contains(".-")
+        && !bucket.contains("-.")
+        && !is_ipv4_like_s3_bucket(bucket)
+}
+
+fn is_valid_s3_port_str(port_part: &str) -> bool {
+    !port_part.is_empty()
+        && !port_part.starts_with('0')
+        && port_part.bytes().all(|b| b.is_ascii_digit())
+        && port_part.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+pub(super) fn is_forbidden_s3_ip(ip: IpAddr) -> bool {
+    let normalized = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    match normalized {
+        IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+    }
 }
 
 fn normalize_s3_https_host(raw: &str) -> Option<(String, bool)> {
@@ -278,35 +339,35 @@ fn normalize_s3_https_host(raw: &str) -> Option<(String, bool)> {
         return Some((ip.to_string(), matches!(ip, IpAddr::V6(_))));
     }
     let lower = raw.to_ascii_lowercase();
-    if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
-        return None;
-    }
-    if lower.split('.').all(is_valid_s3_dns_label) {
-        Some((lower, false))
-    } else {
-        None
-    }
+    is_valid_s3_dns_hostname(&lower).then_some((lower, false))
 }
 
-fn strip_s3_host_port(raw: &str) -> &str {
-    if let Some(after_open) = raw.strip_prefix('[')
-        && let Some((inner, rest)) = after_open.split_once(']')
-        && (rest.is_empty() || rest.starts_with(':'))
-        && inner.parse::<Ipv6Addr>().is_ok()
-    {
-        return inner;
+fn parse_s3_plaintext_host_port(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.len() > 253 {
+        return None;
+    }
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let (inner, rest) = after_open.split_once(']')?;
+        inner.parse::<Ipv6Addr>().ok()?;
+        if rest.is_empty() {
+            return Some(inner);
+        }
+        let port_part = rest.strip_prefix(':')?;
+        return is_valid_s3_port_str(port_part).then_some(inner);
+    }
+    if raw.contains('[') || raw.contains(']') {
+        return None;
     }
     if raw.parse::<Ipv6Addr>().is_ok() {
-        return raw;
+        return Some(raw);
     }
-    if let Some((host_part, port_part)) = raw.rsplit_once(':')
-        && !host_part.is_empty()
-        && !port_part.is_empty()
-        && port_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return host_part;
+    if let Some((host_part, port_part)) = raw.rsplit_once(':') {
+        if host_part.is_empty() || host_part.contains(':') || !is_valid_s3_port_str(port_part) {
+            return None;
+        }
+        return Some(host_part);
     }
-    raw
+    Some(raw)
 }
 
 fn validate_s3_region(region: &str) -> bool {
@@ -322,12 +383,7 @@ fn validate_s3_region(region: &str) -> bool {
 
 fn validate_s3_common_parts(region: &str, bucket: &str, key: &str) -> bool {
     validate_s3_region(region)
-        && (3..=63).contains(&bucket.len())
-        && bucket
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-        && bucket.as_bytes()[0].is_ascii_alphanumeric()
-        && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+        && is_valid_s3_bucket(bucket)
         && !key.is_empty()
         && key.len() <= 1024
         && !key.chars().any(char::is_control)
@@ -414,11 +470,12 @@ impl S3Endpoint {
                 ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
             }
         };
+        let Some(base_host) = parse_s3_plaintext_host_port(host) else {
+            return Err(S3Error::Configuration);
+        };
         if !local
             || is_forbidden_s3_ip(peer.ip())
             || peer.port() == 0
-            || host.is_empty()
-            || host.len() > 253
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
@@ -445,7 +502,7 @@ impl S3Endpoint {
             addressing_style: S3AddressingStyle::PathStyle,
             object_lock: None,
             plaintext_approval: Some(plaintext_approval),
-            base_host: strip_s3_host_port(host).to_owned(),
+            base_host: base_host.to_owned(),
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
@@ -690,11 +747,7 @@ impl S3Endpoint {
                     return Err(S3Error::Configuration);
                 }
                 let base_lower = self.base_host.to_ascii_lowercase();
-                if base_lower.starts_with('.')
-                    || base_lower.ends_with('.')
-                    || base_lower.contains("..")
-                    || !base_lower.split('.').all(is_valid_s3_dns_label)
-                {
+                if !is_valid_s3_dns_hostname(&base_lower) {
                     return Err(S3Error::Configuration);
                 }
                 let vhost = format!("{}.{base_lower}", self.bucket);
@@ -703,7 +756,7 @@ impl S3Endpoint {
                 }
                 let (new_transport, new_host) = match self.transport {
                     S3TransportMode::PlaintextLocal { peer } => {
-                        let h = format!("{}.{}", self.bucket, self.host);
+                        let h = format!("{}.{}", self.bucket, self.host.to_ascii_lowercase());
                         if h.len() > 253 {
                             return Err(S3Error::Configuration);
                         }
@@ -1700,5 +1753,73 @@ mod pass2_object_lock_tests {
         assert!(!retain_until_header_matches("2030-01-01T00:00:00.Z", exp));
         assert!(!retain_until_header_matches("2030-01-01T00:00:00.0000000000Z", exp));
         assert!(!retain_until_header_matches("2030-01-01T00:00:00.000+00:00", exp));
+    }
+
+    #[test]
+    fn endpoint_rejects_mapped_ipv6_broadcast_numeric_dns_bad_ports_and_buckets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{S3AddressingStyle, S3Endpoint, S3Error};
+        use crate::notify::x509::TlsTrustPolicy;
+        use fss_core::ContentDigest;
+        use std::net::SocketAddr;
+
+        let trust = TlsTrustPolicy::from_pinned_leaf_spki(ContentDigest::sha256(b"spki-pin"));
+        let approval = ContentDigest::sha256(b"local-approval");
+        for bad_host in [
+            "::ffff:0.0.0.0",
+            "[::ffff:0.0.0.0]",
+            "::ffff:224.0.0.1",
+            "::ffff:255.255.255.255",
+            "255.255.255.255",
+            "127.1",
+            "0x7f000001",
+            "foo.0x1f",
+            "foo.42",
+        ] {
+            assert_eq!(
+                S3Endpoint::new_https(
+                    None,
+                    bad_host,
+                    443,
+                    "us-east-1",
+                    "archive",
+                    "k",
+                    trust.clone(),
+                )
+                .err(),
+                Some(S3Error::Configuration),
+                "host `{bad_host}` must be rejected"
+            );
+        }
+
+        let peer: SocketAddr = "127.0.0.1:9000".parse()?;
+        for bad_plain in [
+            "localhost:0",
+            "localhost:080",
+            "localhost:65536",
+            "[::1]:0",
+            "[::1]:09000",
+            "[::1]:99999",
+        ] {
+            assert_eq!(
+                S3Endpoint::new(peer, bad_plain, "us-east-1", "archive", "k", approval).err(),
+                Some(S3Error::Configuration),
+                "plaintext host `{bad_plain}` must be rejected"
+            );
+        }
+
+        let vhost = S3Endpoint::new(peer, "LOCALHOST:9000", "us-east-1", "archive", "k", approval)?
+            .with_addressing_style(S3AddressingStyle::VirtualHosted)?;
+        assert_eq!(vhost.host(), "archive.localhost:9000");
+
+        for bad_bucket in ["a..b", "a.-b", "a-.b", "192.168.1.1", "10.0.00.1"] {
+            assert_eq!(
+                S3Endpoint::new(peer, "localhost:9000", "us-east-1", bad_bucket, "k", approval)
+                    .err(),
+                Some(S3Error::Configuration),
+                "bucket `{bad_bucket}` must be rejected"
+            );
+        }
+        Ok(())
     }
 }

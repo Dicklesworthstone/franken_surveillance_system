@@ -82,10 +82,14 @@ pub const MAX_TLS_CIPHERTEXT_LEN: usize = MAX_TLS_PLAINTEXT_LEN + 256;
 pub const MAX_TLS_HANDSHAKE_BYTES: usize = 128 * 1024;
 /// Maximum buffered post-handshake bytes (`NewSessionTicket` / `KeyUpdate`, 32 KiB).
 const MAX_POST_HANDSHAKE_BYTES: usize = 32 * 1024;
-/// Maximum consecutive post-handshake records (`NewSessionTicket` / `KeyUpdate`) processed per read.
+/// Maximum consecutive post-handshake records (`NewSessionTicket` / `KeyUpdate`) tolerated
+/// without intervening non-empty application data.
 const MAX_CONSECUTIVE_POST_HS_RECORDS: usize = 16;
-/// Maximum consecutive zero-length decrypted `ApplicationData` records tolerated per read.
+/// Maximum consecutive zero-length decrypted `ApplicationData` records tolerated
+/// without intervening non-empty application data.
 const MAX_CONSECUTIVE_EMPTY_APP_RECORDS: usize = 4;
+/// Maximum total `KeyUpdate` messages received over one TLS 1.3 connection.
+const MAX_KEY_UPDATES_PER_CONNECTION: usize = 32;
 /// Maximum total middlebox `ChangeCipherSpec` records tolerated across a handshake (including HRR).
 const MAX_HANDSHAKE_CCS_RECORDS: usize = 2;
 
@@ -488,6 +492,9 @@ pub struct Tls13Stream<S: Read + Write> {
     eof_received: bool,
     fatal: bool,
     write_closed: bool,
+    consecutive_post_hs: usize,
+    consecutive_empty_app: usize,
+    key_updates_received: usize,
 }
 
 impl<S: Read + Write> Tls13Stream<S> {
@@ -699,6 +706,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             eof_received: false,
             fatal: false,
             write_closed: false,
+            consecutive_post_hs: 0,
+            consecutive_empty_app: 0,
+            key_updates_received: 0,
         })
     }
 
@@ -796,6 +806,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             eof_received: false,
             fatal: false,
             write_closed: false,
+            consecutive_post_hs: 0,
+            consecutive_empty_app: 0,
+            key_updates_received: 0,
         })
     }
 
@@ -865,8 +878,6 @@ impl<S: Read + Write> Tls13Stream<S> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut skipped_post_hs = 0_usize;
-        let mut empty_app_records = 0_usize;
         while self.read_pos >= self.read_buf.len() {
             if self.eof_received {
                 return Ok(0);
@@ -878,7 +889,16 @@ impl<S: Read + Write> Tls13Stream<S> {
                 match read_raw_record_tracking(&mut self.inner, MAX_TLS_CIPHERTEXT_LEN) {
                     Ok(rec) => rec,
                     Err((err, partial_consumed)) => {
-                        if partial_consumed || !matches!(err, Tls13Error::Io(_)) {
+                        let recoverable = !partial_consumed
+                            && matches!(
+                                &err,
+                                Tls13Error::Io(e)
+                                    if matches!(
+                                        e.kind(),
+                                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                                    )
+                            );
+                        if !recoverable {
                             self.fatal = true;
                         }
                         return Err(err);
@@ -907,15 +927,16 @@ impl<S: Read + Write> Tls13Stream<S> {
                         ));
                     }
                     if plain.is_empty() {
-                        empty_app_records += 1;
-                        if empty_app_records > MAX_CONSECUTIVE_EMPTY_APP_RECORDS {
+                        self.consecutive_empty_app += 1;
+                        if self.consecutive_empty_app > MAX_CONSECUTIVE_EMPTY_APP_RECORDS {
                             self.fatal = true;
                             return Err(Tls13Error::BudgetExceeded(
                                 "too many consecutive empty application data records",
                             ));
                         }
                     } else {
-                        empty_app_records = 0;
+                        self.consecutive_empty_app = 0;
+                        self.consecutive_post_hs = 0;
                         self.read_buf.extend_from_slice(&plain);
                     }
                 }
@@ -938,8 +959,8 @@ impl<S: Read + Write> Tls13Stream<S> {
                     });
                 }
                 CONTENT_HANDSHAKE => {
-                    skipped_post_hs += 1;
-                    if skipped_post_hs > MAX_CONSECUTIVE_POST_HS_RECORDS {
+                    self.consecutive_post_hs += 1;
+                    if self.consecutive_post_hs > MAX_CONSECUTIVE_POST_HS_RECORDS {
                         self.fatal = true;
                         return Err(Tls13Error::BudgetExceeded(
                             "too many consecutive post-handshake records",
@@ -983,6 +1004,11 @@ impl<S: Read + Write> Tls13Stream<S> {
                 | usize::from(self.post_hs_buf[3]);
             match msg_type {
                 HS_NEW_SESSION_TICKET => {
+                    if self.peer_cert.is_none() {
+                        return Err(Tls13Error::Protocol(
+                            "unexpected client-sent NewSessionTicket (RFC 8446 §4.6.1)".to_owned(),
+                        ));
+                    }
                     let total = 4 + body_len;
                     if total > MAX_POST_HANDSHAKE_BYTES {
                         return Err(Tls13Error::BudgetExceeded(
@@ -1016,6 +1042,13 @@ impl<S: Read + Write> Tls13Stream<S> {
                             "invalid KeyUpdate request_update value {request_update}"
                         )));
                     }
+                    if self.key_updates_received >= MAX_KEY_UPDATES_PER_CONNECTION {
+                        self.fatal = true;
+                        return Err(Tls13Error::BudgetExceeded(
+                            "too many KeyUpdate messages on TLS 1.3 connection",
+                        ));
+                    }
+                    self.key_updates_received += 1;
                     self.post_hs_buf[..5].zeroize();
                     self.post_hs_buf.drain(..5);
                     let next_recv =
@@ -1203,6 +1236,12 @@ impl HandshakeReader {
                 if !self.allow_ccs {
                     return Err(Tls13Error::Protocol(
                         "unexpected ChangeCipherSpec before ClientHello".to_owned(),
+                    ));
+                }
+                if !self.buf.is_empty() {
+                    return Err(Tls13Error::Protocol(
+                        "interleaved ChangeCipherSpec during fragmented handshake message"
+                            .to_owned(),
                     ));
                 }
                 if payload != [0x01] {

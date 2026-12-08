@@ -326,46 +326,53 @@ pub fn parse_fss_tokens(tokens: &[ArgToken]) -> Result<FssCommand, CliError> {
             _ => parse_session_tokens(tokens),
         },
         "migrate" => parse_migrate_args(tokens).map(FssCommand::Migrate),
-        "quickstart" => match crate::quickstart_cmd::parse_quickstart_args(tokens) {
+        "quickstart" => match crate::quickstart_cmd::parse_quickstart_args_structured(tokens) {
             Ok(args) => Ok(FssCommand::Quickstart(Box::new(args))),
-            Err((msg, exit)) => Err(match exit {
+            Err(err) => Err(match err.exit {
                 ExitIdentity::UNKNOWN_OPTION => CliError::UnknownOption {
-                    option: msg,
+                    option: err.option.unwrap_or_else(|| "quickstart".to_owned()),
                     command: Some("quickstart".to_owned()),
-                    index: 0,
+                    index: err.index,
                 },
                 ExitIdentity::MISSING_VALUE => CliError::MissingValue {
-                    option: "quickstart".to_owned(),
+                    option: err.option.unwrap_or_else(|| "quickstart".to_owned()),
                     command: Some("quickstart".to_owned()),
-                    expected: msg,
+                    expected: err.message,
                 },
                 ExitIdentity::DUPLICATE_OPTION => CliError::DuplicateOption {
-                    option: msg,
+                    option: err.option.unwrap_or_else(|| "quickstart".to_owned()),
                     command: Some("quickstart".to_owned()),
-                    index: 0,
+                    index: err.index,
                 },
                 ExitIdentity::TRAILING_ARGUMENT => CliError::TrailingArgument {
                     argument: "[trailing]".to_owned(),
-                    index: 0,
+                    index: err.index,
                     command: Some("quickstart".to_owned()),
                 },
                 ExitIdentity::UNEXPECTED_POSITIONAL => CliError::UnexpectedPositional {
                     argument: "[positional]".to_owned(),
-                    index: 0,
+                    index: err.index,
                     command: Some("quickstart".to_owned()),
                 },
                 ExitIdentity::UNKNOWN_COMMAND => CliError::UnknownCommand {
                     command: "quickstart".to_owned(),
-                    context: Some(msg),
-                    index: 0,
+                    context: Some(err.message),
+                    index: err.index,
                 },
-                _ => CliError::MalformedValue {
-                    option: "quickstart".to_owned(),
-                    value: "[redacted]".to_owned(),
-                    reason: msg,
-                    index: 0,
-                    command: Some("quickstart".to_owned()),
-                },
+                _ => {
+                    let reason = if err.code == crate::error::ERR_CLI_MALFORMED_VALUE {
+                        err.message
+                    } else {
+                        format!("{}: {}", err.code, err.message)
+                    };
+                    CliError::MalformedValue {
+                        option: err.option.unwrap_or_else(|| "quickstart".to_owned()),
+                        value: "[redacted]".to_owned(),
+                        reason,
+                        index: err.index,
+                        command: Some("quickstart".to_owned()),
+                    }
+                }
             }),
         },
         "negative-evidence" | "neg" | "negative" => {
@@ -1360,6 +1367,39 @@ mod tests {
                 declared,
                 "{binary} named in help must be a real binary target"
             );
+        }
+    }
+
+    #[test]
+    fn quickstart_parse_errors_are_clean_and_not_double_wrapped_or_truncated() {
+        let secret_err = parse_fss_args([
+            OsString::from("quickstart"),
+            OsString::from("rtsp://192.168.1.50:554/stream1"),
+            OsString::from("-p=hunter2"),
+            OsString::from("--json"),
+        ]);
+        assert!(secret_err.is_err());
+        if let Err(err) = secret_err {
+            let text = err.to_string();
+            assert!(text.contains("ERR-QUICKSTART-SECRET-001"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(!text.contains("fss.quickstart_error.v1"), "{text}");
+            assert!(!text.contains("[truncated]"), "{text}");
+        }
+
+        let unknown_err = parse_fss_args([
+            OsString::from("quickstart"),
+            OsString::from("rtsp://192.168.1.50:554/stream1"),
+            OsString::from("--bogus-flag=supersecret"),
+            OsString::from("--json"),
+        ]);
+        assert!(unknown_err.is_err());
+        if let Err(err) = unknown_err {
+            let text = err.to_string();
+            assert!(text.contains("--bogus-flag=[redacted]"), "{text}");
+            assert!(!text.contains("supersecret"), "{text}");
+            assert!(!text.contains("fss.quickstart_error.v1"), "{text}");
+            assert!(!text.contains("[truncated]"), "{text}");
         }
     }
 }

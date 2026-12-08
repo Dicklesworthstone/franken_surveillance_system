@@ -14,11 +14,11 @@
 //!   preview -> `--approve <sha256>` (`fss.pack_archive.cli_approval.v1`).
 //! - `verify` on plaintext sealed packs is strictly read-only and lock-free.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -287,17 +287,10 @@ fn parse_archive_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     ));
                 }
-                let digest = parse_digest(
+                let digest = parse_canonical_sha256(
                     "--expected-manifest",
                     &next_val(&mut i, "--expected-manifest")?,
                 )?;
-                if digest.algorithm() != DigestAlgorithm::Sha256 || digest.bytes() == [0; 32] {
-                    return Err(err_json(
-                        "ERR-CLI-MALFORMED-VALUE-001",
-                        "--expected-manifest requires a nonzero SHA-256 manifest digest",
-                        ExitIdentity::MALFORMED_VALUE,
-                    ));
-                }
                 opts.expected_manifest = Some(digest);
             }
             "--max-download-bytes" if verb == "audit" => {
@@ -367,7 +360,10 @@ fn parse_archive_opts(
                     return Err(dup_err("--port"));
                 }
                 let s = next_val(&mut i, "--port")?;
-                let port = if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+                let port = if !s.is_empty()
+                    && !s.starts_with('0')
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                {
                     s.parse::<u16>().ok()
                 } else {
                     None
@@ -601,7 +597,15 @@ fn parse_archive_opts(
                     &next_val(&mut i, "--approve")?,
                 )?);
             }
-            "--json" => {}
+            "--json" => {
+                if inline.is_some() {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "`--json` takes no value",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+            }
             other => {
                 return Err(err_json(
                     "ERR-CLI-UNKNOWN-OPTION-001",
@@ -1371,13 +1375,13 @@ fn exec_crypto_erase(args: &[ArgToken]) -> (String, ExitIdentity) {
         .collect();
 
     let Some(supplied) = opts.approve else {
-        let approve_cmd = format!(
-            "fss archive crypto-erase --key-catalog {} --dek-id {} --reason {} --approve {} --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --site {} --json",
-            catalog_path.display(),
-            dek_id.to_hex(),
+        let approve_cmd = format_crypto_erase_approve_command(
+            catalog_path,
+            dek_id,
             reason,
-            expected_approval.to_text(),
-            opts.site_id,
+            &opts.principal,
+            expected_approval,
+            &opts.site_id,
         );
         return (
             object(&[
@@ -1465,6 +1469,7 @@ fn provider_cli_name(provider: ColdProviderKind) -> &'static str {
 
 fn shell_quote_if_needed(raw: &str) -> String {
     if !raw.is_empty()
+        && !raw.starts_with('=')
         && raw.bytes().all(|b| {
             b.is_ascii_alphanumeric()
                 || matches!(b, b'_' | b'.' | b'/' | b':' | b'@' | b'=' | b'+' | b'-')
@@ -1485,6 +1490,25 @@ fn shell_quote_if_needed(raw: &str) -> String {
     quoted
 }
 
+fn format_crypto_erase_approve_command(
+    catalog_path: &Path,
+    dek_id: DekId,
+    reason: &str,
+    principal: &str,
+    expected_approval: ContentDigest,
+    site_id: &str,
+) -> String {
+    format!(
+        "fss archive crypto-erase --key-catalog {} --dek-id {} --reason {} --principal {} --approve {} --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --site {} --json",
+        shell_quote_if_needed(&catalog_path.to_string_lossy()),
+        dek_id.to_hex(),
+        shell_quote_if_needed(reason),
+        shell_quote_if_needed(principal),
+        expected_approval.to_text(),
+        shell_quote_if_needed(site_id),
+    )
+}
+
 fn format_upload_approve_command(
     packs_dir: &Path,
     pack_id: PackId,
@@ -1503,7 +1527,7 @@ fn format_upload_approve_command(
     if endpoint.is_https() {
         parts.push("--https".to_owned());
         if let Some(peer) = endpoint.pinned_peer() {
-            parts.push(format!("--peer {peer}"));
+            parts.push(format!("--peer {}", shell_quote_if_needed(&peer.to_string())));
         }
         parts.push(format!("--host {}", shell_quote_if_needed(endpoint.base_host())));
         parts.push(format!("--port {}", endpoint.port()));
@@ -1521,7 +1545,7 @@ fn format_upload_approve_command(
         }
     } else {
         if let Some(peer) = endpoint.pinned_peer() {
-            parts.push(format!("--peer {peer}"));
+            parts.push(format!("--peer {}", shell_quote_if_needed(&peer.to_string())));
         }
         let base_plain_host = opts.s3_host.as_deref().unwrap_or_else(|| endpoint.host());
         parts.push(format!("--host {}", shell_quote_if_needed(base_plain_host)));
@@ -1564,11 +1588,30 @@ fn format_upload_approve_command(
     parts.join(" ")
 }
 
+fn is_forbidden_cli_ip(ip: IpAddr) -> bool {
+    let normalized = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    match normalized {
+        IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+    }
+}
+
+fn is_numeric_or_hex_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
 fn normalize_cli_https_host(raw: &str) -> Result<String, (String, ExitIdentity)> {
     let invalid = || {
         err_json(
             "ERR-CLI-MALFORMED-VALUE-001",
-            "invalid HTTPS `--host` (expected DNS hostname or non-unspecified/non-multicast IP literal)",
+            "invalid HTTPS `--host` (expected DNS hostname or non-unspecified/non-multicast/non-broadcast IP literal)",
             ExitIdentity::MALFORMED_VALUE,
         )
     };
@@ -1581,7 +1624,7 @@ fn normalize_cli_https_host(raw: &str) -> Result<String, (String, ExitIdentity)>
         };
         let ip = inner.parse::<Ipv6Addr>().map_err(|_| invalid())?;
         let addr = IpAddr::V6(ip);
-        if addr.is_unspecified() || addr.is_multicast() {
+        if is_forbidden_cli_ip(addr) {
             return Err(invalid());
         }
         return Ok(ip.to_string());
@@ -1590,13 +1633,19 @@ fn normalize_cli_https_host(raw: &str) -> Result<String, (String, ExitIdentity)>
         return Err(invalid());
     }
     if let Ok(ip) = raw.parse::<IpAddr>() {
-        if ip.is_unspecified() || ip.is_multicast() {
+        if is_forbidden_cli_ip(ip) {
             return Err(invalid());
         }
         return Ok(ip.to_string());
     }
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
+        return Err(invalid());
+    }
+    let Some(last_label) = lower.rsplit('.').next() else {
+        return Err(invalid());
+    };
+    if is_numeric_or_hex_dns_label(last_label) {
         return Err(invalid());
     }
     if lower.split('.').all(|label| {
@@ -1709,7 +1758,7 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
                 .map_err(|_| PackError::ArchiveTransport {
                     detail: "DNS resolution for HTTPS cold S3 endpoint failed".to_owned(),
                 })?
-                .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_multicast())
+                .filter(|addr| !is_forbidden_cli_ip(addr.ip()))
                 .take(MAX_RESOLVED_COLD_ADDRS)
                 .collect();
             if resolved.is_empty() {
@@ -1849,9 +1898,17 @@ pub fn load_tls_trust_policy_inputs(
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
-        let mut raw = Vec::new();
+        struct ZeroizingBytes(Vec<u8>);
+        impl Drop for ZeroizingBytes {
+            fn drop(&mut self) {
+                self.0.fill(0);
+                std::hint::black_box(self.0.as_slice());
+                std::sync::atomic::compiler_fence(Ordering::SeqCst);
+            }
+        }
+        let mut raw = ZeroizingBytes(Vec::new());
         file.take(MAX_CA_PEM_BYTES + 1)
-            .read_to_end(&mut raw)
+            .read_to_end(&mut raw.0)
             .map_err(|err| {
                 (
                     "ERR-CLI-MALFORMED-VALUE-001",
@@ -1859,14 +1916,14 @@ pub fn load_tls_trust_policy_inputs(
                     ExitIdentity::MALFORMED_VALUE,
                 )
             })?;
-        if raw.is_empty() || raw.len() as u64 > MAX_CA_PEM_BYTES {
+        if raw.0.is_empty() || raw.0.len() as u64 > MAX_CA_PEM_BYTES {
             return Err((
                 "ERR-CLI-MALFORMED-VALUE-001",
                 "`--ca-pem` must contain 1..=262144 bytes".to_owned(),
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
-        let pem = std::str::from_utf8(&raw).map_err(|_| {
+        let pem = std::str::from_utf8(&raw.0).map_err(|_| {
             (
                 "ERR-CLI-MALFORMED-VALUE-001",
                 "`--ca-pem` must be valid UTF-8 PEM text".to_owned(),
@@ -1934,6 +1991,13 @@ fn build_object_lock_policy(
     match (&opts.object_lock_mode, &opts.object_lock_retain_until) {
         (None, None) => Ok(None),
         (Some(mode), Some(until)) => {
+            if opts.s3_provider == ColdProviderKind::CloudflareR2 {
+                return Err(err_json(
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    "Cloudflare R2 does not support S3 Object Lock WORM retention headers",
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
             let policy = ColdObjectLockPolicy::new(*mode, until).map_err(pack_err_to_json)?;
             policy.ensure_in_future(now_ns).map_err(pack_err_to_json)?;
             Ok(Some(policy))
@@ -2074,7 +2138,7 @@ fn build_s3_transport_with_cancel(
     }
     .map_err(pack_err_to_json)?;
     if let Some(lock) = object_lock {
-        transport = transport.with_object_lock(lock);
+        transport = transport.with_object_lock(lock).map_err(pack_err_to_json)?;
     }
     Ok(transport)
 }
@@ -2355,6 +2419,7 @@ fn pack_err_to_json(err: PackError) -> (String, ExitIdentity) {
         PackError::InvalidConfig { .. } => {
             ("ERR-CLI-MALFORMED-VALUE-001", ExitIdentity::MALFORMED_VALUE)
         }
+        PackError::Cancelled => ("ERR-CLI-READ-CANCELLED-001", ExitIdentity::RUNTIME_FAILURE),
         _ => ("ERR-PACK-ARCHIVE-001", ExitIdentity::RUNTIME_FAILURE),
     };
     err_json(code, &err.to_string(), exit)
@@ -2386,13 +2451,46 @@ fn read_bounded_regular_file(
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let file = File::open(path).map_err(|err| {
+    let mut open = OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    open.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    let file = open.open(path).map_err(|err| {
         err_json(
             "ERR-CLI-RUNTIME-FAILURE-001",
             &format!("failed opening {label}: {err}"),
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
+    let fd_meta = file.metadata().map_err(|err| {
+        err_json(
+            "ERR-CLI-RUNTIME-FAILURE-001",
+            &format!("failed stating opened {label}: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    if !fd_meta.file_type().is_file() {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!("{label} must be a regular non-symlink file"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    #[cfg(unix)]
+    if fd_meta.dev() != meta.dev() || fd_meta.ino() != meta.ino() {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!("{label} changed identity during open"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if fd_meta.len() > max_bytes {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!("{label} exceeds maximum read bound of {max_bytes} bytes"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -2422,4 +2520,91 @@ fn err_json(code: &str, message: &str, exit: ExitIdentity) -> (String, ExitIdent
         ]),
         exit,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toks(items: &[&str]) -> Vec<ArgToken> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| ArgToken::new(i, (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn crypto_erase_approve_command_quotes_shell_metachars_and_includes_principal() {
+        let cmd = format_crypto_erase_approve_command(
+            Path::new("/tmp/my catalog/it's.fskc"),
+            DekId([0xab_u8; 16]),
+            "gdpr $(rm -rf /); it's done",
+            "=principal:ops user",
+            ContentDigest::sha256(b"erase-approval"),
+            "site:a b",
+        );
+        assert!(cmd.contains("--key-catalog '/tmp/my catalog/it'\\''s.fskc'"));
+        assert!(cmd.contains("--reason 'gdpr $(rm -rf /); it'\\''s done'"));
+        assert!(cmd.contains("--principal '=principal:ops user'"));
+        assert!(cmd.contains("--site 'site:a b'"));
+        assert_eq!(shell_quote_if_needed("=cmd"), "'=cmd'");
+        assert_eq!(shell_quote_if_needed("[::1]:8443"), "'[::1]:8443'");
+        assert_eq!(shell_quote_if_needed("127.0.0.1:8443"), "127.0.0.1:8443");
+    }
+
+    #[test]
+    fn cancelled_mapping_json_inline_refusal_manifest_and_host_hardening() {
+        let (body, exit) = pack_err_to_json(PackError::Cancelled);
+        assert_eq!(exit, ExitIdentity::RUNTIME_FAILURE);
+        assert!(body.contains("ERR-CLI-READ-CANCELLED-001"), "{body}");
+
+        let inline_json = parse_archive_opts("verify", &toks(&["--json=true"]));
+        assert!(inline_json.is_err());
+
+        let leading_zero_port = parse_archive_opts("upload", &toks(&["--port", "0443"]));
+        assert!(leading_zero_port.is_err());
+
+        let zero_digest = format!("sha256:{}", "0".repeat(64));
+        let bad_manifest = parse_archive_opts(
+            "audit",
+            &toks(&["--expected-manifest", &zero_digest, "--manifest-file", "/tmp/m"]),
+        );
+        assert!(bad_manifest.is_err());
+
+        for bad_host in ["::ffff:0.0.0.0", "255.255.255.255", "127.1", "0x7f000001"] {
+            assert!(
+                normalize_cli_https_host(bad_host).is_err(),
+                "host `{bad_host}` must be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_regular_file_reads_regular_and_refuses_symlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "fss-cli-read-bound-{}-{:x}",
+            std::process::id(),
+            nanos as u64
+        ));
+        fs::create_dir_all(&base)?;
+        let file = base.join("ok.bin");
+        fs::write(&file, b"hello")?;
+        let link = base.join("link.bin");
+        symlink(&file, &link)?;
+
+        let bytes = read_bounded_regular_file(&file, 16, "test file")
+            .map_err(|(_, exit)| format!("unexpected exit {}", exit.code))?;
+        assert_eq!(bytes, b"hello");
+        assert!(read_bounded_regular_file(&link, 16, "test link").is_err());
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
 }

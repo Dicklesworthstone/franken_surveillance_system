@@ -45,7 +45,10 @@ const DEFAULT_ZONE_ID: &str = "zone:entry";
 const DEFAULT_TARGET_ID: &str = "hook:home";
 const DEFAULT_SECRET_ID: &str = "secret:webhook:home";
 const DEFAULT_RULE_ID: &str = "rule:home:primary";
-const DEFAULT_MODEL_CANDIDATE: &str = "models/yolox_nano.fmpk";
+const DEFAULT_MODEL_CANDIDATES: &[&str] = &[
+    "models/yolox-nano/yolox_nano.fmpk",
+    "models/yolox_nano.fmpk",
+];
 const PROBE_TIMEOUT_MS: u64 = 1_500;
 const MAX_PROBE_ADDRESSES: usize = 4;
 const MAX_MODEL_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -130,9 +133,10 @@ pub struct QuickstartArgs {
     pub system_roots: bool,
     /// Opt-in single-camera standing alert policy (`OperatorStandingSingleSensorRule`).
     pub single_camera_alerts: bool,
-    /// Explicit `.fmpk` detector package path (auto-detects `./models/yolox_nano.fmpk` if omitted).
+    /// Explicit `.fmpk` detector package path (auto-detects `./models/yolox-nano/yolox_nano.fmpk`,
+    /// falling back to `./models/yolox_nano.fmpk`, if omitted).
     pub model_path: Option<PathBuf>,
-    /// Disable automatic detection of `./models/yolox_nano.fmpk`.
+    /// Disable automatic detection of default `./models/yolox-nano/yolox_nano.fmpk` (`./models/yolox_nano.fmpk`).
     pub no_model: bool,
     /// Perform a bounded SSRF-restricted TCP reachability probe (`1.5s` overall deadline).
     pub probe: bool,
@@ -175,8 +179,8 @@ OPTIONS:\n  \
   --single-camera-alerts          Opt into OperatorStandingSingleSensorRule for 1-camera homes\n                                  \
                                   (EventState::Corroborated stays >=2 sensors; alerts carry\n                                  \
                                   '[UNCORROBORATED · 1 camera]' and corroboration=none_single_sensor)\n  \
-  --model <file.fmpk>             Digest-pin a local .fmpk detector (auto-detects models/yolox_nano.fmpk)\n  \
-  --no-model                      Skip auto-detecting models/yolox_nano.fmpk\n  \
+  --model <file.fmpk>             Digest-pin a local .fmpk detector (auto-detects models/yolox-nano/yolox_nano.fmpk, fallback models/yolox_nano.fmpk)\n  \
+  --no-model                      Skip auto-detecting models/yolox-nano/yolox_nano.fmpk (and fallback models/yolox_nano.fmpk)\n  \
   --probe                         Run a bounded 1.5s RFC1918/RFC4193/CGNAT TCP probe against the camera\n  \
   --allow-loopback                Permit loopback addresses (127.0.0.0/8, ::1) during --probe\n  \
   --systemd                       Write hardened non-root <root>/fss-daemon.service\n  \
@@ -277,16 +281,76 @@ fn parse_dimensions_arg(raw: &str) -> Result<[u32; 2], &'static str> {
     Ok([w, h])
 }
 
+fn has_standalone_json(rest: &[ArgToken]) -> bool {
+    let mut i = 0_usize;
+    while i < rest.len() {
+        let s = rest[i].as_str();
+        if VALUE_TAKING_FLAGS.contains(&s) {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if s == "--json" {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Unformatted structured parse error returned to `fss_cmd` so diagnostics avoid double-wrapped
+/// JSON and 64-char truncation while preserving exact quickstart error codes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct QuickstartParseError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) option: Option<String>,
+    pub(crate) index: usize,
+    pub(crate) exit: ExitIdentity,
+}
+
+impl QuickstartParseError {
+    fn new(
+        code: &'static str,
+        message: impl Into<String>,
+        option: Option<String>,
+        index: usize,
+        exit: ExitIdentity,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            option,
+            index,
+            exit,
+        }
+    }
+}
+
 /// Parses `fss quickstart ...` tokens (`tokens[0]` is `"quickstart"`).
 pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (String, ExitIdentity)> {
     let rest = tokens.get(1..).unwrap_or(&[]);
-    let json = rest.iter().any(|t| t.as_str() == "--json");
+    let json = has_standalone_json(rest);
+    parse_quickstart_args_structured(tokens)
+        .map_err(|err| err_out(json, err.code, &err.message, err.exit))
+}
+
+/// Parses `fss quickstart ...` tokens into [`QuickstartArgs`] or an unformatted [`QuickstartParseError`].
+pub(crate) fn parse_quickstart_args_structured(
+    tokens: &[ArgToken],
+) -> Result<QuickstartArgs, QuickstartParseError> {
+    let rest = tokens.get(1..).unwrap_or(&[]);
+    let json = has_standalone_json(rest);
     for tok in rest {
         if is_forbidden_secret_flag(tok.as_str()) {
-            return Err(err_out(
-                json,
+            let flag = tok
+                .as_str()
+                .split_once('=')
+                .map_or(tok.as_str(), |(k, _)| k);
+            return Err(QuickstartParseError::new(
                 "ERR-QUICKSTART-SECRET-001",
                 "plaintext secrets are forbidden on CLI argv; use mode-0600 `--*-secret-file` or `fss vault set`",
+                Some(flag.to_owned()),
+                tok.index,
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
@@ -349,32 +413,35 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
 
     let mut i = 0_usize;
     while i < rest.len() {
+        let tok_index = rest[i].index;
         let raw = rest[i].as_str();
         let (flag, inline) = match raw.split_once('=') {
             Some((k, v)) if k.starts_with('-') => (k, Some(v)),
             _ => (raw, None),
         };
-        let next_val = |idx: &mut usize, name: &str| -> Result<String, (String, ExitIdentity)> {
+        let next_val = |idx: &mut usize, name: &str| -> Result<String, QuickstartParseError> {
             if let Some(v) = inline {
                 return Ok(v.to_owned());
             }
             *idx += 1;
             let Some(tok) = rest.get(*idx) else {
-                return Err(err_out(
-                    json,
+                return Err(QuickstartParseError::new(
                     "ERR-CLI-MISSING-VALUE-001",
-                    &format!("missing value for `{name}`"),
+                    format!("missing value for `{name}`"),
+                    Some(name.to_owned()),
+                    tok_index,
                     ExitIdentity::MISSING_VALUE,
                 ));
             };
             Ok(tok.as_str().to_owned())
         };
-        let require_no_inline = |name: &str| -> Result<(), (String, ExitIdentity)> {
+        let require_no_inline = |name: &str| -> Result<(), QuickstartParseError> {
             if inline.is_some() {
-                return Err(err_out(
-                    json,
+                return Err(QuickstartParseError::new(
                     "ERR-CLI-MALFORMED-VALUE-001",
-                    &format!("boolean flag `{name}` does not accept an inline value"),
+                    format!("boolean flag `{name}` does not accept an inline value"),
+                    Some(name.to_owned()),
+                    tok_index,
                     ExitIdentity::MALFORMED_VALUE,
                 ));
             }
@@ -388,10 +455,11 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
             "--dimensions" => {
                 let raw_dim = next_val(&mut i, "--dimensions")?;
                 dimensions = Some(parse_dimensions_arg(&raw_dim).map_err(|msg| {
-                    err_out(
-                        json,
+                    QuickstartParseError::new(
                         "ERR-CLI-MALFORMED-VALUE-001",
                         msg,
+                        Some("--dimensions".to_owned()),
+                        tok_index,
                         ExitIdentity::MALFORMED_VALUE,
                     )
                 })?);
@@ -452,19 +520,21 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
             }
             other if other.starts_with('-') => {
                 let safe = redact_argument(raw);
-                return Err(err_out(
-                    json,
+                return Err(QuickstartParseError::new(
                     "ERR-CLI-UNKNOWN-OPTION-001",
-                    &format!("unknown option `{safe}` for `fss quickstart`"),
+                    format!("unknown option `{safe}` for `fss quickstart`"),
+                    Some(safe),
+                    tok_index,
                     ExitIdentity::UNKNOWN_OPTION,
                 ));
             }
             positional => {
                 if camera_url.is_some() {
-                    return Err(err_out(
-                        json,
+                    return Err(QuickstartParseError::new(
                         "ERR-CLI-TRAILING-ARGUMENT-001",
                         "expected exactly one camera stream URL",
+                        None,
+                        tok_index,
                         ExitIdentity::TRAILING_ARGUMENT,
                     ));
                 }
@@ -475,37 +545,41 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
     }
 
     if ca_pem.is_some() && system_roots {
-        return Err(err_out(
-            json,
+        return Err(QuickstartParseError::new(
             "ERR-CLI-MALFORMED-VALUE-001",
             "`--ca-pem` and `--system-roots` are mutually exclusive",
+            Some("--ca-pem".to_owned()),
+            0,
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
     if notify_secret_file.is_some() && notify_url.is_none() {
-        return Err(err_out(
-            json,
+        return Err(QuickstartParseError::new(
             "ERR-CLI-MALFORMED-VALUE-001",
             "`--notify-secret-file` requires `--notify` or `--webhook`",
+            Some("--notify-secret-file".to_owned()),
+            0,
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
     if (notify_secret_file.is_some() || camera_secret_file.is_some())
         && vault_passphrase_file.is_none()
     {
-        return Err(err_out(
-            json,
+        return Err(QuickstartParseError::new(
             "ERR-CLI-MISSING-VALUE-001",
             "`--vault-passphrase-file <0600-file>` is required when importing secrets into `<root>/vault`",
+            Some("--vault-passphrase-file".to_owned()),
+            0,
             ExitIdentity::MISSING_VALUE,
         ));
     }
 
     let Some(camera_url) = camera_url else {
-        return Err(err_out(
-            json,
+        return Err(QuickstartParseError::new(
             "ERR-CLI-MISSING-VALUE-001",
             "camera URL is required (e.g. `fss quickstart rtsp://192.168.1.50:554/stream1`)",
+            Some("<camera-url>".to_owned()),
+            0,
             ExitIdentity::MISSING_VALUE,
         ));
     };
@@ -718,8 +792,12 @@ fn validate_quickstart_id(value: &str) -> bool {
         && validate_id(value).is_ok()
 }
 
-fn contains_ascii_control(s: &str) -> bool {
-    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+fn contains_control_char(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+fn has_unsafe_systemd_path_tail(s: &str) -> bool {
+    s.ends_with('\\') || s.as_bytes().last().is_some_and(u8::is_ascii_whitespace)
 }
 
 fn is_probe_ip_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
@@ -829,6 +907,16 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File, std::io::Error> {
             "opened path is not a regular file",
         ));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "file identity changed during open (TOCTOU)",
+            ));
+        }
+    }
     Ok(file)
 }
 
@@ -865,12 +953,15 @@ fn sha256_file_streaming(path: &Path, max_bytes: u64) -> Result<(ContentDigest, 
     Ok((ContentDigest::new(DigestAlgorithm::Sha256, raw), total))
 }
 
+#[cfg(unix)]
 fn read_mode_0600_secret_file(
     path: &Path,
     label: &str,
     json: bool,
 ) -> Result<SecretBytes, (String, ExitIdentity)> {
-    let file = open_regular_nofollow(path).map_err(|err| {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut file = open_regular_nofollow(path).map_err(|err| {
         err_out(
             json,
             "ERR-SECRET-PERMISSION-DENIED-001",
@@ -886,19 +977,16 @@ fn read_mode_0600_secret_file(
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(err_out(
-                json,
-                "ERR-SECRET-PERMISSION-DENIED-001",
-                &format!("{label} must have owner-only 0600 permissions (chmod 0600)"),
-                ExitIdentity::RUNTIME_FAILURE,
-            ));
-        }
+    if (meta.mode() & 0o7177) != 0 {
+        return Err(err_out(
+            json,
+            "ERR-SECRET-PERMISSION-DENIED-001",
+            &format!("{label} must have owner-only 0600 permissions without execute or special bits (chmod 0600)"),
+            ExitIdentity::RUNTIME_FAILURE,
+        ));
     }
-    if meta.len() > MAX_SECRET_BYTES as u64 {
+    let max_read = MAX_SECRET_BYTES.saturating_add(2);
+    if meta.len() > max_read as u64 {
         return Err(err_out(
             json,
             "ERR-SECRET-INVALID-INPUT-001",
@@ -906,11 +994,8 @@ fn read_mode_0600_secret_file(
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let mut buf = Vec::new();
-    file.take((MAX_SECRET_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|err| {
-            buf.fill(0);
+    let (mut buf, total) =
+        crate::vault_cmd::read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| {
             err_out(
                 json,
                 "ERR-SECRET-INVALID-INPUT-001",
@@ -918,13 +1003,8 @@ fn read_mode_0600_secret_file(
                 ExitIdentity::RUNTIME_FAILURE,
             )
         })?;
-    if buf.ends_with(b"\r\n") {
-        buf.truncate(buf.len().saturating_sub(2));
-    } else if buf.ends_with(b"\n") {
-        buf.truncate(buf.len().saturating_sub(1));
-    }
-    if buf.is_empty() || buf.len() > MAX_SECRET_BYTES {
-        buf.fill(0);
+    let len = crate::vault_cmd::trim_single_trailing_newline(&mut buf, total);
+    if len == 0 || len > MAX_SECRET_BYTES {
         return Err(err_out(
             json,
             "ERR-SECRET-INVALID-INPUT-001",
@@ -932,7 +1012,7 @@ fn read_mode_0600_secret_file(
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    SecretBytes::new(buf).map_err(|err| {
+    SecretBytes::new(buf.into_vec_truncated(len)).map_err(|err| {
         err_out(
             json,
             err.error_id(),
@@ -940,6 +1020,82 @@ fn read_mode_0600_secret_file(
             ExitIdentity::MALFORMED_VALUE,
         )
     })
+}
+
+#[cfg(not(unix))]
+fn read_mode_0600_secret_file(
+    _path: &Path,
+    label: &str,
+    json: bool,
+) -> Result<SecretBytes, (String, ExitIdentity)> {
+    Err(err_out(
+        json,
+        "ERR-SECRET-PERMISSION-DENIED-001",
+        &format!("{label} permission enforcement requires a Unix target (fail-closed)"),
+        ExitIdentity::RUNTIME_FAILURE,
+    ))
+}
+
+fn detect_default_model_in(
+    base_dir: &Path,
+    json: bool,
+) -> Result<Option<(PathBuf, ContentDigest, u64)>, (String, ExitIdentity)> {
+    for rel in DEFAULT_MODEL_CANDIDATES {
+        let candidate = if base_dir.as_os_str().is_empty() {
+            PathBuf::from(rel)
+        } else {
+            base_dir.join(rel)
+        };
+        if let Some(rel_parent) = Path::new(rel)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let parent_path = if base_dir.as_os_str().is_empty() {
+                rel_parent.to_path_buf()
+            } else {
+                base_dir.join(rel_parent)
+            };
+            if let Ok(pmeta) = fs::symlink_metadata(&parent_path)
+                && pmeta.file_type().is_symlink()
+            {
+                return Err(err_out(
+                    json,
+                    "ERR-QUICKSTART-MODEL-001",
+                    &format!(
+                        "auto-detected {rel} parent directory is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)"
+                    ),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+        }
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(err_out(
+                    json,
+                    "ERR-QUICKSTART-MODEL-001",
+                    &format!(
+                        "auto-detected {rel} is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)"
+                    ),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+            Ok(meta) if meta.file_type().is_file() => {
+                let (digest, bytes) =
+                    sha256_file_streaming(&candidate, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
+                        err_out(
+                            json,
+                            "ERR-QUICKSTART-MODEL-001",
+                            &format!("failed reading {}: {err}", candidate.display()),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        )
+                    })?;
+                let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+                return Ok(Some((canonical, digest, bytes)));
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 fn check_output_path_writable(
@@ -1132,11 +1288,19 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::MALFORMED_VALUE,
         )
     })?;
-    if root_raw_str.is_empty() || contains_ascii_control(root_raw_str) {
+    if root_raw_str.is_empty() || contains_control_char(root_raw_str) {
         return Err(err_out(
             args.json,
             "ERR-CLI-MALFORMED-VALUE-001",
-            "--root must be non-empty and free of ASCII control characters",
+            "--root must be non-empty and free of control characters",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if args.render_systemd && has_unsafe_systemd_path_tail(root_raw_str.trim_end_matches('/')) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "--root path must not end with `\\` or ASCII whitespace when rendering a systemd unit",
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
@@ -1327,9 +1491,14 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?;
+        let scoped_host = if parsed_hook.host.contains(':') && !parsed_hook.host.starts_with('[') {
+            format!("[{}]", parsed_hook.host)
+        } else {
+            parsed_hook.host.clone()
+        };
         canonical_webhook_scope = Some(format!(
-            "https://{}:{}{}",
-            parsed_hook.host, parsed_hook.port, parsed_hook.path
+            "https://{scoped_host}:{}{}",
+            parsed_hook.port, parsed_hook.path
         ));
         rule.approval_digest = rule.commitment_digest();
         Some(rule)
@@ -1353,7 +1522,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         None => None,
     };
 
-    // Optional `.fmpk` detector digest pin (explicit `--model` or auto-detected `models/yolox_nano.fmpk`).
+    // Optional `.fmpk` detector digest pin (explicit `--model` or auto-detected shipped model path).
     let pinned_model: Option<(PathBuf, ContentDigest, u64)> = if let Some(ref explicit) =
         args.model_path
     {
@@ -1369,31 +1538,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         let canonical = fs::canonicalize(explicit).unwrap_or_else(|_| explicit.clone());
         Some((canonical, digest, bytes))
     } else if !args.no_model {
-        let candidate = Path::new(DEFAULT_MODEL_CANDIDATE);
-        match fs::symlink_metadata(candidate) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(err_out(
-                    args.json,
-                    "ERR-QUICKSTART-MODEL-001",
-                    "auto-detected models/yolox_nano.fmpk is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)",
-                    ExitIdentity::RUNTIME_FAILURE,
-                ));
-            }
-            Ok(meta) if meta.file_type().is_file() => {
-                let (digest, bytes) =
-                    sha256_file_streaming(candidate, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
-                        err_out(
-                            args.json,
-                            "ERR-QUICKSTART-MODEL-001",
-                            &format!("failed reading {}: {err}", candidate.display()),
-                            ExitIdentity::RUNTIME_FAILURE,
-                        )
-                    })?;
-                let canonical = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
-                Some((canonical, digest, bytes))
-            }
-            Ok(_) | Err(_) => None,
-        }
+        detect_default_model_in(Path::new(""), args.json)?
     } else {
         None
     };
@@ -1648,11 +1793,19 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::MALFORMED_VALUE,
         )
     })?;
-    if contains_ascii_control(abs_root_str) {
+    if contains_control_char(abs_root_str) {
         return Err(err_out(
             args.json,
             "ERR-CLI-MALFORMED-VALUE-001",
-            "canonical --root path contains forbidden ASCII control characters",
+            "canonical --root path contains forbidden control characters",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if args.render_systemd && has_unsafe_systemd_path_tail(abs_root_str) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path must not end with `\\` or ASCII whitespace when rendering a systemd unit",
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
@@ -1865,15 +2018,18 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        let primary_manifest_digest = onboarding_manifest_digest.unwrap_or(daemon_manifest_digest);
         return Ok(format!(
             "{{\"schema\":\"{QUICKSTART_RESPONSE_SCHEMA}\",\"manifest_schema\":\"{SITE_MANIFEST_V2_SCHEMA}\",\
-             \"manifest_path\":\"{}\",\"onboarding_manifest_digest\":{onboarding_digest_json},\
+             \"manifest_path\":\"{}\",\"manifest_digest\":\"{}\",\
+             \"onboarding_manifest_digest\":{onboarding_digest_json},\
              \"daemon_manifest_digest\":\"{}\",\"site_id\":\"{}\",\
              \"unified_site_and_daemon_valid\":{uses_onboarding_sources},\
              \"detector_model\":{model_json},\"standing_alert_rule\":{rule_json},\
              \"vault_secrets_stored\":{stored_json},\
              \"probe\":{probe_json},\"systemd_unit\":{sd_json},\"launchd_plist\":{ld_json}}}",
             escape_json(&manifest_path.to_string_lossy()),
+            primary_manifest_digest.to_text(),
             daemon_manifest_digest.to_text(),
             escape_json(&args.site_id),
         ));
@@ -1897,7 +2053,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         ));
     } else {
         lines.push(
-            "  model:              none (add --model models/yolox_nano.fmpk to pin RGB detection)"
+            "  model:              none (add --model models/yolox-nano/yolox_nano.fmpk to pin RGB detection)"
                 .to_owned(),
         );
     }
@@ -1977,6 +2133,23 @@ fn escape_systemd_value(input: &str) -> String {
     out
 }
 
+/// Escapes a double-quoted systemd path directive such as `ReadWritePaths=`
+/// (`systemd.exec(5)` supports backslash/quote and `%` specifier escaping, but does NOT
+/// expand `$VAR` or unescape `$$` in `ReadWritePaths=`).
+fn escape_systemd_quoted_path(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Escapes an unquoted single-path systemd directive such as `WorkingDirectory=`
 /// (`systemd.exec(5)` forbids wrapping `WorkingDirectory=` in double quotes).
 fn escape_systemd_unquoted_path(input: &str) -> String {
@@ -2010,6 +2183,7 @@ fn escape_xml(input: &str) -> String {
 fn render_systemd_unit(abs_root: &Path, abs_manifest: &Path, use_optical_health: bool) -> String {
     let root_raw = abs_root.to_string_lossy();
     let root_workdir = escape_systemd_unquoted_path(&root_raw);
+    let root_rw_path = escape_systemd_quoted_path(&root_raw);
     let root_esc = escape_systemd_value(&root_raw);
     let manifest_esc = escape_systemd_value(&abs_manifest.to_string_lossy());
     let (health_comment, health_policy) = if use_optical_health {
@@ -2036,7 +2210,7 @@ fn render_systemd_unit(abs_root: &Path, abs_manifest: &Path, use_optical_health:
          PrivateTmp=yes\n\
          ProtectSystem=strict\n\
          ProtectHome=read-only\n\
-         ReadWritePaths=\"{root_esc}\"\n\
+         ReadWritePaths=\"{root_rw_path}\"\n\
          UMask=0077\n\
          MemoryMax=1G\n\n\
          [Install]\n\
@@ -2434,6 +2608,144 @@ mod tests {
         let (val_out, val_exit) = crate::site_cmd::execute_site(&val_cmd);
         assert_eq!(val_exit, ExitIdentity::SUCCESS, "{val_out}");
         assert!(val_out.contains("\"status\":\"validated\""), "{val_out}");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn quickstart_pass3_model_autodetect_systemd_escaping_json_flag_and_manifest_digest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // `--root --json` must treat `--json` as the value of `--root`, NOT toggle JSON mode.
+        let root_named_json = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/s",
+            "--root",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        assert!(!root_named_json.json);
+        assert_eq!(root_named_json.root, PathBuf::from("--json"));
+
+        let missing_cam = parse_quickstart_args(&toks(&["quickstart", "--root", "--json"]));
+        match missing_cam {
+            Err((msg, _)) => assert!(!msg.starts_with('{'), "unexpected JSON error: {msg}"),
+            Ok(_) => return Err("expected missing camera URL error".into()),
+        }
+
+        // `ReadWritePaths=` must NOT turn `$1` into `$$1`, while `ExecStart=` MUST escape `$$1`.
+        let dollar_root = Path::new("/tmp/fss$1");
+        let dollar_unit = render_systemd_unit(dollar_root, &dollar_root.join("site.json"), true);
+        assert!(
+            dollar_unit.contains("ReadWritePaths=\"/tmp/fss$1\""),
+            "{dollar_unit}"
+        );
+        assert!(
+            dollar_unit.contains("--root \"/tmp/fss$$1\""),
+            "{dollar_unit}"
+        );
+        assert!(
+            dollar_unit.contains("--manifest \"/tmp/fss$$1/site.json\""),
+            "{dollar_unit}"
+        );
+
+        // Trailing `\` and trailing ASCII whitespace rejected when `--systemd`, plus C1 controls.
+        for bad_root in ["/tmp/bad\\", "/tmp/bad ", "/tmp/bad\u{0085}c1"] {
+            let bad_args = parse_quickstart_args(&toks(&[
+                "quickstart",
+                "rtsp://192.168.1.50:554/s",
+                "--root",
+                bad_root,
+                "--no-model",
+                "--systemd",
+                "--json",
+            ]))
+            .map_err(|(m, _)| m)?;
+            let (_, code) = execute_quickstart(&bad_args);
+            assert_ne!(code, ExitIdentity::SUCCESS, "expected refusal for {bad_root:?}");
+        }
+
+        // Auto-detect prefers `models/yolox-nano/yolox_nano.fmpk` over legacy `models/yolox_nano.fmpk`.
+        let dir = fresh_dir("model-detect")?;
+        assert!(detect_default_model_in(&dir, true).map_err(|(m, _)| m)?.is_none());
+        let models_dir = dir.join("models");
+        fs::create_dir_all(&models_dir)?;
+        let legacy = models_dir.join("yolox_nano.fmpk");
+        fs::write(&legacy, b"legacy-model")?;
+        let (_, legacy_digest, _) = detect_default_model_in(&dir, true)
+            .map_err(|(m, _)| m)?
+            .ok_or("expected fallback model")?;
+        assert_eq!(legacy_digest, ContentDigest::sha256(b"legacy-model"));
+
+        let shipped_dir = models_dir.join("yolox-nano");
+        fs::create_dir_all(&shipped_dir)?;
+        let shipped = shipped_dir.join("yolox_nano.fmpk");
+        fs::write(&shipped, b"shipped-model")?;
+        let (_, shipped_digest, _) = detect_default_model_in(&dir, true)
+            .map_err(|(m, _)| m)?
+            .ok_or("expected shipped model")?;
+        assert_eq!(shipped_digest, ContentDigest::sha256(b"shipped-model"));
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&shipped)?;
+            std::os::unix::fs::symlink(&legacy, &shipped)?;
+            match detect_default_model_in(&dir, true) {
+                Err((msg, _)) => assert!(msg.contains("ERR-QUICKSTART-MODEL-001"), "{msg}"),
+                Ok(_) => return Err("symlinked model must be refused fail-closed".into()),
+            }
+        }
+
+        // JSON response includes `manifest_digest` matching `site_cmd.rs` parity for both modes.
+        let src_root = dir.join("src-mode");
+        let src_args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--root",
+            &src_root.to_string_lossy(),
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (src_out, src_exit) = execute_quickstart(&src_args);
+        assert_eq!(src_exit, ExitIdentity::SUCCESS, "{src_out}");
+        let src_val = fss_core::json_input::parse(&src_out)?;
+        let src_obj = src_val.object().ok_or("expected JSON object")?;
+        assert!(
+            src_obj
+                .get("manifest_digest")
+                .and_then(fss_core::json_input::Value::text)
+                .is_some_and(|s| s.starts_with("sha256:"))
+        );
+        assert_eq!(
+            src_obj.get("manifest_digest"),
+            src_obj.get("onboarding_manifest_digest")
+        );
+
+        let cam_root = dir.join("cam-mode");
+        let cam_args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://cam.local/live",
+            "--root",
+            &cam_root.to_string_lossy(),
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (cam_out, cam_exit) = execute_quickstart(&cam_args);
+        assert_eq!(cam_exit, ExitIdentity::SUCCESS, "{cam_out}");
+        let cam_val = fss_core::json_input::parse(&cam_out)?;
+        let cam_obj = cam_val.object().ok_or("expected JSON object")?;
+        assert!(
+            cam_obj
+                .get("manifest_digest")
+                .and_then(fss_core::json_input::Value::text)
+                .is_some_and(|s| s.starts_with("sha256:"))
+        );
+        assert_eq!(
+            cam_obj.get("manifest_digest"),
+            cam_obj.get("daemon_manifest_digest")
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

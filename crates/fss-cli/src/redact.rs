@@ -7,13 +7,15 @@ use crate::lab_cmd::VALID_SCENARIOS;
 const DEFAULT_BOUND_LEN: usize = 64;
 
 /// Known prefixes that contain sensitive values and must have their values redacted.
-const SENSITIVE_PREFIXES_BYTES: [&[u8]; 16] = [
+const SENSITIVE_PREFIXES_BYTES: [&[u8]; 18] = [
     b"--password=",
     b"--passphrase=",
+    b"--pass=",
     b"--secret=",
     b"--token=",
     b"--key=",
     b"--api-key=",
+    b"--apikey=",
     b"--hmac-key=",
     b"--auth=",
     b"--bearer=",
@@ -28,7 +30,7 @@ const SENSITIVE_PREFIXES_BYTES: [&[u8]; 16] = [
 
 /// Delimiter-bounded bare sensitive keys and auth schemes (e.g., query parameters, env-style
 /// `password=...`, `api_key=...`, `Basic ...`, `Digest ...`).
-const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 20] = [
+const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 27] = [
     b"password=",
     b"passwd=",
     b"pass=",
@@ -37,14 +39,21 @@ const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 20] = [
     b"token=",
     b"api_key=",
     b"api-key=",
+    b"apikey=",
     b"hmac_key=",
     b"hmac-key=",
     b"access_token=",
     b"access-token=",
+    b"auth_token=",
+    b"auth-token=",
     b"refresh_token=",
     b"refresh-token=",
     b"local_key=",
     b"local-key=",
+    b"private_key=",
+    b"private-key=",
+    b"signing_key=",
+    b"signing-key=",
     b"auth=",
     b"key=",
     b"basic ",
@@ -137,8 +146,13 @@ fn find_uri_userinfo_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
         while scheme_start > 0 && is_uri_scheme_byte(bytes[scheme_start - 1]) {
             scheme_start -= 1;
         }
+        // Skip leading non-alphabetic scheme-continuation bytes (e.g. `--rtsp://user:pass@host`
+        // or `+https://user:pass@host`) so CLI flag prefixes cannot disguise embedded credentials.
+        while scheme_start < sep && !bytes[scheme_start].is_ascii_alphabetic() {
+            scheme_start += 1;
+        }
         let auth_start = sep + 3;
-        let valid_scheme = scheme_start < sep && bytes[scheme_start].is_ascii_alphabetic();
+        let valid_scheme = scheme_start < sep;
         let mut auth_end = auth_start;
         while auth_end < bytes.len() && !is_uri_authority_terminator(bytes[auth_end]) {
             auth_end += 1;
@@ -148,7 +162,9 @@ fn find_uri_userinfo_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
             && rel_at > 0
         {
             spans.push((auth_start, auth_start + rel_at));
-            cursor = auth_end.max(auth_start);
+            // Advance immediately past `@` so adjacent `://` schemes embedded in the host
+            // portion (e.g., `rtsp://a:p1@h1://a:p2@h2`) are not skipped past `:`.
+            cursor = auth_start + rel_at + 1;
         } else {
             // Advance only past `://` so nested/smuggled `scheme://ok://user:pass@host`
             // sequences are still scanned cleanly.
@@ -339,12 +355,20 @@ pub fn is_safe_to_echo(token: &str) -> bool {
 }
 
 /// Redacts sensitive values or arbitrary unrecognized values to an opaque bounded length form.
-/// Emits deterministic plain `[redacted]` with NO length or preimage-derived digest (F2).
+/// Emits deterministic plain `[redacted]` (or `[REDACTED]` when sensitive prefixes/credentials were
+/// stripped) with NO host/path echo, length, or preimage-derived digest (F2).
 #[must_use]
 pub fn redact_value_or_digest(input: &str) -> String {
     let sanitized = redact_sensitive_prefixes(input);
     if sanitized != input {
-        return sanitize_and_truncate(&sanitized, DEFAULT_BOUND_LEN);
+        if (input.starts_with("--") || input.starts_with('-'))
+            && let Some((opt_name, _)) = input.split_once('=')
+            && redact_sensitive_prefixes(opt_name) == opt_name
+        {
+            let redacted_opt = format!("{opt_name}=[REDACTED]");
+            return sanitize_and_truncate(&redacted_opt, DEFAULT_BOUND_LEN);
+        }
+        return "[REDACTED]".to_owned();
     }
 
     if (input.starts_with("--") || input.starts_with('-'))
@@ -395,7 +419,28 @@ pub fn sanitize_and_truncate(input: &str, max_len: usize) -> String {
 /// Redacts sensitive prefixes anywhere in the byte slice before formatting.
 #[must_use]
 pub fn safe_os_repr(bytes: &[u8], max_len: usize) -> String {
-    let redacted_bytes = redact_sensitive_bytes(bytes);
+    let stage = redact_sensitive_bytes(bytes);
+    let redacted_bytes = if stage == bytes
+        && bytes.starts_with(b"-")
+        && let Some(eq_pos) = bytes.iter().position(|&b| b == b'=')
+    {
+        let opt_name = &bytes[..eq_pos];
+        let val = &bytes[eq_pos + 1..];
+        let is_public = core::str::from_utf8(opt_name)
+            .ok()
+            .zip(core::str::from_utf8(val).ok())
+            .is_some_and(|(o, v)| is_registered_public_option_with_value(o, v));
+        if is_public {
+            stage
+        } else {
+            let mut out = Vec::with_capacity(eq_pos + 1 + b"[redacted]".len());
+            out.extend_from_slice(opt_name);
+            out.extend_from_slice(b"=[redacted]");
+            out
+        }
+    } else {
+        stage
+    };
     let bytes = &redacted_bytes[..];
 
     let mut out = String::new();
@@ -612,5 +657,53 @@ mod tests {
         let benign_repr = safe_utf16_repr(&benign_wide, 32);
         assert!(benign_repr.contains("\\u{d800}"));
         assert!(benign_repr.ends_with("...[truncated]"));
+    }
+
+    #[test]
+    fn adjacent_uri_credentials_extra_prefixes_and_opaque_value_redaction() {
+        // Adjacent `://` embedded after host must redact BOTH credentials.
+        let adjacent = redact_argument("rtsp://a:p1@h1://a:p2@h2/live");
+        assert!(!adjacent.contains("p1"), "{adjacent}");
+        assert!(!adjacent.contains("p2"), "{adjacent}");
+        assert_eq!(adjacent, "rtsp://[REDACTED]@h1://[REDACTED]@h2/live");
+
+        let adjacent_bytes = safe_os_repr(b"rtsp://a:p1@h1://a:p2@h2", 64);
+        assert!(!adjacent_bytes.contains("p1"), "{adjacent_bytes}");
+        assert!(!adjacent_bytes.contains("p2"), "{adjacent_bytes}");
+        assert_eq!(adjacent_bytes, "rtsp://[REDACTED]@h1://[REDACTED]@h2");
+
+        // Newly added sensitive option prefixes and bare keys.
+        assert_eq!(redact_argument("--pass=s3cr3t"), "--pass=[REDACTED]");
+        assert_eq!(redact_argument("--apikey=k12345"), "--apikey=[REDACTED]");
+        assert_eq!(redact_argument("auth_token=t1"), "auth_token=[REDACTED]");
+        assert_eq!(redact_argument("auth-token=t2"), "auth-token=[REDACTED]");
+        assert_eq!(redact_argument("private_key=pk1"), "private_key=[REDACTED]");
+        assert_eq!(redact_argument("private-key=pk2"), "private-key=[REDACTED]");
+        assert_eq!(redact_argument("signing_key=sk1"), "signing_key=[REDACTED]");
+        assert_eq!(redact_argument("signing-key=sk2"), "signing-key=[REDACTED]");
+
+        // `safe_os_repr` redacts unknown `--flag=val` values like `redact_argument_bounded`.
+        let unknown_opt = safe_os_repr(b"--custom-flag=HiddenPayload\xff", 64);
+        assert!(!unknown_opt.contains("HiddenPayload"), "{unknown_opt}");
+        assert_eq!(unknown_opt, "--custom-flag=[redacted]");
+        assert_eq!(safe_os_repr(b"--repeat=5", 64), "--repeat=5");
+
+        // `redact_value_or_digest` hides host/path on credentialed URIs and options.
+        let opaque_uri =
+            redact_value_or_digest("rtsp://admin:hunter2@10.20.30.40:554/private/cam1");
+        assert!(!opaque_uri.contains("hunter2"), "{opaque_uri}");
+        assert!(!opaque_uri.contains("10.20.30.40"), "{opaque_uri}");
+        assert!(!opaque_uri.contains("private"), "{opaque_uri}");
+        assert_eq!(opaque_uri, "[REDACTED]");
+
+        let opaque_opt_uri =
+            redact_value_or_digest("--url=rtsp://admin:hunter2@10.20.30.40:554/private");
+        assert!(!opaque_opt_uri.contains("10.20.30.40"), "{opaque_opt_uri}");
+        assert_eq!(opaque_opt_uri, "--url=[REDACTED]");
+        assert_eq!(redact_value_or_digest("--token=abc"), "--token=[REDACTED]");
+        assert_eq!(
+            redact_value_or_digest("--rtsp://u:p@10.0.0.1=val"),
+            "[REDACTED]"
+        );
     }
 }

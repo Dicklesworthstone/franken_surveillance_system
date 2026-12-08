@@ -295,20 +295,13 @@ impl DaemonSupervisor {
                                     unlocked_vault.lock();
                                 }
                                 Err(err) => {
-                                    let _ = self.dispatch_standing_alerts_step(
-                                        &mut dispatcher,
-                                        effect_journal,
-                                        None,
-                                        &SystemDnsResolver,
-                                        &mut entropy,
-                                        TimestampNs(now_ns),
-                                        &is_cancelled,
-                                        |_| None,
-                                    );
+                                    // Defer dispatch rather than calling with `vault: None`, which
+                                    // would permanently drop queued alerts on transient unlock errors.
                                     if let Ok(head) = self.storage.head_snapshot() {
                                         let msg = format!(
-                                            "standing_alert_vault_unlock_failed error_id={}",
-                                            err.error_id()
+                                            "standing_alert_vault_unlock_failed error_id={} action=deferred pending={}",
+                                            err.error_id(),
+                                            self.standing_alerts.pending_count(),
                                         );
                                         self.broadcast_delta(
                                             head.commit_sequence,
@@ -681,67 +674,119 @@ fn current_wall_ns() -> i128 {
         .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
 }
 
+#[cfg(unix)]
+struct ZeroizingBuf(Vec<u8>);
+
+#[cfg(unix)]
+impl ZeroizingBuf {
+    fn zeroed(len: usize) -> Self {
+        Self(vec![0_u8; len])
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ZeroizingBuf {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        self.0.clear();
+    }
+}
+
 fn read_standing_passphrase_0600(path: &Path) -> Result<SecretBytes, DaemonError> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|err| DaemonError::io("stat_vault_passphrase_file", err))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(DaemonError::Vault(SecretError::InsecurePermissions {
-            detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
-        }));
-    }
-    #[cfg(unix)]
+    #[cfg(not(unix))]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
-                detail: "vault passphrase file must have owner-only 0600 permissions".to_owned(),
-            }));
-        }
-    }
-    if meta.len() > MAX_SECRET_BYTES as u64 {
-        return Err(DaemonError::Vault(SecretError::InvalidInput {
-            detail: "vault passphrase file exceeds maximum allowed secret size".to_owned(),
-        }));
-    }
-    let file = crate::standing_alerts::open_regular_nofollow(path)
-        .map_err(|err| DaemonError::io("open_vault_passphrase_file", err))?;
-    let opened = file
-        .metadata()
-        .map_err(|err| DaemonError::io("stat_opened_vault_passphrase_file", err))?;
-    if !opened.file_type().is_file() {
-        return Err(DaemonError::Vault(SecretError::InsecurePermissions {
-            detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
-        }));
+        let _ = path;
+        Err(DaemonError::Vault(SecretError::InsecurePermissions {
+            detail: "cannot enforce owner-only 0600 passphrase file permissions on non-unix target"
+                .to_owned(),
+        }))
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        const MAX_RAW_PASSPHRASE_BYTES: u64 = (MAX_SECRET_BYTES as u64) + 2;
+
+        let meta = fs::symlink_metadata(path)
+            .map_err(|err| DaemonError::io("stat_vault_passphrase_file", err))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
+            }));
+        }
+        if (meta.permissions().mode() & 0o7177) != 0 {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file must have owner-only 0600 permissions".to_owned(),
+            }));
+        }
+        if meta.len() > MAX_RAW_PASSPHRASE_BYTES {
+            return Err(DaemonError::Vault(SecretError::InvalidInput {
+                detail: "vault passphrase file exceeds maximum allowed secret size".to_owned(),
+            }));
+        }
+        let mut file = crate::standing_alerts::open_regular_nofollow(path)
+            .map_err(|err| DaemonError::io("open_vault_passphrase_file", err))?;
+        let opened = file
+            .metadata()
+            .map_err(|err| DaemonError::io("stat_opened_vault_passphrase_file", err))?;
+        if !opened.file_type().is_file() {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
+            }));
+        }
         if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
             return Err(DaemonError::Vault(SecretError::InsecurePermissions {
                 detail: "vault passphrase file identity changed during open".to_owned(),
             }));
         }
-        if (opened.permissions().mode() & 0o077) != 0 {
+        if (opened.permissions().mode() & 0o7177) != 0 {
             return Err(DaemonError::Vault(SecretError::InsecurePermissions {
                 detail: "vault passphrase file must have owner-only 0600 permissions".to_owned(),
             }));
         }
+        if opened.len() > MAX_RAW_PASSPHRASE_BYTES {
+            return Err(DaemonError::Vault(SecretError::InvalidInput {
+                detail: "vault passphrase file exceeds maximum allowed secret size".to_owned(),
+            }));
+        }
+        // Pre-allocate exact fixed capacity (+1 EOF probe byte) inside a zeroizing drop guard so
+        // reading never reallocates and leaves unzeroized copies of the passphrase on the heap.
+        let cap = (opened.len().min(MAX_RAW_PASSPHRASE_BYTES) as usize).saturating_add(1);
+        let mut buf = ZeroizingBuf::zeroed(cap);
+        let mut filled = 0_usize;
+        while filled < buf.0.len() {
+            match file.read(&mut buf.0[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled = filled.saturating_add(n),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(DaemonError::io("read_vault_passphrase_file", err)),
+            }
+        }
+        if filled as u64 > MAX_RAW_PASSPHRASE_BYTES {
+            return Err(DaemonError::Vault(SecretError::InvalidInput {
+                detail: "vault passphrase file exceeds maximum allowed secret size".to_owned(),
+            }));
+        }
+        if filled == buf.0.len() {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file size changed during read".to_owned(),
+            }));
+        }
+        buf.0.truncate(filled);
+        if buf.0.ends_with(b"\r\n") {
+            let new_len = buf.0.len().saturating_sub(2);
+            buf.0[new_len..].fill(0);
+            buf.0.truncate(new_len);
+        } else if buf.0.ends_with(b"\n") {
+            let new_len = buf.0.len().saturating_sub(1);
+            buf.0[new_len..].fill(0);
+            buf.0.truncate(new_len);
+        }
+        Ok(SecretBytes::new(buf.into_vec())?)
     }
-    let mut buf = Vec::new();
-    if let Err(err) = file
-        .take((MAX_SECRET_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut buf)
-    {
-        buf.fill(0);
-        return Err(DaemonError::io("read_vault_passphrase_file", err));
-    }
-    if buf.ends_with(b"\r\n") {
-        buf.truncate(buf.len().saturating_sub(2));
-    } else if buf.ends_with(b"\n") {
-        buf.truncate(buf.len().saturating_sub(1));
-    }
-    if buf.is_empty() || buf.len() > MAX_SECRET_BYTES {
-        buf.fill(0);
-    }
-    Ok(SecretBytes::new(buf)?)
 }

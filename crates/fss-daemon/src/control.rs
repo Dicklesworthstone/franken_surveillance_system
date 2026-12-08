@@ -364,6 +364,29 @@ impl ControlPlaneShared {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn snapshot_delta_summaries_since_for_test(
+        &self,
+        since_commit_sequence: u64,
+    ) -> Vec<DeltaEventSummary> {
+        use fss_core::CanonicalDecode as _;
+        let head = self.head_commit_sequence.load(Ordering::Acquire);
+        let Ok(log) = self.delta_log.lock() else {
+            return Vec::new();
+        };
+        let Ok(cursor) = log.start(since_commit_sequence, head) else {
+            return Vec::new();
+        };
+        let Ok(batch) = log.read_after(cursor, MAX_DELTA_BUS_EVENTS as u32) else {
+            return Vec::new();
+        };
+        batch
+            .events
+            .iter()
+            .filter_map(|ev| DeltaEventSummary::from_canonical_bytes(&ev.summary_canonical).ok())
+            .collect()
+    }
+
     /// Returns `true` once graceful shutdown has been requested (via IPC or signal/caller).
     #[must_use]
     pub fn is_shutdown_requested(&self) -> bool {

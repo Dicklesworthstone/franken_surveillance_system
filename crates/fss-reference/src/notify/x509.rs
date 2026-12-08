@@ -602,6 +602,11 @@ pub fn verify_certificate_chain(
         .map_err(|_| X509Error::new("timestamp outside valid Unix seconds range"))?;
 
     let leaf = parse_x509_der(&chain_der[0])?;
+    if leaf.is_ca {
+        return Err(X509Error::new(
+            "leaf certificate must not assert BasicConstraints cA=TRUE",
+        ));
+    }
     if now_s < leaf.not_before_unix_s || now_s > leaf.not_after_unix_s {
         return Err(X509Error::new(format!(
             "certificate expired or not yet valid at unix_s={now_s}"
@@ -671,6 +676,11 @@ fn verify_chain_to_roots(
     roots: &[ParsedX509Cert],
     now_s: i64,
 ) -> Result<(), X509Error> {
+    if leaf.is_ca {
+        return Err(X509Error::new(
+            "leaf certificate must not assert BasicConstraints cA=TRUE",
+        ));
+    }
     // Allow directly pinned exact self-signed leaf certificate in trust roots.
     if roots.iter().any(|r| {
         r.tbs_der == leaf.tbs_der
@@ -1333,6 +1343,15 @@ fn parse_extensions(exts_body: &[u8], out: &mut ParsedExtensions) -> Result<(), 
                 }
             }
         }
+    }
+    if !out.is_ca
+        && out
+            .key_usage
+            .is_some_and(|ku| (ku & KEY_USAGE_KEY_CERT_SIGN) != 0)
+    {
+        return Err(X509Error::new(
+            "non-CA certificate must not assert KeyUsage keyCertSign",
+        ));
     }
     Ok(())
 }

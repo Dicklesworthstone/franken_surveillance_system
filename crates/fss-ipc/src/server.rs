@@ -6,6 +6,7 @@
 //! and unlink the socket only if its `(dev, ino)` still matches the bound socket.
 
 use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -337,7 +338,12 @@ impl IpcServer {
             Ok(inode) => inode,
             Err(err) => {
                 drop(listener);
-                let _ = std::fs::remove_file(&socket_path);
+                if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
+                    let ft = meta.file_type();
+                    if !ft.is_symlink() && ft.is_socket() && meta.uid() == owner_uid {
+                        let _ = std::fs::remove_file(&socket_path);
+                    }
+                }
                 return Err(err);
             }
         };

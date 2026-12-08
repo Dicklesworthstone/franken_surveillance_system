@@ -133,20 +133,23 @@ impl DisclosureProfile {
         }
     }
 
-    /// Validates explicit non-zero SHA-256 disclosure approvals required by this profile.
+    /// Validates explicit non-zero, non-laboratory SHA-256 disclosure approvals required by this profile.
     pub fn validate_approvals(
         self,
         metadata_approval: Option<ContentDigest>,
         visual_approval: Option<ContentDigest>,
     ) -> Result<(), NotifyError> {
-        let ok =
-            |d: ContentDigest| d.algorithm() == DigestAlgorithm::Sha256 && d.bytes() != [0_u8; 32];
+        let ok = |d: ContentDigest| {
+            d.algorithm() == DigestAlgorithm::Sha256
+                && !d.is_laboratory()
+                && d.bytes() != [0_u8; 32]
+        };
         match (self, metadata_approval, visual_approval) {
             (Self::ReferencesV1, None, None) => Ok(()),
             (Self::EventMetadataV1, Some(m), None) if ok(m) => Ok(()),
             (Self::EventMetadataVisualV1, Some(m), Some(v)) if ok(m) && ok(v) => Ok(()),
             _ => Err(NotifyError::disclosure(format!(
-                "disclosure profile '{}' missing required non-zero approval digest(s)",
+                "disclosure profile '{}' missing required non-zero non-laboratory approval digest(s)",
                 self.as_str()
             ))),
         }
@@ -845,6 +848,18 @@ pub(crate) fn push_json_str(out: &mut String, text: &str) {
         }
     }
     out.push('"');
+}
+
+#[must_use]
+pub(crate) fn json_str_encoded_len(text: &str) -> Option<usize> {
+    text.chars().try_fold(2_usize, |acc, ch| {
+        let extra = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+        acc.checked_add(extra)
+    })
 }
 
 pub(crate) fn validate_header_text(

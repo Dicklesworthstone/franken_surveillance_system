@@ -574,11 +574,88 @@ fn read_secret_payload(opts: &VaultOpts) -> Result<SecretBytes, (String, ExitIde
     }
 }
 
+/// Fixed-capacity secret read buffer that avoids heap reallocation during bounded reads and wipes
+/// its bytes on drop via [`SecretBytes::new`] (which runs `zeroize::Zeroize::zeroize`).
+pub(crate) struct ZeroizingReadBuf(Vec<u8>);
+
+impl ZeroizingReadBuf {
+    pub(crate) fn zeroed(cap: usize) -> Self {
+        Self(vec![0_u8; cap])
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
+    }
+
+    pub(crate) fn into_vec_truncated(mut self, len: usize) -> Vec<u8> {
+        let mut vec = std::mem::take(&mut self.0);
+        if len < vec.len() {
+            vec[len..].fill(0);
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            vec.truncate(len);
+        }
+        vec
+    }
+}
+
+impl Drop for ZeroizingReadBuf {
+    fn drop(&mut self) {
+        let taken = std::mem::take(&mut self.0);
+        if !taken.is_empty() {
+            let _ = SecretBytes::new(taken);
+        }
+    }
+}
+
+/// Reads at most `max_read + 1` bytes into a pre-allocated [`ZeroizingReadBuf`] without
+/// reallocating, wiping partial bytes automatically on any I/O error.
+pub(crate) fn read_bounded_into_zeroizing<R: Read>(
+    reader: &mut R,
+    max_read: usize,
+) -> io::Result<(ZeroizingReadBuf, usize)> {
+    let read_limit = max_read.saturating_add(1);
+    let mut buf = ZeroizingReadBuf::zeroed(read_limit);
+    let mut total = 0_usize;
+    while total < read_limit {
+        match reader.read(&mut buf.as_mut_slice()[total..]) {
+            Ok(0) => break,
+            Ok(n) => total = total.saturating_add(n),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok((buf, total))
+}
+
+/// Strips at most one trailing `\r\n` or `\n` from `buf[..len]`, zeroing the trimmed bytes.
+pub(crate) fn trim_single_trailing_newline(buf: &mut ZeroizingReadBuf, len: usize) -> usize {
+    let slice = buf.as_mut_slice();
+    let mut len = len.min(slice.len());
+    if len >= 2 && &slice[len - 2..len] == b"\r\n" {
+        slice[len - 2..len].fill(0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        len -= 2;
+    } else if len >= 1 && slice[len - 1] == b'\n' {
+        slice[len - 1] = 0;
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        len -= 1;
+    }
+    len
+}
+
 /// Reads secret or passphrase bytes from a regular non-symlink `0600` file into [`SecretBytes`].
+#[cfg(unix)]
 pub(crate) fn read_secret_file_0600(
     path: &Path,
     raw_bytes: bool,
 ) -> Result<SecretBytes, (String, ExitIdentity)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let max_read = if raw_bytes {
+        MAX_SECRET_BYTES
+    } else {
+        MAX_SECRET_BYTES.saturating_add(2)
+    };
     let meta = fs::symlink_metadata(path).map_err(|err| {
         err_json(
             ERR_SECRET_INVALID_INPUT_001,
@@ -593,70 +670,110 @@ pub(crate) fn read_secret_file_0600(
             ExitIdentity::RUNTIME_FAILURE,
         ));
     }
-    if !mode_is_owner_only(&meta, VAULT_FILE_MODE) {
+    if (meta.mode() & 0o7177) != 0 {
         return Err(err_json(
             ERR_SECRET_PERMISSION_DENIED_001,
-            "secret/passphrase file must have owner-only 0600 permissions (chmod 0600)",
+            "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)",
             ExitIdentity::RUNTIME_FAILURE,
         ));
     }
-    if meta.len() > MAX_SECRET_BYTES as u64 {
+    if meta.len() > max_read as u64 {
         return Err(err_json(
             ERR_SECRET_INVALID_INPUT_001,
             "secret file exceeds maximum allowed secret size",
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let file = File::open(path).map_err(|err| {
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    let mut file = open_opts.open(path).map_err(|err| {
         err_json(
             ERR_SECRET_INVALID_INPUT_001,
             &format!("cannot open secret file: {err}"),
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    let mut buf = Vec::new();
-    file.take((MAX_SECRET_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|err| {
-            err_json(
-                ERR_SECRET_INVALID_INPUT_001,
-                &format!("cannot read secret file: {err}"),
-                ExitIdentity::RUNTIME_FAILURE,
-            )
-        })?;
-    finalize_secret_bytes(buf, raw_bytes)
+    let opened = file.metadata().map_err(|err| {
+        err_json(
+            ERR_SECRET_INVALID_INPUT_001,
+            &format!("cannot fstat secret file: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    if !opened.file_type().is_file() || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+        return Err(err_json(
+            ERR_SECRET_PERMISSION_DENIED_001,
+            "secret/passphrase file identity changed or is not a regular file during open",
+            ExitIdentity::RUNTIME_FAILURE,
+        ));
+    }
+    if (opened.mode() & 0o7177) != 0 {
+        return Err(err_json(
+            ERR_SECRET_PERMISSION_DENIED_001,
+            "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)",
+            ExitIdentity::RUNTIME_FAILURE,
+        ));
+    }
+    if opened.len() > max_read as u64 {
+        return Err(err_json(
+            ERR_SECRET_INVALID_INPUT_001,
+            "secret file exceeds maximum allowed secret size",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    let (buf, total) = read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| {
+        err_json(
+            ERR_SECRET_INVALID_INPUT_001,
+            &format!("cannot read secret file: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    finalize_secret_buf(buf, total, raw_bytes)
+}
+
+/// Fails closed on non-Unix targets where POSIX `0600`/`O_NOFOLLOW` enforcement is unavailable.
+#[cfg(not(unix))]
+pub(crate) fn read_secret_file_0600(
+    _path: &Path,
+    _raw_bytes: bool,
+) -> Result<SecretBytes, (String, ExitIdentity)> {
+    Err(err_json(
+        ERR_SECRET_PERMISSION_DENIED_001,
+        "secret/passphrase file permission enforcement requires a Unix target (fail-closed)",
+        ExitIdentity::RUNTIME_FAILURE,
+    ))
 }
 
 fn read_secret_stdin(raw_bytes: bool) -> Result<SecretBytes, (String, ExitIdentity)> {
-    let mut buf = Vec::new();
-    io::stdin()
-        .take((MAX_SECRET_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|err| {
-            err_json(
-                ERR_SECRET_INVALID_INPUT_001,
-                &format!("failed reading secret from stdin: {err}"),
-                ExitIdentity::RUNTIME_FAILURE,
-            )
-        })?;
-    finalize_secret_bytes(buf, raw_bytes)
+    let max_read = if raw_bytes {
+        MAX_SECRET_BYTES
+    } else {
+        MAX_SECRET_BYTES.saturating_add(2)
+    };
+    let mut stdin = io::stdin();
+    let (buf, total) = read_bounded_into_zeroizing(&mut stdin, max_read).map_err(|err| {
+        err_json(
+            ERR_SECRET_INVALID_INPUT_001,
+            &format!("failed reading secret from stdin: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    finalize_secret_buf(buf, total, raw_bytes)
 }
 
-fn finalize_secret_bytes(
-    mut buf: Vec<u8>,
+fn finalize_secret_buf(
+    mut buf: ZeroizingReadBuf,
+    total: usize,
     raw_bytes: bool,
 ) -> Result<SecretBytes, (String, ExitIdentity)> {
-    if !raw_bytes {
-        if buf.ends_with(b"\r\n") {
-            buf.truncate(buf.len().saturating_sub(2));
-        } else if buf.ends_with(b"\n") {
-            buf.truncate(buf.len().saturating_sub(1));
-        }
-    }
-    if buf.is_empty() || buf.len() > MAX_SECRET_BYTES {
-        buf.fill(0);
-    }
-    SecretBytes::new(buf).map_err(|err| {
+    let len = if raw_bytes {
+        total
+    } else {
+        trim_single_trailing_newline(&mut buf, total)
+    };
+    SecretBytes::new(buf.into_vec_truncated(len)).map_err(|err| {
         err_json(
             err.error_id(),
             &err.to_string(),
@@ -763,4 +880,46 @@ fn err_json(code: &str, message: &str, exit: ExitIdentity) -> (String, ExitIdent
         ]),
         exit,
     )
+}
+
+#[cfg(all(test, unix))]
+mod secret_file_tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    #[test]
+    fn read_secret_file_0600_rejects_exec_and_symlink_and_allows_max_plus_crlf()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "fss-vault-sec-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        // Executable 0700 must be rejected (`0o7177` mask).
+        let exec_file = dir.join("exec.key");
+        fs::write(&exec_file, b"secret-value\n")?;
+        fs::set_permissions(&exec_file, fs::Permissions::from_mode(0o700))?;
+        assert!(read_secret_file_0600(&exec_file, false).is_err());
+
+        // Symlink must be refused fail-closed.
+        let target_file = dir.join("real.key");
+        let mut max_with_crlf = vec![b'k'; MAX_SECRET_BYTES];
+        max_with_crlf.extend_from_slice(b"\r\n");
+        fs::write(&target_file, &max_with_crlf)?;
+        fs::set_permissions(&target_file, fs::Permissions::from_mode(0o600))?;
+        let link = dir.join("link.key");
+        symlink(&target_file, &link)?;
+        assert!(read_secret_file_0600(&link, false).is_err());
+
+        // `MAX_SECRET_BYTES` + trailing `\r\n` succeeds when trimmed, fails in raw mode.
+        let loaded = read_secret_file_0600(&target_file, false).map_err(|(m, _)| m)?;
+        assert_eq!(loaded.len(), MAX_SECRET_BYTES);
+        assert!(read_secret_file_0600(&target_file, true).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

@@ -117,6 +117,12 @@ impl SmtpTlsTarget {
             ));
         }
         validate_header_text("client_ehlo_domain", &client_ehlo_domain, 128)?;
+        if client_ehlo_domain.contains(' ') {
+            return Err(NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "client_ehlo_domain must not contain spaces",
+            ));
+        }
         validate_email_address("from_address", &from_address)?;
         if to_addresses.is_empty() || to_addresses.len() > 8 {
             return Err(NotifyError::pre_send(
@@ -259,11 +265,14 @@ pub fn dispatch_smtp_tls(
     let rem = deadline
         .remaining(false)
         .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?;
-    let mut tcp =
-        TcpStream::connect_timeout(&dns_receipt.resolved_addrs[0], rem).map_err(|_| {
-            NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "SMTP TCP connect failed")
-                .with_dns_receipt(dns_receipt.clone())
-        })?;
+    let addr = dns_receipt.resolved_addrs.first().ok_or_else(|| {
+        NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "DNS resolved zero addresses")
+            .with_dns_receipt(dns_receipt.clone())
+    })?;
+    let mut tcp = TcpStream::connect_timeout(addr, rem).map_err(|_| {
+        NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "SMTP TCP connect failed")
+            .with_dns_receipt(dns_receipt.clone())
+    })?;
     configure_socket_timeouts(
         &tcp,
         deadline
@@ -325,6 +334,13 @@ pub fn dispatch_smtp_tls(
                 )
                 .with_dns_receipt(dns_receipt));
             }
+            configure_socket_timeouts(
+                &tcp,
+                deadline
+                    .remaining(false)
+                    .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?,
+            )
+            .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?;
             Tls13Stream::connect_client(
                 tcp,
                 &target.host,
@@ -395,10 +411,12 @@ pub fn dispatch_smtp_tls(
 
     if final_code != 250 {
         if (500..600).contains(&final_code) {
-            return Err(NotifyError::pre_send(
-                ERR_NOTIFY_TRANSPORT_001,
-                format!("SMTP DATA rejected ({final_code})"),
-            )
+            // A relay's rejection is an observation made AFTER transmitting the DATA body.
+            // It is not proof that the external message was not queued or relayed, nor
+            // permission for failed-only escalation; keep the obligation indeterminate.
+            return Err(NotifyError::indeterminate(format!(
+                "SMTP DATA rejected ({final_code}) after message transmission"
+            ))
             .with_dns_receipt(dns_receipt));
         }
         return Err(
@@ -498,15 +516,29 @@ fn build_auth_plain_command(user: &[u8], pass: &[u8]) -> Result<Zeroizing<String
     Ok(Zeroizing::new(format!("AUTH PLAIN {}\r\n", b64.as_str())))
 }
 
-fn dot_stuff_rfc5321(msg: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(msg.len() + 32);
+pub(crate) fn dot_stuff_rfc5321(msg: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(msg.len().saturating_add(32));
     let mut line_start = true;
-    for &b in msg {
-        if line_start && b == b'.' {
-            out.push(b'.');
+    let mut i = 0;
+    while i < msg.len() {
+        let b = msg[i];
+        if b == b'\r' {
+            if msg.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+            out.extend_from_slice(b"\r\n");
+            line_start = true;
+        } else if b == b'\n' {
+            out.extend_from_slice(b"\r\n");
+            line_start = true;
+        } else {
+            if line_start && b == b'.' {
+                out.push(b'.');
+            }
+            out.push(b);
+            line_start = false;
         }
-        out.push(b);
-        line_start = b == b'\n';
+        i += 1;
     }
     if !out.ends_with(b"\r\n") {
         out.extend_from_slice(b"\r\n");
@@ -551,9 +583,14 @@ fn send_tls_cmd(
     deadline: &NotifyDeadlineCx<'_>,
     post_write: bool,
 ) -> Result<(), NotifyError> {
-    let _ = tls
-        .get_ref()
-        .set_write_timeout(Some(deadline.remaining(post_write)?));
+    let rem = deadline.remaining(post_write)?;
+    tls.get_ref().set_write_timeout(Some(rem)).map_err(|_| {
+        if post_write {
+            NotifyError::indeterminate("post-write SMTP write timeout setup failed")
+        } else {
+            NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "set_write_timeout failed")
+        }
+    })?;
     tls.write_application_data(data)
         .map_err(|e| map_tls_error(e, post_write))
 }
@@ -581,9 +618,17 @@ fn read_plain_smtp_reply(
     deadline: &NotifyDeadlineCx<'_>,
 ) -> Result<(u16, String), NotifyError> {
     read_smtp_reply_generic(deadline, false, |buf, rem| {
-        let _ = tcp.set_read_timeout(Some(rem));
-        tcp.read(buf)
-            .map_err(|_| NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "SMTP read failed"))
+        tcp.set_read_timeout(Some(rem)).map_err(|_| {
+            NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "set_read_timeout failed")
+        })?;
+        match tcp.read(buf) {
+            Ok(n) => Ok(n),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(usize::MAX),
+            Err(_) => Err(NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "SMTP read failed",
+            )),
+        }
     })
 }
 
@@ -593,7 +638,19 @@ fn read_tls_smtp_reply(
     post_write: bool,
 ) -> Result<(u16, String), NotifyError> {
     read_smtp_reply_generic(deadline, post_write, |buf, rem| {
-        let _ = tls.get_ref().set_read_timeout(Some(rem));
+        let map_timeout_err = |detail: &'static str| {
+            if post_write {
+                NotifyError::indeterminate(detail)
+            } else {
+                NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, detail)
+            }
+        };
+        tls.get_ref()
+            .set_read_timeout(Some(rem))
+            .map_err(|_| map_timeout_err("SMTP read timeout setup failed"))?;
+        tls.get_ref()
+            .set_write_timeout(Some(rem))
+            .map_err(|_| map_timeout_err("SMTP write timeout setup failed"))?;
         match tls.read_application_data(buf) {
             Ok(n) => Ok(n),
             Err(Tls13Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => Ok(usize::MAX),
@@ -610,7 +667,7 @@ fn read_smtp_reply_generic(
     const MAX_SMTP_REPLY: usize = 8192;
     let (mut raw, mut chunk) = (Vec::new(), [0_u8; 512]);
     loop {
-        if let Some((code, text)) = try_parse_complete_smtp_reply(&raw)? {
+        if let Some((code, text)) = try_parse_complete_smtp_reply(&raw, post_write)? {
             return Ok((code, text));
         }
         if raw.len() >= MAX_SMTP_REPLY {
@@ -636,18 +693,28 @@ fn read_smtp_reply_generic(
     }
 }
 
-fn try_parse_complete_smtp_reply(raw: &[u8]) -> Result<Option<(u16, String)>, NotifyError> {
+pub(crate) fn try_parse_complete_smtp_reply(
+    raw: &[u8],
+    post_write: bool,
+) -> Result<Option<(u16, String)>, NotifyError> {
+    let reply_err = |detail: &'static str| {
+        if post_write {
+            NotifyError::indeterminate(detail)
+        } else {
+            NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, detail)
+        }
+    };
     let (mut pos, mut lines, mut final_code) = (0, Vec::new(), None);
     while let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
         let line = std::str::from_utf8(&raw[pos..pos + rel])
-            .map_err(|_| NotifyError::indeterminate("non-UTF-8 SMTP reply"))?;
+            .map_err(|_| reply_err("non-UTF-8 SMTP reply"))?;
         pos += rel + 2;
         if line.len() < 3 || !line.as_bytes()[0..3].iter().all(u8::is_ascii_digit) {
-            return Err(NotifyError::indeterminate("malformed SMTP reply code"));
+            return Err(reply_err("malformed SMTP reply code"));
         }
         let code: u16 = line[0..3]
             .parse()
-            .map_err(|_| NotifyError::indeterminate("invalid SMTP code"))?;
+            .map_err(|_| reply_err("invalid SMTP code"))?;
         let sep = line.as_bytes().get(3).copied().unwrap_or(b' ');
         lines.push(line.to_owned());
         if sep == b' ' {
@@ -655,7 +722,7 @@ fn try_parse_complete_smtp_reply(raw: &[u8]) -> Result<Option<(u16, String)>, No
             break;
         }
         if sep != b'-' {
-            return Err(NotifyError::indeterminate("invalid SMTP separator"));
+            return Err(reply_err("invalid SMTP separator"));
         }
     }
     Ok(final_code.map(|c| (c, lines.join("\n"))))

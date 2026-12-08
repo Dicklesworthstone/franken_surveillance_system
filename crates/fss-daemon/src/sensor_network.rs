@@ -12,7 +12,7 @@
 //! closed with an explicit typed [`SensorDisconnectReason::DriverError`].
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -144,7 +144,6 @@ pub struct NetworkAdapterDriver {
     pending_disconnect: Option<SensorDisconnectReason>,
     rtt_min_ns: Option<u64>,
     rtt_max_ns: Option<u64>,
-    last_rtt_ns: Option<u64>,
 }
 
 impl NetworkAdapterDriver {
@@ -173,32 +172,30 @@ impl NetworkAdapterDriver {
             pending_disconnect: None,
             rtt_min_ns: None,
             rtt_max_ns: None,
-            last_rtt_ns: None,
         }
     }
 
     pub(super) fn reset_rtt_samples(&mut self) {
         self.rtt_min_ns = None;
         self.rtt_max_ns = None;
-        self.last_rtt_ns = None;
     }
 
     pub(super) fn record_rtt_sample(&mut self, elapsed: Duration) {
         let sample_ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).max(1);
-        self.last_rtt_ns = Some(sample_ns);
         self.rtt_min_ns = Some(self.rtt_min_ns.map_or(sample_ns, |min| min.min(sample_ns)));
         self.rtt_max_ns = Some(self.rtt_max_ns.map_or(sample_ns, |max| max.max(sample_ns)));
     }
 
     /// Derives `(rtt_jitter_ns, node_clock_uncertainty_ns)` from measured TCP connect and first
-    /// protocol-response RTT samples (`spread = max - min`, `half_rtt = last / 2` per RFC 5905
-    /// asymmetric delay bound). Falls back to conservative unmeasured ceilings before any sample.
+    /// protocol-response RTT samples (`spread = max - min`, `half_rtt = max / 2` per RFC 5905
+    /// conservative asymmetric delay bound). Falls back to conservative unmeasured ceilings before
+    /// any sample.
     #[must_use]
     pub(super) fn frame_timing_uncertainty_ns(&self) -> (u64, u64) {
-        match (self.rtt_min_ns, self.rtt_max_ns, self.last_rtt_ns) {
-            (Some(min_ns), Some(max_ns), Some(last_ns)) => {
+        match (self.rtt_min_ns, self.rtt_max_ns) {
+            (Some(min_ns), Some(max_ns)) => {
                 let spread_ns = max_ns.saturating_sub(min_ns);
-                let half_rtt_ns = last_ns / 2;
+                let half_rtt_ns = max_ns / 2;
                 let rtt_jitter_ns = spread_ns
                     .max(half_rtt_ns)
                     .clamp(MIN_MEASURED_RTT_JITTER_NS, MAX_MEASURED_TIMING_UNCERTAINTY_NS);
@@ -243,7 +240,8 @@ impl NetworkAdapterDriver {
         generation: u64,
         addr: SocketAddr,
     ) -> Result<(), SensorDisconnectReason> {
-        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let rest = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let presentation_uri = format!("rtsp://{rest}");
         let Some(authority_str) = extract_endpoint_authority(&self.endpoint, self.adapter) else {
             return Err(SensorDisconnectReason::DriverError(
                 "invalid RTSP endpoint authority".to_owned(),
@@ -267,7 +265,7 @@ impl NetworkAdapterDriver {
         .with_auto_ssrc();
 
         let protocol = ClientConfig {
-            presentation_uri: self.endpoint.clone(),
+            presentation_uri,
             control_root_uri,
             media_index: 0,
             channels: (0, 1),
@@ -460,15 +458,7 @@ impl NetworkAdapterDriver {
                             control_sent_in_tick = Some(Instant::now());
                         }
                     }
-                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(_))) => {}
-                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Wire(_))) => {
-                        if !state.handshake_rtt_recorded
-                            && let Some(sent_at) = control_sent_in_tick.take()
-                        {
-                            state.handshake_rtt_recorded = true;
-                            observed_handshake_rtt = Some(sent_at.elapsed());
-                        }
-                    }
+                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(_) | LiveAvcStep::Wire(_))) => {}
                     Ok(AutomaticAvcStep::Live(LiveAvcStep::Pending(_))) => break,
                     // Socket EOF is not protocol EOF: accepted RTP/NAL/picture input still
                     // belongs to this generation and must drain before the codec is flushed.
@@ -478,7 +468,15 @@ impl NetworkAdapterDriver {
                         break;
                     }
                     Ok(AutomaticAvcStep::Live(LiveAvcStep::Protocol { event, transport })) => {
-                        if !state.handshake_rtt_recorded
+                        let is_control_response =
+                            matches!(&event, DigestAvcPoll::AuthenticationRequired { .. })
+                                || matches!(
+                                    &event,
+                                    DigestAvcPoll::Client { event, .. }
+                                        if matches!(event.as_ref(), AvcClientPoll::Control(_))
+                                );
+                        if is_control_response
+                            && !state.handshake_rtt_recorded
                             && let Some(sent_at) = control_sent_in_tick.take()
                         {
                             state.handshake_rtt_recorded = true;
@@ -595,12 +593,9 @@ impl NetworkAdapterDriver {
         // Convert full 4:2:0 YCbCr planes via declared Q16 limited-range RGB (BT.709 for HD/4K
         // >= 1280x720, BT.601 for SD) so RGB object detectors receive accurate live colors.
         let matrix = VideoColorMatrix::for_dimensions_limited(dims);
-        let pixels = match i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dims, matrix) {
-            Ok(rgb) => FramePixelInput::Rgb { pixels: rgb },
-            Err(_) => FramePixelInput::Luma {
-                pixels: pic.luma().to_vec(),
-            },
-        };
+        let pixels = i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dims, matrix)
+            .map(|pixels| FramePixelInput::Rgb { pixels })
+            .map_err(|_| avc_driver_error("AVC decoded picture has invalid RGB plane dimensions"))?;
         let (rtt_jitter_ns, node_clock_uncertainty_ns) = self.frame_timing_uncertainty_ns();
         Ok(Some(Arc::new(CameraFrame {
             sensor_id: self.sensor_id.clone(),
@@ -937,7 +932,15 @@ fn write_http_request(
         }
         match stream.write(&pending[*offset..]) {
             Ok(0) => return Err(SensorDisconnectReason::NetworkDrop),
-            Ok(n) => *offset += n,
+            Ok(n) => {
+                *offset += n;
+                if *offset == pending.len() {
+                    pending.fill(0);
+                    pending.clear();
+                    *offset = 0;
+                    return Ok(true);
+                }
+            }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(SensorDisconnectReason::NetworkDrop),
@@ -1064,8 +1067,25 @@ impl NetworkAdapterDriver {
     }
 }
 
+fn is_allowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_multicast() && !v4.is_broadcast(),
+        IpAddr::V6(v6) => {
+            if v6.is_unspecified() || v6.is_multicast() {
+                return false;
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return !mapped.is_unspecified()
+                    && !mapped.is_multicast()
+                    && !mapped.is_broadcast();
+            }
+            true
+        }
+    }
+}
+
 fn is_routable_peer_addr(addr: SocketAddr) -> bool {
-    addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+    addr.port() != 0 && is_allowed_ip(addr.ip())
 }
 
 fn filter_resolved_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
@@ -1159,9 +1179,10 @@ fn parse_endpoint_host_and_port(
         let parsed = ipv6.parse::<Ipv6Addr>().map_err(|_| {
             SensorDisconnectReason::DriverError("invalid IPv6 address in camera endpoint".to_owned())
         })?;
-        if parsed.is_unspecified() || parsed.is_multicast() {
+        if !is_allowed_ip(IpAddr::V6(parsed)) {
             return Err(SensorDisconnectReason::DriverError(
-                "camera endpoint IP address must not be unspecified or multicast".to_owned(),
+                "camera endpoint IP address must not be unspecified, multicast, or broadcast"
+                    .to_owned(),
             ));
         }
         return Ok((ipv6.to_owned(), port));
@@ -1172,9 +1193,10 @@ fn parse_endpoint_host_and_port(
     };
 
     if let Ok(parsed) = host.parse::<Ipv4Addr>() {
-        if parsed.is_unspecified() || parsed.is_multicast() {
+        if !is_allowed_ip(IpAddr::V4(parsed)) {
             return Err(SensorDisconnectReason::DriverError(
-                "camera endpoint IP address must not be unspecified or multicast".to_owned(),
+                "camera endpoint IP address must not be unspecified, multicast, or broadcast"
+                    .to_owned(),
             ));
         }
         return Ok((host.to_owned(), port));
@@ -1365,6 +1387,32 @@ mod http_tests {
         assert_eq!(wire, b"request-secret");
         assert!(pending.is_empty());
         assert_eq!(offset, 0);
+
+        // Completing the final byte on the MAX_HTTP_WRITE_CALLS_PER_TICK-th write call returns
+        // Ok(true) and clears credentials immediately without deferring to the next tick.
+        struct OneByteWriter(Vec<u8>);
+        impl Write for OneByteWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if buf.is_empty() {
+                    return Ok(0);
+                }
+                self.0.push(buf[0]);
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut exact_stream = OneByteWriter(Vec::new());
+        let mut exact_pending = vec![b'z'; MAX_HTTP_WRITE_CALLS_PER_TICK];
+        let mut exact_offset = 0;
+        assert!(matches!(
+            write_http_request(&mut exact_stream, &mut exact_pending, &mut exact_offset),
+            Ok(true)
+        ));
+        assert_eq!(exact_stream.0.len(), MAX_HTTP_WRITE_CALLS_PER_TICK);
+        assert!(exact_pending.is_empty());
+        assert_eq!(exact_offset, 0);
     }
 
     #[test]
@@ -1451,7 +1499,11 @@ mod http_tests {
             "rtsp://-bad.lan:554/s",
             "rtsp://127.0.0.1:0/s",
             "rtsp://0.0.0.0:554/s",
+            "rtsp://255.255.255.255:554/s",
             "rtsp://[::]:554/s",
+            "rtsp://[::ffff:0.0.0.0]:554/s",
+            "rtsp://[::ffff:255.255.255.255]:554/s",
+            "rtsp://[::ffff:224.0.0.1]:554/s",
             "rtsp://224.0.0.1:554/s",
             "rtsp://[ff02::1]:554/s",
             "rtsp://[::1/s",
@@ -1494,6 +1546,12 @@ mod http_tests {
         assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1?a=1/b#x"), "/?a=1/b");
         assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1/mjpeg?fps=5#x"), "/mjpeg?fps=5");
         assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1"), "/");
+
+        assert!(!is_allowed_ip("::ffff:0.0.0.0".parse::<IpAddr>()?));
+        assert!(!is_allowed_ip("255.255.255.255".parse::<IpAddr>()?));
+        assert!(!is_allowed_ip("::ffff:255.255.255.255".parse::<IpAddr>()?));
+        assert!(!is_allowed_ip("::ffff:224.0.0.1".parse::<IpAddr>()?));
+        assert!(is_allowed_ip("::ffff:192.168.1.10".parse::<IpAddr>()?));
 
         let unresolvable = resolve_endpoint_socket_addr(
             "rtsp://fss-nonexistent-host.invalid:554/s",
@@ -1554,6 +1612,12 @@ mod http_tests {
         assert_eq!(lan_clock, BASE_LOCAL_CLOCK_UNCERTAINTY_NS + 20_000_000);
         assert!(lan_jitter > loopback_jitter);
         assert!(lan_clock > loopback_clock);
+
+        // A later smaller RTT sample preserves the conservative max_ns / 2 bound.
+        drv.record_rtt_sample(Duration::from_millis(1));
+        let (retained_jitter, retained_clock) = drv.frame_timing_uncertainty_ns();
+        assert_eq!(retained_jitter, 40_000_000 - 40_000);
+        assert_eq!(retained_clock, BASE_LOCAL_CLOCK_UNCERTAINTY_NS + 20_000_000);
 
         // disconnect() resets RTT samples back to conservative unmeasured fallbacks.
         drv.disconnect();

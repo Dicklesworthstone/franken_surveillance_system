@@ -25,16 +25,31 @@ use fss_daemon::{
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    // Scan ALL arguments BEFORE --help, --version, or subcommand dispatch so plaintext secrets
-    // on argv are always refused with ERR-DAEMON-VAULT-001 without echoing secret values.
-    if has_forbidden_argv_secret_flag(&args) {
-        let json = args.iter().any(|arg| arg == "--json");
+    let raw_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+    let json = raw_args.iter().any(|arg| arg == "--json");
+    // Scan ALL arguments BEFORE --help, --version, UTF-8 conversion, or subcommand dispatch so
+    // plaintext secrets on argv are always refused with ERR-DAEMON-VAULT-001 without echoing
+    // secret values (and invalid UTF-8 never panics or echoes raw bytes).
+    if raw_args
+        .iter()
+        .any(|arg| is_forbidden_argv_secret_flag(&arg.to_string_lossy()))
+    {
         return fail_json(
             json,
             "ERR-DAEMON-VAULT-001",
             "plaintext secrets and passphrases are forbidden on CLI argv; use --vault-dir and --passphrase-file (0600)",
         );
+    }
+    let mut args = Vec::with_capacity(raw_args.len());
+    for raw in raw_args {
+        let Ok(text) = raw.into_string() else {
+            return fail_json(
+                json,
+                "ERR-DAEMON-MANIFEST-INVALID-001",
+                "CLI arguments must be valid UTF-8",
+            );
+        };
+        args.push(text);
     }
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
         println!("{}\n\n{}", help_text(), event_review_cli::HELP);
@@ -112,15 +127,27 @@ fn subcommand_help(subcmd: &str) -> Option<String> {
 const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "--passphrase",
     "--password",
+    "--passwd",
     "--pass",
+    "--pwd",
     "--secret",
+    "--secret-value",
+    "--plaintext-secret",
     "--token",
+    "--access-token",
+    "--auth-token",
+    "--refresh-token",
     "--api-key",
     "--apikey",
     "--hmac-key",
+    "--private-key",
+    "--signing-key",
+    "--local-key",
     "--bearer",
     "--auth",
     "--authorization",
+    "--basic-auth",
+    "--credentials",
     "--key",
     "-p",
     "-s",
@@ -130,11 +157,22 @@ const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
 
 fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
     let flag = strip_inline_value(arg);
-    FORBIDDEN_ARGV_SECRET_FLAGS
-        .iter()
-        .any(|&forbidden| forbidden.eq_ignore_ascii_case(flag))
+    let b = flag.as_bytes();
+    if b.len() >= 2
+        && b[0] == b'-'
+        && b[1] != b'-'
+        && matches!(b[1].to_ascii_lowercase(), b'p' | b's' | b't' | b'k')
+    {
+        return true;
+    }
+    let normalized: String = flag
+        .chars()
+        .map(|c| if c == '_' { '-' } else { c.to_ascii_lowercase() })
+        .collect();
+    FORBIDDEN_ARGV_SECRET_FLAGS.contains(&normalized.as_str())
 }
 
+#[cfg(test)]
 fn has_forbidden_argv_secret_flag(args: &[String]) -> bool {
     args.iter().any(|arg| is_forbidden_argv_secret_flag(arg))
 }
@@ -625,7 +663,42 @@ mod argv_secret_tests {
         assert!(has_forbidden_argv_secret_flag(&with_short));
         let with_hmac = vec!["run".to_owned(), "--HMAC-KEY=abc".to_owned()];
         assert!(has_forbidden_argv_secret_flag(&with_hmac));
-        let safe = vec!["run".to_owned(), "--vault-dir".to_owned(), "/tmp/v".to_owned()];
+        for attached in ["-phunter2", "-Phunter2", "-smysecret", "-ttok", "-kkey"] {
+            assert!(
+                is_forbidden_argv_secret_flag(attached),
+                "attached short flag {attached} must be rejected"
+            );
+        }
+        for long_synonym in [
+            "--passwd=x",
+            "--pwd=x",
+            "--secret_value=x",
+            "--api_key=x",
+            "--hmac_key=x",
+            "--access-token=x",
+            "--auth_token=x",
+            "--refresh-token=x",
+            "--private_key=x",
+            "--signing-key=x",
+            "--local_key=x",
+            "--basic-auth=x",
+        ] {
+            assert!(
+                is_forbidden_argv_secret_flag(long_synonym),
+                "long secret flag {long_synonym} must be rejected"
+            );
+        }
+        let safe = vec![
+            "run".to_owned(),
+            "--vault-dir".to_owned(),
+            "/tmp/v".to_owned(),
+            "--passphrase-file".to_owned(),
+            "/tmp/p".to_owned(),
+            "--secret-id".to_owned(),
+            "secret:cam1".to_owned(),
+            "-h".to_owned(),
+            "-V".to_owned(),
+        ];
         assert!(!has_forbidden_argv_secret_flag(&safe));
         assert_eq!(strip_inline_value("--unknown=secret123"), "--unknown");
         assert!(help_text().contains("--vault-dir <dir> --passphrase-file <0600-file>"));

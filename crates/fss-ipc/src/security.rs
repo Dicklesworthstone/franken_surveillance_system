@@ -175,27 +175,114 @@ pub fn validate_wire_text(
     Ok(())
 }
 
+/// Verifies `deployment_root` metadata without following symlinks: must be a directory owned by
+/// `creds.uid`, not world-writable (`0o002`), and not writable by a non-primary group (`0o020`).
+fn verify_deployment_root_metadata(
+    deployment_root: &Path,
+    root_meta: &fs::Metadata,
+    creds: PeerCredentials,
+) -> Result<(), IpcError> {
+    let root_ft = root_meta.file_type();
+    if root_ft.is_symlink() {
+        return Err(IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: "deployment root must not be a symlink".to_owned(),
+        });
+    }
+    if !root_ft.is_dir() {
+        return Err(IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: "deployment root path exists and is not a directory".to_owned(),
+        });
+    }
+    let root_mode = root_meta.permissions().mode() & 0o777;
+    if root_meta.uid() != creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root owner does not match current process effective uid".to_owned(),
+        });
+    }
+    if (root_mode & 0o002) != 0 {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root must not be world-writable".to_owned(),
+        });
+    }
+    // User Private Group (UPG) systems such as Ubuntu/Debian default to umask 0002, so newly
+    // created owner directories carry mode 0o775 with gid == primary user gid. Reject group-write
+    // whenever the directory belongs to any group other than the process's effective primary group;
+    // `run/` beneath it remains strictly 0o700 and the kernel peer UID must still equal euid.
+    if (root_mode & 0o020) != 0 && root_meta.gid() != creds.gid {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root must not be writable by a non-primary group".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Validates or creates the owner-only `0700` runtime directory `<deployment>/run`.
 ///
-/// Refuses symlinks, non-directories, and any group/world permission bits (`mode & 0o077 != 0`).
+/// Refuses symlinks, non-directories, owner UID mismatches against the calling process's effective
+/// UID, and any group/world permission bits (`mode & 0o077 != 0`).
 /// Returns the verified owner UID on success.
 pub fn validate_or_create_run_dir(run_dir: &Path) -> Result<u32, IpcError> {
-    match fs::symlink_metadata(run_dir) {
-        Ok(meta) => verify_run_dir_metadata(run_dir, &meta),
+    let creds = current_process_credentials(run_dir)?;
+    let (meta, uid) = match fs::symlink_metadata(run_dir) {
+        Ok(meta) => {
+            let uid = verify_run_dir_metadata(run_dir, &meta)?;
+            (meta, uid)
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let mut builder = DirBuilder::new();
             builder.mode(OWNER_ONLY_DIR_MODE);
             builder
                 .create(run_dir)
                 .map_err(|create_err| IpcError::io("create_run_dir", create_err))?;
+            let pre_meta = fs::symlink_metadata(run_dir)
+                .map_err(|stat_err| IpcError::io("stat_run_dir", stat_err))?;
+            let pre_ft = pre_meta.file_type();
+            if pre_ft.is_symlink() {
+                return Err(IpcError::InsecurePath {
+                    path: run_dir.to_path_buf(),
+                    reason: "runtime directory must not be a symlink".to_owned(),
+                });
+            }
+            if !pre_ft.is_dir() {
+                return Err(IpcError::InsecurePath {
+                    path: run_dir.to_path_buf(),
+                    reason: "runtime path exists and is not a directory".to_owned(),
+                });
+            }
+            if pre_meta.uid() != creds.uid {
+                return Err(IpcError::InsecurePermissions {
+                    path: run_dir.to_path_buf(),
+                    mode: pre_meta.permissions().mode() & 0o777,
+                    reason: "runtime directory owner does not match current process effective uid"
+                        .to_owned(),
+                });
+            }
             fs::set_permissions(run_dir, Permissions::from_mode(OWNER_ONLY_DIR_MODE))
                 .map_err(|perm_err| IpcError::io("chmod_run_dir", perm_err))?;
             let meta = fs::symlink_metadata(run_dir)
                 .map_err(|stat_err| IpcError::io("stat_run_dir", stat_err))?;
-            verify_run_dir_metadata(run_dir, &meta)
+            let uid = verify_run_dir_metadata(run_dir, &meta)?;
+            (meta, uid)
         }
-        Err(err) => Err(IpcError::io("stat_run_dir", err)),
+        Err(err) => return Err(IpcError::io("stat_run_dir", err)),
+    };
+    if uid != creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: run_dir.to_path_buf(),
+            mode: meta.permissions().mode() & 0o777,
+            reason: "runtime directory owner does not match current process effective uid"
+                .to_owned(),
+        });
     }
+    Ok(uid)
 }
 
 /// Verifies metadata for an existing runtime directory without following symlinks.
@@ -275,7 +362,26 @@ pub fn prepare_socket_for_bind(
     socket_path: &Path,
     probe_timeout: Duration,
 ) -> Result<u32, IpcError> {
+    let Some(deployment_root) = run_dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(IpcError::InsecurePath {
+            path: run_dir.to_path_buf(),
+            reason: "runtime directory must reside beneath a validated deployment root".to_owned(),
+        });
+    };
+    let root_meta = fs::symlink_metadata(deployment_root)
+        .map_err(|err| IpcError::io("stat_deployment_root", err))?;
+    let creds = current_process_credentials(socket_path)?;
+    verify_deployment_root_metadata(deployment_root, &root_meta, creds)?;
+
     let owner_uid = validate_or_create_run_dir(run_dir)?;
+    if owner_uid != creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: run_dir.to_path_buf(),
+            mode: OWNER_ONLY_DIR_MODE,
+            reason: "runtime directory owner does not match current process effective uid"
+                .to_owned(),
+        });
+    }
     let meta = match fs::symlink_metadata(socket_path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(owner_uid),
@@ -295,10 +401,18 @@ pub fn prepare_socket_for_bind(
         }),
         SocketProbeState::Missing => Ok(owner_uid),
         SocketProbeState::Stale => {
-            // Re-verify immediately before unlink so we never remove a symlink or regular file.
+            // Re-verify immediately before unlink so we never remove a symlink, regular file,
+            // or another user's socket.
             let recheck = fs::symlink_metadata(socket_path)
                 .map_err(|err| IpcError::io("recheck_stale_socket", err))?;
             verify_socket_entry_type(socket_path, &recheck)?;
+            if recheck.uid() != owner_uid {
+                return Err(IpcError::InsecurePermissions {
+                    path: socket_path.to_path_buf(),
+                    mode: recheck.permissions().mode() & 0o777,
+                    reason: "stale socket owner changed prior to unlink".to_owned(),
+                });
+            }
             fs::remove_file(socket_path).map_err(|err| IpcError::io("remove_stale_socket", err))?;
             Ok(owner_uid)
         }
@@ -307,11 +421,27 @@ pub fn prepare_socket_for_bind(
 
 /// Hardens a freshly bound Unix socket to strictly `0600` and returns its inode identity.
 pub fn harden_bound_socket(socket_path: &Path, expected_uid: u32) -> Result<SocketInode, IpcError> {
+    let pre_meta = fs::symlink_metadata(socket_path)
+        .map_err(|err| IpcError::io("stat_bound_socket_pre_chmod", err))?;
+    verify_socket_entry_type(socket_path, &pre_meta)?;
+    if pre_meta.uid() != expected_uid {
+        return Err(IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: pre_meta.permissions().mode() & 0o777,
+            reason: "bound socket owner mismatch".to_owned(),
+        });
+    }
     fs::set_permissions(socket_path, Permissions::from_mode(OWNER_ONLY_SOCKET_MODE))
         .map_err(|err| IpcError::io("chmod_socket", err))?;
     let meta =
         fs::symlink_metadata(socket_path).map_err(|err| IpcError::io("stat_bound_socket", err))?;
     verify_socket_entry_type(socket_path, &meta)?;
+    if meta.dev() != pre_meta.dev() || meta.ino() != pre_meta.ino() {
+        return Err(IpcError::InsecurePath {
+            path: socket_path.to_path_buf(),
+            reason: "bound socket identity changed during chmod".to_owned(),
+        });
+    }
     let mode = meta.permissions().mode() & 0o777;
     if mode != OWNER_ONLY_SOCKET_MODE {
         return Err(IpcError::InsecurePermissions {
@@ -411,6 +541,8 @@ pub(crate) fn validate_socket_for_client_snapshot(
             reason: "deployment root path exists and is not a directory".to_owned(),
         });
     }
+    let client_creds = current_process_credentials(socket_path)?;
+    verify_deployment_root_metadata(deployment_root, &root_meta, client_creds)?;
 
     let run_meta = match fs::symlink_metadata(run_dir) {
         Ok(meta) => meta,
@@ -424,6 +556,14 @@ pub(crate) fn validate_socket_for_client_snapshot(
         Err(err) => return Err(IpcError::io("stat_client_run_dir", err)),
     };
     let run_uid = verify_run_dir_metadata(run_dir, &run_meta)?;
+    if run_uid != client_creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: run_dir.to_path_buf(),
+            mode: run_meta.permissions().mode() & 0o777,
+            reason: "runtime directory owner does not match current client effective uid"
+                .to_owned(),
+        });
+    }
 
     let sock_meta = match fs::symlink_metadata(socket_path) {
         Ok(meta) => meta,
@@ -450,42 +590,6 @@ pub(crate) fn validate_socket_for_client_snapshot(
             path: socket_path.to_path_buf(),
             mode: sock_mode,
             reason: "daemon socket owner does not match runtime directory owner".to_owned(),
-        });
-    }
-
-    let client_creds = current_process_credentials(socket_path)?;
-    let root_mode = root_meta.permissions().mode() & 0o777;
-    if root_meta.uid() != client_creds.uid {
-        return Err(IpcError::InsecurePermissions {
-            path: deployment_root.to_path_buf(),
-            mode: root_mode,
-            reason: "deployment root owner does not match current client effective uid".to_owned(),
-        });
-    }
-    if (root_mode & 0o002) != 0 {
-        return Err(IpcError::InsecurePermissions {
-            path: deployment_root.to_path_buf(),
-            mode: root_mode,
-            reason: "deployment root must not be world-writable".to_owned(),
-        });
-    }
-    // User Private Group (UPG) systems such as Ubuntu/Debian default to umask 0002, so newly
-    // created owner directories carry mode 0o775 with gid == primary user gid. Reject group-write
-    // whenever the directory belongs to any group other than the client's effective primary group;
-    // `run/` beneath it remains strictly 0o700 and the kernel peer UID must still equal euid.
-    if (root_mode & 0o020) != 0 && root_meta.gid() != client_creds.gid {
-        return Err(IpcError::InsecurePermissions {
-            path: deployment_root.to_path_buf(),
-            mode: root_mode,
-            reason: "deployment root must not be writable by a non-primary group".to_owned(),
-        });
-    }
-    if run_uid != client_creds.uid {
-        return Err(IpcError::InsecurePermissions {
-            path: run_dir.to_path_buf(),
-            mode: run_meta.permissions().mode() & 0o777,
-            reason: "runtime directory owner does not match current client effective uid"
-                .to_owned(),
         });
     }
 
@@ -934,6 +1038,69 @@ mod peer_cred_tests {
         let _ = validate_or_create_run_dir(&run_dir_alt)?;
         let err = verify_client_socket_unchanged(&root, &run_dir_alt, &sock_path, &snapshot);
         assert!(matches!(err, Err(IpcError::InsecurePath { .. })));
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn world_writable_root_without_run_dir_fails_with_insecure_permissions_not_offline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/fi-perm-{}-{:x}",
+            std::process::id(),
+            nanos as u64
+        ));
+        let root = base.join("dep");
+        let run_dir = default_run_dir(&root);
+        let sock_path = default_socket_path(&root);
+        fs::create_dir_all(&root)?;
+        fs::set_permissions(&root, Permissions::from_mode(0o777))?;
+
+        // `run/` does NOT exist yet; client validation MUST report InsecurePermissions (not DaemonOffline).
+        let client_err = validate_socket_for_client_snapshot(&root, &run_dir, &sock_path);
+        assert!(matches!(
+            client_err,
+            Err(IpcError::InsecurePermissions { mode: 0o777, .. })
+        ));
+
+        // Server bind prep must likewise reject `0o777` deployment_root without creating `run/`.
+        let bind_err = prepare_socket_for_bind(&run_dir, &sock_path, Duration::from_millis(50));
+        assert!(matches!(
+            bind_err,
+            Err(IpcError::InsecurePermissions { mode: 0o777, .. })
+        ));
+        assert!(fs::symlink_metadata(&run_dir).is_err());
+
+        // Symlink deployment_root refused on bind prep.
+        fs::set_permissions(&root, Permissions::from_mode(0o755))?;
+        let root_link = base.join("dep-sym");
+        symlink(&root, &root_link)?;
+        let sym_bind_err = prepare_socket_for_bind(
+            &default_run_dir(&root_link),
+            &default_socket_path(&root_link),
+            Duration::from_millis(50),
+        );
+        assert!(matches!(sym_bind_err, Err(IpcError::InsecurePath { .. })));
+
+        // harden_bound_socket refuses symlinks without modifying target permissions.
+        let target = base.join("target.txt");
+        fs::write(&target, b"keep-mode")?;
+        fs::set_permissions(&target, Permissions::from_mode(0o644))?;
+        let sock_link = base.join("sock-link");
+        symlink(&target, &sock_link)?;
+        let self_uid = current_process_credentials(&sock_link)?.uid;
+        assert!(matches!(
+            harden_bound_socket(&sock_link, self_uid),
+            Err(IpcError::InsecurePath { .. })
+        ));
+        assert_eq!(
+            fs::symlink_metadata(&target)?.permissions().mode() & 0o777,
+            0o644
+        );
 
         let _ = fs::remove_dir_all(&base);
         Ok(())

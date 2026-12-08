@@ -592,6 +592,37 @@ impl StorageEngine {
         )
     }
 
+    /// Atomically commits paired `coverage_witness` and `sensor_liveness` authority deltas
+    /// over an explicit validity window (e.g. a point recovery window after perception refusal).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_coverage_window(
+        &mut self,
+        sensor_id: &SensorId,
+        zone_id: &str,
+        status: CoverageStatus,
+        liveness: SensorLivenessStatus,
+        active_gaps: u32,
+        last_seen_ns: TimestampNs,
+        window: CaptureInterval,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<StorageCommitReceipt, DaemonError> {
+        self.commit_coverage_and_liveness_with_evidence(
+            sensor_id,
+            zone_id,
+            status,
+            liveness,
+            active_gaps,
+            0,
+            last_seen_ns,
+            window.latest,
+            window,
+            None,
+            cx,
+            tree,
+        )
+    }
+
     /// Commits a source-bound health-screen transition and its paired coverage/liveness state.
     ///
     /// The bounded canonical receipt is retained in the same publication as the state change.

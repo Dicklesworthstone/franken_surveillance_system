@@ -290,12 +290,30 @@ fn parse_sha256_digest(raw: &str) -> Result<ContentDigest> {
     Ok(value)
 }
 
+fn paths_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn parse_opt_ca_pem(values: &BTreeMap<&str, &OsStr>) -> Result<Option<PathBuf>> {
+    values
+        .get("--ca-pem")
+        .map(|raw| {
+            let text = (*raw).to_str().ok_or(Error::Argument(
+                ERR_CLI_INVALID_UNICODE,
+                "option value must be UTF-8",
+            ))?;
+            parse_abs_path(text)
+        })
+        .transpose()
+}
+
 fn parse_s3_endpoint<'a>(
     values: &BTreeMap<&str, &'a OsStr>,
     flags: &BTreeSet<&str>,
+    ca_pem_path: Option<&std::path::Path>,
     allow_object_lock: bool,
     require_future_lock: bool,
-) -> Result<(S3Endpoint, Option<PathBuf>)> {
+) -> Result<S3Endpoint> {
     let text = |key: &str| -> Result<&'a str> {
         (*values.get(key).ok_or(Error::Argument(
             ERR_CLI_MISSING_VALUE,
@@ -329,7 +347,10 @@ fn parse_s3_endpoint<'a>(
         || values.contains_key("--pin-spki");
     let explicit_port = opt_text("--port")?
         .map(|raw| {
-            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            if raw.is_empty()
+                || raw.starts_with('0')
+                || !raw.bytes().all(|b| b.is_ascii_digit())
+            {
                 return Err(malformed("--port must be an integer in 1..=65535"));
             }
             let p = raw
@@ -348,7 +369,6 @@ fn parse_s3_endpoint<'a>(
         })
         .transpose()?;
 
-    let mut ca_pem_path = None;
     let mut endpoint = if use_https {
         if values.contains_key("--plaintext-approval") {
             return Err(malformed(
@@ -363,13 +383,10 @@ fn parse_s3_endpoint<'a>(
             (None, Some(p)) => p,
             (None, None) => 443,
         };
-        if let Some(raw_ca) = opt_text("--ca-pem")? {
-            ca_pem_path = Some(parse_abs_path(raw_ca)?);
-        }
         let pin_spki = opt_text("--pin-spki")?.map(parse_sha256_digest).transpose()?;
         let trust = load_tls_trust_policy_inputs(
             flags.contains("--system-roots"),
-            ca_pem_path.as_deref(),
+            ca_pem_path,
             pin_spki,
         )
         .map_err(|(_, _, exit)| {
@@ -441,7 +458,7 @@ fn parse_s3_endpoint<'a>(
         }
     }
 
-    Ok((endpoint, ca_pem_path))
+    Ok(endpoint)
 }
 
 fn parse(args: &[OsString]) -> Result<Options> {
@@ -550,16 +567,13 @@ fn parse(args: &[OsString]) -> Result<Options> {
             ));
         }
     };
-    let (endpoint, ca_pem_path) =
-        parse_s3_endpoint(&values, &flags, true, command == Command::Prepare)?;
+    let ca_pem_path = parse_opt_ca_pem(&values)?;
     let source = path("--source")?;
     let credentials = path("--credentials")?;
     let journal = path("--journal")?;
-    if source == credentials
-        || source.starts_with(&journal)
-        || credentials.starts_with(&journal)
-        || journal.starts_with(&source)
-        || journal.starts_with(&credentials)
+    if paths_overlap(&source, &credentials)
+        || paths_overlap(&source, &journal)
+        || paths_overlap(&credentials, &journal)
     {
         return Err(malformed(
             "source, credentials and journal must have separate paths",
@@ -568,7 +582,7 @@ fn parse(args: &[OsString]) -> Result<Options> {
     if let Some(ca_pem) = &ca_pem_path
         && [&source, &credentials, &journal]
             .iter()
-            .any(|other| ca_pem.starts_with(other) || other.starts_with(ca_pem))
+            .any(|other| paths_overlap(ca_pem, other))
     {
         return Err(malformed(
             "--ca-pem must be separate from source, credentials and journal",
@@ -591,7 +605,7 @@ fn parse(args: &[OsString]) -> Result<Options> {
         if [&source, &credentials, &journal]
             .into_iter()
             .chain(ca_pem_path.iter())
-            .any(|other| receipt.starts_with(other) || other.starts_with(&receipt))
+            .any(|other| paths_overlap(&receipt, other))
         {
             return Err(malformed("observation receipt must have a separate path"));
         }
@@ -621,8 +635,9 @@ fn parse(args: &[OsString]) -> Result<Options> {
                 .ok_or(malformed("retrieval options absent"))?
                 .receipt;
             if [&source, &credentials, &journal, output]
-                .iter()
-                .any(|other| input.starts_with(other) || other.starts_with(&input))
+                .into_iter()
+                .chain(ca_pem_path.iter())
+                .any(|other| paths_overlap(&input, other))
             {
                 return Err(malformed(
                     "completion observation input must have a separate path",
@@ -646,7 +661,7 @@ fn parse(args: &[OsString]) -> Result<Options> {
             .chain(ca_pem_path.iter())
             .chain(observation.iter().map(|value| &value.receipt))
             .chain(completion_observation.iter().map(|value| &value.path))
-            .any(|other| output.starts_with(other) || other.starts_with(&output))
+            .any(|other| paths_overlap(&output, other))
         {
             return Err(malformed("restore output must have a separate new path"));
         }
@@ -657,6 +672,15 @@ fn parse(args: &[OsString]) -> Result<Options> {
         }
         None
     };
+    // Perform endpoint construction (including `--ca-pem` / `--system-roots` trust I/O) only AFTER
+    // all pairwise path-overlap checks succeed.
+    let endpoint = parse_s3_endpoint(
+        &values,
+        &flags,
+        ca_pem_path.as_deref(),
+        true,
+        command == Command::Prepare,
+    )?;
     let part_size = if values.contains_key("--part-bytes") {
         number("--part-bytes", MIN_PART_SIZE, MAX_SOURCE_BYTES)?
     } else {
@@ -1481,5 +1505,95 @@ pub(super) fn dispatch(args: &[OsString]) -> ExitCode {
             );
             ExitCode::from(status.code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn path_overlap_with_ca_pem_rejects_before_loading_tls_trust_inputs() {
+        let digest = ContentDigest::sha256(b"pin").to_text();
+        // `--ca-pem` equals `--credentials` (nonexistent path): must fail on path overlap,
+        // NOT on reading `--ca-pem`.
+        let prep_args = os_args(&[
+            "upload-s3-prepare",
+            "--deadline-ns",
+            "1",
+            "--source",
+            "/nonexistent/fss-test/src",
+            "--credentials",
+            "/nonexistent/fss-test/shared",
+            "--journal",
+            "/nonexistent/fss-test/journal",
+            "--ca-pem",
+            "/nonexistent/fss-test/shared",
+            "--operation",
+            "op:archive:s3-prep",
+            "--host",
+            "s3.example.com",
+            "--region",
+            "us-east-1",
+            "--bucket",
+            "archive",
+            "--key",
+            "k",
+        ]);
+        assert!(matches!(
+            parse(&prep_args),
+            Err(Error::Argument(
+                ERR_CLI_MALFORMED_VALUE,
+                "--ca-pem must be separate from source, credentials and journal",
+            ))
+        ));
+
+        // `--completion-observation` overlapping `--ca-pem` must also fail before TLS file I/O.
+        let verify_args = os_args(&[
+            "upload-s3-verify",
+            "--deadline-ns",
+            "1",
+            "--minimum-sequence",
+            "1",
+            "--minimum-root",
+            &digest,
+            "--source",
+            "/nonexistent/fss-test/src",
+            "--credentials",
+            "/nonexistent/fss-test/creds",
+            "--journal",
+            "/nonexistent/fss-test/journal",
+            "--ca-pem",
+            "/nonexistent/fss-test/ca.pem",
+            "--operation",
+            "op:archive:s3-op",
+            "--observation-operation",
+            "op:archive:s3-obs",
+            "--observation-receipt",
+            "/nonexistent/fss-test/receipt",
+            "--completion-observation",
+            "/nonexistent/fss-test/ca.pem",
+            "--completion-observation-sha256",
+            &digest,
+            "--host",
+            "s3.example.com",
+            "--region",
+            "us-east-1",
+            "--bucket",
+            "archive",
+            "--key",
+            "k",
+        ]);
+        assert!(matches!(
+            parse(&verify_args),
+            Err(Error::Argument(
+                ERR_CLI_MALFORMED_VALUE,
+                "completion observation input must have a separate path",
+            ))
+        ));
     }
 }

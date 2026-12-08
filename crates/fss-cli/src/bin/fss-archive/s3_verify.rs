@@ -103,16 +103,16 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
     if deadline.0 == 0 {
         return Err(malformed("positive deadline required"));
     }
-    let (endpoint, ca_pem_path) = parse_s3_endpoint(&values, &flags, false, false)?;
+    let ca_pem_path = parse_opt_ca_pem(&values)?;
     let credentials = path("--credentials")?;
     let receipt = path("--receipt")?;
-    if receipt.starts_with(&credentials) || credentials.starts_with(&receipt) {
+    if paths_overlap(&receipt, &credentials) {
         return Err(malformed("receipt and credential paths must be separate"));
     }
     if let Some(ca_pem) = &ca_pem_path
         && [&credentials, &receipt]
             .iter()
-            .any(|other| ca_pem.starts_with(other) || other.starts_with(ca_pem))
+            .any(|other| paths_overlap(ca_pem, other))
     {
         return Err(malformed(
             "--ca-pem must be separate from credentials and receipt",
@@ -123,7 +123,7 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
         if [&credentials, &receipt]
             .into_iter()
             .chain(ca_pem_path.iter())
-            .any(|other| output.starts_with(other) || other.starts_with(&output))
+            .any(|other| paths_overlap(&output, other))
         {
             return Err(malformed(
                 "restoration output, receipt and credentials must be separate",
@@ -136,6 +136,9 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
         }
         None
     };
+    // Perform endpoint construction (including `--ca-pem` / `--system-roots` trust I/O) only AFTER
+    // all pairwise path-overlap checks succeed.
+    let endpoint = parse_s3_endpoint(&values, &flags, ca_pem_path.as_deref(), false, false)?;
     let mut transfer = BudgetVector::ZERO;
     transfer.bytes = number("--max-memory-bytes", 1, 1024 * 1024 * 1024)?;
     transfer.network_bytes = number("--max-wire-bytes", 1, 1024 * 1024 * 1024)?;

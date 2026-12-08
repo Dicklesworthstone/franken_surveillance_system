@@ -42,20 +42,21 @@ struct AuthenticatedSession {
 }
 
 pub(crate) fn reject_connection_limit(mut stream: UnixStream, limit: usize) {
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    // Strictly non-blocking single-write rejection so a stalled peer cannot block the accept loop.
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
     if let Ok(error_id) = parse_error_id(ERR_IPC_CONNECTION_LIMIT_001) {
         let rejected = HandshakeResponse::Rejected(HandshakeRejected {
             error_id,
             reason: format!("daemon reached bounded max_connections={limit}"),
             expected_protocol_version: IPC_PROTOCOL_VERSION,
         });
-        if let Ok(payload) = rejected.try_canonical_bytes() {
-            let _ = write_frame(
-                &mut stream,
-                FrameFlags::HANDSHAKE,
-                &payload,
-                MAX_RESPONSE_FRAME_BYTES,
-            );
+        if let Ok(payload) = rejected.try_canonical_bytes()
+            && let Ok(frame) =
+                encode_frame_to_vec(FrameFlags::HANDSHAKE, &payload, MAX_RESPONSE_FRAME_BYTES)
+        {
+            let _ = stream.write(&frame);
         }
     }
 }

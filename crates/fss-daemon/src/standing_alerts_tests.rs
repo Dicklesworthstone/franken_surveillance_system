@@ -178,7 +178,7 @@ fn default_two_sensor_refuses_single_cam_while_single_sensor_rule_labels_honestl
             .structured_metadata_json
             .contains("\"corroboration\":\"none_single_sensor\"")
     );
-    assert!(intent.structured_metadata_json.contains("\"op\":\"AOP-014\""));
+    assert!(intent.structured_metadata_json.contains("\"op\":\"AOP-013\""));
 
     // Exact same (rule, event, rev) is deduplicated even after cooldown expires.
     let dup = one_cam.evaluate(&ev, root, rev_digest, 2_000_000_000_000);
@@ -585,9 +585,18 @@ fn validation_multizone_cooldown_reload_clamp_and_crit_m2_m4_m5_high_m4_m7()
     eng.reload_rules(Vec::new());
     assert!(eng.cooldowns.is_empty());
 
-    // [HIGH-M7] Percent-encoded query secret, semicolon delimiter, and `#fragment` rejected.
+    // [HIGH-M7] Percent-encoded query secret (including multi-encoded & encoded `=`), semicolon
+    // delimiter, `#fragment`, and hyphenated JSON secret keys rejected.
     assert!(matches!(
         reject_secret_in_endpoint("https://cam.local/live?%74oken=abc", "ep"),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
+    assert!(matches!(
+        reject_secret_in_endpoint("https://cam.local/live?%25252574oken=abc", "ep"),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
+    assert!(matches!(
+        reject_secret_in_endpoint("https://cam.local/live?%74oken%3Dabc", "ep"),
         Err(DaemonError::SecretInManifest { .. })
     ));
     assert!(matches!(
@@ -595,6 +604,20 @@ fn validation_multizone_cooldown_reload_clamp_and_crit_m2_m4_m5_high_m4_m7()
         Err(DaemonError::SecretInManifest { .. })
     ));
     assert!(reject_secret_in_endpoint("https://hooks.example.test/a#frag", "ep").is_err());
+    let hyphen_secret = r#"{
+        "schema": "fss.site_manifest.v1",
+        "site_id": "site:hyphen",
+        "access-token": "leaked",
+        "cameras": [{
+            "sensor_id": "sensor:c1",
+            "adapter": "synthetic",
+            "endpoint": "synthetic://c1"
+        }]
+    }"#;
+    assert!(matches!(
+        crate::SiteManifest::parse_json(hyphen_secret),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
 
     // [CRIT-M2] Recursive secret rejection in `fss.site_manifest.v2` onboarding parser.
     let nested_secret = r#"{
@@ -863,7 +886,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         "{body}"
     );
     assert!(body.contains("\"rule_id\":\"rule:front:person\""), "{body}");
-    assert!(body.contains("\"feedback\":{\"op\":\"AOP-014\""), "{body}");
+    assert!(body.contains("\"feedback\":{\"op\":\"AOP-013\""), "{body}");
     assert!(
         headers
             .iter()
@@ -911,7 +934,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
 /// Full `RC-06` end-to-end test:
 /// 1 camera in a running `DaemonSupervisor` -> motion/detection -> privacy-masked redacted JPEG
 /// `H3VisualAttachment` -> automatic live loopback RFC 8446 TLS 1.3 dispatch with verified
-/// `X-FSS-Signature-256` & `AOP-014` structured wire fields -> rate-limit storm refusal ->
+/// `X-FSS-Signature-256` & `AOP-013` structured wire fields -> rate-limit storm refusal ->
 /// live `ManifestReload` revoking the rule (`CRIT-M5`) with zero subsequent wire POSTs.
 #[test]
 fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_reload_revocation()
@@ -1252,7 +1275,7 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
     assert_eq!(rep1.delivered, 1, "{rep1:?}");
     assert_eq!(hit_count.load(Ordering::SeqCst), 1);
 
-    // Inspect wire payload: must prove epistemic honesty, AOP-014 feedback, and H3 redaction!
+    // Inspect wire payload: must prove epistemic honesty, AOP-013 feedback, and H3 redaction!
     let first_body = bodies
         .lock()
         .map_err(|_| "bodies mutex poisoned")?
@@ -1273,7 +1296,7 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
         "{first_body}"
     );
     assert!(
-        first_body.contains("\"feedback\":{\"op\":\"AOP-014\""),
+        first_body.contains("\"feedback\":{\"op\":\"AOP-013\""),
         "{first_body}"
     );
     assert!(
@@ -1503,5 +1526,421 @@ fn pass2_half_open_probe_release_retry_gating_and_single_sensor_counter()
     // Dispatcher reports no due work when queue & retries are empty (avoids PBKDF2 unlock storm).
     let mut dispatcher = StandingAlertDispatcher::new("principal:p2");
     assert!(!dispatcher.has_due_work(&engine, t1));
+    Ok(())
+}
+
+struct FailingDnsResolver;
+
+impl DnsResolver for FailingDnsResolver {
+    fn resolve(
+        &self,
+        _hostname: &str,
+        _port: u16,
+        _now: TimestampNs,
+    ) -> Result<fss_reference::notify::DnsResolutionReceipt, NotifyError> {
+        Err(NotifyError::pre_send(
+            "ERR-NOTIFY-DNS-001",
+            "simulated pre-send DNS failure",
+        ))
+    }
+}
+
+fn build_pass3_vault(
+    dir: &Path,
+    target_id: &str,
+    endpoint_scope: &str,
+    secret_id: &SecretId,
+    now: TimestampNs,
+) -> Result<fss_vault::LocalEncryptedVault<fss_vault::LabEntropy>, Box<dyn std::error::Error>> {
+    use fss_vault::{CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes};
+
+    let mut vault = LocalEncryptedVault::open_with_entropy(
+        dir.join("vault"),
+        KdfParams::for_testing(1)?,
+        LabEntropy::from_seed([0x81; 32]),
+    );
+    vault.initialize(&SecretBytes::from_slice(b"pass3-standing-vault-passphrase")?)?;
+    let scope = SecretScope::new(AdapterFamily::AlertWebhook, target_id, endpoint_scope)?;
+    let auth = ContextAuthority::new_root(RootAuthoritySpec {
+        trace_id: "trace:p3:vault".to_owned(),
+        operation_id: OperationId::parse("op:p3:vault:init")?,
+        principal: "principal:p3".to_owned(),
+        capabilities: vec![CAP_SECRET_WRITE_001.to_owned()],
+        deadline: None,
+        priority: 1,
+        budgets: BudgetVector::builder().bytes(65_536).build()?,
+        privacy_scope: "privacy:p3".to_owned(),
+        retention_scope: "retention:p3".to_owned(),
+        anchor_universe: scope.scope_digest(),
+        generation: 1,
+    })?;
+    let cx = SecretAccessCx::new(auth, scope, now)?;
+    vault.store(
+        &cx,
+        secret_id,
+        SecretBytes::from_slice(b"pass3-standing-hmac-key-material-01")?,
+    )?;
+    Ok(vault)
+}
+
+#[test]
+fn pass3_high1_same_batch_open_stop_has_due_work_half_open_probe_fifo_and_corroboration()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use fss_vault::LabEntropy;
+
+    let pin = ContentDigest::sha256(b"pass3-h1-pin");
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.pin_spki = Some(pin);
+    rule.cooldown_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.burst_capacity = 8;
+    rule.refill_period_ns = 60_000_000_000;
+    rule.max_retries = 0;
+    rule.circuit_breaker_threshold = 1;
+    rule.circuit_breaker_cooldown_ns = 30_000_000_000;
+    rule.approval_digest = rule.commitment_digest();
+
+    let t0 = 1_760_100_000_000_000_000_i128;
+    let tmp = std::env::temp_dir().join(format!("fss-p3-h1-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let vault = build_pass3_vault(
+        &tmp,
+        &rule.target_id,
+        "https://hooks.example.test:443/fss",
+        &rule.secret_id,
+        TimestampNs(t0),
+    )?;
+    let mut journal = StandingAlertDispatcher::open_journal(&tmp)?;
+    let mut dispatcher = StandingAlertDispatcher::new("principal:p3");
+    let mut entropy = LabEntropy::from_seed([0x82; 32]);
+    let never_cancelled = || false;
+    let root = ContentDigest::sha256(b"p3-h1-root");
+
+    // Enqueue 3 fresh non-probe intents for the same rule.
+    let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
+    for (idx, id) in ["evt:p3:1", "evt:p3:2", "evt:p3:3"].iter().enumerate() {
+        let ev = sample_event(id, 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+        let d = engine.evaluate_and_enqueue(
+            &ev,
+            root,
+            ev.revision_digest(),
+            t0 + (idx as i128) * 2_000_000_000,
+        );
+        assert!(matches!(d.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    }
+    assert_eq!(engine.pending_count(), 3);
+
+    // Same-batch Open stop: 1st failure trips Open; 2nd & 3rd are requeued untouched in FIFO order.
+    let t_dispatch = t0 + 5_000_000_000;
+    let rep1 = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t_dispatch),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep1.attempted, 1, "{rep1:?}");
+    assert_eq!(rep1.failed_before_send, 1, "{rep1:?}");
+    assert_eq!(engine.pending_count(), 2);
+    assert!(engine.is_circuit_open(&rule.rule_id, t_dispatch + 1));
+
+    // Cross-tick has_due_work must be false while Open even with pending intents queued.
+    assert!(!dispatcher.has_due_work(&engine, t_dispatch + 1_000_000_000));
+    let rep_open = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t_dispatch + 1_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_open.attempted, 0, "{rep_open:?}");
+    assert_eq!(engine.pending_count(), 2);
+
+    // Once cooldown elapses, strictly ONE HalfOpen probe executes (FIFO: evt:p3:2 first, evt:p3:3 kept).
+    let t_probe = t_dispatch + 30_000_000_000;
+    assert!(dispatcher.has_due_work(&engine, t_probe));
+    let rep_probe = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t_probe),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_probe.attempted, 1, "{rep_probe:?}");
+    assert_eq!(rep_probe.failed_before_send, 1, "{rep_probe:?}");
+    assert_eq!(engine.pending_count(), 1);
+    let remaining = engine.pop_pending().ok_or("expected evt:p3:3 still queued")?;
+    assert_eq!(remaining.event_id.as_str(), "evt:p3:3");
+    assert!(!remaining.is_half_open_probe);
+
+    // Mid-batch cancellation requeues fresh intents in reverse so FIFO [f1, f2] holds.
+    let mut fifo_engine = StandingAlertEngine::new(vec![rule.clone()]);
+    for (idx, id) in ["evt:p3:f1", "evt:p3:f2"].iter().enumerate() {
+        let ev = sample_event(id, 1, EventKind::PerimeterBreach, EventState::Witnessed, "zone:front")?;
+        let _ = fifo_engine.evaluate_and_enqueue(
+            &ev,
+            root,
+            ev.revision_digest(),
+            t0 + (idx as i128) * 2_000_000_000,
+        );
+    }
+    let checks = AtomicUsize::new(0);
+    let cancel_in_step3 = || checks.fetch_add(1, Ordering::SeqCst) >= 2;
+    let rep_cancel = dispatcher.dispatch_batch(
+        &mut fifo_engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t0 + 10_000_000_000),
+        &cancel_in_step3,
+        |_| None,
+    );
+    assert_eq!(rep_cancel.attempted, 0);
+    assert_eq!(
+        fifo_engine.pop_pending().map(|i| i.event_id.as_str().to_owned()).as_deref(),
+        Some("evt:p3:f1")
+    );
+    assert_eq!(
+        fifo_engine.pop_pending().map(|i| i.event_id.as_str().to_owned()).as_deref(),
+        Some("evt:p3:f2")
+    );
+
+    // EventState::Corroborated must also verify >= 2 independent supporting failure domains.
+    let corr_one = sample_event_with_zones_and_domains(
+        "evt:p3:c1",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Corroborated,
+        vec!["zone:front".to_owned()],
+        &["poe:sw1"],
+    )?;
+    let corr_two = sample_event_with_zones_and_domains(
+        "evt:p3:c2",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Corroborated,
+        vec!["zone:front".to_owned()],
+        &["poe:sw1", "wifi:ap1"],
+    )?;
+    assert_eq!(
+        AlertPolicyBasis::CorroboratedTwoSensor.corroboration_label_for_event(&corr_one),
+        "insufficient"
+    );
+    assert_eq!(
+        AlertPolicyBasis::CorroboratedTwoSensor.corroboration_label_for_event(&corr_two),
+        "multi_sensor"
+    );
+    let mut two_eng = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    assert_eq!(
+        two_eng.evaluate(&corr_one, root, corr_one.revision_digest(), t0)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: rule.rule_id.clone(),
+            reason: SuppressionReason::RequiresCorroboration,
+        }
+    );
+    let StandingAlertDecision::Dispatch(c2_intent) =
+        &two_eng.evaluate(&corr_two, root, corr_two.revision_digest(), t0)[0]
+    else {
+        return Err("expected Dispatch for 2-domain Corroborated event".into());
+    };
+    assert_eq!(c2_intent.corroboration, "multi_sensor");
+
+    // Duplicate rule_ids deduplicate cleanly while preserving sticky revocations.
+    let mut revoked_dup = rule.clone();
+    revoked_dup.revoked = true;
+    let dup_eng = StandingAlertEngine::new(vec![rule.clone(), revoked_dup]);
+    assert_eq!(dup_eng.rules().len(), 1);
+    assert!(dup_eng.is_commitment_revoked(rule.commitment_digest()));
+
+    // Refill reaching burst resets last_refill_ns = now_ns (no banked remainder).
+    let mut rt = RuleRuntimeState::new(2, 0);
+    rt.tokens = 1;
+    rt.refill(2, 60, 90);
+    assert_eq!(rt.tokens, 2);
+    assert_eq!(rt.last_refill_ns, 90);
+    rt.tokens = 0;
+    rt.refill(2, 60, 120);
+    assert_eq!(rt.tokens, 0);
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+#[test]
+fn pass3_high2_rogue_extra_spki_pin_and_unset_trust_anchors_rejected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pin = ContentDigest::sha256(b"pass3-h2-good-pin");
+    let rogue_pin = ContentDigest::sha256(b"pass3-h2-rogue-pin");
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.pin_spki = Some(pin);
+    rule.approval_digest = rule.commitment_digest();
+    let mut eng = StandingAlertEngine::new(vec![rule]);
+    let ev = sample_event("evt:p3:h2:1", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let StandingAlertDecision::Dispatch(intent) =
+        &eng.evaluate(&ev, ContentDigest::sha256(b"r"), ev.revision_digest(), 1_000)[0]
+    else {
+        return Err("expected Dispatch".into());
+    };
+
+    assert!(validate_trust_against_intent(intent, &TlsTrustPolicy::from_pinned_leaf_spki(pin)).is_ok());
+    let with_rogue = TlsTrustPolicy::from_pinned_leaf_spki(pin).with_pinned_leaf_spki(rogue_pin);
+    assert!(
+        validate_trust_against_intent(intent, &with_rogue).is_err(),
+        "OR-semantics rogue extra SPKI pin must be rejected"
+    );
+
+    let mut unset = (**intent).clone();
+    unset.pin_spki = None;
+    unset.ca_pem_path = None;
+    unset.use_system_roots = false;
+    assert!(
+        validate_trust_against_intent(&unset, &TlsTrustPolicy::from_pinned_leaf_spki(pin)).is_err(),
+        "intent with no pin_spki, ca_pem_path, or use_system_roots must fail closed"
+    );
+    Ok(())
+}
+
+#[test]
+fn pass3_high3_reopened_terminal_journal_ops_do_not_trip_breaker_or_schedule_retry()
+-> Result<(), Box<dyn std::error::Error>> {
+    use fss_reference::notify::escalation::NotifyEffectStore;
+    use fss_vault::LabEntropy;
+
+    let pin = ContentDigest::sha256(b"pass3-h3-pin");
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.pin_spki = Some(pin);
+    rule.cooldown_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.burst_capacity = 8;
+    rule.max_retries = 3;
+    rule.circuit_breaker_threshold = 1;
+    rule.circuit_breaker_cooldown_ns = 30_000_000_000;
+    rule.approval_digest = rule.commitment_digest();
+
+    let t0 = 1_760_200_000_000_000_000_i128;
+    let now = TimestampNs(t0);
+    let tmp = std::env::temp_dir().join(format!("fss-p3-h3-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let vault = build_pass3_vault(
+        &tmp,
+        &rule.target_id,
+        "https://hooks.example.test:443/fss",
+        &rule.secret_id,
+        now,
+    )?;
+    let root = ContentDigest::sha256(b"p3-h3-root");
+    let ev_acc = sample_event("evt:p3:h3:acc", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let ev_fail = sample_event("evt:p3:h3:fail", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let ev_ind = sample_event("evt:p3:h3:ind", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+
+    let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
+    let StandingAlertDecision::Dispatch(intent_acc) =
+        engine.evaluate_and_enqueue(&ev_acc, root, ev_acc.revision_digest(), t0).remove(0)
+    else {
+        return Err("expected acc dispatch".into());
+    };
+    let StandingAlertDecision::Dispatch(intent_fail) = engine
+        .evaluate_and_enqueue(&ev_fail, root, ev_fail.revision_digest(), t0 + 2_000_000_000)
+        .remove(0)
+    else {
+        return Err("expected fail dispatch".into());
+    };
+    let StandingAlertDecision::Dispatch(intent_ind) = engine
+        .evaluate_and_enqueue(&ev_ind, root, ev_ind.revision_digest(), t0 + 4_000_000_000)
+        .remove(0)
+    else {
+        return Err("expected ind dispatch".into());
+    };
+
+    // Persist AdapterAccepted, Failed, and Indeterminate states, then drop & reopen journal.
+    {
+        let mut j = StandingAlertDispatcher::open_journal(&tmp)?;
+        let route = ContentDigest::sha256(b"p3-h3-route");
+        let pre = ContentDigest::sha256(b"p3-h3-pre");
+
+        prepare_notification_effect(
+            &mut j,
+            &intent_acc.to_notify_payload("https-webhook", None),
+            route,
+            pre,
+            ObligationId::parse("ob:p3:h3:acc")?,
+            TimestampNs(t0),
+        )?;
+        j.commit_effect(&intent_acc.operation_id, TimestampNs(t0 + 1))?;
+        j.accept_effect(
+            &intent_acc.operation_id,
+            TimestampNs(t0 + 2),
+            ContentDigest::sha256(b"obs-acc"),
+        )?;
+
+        prepare_notification_effect(
+            &mut j,
+            &intent_fail.to_notify_payload("https-webhook", None),
+            route,
+            pre,
+            ObligationId::parse("ob:p3:h3:fail")?,
+            TimestampNs(t0 + 10),
+        )?;
+        j.commit_effect(&intent_fail.operation_id, TimestampNs(t0 + 11))?;
+        j.fail_effect(
+            &intent_fail.operation_id,
+            TimestampNs(t0 + 12),
+            ContentDigest::sha256(b"proof-fail"),
+            "ERR-NOTIFY-DNS-001".to_owned(),
+        )?;
+
+        prepare_notification_effect(
+            &mut j,
+            &intent_ind.to_notify_payload("https-webhook", None),
+            route,
+            pre,
+            ObligationId::parse("ob:p3:h3:ind")?,
+            TimestampNs(t0 + 20),
+        )?;
+        j.commit_effect(&intent_ind.operation_id, TimestampNs(t0 + 21))?;
+        j.mark_effect_indeterminate(
+            &intent_ind.operation_id,
+            TimestampNs(t0 + 22),
+            "post-write timeout".to_owned(),
+        )?;
+    }
+
+    let mut reopened = StandingAlertDispatcher::open_journal(&tmp)?;
+    let mut dispatcher = StandingAlertDispatcher::new("principal:p3");
+    let mut entropy = LabEntropy::from_seed([0x83; 32]);
+    let never_cancelled = || false;
+    let rep = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut reopened,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t0 + 10_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep.attempted, 0, "{rep:?}");
+    assert_eq!(rep.failed_before_send, 0, "{rep:?}");
+    assert_eq!(rep.retry_scheduled, 0, "{rep:?}");
+    assert_eq!(rep.indeterminate, 1, "{rep:?}");
+    assert_eq!(dispatcher.pending_retry_count(), 0);
+    assert!(!engine.is_circuit_open(&rule.rule_id, t0 + 10_000_000_000));
+    assert!(engine.is_indeterminate(&rule.rule_id, "evt:p3:h3:ind", 1));
+
+    let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }

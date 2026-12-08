@@ -16,7 +16,7 @@ use super::x509::TlsTrustPolicy;
 use super::{
     DeliveryReceipt, DisclosureProfile, DnsResolver, ERR_NOTIFY_TRANSPORT_001,
     ERR_NOTIFY_VAULT_001, NOTIFY_RELAY_ROUTE_DOMAIN, NotifyDeadlineCx, NotifyError, NotifyLimits,
-    NotifyPayload, encode_base64_std, push_json_str, validate_header_text,
+    NotifyPayload, encode_base64_std, json_str_encoded_len, push_json_str, validate_header_text,
 };
 
 /// Validated production **ntfy** TLS 1.3 relay target.
@@ -107,6 +107,12 @@ impl NtfyTarget {
         }
         disclosure_profile.validate_approvals(metadata_approval, visual_approval)?;
         let base = ValidatedHttpsUrl::parse_production(server_https_url)?;
+        if base.path.contains('?') {
+            return Err(NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "ntfy server_https_url must not contain query parameters",
+            ));
+        }
         let full_path = if base.path == "/" {
             format!("/{topic}")
         } else {
@@ -477,7 +483,73 @@ pub fn dispatch_pushover(
     }
     let request_digest = ContentDigest::sha256(&non_secret_enc.finish());
 
-    let mut json = Zeroizing::new(String::with_capacity(512));
+    let priority_str = target.priority.to_string();
+    let timestamp_str = timestamp_s.to_string();
+    let visual_fields = if target.disclosure_profile == DisclosureProfile::EventMetadataVisualV1 {
+        let Some(vis) = &payload.visual_attachment else {
+            return Err(NotifyError::disclosure(
+                "pushover event-metadata-visual-v1 requires verified H3VisualAttachment",
+            ));
+        };
+        vis.verify()?;
+        Some((
+            encode_base64_std(&vis.jpeg_bytes),
+            vis.receipt_digest.to_text(),
+        ))
+    } else {
+        None
+    };
+
+    let mut json_cap = 1_usize; // '{'
+    for part in [
+        Some("\"token\":".len()),
+        json_str_encoded_len(app_token),
+        Some(",\"user\":".len()),
+        json_str_encoded_len(user_key),
+        Some(",\"title\":".len()),
+        json_str_encoded_len(&title),
+        Some(",\"message\":".len()),
+        json_str_encoded_len(&message),
+        Some(",\"priority\":".len()),
+        Some(priority_str.len()),
+        Some(",\"timestamp\":".len()),
+        Some(timestamp_str.len()),
+        Some(1), // '}'
+    ] {
+        json_cap = part
+            .and_then(|n| json_cap.checked_add(n))
+            .ok_or_else(|| {
+                NotifyError::pre_send(
+                    ERR_NOTIFY_TRANSPORT_001,
+                    "HTTP request exceeds max_request_bytes",
+                )
+            })?;
+    }
+    if let Some((b64, receipt_text)) = &visual_fields {
+        for part in [
+            Some(",\"attachment_type\":\"image/jpeg\",\"attachment_base64\":".len()),
+            json_str_encoded_len(b64),
+            Some(",\"h3_receipt_digest\":".len()),
+            json_str_encoded_len(receipt_text),
+        ] {
+            json_cap = part
+                .and_then(|n| json_cap.checked_add(n))
+                .ok_or_else(|| {
+                    NotifyError::pre_send(
+                        ERR_NOTIFY_TRANSPORT_001,
+                        "HTTP request exceeds max_request_bytes",
+                    )
+                })?;
+        }
+    }
+    if json_cap > limits.max_request_bytes {
+        return Err(NotifyError::pre_send(
+            ERR_NOTIFY_TRANSPORT_001,
+            "HTTP request exceeds max_request_bytes",
+        ));
+    }
+
+    let mut json = Zeroizing::new(String::with_capacity(json_cap));
     json.push('{');
     json.push_str("\"token\":");
     push_json_str(&mut json, app_token);
@@ -488,20 +560,14 @@ pub fn dispatch_pushover(
     json.push_str(",\"message\":");
     push_json_str(&mut json, &message);
     json.push_str(",\"priority\":");
-    json.push_str(&target.priority.to_string());
+    json.push_str(&priority_str);
     json.push_str(",\"timestamp\":");
-    json.push_str(&timestamp_s.to_string());
-    if target.disclosure_profile == DisclosureProfile::EventMetadataVisualV1 {
-        let Some(vis) = &payload.visual_attachment else {
-            return Err(NotifyError::disclosure(
-                "pushover event-metadata-visual-v1 requires verified H3VisualAttachment",
-            ));
-        };
-        vis.verify()?;
+    json.push_str(&timestamp_str);
+    if let Some((b64, receipt_text)) = &visual_fields {
         json.push_str(",\"attachment_type\":\"image/jpeg\",\"attachment_base64\":");
-        push_json_str(&mut json, &encode_base64_std(&vis.jpeg_bytes));
+        push_json_str(&mut json, b64);
         json.push_str(",\"h3_receipt_digest\":");
-        push_json_str(&mut json, &vis.receipt_digest.to_text());
+        push_json_str(&mut json, receipt_text);
     }
     json.push('}');
     drop(app_fetched);

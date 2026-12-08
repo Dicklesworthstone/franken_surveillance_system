@@ -36,7 +36,6 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "refresh_token",
     "passphrase",
     "api_key",
-    "api-key",
     "apikey",
     "bearer",
     "authorization",
@@ -44,13 +43,9 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "basic_auth",
     "credentials",
     "private_key",
-    "private-key",
     "hmac_key",
-    "hmac-key",
     "local_key",
-    "local-key",
     "signing_key",
-    "signing-key",
 ];
 
 const MAX_SECRET_SCAN_DEPTH: usize = 64;
@@ -73,9 +68,12 @@ fn reject_forbidden_secret_keys_map(
         });
     }
     for (key, value) in obj {
-        let lower = key.to_ascii_lowercase();
+        let normalized: String = key
+            .chars()
+            .map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() })
+            .collect();
         let child_loc = format!("{location}.{key}");
-        if FORBIDDEN_SECRET_KEYS.contains(&lower.as_str()) {
+        if FORBIDDEN_SECRET_KEYS.contains(&normalized.as_str()) {
             return Err(DaemonError::SecretInManifest {
                 location: child_loc,
                 detail: "plaintext secret fields are forbidden in site manifests; reference `secret_id` in fss-vault".to_owned(),

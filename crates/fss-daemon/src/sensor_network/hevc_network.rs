@@ -94,18 +94,15 @@ impl HevcSessionState {
                 request_sent: true,
                 ..Progress::default()
             }),
-            LiveHevcStep::Wire(_) => Ok(Progress {
-                response_received: true,
-                ..Progress::default()
-            }),
-            LiveHevcStep::Write(_) | LiveHevcStep::InputEnded => Ok(Progress::default()),
+            LiveHevcStep::Write(_) | LiveHevcStep::Wire(_) | LiveHevcStep::InputEnded => {
+                Ok(Progress::default())
+            }
             LiveHevcStep::Ended => Ok(Progress {
                 ended: true,
                 ..Progress::default()
             }),
             LiveHevcStep::Protocol { event, transport } => {
-                let mut progress = self.accept_event(event, has_credentials)?;
-                progress.response_received = true;
+                let progress = self.accept_event(event, has_credentials)?;
                 if transport.is_some() && !progress.ended {
                     return Err(SensorDisconnectReason::NetworkDrop);
                 }
@@ -142,12 +139,14 @@ impl HevcSessionState {
                         if !has_credentials {
                             return Err(SensorDisconnectReason::AuthFailure);
                         }
+                        progress.response_received = true;
                         self.next = Some(Control::Respond);
                     }
                     HevcClientPoll::Control {
                         progress: ClientProgress::Accepted(ClientState::Described),
                         ..
                     } => {
+                        progress.response_received = true;
                         let media = self
                             .conn
                             .media()
@@ -174,7 +173,11 @@ impl HevcSessionState {
                         progress: ClientProgress::Accepted(ClientState::Ready),
                         ..
                     } => {
+                        progress.response_received = true;
                         self.next = Some(Control::Request(ClientCommand::Play));
+                    }
+                    HevcClientPoll::Control { .. } => {
+                        progress.response_received = true;
                     }
                     HevcClientPoll::KeepAliveDue => {
                         self.next = Some(Control::Request(ClientCommand::KeepAlive))
@@ -339,7 +342,8 @@ impl NetworkAdapterDriver {
                 "HEVC daemon mode requires SDP parameter sets and no companion-track SETUP",
             ));
         }
-        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let rest = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let presentation_uri = format!("rtsp://{rest}");
         let authority_str = extract_endpoint_authority(&self.endpoint, self.adapter)
             .ok_or_else(|| driver_error("invalid HEVC RTSP endpoint authority"))?;
         let binding = TcpBinding::new(
@@ -359,7 +363,7 @@ impl NetworkAdapterDriver {
         };
         let config = LiveHevcConfig {
             protocol: ClientConfig {
-                presentation_uri: self.endpoint.clone(),
+                presentation_uri,
                 control_root_uri: format!("rtsp://{authority_str}/"),
                 media_index: 0,
                 channels: (0, 1),

@@ -244,15 +244,13 @@ impl CameraHealth {
         let generation = source_generation(frame, binding, self.status.policy);
         let old_refusal = self.status.refusal;
         let received = TimestampNs(frame.host_receive_ns);
-        if self.generation != Some(generation) || !contiguous {
+        if self.generation != Some(generation) || !contiguous || frame.discontinuity_before {
             // A new comparison baseline cannot end an already observed blind interval.
             let blind_since = self.blind_since;
             self.reset();
             self.blind_since = blind_since.or(Some(received));
             self.generation = Some(generation);
             self.screen = Some(SequentialHealthScreen::new(generation));
-        } else if frame.discontinuity_before {
-            self.optical_degraded_run = 0;
         }
         let measurement = binding.and_then(|binding| {
             self.measure(frame, generation, contiguous, binding, &mut checkpoint)
@@ -343,7 +341,9 @@ impl CameraHealth {
                 } else if optical_policy && !actionable_optical.is_empty() {
                     // Transient blur/glare below OPTICAL_DEGRADATION_RUN_FRAMES does not hold
                     // yet, but must never advance the consecutive clear streak.
-                    self.status.consecutive_clear_frames = 0;
+                    if self.status.state != SensorHealthState::Clear {
+                        self.status.consecutive_clear_frames = 0;
+                    }
                 } else {
                     self.status.consecutive_clear_frames = self
                         .status

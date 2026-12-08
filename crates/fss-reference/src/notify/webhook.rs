@@ -78,7 +78,8 @@ impl ValidatedHttpsUrl {
             ));
         }
         let (host, port) = parse_authority(authority)?;
-        if path_part.starts_with("//") || path_part.split('/').any(|s| s == "." || s == "..") {
+        let path_only = path_part.split_once('?').map_or(path_part, |(p, _)| p);
+        if path_only.starts_with("//") || path_only.split('/').any(|s| s == "." || s == "..") {
             return Err(NotifyError::pre_send(
                 ERR_NOTIFY_TRANSPORT_001,
                 "ambiguous URL path refused",
@@ -118,6 +119,13 @@ fn parse_authority(authority: &str) -> Result<(&str, u16), NotifyError> {
         let close = after.find(']').ok_or_else(|| {
             NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "unterminated IPv6 host")
         })?;
+        let host = &after[..close];
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "invalid IPv6 URL host",
+            ));
+        }
         let rem = &after[close + 1..];
         let port = if rem.is_empty() {
             443
@@ -129,7 +137,7 @@ fn parse_authority(authority: &str) -> Result<(&str, u16), NotifyError> {
                 "malformed IPv6 authority",
             ));
         };
-        return Ok((&after[..close], port));
+        return Ok((host, port));
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, parse_port(p)?),
@@ -162,7 +170,7 @@ fn parse_port(s: &str) -> Result<u16, NotifyError> {
     Ok(port)
 }
 
-/// Optional structured 1-tap `AOP-014` operator feedback payload embedded in standing webhooks.
+/// Optional structured 1-tap `AOP-013` operator feedback payload embedded in standing webhooks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebhookFeedbackAction {
     /// Target canonical event identifier.
@@ -184,7 +192,7 @@ pub struct WebhookStandingMetadata {
     pub policy_basis: Option<String>,
     /// Stable standing alert rule identifier.
     pub rule_id: Option<String>,
-    /// Optional structured `AOP-014` feedback payload.
+    /// Optional structured `AOP-013` feedback payload.
     pub feedback: Option<WebhookFeedbackAction>,
 }
 
@@ -267,7 +275,7 @@ fn compute_webhook_route_digest(
         }
         enc.bool(st.feedback.is_some());
         if let Some(fb) = &st.feedback {
-            enc.text("AOP-014");
+            enc.text("AOP-013");
             enc.text(&fb.event_id);
             enc.digest(fb.revision_digest);
             enc.u64(fb.verdicts.len() as u64);
@@ -484,6 +492,7 @@ pub fn dispatch_https_webhook(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn build_webhook_json_body(
     payload: &NotifyPayload,
     profile: DisclosureProfile,
@@ -562,7 +571,7 @@ pub fn build_webhook_json_body_with_standing(
                 push_json_str(&mut out, rule_id);
             }
             if let Some(feedback) = &st.feedback {
-                out.push_str(",\"feedback\":{\"op\":\"AOP-014\",\"event_id\":");
+                out.push_str(",\"feedback\":{\"op\":\"AOP-013\",\"event_id\":");
                 push_json_str(&mut out, &feedback.event_id);
                 out.push_str(",\"revision_digest\":");
                 push_json_str(&mut out, &feedback.revision_digest.to_text());
@@ -620,42 +629,67 @@ pub(crate) fn send_tls_http_request(
     limits: NotifyLimits,
     entropy: &mut dyn EntropySource,
 ) -> Result<TlsHttpReply, NotifyError> {
-    let mut wire = Zeroizing::new(Vec::with_capacity(512 + body.len()));
-    wire.extend_from_slice(
-        format!(
-            "{method} {} HTTP/1.1\r\nHost: {}\r\n",
-            url.path,
-            url.host_header()
-        )
-        .as_bytes(),
+    let request_head = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\n",
+        url.path,
+        url.host_header()
     );
+    let content_head = format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let headers_len = headers
+        .iter()
+        .try_fold(0_usize, |acc, (name, val)| {
+            acc.checked_add(name.len())?
+                .checked_add(2)?
+                .checked_add(val.len())?
+                .checked_add(2)
+        })
+        .ok_or_else(|| {
+            NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "HTTP request exceeds max_request_bytes",
+            )
+        })?;
+    let total_len = request_head
+        .len()
+        .checked_add(headers_len)
+        .and_then(|n| n.checked_add(content_head.len()))
+        .and_then(|n| n.checked_add(body.len()))
+        .ok_or_else(|| {
+            NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "HTTP request exceeds max_request_bytes",
+            )
+        })?;
+    if total_len > limits.max_request_bytes {
+        return Err(NotifyError::pre_send(
+            ERR_NOTIFY_TRANSPORT_001,
+            "HTTP request exceeds max_request_bytes",
+        ));
+    }
+    let mut wire = Zeroizing::new(Vec::with_capacity(total_len));
+    wire.extend_from_slice(request_head.as_bytes());
     for (name, val) in headers {
         wire.extend_from_slice(name.as_bytes());
         wire.extend_from_slice(b": ");
         wire.extend_from_slice(val.as_bytes());
         wire.extend_from_slice(b"\r\n");
     }
-    wire.extend_from_slice(
-        format!(
-            "Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .as_bytes(),
-    );
+    wire.extend_from_slice(content_head.as_bytes());
     wire.extend_from_slice(body);
-    if wire.len() > limits.max_request_bytes {
-        return Err(NotifyError::pre_send(
-            ERR_NOTIFY_TRANSPORT_001,
-            "HTTP request exceeds max_request_bytes",
-        ));
-    }
 
     let _ = deadline.remaining(false)?;
     let dns_receipt = dns.resolve(&url.host, url.port, deadline.now())?;
     let rem = deadline
         .remaining(false)
         .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?;
-    let tcp = TcpStream::connect_timeout(&dns_receipt.resolved_addrs[0], rem).map_err(|_| {
+    let addr = dns_receipt.resolved_addrs.first().ok_or_else(|| {
+        NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "DNS resolved zero addresses")
+            .with_dns_receipt(dns_receipt.clone())
+    })?;
+    let tcp = TcpStream::connect_timeout(addr, rem).map_err(|_| {
         NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "TCP connect failed")
             .with_dns_receipt(dns_receipt.clone())
     })?;
@@ -747,6 +781,11 @@ fn read_http_response(
             tls.get_ref()
                 .set_read_timeout(Some(remaining))
                 .map_err(|_| NotifyError::indeterminate("post-write read timeout setup failed"))?;
+            tls.get_ref()
+                .set_write_timeout(Some(remaining))
+                .map_err(|_| {
+                    NotifyError::indeterminate("post-write write timeout setup failed")
+                })?;
             match tls.read_application_data(buffer) {
                 Ok(count) => return Ok(count),
                 Err(Tls13Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {}

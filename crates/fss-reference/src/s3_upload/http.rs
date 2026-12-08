@@ -113,6 +113,13 @@ impl S3Stream {
     }
 }
 
+fn candidate_connect_timeout(remaining: Duration, remaining_candidates: usize) -> Duration {
+    // Split remaining connect budget across the remaining candidates plus one headroom slice
+    // reserved for the TLS 1.3 handshake.
+    let slices = u32::try_from(remaining_candidates.saturating_add(1)).unwrap_or(u32::MAX);
+    (remaining / slices).max(Duration::from_nanos(1))
+}
+
 fn connect_s3_stream<B: Boundary>(
     endpoint: &S3Endpoint,
     limits: S3Limits,
@@ -143,7 +150,9 @@ fn connect_s3_stream<B: Boundary>(
                     .ok_or(S3Error::Clock)?,
             )
             .min(gate.deadline);
-            let wall_deadline = Instant::now() + Duration::from_nanos(limits.connect_timeout_ns);
+            let wall_deadline = Instant::now()
+                .checked_add(Duration::from_nanos(limits.connect_timeout_ns))
+                .ok_or(S3Error::Clock)?;
             let candidates: Vec<SocketAddr> = if let Some(addr) = pinned_peer {
                 vec![*addr]
             } else {
@@ -155,7 +164,7 @@ fn connect_s3_stream<B: Boundary>(
                     }
                 };
                 let resolved: Vec<SocketAddr> = iter
-                    .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_multicast())
+                    .filter(|addr| !super::is_forbidden_s3_ip(addr.ip()))
                     .take(MAX_RESOLVED_S3_ADDRS)
                     .collect();
                 if resolved.is_empty() {
@@ -165,29 +174,37 @@ fn connect_s3_stream<B: Boundary>(
                 resolved
             };
             let mut connected = None;
-            for addr in candidates {
+            for (idx, addr) in candidates.iter().enumerate() {
                 let now = gate.boundary()?;
                 let clock_rem = connect_deadline.0.saturating_sub(now.0);
                 if clock_rem <= 0 {
                     return Err(S3Error::Deadline);
                 }
-                let Some(wall_rem) = wall_deadline.checked_duration_since(Instant::now()) else {
-                    break;
+                let Some(wall_rem) = wall_deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                else {
+                    return Err(S3Error::Deadline);
                 };
-                if wall_rem.is_zero() {
-                    break;
-                }
-                let step_timeout = Duration::from_nanos(
+                let total_rem = Duration::from_nanos(
                     u64::try_from(clock_rem).unwrap_or(u64::MAX),
                 )
                 .min(wall_rem);
-                if let Ok(sock) = TcpStream::connect_timeout(&addr, step_timeout) {
+                let step_timeout = candidate_connect_timeout(total_rem, candidates.len() - idx);
+                if let Ok(sock) = TcpStream::connect_timeout(addr, step_timeout) {
                     connected = Some(sock);
                     break;
                 }
             }
             let Some(tcp) = connected else {
-                gate.boundary()?;
+                let now = gate.boundary()?;
+                if now >= connect_deadline
+                    || wall_deadline
+                        .checked_duration_since(Instant::now())
+                        .is_none_or(|d| d.is_zero())
+                {
+                    return Err(S3Error::Deadline);
+                }
                 return Err(S3Error::Io);
             };
             let now = gate.boundary()?;
@@ -382,12 +399,14 @@ fn validate_reply(response: &Reply) -> Result<(), S3Error> {
     }
     // The codec correctly parses framed bodies. Its no-body fast path does not
     // validate these headers, so reject contradictory body framing here too.
-    if response.0.status < 200 || response.0.status == 204 {
+    if response.0.status < 200 || response.0.status == 204 || response.0.status == 304 {
         if response
             .0
             .headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
+            || !response.0.body.is_empty()
+            || !response.0.trailers.is_empty()
         {
             return Err(S3Error::Protocol);
         }
@@ -397,7 +416,17 @@ fn validate_reply(response: &Reply) -> Result<(), S3Error> {
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             .collect();
-        if lengths.len() > 1 || lengths.first().is_some_and(|(_, value)| value != "0") {
+        if response.0.status == 304 {
+            if lengths.len() > 1
+                || lengths.first().is_some_and(|(_, value)| {
+                    value.is_empty()
+                        || !value.bytes().all(|byte| byte.is_ascii_digit())
+                        || value.parse::<u64>().is_err()
+                })
+            {
+                return Err(S3Error::Protocol);
+            }
+        } else if lengths.len() > 1 || lengths.first().is_some_and(|(_, value)| value != "0") {
             return Err(S3Error::Protocol);
         }
     }
@@ -654,6 +683,40 @@ mod tests {
                 .with_trailer("etag", "b"),
         );
         assert_eq!(response.unique_header("etag"), Err(S3Error::Protocol));
+
+        // HTTP 304 refuses Transfer-Encoding, duplicate/malformed Content-Length, and body bytes,
+        // while permitting a single valid decimal Content-Length metadata header.
+        let ok_304 =
+            Reply(Response::new(304, "Not Modified", vec![]).with_header("Content-Length", "128"));
+        assert_eq!(validate_reply(&ok_304), Ok(()));
+        for bad_304 in [
+            Response::new(304, "Not Modified", vec![])
+                .with_header("Transfer-Encoding", "chunked"),
+            Response::new(304, "Not Modified", vec![]).with_header("Content-Length", "+12"),
+            Response::new(304, "Not Modified", vec![]).with_header("Content-Length", ""),
+            Response::new(304, "Not Modified", vec![])
+                .with_header("Content-Length", "18446744073709551616"),
+            Response::new(304, "Not Modified", vec![])
+                .with_header("Content-Length", "12")
+                .with_header("Content-Length", "12"),
+            Response::new(304, "Not Modified", b"x".to_vec()),
+        ] {
+            assert_eq!(validate_reply(&Reply(bad_304)), Err(S3Error::Protocol));
+        }
+
+        // Candidate timeout reserves handshake headroom and splits evenly across candidates.
+        assert_eq!(
+            candidate_connect_timeout(Duration::from_millis(3000), 2),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            candidate_connect_timeout(Duration::from_millis(2000), 1),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            candidate_connect_timeout(Duration::from_nanos(1), 4),
+            Duration::from_nanos(1)
+        );
     }
 
     #[test]

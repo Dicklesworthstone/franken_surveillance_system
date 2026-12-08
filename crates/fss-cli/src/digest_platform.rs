@@ -13,7 +13,19 @@ use fss_core::{CanonicalEncoder, ContentDigest};
 /// Canonical digest domain for `DigestPlatformEvidence` (`SCHEMA-DOMAIN-DIGEST-PLATFORM-EVIDENCE-001`).
 pub const DIGEST_PLATFORM_EVIDENCE_DOMAIN: &str = "fss.digest_platform_evidence.v1";
 
-/// Linux UAPI `O_NONBLOCK | O_NOFOLLOW` (`0o4000 | 0o400000`).
+/// Linux UAPI `O_NONBLOCK | O_NOFOLLOW` for the compiled target architecture.
+///
+/// Uses `nix::libc` on Linux targets because `O_NOFOLLOW` differs across Linux architectures
+/// (for example `0o400000` on `x86_64` vs `0o100000` on `aarch64`, where `0o400000` is
+/// `O_LARGEFILE`). On non-Linux hosts (where Linux open flags are never passed to the kernel),
+/// retains the architecture-appropriate Linux UAPI bitmask for deterministic evidence inspection.
+#[cfg(target_os = "linux")]
+pub const LINUX_OPEN_FLAGS: i32 = nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW;
+/// Linux UAPI `O_NONBLOCK | O_NOFOLLOW` (`0o4000 | 0o100000` on `aarch64`).
+#[cfg(all(not(target_os = "linux"), target_arch = "aarch64"))]
+pub const LINUX_OPEN_FLAGS: i32 = 0o4000 | 0o100000;
+/// Linux UAPI `O_NONBLOCK | O_NOFOLLOW` (`0o4000 | 0o400000` on non-`aarch64` hosts).
+#[cfg(all(not(target_os = "linux"), not(target_arch = "aarch64")))]
 pub const LINUX_OPEN_FLAGS: i32 = 0o4000 | 0o400000;
 
 /// Darwin/macOS `<sys/fcntl.h>` `O_NONBLOCK | O_NOFOLLOW` (`0x0004 | 0x0100`).
@@ -34,7 +46,7 @@ pub const DARWIN_URANDOM_MINOR: u32 = 1;
 /// Supported native target classification for RTSP/ONVIF Digest credential and entropy I/O.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthTargetPlatform {
-    /// Linux host using `O_NONBLOCK | O_NOFOLLOW` (`0o4000 | 0o400000`) and `/dev/urandom` (`0x109`).
+    /// Linux host using architecture-exact `O_NONBLOCK | O_NOFOLLOW` (`LINUX_OPEN_FLAGS`) and `/dev/urandom` (`0x109`).
     Linux,
     /// Darwin/macOS host using `O_NONBLOCK | O_NOFOLLOW` (`0x0004 | 0x0100`) and XNU devfs verification.
     MacOs,
@@ -520,9 +532,31 @@ mod tests {
 
     #[test]
     fn platform_open_flags_and_labels_are_exact_and_distinct() {
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                AuthTargetPlatform::Linux.open_flags(),
+                Some(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
+            );
+            assert_eq!(
+                LINUX_OPEN_FLAGS & nix::libc::O_NOFOLLOW,
+                nix::libc::O_NOFOLLOW
+            );
+            assert_eq!(
+                LINUX_OPEN_FLAGS & nix::libc::O_NONBLOCK,
+                nix::libc::O_NONBLOCK
+            );
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!(LINUX_OPEN_FLAGS, 0o4000 | 0o100000);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(
             AuthTargetPlatform::Linux.open_flags(),
-            Some(0o4000 | 0o400000)
+            Some(LINUX_OPEN_FLAGS)
+        );
+        assert_ne!(
+            AuthTargetPlatform::Linux.open_flags(),
+            AuthTargetPlatform::MacOs.open_flags()
         );
         assert_eq!(
             AuthTargetPlatform::MacOs.open_flags(),

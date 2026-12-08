@@ -96,6 +96,106 @@ pub(super) fn write_socket_all<W: Write + ?Sized>(
     Ok(())
 }
 
+const MAX_INTERIM_RESPONSES: usize = 8;
+const MAX_INITIAL_BODY_CAPACITY: usize = 64 * 1024;
+
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_valid_http_field_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+}
+
+fn trim_http_ows(value: &str) -> &str {
+    value.trim_matches(|c| c == ' ' || c == '\t')
+}
+
+fn parse_http_status_line(status_line: &str) -> Result<u16, PackError> {
+    let rest = status_line
+        .strip_prefix("HTTP/1.1 ")
+        .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
+        .ok_or_else(|| PackError::ArchiveTransport {
+            detail: "malformed or unsupported HTTP status line".to_owned(),
+        })?;
+    let (code_str, reason) = match rest.split_once(' ') {
+        Some((code, reason)) => (code, reason),
+        None => (rest, ""),
+    };
+    if code_str.len() != 3 || !code_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(PackError::ArchiveTransport {
+            detail: "invalid HTTP status code".to_owned(),
+        });
+    }
+    if !is_valid_http_field_value(reason)
+        || reason
+            .chars()
+            .any(|c| c != ' ' && c != '\t' && (c.is_control() || c.is_whitespace()))
+    {
+        return Err(PackError::ArchiveTransport {
+            detail: "invalid character in HTTP status line".to_owned(),
+        });
+    }
+    code_str
+        .parse::<u16>()
+        .map_err(|_| PackError::ArchiveTransport {
+            detail: "invalid HTTP status code".to_owned(),
+        })
+}
+
+fn parse_http_field_line(line: &str) -> Result<(&str, &str), PackError> {
+    let (name, value) = line
+        .split_once(':')
+        .ok_or_else(|| PackError::ArchiveTransport {
+            detail: "malformed HTTP header line".to_owned(),
+        })?;
+    if name.is_empty() || !name.bytes().all(is_http_tchar) {
+        return Err(PackError::ArchiveTransport {
+            detail: "invalid HTTP header field name".to_owned(),
+        });
+    }
+    if !is_valid_http_field_value(value) {
+        return Err(PackError::ArchiveTransport {
+            detail: "invalid control character in HTTP header field value".to_owned(),
+        });
+    }
+    Ok((name, trim_http_ows(value)))
+}
+
+fn is_forbidden_trailer_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("etag")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("content-range")
+        || name.eq_ignore_ascii_case("x-amz-checksum-sha256")
+}
+
+fn chunked_max_wire_bytes(max_header_bytes: usize, max_body_bytes: usize) -> usize {
+    max_body_bytes
+        .saturating_add(max_body_bytes / 128)
+        .saturating_add(max_header_bytes)
+        .saturating_add(64 * 1024)
+}
+
 pub(super) fn read_http1_response<R: Read + ?Sized>(
     stream: &mut R,
     max_header_bytes: usize,
@@ -104,120 +204,127 @@ pub(super) fn read_http1_response<R: Read + ?Sized>(
 ) -> Result<HttpReply, PackError> {
     let mut raw = Vec::new();
     let mut chunk = [0_u8; 8192];
-    let header_end = loop {
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            let end = pos + 4;
-            if end > max_header_bytes {
+    let mut interim_count = 0_usize;
+    let (header_end, status, headers, content_length, transfer_encoding_seen, is_chunked) = loop {
+        let header_end = loop {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                if end > max_header_bytes {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "HTTP response headers exceeded configured limit".to_owned(),
+                    });
+                }
+                break end;
+            }
+            if raw.len() >= max_header_bytes {
                 return Err(PackError::ArchiveTransport {
                     detail: "HTTP response headers exceeded configured limit".to_owned(),
                 });
             }
-            break end;
-        }
-        if raw.len() >= max_header_bytes {
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "unexpected EOF while reading HTTP response headers".to_owned(),
+                    });
+                }
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "socket error reading HTTP response headers".to_owned(),
+                    });
+                }
+            }
+        };
+
+        let head_str = std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| {
+            PackError::ArchiveTransport {
+                detail: "HTTP response headers are not valid UTF-8".to_owned(),
+            }
+        })?;
+        let mut lines = head_str.split("\r\n");
+        let status_line = lines.next().ok_or_else(|| PackError::ArchiveTransport {
+            detail: "missing HTTP status line".to_owned(),
+        })?;
+        let status = parse_http_status_line(status_line)?;
+        if !(100..=599).contains(&status) || status == 101 {
             return Err(PackError::ArchiveTransport {
-                detail: "HTTP response headers exceeded configured limit".to_owned(),
+                detail: format!("unsupported HTTP status code {status}"),
             });
         }
-        match stream.read(&mut chunk) {
-            Ok(0) => {
-                return Err(PackError::ArchiveTransport {
-                    detail: "unexpected EOF while reading HTTP response headers".to_owned(),
-                });
-            }
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => {
-                return Err(PackError::ArchiveTransport {
-                    detail: "socket error reading HTTP response headers".to_owned(),
-                });
-            }
+        if (300..400).contains(&status) && status != 304 {
+            return Err(PackError::ArchiveTransport {
+                detail: format!("HTTP redirect {status} is explicitly refused"),
+            });
         }
+
+        let mut headers = Vec::new();
+        let mut content_length: Option<usize> = None;
+        let mut transfer_encoding_seen = false;
+        let mut is_chunked = false;
+        for line in lines {
+            let (name, val_trimmed) = parse_http_field_line(line)?;
+            if name.eq_ignore_ascii_case("content-length") {
+                if content_length.is_some() {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "duplicate Content-Length header refused".to_owned(),
+                    });
+                }
+                if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "invalid Content-Length value".to_owned(),
+                    });
+                }
+                let parsed =
+                    val_trimmed
+                        .parse::<usize>()
+                        .map_err(|_| PackError::ArchiveTransport {
+                            detail: "invalid Content-Length value".to_owned(),
+                        })?;
+                content_length = Some(parsed);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if transfer_encoding_seen || !val_trimmed.eq_ignore_ascii_case("chunked") {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "unsupported or duplicate Transfer-Encoding refused".to_owned(),
+                    });
+                }
+                transfer_encoding_seen = true;
+                is_chunked = true;
+            }
+            headers.push((name.to_ascii_lowercase(), val_trimmed.to_owned()));
+        }
+
+        if content_length.is_some() && transfer_encoding_seen {
+            return Err(PackError::ArchiveTransport {
+                detail: "ambiguous Content-Length + Transfer-Encoding refused".to_owned(),
+            });
+        }
+
+        if status < 200 {
+            if transfer_encoding_seen || content_length.is_some_and(|len| len != 0) {
+                return Err(PackError::ArchiveTransport {
+                    detail: format!("body framing headers refused on HTTP {status} response"),
+                });
+            }
+            interim_count += 1;
+            if interim_count > MAX_INTERIM_RESPONSES {
+                return Err(PackError::ArchiveTransport {
+                    detail: "too many HTTP 1xx interim responses".to_owned(),
+                });
+            }
+            raw.drain(..header_end);
+            continue;
+        }
+
+        break (
+            header_end,
+            status,
+            headers,
+            content_length,
+            transfer_encoding_seen,
+            is_chunked,
+        );
     };
-
-    let head_str =
-        std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| PackError::ArchiveTransport {
-            detail: "HTTP response headers are not valid UTF-8".to_owned(),
-        })?;
-    let mut lines = head_str.split("\r\n");
-    let status_line = lines.next().ok_or_else(|| PackError::ArchiveTransport {
-        detail: "missing HTTP status line".to_owned(),
-    })?;
-    let mut status_parts = status_line.split_whitespace();
-    let version = status_parts
-        .next()
-        .ok_or_else(|| PackError::ArchiveTransport {
-            detail: "malformed HTTP status line".to_owned(),
-        })?;
-    if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        return Err(PackError::ArchiveTransport {
-            detail: "unsupported HTTP response version".to_owned(),
-        });
-    }
-    let status = status_parts
-        .next()
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| PackError::ArchiveTransport {
-            detail: "invalid HTTP status code".to_owned(),
-        })?;
-    if !(200..=599).contains(&status) {
-        return Err(PackError::ArchiveTransport {
-            detail: format!("unsupported HTTP status code {status}"),
-        });
-    }
-    if (300..400).contains(&status) && status != 304 {
-        return Err(PackError::ArchiveTransport {
-            detail: format!("HTTP redirect {status} is explicitly refused"),
-        });
-    }
-
-    let mut headers = Vec::new();
-    let mut content_length: Option<usize> = None;
-    let mut transfer_encoding_seen = false;
-    let mut is_chunked = false;
-    for line in lines {
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| PackError::ArchiveTransport {
-                detail: "malformed HTTP header line".to_owned(),
-            })?;
-        let name_trimmed = name.trim();
-        let val_trimmed = value.trim();
-        if name_trimmed.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return Err(PackError::ArchiveTransport {
-                    detail: "duplicate Content-Length header refused".to_owned(),
-                });
-            }
-            if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(PackError::ArchiveTransport {
-                    detail: "invalid Content-Length value".to_owned(),
-                });
-            }
-            let parsed = val_trimmed
-                .parse::<usize>()
-                .map_err(|_| PackError::ArchiveTransport {
-                    detail: "invalid Content-Length value".to_owned(),
-                })?;
-            content_length = Some(parsed);
-        } else if name_trimmed.eq_ignore_ascii_case("transfer-encoding") {
-            if transfer_encoding_seen || !val_trimmed.eq_ignore_ascii_case("chunked") {
-                return Err(PackError::ArchiveTransport {
-                    detail: "unsupported or duplicate Transfer-Encoding refused".to_owned(),
-                });
-            }
-            transfer_encoding_seen = true;
-            is_chunked = true;
-        }
-        headers.push((name_trimmed.to_ascii_lowercase(), val_trimmed.to_owned()));
-    }
-
-    if content_length.is_some() && transfer_encoding_seen {
-        return Err(PackError::ArchiveTransport {
-            detail: "ambiguous Content-Length + Transfer-Encoding refused".to_owned(),
-        });
-    }
 
     let trailing = &raw[header_end..];
     let body = if status == 204 || status == 304 {
@@ -252,13 +359,13 @@ pub(super) fn read_http1_response<R: Read + ?Sized>(
                 ),
             });
         }
-        let mut buf = Vec::with_capacity(expected_len);
-        buf.extend_from_slice(trailing);
-        if buf.len() > expected_len {
+        if trailing.len() > expected_len {
             return Err(PackError::ArchiveTransport {
                 detail: "HTTP response body exceeded Content-Length".to_owned(),
             });
         }
+        let mut buf = Vec::with_capacity(expected_len.min(MAX_INITIAL_BODY_CAPACITY));
+        buf.extend_from_slice(trailing);
         while buf.len() < expected_len {
             let need = (expected_len - buf.len()).min(chunk.len());
             match stream.read(&mut chunk[..need]) {
@@ -324,9 +431,7 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, PackError> {
     const MAX_CHUNK_LINE_BYTES: usize = 4096;
-    let max_wire_bytes = max_body_bytes
-        .saturating_add(max_header_bytes)
-        .saturating_add(64 * 1024);
+    let max_wire_bytes = chunked_max_wire_bytes(max_header_bytes, max_body_bytes);
     let mut wire = initial.to_vec();
     let mut total_wire = wire.len();
     if total_wire > max_wire_bytes {
@@ -403,14 +508,26 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
                     detail: "invalid UTF-8 in HTTP chunk size".to_owned(),
                 }
             })?;
-        let size_str = size_line
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(|c| c == ' ' || c == '\t');
+        let (size_str, chunk_ext) = match size_line.split_once(';') {
+            Some((size_part, ext_part)) => (
+                size_part.trim_end_matches(|c| c == ' ' || c == '\t'),
+                Some(ext_part),
+            ),
+            None => (size_line, None),
+        };
         if size_str.is_empty() || !size_str.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(PackError::ArchiveTransport {
                 detail: "invalid hex HTTP chunk size".to_owned(),
+            });
+        }
+        if let Some(ext) = chunk_ext
+            && (trim_http_ows(ext).is_empty()
+                || !ext
+                    .bytes()
+                    .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b)))
+        {
+            return Err(PackError::ArchiveTransport {
+                detail: "invalid HTTP chunk extension".to_owned(),
             });
         }
         let size =
@@ -452,9 +569,17 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
                         detail: "HTTP chunked trailers exceeded header limit".to_owned(),
                     });
                 }
-                if !wire[pos..pos + trailer_crlf].contains(&b':') {
+                let trailer_line =
+                    std::str::from_utf8(&wire[pos..pos + trailer_crlf]).map_err(|_| {
+                        PackError::ArchiveTransport {
+                            detail: "HTTP chunked trailer line is not valid UTF-8".to_owned(),
+                        }
+                    })?;
+                let (trailer_name, _) = parse_http_field_line(trailer_line)?;
+                if is_forbidden_trailer_name(trailer_name) {
                     return Err(PackError::ArchiveTransport {
-                        detail: "malformed HTTP chunked trailer line".to_owned(),
+                        detail: "HTTP chunked trailer shadows forbidden framing/integrity header"
+                            .to_owned(),
                     });
                 }
                 pos += trailer_crlf + 2;
@@ -751,6 +876,86 @@ fn escape_xml(value: &str, out: &mut Vec<u8>) {
     }
 }
 
+fn is_valid_xml_char(value: char) -> bool {
+    matches!(value, '\t' | '\n' | '\r')
+        || (value >= ' ' && value != '\u{fffe}' && value != '\u{ffff}')
+}
+
+fn decode_xml_text(value: &str) -> Result<String, PackError> {
+    if value.contains('<') {
+        return Err(PackError::ArchiveTransport {
+            detail: "nested XML child element refused".to_owned(),
+        });
+    }
+    if value.contains("]]>") {
+        return Err(PackError::ArchiveTransport {
+            detail: "forbidden XML CDATA end delimiter in text".to_owned(),
+        });
+    }
+    let mut rest = value;
+    let mut out = String::with_capacity(value.len());
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        rest = &rest[index + 1..];
+        let end = rest
+            .find(';')
+            .filter(|end| *end <= 12)
+            .ok_or_else(|| PackError::ArchiveTransport {
+                detail: "unterminated or bare XML entity reference refused".to_owned(),
+            })?;
+        let entity = &rest[..end];
+        let ch = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let (digits, radix) = if let Some(digits) = entity.strip_prefix("#x") {
+                    (digits, 16)
+                } else if let Some(digits) = entity.strip_prefix('#') {
+                    (digits, 10)
+                } else {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "unknown XML entity reference refused".to_owned(),
+                    });
+                };
+                if digits.is_empty()
+                    || !digits.bytes().all(|b| {
+                        if radix == 16 {
+                            b.is_ascii_hexdigit()
+                        } else {
+                            b.is_ascii_digit()
+                        }
+                    })
+                {
+                    return Err(PackError::ArchiveTransport {
+                        detail: "invalid numeric XML character reference".to_owned(),
+                    });
+                }
+                let code =
+                    u32::from_str_radix(digits, radix).map_err(|_| PackError::ArchiveTransport {
+                        detail: "invalid numeric XML character reference".to_owned(),
+                    })?;
+                char::from_u32(code)
+                    .filter(|c| is_valid_xml_char(*c))
+                    .ok_or_else(|| PackError::ArchiveTransport {
+                        detail: "illegal XML 1.0 character reference refused".to_owned(),
+                    })?
+            }
+        };
+        out.push(ch);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    if !out.chars().all(is_valid_xml_char) {
+        return Err(PackError::ArchiveTransport {
+            detail: "illegal XML 1.0 control character refused".to_owned(),
+        });
+    }
+    Ok(out)
+}
+
 pub(super) fn parse_flat_s3_xml(
     bytes: &[u8],
     expected_root: &str,
@@ -822,38 +1027,43 @@ pub(super) fn parse_flat_s3_xml(
         let gt = rest.find('>').ok_or_else(|| PackError::ArchiveTransport {
             detail: "unterminated XML child tag".to_owned(),
         })?;
-        let tag = &rest[..gt];
-        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let raw_tag = &rest[..gt];
+        let (tag, self_closing) = match raw_tag.strip_suffix('/') {
+            Some(stripped) => (
+                stripped.trim_end_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')),
+                true,
+            ),
+            None => (raw_tag, false),
+        };
+        if tag.is_empty()
+            || tag.len() > 64
+            || !tag.as_bytes()[0].is_ascii_alphabetic()
+            || !tag.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
             return Err(PackError::ArchiveTransport {
                 detail: "invalid XML child tag name".to_owned(),
             });
         }
         let after_open = &rest[gt + 1..];
-        let child_close = format!("</{tag}>");
-        let close_pos =
-            after_open
-                .find(&child_close)
-                .ok_or_else(|| PackError::ArchiveTransport {
-                    detail: "missing XML child closing tag".to_owned(),
-                })?;
-        let raw_val = &after_open[..close_pos];
-        if raw_val.contains('<') {
-            return Err(PackError::ArchiveTransport {
-                detail: "nested XML child element refused".to_owned(),
-            });
-        }
-        let decoded = raw_val
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&");
+        let (decoded, next_inner) = if self_closing {
+            (String::new(), after_open)
+        } else {
+            let child_close = format!("</{tag}>");
+            let close_pos =
+                after_open
+                    .find(&child_close)
+                    .ok_or_else(|| PackError::ArchiveTransport {
+                        detail: "missing XML child closing tag".to_owned(),
+                    })?;
+            let decoded = decode_xml_text(&after_open[..close_pos])?;
+            (decoded, &after_open[close_pos + child_close.len()..])
+        };
         if fields.insert(tag.to_owned(), decoded).is_some() {
             return Err(PackError::ArchiveTransport {
                 detail: "duplicate XML child element refused".to_owned(),
             });
         }
-        inner = &after_open[close_pos + child_close.len()..];
+        inner = next_inner;
     }
     Ok(fields)
 }
@@ -1081,6 +1291,143 @@ mod tests {
         let path_str = std::str::from_utf8(&path_head)?;
         assert!(path_str.starts_with("PUT /my-bucket/packs/p1.fsep HTTP/1.1\r\n"));
         assert!(path_str.contains("host: localhost:8443\r\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn xml_single_pass_entity_decoder_handles_numeric_hex_and_self_closing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let xml = b"<CompleteMultipartUploadResult>\
+            <ETag>&#34;abc&#x2d;&#x4F;&#39;def&#34;</ETag>\
+            <Key>a&amp;lt;b&lt;c&gt;d&quot;e&apos;f</Key>\
+            <Empty/>\
+            <SpacedEmpty />\
+        </CompleteMultipartUploadResult>";
+        let fields = parse_flat_s3_xml(xml, "CompleteMultipartUploadResult")?;
+        assert_eq!(
+            fields.get("ETag").map(String::as_str),
+            Some("\"abc-O'def\"")
+        );
+        // Single-pass: `&amp;lt;` MUST NOT double-unescape into `<`.
+        assert_eq!(
+            fields.get("Key").map(String::as_str),
+            Some("a&lt;b<c>d\"e'f")
+        );
+        assert_eq!(fields.get("Empty").map(String::as_str), Some(""));
+        assert_eq!(fields.get("SpacedEmpty").map(String::as_str), Some(""));
+
+        for bad in [
+            b"<R><K>a&b</K></R>".as_slice(),
+            b"<R><K>&amp</K></R>".as_slice(),
+            b"<R><K>&unknown;</K></R>".as_slice(),
+            b"<R><K>&#;</K></R>".as_slice(),
+            b"<R><K>&#x;</K></R>".as_slice(),
+            b"<R><K>&#0;</K></R>".as_slice(),
+            b"<R><K>&#x0b;</K></R>".as_slice(),
+            b"<R><K>&#x0c;</K></R>".as_slice(),
+            b"<R><K>&#x1f;</K></R>".as_slice(),
+            b"<R><K>&#xfffe;</K></R>".as_slice(),
+            b"<R><K>&#xffff;</K></R>".as_slice(),
+            b"<R><K>&#xD800;</K></R>".as_slice(),
+            b"<R><K>a]]>b</K></R>".as_slice(),
+            b"<R><K>raw\x01ctl</K></R>".as_slice(),
+            "<R><K>raw\u{fffe}</K></R>".as_bytes(),
+        ] {
+            assert!(
+                parse_flat_s3_xml(bad, "R").is_err(),
+                "XML input {bad:?} must be refused"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn http1_strict_status_headers_interim_1xx_and_chunked_rules()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Single 100 Continue + 103 Early Hints with Content-Length: 0 skipped cleanly.
+        let mut r = NoEofReader {
+            chunks: vec![
+                b"HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n\
+                  HTTP/1.1 103 Early Hints\r\nX-Hint: ok\r\n\r\n\
+                  HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    .to_vec(),
+            ],
+            index: 0,
+        };
+        let reply = read_http1_response(&mut r, 4096, 4096, false)?;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, b"ok");
+
+        // 8 interim 100 responses succeed; 9th is rejected.
+        let mut eight = Vec::new();
+        for _ in 0..8 {
+            eight.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        eight.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx");
+        let rep8 = read_http1_response(&mut std::io::Cursor::new(&eight), 4096, 4096, false)?;
+        assert_eq!(rep8.body, b"x");
+
+        let mut nine = b"HTTP/1.1 100 Continue\r\n\r\n".to_vec();
+        nine.extend_from_slice(&eight);
+        assert!(read_http1_response(&mut std::io::Cursor::new(&nine), 4096, 4096, false).is_err());
+
+        // BWS after chunk-size allowed ONLY before `;chunk-ext`.
+        let bws_ext =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 \t;ext=1\r\nhi\r\n0\r\n\r\n";
+        let rep_ext = read_http1_response(&mut std::io::Cursor::new(bws_ext), 4096, 4096, false)?;
+        assert_eq!(rep_ext.body, b"hi");
+
+        for bad in [
+            b" HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1\t200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1  200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200\tOK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nETag : \"a\"\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\n ETag: \"a\"\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nBad Name: 1\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nX-Ctl: a\x00b\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nX-Cr: a\rb\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nX-Lf: a\nb\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 101 Switching Protocols\r\n\r\n".as_slice(),
+            b"HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 100 Continue\r\nContent-Length: 1\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 \r\nhi\r\n0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;\r\nhi\r\n0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;e=\x7f\r\nhi\r\n0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Bad : 1\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nETag: \"shadow\"\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Range: bytes 0-0/1\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nx-amz-checksum-sha256: abc\r\n\r\n".as_slice(),
+        ] {
+            let mut cursor = std::io::Cursor::new(bad);
+            assert!(
+                read_http1_response(&mut cursor, 4096, 4096, false).is_err(),
+                "expected refusal for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        // Huge untrusted Content-Length with immediate EOF fails cleanly without allocating 256 MiB.
+        let huge_eof = b"HTTP/1.1 200 OK\r\nContent-Length: 268435456\r\n\r\n";
+        assert!(
+            read_http1_response(
+                &mut std::io::Cursor::new(huge_eof),
+                4096,
+                256 * 1024 * 1024,
+                false,
+            )
+            .is_err()
+        );
+
+        // Scaled chunked max_wire_bytes includes proportional max_body_bytes / 128 overhead.
+        let body_256m = 256 * 1024 * 1024;
+        assert_eq!(
+            chunked_max_wire_bytes(32 * 1024, body_256m),
+            body_256m + 2 * 1024 * 1024 + 32 * 1024 + 64 * 1024
+        );
+        assert_eq!(chunked_max_wire_bytes(usize::MAX, usize::MAX), usize::MAX);
         Ok(())
     }
 }

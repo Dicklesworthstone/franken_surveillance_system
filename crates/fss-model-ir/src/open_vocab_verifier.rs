@@ -6,16 +6,17 @@
 //! specific ROI evidence crops without ever laundering novelty into threats, without letting a
 //! VLM/open-vocabulary model trigger effects directly, and without falsely claiming independent
 //! corroboration when primary and verifier models share failure domains (`INV-002`, `INV-013`,
-//! `INV-016`, `INV-028`, `INV-029`, `INV-044`, `INV-045`, `INV-054`, `MODEL-INV-006`, `MODEL-INV-007`).
+//! `INV-016`, `INV-017`, `INV-028`, `INV-029`, `INV-044`, `INV-045`, `INV-055`, `INV-072`,
+//! `MODEL-INV-006`, `MODEL-INV-007`).
 //!
 //! # Core guarantees
 //!
-//! 1. **Immutable multi-axis generation & concept-bank pinning (`MODEL-INV-006`, `MODEL-INV-007`):**
+//! 1. **Immutable multi-axis generation & concept-bank pinning (`INV-013`, `MODEL-INV-006`, `MODEL-INV-007`):**
 //!    Binds non-`"latest"` `verifier_id`, `vision_encoder_generation`, `text_encoder_generation`,
 //!    `concept_bank_generation`, `preprocess_generation`, `numeric_generation`, `kernel_generation`,
 //!    optional `calibration_generation`, SPDX license, `offline_only_verified`, `license_approved`,
 //!    and `production_pure_rust_only`. Cross-generation score/embedding comparisons fail closed.
-//! 2. **Verifier independence & shared failure-domain accounting (`INV-013`):**
+//! 2. **Verifier independence & shared failure-domain accounting (`INV-055`):**
 //!    Explicitly compares primary detector lineage (`model_family`, `backbone_family`,
 //!    `training_lineage`, `model_generation`) against the verifier lineage. Identical-generation
 //!    self-verification is refused (`OpenVocabError::SameGenerationSelfCheckRefused`). Shared
@@ -25,7 +26,7 @@
 //!    corroboration!
 //! 3. **Bounded evidence-localized queries & prompt-injection quarantine:**
 //!    Requires an exact ROI bounding box within frame bounds, minimum observable ROI area,
-//!    verified `INV-054` spatial privacy mask clearance, and strictly bounded concept queries
+//!    verified `INV-017`/`INV-072` spatial privacy mask clearance, and strictly bounded concept queries
 //!    screened against prompt-injection/instruction-override payloads.
 //! 4. **Strict distinction of novelty, OOD, disagreement, and low observability:**
 //!    Emits non-collapsed [`OpenVocabVerdict`] preserving `ConceptSupported`,
@@ -184,7 +185,7 @@ pub fn validate_bounded_concept_query(query: &str) -> Result<(), OpenVocabError>
     Ok(())
 }
 
-/// Model-lineage provenance descriptor used to evaluate verifier independence (`INV-013`).
+/// Model-lineage provenance descriptor used to evaluate verifier independence (`INV-055`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelLineageDescriptor {
     /// Immutable model generation identifier (never `"latest"`).
@@ -245,7 +246,7 @@ impl VerifierIndependenceClass {
 }
 
 /// Evaluates independence and enumerates explicit shared failure domains between primary and
-/// verifier model lineages (`INV-013`). Refuses identical-generation self-checks fail-closed!
+/// verifier model lineages (`INV-055`). Refuses identical-generation self-checks fail-closed!
 ///
 /// # Errors
 /// Returns [`OpenVocabError::SameGenerationSelfCheckRefused`] if both lineages share the exact
@@ -427,7 +428,7 @@ pub struct OpenVocabVerifierPolicy {
     pub scheduling_lane: MediaSchedulingLane,
     /// Pinned `ContractBasis` digest.
     pub contract_basis_digest: ContentDigest,
-    /// Pinned privacy policy digest (`INV-054`).
+    /// Pinned privacy policy digest (`INV-017`, `INV-072`).
     pub privacy_policy_digest: ContentDigest,
     /// Maximum tolerated backward clock skew (ns).
     pub max_clock_skew_ns: u64,
@@ -495,7 +496,7 @@ pub struct OpenVocabAuthority {
     pub authorized: bool,
     /// Acting principal identity.
     pub principal: String,
-    /// Must be `true`: `INV-054` spatial privacy projection was verified prior to crop extraction.
+    /// Must be `true`: `INV-017`/`INV-072` spatial privacy projection was verified prior to crop extraction.
     pub privacy_projection_verified: bool,
     /// Caller's pinned `ContractBasis` digest.
     pub contract_basis_digest: ContentDigest,
@@ -616,7 +617,7 @@ pub struct OpenVocabVerifyRequest<'a> {
     pub upstream_novelty_receipt_digest: Option<ContentDigest>,
     /// Distinct upstream novelty/uncertainty signals preserved verbatim (never collapsed!).
     pub upstream_novelty_signals: &'a [NoveltySignalClass],
-    /// Primary detector lineage used to evaluate independence (`INV-013`).
+    /// Primary detector lineage used to evaluate independence (`INV-055`).
     pub primary_model_lineage: &'a ModelLineageDescriptor,
     /// Frame dimensions for ROI bounds and spatial privacy checking.
     pub image_width: u32,
@@ -693,7 +694,7 @@ pub struct OpenVocabVerifierReceipt {
     pub best_competing_concept_id: Option<String>,
     /// Ordered per-concept score table (zero raw embeddings!).
     pub concept_scores: Vec<ConceptScoreSummary>,
-    /// Verifier independence classification against primary detector (`INV-013`).
+    /// Verifier independence classification against primary detector (`INV-055`).
     pub independence_class: VerifierIndependenceClass,
     /// Explicit shared failure domains (empty iff `IndependentCrossFamily`).
     pub shared_failure_domains: Vec<String>,
@@ -1115,15 +1116,15 @@ pub enum OpenVocabError {
     LabDigestRefused,
     /// Caller lacks explicit cognition authorization.
     Unauthorized,
-    /// `INV-054` spatial privacy projection missing.
+    /// `INV-017`/`INV-072` spatial privacy projection missing.
     PrivacyProjectionMissing,
     /// `ContractBasis` or privacy policy digest mismatch.
     ContractBasisMismatch,
-    /// ROI overlaps a privacy-denied region (`INV-054`); verification refused fail-closed!
+    /// ROI overlaps a privacy-denied region (`INV-017`/`INV-072`); verification refused fail-closed!
     RoiPrivacyDenied,
     /// `MODEL-INV-006`: embedding multimodal space does not match verifier generation.
     MultimodalSpaceMismatch,
-    /// `INV-013`: identical model generation attempted to self-verify its own detection!
+    /// `INV-013` / `INV-055`: identical model generation attempted to self-verify its own detection!
     SameGenerationSelfCheckRefused,
     /// Prompt-injection or instruction-override pattern detected; query quarantined!
     PromptInjectionQuarantined(&'static str),
@@ -1393,13 +1394,13 @@ impl OpenVocabVerifierRunner {
             }
         }
 
-        // 4. Verifier independence & shared failure-domain evaluation (INV-013).
+        // 4. Verifier independence & shared failure-domain evaluation (INV-055).
         let (independence_class, shared_failure_domains) = evaluate_verifier_independence(
             req.primary_model_lineage,
             &self.policy.candidate.lineage,
         )?;
 
-        // 5. Frame dimensions, ROI bounds, and INV-054 spatial privacy clearance.
+        // 5. Frame dimensions, ROI bounds, and INV-017/INV-072 spatial privacy clearance.
         if req.image_width == 0
             || req.image_height == 0
             || req.image_width > MAX_OV_FRAME_DIM

@@ -8,7 +8,7 @@
 use core::fmt;
 
 use fss_vault::EntropySource;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::x25519::Fe;
 
@@ -151,13 +151,22 @@ impl fmt::Display for Ed25519Error {
 
 impl std::error::Error for Ed25519Error {}
 
-/// Pure-Rust FIPS 180-4 SHA-512 streaming hasher.
+/// Pure-Rust FIPS 180-4 SHA-512 streaming hasher (state and block buffer zeroized on drop).
 #[derive(Clone)]
 pub struct Sha512Hasher {
     state: [u64; 8],
     buffer: [u8; 128],
     buffer_len: usize,
     total_len: u128,
+}
+
+impl Drop for Sha512Hasher {
+    fn drop(&mut self) {
+        self.state.zeroize();
+        self.buffer.zeroize();
+        self.buffer_len = 0;
+        self.total_len = 0;
+    }
 }
 
 impl Default for Sha512Hasher {
@@ -236,7 +245,7 @@ impl Sha512Hasher {
 }
 
 fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
-    let mut w = [0_u64; 80];
+    let mut w = Zeroizing::new([0_u64; 80]);
     let (chunks, _) = block.as_chunks::<8>();
     for (slot, chunk) in w.iter_mut().take(16).zip(chunks) {
         *slot = u64::from_be_bytes(*chunk);

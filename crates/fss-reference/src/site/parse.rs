@@ -87,7 +87,53 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
 
 const MAX_SECRET_SCAN_DEPTH: usize = 64;
 const MAX_V2_ALERT_RULES: usize = 32;
+const MAX_V2_RULE_ZONES: usize = 64;
+const MAX_V2_RULE_KINDS: usize = 16;
+const MAX_V2_WEBHOOK_URL_BYTES: usize = 1_024;
 const MAX_V2_PATH_BYTES: usize = 4096;
+const MAX_PERCENT_DECODE_PASSES: usize = 8;
+// Exact bounds matching `fss_daemon::standing_alerts` (`standing_alerts.rs:119-137, 425-471`).
+const MIN_V2_ALERT_COOLDOWN_NS: u64 = 1_000_000_000;
+const MAX_V2_ALERT_BURST_CAPACITY: u32 = 60;
+const MAX_V2_ALERT_RETRIES: u8 = 5;
+const MAX_V2_CIRCUIT_BREAKER_THRESHOLD: u32 = 50;
+const MAX_V2_ALERT_TIMEOUT_MS: u64 = 60_000;
+
+const FORBIDDEN_WEBHOOK_QUERY_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pass",
+    "pwd",
+    "secret",
+    "token",
+    "access_token",
+    "access-token",
+    "auth_token",
+    "auth-token",
+    "refresh_token",
+    "refresh-token",
+    "auth",
+    "authorization",
+    "apikey",
+    "api_key",
+    "api-key",
+    "bearer",
+    "session",
+    "session_id",
+    "session-id",
+    "local_key",
+    "local-key",
+    "username",
+    "user",
+    "key",
+    "passphrase",
+    "hmac_key",
+    "hmac-key",
+    "private_key",
+    "private-key",
+    "signing_key",
+    "signing-key",
+];
 
 const V2_TOPOLOGY_KEYS: &[&str] = &[
     "default_homography_time_gate_ns",
@@ -229,7 +275,7 @@ fn validate_v2_daemon_fields(fields: &Fields) -> Result<(), SiteError> {
         return Err(SiteError::InvalidField("soft_watermark_pct"));
     }
     if let Some(pack) = optional_integer::<u64>(fields, "pack_target_bytes")?
-        && pack == 0
+        && pack < fss_pack::MIN_CONFIGURABLE_TARGET_PACK_BYTES
     {
         return Err(SiteError::InvalidField("pack_target_bytes"));
     }
@@ -280,14 +326,18 @@ fn validate_v2_daemon_fields(fields: &Fields) -> Result<(), SiteError> {
         if rules.len() > MAX_V2_ALERT_RULES {
             return Err(SiteError::Limit);
         }
+        let mut seen_rule_ids = BTreeSet::new();
         for rule_val in rules {
-            validate_v2_alert_rule(rule_val)?;
+            let rule_id = validate_v2_alert_rule(rule_val)?;
+            if !seen_rule_ids.insert(rule_id) {
+                return Err(SiteError::InvalidField("alert_rules"));
+            }
         }
     }
     Ok(())
 }
 
-fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
+fn validate_v2_alert_rule(value: &Value) -> Result<String, SiteError> {
     let rf = object(value, V2_ALERT_RULE_KEYS)?;
     let rule_id = text(rf, "rule_id")?;
     if rule_id.is_empty() || rule_id.len() > 128 || rule_id.chars().any(char::is_control) {
@@ -303,12 +353,15 @@ fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
     }
     let _ = optional_boolean(rf, "enabled")?;
     let _ = optional_boolean(rf, "revoked")?;
-    for set_key in ["zones", "kinds"] {
+    for (set_key, max_items) in [
+        ("zones", MAX_V2_RULE_ZONES),
+        ("kinds", MAX_V2_RULE_KINDS),
+    ] {
         if let Some(v) = rf.get(set_key)
             && !matches!(v, Value::Null)
         {
             let items = v.array().ok_or(SiteError::InvalidField("alert_rules"))?;
-            if items.len() > 64 {
+            if items.len() > max_items {
                 return Err(SiteError::Limit);
             }
             for item in items {
@@ -328,7 +381,7 @@ fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
         .get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
     if !has_https_scheme
-        || webhook_url.len() > 2048
+        || webhook_url.len() > MAX_V2_WEBHOOK_URL_BYTES
         || webhook_url.contains('#')
         || webhook_url.bytes().any(|b| b <= 0x20 || b >= 0x7f)
     {
@@ -341,12 +394,32 @@ fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
     if authority.is_empty() || authority.contains('@') {
         return Err(SiteError::InvalidField("alert_rules"));
     }
+    if has_forbidden_query_param(webhook_url) {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
     let secret_id = text(rf, "secret_id")?;
     if secret_id.is_empty() || secret_id.len() > 128 || secret_id.chars().any(char::is_control) {
         return Err(SiteError::InvalidField("alert_rules"));
     }
     let _ = optional_digest(rf, "pin_spki")?;
     let ca_path = optional_path_text(rf, "ca_pem_path")?;
+    if let Some(ref ca) = ca_path {
+        let path = std::path::Path::new(ca);
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || ca.ends_with('/')
+            || ca.contains("//")
+            || ca.split('/').any(|part| matches!(part, "." | ".."))
+            || path.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
+        {
+            return Err(SiteError::InvalidField("alert_rules"));
+        }
+    }
     let ca_digest = optional_digest(rf, "ca_pem_digest")?;
     let use_sys = optional_boolean(rf, "use_system_roots")?.unwrap_or(false);
     if ca_path.is_some() && use_sys {
@@ -356,16 +429,119 @@ fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
         return Err(SiteError::InvalidField("alert_rules"));
     }
     let _ = optional_digest(rf, "visual_approval")?;
-    let _ = optional_integer::<u64>(rf, "cooldown_ns")?;
-    let _ = optional_integer::<u32>(rf, "burst_capacity")?;
-    let _ = optional_integer::<u64>(rf, "refill_period_ns")?;
-    let _ = optional_integer::<u8>(rf, "max_retries")?;
-    let _ = optional_integer::<u32>(rf, "circuit_breaker_threshold")?;
-    let _ = optional_integer::<u64>(rf, "circuit_breaker_cooldown_ns")?;
-    let _ = optional_integer::<u64>(rf, "timeout_ms")?;
+    if let Some(v) = optional_integer::<u64>(rf, "cooldown_ns")?
+        && v < MIN_V2_ALERT_COOLDOWN_NS
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u32>(rf, "burst_capacity")?
+        && (v == 0 || v > MAX_V2_ALERT_BURST_CAPACITY)
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u64>(rf, "refill_period_ns")?
+        && v < MIN_V2_ALERT_COOLDOWN_NS
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u8>(rf, "max_retries")?
+        && v > MAX_V2_ALERT_RETRIES
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u32>(rf, "circuit_breaker_threshold")?
+        && (v == 0 || v > MAX_V2_CIRCUIT_BREAKER_THRESHOLD)
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u64>(rf, "circuit_breaker_cooldown_ns")?
+        && v < MIN_V2_ALERT_COOLDOWN_NS
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(v) = optional_integer::<u64>(rf, "timeout_ms")?
+        && (v == 0 || v > MAX_V2_ALERT_TIMEOUT_MS)
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
     let _ = optional_boolean(rf, "include_feedback_link")?;
     let _ = digest(rf, "approval_digest")?;
-    Ok(())
+    Ok(rule_id.to_owned())
+}
+
+fn has_forbidden_query_param(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
+    };
+    let check_key = |raw_key: &str| -> bool {
+        let mut current = raw_key.trim().to_ascii_lowercase();
+        if FORBIDDEN_WEBHOOK_QUERY_KEYS.contains(&current.as_str()) {
+            return true;
+        }
+        for _ in 0..MAX_PERCENT_DECODE_PASSES {
+            let next = percent_decode_once(&current).trim().to_ascii_lowercase();
+            if next == current {
+                break;
+            }
+            if FORBIDDEN_WEBHOOK_QUERY_KEYS.contains(&next.as_str()) {
+                return true;
+            }
+            current = next;
+        }
+        false
+    };
+    for pair in query.split(['&', ';']) {
+        if let Some((key, _)) = pair.split_once('=') {
+            if check_key(key) {
+                return true;
+            }
+        } else if pair.contains('%') {
+            let mut decoded = pair.to_owned();
+            for _ in 0..MAX_PERCENT_DECODE_PASSES {
+                let next = percent_decode_once(&decoded);
+                if next == decoded {
+                    break;
+                }
+                decoded = next;
+                for sub in decoded.split(['&', ';']) {
+                    if let Some((key, _)) = sub.split_once('=')
+                        && check_key(key)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Decode a complete bounded JSON array of probe receipts; duplicate sources are refused.
@@ -723,4 +899,122 @@ fn receipt(value: &Value) -> Result<SiteProbeReceipt, SiteError> {
     }
     receipt.validate()?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod v2_validation_tests {
+    use super::*;
+
+    fn v2_manifest(extra_fields: &str) -> String {
+        let base = include_str!("../../../../fixtures/site/manifest.v1.json")
+            .trim_end()
+            .strip_suffix('}')
+            .unwrap_or("")
+            .replace(SITE_MANIFEST_SCHEMA, SITE_MANIFEST_V2_SCHEMA);
+        if extra_fields.is_empty() {
+            format!("{base}\n}}")
+        } else {
+            format!("{base},\n{extra_fields}\n}}")
+        }
+    }
+
+    fn v2_rule(rule_id: &str, webhook_url: &str, extra: &str) -> String {
+        let approval = ContentDigest::sha256(b"test-v2-rule-approval").to_text();
+        let suffix = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(", {extra}")
+        };
+        format!(
+            "{{\"rule_id\":\"{rule_id}\",\"target_id\":\"hook:home\",\"webhook_url\":\"{webhook_url}\",\"secret_id\":\"secret:webhook:home\",\"approval_digest\":\"{approval}\"{suffix}}}"
+        )
+    }
+
+    #[test]
+    fn v2_pack_target_bytes_and_alert_rule_bounds_are_enforced() {
+        // `pack_target_bytes` floor matches `MIN_CONFIGURABLE_TARGET_PACK_BYTES` (256).
+        assert_eq!(
+            parse_manifest(v2_manifest("\"pack_target_bytes\": 255").as_bytes()).err(),
+            Some(SiteError::InvalidField("pack_target_bytes"))
+        );
+        assert!(parse_manifest(v2_manifest("\"pack_target_bytes\": 256").as_bytes()).is_ok());
+
+        // Valid baseline alert rule with benign query param and absolute normalized CA path.
+        let ok_rule = v2_rule(
+            "rule:a",
+            "https://hooks.example.test/notify?channel=home",
+            "\"ca_pem_path\":\"/etc/fss/ca.pem\",\"burst_capacity\":1,\"timeout_ms\":1,\"cooldown_ns\":1000000000,\"refill_period_ns\":1000000000,\"circuit_breaker_threshold\":1,\"circuit_breaker_cooldown_ns\":1000000000,\"max_retries\":5",
+        );
+        assert!(
+            parse_manifest(v2_manifest(&format!("\"alert_rules\":[{ok_rule}]")).as_bytes()).is_ok()
+        );
+
+        // Duplicate `rule_id` refused.
+        let r1 = v2_rule("rule:dup", "https://hooks.example.test/a", "");
+        let r2 = v2_rule("rule:dup", "https://hooks.example.test/b", "");
+        assert_eq!(
+            parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r1},{r2}]")).as_bytes()).err(),
+            Some(SiteError::InvalidField("alert_rules"))
+        );
+
+        // Inline credential query params refused, including multi-pass percent encoding (up to 8).
+        for bad_url in [
+            "https://hooks.example.test/a?token=secret",
+            "https://hooks.example.test/a?password=secret",
+            "https://hooks.example.test/a?%74oken=secret",
+            "https://hooks.example.test/a?%2525252525252574oken=secret",
+            "https://hooks.example.test/a?token%3Dsecret",
+        ] {
+            let r = v2_rule("rule:q", bad_url, "");
+            assert_eq!(
+                parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r}]")).as_bytes()).err(),
+                Some(SiteError::InvalidField("alert_rules")),
+                "expected refusal for {bad_url}"
+            );
+        }
+
+        // `webhook_url` > 1024 bytes refused.
+        let long_url = format!("https://hooks.example.test/{}", "a".repeat(1000));
+        assert!(long_url.len() > 1024);
+        let r_long = v2_rule("rule:len", &long_url, "");
+        assert_eq!(
+            parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r_long}]")).as_bytes()).err(),
+            Some(SiteError::InvalidField("alert_rules"))
+        );
+
+        // `kinds.len() > 16` refused with `Limit`.
+        let kinds = (0..17)
+            .map(|i| format!("\"k{i}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let r_kinds = v2_rule("rule:kinds", "https://hooks.example.test/a", &format!("\"kinds\":[{kinds}]"));
+        assert_eq!(
+            parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r_kinds}]")).as_bytes()).err(),
+            Some(SiteError::Limit)
+        );
+
+        // Relative / traversal `ca_pem_path` and out-of-range numeric bounds refused.
+        for bad_extra in [
+            "\"ca_pem_path\":\"relative/ca.pem\"",
+            "\"ca_pem_path\":\"/etc/fss/../ca.pem\"",
+            "\"ca_pem_path\":\"/etc/fss/\"",
+            "\"burst_capacity\":0",
+            "\"burst_capacity\":61",
+            "\"timeout_ms\":0",
+            "\"timeout_ms\":60001",
+            "\"cooldown_ns\":999999999",
+            "\"refill_period_ns\":999999999",
+            "\"circuit_breaker_threshold\":0",
+            "\"circuit_breaker_threshold\":51",
+            "\"circuit_breaker_cooldown_ns\":999999999",
+            "\"max_retries\":6",
+        ] {
+            let r = v2_rule("rule:bad", "https://hooks.example.test/a", bad_extra);
+            assert_eq!(
+                parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r}]")).as_bytes()).err(),
+                Some(SiteError::InvalidField("alert_rules")),
+                "expected refusal for {bad_extra}"
+            );
+        }
+    }
 }

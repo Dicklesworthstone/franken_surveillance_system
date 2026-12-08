@@ -137,7 +137,7 @@ struct NotifyOpts {
     resolve_entries: Vec<(String, SocketAddr)>,
     timeout_ms: u64,
     principal: String,
-    priority: u8,
+    priority: Option<i8>,
 }
 
 /// Executes an in-process `fss notify <preview|dispatch>` command.
@@ -167,11 +167,14 @@ pub fn execute_notify_command(
     match verb {
         "preview" => exec_preview(args, control),
         "dispatch" => exec_dispatch(args, control),
-        other => err_json(
-            "ERR-CLI-UNKNOWN-COMMAND-001",
-            &format!("unknown notify verb `{other}` (expected preview or dispatch)"),
-            ExitIdentity::UNKNOWN_COMMAND,
-        ),
+        other => {
+            let safe_verb = crate::redact::redact_argument(other);
+            err_json(
+                "ERR-CLI-UNKNOWN-COMMAND-001",
+                &format!("unknown notify verb `{safe_verb}` (expected preview or dispatch)"),
+                ExitIdentity::UNKNOWN_COMMAND,
+            )
+        }
     }
 }
 
@@ -213,7 +216,7 @@ fn parse_notify_opts(
     let mut resolve_entries: Vec<(String, SocketAddr)> = Vec::new();
     let mut timeout_ms = 10_000_u64;
     let mut principal = "principal:local-operator".to_owned();
-    let mut priority = 4_u8;
+    let mut priority: Option<i8> = None;
 
     let mut i = 0_usize;
     while i < tokens.len() {
@@ -357,13 +360,14 @@ fn parse_notify_opts(
             }
             "--priority" => {
                 let s = next_val(&mut i, "--priority")?;
-                priority = s.parse::<u8>().map_err(|_| {
+                let parsed = s.parse::<i8>().map_err(|_| {
                     err_json(
                         "ERR-CLI-MALFORMED-VALUE-001",
-                        "invalid --priority integer",
+                        "invalid --priority integer (expected ntfy 1..=5 or pushover -2..=2)",
                         ExitIdentity::MALFORMED_VALUE,
                     )
                 })?;
+                priority = Some(parsed);
             }
             "--principal" => principal = next_val(&mut i, "--principal")?,
             "--json" => {
@@ -658,6 +662,17 @@ fn load_trust_policy(opts: &NotifyOpts) -> Result<TlsTrustPolicy, (String, ExitI
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+                return Err(err_json(
+                    "ERR-NOTIFY-TLS-CERT-001",
+                    "--ca-pem file identity changed during open (TOCTOU)",
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+        }
         let mut pem_bytes = Vec::new();
         file.take((MAX_PEM_BUNDLE_BYTES as u64).saturating_add(1))
             .read_to_end(&mut pem_bytes)
@@ -754,6 +769,16 @@ fn build_target(
                     ExitIdentity::MISSING_VALUE,
                 )
             })?;
+            let ntfy_priority = match opts.priority {
+                None => 4_u8,
+                Some(p) => u8::try_from(p).map_err(|_| {
+                    err_json(
+                        "ERR-NOTIFY-TRANSPORT-001",
+                        "ntfy priority must be in 1..=5",
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?,
+            };
             NtfyTarget::new(
                 &opts.target_id,
                 url,
@@ -763,7 +788,7 @@ fn build_target(
                 opts.disclosure,
                 opts.metadata_approval,
                 None,
-                opts.priority,
+                ntfy_priority,
                 Vec::new(),
             )
             .map(BuiltTarget::Ntfy)
@@ -781,6 +806,7 @@ fn build_target(
                     ExitIdentity::MISSING_VALUE,
                 )
             })?;
+            let pushover_priority = opts.priority.unwrap_or(0);
             PushoverTarget::new(
                 &opts.target_id,
                 url,
@@ -790,7 +816,7 @@ fn build_target(
                 opts.disclosure,
                 opts.metadata_approval,
                 None,
-                0,
+                pushover_priority,
             )
             .map(BuiltTarget::Pushover)
             .map_err(|e| err_json(e.code, &e.to_string(), ExitIdentity::MALFORMED_VALUE))
@@ -1193,7 +1219,54 @@ fn exec_dispatch(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Str
 
     let journal_path = match (&opts.effects_journal, &opts.root) {
         (Some(path), None) => path.clone(),
-        (None, Some(root)) => root.join("effects/journal.fssj"),
+        (None, Some(root)) => {
+            if let Ok(root_meta) = fs::symlink_metadata(root)
+                && (root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir())
+            {
+                return err_json(
+                    "ERR-NOTIFY-TRANSPORT-001",
+                    "--root must be a real non-symlink directory",
+                    ExitIdentity::RUNTIME_FAILURE,
+                );
+            }
+            let effects_dir = root.join("effects");
+            match fs::symlink_metadata(&effects_dir) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+                    return err_json(
+                        "ERR-NOTIFY-TRANSPORT-001",
+                        "refusing to open durable effect journal under symlinked or non-directory `effects` parent",
+                        ExitIdentity::RUNTIME_FAILURE,
+                    );
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if let Err(mkdir_err) = fs::create_dir_all(&effects_dir) {
+                        return err_json(
+                            "ERR-NOTIFY-TRANSPORT-001",
+                            &format!("failed creating effects journal directory: {mkdir_err}"),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        );
+                    }
+                    if let Ok(post_meta) = fs::symlink_metadata(&effects_dir)
+                        && (post_meta.file_type().is_symlink() || !post_meta.file_type().is_dir())
+                    {
+                        return err_json(
+                            "ERR-NOTIFY-TRANSPORT-001",
+                            "refusing to open durable effect journal under symlinked or non-directory `effects` parent",
+                            ExitIdentity::RUNTIME_FAILURE,
+                        );
+                    }
+                }
+                Err(err) => {
+                    return err_json(
+                        "ERR-NOTIFY-TRANSPORT-001",
+                        &format!("failed inspecting effects journal directory: {err}"),
+                        ExitIdentity::RUNTIME_FAILURE,
+                    );
+                }
+            }
+            effects_dir.join("journal.fssj")
+        }
         (None, None) => {
             return err_json(
                 "ERR-NOTIFY-JOURNAL-REQUIRED-001",
@@ -1691,6 +1764,49 @@ mod metadata_tests {
         )
         .map_err(|(m, _)| m)?;
         assert!(build_payload(&ref_with_event, &control).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_verb_is_redacted_and_pushover_priority_is_wired()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let control = crate::RequestControl::uncancelled();
+        let (out, exit) =
+            execute_notify_command("--token=SuperSecretVerb99", &[], &control);
+        assert_eq!(exit, ExitIdentity::UNKNOWN_COMMAND);
+        assert!(!out.contains("SuperSecretVerb99"), "{out}");
+        assert!(out.contains("[REDACTED]"), "{out}");
+
+        let pin = ContentDigest::sha256(b"pushover-spki").to_text();
+        let base_args = [
+            "--channel",
+            "pushover",
+            "--target-id",
+            "po-1",
+            "--secret-id",
+            "secret:relay:app",
+            "--secondary-secret-id",
+            "secret:relay:user",
+            "--operation-id",
+            "op:po:1",
+            "--idempotency-key",
+            "idem:po:1",
+            "--pin-spki",
+            &pin,
+        ];
+        let (def_out, def_exit) = execute_notify_command("preview", &toks(&base_args), &control);
+        assert_eq!(def_exit, ExitIdentity::SUCCESS, "{def_out}");
+
+        let mut high_args = base_args.to_vec();
+        high_args.extend(["--priority", "-2"]);
+        let (neg_out, neg_exit) = execute_notify_command("preview", &toks(&high_args), &control);
+        assert_eq!(neg_exit, ExitIdentity::SUCCESS, "{neg_out}");
+        assert_ne!(def_out, neg_out, "pushover priority must change route/approval digest");
+
+        let mut bad_args = base_args.to_vec();
+        bad_args.extend(["--priority", "4"]);
+        let (_, bad_exit) = execute_notify_command("preview", &toks(&bad_args), &control);
+        assert_eq!(bad_exit, ExitIdentity::MALFORMED_VALUE);
         Ok(())
     }
 }

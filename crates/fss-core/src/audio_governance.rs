@@ -3,7 +3,7 @@
 //!
 //! Enforces `COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md` §12.8 ("Audio"), §22.2
 //! (`P3 Highly sensitive`), §22.3 ("Audio policy"), `PRIV-003`, `PRIV-009`, `RISK-028`, and
-//! `INV-003` / `INV-010` / `INV-032` / `INV-040` / `INV-054`:
+//! `INV-003` / `INV-010` / `INV-017` / `INV-032` / `INV-040` / `INV-072`:
 //!
 //! 1. **Six separately capability-scoped, default-off stages (`AudioCapabilityStage`):**
 //!    `Acquisition`, `Decode`, `Storage`, `Inference`, `Export`, and `RemoteTransfer`.
@@ -438,7 +438,7 @@ pub struct AudioGovernancePolicy {
     pub video_requires_audio: bool,
     /// Pinned `ContractBasis` digest.
     pub contract_basis_digest: ContentDigest,
-    /// Pinned privacy policy digest (`INV-054`).
+    /// Pinned privacy policy digest (`INV-017`, `INV-072`).
     pub privacy_policy_digest: ContentDigest,
     /// Maximum tolerated backward timestamp skew (nanoseconds).
     pub max_clock_skew_ns: i128,

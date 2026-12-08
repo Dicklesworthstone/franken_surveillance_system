@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Signed standing bounded alert rules with live dispatch, token-bucket rate limiting,
-//! per-zone/class cooldown, circuit breaker, bounded retry jitter, optional 1-tap `AOP-014`
+//! per-zone/class cooldown, circuit breaker, bounded retry jitter, optional 1-tap `AOP-013`
 //! feedback payloads, and opt-in single-camera homeowner alerts (`RC-06`).
 //!
 //! Semantic plane: `"authority"`.
@@ -188,9 +188,10 @@ impl AlertPolicyBasis {
     /// Canonical wire `"corroboration"` field value inspecting verified supporting failure domains.
     #[must_use]
     pub fn corroboration_label_for_event(self, event: &EventHypothesis) -> &'static str {
-        if event.state == EventState::Corroborated
-            || (event.state == EventState::Adjudicated
-                && has_two_independent_supporting_domains(event))
+        if matches!(
+            event.state,
+            EventState::Corroborated | EventState::Adjudicated
+        ) && has_two_independent_supporting_domains(event)
         {
             "multi_sensor"
         } else if self == Self::OperatorStandingSingleSensorRule {
@@ -267,7 +268,7 @@ pub struct StandingAlertRule {
     pub circuit_breaker_cooldown_ns: u64,
     /// Per-request network deadline in milliseconds (`1..=60_000`).
     pub timeout_ms: u64,
-    /// Whether to include a structured 1-tap `AOP-014` feedback payload in the alert summary.
+    /// Whether to include a structured 1-tap `AOP-013` feedback payload in the alert summary.
     pub include_feedback_link: bool,
     /// Exact operator commitment over [`StandingAlertRule::commitment_digest`].
     pub approval_digest: ContentDigest,
@@ -578,7 +579,7 @@ impl StandingAlertRule {
     }
 }
 
-/// Structured 1-tap `AOP-014` operator feedback payload embedded in standing alerts.
+/// Structured 1-tap `AOP-013` operator feedback payload embedded in standing alerts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FeedbackActionPayload {
     /// Target event identifier.
@@ -594,7 +595,7 @@ impl FeedbackActionPayload {
     #[must_use]
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"op\":\"AOP-014\",\"event_id\":\"{}\",\"revision_digest\":\"{}\",\"verdicts\":[\"{}\",\"{}\",\"{}\"]}}",
+            "{{\"op\":\"AOP-013\",\"event_id\":\"{}\",\"revision_digest\":\"{}\",\"verdicts\":[\"{}\",\"{}\",\"{}\"]}}",
             escape_json(&self.event_id),
             self.revision_digest.to_text(),
             escape_json(self.verdicts[0]),
@@ -635,9 +636,9 @@ pub struct StandingAlertIntent {
     pub zone_ids: Vec<String>,
     /// Human-readable summary (always prefixed with [`SINGLE_SENSOR_ALERT_PREFIX`] for single-sensor rules).
     pub summary: String,
-    /// Structured compact JSON metadata fragment including `"corroboration"` and optional `AOP-014` feedback.
+    /// Structured compact JSON metadata fragment including `"corroboration"` and optional `AOP-013` feedback.
     pub structured_metadata_json: String,
-    /// Optional 1-tap `AOP-014` operator feedback payload.
+    /// Optional 1-tap `AOP-013` operator feedback payload.
     pub feedback: Option<FeedbackActionPayload>,
     /// Target webhook identifier and URL.
     pub target_id: String,
@@ -661,6 +662,8 @@ pub struct StandingAlertIntent {
     pub timeout_ms: u64,
     /// Logical timestamp when this intent was admitted.
     pub admitted_at_ns: i128,
+    /// Whether this intent owns the single in-flight half-open circuit-breaker probe slot.
+    pub is_half_open_probe: bool,
 }
 
 impl StandingAlertIntent {
@@ -794,15 +797,24 @@ impl RuleRuntimeState {
         if now_ns <= self.last_refill_ns || refill_period_ns == 0 {
             return;
         }
+        if self.tokens >= burst {
+            self.tokens = burst;
+            self.last_refill_ns = now_ns;
+            return;
+        }
         let elapsed = now_ns.abs_diff(self.last_refill_ns);
         let period = u128::from(refill_period_ns);
         let gained = elapsed / period;
         if gained > 0 {
             let gained_u32 = u32::try_from(gained).unwrap_or(u32::MAX);
             self.tokens = self.tokens.saturating_add(gained_u32).min(burst);
-            let consumed_ns = gained.saturating_mul(period);
-            let advance = i128::try_from(consumed_ns).unwrap_or(i128::MAX);
-            self.last_refill_ns = self.last_refill_ns.saturating_add(advance);
+            if self.tokens == burst {
+                self.last_refill_ns = now_ns;
+            } else {
+                let consumed_ns = gained.saturating_mul(period);
+                let advance = i128::try_from(consumed_ns).unwrap_or(i128::MAX);
+                self.last_refill_ns = self.last_refill_ns.saturating_add(advance);
+            }
         }
     }
 }
@@ -847,7 +859,7 @@ impl StandingAlertEngine {
                 engine.record_revoked_commitment(rule.commitment_digest());
             }
         }
-        engine.rules = rules;
+        engine.rules = dedup_rules_by_id(rules);
         engine
     }
 
@@ -919,6 +931,7 @@ impl StandingAlertEngine {
                 self.record_revoked_commitment(rule.commitment_digest());
             }
         }
+        let rules = dedup_rules_by_id(rules);
         let bursts_by_id: BTreeMap<&str, u32> = rules
             .iter()
             .map(|r| (r.rule_id.as_str(), r.burst_capacity))
@@ -949,7 +962,7 @@ impl StandingAlertEngine {
                         && rule.has_valid_approval()
                         && rule.approval_digest == intent.rule_approval_digest
                 });
-            if !keep {
+            if !keep && intent.is_half_open_probe {
                 dropped_rule_ids.push(intent.rule_id.clone());
             }
             keep
@@ -1011,26 +1024,34 @@ impl StandingAlertEngine {
         }
     }
 
-    /// Atomically checks whether a due retry may execute for `rule_id` at `now_ns`, transitioning
-    /// an expired `Open` or idle `HalfOpen` breaker to `HalfOpen { probe_in_flight: true }` so
-    /// retries obey single-probe half-open gating.
-    pub fn try_claim_retry_slot(&mut self, rule_id: &str, now_ns: i128) -> bool {
+    /// Atomically checks whether an attempt may execute for `rule_id` at `now_ns`.
+    /// Returns `None` when blocked by an open or already-probing circuit breaker, `Some(false)`
+    /// when closed, and `Some(true)` when transitioning expired `Open` or idle `HalfOpen` into
+    /// `HalfOpen { probe_in_flight: true }` (caller owns the single half-open probe).
+    fn try_claim_slot(&mut self, rule_id: &str, now_ns: i128) -> Option<bool> {
         let Some(rt) = self.runtime.get_mut(rule_id) else {
-            return true;
+            return Some(false);
         };
         match rt.circuit {
-            CircuitState::Closed { .. } => true,
-            CircuitState::Open { reopen_at_ns } if now_ns < reopen_at_ns => false,
+            CircuitState::Closed { .. } => Some(false),
+            CircuitState::Open { reopen_at_ns } if now_ns < reopen_at_ns => None,
             CircuitState::Open { .. } | CircuitState::HalfOpen { probe_in_flight: false } => {
                 rt.circuit = CircuitState::HalfOpen {
                     probe_in_flight: true,
                 };
-                true
+                Some(true)
             }
             CircuitState::HalfOpen {
                 probe_in_flight: true,
-            } => false,
+            } => None,
         }
+    }
+
+    /// Atomically checks whether a due retry may execute for `rule_id` at `now_ns`, transitioning
+    /// an expired `Open` or idle `HalfOpen` breaker to `HalfOpen { probe_in_flight: true }` so
+    /// retries obey single-probe half-open gating.
+    pub fn try_claim_retry_slot(&mut self, rule_id: &str, now_ns: i128) -> bool {
+        self.try_claim_slot(rule_id, now_ns).is_some()
     }
 
     /// Drains currently queued live alert intents in FIFO order without stopping the daemon.
@@ -1206,8 +1227,7 @@ impl StandingAlertEngine {
             | EventState::AlertDelivered => {
                 return Err(SuppressionReason::TerminalOrRejectedState);
             }
-            EventState::Corroborated => {}
-            EventState::Adjudicated => {
+            EventState::Corroborated | EventState::Adjudicated => {
                 if !has_two_supporting_domains
                     && rule.policy_basis != AlertPolicyBasis::OperatorStandingSingleSensorRule
                 {
@@ -1320,8 +1340,10 @@ impl StandingAlertEngine {
         );
         self.mark_dispatched(dedup_key);
 
-        let corroboration = if event_state == EventState::Corroborated
-            || (event_state == EventState::Adjudicated && has_two_supporting_domains)
+        let corroboration = if matches!(
+            event_state,
+            EventState::Corroborated | EventState::Adjudicated
+        ) && has_two_supporting_domains
         {
             "multi_sensor"
         } else if rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule {
@@ -1389,6 +1411,7 @@ impl StandingAlertEngine {
             max_retries: rule.max_retries,
             timeout_ms: rule.timeout_ms,
             admitted_at_ns: now_ns,
+            is_half_open_probe: entering_half_open,
         })
     }
 
@@ -1561,24 +1584,87 @@ pub fn load_standing_rule_trust_policy(
 
 /// Opens a regular file without following symlinks or blocking on FIFOs (`O_NOFOLLOW | O_NONBLOCK`).
 pub(crate) fn open_regular_nofollow(path: &Path) -> Result<File, std::io::Error> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        ),
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+            )
+        ),
+        target_os = "macos",
+    ))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o400_000 | 0o4_000);
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        ))]
+        const FLAGS: i32 = 0o400_000 | 0o4_000;
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+            )
+        ))]
+        const FLAGS: i32 = 0o100_000 | 0o4_000;
+        #[cfg(target_os = "macos")]
+        const FLAGS: i32 = 0x0100 | 0x0004;
+
+        let mut opts = OpenOptions::new();
+        opts.read(true).custom_flags(FLAGS);
+        opts.open(path)
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        ),
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+            )
+        ),
+        target_os = "macos",
+    )))]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o100_000 | 0o4_000);
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "O_NOFOLLOW/O_NONBLOCK unsupported on target platform",
+        ))
     }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0100 | 0x0004);
-    }
-    opts.open(path)
 }
 
 fn read_ca_pem_checked(
@@ -1638,6 +1724,16 @@ fn validate_trust_against_intent(
     intent: &StandingAlertIntent,
     trust: &TlsTrustPolicy,
 ) -> Result<(), NotifyError> {
+    if intent.pin_spki.is_none() && intent.ca_pem_path.is_none() && !intent.use_system_roots {
+        return Err(NotifyError::tls_cert(
+            "standing alert rule requires explicit pin_spki, ca_pem_path, or use_system_roots",
+        ));
+    }
+    if intent.ca_pem_path.is_some() && intent.use_system_roots {
+        return Err(NotifyError::tls_cert(
+            "standing rule cannot combine ca_pem_path with use_system_roots",
+        ));
+    }
     if trust.trusted_ca_certs_der.is_empty() && trust.pinned_leaf_spki_sha256.is_empty() {
         return Err(NotifyError::tls_cert(
             "standing alert requires explicit non-empty TLS trust policy",
@@ -1647,9 +1743,14 @@ fn validate_trust_against_intent(
         if !is_valid_non_zero_sha256(expected_pin) {
             return Err(NotifyError::tls_cert("standing rule pin_spki is invalid"));
         }
-        if !trust.pinned_leaf_spki_sha256.contains(&expected_pin) {
+        if trust.pinned_leaf_spki_sha256.is_empty()
+            || !trust
+                .pinned_leaf_spki_sha256
+                .iter()
+                .all(|p| *p == expected_pin)
+        {
             return Err(NotifyError::tls_cert(
-                "supplied TlsTrustPolicy missing required standing-rule SPKI pin",
+                "supplied TlsTrustPolicy SPKI pins must exclusively match standing-rule pin",
             ));
         }
     }
@@ -1660,13 +1761,13 @@ fn validate_trust_against_intent(
             "supplied TlsTrustPolicy missing required CA trust anchors",
         ));
     }
-    if let (Some(ca_path), Some(expected_ca_digest)) = (&intent.ca_pem_path, intent.ca_pem_digest) {
-        let pem = read_ca_pem_checked(ca_path, Some(expected_ca_digest))?;
+    if let Some(ca_path) = &intent.ca_pem_path {
+        let pem = read_ca_pem_checked(ca_path, intent.ca_pem_digest)?;
         let pinned_policy = TlsTrustPolicy::from_pem_bundle(&pem)
             .map_err(|err| NotifyError::tls_cert(err.to_string()))?;
         if trust.trusted_ca_certs_der != pinned_policy.trusted_ca_certs_der {
             return Err(NotifyError::tls_cert(
-                "supplied TlsTrustPolicy CA anchors do not match rule ca_pem_digest commitment",
+                "supplied TlsTrustPolicy CA anchors do not match rule ca_pem_path bundle",
             ));
         }
     }
@@ -1805,6 +1906,14 @@ pub struct StandingAlertDispatchReport {
     pub deferred_remaining: usize,
 }
 
+struct DueStandingWork {
+    base_intent: StandingAlertIntent,
+    visual_attachment: Option<H3VisualAttachment>,
+    attempt: u8,
+    prev_op: Option<OperationId>,
+    owns_probe: bool,
+}
+
 #[derive(Clone, Debug)]
 struct ScheduledStandingRetry {
     base_intent: StandingAlertIntent,
@@ -1865,17 +1974,30 @@ impl StandingAlertDispatcher {
         self.retry_queue.len()
     }
 
-    /// Prunes revoked/superseded retry entries without unlocking the vault and returns `true` iff
-    /// there is at least one fresh pending intent or one retry entry whose backoff has elapsed
-    /// and whose circuit breaker is not open/probing at `now_ns`.
+    /// Returns `true` iff there is at least one authorized, non-indeterminate fresh pending intent
+    /// or due retry entry whose circuit breaker permits dispatch at `now_ns` without mutating queues
+    /// (so `dispatch_batch` still counts revoked/indeterminate entries accurately).
     pub fn has_due_work(&mut self, engine: &StandingAlertEngine, now_ns: i128) -> bool {
-        self.retry_queue
-            .retain(|entry| engine.is_intent_still_authorized(&entry.base_intent));
-        if engine.pending_count() > 0 {
+        let has_pending = engine.pending_intents.iter().any(|intent| {
+            engine.is_intent_still_authorized(intent)
+                && !engine.is_indeterminate(
+                    &intent.rule_id,
+                    intent.event_id.as_str(),
+                    intent.event_revision,
+                )
+                && (intent.is_half_open_probe || !engine.is_circuit_open(&intent.rule_id, now_ns))
+        });
+        if has_pending {
             return true;
         }
         self.retry_queue.iter().any(|entry| {
             entry.next_attempt_ns <= now_ns
+                && engine.is_intent_still_authorized(&entry.base_intent)
+                && !engine.is_indeterminate(
+                    &entry.base_intent.rule_id,
+                    entry.base_intent.event_id.as_str(),
+                    entry.base_intent.event_revision,
+                )
                 && !engine.is_circuit_open(&entry.base_intent.rule_id, now_ns)
         })
     }
@@ -1910,33 +2032,45 @@ impl StandingAlertDispatcher {
     ) -> StandingAlertDispatchReport {
         let mut report = StandingAlertDispatchReport::default();
 
-        // Purge any queued retries whose rule was revoked, disabled, or replaced via live reload.
+        // Purge any queued retries whose rule was revoked, disabled, or replaced via live reload,
+        // or whose key became permanently pinned as indeterminate.
         let before_retries = self.retry_queue.len();
         self.retry_queue
             .retain(|entry| engine.is_intent_still_authorized(&entry.base_intent));
         report.skipped_revoked = report
             .skipped_revoked
             .saturating_add(before_retries.saturating_sub(self.retry_queue.len()));
+        let before_indet = self.retry_queue.len();
+        self.retry_queue.retain(|entry| {
+            !engine.is_indeterminate(
+                &entry.base_intent.rule_id,
+                entry.base_intent.event_id.as_str(),
+                entry.base_intent.event_revision,
+            )
+        });
+        report.indeterminate = report
+            .indeterminate
+            .saturating_add(before_indet.saturating_sub(self.retry_queue.len()));
 
         let mut remaining_budget = self.max_dispatches_per_tick;
 
         // 1. Collect due pre-send retries first (FIFO among due entries), enforcing single-probe
         // half-open gating atomically so multiple retries cannot burst past an expired Open breaker.
         let mut not_yet_due = VecDeque::with_capacity(self.retry_queue.len());
-        let mut due_work: Vec<(StandingAlertIntent, Option<H3VisualAttachment>, u8, Option<OperationId>)> =
-            Vec::with_capacity(remaining_budget);
+        let mut due_work: Vec<DueStandingWork> = Vec::with_capacity(remaining_budget);
         while let Some(entry) = self.retry_queue.pop_front() {
             if remaining_budget > 0
                 && entry.next_attempt_ns <= now_ns.0
-                && engine.try_claim_retry_slot(&entry.base_intent.rule_id, now_ns.0)
+                && let Some(owns_probe) = engine.try_claim_slot(&entry.base_intent.rule_id, now_ns.0)
             {
                 remaining_budget -= 1;
-                due_work.push((
-                    entry.base_intent,
-                    entry.visual_attachment,
-                    entry.attempt,
-                    Some(entry.last_operation_id),
-                ));
+                due_work.push(DueStandingWork {
+                    base_intent: entry.base_intent,
+                    visual_attachment: entry.visual_attachment,
+                    attempt: entry.attempt,
+                    prev_op: Some(entry.last_operation_id),
+                    owns_probe,
+                });
             } else {
                 not_yet_due.push_back(entry);
             }
@@ -1944,15 +2078,19 @@ impl StandingAlertDispatcher {
         self.retry_queue = not_yet_due;
 
         // 2. Pull fresh admitted intents up to the remaining per-tick dispatch ceiling.
+        // Non-probe intents blocked by an open or probing breaker are deferred without losing FIFO.
+        let mut deferred_pending: Vec<StandingAlertIntent> = Vec::new();
         while remaining_budget > 0 {
             if is_cancelled() {
                 break;
             }
-            let Some(intent) = engine.pop_pending() else {
+            let Some(mut intent) = engine.pop_pending() else {
                 break;
             };
             if !engine.is_intent_still_authorized(&intent) {
-                engine.release_half_open_probe(&intent.rule_id);
+                if intent.is_half_open_probe {
+                    engine.release_half_open_probe(&intent.rule_id);
+                }
                 report.skipped_revoked = report.skipped_revoked.saturating_add(1);
                 continue;
             }
@@ -1961,43 +2099,73 @@ impl StandingAlertDispatcher {
                 intent.event_id.as_str(),
                 intent.event_revision,
             ) {
-                engine.release_half_open_probe(&intent.rule_id);
+                if intent.is_half_open_probe {
+                    engine.release_half_open_probe(&intent.rule_id);
+                }
                 report.indeterminate = report.indeterminate.saturating_add(1);
                 continue;
             }
+            let owns_probe = if intent.is_half_open_probe {
+                true
+            } else if let Some(claimed_probe) = engine.try_claim_slot(&intent.rule_id, now_ns.0) {
+                if claimed_probe {
+                    intent.is_half_open_probe = true;
+                }
+                claimed_probe
+            } else {
+                deferred_pending.push(intent);
+                continue;
+            };
             let visual = if intent.visual_approval.is_some() {
                 visual_provider(&intent)
             } else {
                 None
             };
             remaining_budget -= 1;
-            due_work.push((intent, visual, 0, None));
+            due_work.push(DueStandingWork {
+                base_intent: intent,
+                visual_attachment: visual,
+                attempt: 0,
+                prev_op: None,
+                owns_probe,
+            });
+        }
+        for intent in deferred_pending.into_iter().rev() {
+            let _ = engine.requeue_pending_front(intent);
         }
 
         // 3. Execute collected work sequentially under explicit timeout and cancellation probes.
-        for (base_intent, visual_attachment, attempt, prev_op) in due_work {
+        let mut requeue_fresh: Vec<(StandingAlertIntent, bool)> = Vec::new();
+        let mut requeue_retries: Vec<ScheduledStandingRetry> = Vec::new();
+        for DueStandingWork {
+            mut base_intent,
+            visual_attachment,
+            attempt,
+            prev_op,
+            mut owns_probe,
+        } in due_work
+        {
             if is_cancelled() {
                 if let Some(last_op) = prev_op {
-                    engine.release_half_open_probe(&base_intent.rule_id);
-                    if self.retry_queue.len() < MAX_RETRY_QUEUE_LEN {
-                        self.retry_queue.push_back(ScheduledStandingRetry {
-                            base_intent,
-                            visual_attachment,
-                            attempt,
-                            next_attempt_ns: now_ns.0,
-                            last_operation_id: last_op,
-                        });
+                    if owns_probe {
+                        engine.release_half_open_probe(&base_intent.rule_id);
                     }
+                    requeue_retries.push(ScheduledStandingRetry {
+                        base_intent,
+                        visual_attachment,
+                        attempt,
+                        next_attempt_ns: now_ns.0,
+                        last_operation_id: last_op,
+                    });
                 } else {
-                    let rule_id = base_intent.rule_id.clone();
-                    if !engine.requeue_pending_front(base_intent) {
-                        engine.release_half_open_probe(&rule_id);
-                    }
+                    requeue_fresh.push((base_intent, owns_probe));
                 }
                 continue;
             }
             if !engine.is_intent_still_authorized(&base_intent) {
-                engine.release_half_open_probe(&base_intent.rule_id);
+                if owns_probe {
+                    engine.release_half_open_probe(&base_intent.rule_id);
+                }
                 report.skipped_revoked = report.skipped_revoked.saturating_add(1);
                 continue;
             }
@@ -2006,12 +2174,39 @@ impl StandingAlertDispatcher {
                 base_intent.event_id.as_str(),
                 base_intent.event_revision,
             ) {
-                engine.release_half_open_probe(&base_intent.rule_id);
+                if owns_probe {
+                    engine.release_half_open_probe(&base_intent.rule_id);
+                }
                 report.indeterminate = report.indeterminate.saturating_add(1);
                 continue;
             }
+            if !owns_probe {
+                if let Some(claimed_probe) = engine.try_claim_slot(&base_intent.rule_id, now_ns.0) {
+                    if claimed_probe {
+                        owns_probe = true;
+                        if prev_op.is_none() {
+                            base_intent.is_half_open_probe = true;
+                        }
+                    }
+                } else {
+                    if let Some(last_op) = prev_op {
+                        requeue_retries.push(ScheduledStandingRetry {
+                            base_intent,
+                            visual_attachment,
+                            attempt,
+                            next_attempt_ns: now_ns.0,
+                            last_operation_id: last_op,
+                        });
+                    } else {
+                        requeue_fresh.push((base_intent, false));
+                    }
+                    continue;
+                }
+            }
             let Some(secret_store) = vault else {
-                engine.release_half_open_probe(&base_intent.rule_id);
+                if owns_probe {
+                    engine.release_half_open_probe(&base_intent.rule_id);
+                }
                 report.skipped_no_vault = report.skipped_no_vault.saturating_add(1);
                 continue;
             };
@@ -2028,12 +2223,17 @@ impl StandingAlertDispatcher {
                         StandingDeliveryOutcome::Indeterminate,
                         now_ns.0,
                     );
+                    if owns_probe {
+                        engine.release_half_open_probe(&base_intent.rule_id);
+                    }
                     report.indeterminate = report.indeterminate.saturating_add(1);
                     continue;
                 }
                 let Ok((retry_op, retry_idem)) = derive_standing_retry_ids(&base_intent, attempt)
                 else {
-                    engine.release_half_open_probe(&base_intent.rule_id);
+                    if owns_probe {
+                        engine.release_half_open_probe(&base_intent.rule_id);
+                    }
                     report.skipped_scope_error = report.skipped_scope_error.saturating_add(1);
                     continue;
                 };
@@ -2044,6 +2244,32 @@ impl StandingAlertDispatcher {
             } else {
                 base_intent.clone()
             };
+
+            if let Some(existing) = journal.operation(&dispatch_intent.operation_id) {
+                match existing.state.as_str() {
+                    "prepared" => {}
+                    "adapter_accepted" | "observed" | "verified" | "failed" | "cancelled" => {
+                        if owns_probe {
+                            engine.release_half_open_probe(&base_intent.rule_id);
+                        }
+                        continue;
+                    }
+                    _ => {
+                        engine.record_outcome(
+                            &base_intent.rule_id,
+                            base_intent.event_id.as_str(),
+                            base_intent.event_revision,
+                            StandingDeliveryOutcome::Indeterminate,
+                            now_ns.0,
+                        );
+                        if owns_probe {
+                            engine.release_half_open_probe(&base_intent.rule_id);
+                        }
+                        report.indeterminate = report.indeterminate.saturating_add(1);
+                        continue;
+                    }
+                }
+            }
 
             let Ok(trust) = load_standing_rule_trust_policy(&dispatch_intent) else {
                 engine.record_outcome(
@@ -2126,6 +2352,7 @@ impl StandingAlertDispatcher {
                             jitter_seed,
                         )
                     {
+                        base_intent.is_half_open_probe = false;
                         self.retry_queue.push_back(ScheduledStandingRetry {
                             base_intent,
                             visual_attachment,
@@ -2146,6 +2373,19 @@ impl StandingAlertDispatcher {
                     );
                     report.indeterminate = report.indeterminate.saturating_add(1);
                 }
+            }
+        }
+
+        // Requeue deferred/cancelled fresh intents and retries in reverse so FIFO order holds.
+        for (intent, owns_probe) in requeue_fresh.into_iter().rev() {
+            let rule_id = intent.rule_id.clone();
+            if !engine.requeue_pending_front(intent) && owns_probe {
+                engine.release_half_open_probe(&rule_id);
+            }
+        }
+        for retry in requeue_retries.into_iter().rev() {
+            if self.retry_queue.len() < MAX_RETRY_QUEUE_LEN {
+                self.retry_queue.push_front(retry);
             }
         }
 
@@ -2186,6 +2426,17 @@ pub fn build_standing_secret_cx(
     .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid secret ContextAuthority"))?;
     SecretAccessCx::new(authority, scope, now)
         .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid SecretAccessCx"))
+}
+
+fn dedup_rules_by_id(rules: Vec<StandingAlertRule>) -> Vec<StandingAlertRule> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rules.len());
+    for rule in rules {
+        if seen.insert(rule.rule_id.clone()) {
+            out.push(rule);
+        }
+    }
+    out
 }
 
 fn canonical_zones_cooldown_key(zone_ids: &[String]) -> String {

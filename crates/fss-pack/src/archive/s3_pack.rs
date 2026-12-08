@@ -192,12 +192,78 @@ fn is_valid_dns_label(label: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn is_numeric_or_hex_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
+fn is_valid_dns_hostname(lower: &str) -> bool {
+    if lower.is_empty()
+        || lower.len() > 253
+        || lower.starts_with('.')
+        || lower.ends_with('.')
+        || lower.contains("..")
+    {
+        return false;
+    }
+    let Some(last) = lower.rsplit('.').next() else {
+        return false;
+    };
+    !is_numeric_or_hex_label(last) && lower.split('.').all(is_valid_dns_label)
+}
+
+fn is_ipv4_like_bucket(bucket: &str) -> bool {
+    let mut parts = 0_usize;
+    for part in bucket.split('.') {
+        parts += 1;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    parts == 4
+}
+
+fn is_valid_bucket_name(bucket: &str) -> bool {
+    (3..=63).contains(&bucket.len())
+        && bucket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+        && bucket.as_bytes()[0].is_ascii_alphanumeric()
+        && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+        && !bucket.contains("..")
+        && !bucket.contains(".-")
+        && !bucket.contains("-.")
+        && !is_ipv4_like_bucket(bucket)
+}
+
+fn is_valid_port_str(port_part: &str) -> bool {
+    !port_part.is_empty()
+        && !port_part.starts_with('0')
+        && port_part.bytes().all(|b| b.is_ascii_digit())
+        && port_part.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+fn is_valid_etag(etag: &str) -> bool {
+    !etag.is_empty() && etag.len() <= 1024 && !etag.chars().any(char::is_control)
+}
+
 fn is_forbidden_ip(ip: IpAddr) -> bool {
-    ip.is_unspecified() || ip.is_multicast()
+    let normalized = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    match normalized {
+        IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+    }
 }
 
 /// Normalizes an HTTPS host input: strips `[...]` ONLY for valid IPv6 literals, rejects
-/// unspecified/multicast IPs, canonicalizes IP literals, and lowercases validated DNS hostnames.
+/// unspecified/multicast/broadcast (and IPv4-mapped equivalents) IPs, canonicalizes IP literals,
+/// and lowercases validated DNS hostnames (rejecting numeric/hex rightmost labels).
 fn normalize_https_host(raw: &str) -> Option<(String, bool)> {
     if raw.is_empty() || raw.len() > 253 {
         return None;
@@ -221,14 +287,7 @@ fn normalize_https_host(raw: &str) -> Option<(String, bool)> {
         return Some((ip.to_string(), matches!(ip, IpAddr::V6(_))));
     }
     let lower = raw.to_ascii_lowercase();
-    if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
-        return None;
-    }
-    if lower.split('.').all(is_valid_dns_label) {
-        Some((lower, false))
-    } else {
-        None
-    }
+    is_valid_dns_hostname(&lower).then_some((lower, false))
 }
 
 fn validate_region(region: &str) -> bool {
@@ -242,25 +301,32 @@ fn validate_region(region: &str) -> bool {
         && !region.contains("--")
 }
 
-fn strip_host_port(raw: &str) -> &str {
-    if let Some(after_open) = raw.strip_prefix('[')
-        && let Some((inner, rest)) = after_open.split_once(']')
-        && (rest.is_empty() || rest.starts_with(':'))
-        && inner.parse::<Ipv6Addr>().is_ok()
-    {
-        return inner;
+fn parse_plaintext_host_port(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.len() > 253 {
+        return None;
+    }
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let (inner, rest) = after_open.split_once(']')?;
+        inner.parse::<Ipv6Addr>().ok()?;
+        if rest.is_empty() {
+            return Some(inner);
+        }
+        let port_part = rest.strip_prefix(':')?;
+        return is_valid_port_str(port_part).then_some(inner);
+    }
+    if raw.contains('[') || raw.contains(']') {
+        return None;
     }
     if raw.parse::<Ipv6Addr>().is_ok() {
-        return raw;
+        return Some(raw);
     }
-    if let Some((host_part, port_part)) = raw.rsplit_once(':')
-        && !host_part.is_empty()
-        && !port_part.is_empty()
-        && port_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return host_part;
+    if let Some((host_part, port_part)) = raw.rsplit_once(':') {
+        if host_part.is_empty() || host_part.contains(':') || !is_valid_port_str(port_part) {
+            return None;
+        }
+        return Some(host_part);
     }
-    raw
+    Some(raw)
 }
 
 /// Bucket addressing style for S3/R2/B2 HTTP requests and SigV4 canonicalization.
@@ -396,12 +462,7 @@ impl ColdS3Endpoint {
             || pinned_peer
                 .is_some_and(|addr| addr.port() != port || is_forbidden_ip(addr.ip()))
             || !validate_region(region)
-            || !(3..=63).contains(&bucket.len())
-            || !bucket
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-            || !bucket.as_bytes()[0].is_ascii_alphanumeric()
-            || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+            || !is_valid_bucket_name(bucket)
             || trust_binding.algorithm() != DigestAlgorithm::Sha256
             || trust_binding.is_laboratory()
             || trust_binding.bytes() == [0_u8; 32]
@@ -464,19 +525,17 @@ impl ColdS3Endpoint {
         bucket: &str,
         endpoint_approval: ContentDigest,
     ) -> Result<Self, PackError> {
+        let Some(base_host) = parse_plaintext_host_port(host) else {
+            return Err(PackError::InvalidConfig {
+                detail: "invalid cold S3/R2/B2 host or port".to_owned(),
+            });
+        };
         if peer.port() == 0
-            || host.is_empty()
-            || host.len() > 253
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
             || !validate_region(region)
-            || !(3..=63).contains(&bucket.len())
-            || !bucket
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-            || !bucket.as_bytes()[0].is_ascii_alphanumeric()
-            || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+            || !is_valid_bucket_name(bucket)
             || endpoint_approval.algorithm() != DigestAlgorithm::Sha256
             || endpoint_approval.is_laboratory()
             || endpoint_approval.bytes() == [0_u8; 32]
@@ -503,7 +562,7 @@ impl ColdS3Endpoint {
             provider,
             transport,
             addressing_style: ColdS3AddressingStyle::PathStyle,
-            base_host: strip_host_port(host).to_owned(),
+            base_host: base_host.to_owned(),
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
@@ -647,11 +706,7 @@ impl ColdS3Endpoint {
                     });
                 }
                 let base_lower = self.base_host.to_ascii_lowercase();
-                if base_lower.starts_with('.')
-                    || base_lower.ends_with('.')
-                    || base_lower.contains("..")
-                    || !base_lower.split('.').all(is_valid_dns_label)
-                {
+                if !is_valid_dns_hostname(&base_lower) {
                     return Err(PackError::InvalidConfig {
                         detail: "base host is not a valid DNS name for virtual-hosted S3 addressing"
                             .to_owned(),
@@ -665,7 +720,7 @@ impl ColdS3Endpoint {
                 }
                 let (new_transport, new_host) = match self.transport {
                     ColdEndpointTransport::PlaintextLocal { peer } => {
-                        let new_host = format!("{}.{}", self.bucket, self.host);
+                        let new_host = format!("{}.{}", self.bucket, self.host.to_ascii_lowercase());
                         if new_host.len() > 253 {
                             return Err(PackError::InvalidConfig {
                                 detail: "virtual-hosted S3 Host header exceeds 253 bytes"
@@ -756,7 +811,9 @@ impl ColdS3Endpoint {
     #[must_use]
     pub fn sni_host(&self) -> &str {
         match &self.transport {
-            ColdEndpointTransport::PlaintextLocal { .. } => strip_host_port(&self.host),
+            ColdEndpointTransport::PlaintextLocal { .. } => {
+                parse_plaintext_host_port(&self.host).unwrap_or(self.host.as_str())
+            }
             ColdEndpointTransport::HttpsTls13 { sni_host, .. } => sni_host.as_str(),
         }
     }
@@ -1104,10 +1161,17 @@ impl S3CompatiblePackTransport {
     }
 
     /// Attaches an optional S3 Object Lock WORM retention policy signed on uploads.
-    #[must_use]
-    pub fn with_object_lock(mut self, policy: ColdObjectLockPolicy) -> Self {
+    ///
+    /// Refuses [`ColdProviderKind::CloudflareR2`], which does not support S3 Object Lock headers.
+    pub fn with_object_lock(mut self, policy: ColdObjectLockPolicy) -> Result<Self, PackError> {
+        if self.endpoint.provider() == ColdProviderKind::CloudflareR2 {
+            return Err(PackError::InvalidConfig {
+                detail: "Cloudflare R2 does not support S3 Object Lock WORM retention headers"
+                    .to_owned(),
+            });
+        }
         self.object_lock = Some(policy);
-        self
+        Ok(self)
     }
 
     /// Returns the bound [`ColdS3Endpoint`].
@@ -1245,6 +1309,12 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             ("x-amz-checksum-sha256", checksum_b64),
         ];
         if let Some(lock) = &self.object_lock {
+            if self.endpoint.provider() == ColdProviderKind::CloudflareR2 {
+                return Err(PackError::InvalidConfig {
+                    detail: "Cloudflare R2 does not support S3 Object Lock WORM retention headers"
+                        .to_owned(),
+                });
+            }
             lock.ensure_in_future(now_ns)?;
             lock.push_headers(&mut headers);
         }
@@ -1264,7 +1334,7 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             });
         }
         let etag = reply.unique_header("etag")?.to_owned();
-        if etag.is_empty() || etag.len() > 1024 {
+        if !is_valid_etag(&etag) {
             return Err(PackError::ArchiveTransport {
                 detail: "S3 PUT response missing valid ETag".to_owned(),
             });
@@ -1300,6 +1370,12 @@ impl ColdPackTransport for S3CompatiblePackTransport {
 
         let mut init_headers = vec![("x-amz-checksum-algorithm", "SHA256".to_owned())];
         if let Some(lock) = &self.object_lock {
+            if self.endpoint.provider() == ColdProviderKind::CloudflareR2 {
+                return Err(PackError::InvalidConfig {
+                    detail: "Cloudflare R2 does not support S3 Object Lock WORM retention headers"
+                        .to_owned(),
+                });
+            }
             lock.ensure_in_future(now_ns)?;
             lock.push_headers(&mut init_headers);
         }
@@ -1322,6 +1398,15 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             });
         }
         let init_fields = parse_flat_s3_xml(&init_reply.body, "InitiateMultipartUploadResult")?;
+        if init_fields
+            .get("Bucket")
+            .is_some_and(|b| b != self.endpoint.bucket())
+            || init_fields.get("Key").is_some_and(|k| k != object_key)
+        {
+            return Err(PackError::ArchiveTransport {
+                detail: "InitiateMultipartUploadResult Bucket/Key mismatch".to_owned(),
+            });
+        }
         let upload_id = init_fields
             .get("UploadId")
             .filter(|id| !id.is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control))
@@ -1365,7 +1450,7 @@ impl ColdPackTransport for S3CompatiblePackTransport {
                 }
             };
             let etag = match reply.unique_header("etag") {
-                Ok(e) if !e.is_empty() && e.len() <= 1024 => e.to_owned(),
+                Ok(e) if is_valid_etag(e) => e.to_owned(),
                 _ => {
                     self.abort_multipart_best_effort(object_key, &upload_id, now_ns);
                     return Err(PackError::ArchiveTransport {
@@ -1399,9 +1484,18 @@ impl ColdPackTransport for S3CompatiblePackTransport {
         }
         let complete_fields =
             parse_flat_s3_xml(&complete_reply.body, "CompleteMultipartUploadResult")?;
+        if complete_fields
+            .get("Bucket")
+            .is_some_and(|b| b != self.endpoint.bucket())
+            || complete_fields.get("Key").is_some_and(|k| k != object_key)
+        {
+            return Err(PackError::ArchiveTransport {
+                detail: "CompleteMultipartUploadResult Bucket/Key mismatch".to_owned(),
+            });
+        }
         let final_etag = complete_fields
             .get("ETag")
-            .filter(|e| !e.is_empty() && e.len() <= 1024)
+            .filter(|e| is_valid_etag(e))
             .ok_or_else(|| PackError::ArchiveTransport {
                 detail: "CompleteMultipartUploadResult missing valid ETag".to_owned(),
             })?
@@ -1466,6 +1560,11 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             });
         }
         let etag = reply.unique_header("etag")?.to_owned();
+        if !is_valid_etag(&etag) {
+            return Err(PackError::ArchiveTransport {
+                detail: "Range-GET response missing valid ETag".to_owned(),
+            });
+        }
         Ok(ColdRangeResponse {
             object_key: object_key.to_owned(),
             start_inclusive,
@@ -1502,6 +1601,11 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             });
         }
         let etag = reply.unique_header("etag")?.to_owned();
+        if !is_valid_etag(&etag) {
+            return Err(PackError::ArchiveTransport {
+                detail: "S3 GET response missing valid ETag".to_owned(),
+            });
+        }
         Ok(ColdGetResponse {
             object_key: object_key.to_owned(),
             etag,
@@ -1652,6 +1756,129 @@ mod tests {
         let future =
             ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
         future.ensure_in_future(TimestampNs(1_760_000_000_000_000_000))?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ipv4_mapped_broadcast_numeric_dns_bad_ports_buckets_and_r2_object_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let trust = ContentDigest::sha256(b"trust-anchor");
+        let approval = ContentDigest::sha256(b"endpoint-approval");
+
+        for bad_host in [
+            "::ffff:0.0.0.0",
+            "[::ffff:0.0.0.0]",
+            "::ffff:224.0.0.1",
+            "::ffff:255.255.255.255",
+            "255.255.255.255",
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "0X7F000001",
+            "127.0.0x1",
+            "foo.123",
+            "foo.0x1a",
+        ] {
+            assert!(
+                ColdS3Endpoint::new_https_approved(
+                    ColdProviderKind::AwsS3,
+                    None,
+                    bad_host,
+                    443,
+                    "us-east-1",
+                    "archive-bucket",
+                    trust,
+                    approval,
+                )
+                .is_err(),
+                "host `{bad_host}` must fail closed"
+            );
+        }
+
+        // Plaintext `:port` validation (must be 1..=65535 with no leading zeros).
+        let loop_peer: SocketAddr = "127.0.0.1:9000".parse()?;
+        for bad_plain_host in [
+            "localhost:0",
+            "localhost:080",
+            "localhost:65536",
+            "localhost:",
+            "[::1]:0",
+            "[::1]:09000",
+            "[::1]:99999",
+            "a:b:80",
+        ] {
+            assert!(
+                ColdS3Endpoint::new_local_approved(
+                    ColdProviderKind::LocalS3Compatible,
+                    loop_peer,
+                    bad_plain_host,
+                    "us-east-1",
+                    "archive-bucket",
+                    approval,
+                )
+                .is_err(),
+                "plaintext host `{bad_plain_host}` must fail closed"
+            );
+        }
+
+        // Plaintext VirtualHosted lowercases Host header.
+        let plain_upper = ColdS3Endpoint::new_local_approved(
+            ColdProviderKind::LocalS3Compatible,
+            loop_peer,
+            "S3.LOCAL:9000",
+            "us-east-1",
+            "archive-bucket",
+            approval,
+        )?
+        .with_addressing_style(ColdS3AddressingStyle::VirtualHosted)?;
+        assert_eq!(plain_upper.host(), "archive-bucket.s3.local:9000");
+
+        // Invalid bucket names (`..`, `.-`, `-.`, IP-formatted).
+        for bad_bucket in [
+            "bad..bucket",
+            "bad.-bucket",
+            "bad-.bucket",
+            "192.168.1.1",
+            "192.168.01.1",
+        ] {
+            assert!(
+                ColdS3Endpoint::new_https_approved(
+                    ColdProviderKind::AwsS3,
+                    None,
+                    "s3.example.com",
+                    443,
+                    "us-east-1",
+                    bad_bucket,
+                    trust,
+                    approval,
+                )
+                .is_err(),
+                "bucket `{bad_bucket}` must fail closed"
+            );
+        }
+
+        // Control chars rejected in ETag helper.
+        assert!(is_valid_etag("\"abc-123\""));
+        assert!(!is_valid_etag(""));
+        assert!(!is_valid_etag("\"bad\x00etag\""));
+        assert!(!is_valid_etag("\"bad\x0betag\""));
+        assert!(!is_valid_etag("\"bad\x7fetag\""));
+
+        // CloudflareR2 + ColdObjectLockPolicy fails closed.
+        let r2_ep = ColdS3Endpoint::new_local_approved(
+            ColdProviderKind::CloudflareR2,
+            loop_peer,
+            "127.0.0.1:9000",
+            "auto",
+            "r2-bucket",
+            approval,
+        )?;
+        let scope = SecretScope::new(AdapterFamily::ArchiveS3, "t1", "r2-bucket")?;
+        let secret = SecretBytes::from_slice(b"secret-key-material-0123456789")?;
+        let creds = ColdS3Credentials::new("AKIAEXAMPLE123", secret, None, scope)?;
+        let transport = S3CompatiblePackTransport::new(r2_ep, creds, ColdS3Limits::default())?;
+        let lock = ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
+        assert!(transport.with_object_lock(lock).is_err());
         Ok(())
     }
 }

@@ -4,7 +4,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,7 @@ pub struct DaemonSupervisor {
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) perception_event_history_refusal: Option<&'static str>,
+    pub(crate) pending_coverage_recovery: BTreeSet<SensorId>,
     pub(crate) sensors: BTreeMap<SensorId, CameraSlot>,
     pub(crate) control: Option<ControlPlaneServer>,
     pub(crate) control_shared: Option<Arc<ControlPlaneShared>>,
@@ -306,6 +307,7 @@ impl DaemonSupervisor {
             perception,
             perception_privacy_refusal: None,
             perception_event_history_refusal: None,
+            pending_coverage_recovery: BTreeSet::new(),
             sensors,
             control,
             control_shared: Some(shared),

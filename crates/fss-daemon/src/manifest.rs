@@ -809,13 +809,10 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
     }
     if let Some((_, query)) = endpoint.split_once('?') {
         for pair in query.split(['&', ';']) {
-            if let Some((key, _)) = pair.split_once('=') {
-                let raw_lower = key.trim().to_ascii_lowercase();
-                let decoded_once = percent_decode_once(&raw_lower).trim().to_ascii_lowercase();
-                let decoded_twice = percent_decode_once(&decoded_once)
-                    .trim()
-                    .to_ascii_lowercase();
-                for candidate in [&raw_lower, &decoded_once, &decoded_twice] {
+            let mut current = pair.to_owned();
+            for pass in 0..=8 {
+                if let Some((key, _)) = current.split_once('=') {
+                    let candidate = key.trim().to_ascii_lowercase();
                     if FORBIDDEN_QUERY_KEYS.contains(&candidate.as_str()) {
                         return Err(DaemonError::SecretInManifest {
                             location: location.to_owned(),
@@ -825,6 +822,14 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
                         });
                     }
                 }
+                if pass == 8 {
+                    break;
+                }
+                let next = percent_decode_once(&current);
+                if next == current {
+                    break;
+                }
+                current = next;
             }
         }
     }

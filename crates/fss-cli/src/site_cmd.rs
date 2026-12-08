@@ -1128,6 +1128,13 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
             Ok(out) => out,
             Err(error) => return Some(refusal(error.code(), &error.to_string(), None)),
         };
+        if output.len() > MAX_SITE_OUTPUT_BYTES {
+            return Some(refusal(
+                OUTPUT_ERROR,
+                "complete site result exceeds its output bound",
+                None,
+            ));
+        }
         return Some((output, ExitIdentity::SUCCESS));
     }
     if fields.contains_key("cameras") {
@@ -1174,25 +1181,30 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
                 ])
             })
             .collect();
-        return Some((
-            object(&[
-                ("schema", string(SITE_VALIDATION_SCHEMA)),
-                ("status", string("validated")),
-                ("site_id", string(&daemon.site_id)),
-                ("generation", generation.to_string()),
-                ("manifest_digest", string(&daemon_digest)),
-                ("onboarding_manifest_digest", "null".to_owned()),
-                ("daemon_manifest_digest", string(&daemon_digest)),
-                ("daemon_only_cameras", "true".to_owned()),
-                ("source_count", daemon.cameras.len().to_string()),
-                ("sources", array(&sources)),
-                ("device_contacted", "false".to_owned()),
-                ("credentials_read", "false".to_owned()),
-                ("rights_verdict_verified", "false".to_owned()),
-                ("capture_authorized", "false".to_owned()),
-            ]),
-            ExitIdentity::SUCCESS,
-        ));
+        let output = object(&[
+            ("schema", string(SITE_VALIDATION_SCHEMA)),
+            ("status", string("validated")),
+            ("site_id", string(&daemon.site_id)),
+            ("generation", generation.to_string()),
+            ("manifest_digest", string(&daemon_digest)),
+            ("onboarding_manifest_digest", "null".to_owned()),
+            ("daemon_manifest_digest", string(&daemon_digest)),
+            ("daemon_only_cameras", "true".to_owned()),
+            ("source_count", daemon.cameras.len().to_string()),
+            ("sources", array(&sources)),
+            ("device_contacted", "false".to_owned()),
+            ("credentials_read", "false".to_owned()),
+            ("rights_verdict_verified", "false".to_owned()),
+            ("capture_authorized", "false".to_owned()),
+        ]);
+        if output.len() > MAX_SITE_OUTPUT_BYTES {
+            return Some(refusal(
+                OUTPUT_ERROR,
+                "complete site result exceeds its output bound",
+                None,
+            ));
+        }
+        return Some((output, ExitIdentity::SUCCESS));
     }
     None
 }
