@@ -18,13 +18,13 @@ merely because this companion adds an integration task.
 
 | Requirement | Existing bead | Integration responsibility |
 |---|---|---|
-| FSS-089 | `fss-x4a.18.2` | Reuse exact intrinsics/lens identity; independently validate the camera image-domain chain. |
-| FSS-090 | `fss-x4a.18.3` | Reuse extrinsics contracts where applicable; 3D-to-3D alignment does not implement 2D-to-3D PnP. |
-| FSS-091 | `fss-x4a.18.4` | Propagate pose, crop, map, scale, clock, and mode invalidation through dependent forecasts. |
-| FSS-092 | `fss-x4a.18.5` | Preserve uncertainty-aware mask projection and fail-closed disclosure. |
-| FSS-097 | `fss-x4a.19.3` | Add imported-twin registration and automatic image-to-map camera localization. |
-| FSS-098 | `fss-x4a.19.4` | Supply effective class/posture/health-aware visibility and observation windows. |
-| FSS-099 | `fss-x4a.20.1` | Consume world-track and next-observation hypotheses without self-confirming identity assignments. |
+| FSS-089 | `fss-x4a.17.2` | Reuse exact intrinsics/lens identity; independently validate the camera image-domain chain. |
+| FSS-090 | `fss-x4a.17.3` | Reuse extrinsics contracts where applicable; 3D-to-3D alignment does not implement 2D-to-3D PnP. |
+| FSS-091 | `fss-x4a.17.4` | Propagate pose, crop, map, scale, clock, and mode invalidation through dependent forecasts. |
+| FSS-092 | `fss-x4a.17.5` | Preserve uncertainty-aware mask projection and fail-closed disclosure. |
+| FSS-097 | `fss-x4a.18.3` | Add imported-twin registration and automatic image-to-map camera localization. |
+| FSS-098 | `fss-x4a.18.4` | Supply effective class/posture/health-aware visibility and observation windows. |
+| FSS-099 | `fss-x4a.19.1` | Consume world-track and next-observation hypotheses without self-confirming identity assignments. |
 
 WP-090 supplies detections/tracks; WP-110 supplies timing and calibration; WP-120
 owns the twin; WP-130 owns association; WP-170 supplies derived graph/search

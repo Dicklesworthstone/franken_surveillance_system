@@ -18,7 +18,7 @@
     {
      "name": "fss-core",
      "unsafe": "forbid",
-     "status": "skeleton"
+     "status": "implemented"
     },
     {
      "name": "fss-types",
@@ -519,7 +519,7 @@
     {
      "name": "fss-cli",
      "unsafe": "forbid",
-     "status": "skeleton"
+     "status": "implemented"
     },
     {
      "name": "fss-mcp",

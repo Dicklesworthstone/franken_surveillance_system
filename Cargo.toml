@@ -14,6 +14,7 @@ exclude = [
   "experiments/unifi_tls_pure_lab",
   "experiments/unifi_tls_scoped_entropy_lab",
   "experiments/unifi_tls_v1_lab",
+  "standalone/fss-graph-integer",
 ]
 
 [workspace.package]

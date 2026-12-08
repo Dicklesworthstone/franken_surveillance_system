@@ -813,29 +813,33 @@ class TestSchemaConstitution(unittest.TestCase):
 
         # Identity and explicit set of expected declared-only schemas
         expected_declared_only = {
-            "fss.adapter_compatibility_certificate.v1",
-            "fss.calibration_certificate.v1",
-            "fss.cancellation_drain_certificate.v1",
             "fss.capabilities.v1",
             "fss.doctor.v1",
-            "fss.evidence_bundle.v1",
             "fss.license_inventory.v1",
-            "fss.model_execution_receipt.v1",
             "fss.model_manifest.v1",
-            "fss.model_package_manifest.v1",
             "fss.qualification_root.v2",
-            "fss.release_build_receipt.v1",
-            "fss.release_qualification_receipt.v1",
-            "fss.release_stage_verification.v1",
-            "fss.source_manifest.v1",
             "fss.status.v1",
-            "fss.transfer_manifest.v1",
-            "fss.transfer_receipt.v1",
         }
         actual_declared_only = {s["name"] for s in result["schemas"] if s["status"] == "declared"}
         self.assertTrue(expected_declared_only.issubset(actual_declared_only))
         actual_implemented = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
-        self.assertTrue({"fss.decision_card.v1", "fss.evidence_anchor.v1"}.issubset(actual_implemented))
+        expected_implemented = {
+            "fss.adapter_compatibility_certificate.v1",
+            "fss.calibration_certificate.v1",
+            "fss.cancellation_drain_certificate.v1",
+            "fss.decision_card.v1",
+            "fss.evidence_anchor.v1",
+            "fss.evidence_bundle.v1",
+            "fss.model_execution_receipt.v1",
+            "fss.model_package_manifest.v1",
+            "fss.release_build_receipt.v1",
+            "fss.release_qualification_receipt.v1",
+            "fss.release_stage_verification.v1",
+            "fss.source_manifest.v1",
+            "fss.transfer_manifest.v1",
+            "fss.transfer_receipt.v1",
+        }
+        self.assertTrue(expected_implemented.issubset(actual_implemented))
 
         # Reconciled canonical-digest domains and continuation cursor: zero unregistered drift
         unreg_findings = [f for f in validator.findings if f.code == schema_validate.CODE_UNREGISTERED_IMPLEMENTED_SCHEMA]
@@ -939,8 +943,12 @@ class TestSchemaConstitution(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1485 distinct digest-only domains.
-        self.assertEqual(result["digestDomainCount"], 1485)
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1505 distinct digest-only domains
+        # (1484 prior rows - 4 tombstoned duplicates owned by SCHEMAS.md
+        # [detector_calibration.v1, native_h3_receipt.v1..v3] + 22 newly registered native daemon
+        # notification, hold-release, sender-clock, and effect-journal custody domains
+        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains).
+        self.assertEqual(result["digestDomainCount"], 1505)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1227,7 +1235,7 @@ class TestSchemaConstitution(unittest.TestCase):
     def test_unowned_implemented_schema_claim_fails_closed(self) -> None:
         validator = schema_validate.Validator()
         claimed = {
-            "fss.evidence_bundle.v1": "implemented"  # declared-only; has no Rust owner in fss-core
+            "fss.qualification_root.v2": "implemented"  # declared-only; has no Rust owner in fss-core
         }
         result = schema_validate.validate_schema_constitution(
             repo_root=ROOT,
@@ -1564,8 +1572,12 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1485 distinct digest-only domains.
-        self.assertEqual(result["digestDomainCount"], 1485)
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1505 distinct digest-only domains
+        # (1484 prior rows - 4 tombstoned duplicates owned by SCHEMAS.md
+        # [detector_calibration.v1, native_h3_receipt.v1..v3] + 22 newly registered native daemon
+        # notification, hold-release, sender-clock, and effect-journal custody domains
+        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains).
+        self.assertEqual(result["digestDomainCount"], 1505)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)
@@ -1592,8 +1604,13 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # fss.evidence_delta_batch.v1 (owner EvidenceDeltaBatch): typed SCHEMA constants
         # landed 2026-10-10 (fss-x4a.30.51/30.18 realization, camera-ingest lane).
         # 53 = 52 + fss.experiment_receipt.v1 (owner ExperimentReceipt, FSS-196/fss-x4a.26.16).
-        # Current named Rust owners after reconciling the complete schema inventory.
-        self.assertEqual(result["implementedCount"], 60)  # Includes typed EvidenceAnchor and DecisionCard owners.
+        # Current named Rust owners after reconciling the complete schema inventory
+        # (includes realized fss-core typed V1 structs such as CalibrationCertificateV1,
+        # ModelExecutionReceiptV1, ModelPackageManifestV1, CancellationDrainCertificateV1,
+        # TransferManifestV1, TransferReceiptV1, EvidenceBundleV1,
+        # AdapterCompatibilityCertificateV1, ReleaseQualificationReceiptV1,
+        # SourceManifestV1, ReleaseStageVerificationV1, and ReleaseBuildReceiptV1).
+        self.assertEqual(result["implementedCount"], 74)
 
         unreg_findings = [
             f for f in validator.findings

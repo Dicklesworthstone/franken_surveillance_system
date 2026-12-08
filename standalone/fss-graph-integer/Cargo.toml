@@ -9,5 +9,8 @@ repository = "https://github.com/Dicklesworthstone/franken_surveillance_system"
 
 [dependencies]
 
+[lints.rust]
+unsafe_code = "forbid"
+
 # Keep this crate independent of the parent FSS workspace and lockfile.
 [workspace]
