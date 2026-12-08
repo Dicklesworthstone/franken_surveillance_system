@@ -30,10 +30,10 @@ impl EventFixture {
             "pack_target_bytes":65536,"scrub_budget_bytes_per_tick":1048576,
             "cameras":[
               {"sensor_id":"sensor:a","adapter":"synthetic","endpoint":"synthetic://a",
-               "secret_id":"secret:a","priority_tier":"standard","zone_id":"driveway",
+               "secret_id":"secret:cam:a","priority_tier":"standard","zone_id":"driveway",
                "dimensions":[128,96],"failure_domains":["power:a"],"gop_frames":2},
               {"sensor_id":"sensor:b","adapter":"synthetic","endpoint":"synthetic://b",
-               "secret_id":"secret:b","priority_tier":"standard","zone_id":"driveway",
+               "secret_id":"secret:cam:b","priority_tier":"standard","zone_id":"driveway",
                "dimensions":[128,96],"failure_domains":["power:b"],"gop_frames":2}
             ]
         }"#)?;

@@ -3,14 +3,38 @@
 //!
 //! Semantic plane: "authority".
 
-use fss_core::{EventHypothesis, EventId};
-use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fss_core::{
+    CanonicalEncoder, ContentDigest, DeltaPriority, EventHypothesis, EventId, EventKind,
+    MeaningfulDeltaClass, TimestampNs,
+};
+use fss_reference::ingest::model_pool::StageDecision;
+use fss_reference::notify::{DnsResolver, H3VisualAttachment, SystemDnsResolver};
+use fss_reference::{
+    DurableEffectJournal, ReferencePolicyAction, committed_reference_policy_action,
+};
 use fss_runtime::effect_journal::EffectPersistenceError;
+use fss_vault::{
+    EntropySource, LocalEncryptedVault, MAX_SECRET_BYTES, OsEntropy, SecretBytes, SecretError,
+    SecretStore,
+};
 
 use crate::error::DaemonError;
 use crate::notification_outbox::{NotificationCandidate, NotificationOutboxReport};
+use crate::perception::PerceptionTickOutcome;
+use crate::sensor::CameraFrame;
+use crate::standing_alerts::{
+    AlertPolicyBasis, StandingAlertDispatchReport, StandingAlertDispatcher, StandingAlertIntent,
+    StandingDeliveryOutcome,
+};
 use crate::storage::StorageCommitReceipt;
-use crate::supervisor::DaemonSupervisor;
+use crate::supervisor::{DaemonShutdownReport, DaemonSupervisor};
 use crate::telemetry::escape_json;
 
 #[cfg(test)]
@@ -93,14 +117,270 @@ impl DaemonSupervisor {
     }
 
     /// Records the delivery outcome (`Delivered`, `Indeterminate`, or `FailedBeforeSend`) for a
-    /// standing alert rule, updating its circuit breaker while keeping `Indeterminate` dedup keys.
+    /// standing alert `(rule_id, event_id, revision)`, updating its circuit breaker while pinning
+    /// `Indeterminate` keys permanently in the non-evictable set.
     pub fn record_standing_alert_outcome(
         &mut self,
         rule_id: &str,
-        outcome: crate::standing_alerts::StandingDeliveryOutcome,
+        event_id: &str,
+        revision: u64,
+        outcome: StandingDeliveryOutcome,
     ) {
         self.standing_alerts
-            .record_outcome(rule_id, outcome, self.last_now_ns);
+            .record_outcome(rule_id, event_id, revision, outcome, self.last_now_ns);
+    }
+
+    /// Executes one bounded standing-alert dispatch step (`<= MAX_DISPATCHES_PER_TICK`) using
+    /// `dispatcher` and `journal`, recording secret-free diagnostics on delivery, indeterminate
+    /// outcome, or fail-closed vault absence (`RC-06`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_standing_alerts_step(
+        &mut self,
+        dispatcher: &mut StandingAlertDispatcher,
+        journal: &mut DurableEffectJournal,
+        vault: Option<&dyn SecretStore>,
+        dns: &dyn DnsResolver,
+        entropy: &mut dyn EntropySource,
+        now_ns: TimestampNs,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+        visual_provider: impl FnMut(&StandingAlertIntent) -> Option<H3VisualAttachment>,
+    ) -> StandingAlertDispatchReport {
+        let report = dispatcher.dispatch_batch(
+            &mut self.standing_alerts,
+            journal,
+            vault,
+            dns,
+            entropy,
+            now_ns,
+            is_cancelled,
+            visual_provider,
+        );
+        if (report.delivered > 0
+            || report.indeterminate > 0
+            || report.skipped_no_vault > 0
+            || report.skipped_trust_error > 0
+            || report.skipped_revoked > 0)
+            && let Ok(head) = self.storage.head_snapshot()
+        {
+            let summary = format!(
+                "standing_alerts_step attempted={} delivered={} failed_pre_send={} retries={} indeterminate={} skipped_revoked={} skipped_no_vault={} skipped_trust={}",
+                report.attempted,
+                report.delivered,
+                report.failed_before_send,
+                report.retry_scheduled,
+                report.indeterminate,
+                report.skipped_revoked,
+                report.skipped_no_vault,
+                report.skipped_trust_error,
+            );
+            let priority = if report.indeterminate > 0 || report.skipped_no_vault > 0 {
+                DeltaPriority::High
+            } else {
+                DeltaPriority::Normal
+            };
+            self.broadcast_delta(
+                head.commit_sequence,
+                ContentDigest::sha256(summary.as_bytes()),
+                MeaningfulDeltaClass::MaterialState,
+                priority,
+                summary,
+            );
+        }
+        report
+    }
+
+    /// Runs the supervision loop until stopped while automatically draining and dispatching
+    /// admitted bounded standing alerts after each tick (`RC-06`).
+    ///
+    /// When enabled non-revoked `alert_rules` exist without an unlocked vault (`vault_dir` and
+    /// `passphrase_file`), intents are skipped fail-closed with explicit non-secret diagnostics;
+    /// unsigned webhooks are never transmitted.
+    pub fn run_until_stopped_with_standing_alerts(
+        mut self,
+        max_ticks: Option<u64>,
+        tick_interval: Duration,
+        root_dir: &Path,
+        vault_dir: Option<&Path>,
+        passphrase_file: Option<&Path>,
+    ) -> Result<DaemonShutdownReport, DaemonError> {
+        let mut dispatcher = StandingAlertDispatcher::default();
+        let mut journal: Option<DurableEffectJournal> = None;
+        let has_active_rules = self
+            .standing_alerts
+            .rules()
+            .iter()
+            .any(|rule| rule.enabled && !rule.revoked);
+        let vault_configured = vault_dir.is_some() && passphrase_file.is_some();
+        if has_active_rules
+            && !vault_configured
+            && let Ok(head) = self.storage.head_snapshot()
+        {
+            let summary = format!(
+                "standing_alerts_vault_unconfigured active_rules={} action=fail_closed_skip",
+                self.standing_alerts
+                    .rules()
+                    .iter()
+                    .filter(|r| r.enabled && !r.revoked)
+                    .count()
+            );
+            self.broadcast_delta(
+                head.commit_sequence,
+                ContentDigest::sha256(summary.as_bytes()),
+                MeaningfulDeltaClass::MaterialState,
+                DeltaPriority::High,
+                summary,
+            );
+        }
+
+        let never_cancelled = AtomicBool::new(false);
+        let mut entropy = OsEntropy::new();
+        let run_result = loop {
+            if self.is_shutdown_requested() || max_ticks.is_some_and(|lim| self.tick_count >= lim) {
+                break Ok(());
+            }
+            let now_ns = current_wall_ns().max(self.last_now_ns.saturating_add(1_000_000));
+            match self.step_tick(now_ns) {
+                Ok(_) => {}
+                Err(DaemonError::ShutdownRequested) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+
+            if dispatcher.has_due_work(&self.standing_alerts, now_ns) {
+                let shutdown_shared = self.control_shared.clone();
+                let is_cancelled = || {
+                    shutdown_shared
+                        .as_ref()
+                        .is_some_and(|shared| shared.is_shutdown_requested())
+                };
+                if journal.is_none() {
+                    match StandingAlertDispatcher::open_journal(root_dir) {
+                        Ok(opened) => journal = Some(opened),
+                        Err(err) => {
+                            if let Ok(head) = self.storage.head_snapshot() {
+                                let msg = format!(
+                                    "standing_alert_journal_unavailable error_id={} pending={}",
+                                    err.error_id(),
+                                    self.standing_alerts.pending_count(),
+                                );
+                                self.broadcast_delta(
+                                    head.commit_sequence,
+                                    ContentDigest::sha256(msg.as_bytes()),
+                                    MeaningfulDeltaClass::MaterialState,
+                                    DeltaPriority::High,
+                                    msg,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(ref mut effect_journal) = journal {
+                    match (vault_dir, passphrase_file) {
+                        (Some(vdir), Some(pfile)) => {
+                            match read_standing_passphrase_0600(pfile).and_then(|pass| {
+                                let mut opened = LocalEncryptedVault::open(vdir);
+                                opened.unlock(&pass)?;
+                                Ok(opened)
+                            }) {
+                                Ok(mut unlocked_vault) => {
+                                    let _ = self.dispatch_standing_alerts_step(
+                                        &mut dispatcher,
+                                        effect_journal,
+                                        Some(&unlocked_vault),
+                                        &SystemDnsResolver,
+                                        &mut entropy,
+                                        TimestampNs(now_ns),
+                                        &is_cancelled,
+                                        |_| None,
+                                    );
+                                    unlocked_vault.lock();
+                                }
+                                Err(err) => {
+                                    let _ = self.dispatch_standing_alerts_step(
+                                        &mut dispatcher,
+                                        effect_journal,
+                                        None,
+                                        &SystemDnsResolver,
+                                        &mut entropy,
+                                        TimestampNs(now_ns),
+                                        &is_cancelled,
+                                        |_| None,
+                                    );
+                                    if let Ok(head) = self.storage.head_snapshot() {
+                                        let msg = format!(
+                                            "standing_alert_vault_unlock_failed error_id={}",
+                                            err.error_id()
+                                        );
+                                        self.broadcast_delta(
+                                            head.commit_sequence,
+                                            ContentDigest::sha256(msg.as_bytes()),
+                                            MeaningfulDeltaClass::MaterialState,
+                                            DeltaPriority::High,
+                                            msg,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = self.dispatch_standing_alerts_step(
+                                &mut dispatcher,
+                                effect_journal,
+                                None,
+                                &SystemDnsResolver,
+                                &mut entropy,
+                                TimestampNs(now_ns),
+                                &is_cancelled,
+                                |_| None,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if self.is_shutdown_requested() || max_ticks.is_some_and(|lim| self.tick_count >= lim) {
+                break Ok(());
+            }
+            if !tick_interval.is_zero() {
+                let slice = Duration::from_millis(10);
+                if let Some(shared) = &self.control_shared {
+                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_cooperative_flag(
+                        shared.shutdown_flag(),
+                        tick_interval,
+                        slice,
+                    );
+                } else {
+                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_cooperative_flag(
+                        &never_cancelled,
+                        tick_interval,
+                        slice,
+                    );
+                }
+            }
+        };
+        drop(journal);
+        let shutdown_result = self.shutdown_graceful();
+        match (run_result, shutdown_result) {
+            (Ok(()), result) => result,
+            (Err(run), Ok(report)) => {
+                if report
+                    .control_disposition
+                    .cancelled_before_execution
+                    .is_empty()
+                    && report.control_disposition.indeterminate.is_empty()
+                {
+                    Err(run)
+                } else {
+                    Err(DaemonError::RunWithControlDisposition {
+                        run: Box::new(run),
+                        shutdown: Box::new(report),
+                    })
+                }
+            }
+            (Err(run), Err(shutdown)) => Err(DaemonError::RunAndShutdown {
+                run: Box::new(run),
+                shutdown: Box::new(shutdown),
+            }),
+        }
     }
 
     /// Inspects retained notification references while this supervisor owns their custody.
@@ -139,9 +419,112 @@ impl DaemonSupervisor {
         }
     }
 
-    /// Called only after canonical publication returns the exact event commit receipt.
-    /// A second custody failure must not retract or misreport that successful publication.
-    pub(crate) fn observe_committed_notification(
+    /// Evaluates opt-in single-sensor standing alert rules (`OperatorStandingSingleSensorRule`)
+    /// for freshly screened single-camera detections when no cross-camera corroboration decision
+    /// fired in the epoch (`RC-06`).
+    ///
+    /// Canonical `EventState::Corroborated` is NEVER fabricated or upgraded here; every derived
+    /// single-sensor hypothesis uses `EventState::Witnessed` with a single sensor failure domain,
+    /// ensuring outbound alerts carry `"corroboration":"none_single_sensor"` and the mandatory
+    /// `[UNCORROBORATED · 1 camera] ` prefix.
+    pub(crate) fn evaluate_single_sensor_standing_alerts(
+        &mut self,
+        perception_batch: &[Arc<CameraFrame>],
+        outcome: &PerceptionTickOutcome,
+    ) -> Result<(), DaemonError> {
+        let has_single_sensor_rule = self.standing_alerts.rules().iter().any(|rule| {
+            rule.enabled
+                && !rule.revoked
+                && !self
+                    .standing_alerts
+                    .is_commitment_revoked(rule.commitment_digest())
+                && rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule
+        });
+        if !has_single_sensor_rule {
+            return Ok(());
+        }
+        let mut committed_sensors: std::collections::BTreeSet<&str> =
+            std::collections::BTreeSet::new();
+        for decision in &outcome.decisions {
+            if decision.outcome.event().is_some() {
+                for cr in &decision.clock_receipts {
+                    committed_sensors.insert(cr.sensor_id.as_str());
+                }
+            }
+        }
+        let head = self.storage.head_snapshot()?;
+        for frame_receipt in &outcome.batch_receipt.frames {
+            if committed_sensors.contains(frame_receipt.sensor_id.as_str()) {
+                continue;
+            }
+            let Some(frame) = perception_batch.iter().find(|f| {
+                f.sensor_id == frame_receipt.sensor_id
+                    && f.sequence == frame_receipt.frame_sequence
+            }) else {
+                continue;
+            };
+            let frame_visible_count = outcome
+                .visible_detections_by_frame
+                .get(&(frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence))
+                .copied()
+                .unwrap_or(0);
+            let (kind, zone_id) =
+                if !frame_receipt.detections.is_empty() && frame_visible_count > 0 {
+                    (EventKind::UnknownPresence, frame.zone_id.clone())
+                } else if frame_receipt.stage_decision == StageDecision::MotionTriggered
+                    && outcome.privacy_receipts.is_empty()
+                    && let Some(hint) = frame.synthetic_detections.first()
+                {
+                    let mapped_kind = match hint.class_label.as_str() {
+                        "perimeter_breach" => EventKind::PerimeterBreach,
+                        "covert_approach" => EventKind::CovertApproach,
+                        "sensor_tamper" => EventKind::SensorTamper,
+                        _ => EventKind::UnknownPresence,
+                    };
+                    let z = hint
+                        .zone_id
+                        .clone()
+                        .unwrap_or_else(|| frame.zone_id.clone());
+                    (mapped_kind, z)
+                } else {
+                    continue;
+                };
+
+            let mut id_enc = CanonicalEncoder::new();
+            id_enc.text("single_sensor_witness");
+            id_enc.text(frame.sensor_id.as_str());
+            id_enc.u64(frame.stream_generation);
+            id_enc.u64(frame.sequence);
+            id_enc.digest(frame.source_digest);
+            id_enc.digest(frame_receipt.receipt_digest);
+            id_enc.digest(outcome.receipt_digest);
+            id_enc.i128(frame.host_receive_ns);
+            id_enc.text(kind.as_str());
+            id_enc.text(&zone_id);
+            let witness_digest = ContentDigest::sha256(&id_enc.finish());
+            let id_digest = witness_digest.to_text();
+            let id_hex = id_digest.strip_prefix("sha256:").unwrap_or(&id_digest);
+            let id_short = &id_hex[..id_hex.len().min(24)];
+            let Ok(event_id) = EventId::parse(format!("evt:single:{id_short}")) else {
+                continue;
+            };
+            let _ = self
+                .standing_alerts
+                .evaluate_single_sensor_witness_and_enqueue(
+                    &event_id,
+                    kind,
+                    &[zone_id],
+                    head.state_root,
+                    witness_digest,
+                    self.last_now_ns,
+                );
+        }
+        Ok(())
+    }
+
+    /// Evaluates standing live alert rules strictly on newly committed, first-announced revisions
+    /// (`receipt.commit_sequence > published_before && first_announcement`), never on restart replays.
+    pub(crate) fn evaluate_standing_alerts_for_commit(
         &mut self,
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
@@ -154,6 +537,15 @@ impl DaemonSupervisor {
                 self.last_now_ns,
             );
         }
+    }
+
+    /// Called only after canonical publication returns the exact event commit receipt.
+    /// A second custody failure must not retract or misreport that successful publication.
+    pub(crate) fn observe_committed_notification(
+        &mut self,
+        event: &EventHypothesis,
+        receipt: &StorageCommitReceipt,
+    ) {
         let Some(outbox) = self.notification_outbox.as_mut() else {
             let error = unavailable_error(self.notification_outbox_open_error.as_ref());
             self.record_notification_refusal(&error);
@@ -281,4 +673,75 @@ fn unavailable_error(error: Option<&EffectPersistenceError>) -> DaemonError {
     DaemonError::NotificationHistory(error.cloned().unwrap_or(
         EffectPersistenceError::InvalidHistory("notification outbox owner is unavailable"),
     ))
+}
+
+fn current_wall_ns() -> i128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+}
+
+fn read_standing_passphrase_0600(path: &Path) -> Result<SecretBytes, DaemonError> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| DaemonError::io("stat_vault_passphrase_file", err))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+            detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
+        }));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file must have owner-only 0600 permissions".to_owned(),
+            }));
+        }
+    }
+    if meta.len() > MAX_SECRET_BYTES as u64 {
+        return Err(DaemonError::Vault(SecretError::InvalidInput {
+            detail: "vault passphrase file exceeds maximum allowed secret size".to_owned(),
+        }));
+    }
+    let file = crate::standing_alerts::open_regular_nofollow(path)
+        .map_err(|err| DaemonError::io("open_vault_passphrase_file", err))?;
+    let opened = file
+        .metadata()
+        .map_err(|err| DaemonError::io("stat_opened_vault_passphrase_file", err))?;
+    if !opened.file_type().is_file() {
+        return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+            detail: "vault passphrase file must be a regular non-symlink file".to_owned(),
+        }));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file identity changed during open".to_owned(),
+            }));
+        }
+        if (opened.permissions().mode() & 0o077) != 0 {
+            return Err(DaemonError::Vault(SecretError::InsecurePermissions {
+                detail: "vault passphrase file must have owner-only 0600 permissions".to_owned(),
+            }));
+        }
+    }
+    let mut buf = Vec::new();
+    if let Err(err) = file
+        .take((MAX_SECRET_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+    {
+        buf.fill(0);
+        return Err(DaemonError::io("read_vault_passphrase_file", err));
+    }
+    if buf.ends_with(b"\r\n") {
+        buf.truncate(buf.len().saturating_sub(2));
+    } else if buf.ends_with(b"\n") {
+        buf.truncate(buf.len().saturating_sub(1));
+    }
+    if buf.is_empty() || buf.len() > MAX_SECRET_BYTES {
+        buf.fill(0);
+    }
+    Ok(SecretBytes::new(buf)?)
 }

@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 //! `fss quickstart <rtsp-url> [options]` — 1-command onboarding wizard generating a validated
 //! unified `fss.site_manifest.v2` manifest, digest-pinned `.fmpk` detector entry, optional
-//! operator-approved standing alert rule (including opt-in single-camera homeowner mode),
-//! optional bounded TCP reachability probe, and hardened `systemd` / `launchd` unit files.
+//! operator-approved standing alert rule (including opt-in single-camera homeowner mode and
+//! `ntfy://` shorthand), optional mode-`0600` secret import into `<root>/vault`, optional
+//! SSRF-hardened bounded TCP reachability probe, and escaped hardened `systemd` / `launchd` units.
 //!
 //! Semantic plane: `"authority"`.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::Read;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher, validate_id};
@@ -21,10 +23,17 @@ use fss_daemon::standing_alerts::{
     SINGLE_SENSOR_ALERT_PREFIX, StandingAlertRule,
 };
 use fss_daemon::{SITE_MANIFEST_V2_SCHEMA, SiteManifest, escape_json};
-use fss_vault::SecretId;
+use fss_reference::notify::webhook::ValidatedHttpsUrl;
+use fss_reference::notify::x509::MAX_PEM_BUNDLE_BYTES;
+use fss_vault::{
+    AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
+    LocalEncryptedVault, MAX_SECRET_BYTES, SecretBytes, SecretId, SecretScope, SecretStore,
+};
 
 use crate::error::ExitIdentity;
+use crate::redact::redact_argument;
 use crate::token::ArgToken;
+use crate::vault_cmd::build_secret_cx;
 
 /// JSON response schema for `fss quickstart --json`.
 pub const QUICKSTART_RESPONSE_SCHEMA: &str = "fss.quickstart.v1";
@@ -38,20 +47,56 @@ const DEFAULT_SECRET_ID: &str = "secret:webhook:home";
 const DEFAULT_RULE_ID: &str = "rule:home:primary";
 const DEFAULT_MODEL_CANDIDATE: &str = "models/yolox_nano.fmpk";
 const PROBE_TIMEOUT_MS: u64 = 1_500;
+const MAX_PROBE_ADDRESSES: usize = 4;
+const MAX_MODEL_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+const MIN_OPTICAL_HEALTH_DIM: u32 = 64;
+const MAX_CAMERA_DIMENSION: u32 = 4_096;
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const FORBIDDEN_SECRET_FLAGS: &[&str] = &[
     "--password",
     "--passphrase",
+    "--pass",
     "--secret",
     "--token",
     "--api-key",
+    "--apikey",
     "--hmac-key",
+    "--bearer",
+    "--auth",
+    "--authorization",
+    "--key",
+    "-p",
+    "-s",
+    "-t",
+    "-k",
+];
+
+const VALUE_TAKING_FLAGS: &[&str] = &[
+    "--root",
+    "--site",
+    "--site-id",
+    "--camera-id",
+    "--zone",
+    "--dimensions",
+    "--notify",
+    "--webhook",
+    "--target-id",
+    "--secret-id",
+    "--camera-secret-id",
+    "--notify-secret-file",
+    "--camera-secret-file",
+    "--vault-passphrase-file",
+    "--pin-spki",
+    "--ca-pem",
+    "--model",
 ];
 
 /// Validated arguments for `fss quickstart`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuickstartArgs {
-    /// Raw non-secret camera stream URL (`rtsp://...`, `rtsps://...`, or `http://...` MJPEG).
+    /// Raw non-secret camera stream URL (`rtsp://...` or `http://...` MJPEG/ONVIF).
     pub camera_url: String,
     /// Deployment root directory where `site.json` and optional unit files are written.
     pub root: PathBuf,
@@ -61,31 +106,43 @@ pub struct QuickstartArgs {
     pub camera_id: String,
     /// Primary logical zone identifier.
     pub zone_id: String,
-    /// Optional `https://` webhook URL for standing live alert rule generation.
+    /// Optional explicit decoded camera dimensions `[width, height]` (`--dimensions WxH`).
+    pub dimensions: Option<[u32; 2]>,
+    /// Optional `https://` or `ntfy://` webhook URL for standing live alert rule generation.
     pub notify_url: Option<String>,
-    /// Target identifier matching vault scope for `--notify`.
+    /// Target identifier matching vault scope for `--notify`/`--webhook`.
     pub target_id: String,
-    /// Vault secret handle for `--notify` webhook HMAC signing.
+    /// Vault secret handle for `--notify`/`--webhook` HMAC signing.
     pub secret_id: String,
     /// Optional camera credential vault secret handle.
     pub camera_secret_id: Option<String>,
-    /// Optional TLS leaf SPKI SHA-256 pin for `--notify`.
+    /// Optional mode-`0600` non-symlink file holding the webhook HMAC secret to store in `<root>/vault`.
+    pub notify_secret_file: Option<PathBuf>,
+    /// Optional mode-`0600` non-symlink file holding the camera credential to store in `<root>/vault`.
+    pub camera_secret_file: Option<PathBuf>,
+    /// Optional mode-`0600` non-symlink file holding the vault passphrase when importing secrets.
+    pub vault_passphrase_file: Option<PathBuf>,
+    /// Optional TLS leaf SPKI SHA-256 pin for `--notify`/`--webhook`.
     pub pin_spki: Option<String>,
-    /// Optional CA PEM file path for `--notify`.
+    /// Optional CA PEM file path for `--notify`/`--webhook`.
     pub ca_pem: Option<PathBuf>,
+    /// Explicit opt-in to verify webhook TLS certificates using host OS system root CAs.
+    pub system_roots: bool,
     /// Opt-in single-camera standing alert policy (`OperatorStandingSingleSensorRule`).
     pub single_camera_alerts: bool,
     /// Explicit `.fmpk` detector package path (auto-detects `./models/yolox_nano.fmpk` if omitted).
     pub model_path: Option<PathBuf>,
     /// Disable automatic detection of `./models/yolox_nano.fmpk`.
     pub no_model: bool,
-    /// Perform a bounded TCP reachability probe (`1.5s` timeout) to the camera host:port.
+    /// Perform a bounded SSRF-restricted TCP reachability probe (`1.5s` overall deadline).
     pub probe: bool,
+    /// Explicitly permit loopback (`127.0.0.0/8`, `::1`) addresses during `--probe`.
+    pub allow_loopback: bool,
     /// Render a hardened non-root systemd unit file (`<root>/fss-daemon.service`).
     pub render_systemd: bool,
     /// Render a hardened non-root launchd plist (`<root>/com.fss.daemon.plist`).
     pub render_launchd: bool,
-    /// Allow overwriting an existing `<root>/site.json`.
+    /// Allow overwriting an existing `<root>/site.json` (never follows symlinks).
     pub force: bool,
     /// Emit machine-readable JSON output.
     pub json: bool,
@@ -100,68 +157,163 @@ pub const fn quickstart_help_text() -> &'static str {
 USAGE:\n  \
   fss quickstart <rtsp://host[:port]/path> [OPTIONS]\n\n\
 OPTIONS:\n  \
-  --root <dir>                Deployment root directory (default: ./fss-home)\n  \
-  --site <id>                 Site identifier (default: site:home)\n  \
-  --camera-id <id>            Camera/source identifier (default: source:front-door)\n  \
-  --zone <id>                 Primary zone identifier (default: zone:entry)\n  \
-  --camera-secret-id <id>     Optional fss-vault secret handle for camera RTSP auth\n  \
-  --notify <https-url>        Configure a signed HTTPS standing alert webhook rule\n  \
-  --target-id <id>            Webhook target identifier (default: hook:home)\n  \
-  --secret-id <id>            Vault secret handle for webhook HMAC (default: secret:webhook:home)\n  \
-  --pin-spki <sha256:...>     Optional TLS leaf SPKI pin for the webhook\n  \
-  --ca-pem <file>             Optional explicit PEM CA bundle for the webhook\n  \
-  --single-camera-alerts      Opt into OperatorStandingSingleSensorRule for 1-camera homes\n                              \
-                              (EventState::Corroborated stays >=2 sensors; alerts carry\n                              \
-                              '[UNCORROBORATED · 1 camera]' and corroboration=none_single_sensor)\n  \
-  --model <file.fmpk>         Digest-pin a local .fmpk detector (auto-detects models/yolox_nano.fmpk)\n  \
-  --no-model                  Skip auto-detecting models/yolox_nano.fmpk\n  \
-  --probe                     Run a bounded 1.5s TCP reachability probe against the camera\n  \
-  --systemd                   Write hardened non-root <root>/fss-daemon.service\n  \
-  --launchd                   Write hardened non-root <root>/com.fss.daemon.plist\n  \
-  --force                     Overwrite existing <root>/site.json\n  \
-  --json                      Emit structured JSON summary\n  \
-  -h, --help                  Show this help text\n\n\
+  --root <dir>                    Deployment root directory (default: ./fss-home)\n  \
+  --site <id>                     Site identifier (default: site:home)\n  \
+  --camera-id <id>                Camera/source identifier (default: source:front-door)\n  \
+  --zone <id>                     Primary zone identifier (default: zone:entry)\n  \
+  --dimensions <WxH>              Optional decoded camera dimensions (e.g. 1280x720)\n  \
+  --camera-secret-id <id>         Optional fss-vault secret handle for camera RTSP auth\n  \
+  --camera-secret-file <0600>     Import camera credential from 0600 file into <root>/vault\n  \
+  --notify, --webhook <url>       Signed standing alert webhook (`https://...` or `ntfy://[host/]<topic>`)\n  \
+  --notify-secret-file <0600>     Import webhook HMAC secret from 0600 file into <root>/vault\n  \
+  --vault-passphrase-file <0600>  Owner-only 0600 passphrase file for <root>/vault secret import\n  \
+  --target-id <id>                Webhook target identifier (default: hook:home)\n  \
+  --secret-id <id>                Vault secret handle for webhook HMAC (default: secret:webhook:home)\n  \
+  --pin-spki <sha256:...>         Optional TLS leaf SPKI pin for the webhook\n  \
+  --ca-pem <file>                 Optional explicit PEM CA bundle for the webhook\n  \
+  --system-roots                  Verify webhook TLS using host OS root CAs (mutually exclusive with --ca-pem)\n  \
+  --single-camera-alerts          Opt into OperatorStandingSingleSensorRule for 1-camera homes\n                                  \
+                                  (EventState::Corroborated stays >=2 sensors; alerts carry\n                                  \
+                                  '[UNCORROBORATED · 1 camera]' and corroboration=none_single_sensor)\n  \
+  --model <file.fmpk>             Digest-pin a local .fmpk detector (auto-detects models/yolox_nano.fmpk)\n  \
+  --no-model                      Skip auto-detecting models/yolox_nano.fmpk\n  \
+  --probe                         Run a bounded 1.5s RFC1918/RFC4193/CGNAT TCP probe against the camera\n  \
+  --allow-loopback                Permit loopback addresses (127.0.0.0/8, ::1) during --probe\n  \
+  --systemd                       Write hardened non-root <root>/fss-daemon.service\n  \
+  --launchd                       Write hardened non-root <root>/com.fss.daemon.plist\n  \
+  --force                         Atomically overwrite existing regular <root>/site.json\n  \
+  --json                          Emit structured JSON summary\n  \
+  -h, --help                      Show this help text\n\n\
 SECURITY:\n  \
   Never pass plaintext passwords in the camera URL or CLI flags; quickstart refuses inline\n  \
-  credentials fail-closed and prints the exact `fss vault set` command instead."
+  credentials fail-closed. Import secrets via mode-0600 files or `fss vault set`."
+}
+
+fn is_forbidden_secret_flag(raw: &str) -> bool {
+    let flag = raw.split_once('=').map_or(raw, |(k, _)| k);
+    FORBIDDEN_SECRET_FLAGS
+        .iter()
+        .any(|&forbidden| forbidden.eq_ignore_ascii_case(flag))
+}
+
+fn has_standalone_help(rest: &[ArgToken]) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let mut i = 0_usize;
+    while i < rest.len() {
+        let s = rest[i].as_str();
+        if VALUE_TAKING_FLAGS.contains(&s) {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if matches!(s, "--help" | "-h") || (i == 0 && s == "help") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Expands `ntfy://<topic>` -> `https://ntfy.sh/<topic>` and
+/// `ntfy://<host>[:port]/<topic>` -> `https://<host>[:port]/<topic>` under strict validation.
+/// Returns non-`ntfy://` inputs unchanged for downstream `https://` validation.
+pub fn expand_webhook_shorthand(raw: &str) -> Result<String, &'static str> {
+    let Some(rest) = raw
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("ntfy://"))
+        .and_then(|_| raw.get(7..))
+    else {
+        return Ok(raw.to_owned());
+    };
+    if rest.is_empty()
+        || rest.len() > 2048
+        || rest.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+        || rest.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+    {
+        return Err(
+            "invalid ntfy:// URL: must be printable ASCII without userinfo, query parameters, or fragments",
+        );
+    }
+    let (host_port, topic) = match rest.split_once('/') {
+        Some((hp, t)) => {
+            if hp.is_empty() || t.contains('/') {
+                return Err("ntfy:// URL must be `ntfy://<topic>` or `ntfy://<host>[:port]/<topic>`");
+            }
+            (hp, t)
+        }
+        None => ("ntfy.sh", rest),
+    };
+    if topic.is_empty()
+        || topic.len() > 64
+        || !topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("ntfy:// topic must be 1..=64 ASCII [A-Za-z0-9_-]");
+    }
+    let expanded = format!("https://{host_port}/{topic}");
+    ValidatedHttpsUrl::parse_production(&expanded)
+        .map_err(|_| "expanded ntfy:// URL is not a valid HTTPS target")?;
+    Ok(expanded)
+}
+
+fn parse_dimensions_arg(raw: &str) -> Result<[u32; 2], &'static str> {
+    let Some((ws, hs)) = raw.split_once(['x', 'X']) else {
+        return Err("--dimensions must be `<width>x<height>` (e.g. 1280x720)");
+    };
+    let w = ws
+        .parse::<u32>()
+        .ok()
+        .filter(|&v| v >= 1 && v <= MAX_CAMERA_DIMENSION && v.to_string() == ws)
+        .ok_or("--dimensions width must be a canonical integer in 1..=4096")?;
+    let h = hs
+        .parse::<u32>()
+        .ok()
+        .filter(|&v| v >= 1 && v <= MAX_CAMERA_DIMENSION && v.to_string() == hs)
+        .ok_or("--dimensions height must be a canonical integer in 1..=4096")?;
+    Ok([w, h])
 }
 
 /// Parses `fss quickstart ...` tokens (`tokens[0]` is `"quickstart"`).
 pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (String, ExitIdentity)> {
     let rest = tokens.get(1..).unwrap_or(&[]);
+    let json = rest.iter().any(|t| t.as_str() == "--json");
     for tok in rest {
-        let s = tok.as_str();
-        let flag = s.split_once('=').map_or(s, |(k, _)| k);
-        if FORBIDDEN_SECRET_FLAGS.contains(&flag) {
+        if is_forbidden_secret_flag(tok.as_str()) {
             return Err(err_out(
-                true,
+                json,
                 "ERR-QUICKSTART-SECRET-001",
-                "plaintext secrets are forbidden on CLI argv; store credentials via `fss vault set`",
+                "plaintext secrets are forbidden on CLI argv; use mode-0600 `--*-secret-file` or `fss vault set`",
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
     }
-    if rest.is_empty()
-        || rest
-            .iter()
-            .any(|tok| matches!(tok.as_str(), "--help" | "-h" | "help"))
-    {
+    if has_standalone_help(rest) {
         return Ok(QuickstartArgs {
             camera_url: String::new(),
             root: PathBuf::from(DEFAULT_ROOT_DIR),
             site_id: DEFAULT_SITE_ID.to_owned(),
             camera_id: DEFAULT_CAMERA_ID.to_owned(),
             zone_id: DEFAULT_ZONE_ID.to_owned(),
+            dimensions: None,
             notify_url: None,
             target_id: DEFAULT_TARGET_ID.to_owned(),
             secret_id: DEFAULT_SECRET_ID.to_owned(),
             camera_secret_id: None,
+            notify_secret_file: None,
+            camera_secret_file: None,
+            vault_passphrase_file: None,
             pin_spki: None,
             ca_pem: None,
+            system_roots: false,
             single_camera_alerts: false,
             model_path: None,
             no_model: false,
             probe: false,
+            allow_loopback: false,
             render_systemd: false,
             render_launchd: false,
             force: false,
@@ -175,26 +327,31 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
     let mut site_id = DEFAULT_SITE_ID.to_owned();
     let mut camera_id = DEFAULT_CAMERA_ID.to_owned();
     let mut zone_id = DEFAULT_ZONE_ID.to_owned();
+    let mut dimensions: Option<[u32; 2]> = None;
     let mut notify_url: Option<String> = None;
     let mut target_id = DEFAULT_TARGET_ID.to_owned();
     let mut secret_id = DEFAULT_SECRET_ID.to_owned();
     let mut camera_secret_id: Option<String> = None;
+    let mut notify_secret_file: Option<PathBuf> = None;
+    let mut camera_secret_file: Option<PathBuf> = None;
+    let mut vault_passphrase_file: Option<PathBuf> = None;
     let mut pin_spki: Option<String> = None;
     let mut ca_pem: Option<PathBuf> = None;
+    let mut system_roots = false;
     let mut single_camera_alerts = false;
     let mut model_path: Option<PathBuf> = None;
     let mut no_model = false;
     let mut probe = false;
+    let mut allow_loopback = false;
     let mut render_systemd = false;
     let mut render_launchd = false;
     let mut force = false;
-    let json = rest.iter().any(|t| t.as_str() == "--json");
 
     let mut i = 0_usize;
     while i < rest.len() {
         let raw = rest[i].as_str();
         let (flag, inline) = match raw.split_once('=') {
-            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            Some((k, v)) if k.starts_with('-') => (k, Some(v)),
             _ => (raw, None),
         };
         let next_val = |idx: &mut usize, name: &str| -> Result<String, (String, ExitIdentity)> {
@@ -212,32 +369,93 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
             };
             Ok(tok.as_str().to_owned())
         };
+        let require_no_inline = |name: &str| -> Result<(), (String, ExitIdentity)> {
+            if inline.is_some() {
+                return Err(err_out(
+                    json,
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    &format!("boolean flag `{name}` does not accept an inline value"),
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
+            Ok(())
+        };
         match flag {
             "--root" => root = PathBuf::from(next_val(&mut i, "--root")?),
             "--site" | "--site-id" => site_id = next_val(&mut i, "--site")?,
             "--camera-id" => camera_id = next_val(&mut i, "--camera-id")?,
             "--zone" => zone_id = next_val(&mut i, "--zone")?,
-            "--notify" => notify_url = Some(next_val(&mut i, "--notify")?),
+            "--dimensions" => {
+                let raw_dim = next_val(&mut i, "--dimensions")?;
+                dimensions = Some(parse_dimensions_arg(&raw_dim).map_err(|msg| {
+                    err_out(
+                        json,
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        msg,
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?);
+            }
+            "--notify" | "--webhook" => notify_url = Some(next_val(&mut i, flag)?),
             "--target-id" => target_id = next_val(&mut i, "--target-id")?,
             "--secret-id" => secret_id = next_val(&mut i, "--secret-id")?,
             "--camera-secret-id" => {
                 camera_secret_id = Some(next_val(&mut i, "--camera-secret-id")?);
             }
+            "--notify-secret-file" => {
+                notify_secret_file = Some(PathBuf::from(next_val(&mut i, "--notify-secret-file")?));
+            }
+            "--camera-secret-file" => {
+                camera_secret_file = Some(PathBuf::from(next_val(&mut i, "--camera-secret-file")?));
+            }
+            "--vault-passphrase-file" => {
+                vault_passphrase_file =
+                    Some(PathBuf::from(next_val(&mut i, "--vault-passphrase-file")?));
+            }
             "--pin-spki" => pin_spki = Some(next_val(&mut i, "--pin-spki")?),
             "--ca-pem" => ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?)),
-            "--single-camera-alerts" => single_camera_alerts = true,
+            "--system-roots" => {
+                require_no_inline("--system-roots")?;
+                system_roots = true;
+            }
+            "--single-camera-alerts" => {
+                require_no_inline("--single-camera-alerts")?;
+                single_camera_alerts = true;
+            }
             "--model" => model_path = Some(PathBuf::from(next_val(&mut i, "--model")?)),
-            "--no-model" => no_model = true,
-            "--probe" => probe = true,
-            "--systemd" => render_systemd = true,
-            "--launchd" => render_launchd = true,
-            "--force" => force = true,
-            "--json" => {}
+            "--no-model" => {
+                require_no_inline("--no-model")?;
+                no_model = true;
+            }
+            "--probe" => {
+                require_no_inline("--probe")?;
+                probe = true;
+            }
+            "--allow-loopback" => {
+                require_no_inline("--allow-loopback")?;
+                allow_loopback = true;
+            }
+            "--systemd" => {
+                require_no_inline("--systemd")?;
+                render_systemd = true;
+            }
+            "--launchd" => {
+                require_no_inline("--launchd")?;
+                render_launchd = true;
+            }
+            "--force" => {
+                require_no_inline("--force")?;
+                force = true;
+            }
+            "--json" => {
+                require_no_inline("--json")?;
+            }
             other if other.starts_with('-') => {
+                let safe = redact_argument(raw);
                 return Err(err_out(
                     json,
                     "ERR-CLI-UNKNOWN-OPTION-001",
-                    &format!("unknown option `{other}` for `fss quickstart`"),
+                    &format!("unknown option `{safe}` for `fss quickstart`"),
                     ExitIdentity::UNKNOWN_OPTION,
                 ));
             }
@@ -256,6 +474,33 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
         i += 1;
     }
 
+    if ca_pem.is_some() && system_roots {
+        return Err(err_out(
+            json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "`--ca-pem` and `--system-roots` are mutually exclusive",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if notify_secret_file.is_some() && notify_url.is_none() {
+        return Err(err_out(
+            json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "`--notify-secret-file` requires `--notify` or `--webhook`",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if (notify_secret_file.is_some() || camera_secret_file.is_some())
+        && vault_passphrase_file.is_none()
+    {
+        return Err(err_out(
+            json,
+            "ERR-CLI-MISSING-VALUE-001",
+            "`--vault-passphrase-file <0600-file>` is required when importing secrets into `<root>/vault`",
+            ExitIdentity::MISSING_VALUE,
+        ));
+    }
+
     let Some(camera_url) = camera_url else {
         return Err(err_out(
             json,
@@ -270,16 +515,22 @@ pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (Str
         site_id,
         camera_id,
         zone_id,
+        dimensions,
         notify_url,
         target_id,
         secret_id,
         camera_secret_id,
+        notify_secret_file,
+        camera_secret_file,
+        vault_passphrase_file,
         pin_spki,
         ca_pem,
+        system_roots,
         single_camera_alerts,
         model_path,
         no_model,
         probe,
+        allow_loopback,
         render_systemd,
         render_launchd,
         force,
@@ -339,9 +590,11 @@ fn parse_camera_url(url: &str, json: bool) -> Result<ParsedCameraUrl, (String, E
             ));
         }
     };
-    let (authority, path_and_query) = match rest.find('/') {
-        Some(pos) => (&rest[..pos], &rest[pos..]),
-        None => (rest, "/"),
+    // Split on `/` OR `?` so `rtsp://192.168.1.50:554?ch=1` does not treat `554?ch=1` as a port.
+    let (authority, path_and_query) = match rest.find(['/', '?']) {
+        Some(pos) if rest.as_bytes()[pos] == b'/' => (&rest[..pos], rest[pos..].to_owned()),
+        Some(pos) => (&rest[..pos], format!("/{}", &rest[pos..])),
+        None => (rest, "/".to_owned()),
     };
     if authority.is_empty()
         || authority
@@ -355,71 +608,256 @@ fn parse_camera_url(url: &str, json: bool) -> Result<ParsedCameraUrl, (String, E
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let literal_peer = authority.parse::<SocketAddr>().ok().or_else(|| {
-        format!("{authority}:{default_port}")
-            .parse::<SocketAddr>()
-            .ok()
-    });
-    let (host, port) = if let Some(addr) = literal_peer {
-        (addr.ip().to_string(), addr.port())
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let port = p.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(|| {
+    let (host, port, literal_peer) = if let Some(after) = authority.strip_prefix('[') {
+        let Some(close) = after.find(']') else {
+            return Err(err_out(
+                json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "unterminated bracketed IPv6 literal in camera URL",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        };
+        let ip_str = &after[..close];
+        let ip: Ipv6Addr = ip_str.parse().map_err(|_| {
             err_out(
                 json,
                 "ERR-CLI-MALFORMED-VALUE-001",
-                "invalid numeric port in camera URL",
+                "invalid IPv6 literal in camera URL",
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?;
-        (h.to_owned(), port)
+        let rem = &after[close + 1..];
+        let port = if rem.is_empty() {
+            default_port
+        } else if let Some(p) = rem.strip_prefix(':') {
+            p.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                err_out(
+                    json,
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    "invalid numeric port in camera URL",
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?
+        } else {
+            return Err(err_out(
+                json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "malformed bracketed IPv6 authority in camera URL",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        };
+        let sock = SocketAddr::new(IpAddr::V6(ip), port);
+        (ip.to_string(), port, Some(sock))
     } else {
-        (authority.to_owned(), default_port)
+        // Reject unbracketed IPv6 literals (two or more colons in authority).
+        let colon_count = authority.bytes().filter(|&b| b == b':').count();
+        if colon_count > 1 {
+            return Err(err_out(
+                json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "unbracketed IPv6 address in camera URL; wrap literal IPv6 hosts in `[...]`",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        let (h, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+            let port = p.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                err_out(
+                    json,
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    "invalid numeric port in camera URL",
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+            (h, port)
+        } else {
+            (authority, default_port)
+        };
+        if let Ok(v4) = h.parse::<Ipv4Addr>() {
+            let sock = SocketAddr::new(IpAddr::V4(v4), port);
+            (v4.to_string(), port, Some(sock))
+        } else {
+            (h.to_owned(), port, None)
+        }
     };
-    if host.is_empty() || host.len() > 253 {
+    if host.is_empty()
+        || host.len() > 253
+        || (literal_peer.is_none()
+            && !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
         return Err(err_out(
             json,
             "ERR-CLI-MALFORMED-VALUE-001",
-            "camera URL hostname length must be 1..=253 bytes",
+            "invalid camera URL hostname",
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
     let norm_authority = if let Some(addr) = literal_peer {
         addr.to_string()
-    } else if authority.contains(':') {
-        authority.to_owned()
     } else {
         format!("{host}:{port}")
     };
-    let clean_path = path_and_query.split('#').next().unwrap_or("/").to_owned();
     Ok(ParsedCameraUrl {
         scheme,
         authority: norm_authority,
         host,
         port,
-        path_and_query: clean_path,
+        path_and_query,
         literal_peer,
     })
 }
 
-fn sha256_file_streaming(path: &Path) -> Result<(ContentDigest, u64), std::io::Error> {
+/// Validates a stable identifier, rejecting `.` / `..`, control bytes, and invalid characters.
+fn validate_quickstart_id(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.chars().any(char::is_control)
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && validate_id(value).is_ok()
+}
+
+fn contains_ascii_control(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn is_probe_ip_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
+    let canonical = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    match canonical {
+        IpAddr::V4(v4) => {
+            if v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast() || v4.is_link_local() {
+                return false;
+            }
+            if v4.is_loopback() {
+                return allow_loopback;
+            }
+            let [a, b, _, _] = v4.octets();
+            let is_rfc1918 = a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168);
+            let is_cgnat = a == 100 && (64..=127).contains(&b);
+            is_rfc1918 || is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_unspecified() || v6.is_multicast() {
+                return false;
+            }
+            if v6.is_loopback() {
+                return allow_loopback;
+            }
+            let seg0 = v6.segments()[0];
+            // Refuse IPv6 link-local (fe80::/10); permit RFC 4193 unique-local (fc00::/7) only.
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_rfc4193_ula = (seg0 & 0xfe00) == 0xfc00;
+            !is_link_local && is_rfc4193_ula
+        }
+    }
+}
+
+fn run_ssrf_safe_probe(parsed: &ParsedCameraUrl, allow_loopback: bool) -> (bool, Option<u64>, String) {
+    if parsed.port == 0 {
+        return (false, None, "probe_refused_port_zero".to_owned());
+    }
+    let addrs: Vec<SocketAddr> = if let Some(peer) = parsed.literal_peer {
+        vec![peer]
+    } else {
+        match (parsed.host.as_str(), parsed.port).to_socket_addrs() {
+            Ok(iter) => iter.take(MAX_PROBE_ADDRESSES).collect(),
+            Err(_) => return (false, None, "dns_resolution_failed".to_owned()),
+        }
+    };
+    if addrs.is_empty() {
+        return (false, None, "dns_resolution_failed".to_owned());
+    }
+    for addr in &addrs {
+        if addr.port() == 0 || !is_probe_ip_allowed(addr.ip(), allow_loopback) {
+            return (
+                false,
+                None,
+                format!(
+                    "probe_refused_ssrf:{addr} (only RFC1918/RFC4193/CGNAT permitted; pass --allow-loopback for localhost)"
+                ),
+            );
+        }
+    }
+    let overall_budget = Duration::from_millis(PROBE_TIMEOUT_MS);
+    let started = Instant::now();
+    let mut last_err = String::from("probe_timeout");
+    for addr in addrs.into_iter().take(MAX_PROBE_ADDRESSES) {
+        let Some(remaining) = overall_budget.checked_sub(started.elapsed()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining) {
+            Ok(stream) => {
+                let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                drop(stream);
+                return (true, Some(rtt_ms), format!("tcp_connected:{addr}"));
+            }
+            Err(err) => {
+                last_err = format!("tcp_failed:{addr}:{}", err.kind());
+            }
+        }
+    }
+    (false, None, last_err)
+}
+
+fn open_regular_nofollow(path: &Path) -> Result<fs::File, std::io::Error> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "model package must be a regular non-symlink file",
+            ErrorKind::InvalidInput,
+            "path must be a regular non-symlink file",
         ));
     }
-    let mut file = File::open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let opened = file.metadata()?;
+    if !opened.file_type().is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "opened path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn sha256_file_streaming(path: &Path, max_bytes: u64) -> Result<(ContentDigest, u64), std::io::Error> {
+    let file = open_regular_nofollow(path)?;
+    let meta = file.metadata()?;
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("file exceeds maximum allowed size ({max_bytes} bytes)"),
+        ));
+    }
+    let mut reader = file.take(max_bytes.saturating_add(1));
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0_u8; 64 * 1024];
     let mut total = 0_u64;
     loop {
-        let n = file.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
         total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!("file exceeded maximum allowed size ({max_bytes} bytes)"),
+            ));
+        }
+        hasher.update(&buf[..n]);
     }
     let raw = hasher
         .finalize()
@@ -427,8 +865,234 @@ fn sha256_file_streaming(path: &Path) -> Result<(ContentDigest, u64), std::io::E
     Ok((ContentDigest::new(DigestAlgorithm::Sha256, raw), total))
 }
 
+fn read_mode_0600_secret_file(
+    path: &Path,
+    label: &str,
+    json: bool,
+) -> Result<SecretBytes, (String, ExitIdentity)> {
+    let file = open_regular_nofollow(path).map_err(|err| {
+        err_out(
+            json,
+            "ERR-SECRET-PERMISSION-DENIED-001",
+            &format!("{label} must be a regular non-symlink file: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    let meta = file.metadata().map_err(|err| {
+        err_out(
+            json,
+            "ERR-SECRET-INVALID-INPUT-001",
+            &format!("cannot stat {label}: {err}"),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(err_out(
+                json,
+                "ERR-SECRET-PERMISSION-DENIED-001",
+                &format!("{label} must have owner-only 0600 permissions (chmod 0600)"),
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+    }
+    if meta.len() > MAX_SECRET_BYTES as u64 {
+        return Err(err_out(
+            json,
+            "ERR-SECRET-INVALID-INPUT-001",
+            &format!("{label} exceeds maximum secret size"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take((MAX_SECRET_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            buf.fill(0);
+            err_out(
+                json,
+                "ERR-SECRET-INVALID-INPUT-001",
+                &format!("cannot read {label}: {err}"),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        })?;
+    if buf.ends_with(b"\r\n") {
+        buf.truncate(buf.len().saturating_sub(2));
+    } else if buf.ends_with(b"\n") {
+        buf.truncate(buf.len().saturating_sub(1));
+    }
+    if buf.is_empty() || buf.len() > MAX_SECRET_BYTES {
+        buf.fill(0);
+        return Err(err_out(
+            json,
+            "ERR-SECRET-INVALID-INPUT-001",
+            &format!("{label} secret payload must be 1..={MAX_SECRET_BYTES} bytes"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    SecretBytes::new(buf).map_err(|err| {
+        err_out(
+            json,
+            err.error_id(),
+            &err.to_string(),
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    })
+}
+
+fn check_output_path_writable(
+    path: &Path,
+    force: bool,
+    json: bool,
+) -> Result<(), (String, ExitIdentity)> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(err_out(
+                    json,
+                    "ERR-QUICKSTART-IO-001",
+                    &format!(
+                        "refusing to write to symlink or non-regular file {}",
+                        path.display()
+                    ),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+            if !force {
+                return Err(err_out(
+                    json,
+                    "ERR-QUICKSTART-EXISTS-001",
+                    &format!("{} already exists (pass --force to overwrite)", path.display()),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err_out(
+            json,
+            "ERR-QUICKSTART-IO-001",
+            &format!("failed inspecting {}: {err}", path.display()),
+            ExitIdentity::RUNTIME_FAILURE,
+        )),
+    }
+}
+
+fn write_file_atomic_nofollow(path: &Path, bytes: &[u8], force: bool) -> Result<(), std::io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "refusing to overwrite symlink or non-regular file",
+                ));
+            }
+            if !force {
+                return Err(std::io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "output file already exists",
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    if !force {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        return Ok(());
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("quickstart.out");
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "destination became a symlink or non-regular file",
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn store_or_rotate_vault_secret(
+    vault: &mut LocalEncryptedVault,
+    secret_id: &SecretId,
+    scope: SecretScope,
+    secret_bytes: SecretBytes,
+    op_id: &str,
+    force: bool,
+    json: bool,
+) -> Result<(), (String, ExitIdentity)> {
+    let caps: &[&str] = if force {
+        &[
+            CAP_SECRET_READ_001,
+            CAP_SECRET_WRITE_001,
+            CAP_SECRET_ROTATE_001,
+        ]
+    } else {
+        &[CAP_SECRET_WRITE_001]
+    };
+    let cx = build_secret_cx("principal:local-operator", op_id, caps, scope)?;
+    let exists = force
+        && vault
+            .list_handles(&cx)
+            .is_ok_and(|items| items.iter().any(|h| h.secret_id == *secret_id));
+    let res = if exists {
+        vault.rotate(&cx, secret_id, secret_bytes)
+    } else {
+        vault.store(&cx, secret_id, secret_bytes)
+    };
+    res.map(|_| ()).map_err(|err| {
+        err_out(
+            json,
+            err.error_id(),
+            &err.to_string(),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })
+}
+
 fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, ExitIdentity)> {
-    if validate_id(&args.site_id).is_err() {
+    if !validate_quickstart_id(&args.site_id) {
         return Err(err_out(
             args.json,
             "ERR-CLI-MALFORMED-VALUE-001",
@@ -436,7 +1100,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    if validate_id(&args.camera_id).is_err() {
+    if !validate_quickstart_id(&args.camera_id) {
         return Err(err_out(
             args.json,
             "ERR-CLI-MALFORMED-VALUE-001",
@@ -444,7 +1108,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    if validate_id(&args.zone_id).is_err() {
+    if !validate_quickstart_id(&args.zone_id) {
         return Err(err_out(
             args.json,
             "ERR-CLI-MALFORMED-VALUE-001",
@@ -452,8 +1116,68 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let cam_secret = match &args.camera_secret_id {
-        Some(raw) => Some(SecretId::parse(raw).map_err(|err| {
+    if !validate_quickstart_id(&args.target_id) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "invalid --target-id identifier",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    let root_raw_str = args.root.to_str().ok_or_else(|| {
+        err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "--root must be valid UTF-8",
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    })?;
+    if root_raw_str.is_empty() || contains_ascii_control(root_raw_str) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "--root must be non-empty and free of ASCII control characters",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+
+    // Refuse symlinked or non-directory --root before touching disk.
+    match fs::symlink_metadata(&args.root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err(err_out(
+                args.json,
+                "ERR-QUICKSTART-IO-001",
+                &format!(
+                    "--root {} must be a real non-symlink directory",
+                    args.root.display()
+                ),
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err_out(
+                args.json,
+                "ERR-QUICKSTART-IO-001",
+                &format!("failed inspecting --root {}: {err}", args.root.display()),
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+    }
+
+    let sensor_id = if args.camera_id.starts_with("sensor:") {
+        args.camera_id.clone()
+    } else {
+        let suffix = args
+            .camera_id
+            .strip_prefix("source:")
+            .unwrap_or(&args.camera_id);
+        format!("sensor:{suffix}")
+    };
+
+    let cam_secret: Option<SecretId> = match (&args.camera_secret_id, &args.camera_secret_file) {
+        (Some(raw), _) => Some(SecretId::parse(raw).map_err(|err| {
             err_out(
                 args.json,
                 "ERR-CLI-MALFORMED-VALUE-001",
@@ -461,13 +1185,43 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?),
-        None => None,
+        (None, Some(_)) => {
+            let suffix = args
+                .camera_id
+                .strip_prefix("source:")
+                .or_else(|| args.camera_id.strip_prefix("sensor:"))
+                .unwrap_or(&args.camera_id);
+            Some(
+                SecretId::parse(format!("secret:camera:{suffix}")).map_err(|err| {
+                    err_out(
+                        args.json,
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        &format!("failed deriving camera secret_id: {err}"),
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?,
+            )
+        }
+        (None, None) => None,
     };
 
     let parsed = parse_camera_url(&args.camera_url, args.json)?;
 
-    // Optional standing alert rule validation + canonical approval commitment.
-    let alert_rule = if let Some(ref webhook_url) = args.notify_url {
+    // Expand optional `ntfy://` shorthand and validate webhook standing alert rule.
+    let expanded_notify_url = match &args.notify_url {
+        Some(raw) => Some(expand_webhook_shorthand(raw).map_err(|msg| {
+            err_out(
+                args.json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                msg,
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?),
+        None => None,
+    };
+
+    let mut canonical_webhook_scope: Option<String> = None;
+    let alert_rule = if let Some(ref webhook_url) = expanded_notify_url {
         let secret_id = SecretId::parse(&args.secret_id).map_err(|err| {
             err_out(
                 args.json,
@@ -487,6 +1241,46 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             })?),
             None => None,
         };
+        let (ca_pem_path, ca_pem_digest) = match &args.ca_pem {
+            Some(p) => {
+                let meta = fs::symlink_metadata(p);
+                match meta {
+                    Ok(m) => {
+                        if m.file_type().is_symlink() || !m.file_type().is_file() {
+                            return Err(err_out(
+                                args.json,
+                                "ERR-CLI-MALFORMED-VALUE-001",
+                                "--ca-pem must be a regular non-symlink file",
+                                ExitIdentity::MALFORMED_VALUE,
+                            ));
+                        }
+                        let (digest, _) =
+                            sha256_file_streaming(p, MAX_PEM_BUNDLE_BYTES as u64).map_err(
+                                |err| {
+                                    err_out(
+                                        args.json,
+                                        "ERR-CLI-MALFORMED-VALUE-001",
+                                        &format!("failed reading --ca-pem: {err}"),
+                                        ExitIdentity::MALFORMED_VALUE,
+                                    )
+                                },
+                            )?;
+                        let canonical = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                        (Some(canonical), Some(digest))
+                    }
+                    Err(err) if err.kind() == ErrorKind::NotFound => (Some(p.clone()), None),
+                    Err(err) => {
+                        return Err(err_out(
+                            args.json,
+                            "ERR-CLI-MALFORMED-VALUE-001",
+                            &format!("cannot inspect --ca-pem: {err}"),
+                            ExitIdentity::MALFORMED_VALUE,
+                        ));
+                    }
+                }
+            }
+            None => (None, None),
+        };
         let policy_basis = if args.single_camera_alerts {
             AlertPolicyBasis::OperatorStandingSingleSensorRule
         } else {
@@ -503,7 +1297,10 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             webhook_url: webhook_url.clone(),
             secret_id,
             pin_spki,
-            ca_pem_path: args.ca_pem.clone(),
+            ca_pem_path,
+            ca_pem_digest,
+            use_system_roots: args.system_roots,
+            visual_approval: None,
             cooldown_ns: DEFAULT_ALERT_COOLDOWN_NS,
             burst_capacity: DEFAULT_ALERT_BURST_CAPACITY,
             refill_period_ns: DEFAULT_ALERT_REFILL_PERIOD_NS,
@@ -522,91 +1319,123 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?;
+        let parsed_hook = ValidatedHttpsUrl::parse_production(webhook_url).map_err(|err| {
+            err_out(
+                args.json,
+                err.code,
+                &err.to_string(),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        canonical_webhook_scope = Some(format!(
+            "https://{}:{}{}",
+            parsed_hook.host, parsed_hook.port, parsed_hook.path
+        ));
         rule.approval_digest = rule.commitment_digest();
         Some(rule)
     } else {
         None
     };
 
+    // Read and verify any mode-0600 secret files strictly BEFORE touching `<root>` on disk.
+    let vault_passphrase = match &args.vault_passphrase_file {
+        Some(p) if args.notify_secret_file.is_some() || args.camera_secret_file.is_some() => {
+            Some(read_mode_0600_secret_file(p, "--vault-passphrase-file", args.json)?)
+        }
+        _ => None,
+    };
+    let notify_secret_bytes = match &args.notify_secret_file {
+        Some(p) => Some(read_mode_0600_secret_file(p, "--notify-secret-file", args.json)?),
+        None => None,
+    };
+    let camera_secret_bytes = match &args.camera_secret_file {
+        Some(p) => Some(read_mode_0600_secret_file(p, "--camera-secret-file", args.json)?),
+        None => None,
+    };
+
     // Optional `.fmpk` detector digest pin (explicit `--model` or auto-detected `models/yolox_nano.fmpk`).
     let pinned_model: Option<(PathBuf, ContentDigest, u64)> = if let Some(ref explicit) =
         args.model_path
     {
-        let (digest, bytes) = sha256_file_streaming(explicit).map_err(|err| {
-            err_out(
-                args.json,
-                "ERR-QUICKSTART-MODEL-001",
-                &format!("failed reading --model {}: {err}", explicit.display()),
-                ExitIdentity::RUNTIME_FAILURE,
-            )
-        })?;
+        let (digest, bytes) =
+            sha256_file_streaming(explicit, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
+                err_out(
+                    args.json,
+                    "ERR-QUICKSTART-MODEL-001",
+                    &format!("failed reading --model {}: {err}", explicit.display()),
+                    ExitIdentity::RUNTIME_FAILURE,
+                )
+            })?;
         let canonical = fs::canonicalize(explicit).unwrap_or_else(|_| explicit.clone());
         Some((canonical, digest, bytes))
     } else if !args.no_model {
         let candidate = Path::new(DEFAULT_MODEL_CANDIDATE);
-        if candidate.is_file() {
-            sha256_file_streaming(candidate).ok().map(|(digest, bytes)| {
-                let canonical = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
-                (canonical, digest, bytes)
-            })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    // Optional bounded TCP reachability probe.
-    let probe_result: Option<(bool, Option<u64>, String)> = if args.probe {
-        let target_addr = parsed.literal_peer.or_else(|| {
-            (parsed.host.as_str(), parsed.port)
-                .to_socket_addrs()
-                .ok()
-                .and_then(|mut it| it.next())
-        });
-        match target_addr {
-            Some(addr) => {
-                let started = Instant::now();
-                match TcpStream::connect_timeout(&addr, Duration::from_millis(PROBE_TIMEOUT_MS)) {
-                    Ok(stream) => {
-                        let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                        drop(stream);
-                        Some((true, Some(rtt_ms), format!("tcp_connected:{addr}")))
-                    }
-                    Err(err) => Some((false, None, format!("tcp_failed:{addr}:{}", err.kind()))),
-                }
+        match fs::symlink_metadata(candidate) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(err_out(
+                    args.json,
+                    "ERR-QUICKSTART-MODEL-001",
+                    "auto-detected models/yolox_nano.fmpk is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)",
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
             }
-            None => Some((false, None, "dns_resolution_failed".to_owned())),
+            Ok(meta) if meta.file_type().is_file() => {
+                let (digest, bytes) =
+                    sha256_file_streaming(candidate, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
+                        err_out(
+                            args.json,
+                            "ERR-QUICKSTART-MODEL-001",
+                            &format!("failed reading {}: {err}", candidate.display()),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        )
+                    })?;
+                let canonical = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+                Some((canonical, digest, bytes))
+            }
+            Ok(_) | Err(_) => None,
         }
     } else {
         None
     };
 
-    // Check output path before touching disk.
-    let manifest_path = args.root.join("site.json");
-    if manifest_path.exists() && !args.force {
-        return Err(err_out(
+    // Optional SSRF-hardened bounded TCP reachability probe.
+    let probe_result: Option<(bool, Option<u64>, String)> = if args.probe {
+        Some(run_ssrf_safe_probe(&parsed, args.allow_loopback))
+    } else {
+        None
+    };
+
+    // Check output file paths via symlink_metadata before creating or modifying anything.
+    let manifest_path_pre = args.root.join("site.json");
+    check_output_path_writable(&manifest_path_pre, args.force, args.json)?;
+    if args.render_systemd {
+        check_output_path_writable(&args.root.join("fss-daemon.service"), args.force, args.json)?;
+    }
+    if args.render_launchd {
+        check_output_path_writable(
+            &args.root.join("com.fss.daemon.plist"),
+            args.force,
             args.json,
-            "ERR-QUICKSTART-EXISTS-001",
-            &format!(
-                "{} already exists (pass --force to overwrite)",
-                manifest_path.display()
-            ),
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
+        )?;
     }
 
     // Build unified `fss.site_manifest.v2` JSON:
-    // - Use `sources` when we have a literal IP RTSP peer and no camera `secret_id` override so the
-    //   EXACT same file validates under BOTH `fss site validate|probe|plan` AND `fss-daemon run`!
-    // - Use `cameras` when a DNS hostname or camera vault `secret_id` is supplied (still v2!).
+    // - Always emits `generation: 1` and `network_route: "lan"` so `fss site validate` accepts
+    //   EVERY manifest quickstart produces.
+    // - Uses `sources` when we have a literal IP RTSP peer, no camera vault `secret_id`, and no
+    //   explicit `--dimensions` override (so `fss site probe|plan` also accepts it directly!).
+    // - Uses `cameras` for DNS hostnames, `http://`, `--camera-secret-id`/`--camera-secret-file`,
+    //   or explicit `--dimensions WxH`.
     let uses_onboarding_sources = parsed.literal_peer.is_some()
         && parsed.scheme == "rtsp"
-        && cam_secret.is_none();
+        && cam_secret.is_none()
+        && args.dimensions.is_none();
     let root_display = args.root.to_string_lossy();
     let mut fields: Vec<String> = vec![
         format!("  \"schema\": \"{}\"", SITE_MANIFEST_V2_SCHEMA),
         format!("  \"site_id\": \"{}\"", escape_json(&args.site_id)),
+        "  \"generation\": 1".to_owned(),
+        "  \"network_route\": \"lan\"".to_owned(),
         format!("  \"deployment_root\": \"{}\"", escape_json(&root_display)),
     ];
     if let Some((ref mpath, mdigest, _)) = pinned_model {
@@ -628,8 +1457,6 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             .next()
             .unwrap_or("/")
             .to_owned();
-        fields.push("  \"generation\": 1".to_owned());
-        fields.push("  \"network_route\": \"lan\"".to_owned());
         fields.push(format!(
             "  \"sources\": [\n    {{\n      \
              \"source_id\": \"{}\",\n      \
@@ -643,7 +1470,11 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
              \"authentication\": null,\n      \
              \"retention_class\": \"ordinary\",\n      \
              \"rights_verdict_ref\": \"fldt:rights:owner-quickstart\",\n      \
-             \"zones\": [],\n      \
+             \"zones\": [\n        {{\n          \
+             \"zone_id\": \"{}\",\n          \
+             \"kind\": \"other\",\n          \
+             \"vertices\": [[0, 0], [1000000, 0], [1000000, 1000000], [0, 1000000]]\n        \
+             }}\n      ],\n      \
              \"payment_masks\": [],\n      \
              \"max_connections\": 1,\n      \
              \"owner_authorized\": true,\n      \
@@ -655,17 +1486,9 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             escape_json(&parsed.authority),
             escape_json(&parsed.path_and_query),
             escape_json(&control_root),
+            escape_json(&args.zone_id),
         ));
     } else {
-        let sensor_id = if args.camera_id.starts_with("sensor:") {
-            args.camera_id.clone()
-        } else {
-            let suffix = args
-                .camera_id
-                .strip_prefix("source:")
-                .unwrap_or(&args.camera_id);
-            format!("sensor:{suffix}")
-        };
         let adapter = if parsed.scheme == "http" {
             "onvif_http"
         } else {
@@ -674,18 +1497,22 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         let secret_line = cam_secret.as_ref().map_or_else(String::new, |sid| {
             format!(",\n      \"secret_id\": \"{}\"", escape_json(sid.as_str()))
         });
+        let dim_line = args.dimensions.map_or_else(String::new, |[w, h]| {
+            format!(",\n      \"dimensions\": [{w}, {h}]")
+        });
         fields.push(format!(
             "  \"cameras\": [\n    {{\n      \
              \"sensor_id\": \"{}\",\n      \
              \"adapter\": \"{}\",\n      \
              \"endpoint\": \"{}\",\n      \
              \"zone_id\": \"{}\",\n      \
-             \"failure_domains\": [\"network:lan\"]{}\n    \
+             \"failure_domains\": [\"network:lan\"]{}{}\n    \
              }}\n  ]",
             escape_json(&sensor_id),
             adapter,
             escape_json(&args.camera_url),
             escape_json(&args.zone_id),
+            dim_line,
             secret_line,
         ));
     }
@@ -700,6 +1527,14 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 escape_json(&p.to_string_lossy())
             )
         });
+        let ca_digest_line = rule.ca_pem_digest.map_or_else(String::new, |d| {
+            format!(",\n      \"ca_pem_digest\": \"{}\"", d.to_text())
+        });
+        let sys_roots_line = if rule.use_system_roots {
+            ",\n      \"use_system_roots\": true"
+        } else {
+            ""
+        };
         fields.push(format!(
             "  \"alert_rules\": [\n    {{\n      \
              \"rule_id\": \"{}\",\n      \
@@ -717,7 +1552,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
              \"circuit_breaker_cooldown_ns\": {},\n      \
              \"timeout_ms\": {},\n      \
              \"include_feedback_link\": true,\n      \
-             \"approval_digest\": \"{}\"{}{}\n    \
+             \"approval_digest\": \"{}\"{}{}{}{}\n    \
              }}\n  ]",
             escape_json(&rule.rule_id),
             rule.policy_basis.as_str(),
@@ -734,22 +1569,35 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             rule.approval_digest.to_text(),
             pin_line,
             ca_line,
+            ca_digest_line,
+            sys_roots_line,
         ));
     }
 
     let manifest_json = format!("{{\n{}\n}}\n", fields.join(",\n"));
 
-    // Self-verify round-trip in BOTH parsers before persisting a single byte!
-    if uses_onboarding_sources
-        && let Err(err) = fss_reference::site::parse_manifest(manifest_json.as_bytes())
-    {
-        return Err(err_out(
-            args.json,
-            "ERR-QUICKSTART-INTERNAL-001",
-            &format!("generated manifest failed site onboarding validation: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
-    }
+    // Self-verify round-trip before persisting a single byte; keep both digest domains distinct!
+    let onboarding_manifest_digest: Option<ContentDigest> = if uses_onboarding_sources {
+        let onboarding =
+            fss_reference::site::parse_manifest(manifest_json.as_bytes()).map_err(|err| {
+                err_out(
+                    args.json,
+                    "ERR-QUICKSTART-INTERNAL-001",
+                    &format!("generated manifest failed site onboarding validation: {err}"),
+                    ExitIdentity::RUNTIME_FAILURE,
+                )
+            })?;
+        Some(onboarding.digest().map_err(|err| {
+            err_out(
+                args.json,
+                "ERR-QUICKSTART-INTERNAL-001",
+                &format!("generated manifest digest calculation failed: {err}"),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        })?)
+    } else {
+        None
+    };
     let validated_daemon = SiteManifest::parse_json(&manifest_json).map_err(|err| {
         err_out(
             args.json,
@@ -758,7 +1606,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    let manifest_digest = validated_daemon.digest();
+    let daemon_manifest_digest = validated_daemon.digest();
 
     fs::create_dir_all(&args.root).map_err(|err| {
         err_out(
@@ -768,20 +1616,172 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    fs::write(&manifest_path, manifest_json.as_bytes()).map_err(|err| {
+    let root_meta = fs::symlink_metadata(&args.root).map_err(|err| {
         err_out(
             args.json,
             "ERR-QUICKSTART-IO-001",
-            &format!("failed writing {}: {err}", manifest_path.display()),
+            &format!("failed inspecting {}: {err}", args.root.display()),
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(err_out(
+            args.json,
+            "ERR-QUICKSTART-IO-001",
+            "refusing to write into symlinked --root directory",
+            ExitIdentity::RUNTIME_FAILURE,
+        ));
+    }
+    let abs_root = fs::canonicalize(&args.root).map_err(|err| {
+        err_out(
+            args.json,
+            "ERR-QUICKSTART-IO-001",
+            &format!("failed canonicalizing {}: {err}", args.root.display()),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    let abs_root_str = abs_root.to_str().ok_or_else(|| {
+        err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path must be valid UTF-8",
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    })?;
+    if contains_ascii_control(abs_root_str) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path contains forbidden ASCII control characters",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+
+    // Store optional mode-0600 secrets into `<root>/vault` (zeroized automatically on drop).
+    let mut stored_secret_ids: Vec<String> = Vec::new();
+    if let Some(passphrase) = vault_passphrase {
+        let vault_dir = abs_root.join("vault");
+        if let Ok(vmeta) = fs::symlink_metadata(&vault_dir)
+            && (vmeta.file_type().is_symlink() || !vmeta.file_type().is_dir())
+        {
+            return Err(err_out(
+                args.json,
+                "ERR-QUICKSTART-IO-001",
+                "refusing to open symlinked or non-directory <root>/vault",
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+        let mut vault = LocalEncryptedVault::open(&vault_dir);
+        let init_or_unlock = match fs::symlink_metadata(vault.vault_path()) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(err_out(
+                    args.json,
+                    "ERR-QUICKSTART-IO-001",
+                    "refusing to open symlinked or non-regular vault file",
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+            Ok(_) => vault.unlock(&passphrase),
+            Err(_) => vault.initialize(&passphrase),
+        };
+        if let Err(err) = init_or_unlock {
+            vault.lock();
+            return Err(err_out(
+                args.json,
+                err.error_id(),
+                &format!("failed opening <root>/vault: {err}"),
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+        if let (Some(bytes), Some(rule), Some(endpoint_scope)) = (
+            notify_secret_bytes,
+            alert_rule.as_ref(),
+            canonical_webhook_scope.as_deref(),
+        ) {
+            let scope =
+                SecretScope::new(AdapterFamily::AlertWebhook, &rule.target_id, endpoint_scope)
+                    .map_err(|err| {
+                        vault.lock();
+                        err_out(
+                            args.json,
+                            err.error_id(),
+                            &err.to_string(),
+                            ExitIdentity::MALFORMED_VALUE,
+                        )
+                    })?;
+            if let Err(err) = store_or_rotate_vault_secret(
+                &mut vault,
+                &rule.secret_id,
+                scope,
+                bytes,
+                "op:quickstart:vault:notify",
+                args.force,
+                args.json,
+            ) {
+                vault.lock();
+                return Err(err);
+            }
+            stored_secret_ids.push(rule.secret_id.as_str().to_owned());
+        }
+        if let (Some(bytes), Some(sid)) = (camera_secret_bytes, cam_secret.as_ref()) {
+            let family = if parsed.scheme == "http" {
+                AdapterFamily::Onvif
+            } else {
+                AdapterFamily::Rtsp
+            };
+            let scope = SecretScope::new(family, &sensor_id, &args.camera_url).map_err(|err| {
+                vault.lock();
+                err_out(
+                    args.json,
+                    err.error_id(),
+                    &err.to_string(),
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+            if let Err(err) = store_or_rotate_vault_secret(
+                &mut vault,
+                sid,
+                scope,
+                bytes,
+                "op:quickstart:vault:camera",
+                args.force,
+                args.json,
+            ) {
+                vault.lock();
+                return Err(err);
+            }
+            stored_secret_ids.push(sid.as_str().to_owned());
+        }
+        vault.lock();
+    }
+
+    let manifest_path = args.root.join("site.json");
+    let abs_manifest_path = abs_root.join("site.json");
+    write_file_atomic_nofollow(&manifest_path, manifest_json.as_bytes(), args.force).map_err(
+        |err| {
+            let code = if err.kind() == ErrorKind::AlreadyExists {
+                "ERR-QUICKSTART-EXISTS-001"
+            } else {
+                "ERR-QUICKSTART-IO-001"
+            };
+            err_out(
+                args.json,
+                code,
+                &format!("failed writing {}: {err}", manifest_path.display()),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        },
+    )?;
+
+    let use_optical_health = args
+        .dimensions
+        .is_some_and(|[w, h]| w >= MIN_OPTICAL_HEALTH_DIM && h >= MIN_OPTICAL_HEALTH_DIM);
 
     let mut systemd_path: Option<PathBuf> = None;
     if args.render_systemd {
         let p = args.root.join("fss-daemon.service");
-        let unit = render_systemd_unit(&args.root, &manifest_path);
-        fs::write(&p, unit.as_bytes()).map_err(|err| {
+        let unit = render_systemd_unit(&abs_root, &abs_manifest_path, use_optical_health);
+        write_file_atomic_nofollow(&p, unit.as_bytes(), args.force).map_err(|err| {
             err_out(
                 args.json,
                 "ERR-QUICKSTART-IO-001",
@@ -795,8 +1795,8 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
     let mut launchd_path: Option<PathBuf> = None;
     if args.render_launchd {
         let p = args.root.join("com.fss.daemon.plist");
-        let plist = render_launchd_plist(&args.root, &manifest_path);
-        fs::write(&p, plist.as_bytes()).map_err(|err| {
+        let plist = render_launchd_plist(&abs_root, &abs_manifest_path, use_optical_health);
+        write_file_atomic_nofollow(&p, plist.as_bytes(), args.force).map_err(|err| {
             err_out(
                 args.json,
                 "ERR-QUICKSTART-IO-001",
@@ -822,9 +1822,10 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             || "null".to_owned(),
             |rule| {
                 format!(
-                    "{{\"rule_id\":\"{}\",\"policy_basis\":\"{}\",\"approval_digest\":\"{}\",\"single_sensor_prefix\":\"{}\"}}",
+                    "{{\"rule_id\":\"{}\",\"policy_basis\":\"{}\",\"webhook_url\":\"{}\",\"approval_digest\":\"{}\",\"single_sensor_prefix\":\"{}\"}}",
                     escape_json(&rule.rule_id),
                     rule.policy_basis.as_str(),
+                    escape_json(&rule.webhook_url),
                     rule.approval_digest.to_text(),
                     if rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule {
                         SINGLE_SENSOR_ALERT_PREFIX
@@ -852,69 +1853,100 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             || "null".to_owned(),
             |p| format!("\"{}\"", escape_json(&p.to_string_lossy())),
         );
+        let onboarding_digest_json = onboarding_manifest_digest.map_or_else(
+            || "null".to_owned(),
+            |d| format!("\"{}\"", d.to_text()),
+        );
+        let stored_json = format!(
+            "[{}]",
+            stored_secret_ids
+                .iter()
+                .map(|id| format!("\"{}\"", escape_json(id)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         return Ok(format!(
             "{{\"schema\":\"{QUICKSTART_RESPONSE_SCHEMA}\",\"manifest_schema\":\"{SITE_MANIFEST_V2_SCHEMA}\",\
-             \"manifest_path\":\"{}\",\"manifest_digest\":\"{}\",\"site_id\":\"{}\",\
+             \"manifest_path\":\"{}\",\"onboarding_manifest_digest\":{onboarding_digest_json},\
+             \"daemon_manifest_digest\":\"{}\",\"site_id\":\"{}\",\
              \"unified_site_and_daemon_valid\":{uses_onboarding_sources},\
              \"detector_model\":{model_json},\"standing_alert_rule\":{rule_json},\
+             \"vault_secrets_stored\":{stored_json},\
              \"probe\":{probe_json},\"systemd_unit\":{sd_json},\"launchd_plist\":{ld_json}}}",
             escape_json(&manifest_path.to_string_lossy()),
-            manifest_digest.to_text(),
+            daemon_manifest_digest.to_text(),
             escape_json(&args.site_id),
         ));
     }
 
     let mut lines = vec![
         format!("Wrote unified manifest: {}", manifest_path.display()),
-        format!("  schema:  {SITE_MANIFEST_V2_SCHEMA}"),
-        format!("  digest:  {}", manifest_digest.to_text()),
-        format!("  site_id: {}", args.site_id),
+        format!("  schema:             {SITE_MANIFEST_V2_SCHEMA}"),
+        format!("  daemon_digest:      {}", daemon_manifest_digest.to_text()),
+        format!(
+            "  onboarding_digest:  {}",
+            onboarding_manifest_digest.map_or_else(|| "none (cameras mode)".to_owned(), |d| d.to_text())
+        ),
+        format!("  site_id:            {}", args.site_id),
     ];
     if let Some((ref p, digest, bytes)) = pinned_model {
         lines.push(format!(
-            "  model:   {} ({bytes} bytes, {})",
+            "  model:              {} ({bytes} bytes, {})",
             p.display(),
             digest.to_text()
         ));
     } else {
-        lines.push("  model:   none (add --model models/yolox_nano.fmpk to pin RGB detection)".to_owned());
+        lines.push(
+            "  model:              none (add --model models/yolox_nano.fmpk to pin RGB detection)"
+                .to_owned(),
+        );
     }
     if let Some(ref rule) = alert_rule {
         lines.push(format!(
-            "  alert:   {} ({}, approval={})",
+            "  alert:              {} -> {} ({}, approval={})",
             rule.rule_id,
+            rule.webhook_url,
             rule.policy_basis.as_str(),
             rule.approval_digest.to_text()
         ));
         if rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule {
             lines.push(
-                "  notice:  Single-camera alerts are labeled `[UNCORROBORATED · 1 camera]`; EventState::Corroborated stays >=2 sensors.".to_owned(),
+                "  notice:             Single-camera alerts are labeled `[UNCORROBORATED · 1 camera]`; EventState::Corroborated stays >=2 sensors.".to_owned(),
             );
         }
     }
+    if !stored_secret_ids.is_empty() {
+        lines.push(format!(
+            "  vault_secrets:      stored [{}] in {}/vault",
+            stored_secret_ids.join(", "),
+            abs_root.display()
+        ));
+    }
     if let Some((ok, rtt, ref detail)) = probe_result {
-        lines.push(format!("  probe:   reachable={ok} rtt_ms={rtt:?} ({detail})"));
+        lines.push(format!(
+            "  probe:              reachable={ok} rtt_ms={rtt:?} ({detail})"
+        ));
     }
     if let Some(ref p) = systemd_path {
-        lines.push(format!("  systemd: {}", p.display()));
+        lines.push(format!("  systemd:            {}", p.display()));
     }
     if let Some(ref p) = launchd_path {
-        lines.push(format!("  launchd: {}", p.display()));
+        lines.push(format!("  launchd:            {}", p.display()));
     }
     lines.push(String::new());
     lines.push("Next steps:".to_owned());
-    if uses_onboarding_sources {
-        lines.push(format!(
-            "  1. Validate: fss site validate --manifest {} --json",
-            manifest_path.display()
-        ));
-    }
+    lines.push(format!(
+        "  1. Validate: fss site validate --manifest {} --json",
+        manifest_path.display()
+    ));
     lines.push(format!(
         "  2. Run:      fss site run --manifest {} --root {}",
         manifest_path.display(),
         args.root.display()
     ));
-    if let Some(ref url) = args.notify_url {
+    if let Some(ref scope_endpoint) = canonical_webhook_scope
+        && args.notify_secret_file.is_none()
+    {
         lines.push(format!(
             "  3. Vault:    fss vault init --vault-dir {}/vault --passphrase-file <0600-file> --json",
             args.root.display()
@@ -924,13 +1956,70 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             args.root.display(),
             args.secret_id,
             args.target_id,
-            url
+            scope_endpoint
         ));
     }
     Ok(lines.join("\n"))
 }
 
-fn render_systemd_unit(root: &Path, manifest: &Path) -> String {
+fn escape_systemd_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Escapes an unquoted single-path systemd directive such as `WorkingDirectory=`
+/// (`systemd.exec(5)` forbids wrapping `WorkingDirectory=` in double quotes).
+fn escape_systemd_unquoted_path(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '%' => out.push_str("%%"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_systemd_unit(abs_root: &Path, abs_manifest: &Path, use_optical_health: bool) -> String {
+    let root_raw = abs_root.to_string_lossy();
+    let root_workdir = escape_systemd_unquoted_path(&root_raw);
+    let root_esc = escape_systemd_value(&root_raw);
+    let manifest_esc = escape_systemd_value(&abs_manifest.to_string_lossy());
+    let (health_comment, health_policy) = if use_optical_health {
+        ("", "conservative-optical-v1")
+    } else {
+        (
+            "# Using conservative-v1 because camera dimensions defaulted to 32x32 (pass --dimensions WxH >=64x64 for conservative-optical-v1).\n",
+            "conservative-v1",
+        )
+    };
     format!(
         "[Unit]\n\
          Description=Franken Surveillance System Local Supervisor Daemon\n\
@@ -938,45 +2027,56 @@ fn render_systemd_unit(root: &Path, manifest: &Path) -> String {
          Wants=network-online.target\n\n\
          [Service]\n\
          Type=simple\n\
-         ExecStart=/usr/local/bin/fss-daemon run --manifest {manifest} --root {root} --sensor-health conservative-optical-v1\n\
+         WorkingDirectory={root_workdir}\n\
+         {health_comment}\
+         ExecStart=/usr/local/bin/fss-daemon run --manifest \"{manifest_esc}\" --root \"{root_esc}\" --sensor-health {health_policy}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          NoNewPrivileges=yes\n\
          PrivateTmp=yes\n\
          ProtectSystem=strict\n\
          ProtectHome=read-only\n\
-         ReadWritePaths={root}\n\
+         ReadWritePaths=\"{root_esc}\"\n\
          UMask=0077\n\
          MemoryMax=1G\n\n\
          [Install]\n\
-         WantedBy=default.target\n",
-        manifest = manifest.display(),
-        root = root.display(),
+         WantedBy=default.target\n"
     )
 }
 
-fn render_launchd_plist(root: &Path, manifest: &Path) -> String {
+fn render_launchd_plist(abs_root: &Path, abs_manifest: &Path, use_optical_health: bool) -> String {
+    let label_esc = escape_xml("com.fss.daemon");
+    let root_esc = escape_xml(&abs_root.to_string_lossy());
+    let manifest_esc = escape_xml(&abs_manifest.to_string_lossy());
+    let (health_comment, health_policy) = if use_optical_health {
+        ("", "conservative-optical-v1")
+    } else {
+        (
+            "  <!-- Using conservative-v1 for default 32x32 dimensions; pass --dimensions WxH >=64x64 for conservative-optical-v1. -->\n",
+            "conservative-v1",
+        )
+    };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n\
          <dict>\n\
-           <key>Label</key><string>com.fss.daemon</string>\n\
+           <key>Label</key><string>{label_esc}</string>\n\
+           <key>WorkingDirectory</key><string>{root_esc}</string>\n\
+         {health_comment}\
            <key>ProgramArguments</key>\n\
            <array>\n\
              <string>/usr/local/bin/fss-daemon</string>\n\
              <string>run</string>\n\
-             <string>--manifest</string><string>{manifest}</string>\n\
-             <string>--root</string><string>{root}</string>\n\
-             <string>--sensor-health</string><string>conservative-optical-v1</string>\n\
+             <string>--manifest</string><string>{manifest_esc}</string>\n\
+             <string>--root</string><string>{root_esc}</string>\n\
+             <string>--sensor-health</string><string>{health_policy}</string>\n\
            </array>\n\
            <key>KeepAlive</key><true/>\n\
            <key>RunAtLoad</key><true/>\n\
            <key>Umask</key><integer>63</integer>\n\
          </dict>\n\
-         </plist>\n",
-        manifest = manifest.display(),
-        root = root.display(),
+         </plist>\n"
     )
 }
 
@@ -1011,8 +2111,9 @@ mod tests {
 
     fn fresh_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "fss-quickstart-{tag}-{}-{nanos}",
+            "fss-quickstart-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ));
         fs::create_dir_all(&dir)?;
@@ -1047,6 +2148,8 @@ mod tests {
         let (out, exit) = execute_quickstart(&args);
         assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
         assert!(out.contains("\"unified_site_and_daemon_valid\":true"), "{out}");
+        assert!(out.contains("\"onboarding_manifest_digest\":\"sha256:"), "{out}");
+        assert!(out.contains("\"daemon_manifest_digest\":\"sha256:"), "{out}");
         assert!(
             out.contains("operator_standing_single_sensor_rule"),
             "{out}"
@@ -1055,8 +2158,11 @@ mod tests {
         let raw = fs::read_to_string(root.join("site.json"))?;
         let site_parsed = fss_reference::site::parse_manifest(raw.as_bytes())?;
         assert_eq!(site_parsed.sources.len(), 1);
+        assert_eq!(site_parsed.sources[0].zones.len(), 1);
+        assert_eq!(site_parsed.sources[0].zones[0].zone_id, "zone:entry");
         let daemon_parsed = SiteManifest::parse_json(&raw)?;
         assert_eq!(daemon_parsed.cameras.len(), 1);
+        assert_eq!(daemon_parsed.cameras[0].primary_zone, "zone:entry");
         assert_eq!(daemon_parsed.alert_rules.len(), 1);
         assert!(daemon_parsed.alert_rules[0].has_valid_approval());
         assert_eq!(
@@ -1067,8 +2173,12 @@ mod tests {
             daemon_parsed.detector_package_digest,
             Some(ContentDigest::sha256(b"deterministic-model-bytes"))
         );
-        assert!(root.join("fss-daemon.service").is_file());
-        assert!(root.join("com.fss.daemon.plist").is_file());
+        let unit = fs::read_to_string(root.join("fss-daemon.service"))?;
+        assert!(unit.contains("WorkingDirectory="));
+        assert!(unit.contains("--sensor-health conservative-v1"));
+        let plist = fs::read_to_string(root.join("com.fss.daemon.plist"))?;
+        assert!(plist.contains("<key>WorkingDirectory</key>"));
+        assert!(plist.contains("conservative-v1"));
 
         // Second run without --force refuses overwrite fail-closed.
         let (refused, code) = execute_quickstart(&args);
@@ -1118,10 +2228,212 @@ mod tests {
         let bad_flag = parse_quickstart_args(&toks(&[
             "quickstart",
             "rtsp://192.168.1.50:554/stream1",
-            "--password",
-            "hunter2",
+            "-p=hunter2",
         ]));
         assert!(bad_flag.is_err());
+        if let Err((msg, _)) = bad_flag {
+            assert!(!msg.contains("hunter2"), "secret must never echo: {msg}");
+        }
+
+        let bad_unknown = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--bogus=supersecretvalue",
+        ]));
+        assert!(bad_unknown.is_err());
+        if let Err((msg, _)) = bad_unknown {
+            assert!(!msg.contains("supersecretvalue"), "{msg}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn quickstart_ntfy_shorthand_escaping_ssrf_and_bool_flag_hardening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            expand_webhook_shorthand("ntfy://my-home_cam1").map_err(|e| e.to_owned())?,
+            "https://ntfy.sh/my-home_cam1"
+        );
+        assert_eq!(
+            expand_webhook_shorthand("ntfy://alerts.example.test:8443/door-cam")
+                .map_err(|e| e.to_owned())?,
+            "https://alerts.example.test:8443/door-cam"
+        );
+        assert!(expand_webhook_shorthand("ntfy://").is_err());
+        assert!(expand_webhook_shorthand("ntfy://user:pass@ntfy.sh/topic").is_err());
+        assert!(expand_webhook_shorthand("ntfy://ntfy.sh/topic?token=leak").is_err());
+        assert!(expand_webhook_shorthand("ntfy://ntfy.sh/a/b").is_err());
+        assert!(expand_webhook_shorthand("ntfy://bad topic").is_err());
+
+        // Systemd & launchd escaping.
+        let weird_root = Path::new("/tmp/fss%s\"a\\b&<c>'d");
+        let weird_manifest = weird_root.join("site.json");
+        let sd = render_systemd_unit(weird_root, &weird_manifest, true);
+        assert!(sd.contains("%%s"));
+        assert!(sd.contains("\\\""));
+        assert!(sd.contains("\\\\"));
+        assert!(sd.contains("--sensor-health conservative-optical-v1"));
+        let ld = render_launchd_plist(weird_root, &weird_manifest, false);
+        assert!(ld.contains("&amp;"));
+        assert!(ld.contains("&lt;c&gt;"));
+        assert!(ld.contains("&quot;"));
+        assert!(ld.contains("&apos;"));
+
+        // Control chars in --root rejected fail-closed.
+        let nl_args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--root",
+            "/tmp/bad\nExecStart=/bin/sh",
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (_, code) = execute_quickstart(&nl_args);
+        assert_ne!(code, ExitIdentity::SUCCESS);
+
+        // SSRF check refuses cloud metadata 169.254.169.254, public IPs, and loopback by default.
+        assert!(!is_probe_ip_allowed("169.254.169.254".parse()?, false));
+        assert!(!is_probe_ip_allowed("8.8.8.8".parse()?, false));
+        assert!(!is_probe_ip_allowed("0.0.0.0".parse()?, true));
+        assert!(!is_probe_ip_allowed("127.0.0.1".parse()?, false));
+        assert!(is_probe_ip_allowed("127.0.0.1".parse()?, true));
+        assert!(is_probe_ip_allowed("192.168.1.50".parse()?, false));
+        assert!(is_probe_ip_allowed("100.64.1.2".parse()?, false));
+        assert!(is_probe_ip_allowed("fd00::1".parse()?, false));
+        assert!(!is_probe_ip_allowed("::ffff:169.254.169.254".parse()?, true));
+
+        // Reject `=val` on bool flags, unbracketed IPv6, and parse `?` without `/`.
+        assert!(
+            parse_quickstart_args(&toks(&[
+                "quickstart",
+                "rtsp://192.168.1.50:554/s",
+                "--probe=false",
+            ]))
+            .is_err()
+        );
+        assert!(parse_camera_url("rtsp://fd00::1/live", true).is_err());
+        let with_q = parse_camera_url("rtsp://192.168.1.50:554?ch=1", true).map_err(|(m, _)| m)?;
+        assert_eq!(with_q.port, 554);
+        assert_eq!(with_q.path_and_query, "/?ch=1");
+
+        // Option value named `-h` is NOT treated as standalone `--help`.
+        let val_help = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/s",
+            "--root",
+            "-h",
+        ]))
+        .map_err(|(m, _)| m)?;
+        assert!(!val_help.help);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quickstart_imports_0600_secret_files_into_vault_and_rejects_loose_perms()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = fresh_dir("vault-import")?;
+        let root = dir.join("deploy");
+        let pass_file = dir.join("pass.key");
+        let hook_secret = dir.join("hmac.key");
+        let canary = "canary-hmac-secret-never-echo-9981";
+        fs::write(&pass_file, b"vault-passphrase-for-quickstart-test\n")?;
+        fs::write(&hook_secret, format!("{canary}\n").as_bytes())?;
+        fs::set_permissions(&pass_file, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&hook_secret, fs::Permissions::from_mode(0o644))?;
+
+        let root_s = root.to_string_lossy().into_owned();
+        let pass_s = pass_file.to_string_lossy().into_owned();
+        let hook_s = hook_secret.to_string_lossy().into_owned();
+
+        // Loose 0644 secret file MUST fail closed before creating site.json.
+        let args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--root",
+            &root_s,
+            "--no-model",
+            "--webhook",
+            "ntfy://home-alert-topic",
+            "--notify-secret-file",
+            &hook_s,
+            "--vault-passphrase-file",
+            &pass_s,
+            "--system-roots",
+            "--single-camera-alerts",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (bad_out, bad_code) = execute_quickstart(&args);
+        assert_ne!(bad_code, ExitIdentity::SUCCESS);
+        assert!(bad_out.contains("ERR-SECRET-PERMISSION-DENIED-001"), "{bad_out}");
+        assert!(!root.join("site.json").exists());
+
+        // Fix mode to 0600 -> succeeds, stores secret in <root>/vault under :443 scope, never leaks.
+        fs::set_permissions(&hook_secret, fs::Permissions::from_mode(0o600))?;
+        let (ok_out, ok_code) = execute_quickstart(&args);
+        assert_eq!(ok_code, ExitIdentity::SUCCESS, "{ok_out}");
+        assert!(!ok_out.contains(canary));
+        assert!(ok_out.contains("https://ntfy.sh/home-alert-topic"), "{ok_out}");
+        assert!(ok_out.contains("secret:webhook:home"), "{ok_out}");
+
+        let manifest_raw = fs::read_to_string(root.join("site.json"))?;
+        assert!(!manifest_raw.contains(canary));
+        assert!(manifest_raw.contains("https://ntfy.sh/home-alert-topic"));
+        assert!(manifest_raw.contains("\"use_system_roots\": true"));
+
+        let mut vault = LocalEncryptedVault::open(root.join("vault"));
+        vault.unlock(&SecretBytes::from_slice(
+            b"vault-passphrase-for-quickstart-test",
+        )?)?;
+        let scope = SecretScope::new(
+            AdapterFamily::AlertWebhook,
+            "hook:home",
+            "https://ntfy.sh:443/home-alert-topic",
+        )?;
+        let read_cx = build_secret_cx(
+            "principal:local-operator",
+            "op:verify:qs",
+            &[fss_vault::CAP_SECRET_READ_001],
+            scope,
+        )
+        .map_err(|(m, _)| m)?;
+        let fetched = vault.fetch(&read_cx, &SecretId::parse("secret:webhook:home")?)?;
+        assert_eq!(fetched.secret().as_slice(), canary.as_bytes());
+        vault.lock();
+
+        // Human output prints explicit :443 endpoint hint when secret file is not provided.
+        let root2 = dir.join("deploy2");
+        let root2_s = root2.to_string_lossy().into_owned();
+        let hint_args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://cam.local/live",
+            "--root",
+            &root2_s,
+            "--no-model",
+            "--webhook",
+            "ntfy://doorbell",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (hint_out, hint_code) = execute_quickstart(&hint_args);
+        assert_eq!(hint_code, ExitIdentity::SUCCESS, "{hint_out}");
+        assert!(hint_out.contains("https://ntfy.sh:443/doorbell"), "{hint_out}");
+        // DNS cameras manifest MUST also pass `fss site validate`!
+        let val_cmd = crate::site_cmd::parse_site_args(&toks(&[
+            "site",
+            "validate",
+            "--manifest",
+            &root2.join("site.json").to_string_lossy(),
+            "--json",
+        ]))?;
+        let (val_out, val_exit) = crate::site_cmd::execute_site(&val_cmd);
+        assert_eq!(val_exit, ExitIdentity::SUCCESS, "{val_out}");
+        assert!(val_out.contains("\"status\":\"validated\""), "{val_out}");
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -153,7 +153,17 @@ impl SmtpTlsTarget {
         }
         username_secret_id.encode_canonical(&mut enc);
         password_secret_id.encode_canonical(&mut enc);
+        enc.digest(tls_trust.digest());
+        enc.text(&client_ehlo_domain);
         enc.text(disclosure_profile.as_str());
+        enc.bool(metadata_approval.is_some());
+        if let Some(m) = metadata_approval {
+            enc.digest(m);
+        }
+        enc.bool(visual_approval.is_some());
+        if let Some(v) = visual_approval {
+            enc.digest(v);
+        }
         Ok(Self {
             target_id,
             host,

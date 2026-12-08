@@ -943,12 +943,13 @@ class TestSchemaConstitution(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1505 distinct digest-only domains
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1507 distinct digest-only domains
         # (1484 prior rows - 4 tombstoned duplicates owned by SCHEMAS.md
         # [detector_calibration.v1, native_h3_receipt.v1..v3] + 22 newly registered native daemon
         # notification, hold-release, sender-clock, and effect-journal custody domains
-        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains).
-        self.assertEqual(result["digestDomainCount"], 1505)
+        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains
+        # + fss.notify.tls_trust_policy.v1 + fss.daemon.sensor_health_transition.optical.v1).
+        self.assertEqual(result["digestDomainCount"], 1507)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1572,12 +1573,13 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1505 distinct digest-only domains
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1507 distinct digest-only domains
         # (1484 prior rows - 4 tombstoned duplicates owned by SCHEMAS.md
         # [detector_calibration.v1, native_h3_receipt.v1..v3] + 22 newly registered native daemon
         # notification, hold-release, sender-clock, and effect-journal custody domains
-        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains).
-        self.assertEqual(result["digestDomainCount"], 1505)
+        # + 1 fss.daemon.standing_alert_rule.v1 + 2 HTTPS S3 endpoint domains
+        # + fss.notify.tls_trust_policy.v1 + fss.daemon.sensor_health_transition.optical.v1).
+        self.assertEqual(result["digestDomainCount"], 1507)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

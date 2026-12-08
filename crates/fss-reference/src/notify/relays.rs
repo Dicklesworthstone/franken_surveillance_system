@@ -133,8 +133,21 @@ impl NtfyTarget {
         enc.u32(u32::from(url.port));
         enc.text(&url.path);
         bearer_secret_id.encode_canonical(&mut enc);
+        enc.digest(tls_trust.digest());
         enc.text(disclosure_profile.as_str());
+        enc.bool(metadata_approval.is_some());
+        if let Some(m) = metadata_approval {
+            enc.digest(m);
+        }
+        enc.bool(visual_approval.is_some());
+        if let Some(v) = visual_approval {
+            enc.digest(v);
+        }
         enc.u8(priority);
+        enc.u64(tags.len() as u64);
+        for tag in &tags {
+            enc.text(tag);
+        }
         let route_digest = ContentDigest::sha256(&enc.finish());
         Ok(Self {
             target_id,
@@ -352,7 +365,16 @@ impl PushoverTarget {
         enc.text(&url.path);
         app_token_secret_id.encode_canonical(&mut enc);
         user_key_secret_id.encode_canonical(&mut enc);
+        enc.digest(tls_trust.digest());
         enc.text(disclosure_profile.as_str());
+        enc.bool(metadata_approval.is_some());
+        if let Some(m) = metadata_approval {
+            enc.digest(m);
+        }
+        enc.bool(visual_approval.is_some());
+        if let Some(v) = visual_approval {
+            enc.digest(v);
+        }
         enc.u8((priority + 2) as u8);
         let route_digest = ContentDigest::sha256(&enc.finish());
         Ok(Self {

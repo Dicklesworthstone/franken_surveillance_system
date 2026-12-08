@@ -26,6 +26,16 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    // Scan ALL arguments BEFORE --help, --version, or subcommand dispatch so plaintext secrets
+    // on argv are always refused with ERR-DAEMON-VAULT-001 without echoing secret values.
+    if has_forbidden_argv_secret_flag(&args) {
+        let json = args.iter().any(|arg| arg == "--json");
+        return fail_json(
+            json,
+            "ERR-DAEMON-VAULT-001",
+            "plaintext secrets and passphrases are forbidden on CLI argv; use --vault-dir and --passphrase-file (0600)",
+        );
+    }
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
         println!("{}\n\n{}", help_text(), event_review_cli::HELP);
         return ExitCode::SUCCESS;
@@ -37,14 +47,9 @@ fn main() -> ExitCode {
 
     let subcmd = args[0].as_str();
     let rest = &args[1..];
-    let has_forbidden_secret_flag = rest.iter().any(|arg| {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
-        FORBIDDEN_ARGV_SECRET_FLAGS.contains(&flag)
-    });
-    if !has_forbidden_secret_flag
-        && rest
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    if rest
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
         && let Some(usage) = subcommand_help(subcmd)
     {
         println!("{usage}");
@@ -64,7 +69,8 @@ fn main() -> ExitCode {
         "alert" => alert_cli::run(rest),
         "calibration-basis" => calibration_basis_cmd(rest),
         other => {
-            eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{other}`");
+            let safe = strip_inline_value(other);
+            eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{safe}`");
             ExitCode::from(2)
         }
     }
@@ -106,10 +112,36 @@ fn subcommand_help(subcmd: &str) -> Option<String> {
 const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "--passphrase",
     "--password",
+    "--pass",
     "--secret",
     "--token",
     "--api-key",
+    "--apikey",
+    "--hmac-key",
+    "--bearer",
+    "--auth",
+    "--authorization",
+    "--key",
+    "-p",
+    "-s",
+    "-t",
+    "-k",
 ];
+
+fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
+    let flag = strip_inline_value(arg);
+    FORBIDDEN_ARGV_SECRET_FLAGS
+        .iter()
+        .any(|&forbidden| forbidden.eq_ignore_ascii_case(flag))
+}
+
+fn has_forbidden_argv_secret_flag(args: &[String]) -> bool {
+    args.iter().any(|arg| is_forbidden_argv_secret_flag(arg))
+}
+
+fn strip_inline_value(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(flag, _)| flag)
+}
 
 fn calibration_basis_cmd(args: &[String]) -> ExitCode {
     let mut path = None;
@@ -170,10 +202,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
 
     let mut idx = 0_usize;
     while idx < args.len() {
-        let flag = args[idx]
-            .split_once('=')
-            .map_or(args[idx].as_str(), |(k, _)| k);
-        if FORBIDDEN_ARGV_SECRET_FLAGS.contains(&flag) {
+        if is_forbidden_argv_secret_flag(&args[idx]) {
             return fail_json(
                 json,
                 "ERR-DAEMON-VAULT-001",
@@ -259,10 +288,11 @@ fn run_cmd(args: &[String]) -> ExitCode {
             }
             "--json" => json = true,
             other => {
+                let safe_flag = strip_inline_value(other);
                 return fail_json(
                     json,
                     "ERR-DAEMON-MANIFEST-INVALID-001",
-                    &format!("unknown option `{other}`"),
+                    &format!("unknown option `{safe_flag}`"),
                 );
             }
         }
@@ -280,17 +310,26 @@ fn run_cmd(args: &[String]) -> ExitCode {
         Ok(m) => m,
         Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
     };
+    let effective_root = root_override
+        .clone()
+        .unwrap_or_else(|| manifest.deployment_root.clone());
     let mut cfg = DaemonStartConfig::new(manifest);
     cfg.manifest_path = Some(path);
     cfg.root_override = root_override;
-    cfg.vault_dir = vault_dir;
-    cfg.vault_passphrase_file = vault_passphrase_file;
+    cfg.vault_dir = vault_dir.clone();
+    cfg.vault_passphrase_file = vault_passphrase_file.clone();
     cfg.sensor_health_policy = sensor_health_policy;
     let supervisor = match DaemonSupervisor::start(cfg) {
         Ok(s) => s,
         Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
     };
-    let report = match supervisor.run_until_stopped(once_ticks, Duration::from_millis(tick_ms)) {
+    let report = match supervisor.run_until_stopped_with_standing_alerts(
+        once_ticks,
+        Duration::from_millis(tick_ms),
+        &effective_root,
+        vault_dir.as_deref(),
+        vault_passphrase_file.as_deref(),
+    ) {
         Ok(r) => r,
         Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
     };
@@ -537,10 +576,11 @@ fn parse_root_and_site(args: &[String]) -> Result<(PathBuf, Option<String>, bool
             }
             "--json" => json = true,
             other => {
+                let safe_flag = strip_inline_value(other);
                 return Err(fail_json(
                     json,
                     "ERR-DAEMON-MANIFEST-INVALID-001",
-                    &format!("unknown option `{other}`"),
+                    &format!("unknown option `{safe_flag}`"),
                 ));
             }
         }
@@ -570,5 +610,24 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--vault-dir <dir> --passphrase-file <0600-file>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+}
+
+#[cfg(test)]
+mod argv_secret_tests {
+    use super::*;
+
+    #[test]
+    fn forbidden_secret_flags_rejected_even_with_help_and_inline_values_stripped() {
+        let with_help = vec!["--help".to_owned(), "--secret=hunter2".to_owned()];
+        assert!(has_forbidden_argv_secret_flag(&with_help));
+        let with_short = vec!["version".to_owned(), "-p=hunter2".to_owned()];
+        assert!(has_forbidden_argv_secret_flag(&with_short));
+        let with_hmac = vec!["run".to_owned(), "--HMAC-KEY=abc".to_owned()];
+        assert!(has_forbidden_argv_secret_flag(&with_hmac));
+        let safe = vec!["run".to_owned(), "--vault-dir".to_owned(), "/tmp/v".to_owned()];
+        assert!(!has_forbidden_argv_secret_flag(&safe));
+        assert_eq!(strip_inline_value("--unknown=secret123"), "--unknown");
+        assert!(help_text().contains("--vault-dir <dir> --passphrase-file <0600-file>"));
+    }
 }

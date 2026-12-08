@@ -7,12 +7,14 @@ use crate::lab_cmd::VALID_SCENARIOS;
 const DEFAULT_BOUND_LEN: usize = 64;
 
 /// Known prefixes that contain sensitive values and must have their values redacted.
-const SENSITIVE_PREFIXES_BYTES: [&[u8]; 14] = [
+const SENSITIVE_PREFIXES_BYTES: [&[u8]; 16] = [
     b"--password=",
+    b"--passphrase=",
     b"--secret=",
     b"--token=",
     b"--key=",
     b"--api-key=",
+    b"--hmac-key=",
     b"--auth=",
     b"--bearer=",
     b"--authorization=",
@@ -26,14 +28,17 @@ const SENSITIVE_PREFIXES_BYTES: [&[u8]; 14] = [
 
 /// Delimiter-bounded bare sensitive keys and auth schemes (e.g., query parameters, env-style
 /// `password=...`, `api_key=...`, `Basic ...`, `Digest ...`).
-const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 17] = [
+const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 20] = [
     b"password=",
     b"passwd=",
     b"pass=",
+    b"passphrase=",
     b"secret=",
     b"token=",
     b"api_key=",
     b"api-key=",
+    b"hmac_key=",
+    b"hmac-key=",
     b"access_token=",
     b"access-token=",
     b"refresh_token=",
@@ -47,8 +52,9 @@ const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 17] = [
 ];
 
 /// Known standalone sensitive flags whose following argument token carries a sensitive value.
-pub const SENSITIVE_STANDALONE_FLAGS: [&str; 12] = [
+pub const SENSITIVE_STANDALONE_FLAGS: [&str; 14] = [
     "--password",
+    "--passphrase",
     "-p",
     "--token",
     "-t",
@@ -57,6 +63,7 @@ pub const SENSITIVE_STANDALONE_FLAGS: [&str; 12] = [
     "--key",
     "-k",
     "--api-key",
+    "--hmac-key",
     "--auth",
     "--bearer",
     "--authorization",

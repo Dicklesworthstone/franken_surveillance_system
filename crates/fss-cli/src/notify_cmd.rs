@@ -14,15 +14,15 @@
 //! - Dispatch requires `--effects-journal` or `--root` and always uses `DurableEffectJournal`
 //!   so `Indeterminate` operations can NEVER be silently resent (`ERR-NOTIFY-INDETERMINATE-001`).
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fss_core::{
-    CanonicalEncoder, ContentDigest, EffectState, EventId, IdempotencyKey, ObligationId,
-    OperationId,
+    CanonicalEncoder, ContentDigest, DigestAlgorithm, EffectState, EventId, IdempotencyKey,
+    ObligationId, OperationId,
 };
 use fss_reference::DurableEffectJournal;
 use fss_reference::notify::escalation::{
@@ -53,10 +53,19 @@ const FORBIDDEN_SECRET_FLAGS: &[&str] = &[
     "--secret",
     "--password",
     "--passphrase",
+    "--pass",
     "--token",
     "--hmac-key",
     "--bearer",
     "--api-key",
+    "--apikey",
+    "--auth",
+    "--authorization",
+    "--key",
+    "-p",
+    "-s",
+    "-t",
+    "-k",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,7 +153,10 @@ pub fn execute_notify_command(
     for tok in args {
         let s = tok.as_str();
         let flag = s.split_once('=').map_or(s, |(k, _)| k);
-        if FORBIDDEN_SECRET_FLAGS.contains(&flag) {
+        if FORBIDDEN_SECRET_FLAGS
+            .iter()
+            .any(|&forbidden| forbidden.eq_ignore_ascii_case(flag))
+        {
             return err_json(
                 "ERR-NOTIFY-VAULT-001",
                 "plaintext secrets are forbidden on CLI argv; store secrets in fss-vault and pass --secret-id",
@@ -153,7 +165,7 @@ pub fn execute_notify_command(
         }
     }
     match verb {
-        "preview" => exec_preview(args),
+        "preview" => exec_preview(args, control),
         "dispatch" => exec_dispatch(args, control),
         other => err_json(
             "ERR-CLI-UNKNOWN-COMMAND-001",
@@ -207,8 +219,8 @@ fn parse_notify_opts(
     while i < tokens.len() {
         let raw = tokens[i].as_str();
         let (flag, inline) = match raw.split_once('=') {
-            Some((k, v)) => (k, Some(v)),
-            None => (raw, None),
+            Some((k, v)) if k.starts_with('-') => (k, Some(v)),
+            _ => (raw, None),
         };
         let next_val = |idx: &mut usize, name: &str| -> Result<String, (String, ExitIdentity)> {
             if let Some(v) = inline {
@@ -275,7 +287,16 @@ fn parse_notify_opts(
             "--idempotency-key" => idem_raw = Some(next_val(&mut i, "--idempotency-key")?),
             "--ca-pem" => ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?)),
             "--pin-spki" => pin_spki_raw = Some(next_val(&mut i, "--pin-spki")?),
-            "--system-roots" => system_roots = true,
+            "--system-roots" => {
+                if inline.is_some() {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "boolean flag `--system-roots` does not accept an inline value",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+                system_roots = true;
+            }
             "--approve" => approve_raw = Some(next_val(&mut i, "--approve")?),
             "--vault-dir" => vault_dir = Some(PathBuf::from(next_val(&mut i, "--vault-dir")?)),
             "--passphrase-file" => {
@@ -294,6 +315,20 @@ fn parse_notify_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     ));
                 };
+                let host = host.trim();
+                if host.is_empty()
+                    || host.len() > 253
+                    || !host.is_ascii()
+                    || host
+                        .bytes()
+                        .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')))
+                {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "invalid host name in --resolve",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
                 let addr: SocketAddr = addr_str.parse().map_err(|_| {
                     err_json(
                         "ERR-CLI-MALFORMED-VALUE-001",
@@ -301,6 +336,13 @@ fn parse_notify_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     )
                 })?;
+                if addr.port() == 0 {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "--resolve port must be in 1..=65535",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
                 resolve_entries.push((host.to_ascii_lowercase(), addr));
             }
             "--timeout-ms" => {
@@ -324,11 +366,20 @@ fn parse_notify_opts(
                 })?;
             }
             "--principal" => principal = next_val(&mut i, "--principal")?,
-            "--json" => {}
-            other => {
+            "--json" => {
+                if inline.is_some() {
+                    return Err(err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "boolean flag `--json` does not accept an inline value",
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+            }
+            _ => {
+                let safe = crate::redact::redact_argument(raw);
                 return Err(err_json(
                     "ERR-CLI-UNKNOWN-OPTION-001",
-                    &format!("unknown option `{other}` for `fss notify {verb}`"),
+                    &format!("unknown option `{safe}` for `fss notify {verb}`"),
                     ExitIdentity::UNKNOWN_OPTION,
                 ));
             }
@@ -369,6 +420,36 @@ fn parse_notify_opts(
         .map_err(|e| err_json(e.code, &e.to_string(), ExitIdentity::MALFORMED_VALUE))?;
     let metadata_approval = parse_opt_digest("--metadata-approval", metadata_approval_raw)?;
     let pin_spki = parse_opt_digest("--pin-spki", pin_spki_raw)?;
+    if let Some(pin) = pin_spki
+        && (pin.algorithm() != DigestAlgorithm::Sha256
+            || pin.bytes() == [0_u8; 32]
+            || pin.is_laboratory())
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "--pin-spki must be a non-zero non-laboratory SHA-256 digest",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if ca_pem.is_some() && system_roots {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "`--ca-pem` and `--system-roots` are mutually exclusive",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if root.is_some()
+        && (event_kind_raw.is_some()
+            || event_lifecycle_raw.is_some()
+            || event_rev_num.is_some()
+            || !event_zones.is_empty())
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "cannot combine `--root` with `--event-kind`, `--event-lifecycle`, `--event-revision-num`, or `--zone`; canonical ledger metadata is authoritative",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
     let approve = parse_opt_digest("--approve", approve_raw)?;
     let event_id = match event_id_raw {
         Some(raw) => Some(EventId::parse(raw).map_err(|_| {
@@ -549,7 +630,14 @@ fn load_trust_policy(opts: &NotifyOpts) -> Result<TlsTrustPolicy, (String, ExitI
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
-        let file = File::open(pem_path).map_err(|err| {
+        let mut open_opts = OpenOptions::new();
+        open_opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        }
+        let file = open_opts.open(pem_path).map_err(|err| {
             err_json(
                 "ERR-NOTIFY-TLS-CERT-001",
                 &format!("cannot open --ca-pem: {err}"),
@@ -761,14 +849,130 @@ fn build_target(
     }
 }
 
-fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdentity)> {
+fn read_canonical_event(
+    root: &Path,
+    event_id: &EventId,
+    opts: &NotifyOpts,
+    control: &crate::RequestControl<'_>,
+) -> Result<fss_reference::agent_orient::RetainedEvent, (String, ExitIdentity)> {
+    if control.is_cancelled() {
+        return Err(cancelled_notify());
+    }
+    let cancelled = || control.is_cancelled();
+    let snapshot = fss_reference::agent_orient::read_deployment_cancellable(
+        root,
+        &fss_reference::agent_orient::OrientLimits::default(),
+        &cancelled,
+    )
+    .map_err(|err| {
+        if control.is_cancelled() {
+            cancelled_notify()
+        } else {
+            err_json(
+                "ERR-NOTIFY-EVENT-READ-001",
+                &format!("failed reading canonical deployment ledger at --root: {err:?}"),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        }
+    })?;
+    if control.is_cancelled() {
+        return Err(cancelled_notify());
+    }
+    let retained = snapshot
+        .events
+        .into_iter()
+        .find(|row| row.event.event_id == *event_id)
+        .ok_or_else(|| {
+            err_json(
+                "ERR-NOTIFY-EVENT-NOT-FOUND-001",
+                &format!(
+                    "event `{}` not found in canonical deployment ledger",
+                    event_id.as_str()
+                ),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+    if let Some(expected_root) = opts.event_root
+        && expected_root != retained.event_root
+    {
+        return Err(err_json(
+            "ERR-NOTIFY-EVENT-MISMATCH-001",
+            "--event-root does not match committed ledger event root",
+            ExitIdentity::AGENT_REFUSED,
+        ));
+    }
+    if let Some(expected_rev) = opts.event_revision_digest
+        && expected_rev != retained.revision_digest
+    {
+        return Err(err_json(
+            "ERR-NOTIFY-EVENT-MISMATCH-001",
+            "--event-revision does not match committed ledger revision digest",
+            ExitIdentity::AGENT_REFUSED,
+        ));
+    }
+    Ok(retained)
+}
+
+fn format_honest_ledger_summary(
+    lifecycle: &str,
+    kind: &str,
+    event_id: &EventId,
+    custom: Option<&str>,
+) -> String {
+    if lifecycle == "corroborated" {
+        custom.map_or_else(
+            || format!("Corroborated {kind} event {}", event_id.as_str()),
+            ToOwned::to_owned,
+        )
+    } else {
+        let prefix = format!("[UNCORROBORATED · {lifecycle}] ");
+        match custom {
+            Some(text) if text.starts_with(&prefix) => text.to_owned(),
+            Some(text) => format!("{prefix}{text}"),
+            None => format!("{prefix}{kind} event {}", event_id.as_str()),
+        }
+    }
+}
+
+fn format_honest_standalone_summary(
+    lifecycle: &str,
+    kind: &str,
+    event_id: &EventId,
+    custom: Option<&str>,
+) -> String {
+    let prefix = format!("[UNVERIFIED · {lifecycle}] ");
+    match custom {
+        Some(text) if text.starts_with(&prefix) => text.to_owned(),
+        Some(text) => format!("{prefix}{text}"),
+        None => format!("{prefix}{kind} event {}", event_id.as_str()),
+    }
+}
+
+fn build_payload(
+    opts: &NotifyOpts,
+    control: &crate::RequestControl<'_>,
+) -> Result<NotifyPayload, (String, ExitIdentity)> {
     let fallback_root = opts
         .event_root
         .unwrap_or_else(|| ContentDigest::sha256(opts.target_id.as_bytes()));
     let fallback_rev = opts.event_revision_digest.unwrap_or(fallback_root);
 
     let (event_root, event_revision_digest, event_metadata) = match opts.disclosure {
-        DisclosureProfile::ReferencesV1 => (fallback_root, fallback_rev, None),
+        DisclosureProfile::ReferencesV1 => {
+            if let Some(ref event_id) = opts.event_id {
+                let Some(ref root) = opts.root else {
+                    return Err(err_json(
+                        "ERR-CLI-MISSING-VALUE-001",
+                        "`--event-id` with `references-v1` requires `--root <deployment-dir>` to bind canonical event digests",
+                        ExitIdentity::MISSING_VALUE,
+                    ));
+                };
+                let retained = read_canonical_event(root, event_id, opts, control)?;
+                (retained.event_root, retained.revision_digest, None)
+            } else {
+                (fallback_root, fallback_rev, None)
+            }
+        }
         DisclosureProfile::EventMetadataV1 | DisclosureProfile::EventMetadataVisualV1 => {
             let event_id = opts.event_id.clone().ok_or_else(|| {
                 err_json(
@@ -778,61 +982,15 @@ fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdenti
                 )
             })?;
             if let Some(ref root) = opts.root {
-                let snapshot = fss_reference::agent_orient::read_deployment(
-                    root,
-                    &fss_reference::agent_orient::OrientLimits::default(),
-                )
-                .map_err(|err| {
-                    err_json(
-                        "ERR-NOTIFY-EVENT-READ-001",
-                        &format!("failed reading canonical deployment ledger at --root: {err:?}"),
-                        ExitIdentity::RUNTIME_FAILURE,
-                    )
-                })?;
-                let retained = snapshot
-                    .events
-                    .iter()
-                    .find(|row| row.event.event_id == event_id)
-                    .ok_or_else(|| {
-                        err_json(
-                            "ERR-NOTIFY-EVENT-NOT-FOUND-001",
-                            &format!(
-                                "event `{}` not found in canonical deployment ledger",
-                                event_id.as_str()
-                            ),
-                            ExitIdentity::MALFORMED_VALUE,
-                        )
-                    })?;
-                if let Some(expected_root) = opts.event_root
-                    && expected_root != retained.event_root
-                {
-                    return Err(err_json(
-                        "ERR-NOTIFY-EVENT-MISMATCH-001",
-                        "--event-root does not match committed ledger event root",
-                        ExitIdentity::AGENT_REFUSED,
-                    ));
-                }
-                if let Some(expected_rev) = opts.event_revision_digest
-                    && expected_rev != retained.revision_digest
-                {
-                    return Err(err_json(
-                        "ERR-NOTIFY-EVENT-MISMATCH-001",
-                        "--event-revision does not match committed ledger revision digest",
-                        ExitIdentity::AGENT_REFUSED,
-                    ));
-                }
+                let retained = read_canonical_event(root, &event_id, opts, control)?;
                 let kind = retained.event.kind.as_str().to_owned();
                 let lifecycle = retained.event.state.as_str().to_owned();
-                let summary = opts.event_summary.clone().unwrap_or_else(|| {
-                    if lifecycle == "corroborated" {
-                        format!("Corroborated {kind} event {}", event_id.as_str())
-                    } else {
-                        format!(
-                            "[UNCORROBORATED · {lifecycle}] {kind} event {}",
-                            event_id.as_str()
-                        )
-                    }
-                });
+                let summary = format_honest_ledger_summary(
+                    &lifecycle,
+                    &kind,
+                    &event_id,
+                    opts.event_summary.as_deref(),
+                );
                 (
                     retained.event_root,
                     retained.revision_digest,
@@ -841,13 +999,14 @@ fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdenti
                         revision: retained.event.revision,
                         kind,
                         lifecycle,
-                        zone_ids: retained.event.zone_ids.clone(),
+                        zone_ids: retained.event.zone_ids,
                         summary,
                     }),
                 )
             } else {
                 // Standalone journal mode (no --root ledger to inspect): never fabricate
-                // `"corroborated"` unless the caller explicitly declares it.
+                // `"corroborated"` unless the caller explicitly declares it, and always preserve
+                // the explicit `[UNVERIFIED · <lifecycle>] ` prefix.
                 let kind = opts
                     .event_kind
                     .clone()
@@ -856,12 +1015,12 @@ fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdenti
                     .event_lifecycle
                     .clone()
                     .unwrap_or_else(|| "hypothesized".to_owned());
-                let summary = opts.event_summary.clone().unwrap_or_else(|| {
-                    format!(
-                        "[UNVERIFIED · {lifecycle}] {kind} event {}",
-                        event_id.as_str()
-                    )
-                });
+                let summary = format_honest_standalone_summary(
+                    &lifecycle,
+                    &kind,
+                    &event_id,
+                    opts.event_summary.as_deref(),
+                );
                 (
                     fallback_root,
                     fallback_rev,
@@ -896,6 +1055,7 @@ fn compute_cli_approval(
     opts: &NotifyOpts,
     payload: &NotifyPayload,
     route_digest: ContentDigest,
+    trust_digest: ContentDigest,
 ) -> ContentDigest {
     let mut enc = CanonicalEncoder::new();
     enc.text("fss.canonical.v1");
@@ -903,6 +1063,20 @@ fn compute_cli_approval(
     enc.text(opts.channel.as_str());
     enc.text(&opts.target_id);
     enc.digest(route_digest);
+    enc.digest(trust_digest);
+    enc.bool(opts.system_roots);
+    let mut sorted_resolves: Vec<(&str, String)> = opts
+        .resolve_entries
+        .iter()
+        .map(|(host, addr)| (host.as_str(), addr.to_string()))
+        .collect();
+    sorted_resolves.sort();
+    sorted_resolves.dedup();
+    enc.u64(sorted_resolves.len() as u64);
+    for (host, addr) in sorted_resolves {
+        enc.text(host);
+        enc.text(&addr);
+    }
     enc.text(opts.operation_id.as_str());
     enc.text(opts.idempotency_key.as_str());
     enc.digest(payload.event_root);
@@ -914,7 +1088,7 @@ fn compute_cli_approval(
     ContentDigest::sha256(&enc.finish())
 }
 
-fn exec_preview(args: &[ArgToken]) -> (String, ExitIdentity) {
+fn exec_preview(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (String, ExitIdentity) {
     let opts = match parse_notify_opts("preview", args) {
         Ok(o) => o,
         Err(e) => return e,
@@ -923,19 +1097,20 @@ fn exec_preview(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(t) => t,
         Err(e) => return e,
     };
+    let trust_digest = trust.digest();
     let target = match build_target(&opts, trust) {
         Ok(t) => t,
         Err(e) => return e,
     };
-    let payload = match build_payload(&opts) {
+    let payload = match build_payload(&opts, control) {
         Ok(p) => p,
         Err(e) => return e,
     };
     let route_digest = target.route_digest();
     let request_digest = compute_notification_request_digest(&payload, route_digest);
-    let approval_digest = compute_cli_approval(&opts, &payload, route_digest);
-    let approve_cmd = format!(
-        "fss notify dispatch --channel {} --target-id {} --secret-id {} --operation-id {} --idempotency-key {} --approve {} --effects-journal <journal-path> --vault-dir <vault-dir> --passphrase-file <0600-file> --json",
+    let approval_digest = compute_cli_approval(&opts, &payload, route_digest, trust_digest);
+    let mut approve_cmd = format!(
+        "fss notify dispatch --channel {} --target-id {} --secret-id {} --operation-id {} --idempotency-key {} --approve {} --effects-journal <journal-path> --vault-dir <vault-dir> --passphrase-file <0600-file>",
         opts.channel.as_str(),
         opts.target_id,
         opts.secret_id.as_str(),
@@ -943,6 +1118,20 @@ fn exec_preview(args: &[ArgToken]) -> (String, ExitIdentity) {
         opts.idempotency_key.as_str(),
         approval_digest.to_text(),
     );
+    if opts.system_roots {
+        approve_cmd.push_str(" --system-roots");
+    }
+    let mut canonical_resolves: Vec<(&str, String)> = opts
+        .resolve_entries
+        .iter()
+        .map(|(host, addr)| (host.as_str(), addr.to_string()))
+        .collect();
+    canonical_resolves.sort();
+    canonical_resolves.dedup();
+    for (host, addr) in canonical_resolves {
+        approve_cmd.push_str(&format!(" --resolve {host}={addr}"));
+    }
+    approve_cmd.push_str(" --json");
     (
         object(&[
             ("schema", string(NOTIFY_CLI_RESPONSE_SCHEMA)),
@@ -951,6 +1140,7 @@ fn exec_preview(args: &[ArgToken]) -> (String, ExitIdentity) {
             ("channel", string(opts.channel.as_str())),
             ("target_id", string(&opts.target_id)),
             ("disclosure_profile", string(opts.disclosure.as_str())),
+            ("tls_trust_digest", string(&trust_digest.to_text())),
             ("route_digest", string(&route_digest.to_text())),
             ("request_digest", string(&request_digest.to_text())),
             ("approval_digest", string(&approval_digest.to_text())),
@@ -969,16 +1159,17 @@ fn exec_dispatch(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Str
         Ok(t) => t,
         Err(e) => return e,
     };
+    let trust_digest = trust.digest();
     let target = match build_target(&opts, trust) {
         Ok(t) => t,
         Err(e) => return e,
     };
-    let payload = match build_payload(&opts) {
+    let payload = match build_payload(&opts, control) {
         Ok(p) => p,
         Err(e) => return e,
     };
     let route_digest = target.route_digest();
-    let expected_approval = compute_cli_approval(&opts, &payload, route_digest);
+    let expected_approval = compute_cli_approval(&opts, &payload, route_digest, trust_digest);
     let Some(supplied_approval) = opts.approve else {
         return err_json(
             "ERR-NOTIFY-APPROVAL-REQUIRED-001",
@@ -1094,8 +1285,15 @@ fn exec_dispatch(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Str
         }
     };
     let mut pinned_dns = PinnedDnsResolver::new();
-    for (host, addr) in &opts.resolve_entries {
-        pinned_dns = pinned_dns.with_entry(host.clone(), *addr);
+    let mut canonical_resolves: Vec<(String, String, SocketAddr)> = opts
+        .resolve_entries
+        .iter()
+        .map(|(host, addr)| (host.clone(), addr.to_string(), *addr))
+        .collect();
+    canonical_resolves.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    canonical_resolves.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    for (host, _, addr) in canonical_resolves {
+        pinned_dns = pinned_dns.with_entry(host, addr);
     }
     let dns: &dyn DnsResolver = if opts.resolve_entries.is_empty() {
         &SystemDnsResolver
@@ -1294,7 +1492,8 @@ mod metadata_tests {
             ]),
         )
         .map_err(|(m, _)| m)?;
-        let payload = build_payload(&opts).map_err(|(m, _)| m)?;
+        let control = crate::RequestControl::uncancelled();
+        let payload = build_payload(&opts, &control).map_err(|(m, _)| m)?;
         let meta = payload.event_metadata.ok_or("missing event_metadata")?;
         assert_eq!(meta.kind, "unclassified");
         assert_eq!(meta.lifecycle, "hypothesized");
@@ -1332,10 +1531,12 @@ mod metadata_tests {
                 "3",
                 "--zone",
                 "zone:driveway",
+                "--summary",
+                "custom text",
             ]),
         )
         .map_err(|(m, _)| m)?;
-        let meta2 = build_payload(&opts2)
+        let meta2 = build_payload(&opts2, &control)
             .map_err(|(m, _)| m)?
             .event_metadata
             .ok_or("missing meta2")?;
@@ -1343,6 +1544,16 @@ mod metadata_tests {
         assert_eq!(meta2.lifecycle, "witnessed");
         assert_eq!(meta2.revision, 3);
         assert_eq!(meta2.zone_ids, vec!["zone:driveway".to_owned()]);
+        assert_eq!(meta2.summary, "[UNVERIFIED · witnessed] custom text");
+        assert_eq!(
+            format_honest_ledger_summary(
+                "witnessed",
+                "perimeter_breach",
+                &EventId::parse("evt:2")?,
+                Some("custom text"),
+            ),
+            "[UNCORROBORATED · witnessed] custom text"
+        );
 
         let bad = parse_notify_opts(
             "preview",
@@ -1366,6 +1577,120 @@ mod metadata_tests {
             ]),
         );
         assert!(bad.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cli_approval_binds_trust_digest_system_roots_and_sorted_resolve_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pin_a = ContentDigest::sha256(b"leaf-spki-a");
+        let pin_b = ContentDigest::sha256(b"leaf-spki-b");
+        let pin_a_str = pin_a.to_text();
+        let control = crate::RequestControl::uncancelled();
+
+        let base_opts = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "hook-1",
+                "--url",
+                "https://hooks.example.test/a",
+                "--secret-id",
+                "secret:webhook:h1",
+                "--operation-id",
+                "op:bind:1",
+                "--idempotency-key",
+                "idem:bind:1",
+                "--pin-spki",
+                &pin_a_str,
+            ]),
+        )
+        .map_err(|(m, _)| m)?;
+        let payload = build_payload(&base_opts, &control).map_err(|(m, _)| m)?;
+        let trust_a = TlsTrustPolicy::from_pinned_leaf_spki(pin_a);
+        let trust_b = TlsTrustPolicy::from_pinned_leaf_spki(pin_b);
+        let route_digest = ContentDigest::sha256(b"route-fixed");
+
+        let app_a = compute_cli_approval(&base_opts, &payload, route_digest, trust_a.digest());
+        let app_b = compute_cli_approval(&base_opts, &payload, route_digest, trust_b.digest());
+        assert_ne!(app_a, app_b, "approval must change when TLS trust changes");
+
+        let mut sys_opts = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "hook-1",
+                "--url",
+                "https://hooks.example.test/a",
+                "--secret-id",
+                "secret:webhook:h1",
+                "--operation-id",
+                "op:bind:1",
+                "--idempotency-key",
+                "idem:bind:1",
+                "--pin-spki",
+                &pin_a_str,
+                "--system-roots",
+            ]),
+        )
+        .map_err(|(m, _)| m)?;
+        let app_sys = compute_cli_approval(&sys_opts, &payload, route_digest, trust_a.digest());
+        assert_ne!(app_a, app_sys, "approval must bind system_roots flag");
+
+        // Adding --resolve alters approval; order of --resolve entries is canonicalized.
+        sys_opts.resolve_entries = vec![
+            ("b.example.test".to_owned(), "192.0.2.2:443".parse()?),
+            ("a.example.test".to_owned(), "192.0.2.1:443".parse()?),
+        ];
+        let app_res1 = compute_cli_approval(&sys_opts, &payload, route_digest, trust_a.digest());
+        assert_ne!(app_sys, app_res1, "approval must bind --resolve entries");
+        sys_opts.resolve_entries.reverse();
+        let app_res2 = compute_cli_approval(&sys_opts, &payload, route_digest, trust_a.digest());
+        assert_eq!(app_res1, app_res2, "sorted --resolve entries must match");
+
+        // Reject --ca-pem + --system-roots, --system-roots=false, --root + --event-kind,
+        // and references-v1 --event-id without --root.
+        let ca_plus_sys = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
+                "--operation-id", "op:1", "--idempotency-key", "idem:1",
+                "--ca-pem", "/tmp/ca.pem", "--system-roots",
+            ]),
+        );
+        assert!(ca_plus_sys.is_err());
+        let sys_false = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
+                "--operation-id", "op:1", "--idempotency-key", "idem:1",
+                "--system-roots=false",
+            ]),
+        );
+        assert!(sys_false.is_err());
+        let root_plus_kind = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
+                "--operation-id", "op:1", "--idempotency-key", "idem:1",
+                "--pin-spki", &pin_a_str, "--root", "/tmp/deploy", "--event-kind", "unclassified",
+            ]),
+        );
+        assert!(root_plus_kind.is_err());
+        let ref_with_event = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
+                "--operation-id", "op:1", "--idempotency-key", "idem:1",
+                "--pin-spki", &pin_a_str, "--event-id", "evt:1",
+            ]),
+        )
+        .map_err(|(m, _)| m)?;
+        assert!(build_payload(&ref_with_event, &control).is_err());
         Ok(())
     }
 }

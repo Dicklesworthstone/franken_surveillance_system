@@ -26,32 +26,86 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "password",
     "passwd",
     "pass",
+    "pwd",
     "secret",
     "secret_value",
     "plaintext_secret",
     "token",
     "access_token",
     "auth_token",
+    "refresh_token",
+    "passphrase",
     "api_key",
+    "api-key",
     "apikey",
+    "bearer",
+    "authorization",
+    "auth",
     "basic_auth",
     "credentials",
+    "private_key",
+    "private-key",
+    "hmac_key",
+    "hmac-key",
+    "local_key",
+    "local-key",
+    "signing_key",
+    "signing-key",
 ];
+
+const MAX_SECRET_SCAN_DEPTH: usize = 64;
 
 pub(crate) fn reject_forbidden_secret_keys(
     obj: &BTreeMap<String, Value>,
     location: &str,
 ) -> Result<(), DaemonError> {
-    for key in obj.keys() {
+    reject_forbidden_secret_keys_map(obj, location, 0)
+}
+
+fn reject_forbidden_secret_keys_map(
+    obj: &BTreeMap<String, Value>,
+    location: &str,
+    depth: usize,
+) -> Result<(), DaemonError> {
+    if depth > MAX_SECRET_SCAN_DEPTH {
+        return Err(DaemonError::InvalidManifest {
+            detail: format!("{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"),
+        });
+    }
+    for (key, value) in obj {
         let lower = key.to_ascii_lowercase();
+        let child_loc = format!("{location}.{key}");
         if FORBIDDEN_SECRET_KEYS.contains(&lower.as_str()) {
             return Err(DaemonError::SecretInManifest {
-                location: format!("{location}.{key}"),
+                location: child_loc,
                 detail: "plaintext secret fields are forbidden in site manifests; reference `secret_id` in fss-vault".to_owned(),
             });
         }
+        reject_forbidden_secret_keys_value(value, &child_loc, depth + 1)?;
     }
     Ok(())
+}
+
+fn reject_forbidden_secret_keys_value(
+    value: &Value,
+    location: &str,
+    depth: usize,
+) -> Result<(), DaemonError> {
+    if depth > MAX_SECRET_SCAN_DEPTH {
+        return Err(DaemonError::InvalidManifest {
+            detail: format!("{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"),
+        });
+    }
+    match value {
+        Value::Object(map) => reject_forbidden_secret_keys_map(map, location, depth),
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                reject_forbidden_secret_keys_value(item, &format!("{location}[{idx}]"), depth + 1)?;
+            }
+            Ok(())
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) => Ok(()),
+    }
 }
 
 pub(crate) fn parse_camera_entry(

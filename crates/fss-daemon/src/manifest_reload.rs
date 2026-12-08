@@ -129,6 +129,7 @@ pub(super) fn restart_required_field(
     permitted.detector_package_digest = candidate.detector_package_digest;
     permitted.detector_calibration = candidate.detector_calibration.clone();
     permitted.topology = candidate.topology.clone();
+    permitted.alert_rules = candidate.alert_rules.clone();
     permitted.cameras.clear();
     for camera in &candidate.cameras {
         let Some(previous) = current_cameras.get(&camera.sensor_id) else {

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-//! Unit and live loopback TLS 1.3 tests for standing bounded live alert rules.
+//! Unit, regression, and full `RC-06` live loopback TLS 1.3 tests for standing bounded live
+//! alert rules, automatic daemon dispatch, rate-limit storms, redacted H3 visual attachments,
+//! and live manifest reload revocation.
 
 use fss_core::{
     CaptureInterval, DecisionPath, EventEvidence, EvidenceClass, EvidenceEdgeRelation,
@@ -21,6 +23,9 @@ fn sample_rule(basis: AlertPolicyBasis) -> Result<StandingAlertRule, Box<dyn std
         secret_id: SecretId::parse("secret:webhook:home")?,
         pin_spki: None,
         ca_pem_path: None,
+        ca_pem_digest: None,
+        use_system_roots: false,
+        visual_approval: None,
         cooldown_ns: 10_000_000_000,
         burst_capacity: 2,
         refill_period_ns: 60_000_000_000,
@@ -43,16 +48,31 @@ fn sample_event(
     state: EventState,
     zone: &str,
 ) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
+    sample_event_with_zones_and_domains(id, rev, kind, state, vec![zone.to_owned()], &["sensor:front"])
+}
+
+fn sample_event_with_zones_and_domains(
+    id: &str,
+    rev: u64,
+    kind: EventKind,
+    state: EventState,
+    zone_ids: Vec<String>,
+    domains: &[&str],
+) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
     let event_id = EventId::parse(id)?;
-    let evidence = vec![EventEvidence {
-        digest: ContentDigest::sha256(id.as_bytes()),
-        class: EvidenceClass::Derived,
-        failure_domain: "sensor:front".to_owned(),
-        supports: true,
-        relation: EvidenceEdgeRelation::Supports,
-        capsule_digest: None,
-        identity_digest: None,
-    }];
+    let evidence = domains
+        .iter()
+        .enumerate()
+        .map(|(idx, domain)| EventEvidence {
+            digest: ContentDigest::sha256(format!("{id}:{idx}:{domain}").as_bytes()),
+            class: EvidenceClass::Derived,
+            failure_domain: (*domain).to_owned(),
+            supports: true,
+            relation: EvidenceEdgeRelation::Supports,
+            capsule_digest: None,
+            identity_digest: None,
+        })
+        .collect();
     let decision_path = DecisionPath {
         policy_generation: ContentDigest::sha256(b"standing-test-policy"),
         fingerprint: ContentDigest::sha256(format!("dp:{id}:{rev}").as_bytes()),
@@ -68,13 +88,51 @@ fn sample_event(
         kind,
         interval: CaptureInterval::point(TimestampNs(1_000)),
         uncertainty_reason: None,
-        zone_ids: vec![zone.to_owned()],
+        zone_ids,
         track_ids: Vec::new(),
         probability: ProbabilityInterval::new(0.2, 0.8)?,
         evidence,
         model_receipts: Vec::new(),
         decision_path,
     })
+}
+
+fn read_http_request_over_tls(
+    tls: &mut fss_reference::notify::tls13::Tls13Stream<std::net::TcpStream>,
+) -> Result<(String, Vec<(String, String)>, Vec<u8>), String> {
+    let mut raw = Vec::new();
+    let mut buf = [0_u8; 4096];
+    loop {
+        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let hdr_str = std::str::from_utf8(&raw[..end + 2]).map_err(|e| e.to_string())?;
+            let mut lines = hdr_str.lines();
+            let req_line = lines.next().unwrap_or("").to_owned();
+            let mut headers = Vec::new();
+            let mut content_len: Option<usize> = None;
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim().to_owned();
+                    let val = v.trim().to_owned();
+                    if key.eq_ignore_ascii_case("content-length") {
+                        content_len = val.parse::<usize>().ok();
+                    }
+                    headers.push((key, val));
+                }
+            }
+            let cl = content_len.ok_or_else(|| "missing Content-Length".to_owned())?;
+            if raw.len() >= end + 4 + cl {
+                let body = raw[end + 4..end + 4 + cl].to_vec();
+                return Ok((req_line, headers, body));
+            }
+        }
+        let n = tls
+            .read_application_data(&mut buf)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("unexpected EOF".to_owned());
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
 }
 
 #[test]
@@ -115,7 +173,11 @@ fn default_two_sensor_refuses_single_cam_while_single_sensor_rule_labels_honestl
     assert_eq!(intent.corroboration, "none_single_sensor");
     assert_eq!(intent.event_lifecycle, "witnessed");
     assert!(intent.summary.starts_with(SINGLE_SENSOR_ALERT_PREFIX));
-    assert!(intent.structured_metadata_json.contains("\"corroboration\":\"none_single_sensor\""));
+    assert!(
+        intent
+            .structured_metadata_json
+            .contains("\"corroboration\":\"none_single_sensor\"")
+    );
     assert!(intent.structured_metadata_json.contains("\"op\":\"AOP-014\""));
 
     // Exact same (rule, event, rev) is deduplicated even after cooldown expires.
@@ -144,9 +206,21 @@ fn revoked_tampered_and_plaintext_rules_fail_closed() -> Result<(), Box<dyn std:
 
     let mut revoked = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
     revoked.revoked = true;
-    let mut eng = StandingAlertEngine::new(vec![revoked]);
+    let mut eng = StandingAlertEngine::new(vec![revoked.clone()]);
     assert_eq!(
         eng.evaluate(&ev, root, rev, 1_000),
+        vec![StandingAlertDecision::Suppressed {
+            rule_id: "rule:front:person".to_owned(),
+            reason: SuppressionReason::Revoked,
+        }]
+    );
+
+    // Sticky revocation: reloading the exact same rule commitment with `revoked: false` stays blocked.
+    let mut unrevoked_attempt = revoked;
+    unrevoked_attempt.revoked = false;
+    eng.reload_rules(vec![unrevoked_attempt]);
+    assert_eq!(
+        eng.evaluate(&ev, root, rev, 2_000),
         vec![StandingAlertDecision::Suppressed {
             rule_id: "rule:front:person".to_owned(),
             reason: SuppressionReason::Revoked,
@@ -180,7 +254,7 @@ fn revoked_tampered_and_plaintext_rules_fail_closed() -> Result<(), Box<dyn std:
 }
 
 #[test]
-fn cooldown_rate_limit_circuit_breaker_and_retry_bounds_hold()
+fn cooldown_rate_limit_circuit_breaker_half_open_probe_and_retry_bounds_hold()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
     rule.burst_capacity = 2;
@@ -195,6 +269,7 @@ fn cooldown_rate_limit_circuit_breaker_and_retry_bounds_hold()
     let e2 = sample_event("evt:s:2", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
     let e3 = sample_event("evt:s:3", 1, EventKind::PerimeterBreach, EventState::Witnessed, "zone:front")?;
     let e4 = sample_event("evt:s:4", 1, EventKind::CovertApproach, EventState::Witnessed, "zone:front")?;
+    let e5 = sample_event("evt:s:5", 1, EventKind::SensorTamper, EventState::Witnessed, "zone:front")?;
 
     // 1st admitted (tokens: 2 -> 1).
     assert!(matches!(
@@ -224,9 +299,9 @@ fn cooldown_rate_limit_circuit_breaker_and_retry_bounds_hold()
     );
 
     // Two pre-send failures open circuit breaker for 30s.
-    eng.record_outcome("rule:front:person", StandingDeliveryOutcome::FailedBeforeSend, 200_000_000_000);
+    eng.record_outcome("rule:front:person", "evt:s:1", 1, StandingDeliveryOutcome::FailedBeforeSend, 200_000_000_000);
     assert!(!eng.is_circuit_open("rule:front:person", 200_000_000_000));
-    eng.record_outcome("rule:front:person", StandingDeliveryOutcome::FailedBeforeSend, 201_000_000_000);
+    eng.record_outcome("rule:front:person", "evt:s:3", 1, StandingDeliveryOutcome::FailedBeforeSend, 201_000_000_000);
     assert!(eng.is_circuit_open("rule:front:person", 210_000_000_000));
     assert_eq!(
         eng.evaluate(&e4, root, rev, 210_000_000_000)[0],
@@ -235,12 +310,19 @@ fn cooldown_rate_limit_circuit_breaker_and_retry_bounds_hold()
             reason: SuppressionReason::CircuitOpen,
         }
     );
-    // After cooldown + refill, half-open probe is admitted and delivery closes the breaker.
+    // After cooldown + refill, ONLY ONE half-open probe is admitted; concurrent 2nd blocks.
     assert!(matches!(
         eng.evaluate(&e4, root, rev, 240_000_000_000)[0],
         StandingAlertDecision::Dispatch(_)
     ));
-    eng.record_outcome("rule:front:person", StandingDeliveryOutcome::Delivered, 241_000_000_000);
+    assert_eq!(
+        eng.evaluate(&e5, root, rev, 240_000_000_000)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: "rule:front:person".to_owned(),
+            reason: SuppressionReason::CircuitOpen,
+        }
+    );
+    eng.record_outcome("rule:front:person", "evt:s:4", 1, StandingDeliveryOutcome::Delivered, 241_000_000_000);
     assert!(!eng.is_circuit_open("rule:front:person", 241_000_000_000));
 
     // Retry delay is bounded & stops at max_retries.
@@ -253,12 +335,375 @@ fn cooldown_rate_limit_circuit_breaker_and_retry_bounds_hold()
 }
 
 #[test]
+fn high_m1_indeterminate_survives_fifo_eviction_and_queue_full_preserves_unsent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.burst_capacity = MAX_ALERT_BURST_CAPACITY;
+    rule.cooldown_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.refill_period_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.approval_digest = rule.commitment_digest();
+    let mut eng = StandingAlertEngine::new(vec![rule.clone()]);
+
+    let root = ContentDigest::sha256(b"r-m1");
+    let rev = ContentDigest::sha256(b"v-m1");
+
+    // Admit evt:indet:0 and record Indeterminate outcome.
+    let indet = sample_event("evt:indet:0", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    assert!(matches!(
+        eng.evaluate(&indet, root, rev, 10_000_000_000)[0],
+        StandingAlertDecision::Dispatch(_)
+    ));
+    eng.record_outcome(
+        &rule.rule_id,
+        "evt:indet:0",
+        1,
+        StandingDeliveryOutcome::Indeterminate,
+        10_000_000_001,
+    );
+    assert!(eng.is_indeterminate(&rule.rule_id, "evt:indet:0", 1));
+
+    // Pump MAX_DISPATCHED_KEYS + 32 newer events to force complete FIFO turnover of dispatched_order.
+    let mut t = 20_000_000_000_i128;
+    for i in 1..=(MAX_DISPATCHED_KEYS + 32) {
+        let ev = sample_event(
+            &format!("evt:fill:{i}"),
+            1,
+            EventKind::UnknownPresence,
+            EventState::Witnessed,
+            "zone:front",
+        )?;
+        let d = eng.evaluate(&ev, root, rev, t);
+        assert!(matches!(d[0], StandingAlertDecision::Dispatch(_)), "i={i}");
+        t += 2_000_000_000;
+    }
+    // `evt:indet:0` MUST STILL be suppressed even though dispatched_order evicted it!
+    assert_eq!(
+        eng.evaluate(&indet, root, rev, t)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: rule.rule_id.clone(),
+            reason: SuppressionReason::AlreadyDispatched,
+        }
+    );
+
+    // QueueFull check: fill pending_intents to MAX_PENDING_STANDING_ALERTS, verify extra item
+    // returns QueueFull WITHOUT popping oldest unsent alert or burning tokens/dedup state.
+    let mut qeng = StandingAlertEngine::new(vec![rule.clone()]);
+    let mut qt = 10_000_000_000_i128;
+    for i in 0..MAX_PENDING_STANDING_ALERTS {
+        let ev = sample_event(
+            &format!("evt:q:{i}"),
+            1,
+            EventKind::PerimeterBreach,
+            EventState::Witnessed,
+            "zone:front",
+        )?;
+        let d = qeng.evaluate_and_enqueue(&ev, root, rev, qt);
+        assert!(matches!(d[0], StandingAlertDecision::Dispatch(_)));
+        qt += 2_000_000_000;
+    }
+    assert_eq!(qeng.pending_count(), MAX_PENDING_STANDING_ALERTS);
+    let overflow_ev = sample_event(
+        "evt:q:overflow",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    assert_eq!(
+        qeng.evaluate_and_enqueue(&overflow_ev, root, rev, qt)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: rule.rule_id,
+            reason: SuppressionReason::QueueFull,
+        }
+    );
+    // Oldest unsent intent (`evt:q:0`) MUST still be at the head of the queue!
+    let first = qeng.pop_pending().ok_or("expected head intent")?;
+    assert_eq!(first.event_id.as_str(), "evt:q:0");
+    // Now that a slot freed, `evt:q:overflow` MUST be admitted (was NOT added to dispatched_set!).
+    assert!(matches!(
+        qeng.evaluate_and_enqueue(&overflow_ev, root, rev, qt)[0],
+        StandingAlertDecision::Dispatch(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn high_m2_tuning_knobs_preserve_standing_ids_and_high_m3_strict_corroboration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rule_a = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule_a.timeout_ms = 5_000;
+    rule_a.cooldown_ns = 10_000_000_000;
+    rule_a.approval_digest = rule_a.commitment_digest();
+
+    let mut rule_b = rule_a.clone();
+    rule_b.timeout_ms = 15_000;
+    rule_b.cooldown_ns = 30_000_000_000;
+    rule_b.approval_digest = rule_b.commitment_digest();
+    assert_ne!(rule_a.approval_digest, rule_b.approval_digest);
+
+    let ev = sample_event("evt:tune:1", 2, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let root = ContentDigest::sha256(b"root-tune");
+    let rev = ev.revision_digest();
+
+    let mut eng_a = StandingAlertEngine::new(vec![rule_a.clone()]);
+    let mut eng_b = StandingAlertEngine::new(vec![rule_b]);
+    let StandingAlertDecision::Dispatch(ia) = &eng_a.evaluate(&ev, root, rev, 100_000_000_000)[0]
+    else {
+        return Err("expected dispatch A".into());
+    };
+    let StandingAlertDecision::Dispatch(ib) = &eng_b.evaluate(&ev, root, rev, 100_000_000_000)[0]
+    else {
+        return Err("expected dispatch B".into());
+    };
+    assert_eq!(ia.operation_id, ib.operation_id);
+    assert_eq!(ia.idempotency_key, ib.idempotency_key);
+
+    // [HIGH-M3] EventState::AlertDelivered suppressed as TerminalOrRejectedState.
+    let delivered_ev = sample_event(
+        "evt:term:1",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::AlertDelivered,
+        "zone:front",
+    )?;
+    assert_eq!(
+        eng_a.evaluate(&delivered_ev, root, delivered_ev.revision_digest(), 200_000_000_000)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: rule_a.rule_id.clone(),
+            reason: SuppressionReason::TerminalOrRejectedState,
+        }
+    );
+
+    // [HIGH-M3] Adjudicated with 1 domain is NOT multi_sensor; 2 independent domains IS multi_sensor.
+    let adj_one = sample_event_with_zones_and_domains(
+        "evt:adj:1",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Adjudicated,
+        vec!["zone:front".to_owned()],
+        &["poe:switch-1"],
+    )?;
+    let adj_two = sample_event_with_zones_and_domains(
+        "evt:adj:2",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Adjudicated,
+        vec!["zone:front".to_owned()],
+        &["poe:switch-1", "wifi:home"],
+    )?;
+    let mut two_eng = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    assert_eq!(
+        two_eng.evaluate(&adj_one, root, adj_one.revision_digest(), 300_000_000_000)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: rule_a.rule_id.clone(),
+            reason: SuppressionReason::RequiresCorroboration,
+        }
+    );
+    let StandingAlertDecision::Dispatch(multi) =
+        &two_eng.evaluate(&adj_two, root, adj_two.revision_digest(), 300_000_000_000)[0]
+    else {
+        return Err("expected dispatch for 2-domain Adjudicated event".into());
+    };
+    assert_eq!(multi.corroboration, "multi_sensor");
+
+    let mut single_eng = StandingAlertEngine::new(vec![rule_a]);
+    let StandingAlertDecision::Dispatch(single_adj) =
+        &single_eng.evaluate(&adj_one, root, adj_one.revision_digest(), 300_000_000_000)[0]
+    else {
+        return Err("expected dispatch for 1-domain Adjudicated under single-sensor rule".into());
+    };
+    assert_eq!(single_adj.corroboration, "none_single_sensor");
+    Ok(())
+}
+
+#[test]
+fn validation_multizone_cooldown_reload_clamp_and_crit_m2_m4_m5_high_m4_m7()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Unknown JSON key in StandingAlertRule::from_json_value rejected.
+    let base_rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    let unknown_key_json = format!(
+        "{{\"rule_id\":\"r1\",\"target_id\":\"t1\",\"webhook_url\":\"https://hooks.example.test/a\",\"secret_id\":\"secret:a\",\"approval_digest\":\"{}\",\"sneaky\":true}}",
+        base_rule.approval_digest.to_text()
+    );
+    let val = fss_core::json_input::parse(&unknown_key_json)?;
+    assert!(StandingAlertRule::from_json_value(&val, 0).is_err());
+
+    // Relative / traversal ca_pem_path & zero pin_spki rejected.
+    let mut bad_ca = base_rule.clone();
+    bad_ca.ca_pem_path = Some(PathBuf::from("relative/ca.pem"));
+    assert!(bad_ca.validate_structure("ca_rel").is_err());
+    bad_ca.ca_pem_path = Some(PathBuf::from("/etc/ssl/../ca.pem"));
+    assert!(bad_ca.validate_structure("ca_dotdot").is_err());
+
+    let mut bad_pin = base_rule.clone();
+    bad_pin.pin_spki = Some(ContentDigest::new(DigestAlgorithm::Sha256, [0_u8; 32]));
+    assert!(bad_pin.validate_structure("zero_pin").is_err());
+
+    // Multi-zone cooldown key is canonical (reordering zones cannot bypass cooldown).
+    let mut mz_rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    mz_rule.zones.clear();
+    mz_rule.burst_capacity = 5;
+    mz_rule.approval_digest = mz_rule.commitment_digest();
+    let mut eng = StandingAlertEngine::new(vec![mz_rule.clone()]);
+    let root = ContentDigest::sha256(b"rmz");
+    let e_ab = sample_event_with_zones_and_domains(
+        "evt:mz:1",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        vec!["zone:a".to_owned(), "zone:b".to_owned()],
+        &["sensor:1"],
+    )?;
+    let e_ba = sample_event_with_zones_and_domains(
+        "evt:mz:2",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        vec!["zone:b".to_owned(), "zone:a".to_owned()],
+        &["sensor:1"],
+    )?;
+    assert!(matches!(
+        eng.evaluate(&e_ab, root, e_ab.revision_digest(), 100_000_000_000)[0],
+        StandingAlertDecision::Dispatch(_)
+    ));
+    assert_eq!(
+        eng.evaluate(&e_ba, root, e_ba.revision_digest(), 101_000_000_000)[0],
+        StandingAlertDecision::Suppressed {
+            rule_id: mz_rule.rule_id.clone(),
+            reason: SuppressionReason::CooldownActive,
+        }
+    );
+
+    // Reload shrinks burst_capacity -> tokens clamped, removed rule cooldowns pruned.
+    let mut smaller = mz_rule.clone();
+    smaller.burst_capacity = 1;
+    smaller.approval_digest = smaller.commitment_digest();
+    eng.reload_rules(vec![smaller]);
+    assert_eq!(eng.runtime.get(&mz_rule.rule_id).map(|r| r.tokens), Some(1));
+    eng.reload_rules(Vec::new());
+    assert!(eng.cooldowns.is_empty());
+
+    // [HIGH-M7] Percent-encoded query secret, semicolon delimiter, and `#fragment` rejected.
+    assert!(matches!(
+        reject_secret_in_endpoint("https://cam.local/live?%74oken=abc", "ep"),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
+    assert!(matches!(
+        reject_secret_in_endpoint("rtsp://192.168.1.50:554/s?ch=1;hmac_key=xyz", "ep"),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
+    assert!(reject_secret_in_endpoint("https://hooks.example.test/a#frag", "ep").is_err());
+
+    // [CRIT-M2] Recursive secret rejection in `fss.site_manifest.v2` onboarding parser.
+    let nested_secret = r#"{
+        "schema": "fss.site_manifest.v2",
+        "site_id": "site:nested",
+        "generation": 1,
+        "network_route": "lan",
+        "topology": { "shared_zones": [{ "zone_id": "z", "hmac_key": "leaked" }] },
+        "sources": [{
+            "source_id": "source:c1", "generation": 1, "kind": "rtsp",
+            "peer": "192.168.1.50:554", "authority": "192.168.1.50:554",
+            "presentation": "/live", "control_root": "/live", "stream_role": "main",
+            "authentication": null, "retention_class": "ordinary",
+            "rights_verdict_ref": "fldt:rights:test", "zones": [], "payment_masks": [],
+            "max_connections": 1, "owner_authorized": true, "plaintext": true,
+            "retain_originals": true
+        }]
+    }"#;
+    assert!(fss_reference::site::parse_manifest(nested_secret.as_bytes()).is_err());
+    assert!(matches!(
+        crate::SiteManifest::parse_json(nested_secret),
+        Err(DaemonError::SecretInManifest { .. })
+    ));
+
+    // [HIGH-M4] Onboarding projection refuses !owner_authorized, !plaintext, payment_masks.
+    for (field, replacement) in [
+        ("\"owner_authorized\": true", "\"owner_authorized\": false"),
+        ("\"plaintext\": true", "\"plaintext\": false"),
+        (
+            "\"payment_masks\": []",
+            "\"payment_masks\": [{\"x\":0,\"y\":0,\"width\":100,\"height\":100}]",
+        ),
+    ] {
+        let base = r#"{
+            "schema": "fss.site_manifest.v2",
+            "site_id": "site:guard",
+            "generation": 1,
+            "network_route": "lan",
+            "sources": [{
+                "source_id": "source:c1", "generation": 1, "kind": "rtsp",
+                "peer": "192.168.1.50:554", "authority": "192.168.1.50:554",
+                "presentation": "/live", "control_root": "/live", "stream_role": "main",
+                "authentication": null, "retention_class": "ordinary",
+                "rights_verdict_ref": "fldt:rights:test", "zones": [], "payment_masks": [],
+                "max_connections": 1, "owner_authorized": true, "plaintext": true,
+                "retain_originals": true
+            }]
+        }"#
+        .replace(field, replacement);
+        assert!(crate::SiteManifest::parse_json(&base).is_err(), "{field}");
+    }
+
+    // [CRIT-M5] manifest_reload::restart_required_field allows adding/modifying/revoking alert_rules.
+    let m_base = crate::SiteManifest::parse_json(
+        r#"{
+            "schema": "fss.site_manifest.v1",
+            "site_id": "site:reload",
+            "cameras": [{
+                "sensor_id": "sensor:c1",
+                "adapter": "synthetic",
+                "endpoint": "synthetic://c1"
+            }]
+        }"#,
+    )?;
+    let mut m_added = m_base.clone();
+    m_added.alert_rules.push(mz_rule);
+    assert_eq!(
+        crate::manifest_reload::restart_required_field(&m_base, &m_added),
+        None
+    );
+    let mut m_revoked = m_added.clone();
+    m_revoked.alert_rules[0].revoked = true;
+    assert_eq!(
+        crate::manifest_reload::restart_required_field(&m_added, &m_revoked),
+        None
+    );
+
+    // [CRIT-M4] Standing metadata binds route_digest and is omitted under references-v1.
+    let pin = ContentDigest::sha256(b"pin-crit-m4");
+    let meta_app = ContentDigest::sha256(b"meta-app-crit-m4");
+    let base_target = HttpsWebhookTarget::new(
+        "hook-1",
+        "https://hooks.example.test/fss",
+        SecretId::parse("secret:webhook:h1")?,
+        TlsTrustPolicy::from_pinned_leaf_spki(pin),
+        DisclosureProfile::EventMetadataV1,
+        Some(meta_app),
+        None,
+    )?;
+    let empty_target = base_target
+        .clone()
+        .with_standing_metadata(WebhookStandingMetadata::default());
+    assert_eq!(base_target.route_digest, empty_target.route_digest);
+    let tagged_target = base_target.clone().with_standing_metadata(WebhookStandingMetadata {
+        corroboration: Some("none_single_sensor".to_owned()),
+        policy_basis: Some("operator_standing_single_sensor_rule".to_owned()),
+        rule_id: Some("rule:1".to_owned()),
+        feedback: None,
+    });
+    assert_ne!(base_target.route_digest, tagged_target.route_digest);
+    Ok(())
+}
+
+#[test]
 fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_dedup()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::net::{IpAddr, Ipv4Addr, TcpListener};
     use std::sync::mpsc;
 
-    use fss_core::{BudgetVector, ContextAuthority, RootAuthoritySpec};
     use fss_reference::notify::SystemDnsResolver;
     use fss_reference::notify::ed25519::Ed25519SigningKey;
     use fss_reference::notify::tls13::Tls13Stream;
@@ -266,8 +711,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         CertBuilderParams, build_ed25519_x509_der, parse_x509_der,
     };
     use fss_vault::{
-        CAP_SECRET_READ_001, CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault,
-        SecretBytes,
+        CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes,
     };
 
     let now_s: i64 = 1_760_000_000;
@@ -292,7 +736,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
     );
     let pin = parse_x509_der(&cert_der)?.spki_sha256;
 
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<(Vec<(String, String)>, String)>();
     let server_cert = cert_der.clone();
     let server = std::thread::spawn(move || -> Result<(), String> {
         let (tcp, _) = listener.accept().map_err(|e| e.to_string())?;
@@ -303,34 +747,8 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         let mut entropy = LabEntropy::from_seed([0x64; 32]);
         let mut tls = Tls13Stream::accept_server(tcp, &[server_cert], &leaf_sk, &mut entropy)
             .map_err(|e| e.to_string())?;
-        let mut raw = Vec::new();
-        let mut buf = [0_u8; 2048];
-        loop {
-            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                let hdr = std::str::from_utf8(&raw[..end + 2]).map_err(|e| e.to_string())?;
-                let cl = hdr
-                    .lines()
-                    .find_map(|line| {
-                        let (k, v) = line.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .ok_or_else(|| "missing Content-Length".to_owned())?;
-                if raw.len() >= end + 4 + cl {
-                    let full = String::from_utf8_lossy(&raw[..end + 4 + cl]).into_owned();
-                    let _ = tx.send(full);
-                    break;
-                }
-            }
-            let n = tls
-                .read_application_data(&mut buf)
-                .map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("unexpected EOF".to_owned());
-            }
-            raw.extend_from_slice(&buf[..n]);
-        }
+        let (_, headers, body) = read_http_request_over_tls(&mut tls)?;
+        let _ = tx.send((headers, String::from_utf8_lossy(&body).into_owned()));
         let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
         tls.write_application_data(reply)
             .map_err(|e| e.to_string())?;
@@ -358,11 +776,6 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
     let pending = engine.drain_pending();
     assert_eq!(pending.len(), 1);
     let intent = &pending[0];
-    assert!(intent.summary.starts_with("[UNCORROBORATED · 1 camera] "));
-    assert_eq!(
-        intent.policy_basis,
-        AlertPolicyBasis::OperatorStandingSingleSensorRule
-    );
 
     let tmp = std::env::temp_dir().join(format!(
         "fss-standing-tls-e2e-{}-{}",
@@ -411,6 +824,24 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         SecretBytes::from_slice(b"super-secret-standing-hmac-key-01")?,
     )?;
 
+    // Wrong trust policy (missing rule's SPKI pin) MUST be refused pre-send.
+    let mut bad_entropy = LabEntropy::from_seed([0x69; 32]);
+    let wrong_pin = ContentDigest::sha256(b"wrong-spki-pin");
+    assert!(
+        dispatch_standing_alert_webhook(
+            &mut journal,
+            intent,
+            TlsTrustPolicy::from_pinned_leaf_spki(wrong_pin),
+            None,
+            &vault,
+            &secret_cx,
+            &SystemDnsResolver,
+            &mut bad_entropy,
+            now,
+        )
+        .is_err()
+    );
+
     let mut client_entropy = LabEntropy::from_seed([0x66; 32]);
     let dispatched = dispatch_standing_alert_webhook(
         &mut journal,
@@ -424,21 +855,27 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         now,
     )?;
     assert_eq!(dispatched.delivery_receipt.observation.protocol_status, 200);
-    let received = rx.recv_timeout(Duration::from_secs(5))?;
+    let (headers, body) = rx.recv_timeout(Duration::from_secs(5))?;
+    assert!(body.contains("[UNCORROBORATED · 1 camera] "), "{body}");
+    assert!(body.contains("\"corroboration\":\"none_single_sensor\""), "{body}");
     assert!(
-        received.contains("UNCORROBORATED") && received.contains("1 camera"),
-        "webhook body must label single-camera alert uncorroborated: {received}"
+        body.contains("\"policy_basis\":\"operator_standing_single_sensor_rule\""),
+        "{body}"
     );
+    assert!(body.contains("\"rule_id\":\"rule:front:person\""), "{body}");
+    assert!(body.contains("\"feedback\":{\"op\":\"AOP-014\""), "{body}");
     assert!(
-        received.to_ascii_lowercase().contains("x-fss-signature-256"),
-        "webhook request must carry HMAC signature header: {received}"
+        headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-fss-signature-256")),
+        "missing HMAC signature header"
     );
     server
         .join()
         .map_err(|_| "loopback TLS server panicked")?
         .map_err(|e| format!("loopback TLS server failed: {e}"))?;
 
-    // Re-evaluating the same (rule, event_id, revision) must permanently suppress (no resend).
+    // Re-evaluating same (rule, event_id, revision) permanently suppresses.
     assert_eq!(
         engine.evaluate(&evt, root, rev, now.0 + 120_000_000_000)[0],
         StandingAlertDecision::Suppressed {
@@ -447,7 +884,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
         }
     );
 
-    // Revoking the rule via hot reload blocks any future event without re-signing commitment.
+    // Revoking via hot reload blocks future events without re-signing commitment.
     let mut revoked_rule = rule.clone();
     revoked_rule.revoked = true;
     assert_eq!(revoked_rule.commitment_digest(), rule.approval_digest);
@@ -468,5 +905,603 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Full `RC-06` end-to-end test:
+/// 1 camera in a running `DaemonSupervisor` -> motion/detection -> privacy-masked redacted JPEG
+/// `H3VisualAttachment` -> automatic live loopback RFC 8446 TLS 1.3 dispatch with verified
+/// `X-FSS-Signature-256` & `AOP-014` structured wire fields -> rate-limit storm refusal ->
+/// live `ManifestReload` revoking the rule (`CRIT-M5`) with zero subsequent wire POSTs.
+#[test]
+fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_reload_revocation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg};
+    use fss_core::SensorId;
+    use fss_ipc::ControlPostcondition;
+    use fss_reference::ingest::osd_mask::ImageRect;
+    use fss_reference::notify::SystemDnsResolver;
+    use fss_reference::notify::ed25519::Ed25519SigningKey;
+    use fss_reference::notify::tls13::Tls13Stream;
+    use fss_reference::notify::webhook::verify_webhook_signature;
+    use fss_reference::notify::x509::{
+        CertBuilderParams, build_ed25519_x509_der, parse_x509_der,
+    };
+    use fss_vault::{
+        CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes,
+    };
+
+    use crate::{
+        DaemonStartConfig, DaemonSupervisor, SensorDriver, SiteManifest, SyntheticCameraControl,
+        SyntheticCameraDriver, SyntheticFrameSpec,
+    };
+
+    let now_s: i64 = 1_760_000_000;
+    let t0_ns: i128 = i128::from(now_s) * 1_000_000_000;
+    let hmac_key = b"rc06-e2e-hmac-signing-secret-key-2026".to_vec();
+
+    // 1. Build a real 32x32 RGB image with a sensitive region (0..16, 0..16), redact with
+    //    `transform:bounding_box_redact` (zeroing masked pixels), verify masked bytes, and
+    //    encode to a real pure-Rust baseline JPEG wrapped in `H3VisualAttachment`.
+    let width = 32_u32;
+    let height = 32_u32;
+    let mut rgb = vec![0_u8; (width * height * 3) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = ((y * width + x) * 3) as usize;
+            if x < 16 && y < 16 {
+                // Sensitive region prior to redaction.
+                rgb[idx] = 250;
+                rgb[idx + 1] = 10;
+                rgb[idx + 2] = 200;
+            } else {
+                // Unmasked scene context.
+                rgb[idx] = 40;
+                rgb[idx + 1] = 160;
+                rgb[idx + 2] = 220;
+            }
+        }
+    }
+    for y in 0..16_u32 {
+        for x in 0..16_u32 {
+            let idx = ((y * width + x) * 3) as usize;
+            rgb[idx] = 0;
+            rgb[idx + 1] = 0;
+            rgb[idx + 2] = 0;
+        }
+    }
+    for y in 0..16_u32 {
+        for x in 0..16_u32 {
+            let idx = ((y * width + x) * 3) as usize;
+            assert_eq!(&rgb[idx..idx + 3], &[0, 0, 0], "masked region must be redacted");
+        }
+    }
+    let jpeg_limits = EncodeLimits {
+        maximum_dimension: 64,
+        maximum_pixels: 4_096,
+        maximum_output_bytes: 65_536,
+    };
+    let mut jpeg_budget = EncodeBudget::new(jpeg_limits.work_bound(PixelFormat::Rgb));
+    let encoded_jpeg = encode_jpeg(
+        width,
+        height,
+        &rgb,
+        ContentDigest::sha256(&rgb).bytes(),
+        EncodeConfig {
+            quality: 85,
+            format: PixelFormat::Rgb,
+        },
+        &jpeg_limits,
+        &mut jpeg_budget,
+    )?;
+    let mask_binding_digest = ContentDigest::sha256(b"rc06-privacy-mask:0,0,16,16");
+    let h3 = H3VisualAttachment::build_redacted(
+        ContentDigest::sha256(b"rc06-import"),
+        ContentDigest::sha256(b"rc06-capsule"),
+        "sensor:front-door",
+        mask_binding_digest,
+        width,
+        height,
+        encoded_jpeg.into_bytes(),
+    )?;
+
+    // 2. Spawn persistent loopback RFC 8446 TLS 1.3 webhook receiver verifying HMAC-SHA256.
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let leaf_sk = Ed25519SigningKey::from_seed([0x71; 32]);
+    let cert_der = build_ed25519_x509_der(
+        &CertBuilderParams {
+            serial: 99,
+            issuer_cn: "FSS RC-06 Loopback",
+            subject_cn: "FSS RC-06 Loopback",
+            san_dns: &[],
+            san_ips: &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            not_before_unix_s: now_s - 3600,
+            not_after_unix_s: now_s + 3600,
+            is_ca: false,
+        },
+        &leaf_sk.verifying_key(),
+        &leaf_sk,
+    );
+    let pin = parse_x509_der(&cert_der)?.spki_sha256;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop_flag);
+    let hit_count = Arc::new(AtomicUsize::new(0));
+    let hit_bg = Arc::clone(&hit_count);
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let bodies_bg = Arc::clone(&bodies);
+    let key_bg = hmac_key.clone();
+    let srv_cert = cert_der.clone();
+
+    let server = std::thread::spawn(move || -> Result<(), String> {
+        let mut conn_idx = 0_u8;
+        while !stop_bg.load(Ordering::Acquire) {
+            let (tcp, _) = listener.accept().map_err(|e| e.to_string())?;
+            if stop_bg.load(Ordering::Acquire) {
+                break;
+            }
+            conn_idx = conn_idx.wrapping_add(1);
+            tcp.set_read_timeout(Some(Duration::from_secs(10)))
+                .map_err(|e| e.to_string())?;
+            tcp.set_write_timeout(Some(Duration::from_secs(10)))
+                .map_err(|e| e.to_string())?;
+            let mut entropy = LabEntropy::from_seed([0x72_u8.wrapping_add(conn_idx); 32]);
+            let mut tls =
+                Tls13Stream::accept_server(tcp, std::slice::from_ref(&srv_cert), &leaf_sk, &mut entropy)
+                    .map_err(|e| e.to_string())?;
+            let (req_line, headers, body) = read_http_request_over_tls(&mut tls)?;
+            if !req_line.starts_with("POST /hook HTTP/1.1") {
+                return Err(format!("unexpected request line: {req_line}"));
+            }
+            let find = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.as_str())
+            };
+            let ts: i64 = find("x-fss-timestamp")
+                .ok_or_else(|| "missing X-FSS-Timestamp".to_owned())?
+                .parse()
+                .map_err(|_| "invalid X-FSS-Timestamp".to_owned())?;
+            let delivery_id =
+                find("x-fss-delivery-id").ok_or_else(|| "missing X-FSS-Delivery-Id".to_owned())?;
+            let sig = find("x-fss-signature-256")
+                .ok_or_else(|| "missing X-FSS-Signature-256".to_owned())?;
+            if !verify_webhook_signature(&key_bg, ts, delivery_id, &body, sig) {
+                return Err("HMAC-SHA256 verification failed".to_owned());
+            }
+            hit_bg.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut guard) = bodies_bg.lock() {
+                guard.push(String::from_utf8_lossy(&body).into_owned());
+            }
+            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            tls.write_application_data(reply)
+                .map_err(|e| e.to_string())?;
+            let _ = tls.close_notify();
+        }
+        Ok(())
+    });
+
+    // 3. Build 1-camera DaemonSupervisor manifest with approved OperatorStandingSingleSensorRule.
+    let tmp = std::env::temp_dir().join(format!(
+        "fss-rc06-e2e-{}-{}",
+        std::process::id(),
+        addr.port()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let webhook_url = format!("https://127.0.0.1:{}/hook", addr.port());
+    let visual_approval = ContentDigest::sha256(b"rc06-explicit-visual-disclosure-approval");
+
+    let mut rule = StandingAlertRule {
+        rule_id: "rule:front:person".to_owned(),
+        policy_basis: AlertPolicyBasis::OperatorStandingSingleSensorRule,
+        enabled: true,
+        revoked: false,
+        zones: BTreeSet::from(["zone:entry".to_owned()]),
+        kinds: BTreeSet::new(),
+        target_id: "hook-rc06".to_owned(),
+        webhook_url: webhook_url.clone(),
+        secret_id: SecretId::parse("secret:webhook:rc06")?,
+        pin_spki: Some(pin),
+        ca_pem_path: None,
+        ca_pem_digest: None,
+        use_system_roots: false,
+        visual_approval: Some(visual_approval),
+        cooldown_ns: 1_000_000_000,      // 1s cooldown
+        burst_capacity: 2,               // allow 2 alerts, storm-refuse 3rd+
+        refill_period_ns: 60_000_000_000, // 60s per token
+        max_retries: 2,
+        circuit_breaker_threshold: 3,
+        circuit_breaker_cooldown_ns: 30_000_000_000,
+        timeout_ms: 10_000,
+        include_feedback_link: true,
+        approval_digest: ContentDigest::sha256(b"pending"),
+    };
+    rule.approval_digest = rule.commitment_digest();
+    let render_manifest = |revoked: bool| {
+        format!(
+            r#"{{
+                "schema": "fss.site_manifest.v1",
+                "site_id": "site:rc06-home",
+                "deployment_root": "{}",
+                "ring_cap_bytes": 67108864,
+                "soft_watermark_pct": 75,
+                "hard_watermark_pct": 95,
+                "pack_target_bytes": 65536,
+                "scrub_budget_bytes_per_tick": 1048576,
+                "retain_hot_ns": 86400000000000,
+                "cameras": [{{
+                    "sensor_id": "sensor:front-door",
+                    "adapter": "synthetic",
+                    "endpoint": "synthetic://front-door",
+                    "zone_id": "zone:entry",
+                    "zones": ["zone:entry"],
+                    "dimensions": [32, 32],
+                    "failure_domains": ["power:home"],
+                    "reconnect_min_ms": 200,
+                    "reconnect_max_ms": 2000,
+                    "stall_timeout_ms": 120000,
+                    "ring_max_frames": 64,
+                    "ring_max_bytes": 65536,
+                    "gop_frames": 4
+                }}],
+                "alert_rules": [{{
+                    "rule_id": "rule:front:person",
+                    "policy_basis": "operator_standing_single_sensor_rule",
+                    "enabled": true,
+                    "revoked": {revoked},
+                    "zones": ["zone:entry"],
+                    "target_id": "hook-rc06",
+                    "webhook_url": "{webhook_url}",
+                    "secret_id": "secret:webhook:rc06",
+                    "pin_spki": "{}",
+                    "visual_approval": "{}",
+                    "cooldown_ns": 1000000000,
+                    "burst_capacity": 2,
+                    "refill_period_ns": 60000000000,
+                    "max_retries": 2,
+                    "circuit_breaker_threshold": 3,
+                    "circuit_breaker_cooldown_ns": 30000000000,
+                    "timeout_ms": 10000,
+                    "include_feedback_link": true,
+                    "approval_digest": "{}"
+                }}]
+            }}"#,
+            escape_json(&tmp.to_string_lossy()),
+            pin.to_text(),
+            visual_approval.to_text(),
+            rule.approval_digest.to_text(),
+        )
+    };
+
+    let manifest_path = tmp.join("site.json");
+    let manifest_text = render_manifest(false);
+    std::fs::write(&manifest_path, &manifest_text)?;
+    let manifest = SiteManifest::parse_json(&manifest_text)?;
+    let sid = SensorId::parse("sensor:front-door")?;
+    let cam_ctrl = SyntheticCameraControl::new(sid.clone());
+    let mut drivers: BTreeMap<SensorId, Box<dyn SensorDriver>> = BTreeMap::new();
+    drivers.insert(
+        sid,
+        Box::new(SyntheticCameraDriver::new(&manifest.cameras[0], Arc::clone(&cam_ctrl))),
+    );
+    let mut cfg = DaemonStartConfig::new(manifest);
+    cfg.manifest_path = Some(manifest_path.clone());
+    cfg.root_override = Some(tmp.clone());
+    cfg.custom_drivers = drivers;
+    cfg.started_at_ns = t0_ns;
+    cfg.enable_ipc = false;
+    let mut supervisor = DaemonSupervisor::start(cfg)?;
+
+    // Initialize encrypted vault and store HMAC signing key under exact AlertWebhook scope.
+    let mut vault = LocalEncryptedVault::open_with_entropy(
+        tmp.join("vault"),
+        KdfParams::for_testing(1)?,
+        LabEntropy::from_seed([0x73; 32]),
+    );
+    vault.initialize(&SecretBytes::from_slice(b"rc06-vault-passphrase")?)?;
+    let scope = SecretScope::new(AdapterFamily::AlertWebhook, "hook-rc06", &webhook_url)?;
+    let write_auth = ContextAuthority::new_root(RootAuthoritySpec {
+        trace_id: "trace:rc06:init".to_owned(),
+        operation_id: OperationId::parse("op:rc06:vault:init")?,
+        principal: "principal:local-operator".to_owned(),
+        capabilities: vec![CAP_SECRET_WRITE_001.to_owned()],
+        deadline: None,
+        priority: 1,
+        budgets: BudgetVector::builder().bytes(65_536).build()?,
+        privacy_scope: "privacy:rc06".to_owned(),
+        retention_scope: "retention:rc06".to_owned(),
+        anchor_universe: scope.scope_digest(),
+        generation: 1,
+    })?;
+    let write_cx = SecretAccessCx::new(write_auth, scope, TimestampNs(t0_ns))?;
+    vault.store(
+        &write_cx,
+        &SecretId::parse("secret:webhook:rc06")?,
+        SecretBytes::from_slice(&hmac_key)?,
+    )?;
+
+    let mut journal = StandingAlertDispatcher::open_journal(&tmp)?;
+    let mut dispatcher = StandingAlertDispatcher::default();
+    let mut client_entropy = LabEntropy::from_seed([0x74; 32]);
+    let never_cancelled = || false;
+
+    // 4. Warm up 2 quiescent ticks, then inject real motion + detection -> automatic TLS 1.3 send!
+    let _ = supervisor.step_tick(t0_ns + 100_000_000)?;
+    let _ = supervisor.step_tick(t0_ns + 200_000_000)?;
+    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, 101);
+    let _ = supervisor.step_tick(t0_ns + 300_000_000)?;
+    assert_eq!(supervisor.standing_alerts().pending_count(), 1);
+
+    let rep1 = supervisor.dispatch_standing_alerts_step(
+        &mut dispatcher,
+        &mut journal,
+        Some(&vault),
+        &SystemDnsResolver,
+        &mut client_entropy,
+        TimestampNs(t0_ns + 300_000_000),
+        &never_cancelled,
+        |_| Some(h3.clone()),
+    );
+    assert_eq!(rep1.delivered, 1, "{rep1:?}");
+    assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+    // Inspect wire payload: must prove epistemic honesty, AOP-014 feedback, and H3 redaction!
+    let first_body = bodies
+        .lock()
+        .map_err(|_| "bodies mutex poisoned")?
+        .first()
+        .cloned()
+        .ok_or("missing delivered body")?;
+    assert!(
+        first_body.contains("\"corroboration\":\"none_single_sensor\""),
+        "{first_body}"
+    );
+    assert!(first_body.contains("[UNCORROBORATED · 1 camera] "), "{first_body}");
+    assert!(
+        first_body.contains("\"policy_basis\":\"operator_standing_single_sensor_rule\""),
+        "{first_body}"
+    );
+    assert!(
+        first_body.contains("\"rule_id\":\"rule:front:person\""),
+        "{first_body}"
+    );
+    assert!(
+        first_body.contains("\"feedback\":{\"op\":\"AOP-014\""),
+        "{first_body}"
+    );
+    assert!(
+        first_body.contains("\"applied_redaction_transform\":\"transform:bounding_box_redact\""),
+        "{first_body}"
+    );
+    assert!(
+        first_body.contains(&h3.receipt_digest.to_text()),
+        "{first_body}"
+    );
+    assert!(first_body.contains("\"jpeg_base64\":\""), "{first_body}");
+
+    // 5. Second burst past 1s cooldown consumes final token (burst_capacity=2); 3rd & 4th bursts
+    //    inside the 60s refill period are storm-refused with ZERO extra wire POSTs!
+    cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+    let _ = supervisor.step_tick(t0_ns + 1_500_000_000)?;
+    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, 102);
+    let _ = supervisor.step_tick(t0_ns + 2_000_000_000)?;
+    let rep2 = supervisor.dispatch_standing_alerts_step(
+        &mut dispatcher,
+        &mut journal,
+        Some(&vault),
+        &SystemDnsResolver,
+        &mut client_entropy,
+        TimestampNs(t0_ns + 2_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep2.delivered, 1, "{rep2:?}");
+    assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+    // Storm bursts #3 and #4 -> token bucket exhausted -> suppressed, zero wire POSTs.
+    let suppressed_before = supervisor.standing_alerts().total_suppressed();
+    for step in 0_i128..2 {
+        let base = t0_ns + 4_000_000_000 + step * 3_000_000_000;
+        cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+        let _ = supervisor.step_tick(base)?;
+        cam_ctrl.inject_motion(
+            ImageRect::new(10, 10, 12, 12)?,
+            "perimeter_breach",
+            940_000,
+            None,
+            103 + step as u64,
+        );
+        let _ = supervisor.step_tick(base + 500_000_000)?;
+    }
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    assert!(supervisor.standing_alerts().total_suppressed() > suppressed_before);
+    let rep_storm = supervisor.dispatch_standing_alerts_step(
+        &mut dispatcher,
+        &mut journal,
+        Some(&vault),
+        &SystemDnsResolver,
+        &mut client_entropy,
+        TimestampNs(t0_ns + 10_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_storm.attempted, 0);
+    assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+    // 6. Live `ManifestReload` revoking the alert rule succeeds (CRIT-M5!) without RestartRequired.
+    let revoked_text = render_manifest(true);
+    std::fs::write(&manifest_path, &revoked_text)?;
+    let revoked_candidate = SiteManifest::from_file(&manifest_path)?;
+    let shared = supervisor
+        .control_shared
+        .as_ref()
+        .ok_or("missing control_shared")?;
+    let reload_approval = shared
+        .expected_manifest_reload_approval(supervisor.manifest.digest(), revoked_candidate.digest());
+    let post = supervisor.handle_reload_manifest(
+        &OperationId::parse("op:rc06:reload:revoke")?,
+        reload_approval,
+    )?;
+    assert!(
+        matches!(post, ControlPostcondition::ManifestApplied { .. }),
+        "live reload revoking alert_rules must succeed, got: {post:?}"
+    );
+
+    // Even after token bucket refills (+70s), revoked rule fires ZERO alerts & ZERO wire POSTs!
+    cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+    let _ = supervisor.step_tick(t0_ns + 75_000_000_000)?;
+    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 950_000, None, 200);
+    let _ = supervisor.step_tick(t0_ns + 76_000_000_000)?;
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    let rep_after_revoke = supervisor.dispatch_standing_alerts_step(
+        &mut dispatcher,
+        &mut journal,
+        Some(&vault),
+        &SystemDnsResolver,
+        &mut client_entropy,
+        TimestampNs(t0_ns + 76_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_after_revoke.attempted, 0);
+    assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+    // Un-revoking the exact same commitment stays stickily refused!
+    std::fs::write(&manifest_path, &manifest_text)?;
+    let unrevoke_candidate = SiteManifest::from_file(&manifest_path)?;
+    let shared2 = supervisor
+        .control_shared
+        .as_ref()
+        .ok_or("missing control_shared")?;
+    let unrevoke_approval = shared2.expected_manifest_reload_approval(
+        supervisor.manifest.digest(),
+        unrevoke_candidate.digest(),
+    );
+    let _ = supervisor.handle_reload_manifest(
+        &OperationId::parse("op:rc06:reload:unrevoke")?,
+        unrevoke_approval,
+    )?;
+    cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+    let _ = supervisor.step_tick(t0_ns + 80_000_000_000)?;
+    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 950_000, None, 201);
+    let _ = supervisor.step_tick(t0_ns + 81_000_000_000)?;
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+    // 7. Fail-closed vault=None test: never sends unsigned webhook; counts skipped_no_vault.
+    let mut no_vault_rule = rule.clone();
+    no_vault_rule.rule_id = "rule:front:novault".to_owned();
+    no_vault_rule.approval_digest = no_vault_rule.commitment_digest();
+    let mut nv_engine = StandingAlertEngine::new(vec![no_vault_rule]);
+    let nv_ev = sample_event("evt:nv:1", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:entry")?;
+    let _ = nv_engine.evaluate_and_enqueue(&nv_ev, ContentDigest::sha256(b"nvr"), nv_ev.revision_digest(), t0_ns);
+    let nv_rep = dispatcher.dispatch_batch(
+        &mut nv_engine,
+        &mut journal,
+        None,
+        &SystemDnsResolver,
+        &mut client_entropy,
+        TimestampNs(t0_ns),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(nv_rep.skipped_no_vault, 1);
+    assert_eq!(nv_rep.attempted, 0);
+    assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+    // Clean shutdown of loopback TLS listener thread and supervisor.
+    stop_flag.store(true, Ordering::Release);
+    let _ = TcpStream::connect(addr);
+    server
+        .join()
+        .map_err(|_| "RC-06 TLS server thread panicked")?
+        .map_err(|e| format!("RC-06 TLS server failed: {e}"))?;
+    let _ = supervisor.shutdown_graceful()?;
+    vault.lock();
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+#[test]
+fn pass2_half_open_probe_release_retry_gating_and_single_sensor_counter()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut single = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    single.cooldown_ns = 0;
+    single.burst_capacity = 8;
+    single.circuit_breaker_threshold = 1;
+    single.circuit_breaker_cooldown_ns = 10_000_000_000;
+    single.approval_digest = single.commitment_digest();
+    let two_sensor = sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?;
+    let mut two = two_sensor;
+    two.rule_id = "rule:two-sensor".to_owned();
+    two.approval_digest = two.commitment_digest();
+
+    let mut engine = StandingAlertEngine::new(vec![single.clone(), two]);
+    let t0 = 1_735_689_600_000_000_000_i128;
+
+    // Single-sensor witness skips CorroboratedTwoSensor without inflating total_suppressed.
+    let e1 = EventId::parse("evt:p2:1")?;
+    let d1 = engine.evaluate_single_sensor_witness_and_enqueue(
+        &e1,
+        EventKind::UnknownPresence,
+        &["zone:front".to_owned()],
+        ContentDigest::sha256(b"r1"),
+        ContentDigest::sha256(b"w1"),
+        t0,
+    );
+    assert_eq!(d1.len(), 1);
+    assert_eq!(engine.total_suppressed(), 0);
+    let _ = engine.pop_pending();
+
+    // Trip breaker to Open.
+    engine.record_outcome(
+        &single.rule_id,
+        e1.as_str(),
+        1,
+        StandingDeliveryOutcome::FailedBeforeSend,
+        t0,
+    );
+    assert!(engine.is_circuit_open(&single.rule_id, t0 + 1));
+
+    // After cooldown expires, try_claim_retry_slot allows strictly ONE probe at a time.
+    let t1 = t0 + 10_000_000_000;
+    assert!(!engine.is_circuit_open(&single.rule_id, t1));
+    assert!(engine.try_claim_retry_slot(&single.rule_id, t1));
+    assert!(engine.is_circuit_open(&single.rule_id, t1));
+    assert!(!engine.try_claim_retry_slot(&single.rule_id, t1));
+
+    // Releasing an unconsumed probe prevents permanent HalfOpen lockout.
+    engine.release_half_open_probe(&single.rule_id);
+    assert!(!engine.is_circuit_open(&single.rule_id, t1));
+
+    // Reloading rules when a queued probe intent is dropped also releases HalfOpen probe_in_flight.
+    let e2 = EventId::parse("evt:p2:2")?;
+    let d2 = engine.evaluate_single_sensor_witness_and_enqueue(
+        &e2,
+        EventKind::UnknownPresence,
+        &["zone:front".to_owned()],
+        ContentDigest::sha256(b"r2"),
+        ContentDigest::sha256(b"w2"),
+        t1,
+    );
+    assert!(matches!(d2.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(engine.is_circuit_open(&single.rule_id, t1));
+    let mut updated = single.clone();
+    updated.timeout_ms = single.timeout_ms + 500;
+    updated.approval_digest = updated.commitment_digest();
+    engine.reload_rules(vec![updated]);
+    assert_eq!(engine.pending_count(), 0);
+    assert!(!engine.is_circuit_open(&single.rule_id, t1));
+
+    // Dispatcher reports no due work when queue & retries are empty (avoids PBKDF2 unlock storm).
+    let mut dispatcher = StandingAlertDispatcher::new("principal:p2");
+    assert!(!dispatcher.has_due_work(&engine, t1));
     Ok(())
 }

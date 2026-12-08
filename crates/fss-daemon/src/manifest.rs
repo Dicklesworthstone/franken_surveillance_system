@@ -81,9 +81,30 @@ const FORBIDDEN_QUERY_KEYS: &[&str] = &[
     "secret",
     "token",
     "access_token",
+    "access-token",
+    "auth_token",
+    "auth-token",
+    "refresh_token",
+    "refresh-token",
     "auth",
+    "authorization",
     "apikey",
     "api_key",
+    "api-key",
+    "bearer",
+    "session",
+    "session_id",
+    "session-id",
+    "local_key",
+    "local-key",
+    "username",
+    "user",
+    "key",
+    "passphrase",
+    "hmac_key",
+    "hmac-key",
+    "private_key",
+    "private-key",
 ];
 
 /// Supported heterogeneous camera adapter families supervised by `fss-daemon`.
@@ -384,6 +405,22 @@ impl SiteManifest {
                 })?;
             cameras_from_site_onboarding(&onboarding)?
         } else {
+            if is_unified_v2 {
+                if let Some(generation) = opt_u64(root, "generation")?
+                    && generation == 0
+                {
+                    return Err(DaemonError::InvalidManifest {
+                        detail: "field `generation` must be >= 1".to_owned(),
+                    });
+                }
+                if let Some(route) = opt_text(root, "network_route")?
+                    && !matches!(route, "lan" | "vpn")
+                {
+                    return Err(DaemonError::InvalidManifest {
+                        detail: format!("unsupported network_route `{route}` (expected `lan` or `vpn`)"),
+                    });
+                }
+            }
             let raw_cameras = root.get("cameras").and_then(Value::array).ok_or_else(|| {
                 DaemonError::InvalidManifest {
                     detail: "manifest requires a `cameras` array (or `sources` in `fss.site_manifest.v2`)"
@@ -756,8 +793,13 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
             detail: format!("{location} must be 1..=1024 printable bytes"),
         });
     }
+    if endpoint.contains('#') {
+        return Err(DaemonError::InvalidManifest {
+            detail: format!("{location} must not contain a `#fragment`"),
+        });
+    }
     if let Some((_, rest)) = endpoint.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
         if authority.contains('@') {
             return Err(DaemonError::SecretInManifest {
                 location: location.to_owned(),
@@ -766,17 +808,22 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
         }
     }
     if let Some((_, query)) = endpoint.split_once('?') {
-        let query_part = query.split('#').next().unwrap_or("");
-        for pair in query_part.split('&') {
+        for pair in query.split(['&', ';']) {
             if let Some((key, _)) = pair.split_once('=') {
-                let lower = key.to_ascii_lowercase();
-                if FORBIDDEN_QUERY_KEYS.contains(&lower.as_str()) {
-                    return Err(DaemonError::SecretInManifest {
-                        location: location.to_owned(),
-                        detail: format!(
-                            "credential-bearing query parameter `{lower}` is forbidden in endpoint URLs; use `secret_id`"
-                        ),
-                    });
+                let raw_lower = key.trim().to_ascii_lowercase();
+                let decoded_once = percent_decode_once(&raw_lower).trim().to_ascii_lowercase();
+                let decoded_twice = percent_decode_once(&decoded_once)
+                    .trim()
+                    .to_ascii_lowercase();
+                for candidate in [&raw_lower, &decoded_once, &decoded_twice] {
+                    if FORBIDDEN_QUERY_KEYS.contains(&candidate.as_str()) {
+                        return Err(DaemonError::SecretInManifest {
+                            location: location.to_owned(),
+                            detail: format!(
+                                "credential-bearing query parameter `{candidate}` is forbidden in endpoint URLs; use `secret_id`"
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -784,8 +831,37 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
     Ok(())
 }
 
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Projects validated `fss.site_camera_manifest.v1` / unified `fss.site_manifest.v2` `sources`
-/// entries into daemon [`CameraManifestEntry`] records without inventing credentials.
+/// entries into daemon [`CameraManifestEntry`] records without inventing credentials or silently
+/// dropping security/privacy declarations.
 fn cameras_from_site_onboarding(
     site: &fss_reference::site::SiteManifest,
 ) -> Result<Vec<CameraManifestEntry>, DaemonError> {
@@ -794,6 +870,43 @@ fn cameras_from_site_onboarding(
     let route_domain = format!("network:{}", site.network_route.as_str());
     let mut cameras = Vec::with_capacity(site.sources.len());
     for src in &site.sources {
+        if !src.owner_authorized {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "source `{}` must declare `owner_authorized: true` before daemon admission",
+                    src.source_id
+                ),
+            });
+        }
+        if !src.plaintext {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "source `{}` sets `plaintext: false`, which cannot be projected safely without explicit TLS pinning; refuse silent plaintext downgrade",
+                    src.source_id
+                ),
+            });
+        }
+        if src.authentication.is_some() {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "source `{}` declares onboarding `authentication.credential_file`, which cannot be silently dropped; declare a `cameras` entry with a vault `secret_id`",
+                    src.source_id
+                ),
+            });
+        }
+        if !src.payment_masks.is_empty()
+            || src
+                .zones
+                .iter()
+                .any(|z| matches!(z.kind.as_str(), "lane_pay" | "payment" | "payment_terminal"))
+        {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "source `{}` declares payment masks or payment zones requiring explicit payment-zone floor admission (`fss site check-payment`) before daemon capture",
+                    src.source_id
+                ),
+            });
+        }
         let sensor_id = match SensorId::parse(&src.source_id) {
             Ok(id) => id,
             Err(_) => {

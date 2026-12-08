@@ -53,10 +53,80 @@ const V2_MANIFEST_KEYS: &[&str] = &[
     "alert_rules",
 ];
 
+/// Forbidden plaintext secret-bearing JSON keys rejected recursively at any nesting depth.
+const FORBIDDEN_SECRET_KEYS: &[&str] = &[
+    "secret",
+    "secret_value",
+    "plaintext_secret",
+    "password",
+    "passwd",
+    "pass",
+    "pwd",
+    "token",
+    "access_token",
+    "auth_token",
+    "refresh_token",
+    "passphrase",
+    "api_key",
+    "api-key",
+    "apikey",
+    "bearer",
+    "authorization",
+    "auth",
+    "basic_auth",
+    "credentials",
+    "private_key",
+    "private-key",
+    "hmac_key",
+    "hmac-key",
+    "local_key",
+    "local-key",
+    "signing_key",
+    "signing-key",
+];
+
+const MAX_SECRET_SCAN_DEPTH: usize = 64;
+const MAX_V2_ALERT_RULES: usize = 32;
+const MAX_V2_PATH_BYTES: usize = 4096;
+
+const V2_TOPOLOGY_KEYS: &[&str] = &[
+    "default_homography_time_gate_ns",
+    "shared_zones",
+    "transit_corridors",
+    "homographies",
+];
+
+const V2_ALERT_RULE_KEYS: &[&str] = &[
+    "rule_id",
+    "policy_basis",
+    "enabled",
+    "revoked",
+    "zones",
+    "kinds",
+    "target_id",
+    "webhook_url",
+    "secret_id",
+    "pin_spki",
+    "ca_pem_path",
+    "ca_pem_digest",
+    "use_system_roots",
+    "visual_approval",
+    "cooldown_ns",
+    "burst_capacity",
+    "refill_period_ns",
+    "max_retries",
+    "circuit_breaker_threshold",
+    "circuit_breaker_cooldown_ns",
+    "timeout_ms",
+    "include_feedback_link",
+    "approval_digest",
+];
+
 /// Decode one complete site manifest (`fss.site_camera_manifest.v1` or unified
 /// `fss.site_manifest.v2`). Syntax, bounds and semantics are checked before return.
 pub fn parse_manifest(bytes: &[u8]) -> Result<SiteManifest, SiteError> {
     let value = parse(bytes)?;
+    reject_forbidden_secret_keys_recursive(&value, 0)?;
     let raw_fields = value.object().ok_or(SiteError::Shape)?;
     let allowed = match raw_fields.get("schema").and_then(Value::text) {
         Some(SITE_MANIFEST_V2_SCHEMA) => V2_MANIFEST_KEYS,
@@ -66,6 +136,9 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<SiteManifest, SiteError> {
     let declared_schema = text(fields, "schema")?;
     if declared_schema != SITE_MANIFEST_SCHEMA && declared_schema != SITE_MANIFEST_V2_SCHEMA {
         return Err(SiteError::InvalidField("schema"));
+    }
+    if declared_schema == SITE_MANIFEST_V2_SCHEMA {
+        validate_v2_daemon_fields(fields)?;
     }
     let sources = array(fields, "sources", 1, MAX_SITE_SOURCES)?;
     let manifest = SiteManifest {
@@ -80,6 +153,219 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<SiteManifest, SiteError> {
     };
     manifest.validate()?;
     Ok(manifest)
+}
+
+fn reject_forbidden_secret_keys_recursive(value: &Value, depth: usize) -> Result<(), SiteError> {
+    if depth > MAX_SECRET_SCAN_DEPTH {
+        return Err(SiteError::Limit);
+    }
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let lower = key.to_ascii_lowercase();
+                if FORBIDDEN_SECRET_KEYS.contains(&lower.as_str()) {
+                    return Err(SiteError::UnknownField);
+                }
+                reject_forbidden_secret_keys_recursive(child, depth + 1)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                reject_forbidden_secret_keys_recursive(item, depth + 1)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) => {}
+    }
+    Ok(())
+}
+
+fn optional_path_text(fields: &Fields, name: &'static str) -> Result<Option<String>, SiteError> {
+    match optional_text(fields, name)? {
+        None => Ok(None),
+        Some(s) => {
+            if s.is_empty() || s.len() > MAX_V2_PATH_BYTES || s.chars().any(char::is_control) {
+                return Err(SiteError::InvalidField(name));
+            }
+            Ok(Some(s))
+        }
+    }
+}
+
+fn optional_integer<T>(fields: &Fields, name: &'static str) -> Result<Option<T>, SiteError>
+where
+    T: std::str::FromStr + ToString,
+{
+    match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => number(v, name).map(Some),
+    }
+}
+
+fn optional_boolean(fields: &Fields, name: &'static str) -> Result<Option<bool>, SiteError> {
+    match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(SiteError::InvalidField(name)),
+    }
+}
+
+fn optional_digest(fields: &Fields, name: &'static str) -> Result<Option<ContentDigest>, SiteError> {
+    match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => digest(fields, name).map(Some),
+    }
+}
+
+fn validate_v2_daemon_fields(fields: &Fields) -> Result<(), SiteError> {
+    let _ = optional_path_text(fields, "deployment_root")?;
+    if let Some(cap) = optional_integer::<u64>(fields, "ring_cap_bytes")?
+        && cap < 4_096
+    {
+        return Err(SiteError::InvalidField("ring_cap_bytes"));
+    }
+    let soft = optional_integer::<u8>(fields, "soft_watermark_pct")?.unwrap_or(75);
+    let hard = optional_integer::<u8>(fields, "hard_watermark_pct")?.unwrap_or(95);
+    if soft == 0 || hard > 100 || soft >= hard {
+        return Err(SiteError::InvalidField("soft_watermark_pct"));
+    }
+    if let Some(pack) = optional_integer::<u64>(fields, "pack_target_bytes")?
+        && pack == 0
+    {
+        return Err(SiteError::InvalidField("pack_target_bytes"));
+    }
+    if let Some(scrub) = optional_integer::<u64>(fields, "scrub_budget_bytes_per_tick")?
+        && scrub == 0
+    {
+        return Err(SiteError::InvalidField("scrub_budget_bytes_per_tick"));
+    }
+    let _ = optional_integer::<u64>(fields, "retain_hot_ns")?;
+    let _ = optional_path_text(fields, "ipc_socket_override")?;
+    let pkg_path = optional_path_text(fields, "detector_package_path")?;
+    let pkg_digest = optional_digest(fields, "detector_package_digest")?;
+    if pkg_path.is_some() != pkg_digest.is_some() {
+        return Err(SiteError::InvalidField("detector_package_digest"));
+    }
+    if let Some(ppm) = optional_integer::<u32>(fields, "detector_min_score_ppm")?
+        && (ppm == 0 || ppm > 1_000_000)
+    {
+        return Err(SiteError::InvalidField("detector_min_score_ppm"));
+    }
+    if let Some(cal) = fields.get("detector_calibration")
+        && !matches!(cal, Value::Null | Value::Object(_))
+    {
+        return Err(SiteError::InvalidField("detector_calibration"));
+    }
+    if let Some(topo) = fields.get("topology")
+        && !matches!(topo, Value::Null)
+    {
+        let topo_fields = object(topo, V2_TOPOLOGY_KEYS)?;
+        let _ = optional_integer::<u64>(topo_fields, "default_homography_time_gate_ns")?;
+        for arr_key in ["shared_zones", "transit_corridors", "homographies"] {
+            if let Some(v) = topo_fields.get(arr_key)
+                && !matches!(v, Value::Null)
+            {
+                let items = v.array().ok_or(SiteError::InvalidField("topology"))?;
+                if items.iter().any(|item| item.object().is_none()) {
+                    return Err(SiteError::InvalidField("topology"));
+                }
+            }
+        }
+    }
+    if let Some(rules_val) = fields.get("alert_rules")
+        && !matches!(rules_val, Value::Null)
+    {
+        let rules = rules_val
+            .array()
+            .ok_or(SiteError::InvalidField("alert_rules"))?;
+        if rules.len() > MAX_V2_ALERT_RULES {
+            return Err(SiteError::Limit);
+        }
+        for rule_val in rules {
+            validate_v2_alert_rule(rule_val)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_v2_alert_rule(value: &Value) -> Result<(), SiteError> {
+    let rf = object(value, V2_ALERT_RULE_KEYS)?;
+    let rule_id = text(rf, "rule_id")?;
+    if rule_id.is_empty() || rule_id.len() > 128 || rule_id.chars().any(char::is_control) {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if let Some(basis) = optional_text(rf, "policy_basis")?
+        && !matches!(
+            basis.as_str(),
+            "corroborated_two_sensor" | "operator_standing_single_sensor_rule"
+        )
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let _ = optional_boolean(rf, "enabled")?;
+    let _ = optional_boolean(rf, "revoked")?;
+    for set_key in ["zones", "kinds"] {
+        if let Some(v) = rf.get(set_key)
+            && !matches!(v, Value::Null)
+        {
+            let items = v.array().ok_or(SiteError::InvalidField("alert_rules"))?;
+            if items.len() > 64 {
+                return Err(SiteError::Limit);
+            }
+            for item in items {
+                let s = item.text().ok_or(SiteError::InvalidField("alert_rules"))?;
+                if s.is_empty() || s.len() > 128 || s.chars().any(char::is_control) {
+                    return Err(SiteError::InvalidField("alert_rules"));
+                }
+            }
+        }
+    }
+    let target_id = text(rf, "target_id")?;
+    if target_id.is_empty() || target_id.len() > 128 || target_id.chars().any(char::is_control) {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let webhook_url = text(rf, "webhook_url")?;
+    let has_https_scheme = webhook_url
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+    if !has_https_scheme
+        || webhook_url.len() > 2048
+        || webhook_url.contains('#')
+        || webhook_url.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+    {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let authority = webhook_url["https://".len()..]
+        .split(['/', '?'])
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let secret_id = text(rf, "secret_id")?;
+    if secret_id.is_empty() || secret_id.len() > 128 || secret_id.chars().any(char::is_control) {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let _ = optional_digest(rf, "pin_spki")?;
+    let ca_path = optional_path_text(rf, "ca_pem_path")?;
+    let ca_digest = optional_digest(rf, "ca_pem_digest")?;
+    let use_sys = optional_boolean(rf, "use_system_roots")?.unwrap_or(false);
+    if ca_path.is_some() && use_sys {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    if ca_digest.is_some() && ca_path.is_none() {
+        return Err(SiteError::InvalidField("alert_rules"));
+    }
+    let _ = optional_digest(rf, "visual_approval")?;
+    let _ = optional_integer::<u64>(rf, "cooldown_ns")?;
+    let _ = optional_integer::<u32>(rf, "burst_capacity")?;
+    let _ = optional_integer::<u64>(rf, "refill_period_ns")?;
+    let _ = optional_integer::<u8>(rf, "max_retries")?;
+    let _ = optional_integer::<u32>(rf, "circuit_breaker_threshold")?;
+    let _ = optional_integer::<u64>(rf, "circuit_breaker_cooldown_ns")?;
+    let _ = optional_integer::<u64>(rf, "timeout_ms")?;
+    let _ = optional_boolean(rf, "include_feedback_link")?;
+    let _ = digest(rf, "approval_digest")?;
+    Ok(())
 }
 
 /// Decode a complete bounded JSON array of probe receipts; duplicate sources are refused.

@@ -367,7 +367,7 @@ impl DaemonSupervisor {
         Ok(Some(observed))
     }
 
-    fn handle_reload_manifest(
+    pub(crate) fn handle_reload_manifest(
         &mut self,
         operation_id: &fss_core::OperationId,
         approval_digest: fss_core::ContentDigest,
@@ -1168,7 +1168,10 @@ impl DaemonSupervisor {
                     },
                     format!(
                         "{} sensor={} policy={} held={} reason={} clear_does_not_certify_coverage",
-                        if transition.policy == "conservative-v1" {
+                        if matches!(
+                            transition.policy,
+                            "conservative-v1" | "conservative-optical-v1"
+                        ) {
                             "sensor_visual_screen"
                         } else {
                             "sensor_clock_progress"
@@ -1444,6 +1447,7 @@ impl DaemonSupervisor {
         let Some(outcome) = self.run_privacy_perception(perception_batch, false)? else {
             return Ok((0, 0, Vec::new()));
         };
+        self.evaluate_single_sensor_standing_alerts(perception_batch, &outcome)?;
         Ok((
             outcome.corroborated_count,
             outcome.shared_domain_held_count,
@@ -1487,12 +1491,14 @@ impl DaemonSupervisor {
                 // exact retries that may be repairing a prior commit-to-outbox crash gap.
                 self.observe_committed_notification(event, &receipt);
                 // An exact retry returns its original receipt without a new batch.
-                // Preserve delta-stream order and avoid reannouncing that history.
-                if receipt.commit_sequence <= published_before
-                    || !announced.insert(event.revision_digest())
-                {
+                // Preserve delta-stream order, avoid reannouncing history, and never re-enqueue
+                // standing live alerts on restart/retry replays.
+                let first_announcement = receipt.commit_sequence > published_before
+                    && announced.insert(event.revision_digest());
+                if !first_announcement {
                     continue;
                 }
+                self.evaluate_standing_alerts_for_commit(event, &receipt);
                 let (priority, summary) = match &decision.outcome {
                     CorroborationOutcome::Corroborated {
                         supporting_clusters,

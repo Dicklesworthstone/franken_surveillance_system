@@ -111,6 +111,9 @@ pub struct PerceptionTickOutcome {
     pub receipt_digest: ContentDigest,
     /// Detector proposals with wholly unmasked pixel support, before cross-camera matching.
     pub visible_detection_count: u64,
+    /// Per-frame `(sensor_id, frame_sequence)` count of wholly unmasked detector proposals,
+    /// preventing batch-wide multi-camera counts from leaking masked-only activity on another sensor.
+    pub visible_detections_by_frame: BTreeMap<(SensorId, u64), u64>,
     /// Non-identity throughput, latency, and zero-reload metrics.
     pub metrics: BatchBenchmarkMetrics,
     /// All cross-camera corroboration decisions produced during this tick.
@@ -421,6 +424,7 @@ impl PerceptionEngine {
 
         let mut decisions = DecisionAccumulator::default();
         let mut visible_detection_count = 0_u64;
+        let mut visible_detections_by_frame: BTreeMap<(SensorId, u64), u64> = BTreeMap::new();
         for frame_receipt in &batch_receipt.frames {
             let Some(orig_frame) = frame_lookup.get(&(
                 frame_receipt.sensor_id.clone(),
@@ -428,10 +432,18 @@ impl PerceptionEngine {
             )) else {
                 continue;
             };
+            let mut frame_visible = 0_u64;
             for detection in &frame_receipt.detections {
                 if self.detection_is_visible(orig_frame, detection)? {
                     visible_detection_count += 1;
+                    frame_visible += 1;
                 }
+            }
+            if frame_visible > 0 {
+                visible_detections_by_frame.insert(
+                    (frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence),
+                    frame_visible,
+                );
             }
             decisions.append(self.ingest_frame_receipt(
                 frame_receipt,
@@ -486,6 +498,7 @@ impl PerceptionEngine {
             privacy_receipts,
             receipt_digest,
             visible_detection_count,
+            visible_detections_by_frame,
             metrics,
             decisions,
             pressure,

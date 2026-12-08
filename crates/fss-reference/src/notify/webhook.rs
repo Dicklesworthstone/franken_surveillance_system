@@ -162,6 +162,41 @@ fn parse_port(s: &str) -> Result<u16, NotifyError> {
     Ok(port)
 }
 
+/// Optional structured 1-tap `AOP-014` operator feedback payload embedded in standing webhooks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WebhookFeedbackAction {
+    /// Target canonical event identifier.
+    pub event_id: String,
+    /// Exact committed event revision digest bound to operator feedback.
+    pub revision_digest: ContentDigest,
+    /// Allowed canonical operator feedback labels (JSON-escaped on serialization).
+    pub verdicts: Vec<String>,
+}
+
+/// Optional structured standing-alert metadata serialized inside `"event"` on HTTPS webhooks
+/// and cryptographically bound into [`HttpsWebhookTarget::route_digest`] (and therefore into the
+/// prepared effect request digest and `X-FSS-Signature-256` HMAC signature).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WebhookStandingMetadata {
+    /// Canonical corroboration tag (e.g., `"none_single_sensor"` or `"multi_sensor"`).
+    pub corroboration: Option<String>,
+    /// Policy basis authorizing dispatch (e.g., `"operator_standing_single_sensor_rule"`).
+    pub policy_basis: Option<String>,
+    /// Stable standing alert rule identifier.
+    pub rule_id: Option<String>,
+    /// Optional structured `AOP-014` feedback payload.
+    pub feedback: Option<WebhookFeedbackAction>,
+}
+
+impl WebhookStandingMetadata {
+    fn is_empty(&self) -> bool {
+        self.corroboration.is_none()
+            && self.policy_basis.is_none()
+            && self.rule_id.is_none()
+            && self.feedback.is_none()
+    }
+}
+
 /// Validated production HTTPS webhook target holding only the non-secret vault [`SecretId`].
 #[derive(Clone, Eq, PartialEq)]
 pub struct HttpsWebhookTarget {
@@ -183,6 +218,65 @@ pub struct HttpsWebhookTarget {
     pub visual_approval: Option<ContentDigest>,
     /// Canonical route digest under [`NOTIFY_WEBHOOK_ROUTE_DOMAIN`].
     pub route_digest: ContentDigest,
+    standing_metadata: Option<WebhookStandingMetadata>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_webhook_route_digest(
+    target_id: &str,
+    url: &ValidatedHttpsUrl,
+    hmac_secret_id: &SecretId,
+    tls_trust: &TlsTrustPolicy,
+    disclosure_profile: DisclosureProfile,
+    metadata_approval: Option<ContentDigest>,
+    visual_approval: Option<ContentDigest>,
+    standing_metadata: Option<&WebhookStandingMetadata>,
+) -> ContentDigest {
+    let mut enc = CanonicalEncoder::new();
+    enc.text(NOTIFY_WEBHOOK_ROUTE_DOMAIN);
+    enc.text(target_id);
+    enc.text(&url.host);
+    enc.u32(u32::from(url.port));
+    enc.text(&url.path);
+    hmac_secret_id.encode_canonical(&mut enc);
+    enc.digest(tls_trust.digest());
+    enc.text(disclosure_profile.as_str());
+    enc.bool(metadata_approval.is_some());
+    if let Some(m) = metadata_approval {
+        enc.digest(m);
+    }
+    enc.bool(visual_approval.is_some());
+    if let Some(v) = visual_approval {
+        enc.digest(v);
+    }
+    if let Some(st) = standing_metadata
+        && !st.is_empty()
+    {
+        enc.text("standing_metadata");
+        enc.bool(st.corroboration.is_some());
+        if let Some(c) = &st.corroboration {
+            enc.text(c);
+        }
+        enc.bool(st.policy_basis.is_some());
+        if let Some(p) = &st.policy_basis {
+            enc.text(p);
+        }
+        enc.bool(st.rule_id.is_some());
+        if let Some(r) = &st.rule_id {
+            enc.text(r);
+        }
+        enc.bool(st.feedback.is_some());
+        if let Some(fb) = &st.feedback {
+            enc.text("AOP-014");
+            enc.text(&fb.event_id);
+            enc.digest(fb.revision_digest);
+            enc.u64(fb.verdicts.len() as u64);
+            for verdict in &fb.verdicts {
+                enc.text(verdict);
+            }
+        }
+    }
+    ContentDigest::sha256(&enc.finish())
 }
 
 impl HttpsWebhookTarget {
@@ -211,20 +305,16 @@ impl HttpsWebhookTarget {
             SecretScope::new(AdapterFamily::AlertWebhook, &target_id, &endpoint_scope).map_err(
                 |_| NotifyError::pre_send(ERR_NOTIFY_VAULT_001, "invalid AlertWebhook SecretScope"),
             )?;
-        let mut enc = CanonicalEncoder::new();
-        enc.text(NOTIFY_WEBHOOK_ROUTE_DOMAIN);
-        enc.text(&target_id);
-        enc.text(&url.host);
-        enc.u32(u32::from(url.port));
-        enc.text(&url.path);
-        hmac_secret_id.encode_canonical(&mut enc);
-        enc.text(disclosure_profile.as_str());
-        if let Some(m) = metadata_approval {
-            enc.digest(m);
-        }
-        if let Some(v) = visual_approval {
-            enc.digest(v);
-        }
+        let route_digest = compute_webhook_route_digest(
+            &target_id,
+            &url,
+            &hmac_secret_id,
+            &tls_trust,
+            disclosure_profile,
+            metadata_approval,
+            visual_approval,
+            None,
+        );
         Ok(Self {
             target_id,
             url,
@@ -234,8 +324,35 @@ impl HttpsWebhookTarget {
             disclosure_profile,
             metadata_approval,
             visual_approval,
-            route_digest: ContentDigest::sha256(&enc.finish()),
+            route_digest,
+            standing_metadata: None,
         })
+    }
+
+    /// Attaches optional structured standing-alert metadata and updates `route_digest` so any
+    /// present fields are cryptographically bound into prepared effect request digests.
+    /// When all optional fields are `None`, `route_digest` remains bit-identical to [`Self::new`].
+    #[must_use]
+    pub fn with_standing_metadata(mut self, metadata: WebhookStandingMetadata) -> Self {
+        let stored = (!metadata.is_empty()).then_some(metadata);
+        self.route_digest = compute_webhook_route_digest(
+            &self.target_id,
+            &self.url,
+            &self.hmac_secret_id,
+            &self.tls_trust,
+            self.disclosure_profile,
+            self.metadata_approval,
+            self.visual_approval,
+            stored.as_ref(),
+        );
+        self.standing_metadata = stored;
+        self
+    }
+
+    /// Returns any attached standing-alert metadata bound to this target.
+    #[must_use]
+    pub const fn standing_metadata(&self) -> Option<&WebhookStandingMetadata> {
+        self.standing_metadata.as_ref()
     }
 }
 
@@ -315,7 +432,11 @@ pub fn dispatch_https_webhook(
             )
         })?;
 
-    let body = build_webhook_json_body(payload, target.disclosure_profile)?;
+    let body = build_webhook_json_body_with_standing(
+        payload,
+        target.disclosure_profile,
+        target.standing_metadata.as_ref(),
+    )?;
     let ts_s = i64::try_from(deadline.now().0.div_euclid(1_000_000_000))
         .map_err(|_| NotifyError::pre_send(ERR_NOTIFY_TRANSPORT_001, "timestamp out of range"))?;
     let delivery_id = payload.operation_id.as_str();
@@ -367,6 +488,16 @@ pub(crate) fn build_webhook_json_body(
     payload: &NotifyPayload,
     profile: DisclosureProfile,
 ) -> Result<String, NotifyError> {
+    build_webhook_json_body_with_standing(payload, profile, None)
+}
+
+/// Builds the canonical outbound webhook JSON body with optional standing-alert metadata.
+/// Under `references-v1`, event metadata and standing metadata are strictly omitted from wire bytes.
+pub fn build_webhook_json_body_with_standing(
+    payload: &NotifyPayload,
+    profile: DisclosureProfile,
+    standing: Option<&WebhookStandingMetadata>,
+) -> Result<String, NotifyError> {
     let mut out = String::with_capacity(512);
     out.push_str("{\"schema\":");
     push_json_str(
@@ -417,6 +548,34 @@ pub(crate) fn build_webhook_json_body(
         }
         out.push_str("],\"summary\":");
         push_json_str(&mut out, &meta.summary);
+        if let Some(st) = standing {
+            if let Some(corroboration) = &st.corroboration {
+                out.push_str(",\"corroboration\":");
+                push_json_str(&mut out, corroboration);
+            }
+            if let Some(policy_basis) = &st.policy_basis {
+                out.push_str(",\"policy_basis\":");
+                push_json_str(&mut out, policy_basis);
+            }
+            if let Some(rule_id) = &st.rule_id {
+                out.push_str(",\"rule_id\":");
+                push_json_str(&mut out, rule_id);
+            }
+            if let Some(feedback) = &st.feedback {
+                out.push_str(",\"feedback\":{\"op\":\"AOP-014\",\"event_id\":");
+                push_json_str(&mut out, &feedback.event_id);
+                out.push_str(",\"revision_digest\":");
+                push_json_str(&mut out, &feedback.revision_digest.to_text());
+                out.push_str(",\"verdicts\":[");
+                for (idx, verdict) in feedback.verdicts.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    push_json_str(&mut out, verdict);
+                }
+                out.push_str("]}");
+            }
+        }
         out.push_str(",\"physical_truth_claim\":\"not_claimed\"}");
     }
     if profile == DisclosureProfile::EventMetadataVisualV1 {

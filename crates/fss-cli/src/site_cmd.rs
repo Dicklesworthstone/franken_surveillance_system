@@ -16,7 +16,7 @@ use std::time::Duration;
 use fss_core::json_input::MAX_INPUT_BYTES;
 use fss_core::{ContentDigest, PrincipalId};
 use fss_daemon::{
-    DaemonError, DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy,
+    DaemonError, DaemonStartConfig, DaemonSupervisor, SITE_MANIFEST_V2_SCHEMA, SensorHealthPolicy,
     SiteManifest as DaemonSiteManifest, query_camera_health, query_live_daemon_status,
     render_camera_health, render_live_status_json, render_live_status_text,
     render_stop_accepted_json, request_live_daemon_stop,
@@ -725,6 +725,11 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
             );
         }
     };
+    if matches!(command, SiteCommand::Validate { .. })
+        && let Some(v2_response) = try_validate_v2_manifest(&bytes)
+    {
+        return v2_response;
+    }
     let manifest = match parse_manifest(&bytes) {
         Ok(manifest) => manifest,
         Err(error) => return refusal(error.code(), &error.to_string(), None),
@@ -1101,7 +1106,105 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
     (output, ExitIdentity::SUCCESS)
 }
 
+fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
+    let raw_text = std::str::from_utf8(bytes).ok()?;
+    let value = fss_core::json_input::parse(raw_text).ok()?;
+    let fields = value.object()?;
+    if fields.get("schema").and_then(fss_core::json_input::Value::text)
+        != Some(SITE_MANIFEST_V2_SCHEMA)
+    {
+        return None;
+    }
+    if fields.contains_key("sources") {
+        let onboarding = match parse_manifest(bytes) {
+            Ok(m) => m,
+            Err(error) => return Some(refusal(error.code(), &error.to_string(), None)),
+        };
+        let daemon = match DaemonSiteManifest::parse_json(raw_text) {
+            Ok(m) => m,
+            Err(error) => return Some(refusal(error.error_id(), &error.to_string(), None)),
+        };
+        let output = match render_validation_with_daemon(&onboarding, Some(daemon.digest())) {
+            Ok(out) => out,
+            Err(error) => return Some(refusal(error.code(), &error.to_string(), None)),
+        };
+        return Some((output, ExitIdentity::SUCCESS));
+    }
+    if fields.contains_key("cameras") {
+        let generation = match fields
+            .get("generation")
+            .and_then(fss_core::json_input::Value::integer)
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|n| *n >= 1)
+        {
+            Some(g) => g,
+            None => {
+                return Some(refusal(
+                    "ERR-SITE-SCHEMA-001",
+                    "fss.site_manifest.v2 requires positive integer `generation`",
+                    None,
+                ));
+            }
+        };
+        if !matches!(
+            fields
+                .get("network_route")
+                .and_then(fss_core::json_input::Value::text),
+            Some("lan" | "vpn")
+        ) {
+            return Some(refusal(
+                "ERR-SITE-SCHEMA-001",
+                "fss.site_manifest.v2 requires `network_route` of `lan` or `vpn`",
+                None,
+            ));
+        }
+        let daemon = match DaemonSiteManifest::parse_json(raw_text) {
+            Ok(m) => m,
+            Err(error) => return Some(refusal(error.error_id(), &error.to_string(), None)),
+        };
+        let daemon_digest = daemon.digest().to_text();
+        let sources: Vec<_> = daemon
+            .cameras
+            .iter()
+            .map(|cam| {
+                object(&[
+                    ("source_id", string(cam.sensor_id.as_str())),
+                    ("kind", string(cam.adapter.as_str())),
+                    ("stream_role", string("main")),
+                ])
+            })
+            .collect();
+        return Some((
+            object(&[
+                ("schema", string(SITE_VALIDATION_SCHEMA)),
+                ("status", string("validated")),
+                ("site_id", string(&daemon.site_id)),
+                ("generation", generation.to_string()),
+                ("manifest_digest", string(&daemon_digest)),
+                ("onboarding_manifest_digest", "null".to_owned()),
+                ("daemon_manifest_digest", string(&daemon_digest)),
+                ("daemon_only_cameras", "true".to_owned()),
+                ("source_count", daemon.cameras.len().to_string()),
+                ("sources", array(&sources)),
+                ("device_contacted", "false".to_owned()),
+                ("credentials_read", "false".to_owned()),
+                ("rights_verdict_verified", "false".to_owned()),
+                ("capture_authorized", "false".to_owned()),
+            ]),
+            ExitIdentity::SUCCESS,
+        ));
+    }
+    None
+}
+
 fn render_validation(manifest: &SiteManifest) -> Result<String, fss_reference::site::SiteError> {
+    render_validation_with_daemon(manifest, None)
+}
+
+fn render_validation_with_daemon(
+    manifest: &SiteManifest,
+    daemon_digest: Option<ContentDigest>,
+) -> Result<String, fss_reference::site::SiteError> {
     let sources: Vec<_> = manifest
         .sources
         .iter()
@@ -1113,19 +1216,27 @@ fn render_validation(manifest: &SiteManifest) -> Result<String, fss_reference::s
             ])
         })
         .collect();
-    Ok(object(&[
+    let onboarding_digest = manifest.digest()?.to_text();
+    let mut entries = vec![
         ("schema", string(SITE_VALIDATION_SCHEMA)),
         ("status", string("validated")),
         ("site_id", string(&manifest.site_id)),
         ("generation", manifest.generation.to_string()),
-        ("manifest_digest", string(&manifest.digest()?.to_text())),
+        ("manifest_digest", string(&onboarding_digest)),
+    ];
+    if let Some(dd) = daemon_digest {
+        entries.push(("onboarding_manifest_digest", string(&onboarding_digest)));
+        entries.push(("daemon_manifest_digest", string(&dd.to_text())));
+    }
+    entries.extend([
         ("source_count", manifest.sources.len().to_string()),
         ("sources", array(&sources)),
         ("device_contacted", "false".to_owned()),
         ("credentials_read", "false".to_owned()),
         ("rights_verdict_verified", "false".to_owned()),
         ("capture_authorized", "false".to_owned()),
-    ]))
+    ]);
+    Ok(object(&entries))
 }
 
 fn render_payment_admission(report: &SitePaymentAdmissionReport) -> String {
@@ -1703,7 +1814,7 @@ fn parse_site_run_args(tokens: &[ArgToken]) -> Result<SiteRunArgs, CliError> {
             SensorHealthPolicy::parse(&value).map_err(|_| CliError::MalformedValue {
                 option: "--sensor-health".to_owned(),
                 value,
-                reason: "expected conservative-v1".to_owned(),
+                reason: "expected conservative-v1 or conservative-optical-v1".to_owned(),
                 command: cmd.clone(),
                 index,
             })
@@ -1769,6 +1880,10 @@ fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
         Ok(m) => m,
         Err(e) => return daemon_error_response(&e, "site run", args.json),
     };
+    let effective_root = args
+        .root
+        .clone()
+        .unwrap_or_else(|| manifest.deployment_root.clone());
     let mut cfg = DaemonStartConfig::new(manifest);
     cfg.manifest_path = Some(args.manifest.clone());
     cfg.root_override = args.root.clone();
@@ -1779,7 +1894,13 @@ fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return daemon_error_response(&e, "site run", args.json),
     };
-    let r = match sup.run_until_stopped(args.once_ticks, Duration::from_millis(args.tick_ms)) {
+    let r = match sup.run_until_stopped_with_standing_alerts(
+        args.once_ticks,
+        Duration::from_millis(args.tick_ms),
+        &effective_root,
+        args.vault_dir.as_deref(),
+        args.passphrase_file.as_deref(),
+    ) {
         Ok(r) => r,
         Err(e) => return daemon_error_response(&e, "site run", args.json),
     };
