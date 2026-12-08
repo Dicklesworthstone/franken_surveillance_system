@@ -181,7 +181,7 @@ impl RsaPublicKey {
 
     /// Constructs and validates an RSA public key from canonical big-endian modulus `n_be` and `e`.
     pub fn from_components(n_be: &[u8], e: u64) -> Result<Self, RsaError> {
-        if n_be.is_empty() || n_be[0] == 0 {
+        if n_be.is_empty() || n_be[0] == 0 || n_be.len() > MAX_RSA_MODULUS_BITS / 8 {
             return Err(RsaError::InvalidPublicKey);
         }
         let top_bits = 8 - n_be[0].leading_zeros() as usize;
@@ -201,7 +201,7 @@ impl RsaPublicKey {
         if num_limbs == 0 || num_limbs > MAX_RSA_LIMBS {
             return Err(RsaError::InvalidPublicKey);
         }
-        let limbs = be_bytes_to_limbs(n_be, num_limbs)?;
+        let limbs = be_bytes_to_limbs(n_be, num_limbs).map_err(|_| RsaError::InvalidPublicKey)?;
         let m0_inv = compute_m0_inv(limbs[0]);
         let r2 = compute_mont_r2(&limbs, num_limbs, modulus_bits, m0_inv);
 
@@ -546,7 +546,7 @@ fn sub_assign_le(a: &mut [u64], b: &[u64]) {
 }
 
 fn be_bytes_to_limbs(bytes: &[u8], num_limbs: usize) -> Result<[u64; MAX_RSA_LIMBS], RsaError> {
-    if num_limbs > MAX_RSA_LIMBS || bytes.len() > num_limbs * 8 {
+    if num_limbs > MAX_RSA_LIMBS || bytes.len() > num_limbs.saturating_mul(8) {
         return Err(RsaError::InvalidSignature);
     }
     let mut out = [0_u64; MAX_RSA_LIMBS];

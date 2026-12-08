@@ -580,26 +580,30 @@ mod webpki_tls13 {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use fss_core::{Sha256Hasher, TimestampNs, sha256};
+    use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher, TimestampNs, sha256};
     use fss_vault::{EntropySource, LabEntropy, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256};
 
     use super::super::aes_gcm::{Aes128Gcm, Aes256Gcm, aes_sbox_ct};
     use super::super::ecdsa_p256::{P256VerifyingKey, P384VerifyingKey};
     use super::super::ed25519::Ed25519SigningKey;
     use super::super::encode_hex_lower;
-    use super::super::rsa_verify::{RsaHashAlgorithm, RsaPublicKey};
+    use super::super::rsa_verify::{RsaError, RsaHashAlgorithm, RsaPublicKey};
     use super::super::sha384::{
         HKDF_SHA384_MAX_OUTPUT_LEN, Sha384Hasher, hkdf_sha384_expand, hkdf_sha384_extract,
         hmac_sha384, sha384, sha512,
     };
-    use super::super::tls13::{CipherSuite, Tls13Error, Tls13Stream};
+    use super::super::tls13::{
+        CipherSuite, Tls13Error, Tls13Stream, parse_certificate_message_for_test,
+        parse_client_hello_for_test, parse_encrypted_extensions_for_test,
+    };
     use super::super::x509::{
-        CertBuilderParams, ERR_NOTIFY_TLS_CERT_001, MAX_SYSTEM_ROOT_BUNDLE_BYTES, PublicKey,
-        SYSTEM_ROOT_CA_PATHS, TLS_SIG_ECDSA_SECP256R1_SHA256, TLS_SIG_ECDSA_SECP384R1_SHA384,
-        TLS_SIG_RSA_PKCS1_SHA256, TLS_SIG_RSA_PKCS1_SHA384, TLS_SIG_RSA_PKCS1_SHA512,
-        TLS_SIG_RSA_PSS_RSAE_SHA256, TlsTrustPolicy, build_ed25519_x509_der, dns_pattern_matches,
-        encode_cert_pem, load_root_cas_pem_from_path, load_system_root_cas_pem,
-        parse_pem_certificates, parse_x509_der, verify_certificate_chain,
+        CertBuilderParams, ERR_NOTIFY_TLS_CERT_001, MAX_CERT_CHAIN_LEN,
+        MAX_SYSTEM_ROOT_BUNDLE_BYTES, PublicKey, SYSTEM_ROOT_CA_PATHS,
+        TLS_SIG_ECDSA_SECP256R1_SHA256, TLS_SIG_ECDSA_SECP384R1_SHA384, TLS_SIG_RSA_PKCS1_SHA256,
+        TLS_SIG_RSA_PKCS1_SHA384, TLS_SIG_RSA_PKCS1_SHA512, TLS_SIG_RSA_PSS_RSAE_SHA256,
+        TlsTrustPolicy, build_ed25519_x509_der, dns_pattern_matches, encode_cert_pem,
+        load_root_cas_pem_from_path, load_system_root_cas_pem, parse_pem_certificates,
+        parse_x509_der, parse_x509_time_der, verify_certificate_chain,
     };
     use super::super::x25519::{X25519PublicKey, X25519SecretKey};
     use super::decode_hex;
@@ -671,18 +675,21 @@ mod webpki_tls13 {
 
         // RFC 4231 HMAC-SHA-384 Test Cases 1, 2, and 6 (key > 128-byte block size)
         assert_eq!(
-            encode_hex_lower(&hmac_sha384(&[0x0b; 20], b"Hi There")),
+            encode_hex_lower(hmac_sha384(&[0x0b; 20], b"Hi There").as_slice()),
             "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"
         );
         assert_eq!(
-            encode_hex_lower(&hmac_sha384(b"Jefe", b"what do ya want for nothing?")),
+            encode_hex_lower(hmac_sha384(b"Jefe", b"what do ya want for nothing?").as_slice()),
             "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
         );
         assert_eq!(
-            encode_hex_lower(&hmac_sha384(
-                &[0xaa; 131],
-                b"Test Using Larger Than Block-Size Key - Hash Key First"
-            )),
+            encode_hex_lower(
+                hmac_sha384(
+                    &[0xaa; 131],
+                    b"Test Using Larger Than Block-Size Key - Hash Key First"
+                )
+                .as_slice()
+            ),
             "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"
         );
 
@@ -1836,5 +1843,902 @@ mod webpki_tls13 {
         sock.write_all(&hdr).map_err(|e| e.to_string())?;
         sock.write_all(&ct).map_err(|e| e.to_string())?;
         sock.flush().map_err(|e| e.to_string())
+    }
+
+    fn test_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if body.len() < 128 {
+            out.push(body.len() as u8);
+        } else if body.len() < 256 {
+            out.extend_from_slice(&[0x81, body.len() as u8]);
+        } else {
+            out.push(0x82);
+            out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn test_ext_tlv(oid: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
+        let mut inner = test_tlv(0x06, oid);
+        if critical {
+            inner.extend_from_slice(&test_tlv(0x01, &[0xff]));
+        }
+        inner.extend_from_slice(&test_tlv(0x04, value));
+        test_tlv(0x30, &inner)
+    }
+
+    fn test_cn_name(cn: &str) -> Vec<u8> {
+        let atv = test_tlv(
+            0x30,
+            &[
+                test_tlv(0x06, &[0x55, 0x04, 0x03]),
+                test_tlv(0x0c, cn.as_bytes()),
+            ]
+            .concat(),
+        );
+        test_tlv(0x30, &test_tlv(0x31, &atv))
+    }
+
+    fn build_custom_ed25519_cert(
+        serial: u8,
+        issuer_cn: &str,
+        subject_cn: &str,
+        subject_sk: &Ed25519SigningKey,
+        issuer_sk: &Ed25519SigningKey,
+        exts_inner: &[u8],
+    ) -> Vec<u8> {
+        let oid_ed25519 = [0x2b, 0x65, 0x70];
+        let version = test_tlv(0xa0, &test_tlv(0x02, &[0x02]));
+        let serial_tlv = test_tlv(0x02, &[serial]);
+        let alg = test_tlv(0x30, &test_tlv(0x06, &oid_ed25519));
+        let issuer = test_cn_name(issuer_cn);
+        let validity = test_tlv(
+            0x30,
+            &[
+                test_tlv(0x17, b"240101000000Z"),
+                test_tlv(0x17, b"300101000000Z"),
+            ]
+            .concat(),
+        );
+        let subject = test_cn_name(subject_cn);
+        let spki = test_tlv(
+            0x30,
+            &[
+                alg.clone(),
+                test_tlv(
+                    0x03,
+                    &[&[0x00][..], subject_sk.verifying_key().as_bytes()].concat(),
+                ),
+            ]
+            .concat(),
+        );
+        let mut tbs_inner = [
+            version,
+            serial_tlv,
+            alg.clone(),
+            issuer,
+            validity,
+            subject,
+            spki,
+        ]
+        .concat();
+        if !exts_inner.is_empty() {
+            tbs_inner.extend_from_slice(&test_tlv(0xa3, &test_tlv(0x30, exts_inner)));
+        }
+        let tbs = test_tlv(0x30, &tbs_inner);
+        let sig = issuer_sk.sign(&tbs);
+        test_tlv(
+            0x30,
+            &[tbs, alg, test_tlv(0x03, &[&[0x00][..], &sig].concat())].concat(),
+        )
+    }
+
+    #[test]
+    fn x509_audit_hardening_extensions_ku_eku_san_der_and_time() -> TestResult {
+        const OID_KU: &[u8] = &[0x55, 0x1d, 0x0f];
+        const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+        const OID_BC: &[u8] = &[0x55, 0x1d, 0x13];
+        const OID_NC: &[u8] = &[0x55, 0x1d, 0x1e]; // NameConstraints 2.5.29.30
+        const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
+        const OID_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+        const OID_CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+        const OID_ANY_EKU: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
+
+        let ca_sk = Ed25519SigningKey::from_seed([0xa1; 32]);
+        let inter_sk = Ed25519SigningKey::from_seed([0xa2; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0xa3; 32]);
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+
+        let bc_ca = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[0x01, 0x01, 0xff]));
+        let bc_leaf = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[]));
+        let san_leaf = test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"leaf.test")));
+        let ku_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x04]));
+        let ku_leaf = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x07, 0x80]));
+        let ku_key_enc = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x05, 0x20]));
+
+        // 1. Unknown critical extension (NameConstraints 2.5.29.30) rejected; non-critical allowed
+        let crit_nc = [
+            bc_leaf.clone(),
+            test_ext_tlv(OID_NC, true, &test_tlv(0x30, &[])),
+        ]
+        .concat();
+        let crit_cert = build_custom_ed25519_cert(1, "CA", "leaf.test", &leaf_sk, &ca_sk, &crit_nc);
+        assert!(parse_x509_der(&crit_cert).is_err());
+
+        let noncrit_nc = [
+            bc_leaf.clone(),
+            test_ext_tlv(OID_NC, false, &test_tlv(0x30, &[])),
+        ]
+        .concat();
+        let noncrit_cert =
+            build_custom_ed25519_cert(2, "CA", "leaf.test", &leaf_sk, &ca_sk, &noncrit_nc);
+        parse_x509_der(&noncrit_cert)?;
+
+        // Duplicate extension OID rejected
+        let dup_exts = [bc_leaf.clone(), bc_leaf.clone()].concat();
+        let dup_cert = build_custom_ed25519_cert(3, "CA", "leaf.test", &leaf_sk, &ca_sk, &dup_exts);
+        assert!(parse_x509_der(&dup_cert).is_err());
+
+        // Explicit BOOLEAN FALSE (01 01 00) in extension critical flag rejected
+        let bad_crit_bool = test_tlv(
+            0x30,
+            &[
+                test_tlv(0x06, OID_BC),
+                test_tlv(0x01, &[0x00]),
+                test_tlv(0x04, &test_tlv(0x30, &[])),
+            ]
+            .concat(),
+        );
+        let bad_bool_cert =
+            build_custom_ed25519_cert(4, "CA", "leaf.test", &leaf_sk, &ca_sk, &bad_crit_bool);
+        assert!(parse_x509_der(&bad_bool_cert).is_err());
+
+        // pathLenConstraint on non-CA rejected
+        let bad_bc_pl = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &test_tlv(0x02, &[0x00])));
+        let bad_pl_cert =
+            build_custom_ed25519_cert(5, "CA", "leaf.test", &leaf_sk, &ca_sk, &bad_bc_pl);
+        assert!(parse_x509_der(&bad_pl_cert).is_err());
+
+        // Non-zero unused trailing bits in KeyUsage BIT STRING rejected
+        let bad_ku = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x07, 0x81]));
+        let bad_ku_cert =
+            build_custom_ed25519_cert(6, "CA", "leaf.test", &leaf_sk, &ca_sk, &bad_ku);
+        assert!(parse_x509_der(&bad_ku_cert).is_err());
+
+        // High-tag-number ASN.1 encoding (low 5 bits == 0x1f) rejected
+        assert!(parse_x509_der(&[0x3f, 0x01, 0x00]).is_err());
+
+        // 2. KeyUsage & ExtendedKeyUsage enforcement
+        let good_ca = build_custom_ed25519_cert(
+            10,
+            "Root CA",
+            "Root CA",
+            &ca_sk,
+            &ca_sk,
+            &[bc_ca.clone(), ku_ca.clone()].concat(),
+        );
+        let ca_no_certsign = build_custom_ed25519_cert(
+            11,
+            "Root CA",
+            "Root CA",
+            &ca_sk,
+            &ca_sk,
+            &[bc_ca.clone(), ku_leaf.clone()].concat(),
+        );
+        let good_leaf = build_custom_ed25519_cert(
+            12,
+            "Root CA",
+            "leaf.test",
+            &leaf_sk,
+            &ca_sk,
+            &[
+                bc_leaf.clone(),
+                san_leaf.clone(),
+                ku_leaf.clone(),
+                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH))),
+            ]
+            .concat(),
+        );
+        verify_certificate_chain(
+            std::slice::from_ref(&good_leaf),
+            &TlsTrustPolicy::from_ca_certs_der(vec![good_ca.clone()]),
+            "leaf.test",
+            now,
+        )?;
+        // CA without keyCertSign rejected
+        assert!(
+            verify_certificate_chain(
+                std::slice::from_ref(&good_leaf),
+                &TlsTrustPolicy::from_ca_certs_der(vec![ca_no_certsign]),
+                "leaf.test",
+                now,
+            )
+            .is_err()
+        );
+        // Leaf without digitalSignature rejected
+        let leaf_no_ds = build_custom_ed25519_cert(
+            13,
+            "Root CA",
+            "leaf.test",
+            &leaf_sk,
+            &ca_sk,
+            &[bc_leaf.clone(), san_leaf.clone(), ku_key_enc].concat(),
+        );
+        assert!(
+            verify_certificate_chain(
+                &[leaf_no_ds],
+                &TlsTrustPolicy::from_ca_certs_der(vec![good_ca.clone()]),
+                "leaf.test",
+                now,
+            )
+            .is_err()
+        );
+        // Leaf with clientAuth-only EKU or anyExtendedKeyUsage-only EKU rejected
+        for eku_oid in [OID_CLIENT_AUTH, OID_ANY_EKU] {
+            let bad_eku_leaf = build_custom_ed25519_cert(
+                14,
+                "Root CA",
+                "leaf.test",
+                &leaf_sk,
+                &ca_sk,
+                &[
+                    bc_leaf.clone(),
+                    san_leaf.clone(),
+                    ku_leaf.clone(),
+                    test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, eku_oid))),
+                ]
+                .concat(),
+            );
+            assert!(
+                verify_certificate_chain(
+                    &[bad_eku_leaf],
+                    &TlsTrustPolicy::from_ca_certs_der(vec![good_ca.clone()]),
+                    "leaf.test",
+                    now,
+                )
+                .is_err()
+            );
+        }
+        // Intermediate with anyExtendedKeyUsage accepted; clientAuth-only rejected
+        let inter_any_eku = build_custom_ed25519_cert(
+            15,
+            "Root CA",
+            "Inter CA",
+            &inter_sk,
+            &ca_sk,
+            &[
+                bc_ca.clone(),
+                ku_ca.clone(),
+                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_ANY_EKU))),
+            ]
+            .concat(),
+        );
+        let inter_client_eku = build_custom_ed25519_cert(
+            16,
+            "Root CA",
+            "Inter CA",
+            &inter_sk,
+            &ca_sk,
+            &[
+                bc_ca,
+                ku_ca,
+                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_CLIENT_AUTH))),
+            ]
+            .concat(),
+        );
+        let leaf_under_inter = build_custom_ed25519_cert(
+            17,
+            "Inter CA",
+            "leaf.test",
+            &leaf_sk,
+            &inter_sk,
+            &[bc_leaf.clone(), san_leaf.clone(), ku_leaf].concat(),
+        );
+        let ca_trust = TlsTrustPolicy::from_ca_certs_der(vec![good_ca.clone()]);
+        verify_certificate_chain(
+            &[leaf_under_inter.clone(), inter_any_eku.clone()],
+            &ca_trust,
+            "leaf.test",
+            now,
+        )?;
+        assert!(
+            verify_certificate_chain(
+                &[leaf_under_inter.clone(), inter_client_eku],
+                &ca_trust,
+                "leaf.test",
+                now,
+            )
+            .is_err()
+        );
+
+        // 3. Non-CA pinned self-signed leaf re-signed with different SAN rejected (exact match!)
+        let pinned_leaf = build_custom_ed25519_cert(
+            20,
+            "self.test",
+            "self.test",
+            &leaf_sk,
+            &leaf_sk,
+            &[
+                bc_leaf.clone(),
+                test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"self.test"))),
+            ]
+            .concat(),
+        );
+        let resigned_leaf = build_custom_ed25519_cert(
+            20,
+            "self.test",
+            "self.test",
+            &leaf_sk,
+            &leaf_sk,
+            &[
+                bc_leaf.clone(),
+                test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"evil.test"))),
+            ]
+            .concat(),
+        );
+        let leaf_pin_trust = TlsTrustPolicy::from_ca_certs_der(vec![pinned_leaf.clone()]);
+        verify_certificate_chain(&[pinned_leaf], &leaf_pin_trust, "self.test", now)?;
+        assert!(verify_certificate_chain(&[resigned_leaf], &leaf_pin_trust, "evil.test", now).is_err());
+
+        // 4. Shorter valid chain with trailing expired / unparseable cert accepted
+        let expired_trailing = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 99,
+                issuer_cn: "Old Root",
+                subject_cn: "Old Root",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: 1_500_000_000,
+                not_after_unix_s: 1_600_000_000,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let garbage_trailing = vec![0xde, 0xad, 0xbe, 0xef];
+        verify_certificate_chain(
+            &[good_leaf.clone(), expired_trailing.clone(), garbage_trailing.clone()],
+            &ca_trust,
+            "leaf.test",
+            now,
+        )?;
+        verify_certificate_chain(
+            &[leaf_under_inter, inter_any_eku, expired_trailing, garbage_trailing.clone()],
+            &ca_trust,
+            "leaf.test",
+            now,
+        )?;
+        let spki_pin = parse_x509_der(&good_leaf)?.spki_sha256;
+        verify_certificate_chain(
+            &[good_leaf, garbage_trailing],
+            &TlsTrustPolicy::from_pinned_leaf_spki(spki_pin),
+            "leaf.test",
+            now,
+        )?;
+
+        // 5. SAN-only non-DNS entry MUST NOT fall back to CN; empty SAN rejected
+        let email_san_leaf = build_custom_ed25519_cert(
+            30,
+            "Root CA",
+            "cn-only.test",
+            &leaf_sk,
+            &ca_sk,
+            &[
+                bc_leaf.clone(),
+                test_ext_tlv(
+                    OID_SAN,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x81, b"ops@cn-only.test")),
+                ),
+            ]
+            .concat(),
+        );
+        let parsed_email_san = parse_x509_der(&email_san_leaf)?;
+        assert!(parsed_email_san.has_san_extension);
+        assert!(parsed_email_san.san_entries.is_empty());
+        assert!(verify_certificate_chain(&[email_san_leaf], &ca_trust, "cn-only.test", now).is_err());
+
+        let empty_san_leaf = build_custom_ed25519_cert(
+            31,
+            "Root CA",
+            "empty-san.test",
+            &leaf_sk,
+            &ca_sk,
+            &[bc_leaf, test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &[]))].concat(),
+        );
+        assert!(parse_x509_der(&empty_san_leaf).is_err());
+
+        // 6. Outer vs inner signatureAlgorithm raw DER mismatch (NULL present vs omitted) rejected
+        let oid_sha256_rsa = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        let alg_with_null = test_tlv(
+            0x30,
+            &[test_tlv(0x06, &oid_sha256_rsa), test_tlv(0x05, &[])].concat(),
+        );
+        let alg_no_null = test_tlv(0x30, &test_tlv(0x06, &oid_sha256_rsa));
+        let ed_alg = test_tlv(0x30, &test_tlv(0x06, &[0x2b, 0x65, 0x70]));
+        let mismatch_tbs = test_tlv(
+            0x30,
+            &[
+                test_tlv(0xa0, &test_tlv(0x02, &[0x02])),
+                test_tlv(0x02, &[0x01]),
+                alg_no_null,
+                test_cn_name("CA"),
+                test_tlv(
+                    0x30,
+                    &[
+                        test_tlv(0x17, b"240101000000Z"),
+                        test_tlv(0x17, b"300101000000Z"),
+                    ]
+                    .concat(),
+                ),
+                test_cn_name("leaf.test"),
+                test_tlv(
+                    0x30,
+                    &[
+                        ed_alg,
+                        test_tlv(
+                            0x03,
+                            &[&[0x00][..], leaf_sk.verifying_key().as_bytes()].concat(),
+                        ),
+                    ]
+                    .concat(),
+                ),
+            ]
+            .concat(),
+        );
+        let mismatch_cert = test_tlv(
+            0x30,
+            &[mismatch_tbs, alg_with_null, test_tlv(0x03, &[0x00, 0xaa])].concat(),
+        );
+        assert!(parse_x509_der(&mismatch_cert).is_err());
+
+        // 7. Timestamp UTF-8 DoS, sign chars, Gregorian days, leap sec 60, GeneralizedTime < 2050
+        assert!(parse_x509_time_der(&test_tlv(0x17, b"2\xc3\xa9010101010Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x18, b"202\xc3\xa9010101010Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x18, b"-9990101000000Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x18, b"+2060101000000Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x17, b"260230000000Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x17, b"260229000000Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x17, b"240229000000Z")).is_ok());
+        assert!(parse_x509_time_der(&test_tlv(0x17, b"260101000060Z")).is_err());
+        assert!(parse_x509_time_der(&test_tlv(0x18, b"20491231235959Z")).is_err());
+        assert_eq!(
+            parse_x509_time_der(&test_tlv(0x18, b"20500101000000Z"))?,
+            2_524_608_000
+        );
+        let mixed_time_cert = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 40,
+                issuer_cn: "CA",
+                subject_cn: "future.test",
+                san_dns: &["future.test"],
+                san_ips: &[],
+                not_before_unix_s: 1_750_000_000, // 2025 -> UTCTime (0x17)
+                not_after_unix_s: 2_556_144_000,  // 2051 -> GeneralizedTime (0x18)
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+        let parsed_mixed = parse_x509_der(&mixed_time_cert)?;
+        assert_eq!(parsed_mixed.not_before_unix_s, 1_750_000_000);
+        assert_eq!(parsed_mixed.not_after_unix_s, 2_556_144_000);
+
+        // 8. Base64 strict padding + non-UTF-8 comments outside PEM blocks
+        assert_eq!(
+            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n")?,
+            vec![vec![0x01]]
+        );
+        assert!(
+            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAR==\n-----END CERTIFICATE-----\n")
+                .is_err()
+        );
+        assert!(
+            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAQJ=\n-----END CERTIFICATE-----\n")
+                .is_err()
+        );
+        assert!(
+            parse_pem_certificates(
+                "-----BEGIN CERTIFICATE-----\nAQ==AQ==\n-----END CERTIFICATE-----\n"
+            )
+            .is_err()
+        );
+        let td = TempDirGuard::new("nonutf8_pem")?;
+        let pem_path = td.path().join("latin1_comment.pem");
+        let mut raw_bundle = b"# Cert\xe9 Latin-1 comment\n".to_vec();
+        raw_bundle.extend_from_slice(encode_cert_pem(&good_ca).as_bytes());
+        std::fs::write(&pem_path, &raw_bundle)?;
+        assert_eq!(load_root_cas_pem_from_path(&pem_path)?, vec![good_ca.clone()]);
+
+        // 9. TlsTrustPolicy::digest() is order-insensitive, deduplicating, and domain-separated
+        let d_a = ContentDigest::sha256(b"pin-a");
+        let d_b = ContentDigest::sha256(b"pin-b");
+        let d_b_blake = ContentDigest::new(DigestAlgorithm::Blake3, d_b.bytes());
+        let d_b_lab = d_b.with_laboratory(true);
+        let p1 = TlsTrustPolicy {
+            trusted_ca_certs_der: vec![b"ca-1".to_vec(), b"ca-2".to_vec()],
+            pinned_leaf_spki_sha256: vec![d_a, d_b],
+        };
+        let p2 = TlsTrustPolicy {
+            trusted_ca_certs_der: vec![b"ca-2".to_vec(), b"ca-1".to_vec(), b"ca-2".to_vec()],
+            pinned_leaf_spki_sha256: vec![d_b, d_a, d_a],
+        };
+        let p_blake = TlsTrustPolicy {
+            trusted_ca_certs_der: vec![b"ca-1".to_vec(), b"ca-2".to_vec()],
+            pinned_leaf_spki_sha256: vec![d_a, d_b_blake],
+        };
+        let p_lab = TlsTrustPolicy {
+            trusted_ca_certs_der: vec![b"ca-1".to_vec(), b"ca-2".to_vec()],
+            pinned_leaf_spki_sha256: vec![d_a, d_b_lab],
+        };
+        let p_swapped = TlsTrustPolicy {
+            trusted_ca_certs_der: vec![b"pin-a".to_vec(), b"pin-b".to_vec()],
+            pinned_leaf_spki_sha256: vec![ContentDigest::sha256(b"ca-1"), ContentDigest::sha256(b"ca-2")],
+        };
+        assert_eq!(p1.digest(), p2.digest());
+        assert_ne!(p1.digest(), p_blake.digest());
+        assert_ne!(p1.digest(), p_lab.digest());
+        assert_ne!(p1.digest(), p_swapped.digest());
+
+        // 10. Oversized RSA modulus fails cleanly with InvalidPublicKey
+        let huge_n = vec![0xff_u8; 513];
+        assert_eq!(
+            RsaPublicKey::from_components(&huge_n, 65_537),
+            Err(RsaError::InvalidPublicKey)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tls13_audit_hardening_boundaries_dos_key_update_hrr_and_extensions() -> TestResult {
+        let ca_sk = Ed25519SigningKey::from_seed([0xb1; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0xb2; 32]);
+        let ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 1,
+                issuer_cn: "Audit CA",
+                subject_cn: "Audit CA",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let leaf_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 2,
+                issuer_cn: "Audit CA",
+                subject_cn: "audit.fss.local",
+                san_dns: &["audit.fss.local"],
+                san_ips: &[],
+                not_before_unix_s: 1_700_000_000,
+                not_after_unix_s: 1_900_000_000,
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+        let now = TimestampNs(1_750_000_000_i128 * 1_000_000_000);
+        let trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der]);
+        let hrr_random: [u8; 32] = [
+            0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65,
+            0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2,
+            0xc8, 0xa8, 0x33, 0x9c,
+        ];
+
+        // 1. Invalid server_name rejected before handshake
+        for bad_name in ["", "bad\r\n.local", "caf\u{00e9}.local"] {
+            let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+            let mut ent = LabEntropy::from_seed([0xb3; 32]);
+            let err = Tls13Stream::connect_client(&mut cursor, bad_name, &trust, now, &mut ent);
+            assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+        }
+
+        // 2. Key-change record-boundary smuggling: SH || EE coalesced in one plaintext record
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = read_plaintext_hs(&mut sock)?;
+                let mut ent = LabEntropy::from_seed([0xb4; 32]);
+                let srv_sk = X25519SecretKey::generate(&mut ent).map_err(|e| e.to_string())?;
+                let mut coalesced = build_sh_aes128(&[0x11; 32], &srv_sk.public_key());
+                coalesced.extend_from_slice(&wrap_hs(8, &[0x00, 0x00]));
+                write_raw_hs(&mut sock, &coalesced)
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xb5; 32]);
+            let err = Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent);
+            assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 3. Repeated ChangeCipherSpec (> 2) rejected on client; CCS before ClientHello rejected on server
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = read_plaintext_hs(&mut sock)?;
+                for _ in 0..3 {
+                    sock.write_all(&[20, 0x03, 0x03, 0x00, 0x01, 0x01])
+                        .map_err(|e| e.to_string())?;
+                }
+                sock.flush().map_err(|e| e.to_string())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xb6; 32]);
+            let err = Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent);
+            assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut ent = LabEntropy::from_seed([0xb7; 32]);
+                let res = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent);
+                if matches!(res, Err(Tls13Error::Protocol(_))) {
+                    Ok(())
+                } else {
+                    Err("expected Protocol error for CCS before ClientHello".to_owned())
+                }
+            });
+            let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.write_all(&[20, 0x03, 0x03, 0x00, 0x01, 0x01])?;
+            sock.flush()?;
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 4. Zero-length inner encrypted Handshake fragment rejected
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let ch1 = read_plaintext_hs(&mut sock)?;
+                let client_pk = extract_x25519_key_share(&ch1)?;
+                let mut ent = LabEntropy::from_seed([0xb8; 32]);
+                let srv_sk = X25519SecretKey::generate(&mut ent).map_err(|e| e.to_string())?;
+                let sh = build_sh_aes128(&[0x22; 32], &srv_sk.public_key());
+                write_raw_hs(&mut sock, &sh)?;
+                let mut tr = Sha256Hasher::new();
+                tr.update(&ch1);
+                tr.update(&sh);
+                let shared = srv_sk.diffie_hellman(&client_pk).map_err(|e| e.to_string())?;
+                let empty = sha256(&[]);
+                let early = hkdf_sha256_extract(&[0_u8; 32], &[0_u8; 32]);
+                let d1 = test_expand_label(&*early, b"derived", &empty, 32)?;
+                let hs = hkdf_sha256_extract(&d1, &*shared);
+                let ch_sh = tr.finalize().map_err(|_| "sha256".to_owned())?;
+                let s_hs = test_expand_label(&*hs, b"s hs traffic", &ch_sh, 32)?;
+                let s_key: [u8; 16] = test_expand_label(&s_hs, b"key", &[], 16)?
+                    .try_into()
+                    .map_err(|_| "key".to_owned())?;
+                let s_iv: [u8; 12] = test_expand_label(&s_hs, b"iv", &[], 12)?
+                    .try_into()
+                    .map_err(|_| "iv".to_owned())?;
+                let aead = Aes128Gcm::new(&s_key);
+                write_enc_aes128(&mut sock, &aead, &s_iv, 0, 22, &[])
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xb9; 32]);
+            let err = Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent);
+            assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 5. HRR with key_share = X25519 (with or without cookie) rejected; HRR with no cookie rejected
+        for (cookie_opt, group_opt) in [
+            (None, Some([0x00, 0x1d])),
+            (Some(&b"tok"[..]), Some([0x00, 0x1d])),
+            (None, None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            std::thread::scope(|scope| -> TestResult {
+                let h = scope.spawn(move || -> Result<(), String> {
+                    let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                    let _ = read_plaintext_hs(&mut sock)?;
+                    let hrr = build_hrr(&hrr_random, [0x13, 0x01], cookie_opt, group_opt);
+                    write_raw_hs(&mut sock, &hrr)
+                });
+                let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+                sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut ent = LabEntropy::from_seed([0xba; 32]);
+                let err =
+                    Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent);
+                assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+                h.join().map_err(|_| "server panicked")??;
+                Ok(())
+            })?;
+        }
+
+        // 6. Duplicate and unsolicited ServerHello extensions rejected
+        for extra_ext in [
+            &[0x00_u8, 0x2b, 0x00, 0x02, 0x03, 0x04][..], // duplicate supported_versions
+            &[0x00_u8, 0x00, 0x00, 0x00][..],             // unsolicited server_name in SH
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            std::thread::scope(|scope| -> TestResult {
+                let h = scope.spawn(move || -> Result<(), String> {
+                    let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                    let _ = read_plaintext_hs(&mut sock)?;
+                    let mut ent = LabEntropy::from_seed([0xbb; 32]);
+                    let srv_sk = X25519SecretKey::generate(&mut ent).map_err(|e| e.to_string())?;
+                    let mut body = Vec::new();
+                    body.extend_from_slice(&[0x03, 0x03]);
+                    body.extend_from_slice(&[0x33; 32]);
+                    body.push(0);
+                    body.extend_from_slice(&[0x13, 0x01, 0x00]);
+                    let mut exts = vec![0x00, 0x2b, 0x00, 0x02, 0x03, 0x04];
+                    exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]);
+                    exts.extend_from_slice(srv_sk.public_key().as_bytes());
+                    exts.extend_from_slice(extra_ext);
+                    body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+                    body.extend_from_slice(&exts);
+                    write_plaintext_hs(&mut sock, 2, &body)
+                });
+                let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+                sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut ent = LabEntropy::from_seed([0xbc; 32]);
+                let err =
+                    Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent);
+                assert!(matches!(err, Err(Tls13Error::Protocol(_))));
+                h.join().map_err(|_| "server panicked")??;
+                Ok(())
+            })?;
+        }
+
+        // 7. Post-handshake KeyUpdate (request_update = 0 and 1) rotates keys in both directions,
+        //    and <= 4 empty ApplicationData records succeed while > 4 trigger BudgetExceeded + fatal
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<Vec<u8>, String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut ent = LabEntropy::from_seed([0xbd; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                // KeyUpdate(0): server rotates send only
+                srv.send_test_key_update(0).map_err(|e| e.to_string())?;
+                for _ in 0..4 {
+                    srv.send_test_empty_app_data().map_err(|e| e.to_string())?;
+                }
+                srv.write_application_data(b"after-ku0")
+                    .map_err(|e| e.to_string())?;
+                // KeyUpdate(1): server rotates send, expects client KeyUpdate(0) + rotated send
+                srv.send_test_key_update(1).map_err(|e| e.to_string())?;
+                srv.write_application_data(b"after-ku1")
+                    .map_err(|e| e.to_string())?;
+                let mut rbuf = [0_u8; 64];
+                let rn = srv
+                    .read_application_data(&mut rbuf)
+                    .map_err(|e| e.to_string())?;
+                // Send 5 consecutive empty ApplicationData records to trip cap (> 4)
+                for _ in 0..5 {
+                    srv.send_test_empty_app_data().map_err(|e| e.to_string())?;
+                }
+                Ok(rbuf[..rn].to_vec())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xbe; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent)?;
+            let mut buf = [0_u8; 64];
+            let n0 = cli.read_application_data(&mut buf)?;
+            assert_eq!(&buf[..n0], b"after-ku0");
+            let n1 = cli.read_application_data(&mut buf)?;
+            assert_eq!(&buf[..n1], b"after-ku1");
+            cli.write_application_data(b"client-rotated")?;
+            let err = cli.read_application_data(&mut buf);
+            assert!(matches!(err, Err(Tls13Error::BudgetExceeded(_))));
+            // Connection is now poisoned (fatal == true)
+            assert!(matches!(
+                cli.write_application_data(b"nope"),
+                Err(Tls13Error::Protocol(_))
+            ));
+            let received = h.join().map_err(|_| "server panicked")??;
+            assert_eq!(received, b"client-rotated");
+            Ok(())
+        })?;
+
+        // 8. close_notify during fragmented post-handshake rejected + write_closed enforced
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::scope(|scope| -> TestResult {
+            let chain = vec![leaf_der.clone()];
+            let sk = leaf_sk.clone();
+            let h = scope.spawn(move || -> Result<(), String> {
+                let (sock, _) = listener.accept().map_err(|e| e.to_string())?;
+                let mut ent = LabEntropy::from_seed([0xbf; 32]);
+                let mut srv = Tls13Stream::accept_server(sock, &chain, &sk, &mut ent)
+                    .map_err(|e| e.to_string())?;
+                // Partial NewSessionTicket (header declares 10-byte body, only 2 bytes sent)
+                srv.send_test_post_hs_raw(&[4, 0, 0, 10, 0xaa, 0xbb])
+                    .map_err(|e| e.to_string())?;
+                srv.close_notify().map_err(|e| e.to_string())?;
+                if srv.write_application_data(b"after-close").is_ok() {
+                    return Err("write after close_notify must fail".to_owned());
+                }
+                Ok(())
+            });
+            let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut ent = LabEntropy::from_seed([0xc0; 32]);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "audit.fss.local", &trust, now, &mut ent)?;
+            let mut buf = [0_u8; 16];
+            assert!(matches!(
+                cli.read_application_data(&mut buf),
+                Err(Tls13Error::Protocol(_))
+            ));
+            h.join().map_err(|_| "server panicked")??;
+            Ok(())
+        })?;
+
+        // 9. EncryptedExtensions, Certificate, and ClientHello strict parser checks
+        // Valid empty server_name when sent_sni=true; rejected when sent_sni=false or non-empty
+        let ee_sni_empty = [0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(parse_encrypted_extensions_for_test(&ee_sni_empty, &[], true)?, None);
+        assert!(parse_encrypted_extensions_for_test(&ee_sni_empty, &[], false).is_err());
+        let ee_sni_nonempty = [0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00];
+        assert!(parse_encrypted_extensions_for_test(&ee_sni_nonempty, &[], true).is_err());
+        // Duplicate server_name in EE rejected; unsolicited extension 0x001c rejected
+        let ee_dup = [0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert!(parse_encrypted_extensions_for_test(&ee_dup, &[], true).is_err());
+        let ee_unsolicited = [0x00, 0x04, 0x00, 0x1c, 0x00, 0x00];
+        assert!(parse_encrypted_extensions_for_test(&ee_unsolicited, &[], true).is_err());
+        // Valid supported_groups in EE accepted
+        let ee_groups = [0x00, 0x08, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d];
+        assert_eq!(parse_encrypted_extensions_for_test(&ee_groups, &[], true)?, None);
+
+        // Certificate message: empty entry (clen == 0), non-zero extensions, and > MAX_CERT_CHAIN_LEN rejected
+        let cert_zero_len = [0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert!(parse_certificate_message_for_test(&cert_zero_len).is_err());
+        let cert_with_ext = [0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x01, 0xaa, 0x00, 0x01, 0x00];
+        assert!(parse_certificate_message_for_test(&cert_with_ext).is_err());
+        let mut too_many = vec![0x00, 0x00, 0x00, ((MAX_CERT_CHAIN_LEN + 1) * 6) as u8];
+        for _ in 0..=MAX_CERT_CHAIN_LEN {
+            too_many.extend_from_slice(&[0x00, 0x00, 0x01, 0xaa, 0x00, 0x00]);
+        }
+        assert!(parse_certificate_message_for_test(&too_many).is_err());
+
+        // ClientHello: odd cipher_suites length and non-null compression rejected
+        let mut bad_ch = vec![0x03, 0x03];
+        bad_ch.extend_from_slice(&[0x00; 32]);
+        bad_ch.push(0); // sid_len
+        bad_ch.extend_from_slice(&[0x00, 0x03, 0x13, 0x03, 0x00]); // odd cs_len
+        bad_ch.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        assert!(parse_client_hello_for_test(&bad_ch).is_err());
+        let mut bad_comp_ch = vec![0x03, 0x03];
+        bad_comp_ch.extend_from_slice(&[0x00; 32]);
+        bad_comp_ch.push(0);
+        bad_comp_ch.extend_from_slice(&[0x00, 0x02, 0x13, 0x03]);
+        bad_comp_ch.extend_from_slice(&[0x01, 0x01, 0x00, 0x00]); // non-null compression
+        assert!(parse_client_hello_for_test(&bad_comp_ch).is_err());
+        Ok(())
     }
 }

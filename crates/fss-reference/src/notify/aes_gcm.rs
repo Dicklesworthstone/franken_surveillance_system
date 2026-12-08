@@ -61,7 +61,7 @@ impl Aes128Gcm {
     /// Expands a 16-byte AES-128 key and derives the zeroized GHASH subkey `H = AES_K(0)`.
     #[must_use]
     pub fn new(key: &[u8; 16]) -> Self {
-        let round_keys = Zeroizing::new(expand_key_128(key));
+        let round_keys = expand_key_128(key);
         let h_block = Zeroizing::new(aes_encrypt_block(&*round_keys, &[0_u8; 16]));
         let ghash_h = Zeroizing::new(u128::from_be_bytes(*h_block));
         Self {
@@ -115,7 +115,7 @@ impl Aes256Gcm {
     /// Expands a 32-byte AES-256 key and derives the zeroized GHASH subkey `H = AES_K(0)`.
     #[must_use]
     pub fn new(key: &[u8; 32]) -> Self {
-        let round_keys = Zeroizing::new(expand_key_256(key));
+        let round_keys = expand_key_256(key);
         let h_block = Zeroizing::new(aes_encrypt_block(&*round_keys, &[0_u8; 16]));
         let ghash_h = Zeroizing::new(u128::from_be_bytes(*h_block));
         Self {
@@ -339,7 +339,7 @@ const fn sub_word(w: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-fn expand_key_128(key: &[u8; 16]) -> [[u8; 16]; 11] {
+fn expand_key_128(key: &[u8; 16]) -> Zeroizing<[[u8; 16]; 11]> {
     let mut words = Zeroizing::new([[0_u8; 4]; 44]);
     for (i, chunk) in key.as_chunks::<4>().0.iter().enumerate() {
         words[i] = *chunk;
@@ -358,7 +358,7 @@ fn expand_key_128(key: &[u8; 16]) -> [[u8; 16]; 11] {
             prev[3] ^ temp[3],
         ];
     }
-    let mut rk = [[0_u8; 16]; 11];
+    let mut rk = Zeroizing::new([[0_u8; 16]; 11]);
     for (r, slot) in rk.iter_mut().enumerate() {
         for c in 0..4 {
             slot[c * 4..c * 4 + 4].copy_from_slice(&words[r * 4 + c]);
@@ -367,7 +367,7 @@ fn expand_key_128(key: &[u8; 16]) -> [[u8; 16]; 11] {
     rk
 }
 
-fn expand_key_256(key: &[u8; 32]) -> [[u8; 16]; 15] {
+fn expand_key_256(key: &[u8; 32]) -> Zeroizing<[[u8; 16]; 15]> {
     let mut words = Zeroizing::new([[0_u8; 4]; 60]);
     for (i, chunk) in key.as_chunks::<4>().0.iter().enumerate() {
         words[i] = *chunk;
@@ -388,7 +388,7 @@ fn expand_key_256(key: &[u8; 32]) -> [[u8; 16]; 15] {
             prev[3] ^ temp[3],
         ];
     }
-    let mut rk = [[0_u8; 16]; 15];
+    let mut rk = Zeroizing::new([[0_u8; 16]; 15]);
     for (r, slot) in rk.iter_mut().enumerate() {
         for c in 0..4 {
             slot[c * 4..c * 4 + 4].copy_from_slice(&words[r * 4 + c]);

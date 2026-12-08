@@ -5,13 +5,14 @@
 //! Used for `TLS_AES_256_GCM_SHA384` (`0x1302`), `ecdsa_secp384r1_sha384` (`0x0503`),
 //! `rsa_pss_rsae_sha384` (`0x0805`), `rsa_pss_rsae_sha512` (`0x0806`),
 //! `sha384WithRSAEncryption`, and `sha512WithRSAEncryption`.
-//! All HMAC pads and HKDF derived outputs are wrapped in [`Zeroizing`].
+//! Streaming hasher state, compression schedule words, HMAC pads/outputs, and HKDF derived
+//! outputs are zeroized on drop via [`Zeroize`] and [`Zeroizing`].
 //!
 //! Semantic plane: "support" (notification TLS cryptography helper).
 
 use core::fmt;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub use super::ed25519::Sha512Hasher;
 
@@ -137,13 +138,25 @@ impl fmt::Display for Sha384Error {
 
 impl std::error::Error for Sha384Error {}
 
-/// Pure-Rust FIPS 180-4 SHA-384 streaming hasher.
+/// Maximum message byte length defined by FIPS 180-4 SHA-384 (`l < 2^128` bits).
+pub const SHA384_MAX_MESSAGE_BYTES: u128 = (1_u128 << 125) - 1;
+
+/// Pure-Rust FIPS 180-4 SHA-384 streaming hasher (state and block buffer zeroized on drop).
 #[derive(Clone)]
 pub struct Sha384Hasher {
     state: [u64; 8],
     buffer: [u8; SHA384_BLOCK_LEN],
     buffer_len: usize,
     total_len: u128,
+}
+
+impl Drop for Sha384Hasher {
+    fn drop(&mut self) {
+        self.state.zeroize();
+        self.buffer.zeroize();
+        self.buffer_len = 0;
+        self.total_len = 0;
+    }
 }
 
 impl Default for Sha384Hasher {
@@ -165,6 +178,10 @@ impl Sha384Hasher {
     }
 
     /// Absorbs `data` into the running SHA-384 digest state.
+    ///
+    /// This API is infallible; callers must keep total absorbed length within the FIPS 180-4
+    /// domain (`<= SHA384_MAX_MESSAGE_BYTES`, `2^125 - 1` bytes). Beyond that unreachable limit,
+    /// `total_len` saturates cleanly without panicking.
     pub fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.saturating_add(data.len() as u128);
         if self.buffer_len > 0 {
@@ -190,6 +207,9 @@ impl Sha384Hasher {
     }
 
     /// Finalizes the streaming state and returns the 48-byte SHA-384 digest.
+    ///
+    /// Assumes total absorbed length is within `SHA384_MAX_MESSAGE_BYTES` (`2^125 - 1` bytes);
+    /// internal state and the staging block buffer are zeroized when `self` is dropped.
     #[must_use]
     pub fn finalize(mut self) -> [u8; SHA384_DIGEST_LEN] {
         let bit_len = self.total_len.wrapping_mul(8);
@@ -233,9 +253,9 @@ pub fn sha512(input: &[u8]) -> [u8; 64] {
     Sha512Hasher::digest(input)
 }
 
-/// Computes RFC 2104 HMAC-SHA-384 with zeroized internal key pads.
+/// Computes RFC 2104 HMAC-SHA-384 with zeroized internal key pads and output digest.
 #[must_use]
-pub fn hmac_sha384(key: &[u8], data: &[u8]) -> [u8; SHA384_DIGEST_LEN] {
+pub fn hmac_sha384(key: &[u8], data: &[u8]) -> Zeroizing<[u8; SHA384_DIGEST_LEN]> {
     let mut key_block = Zeroizing::new([0_u8; SHA384_BLOCK_LEN]);
     if key.len() > SHA384_BLOCK_LEN {
         let hashed = Zeroizing::new(sha384(key));
@@ -259,7 +279,7 @@ pub fn hmac_sha384(key: &[u8], data: &[u8]) -> [u8; SHA384_DIGEST_LEN] {
     let mut outer = Sha384Hasher::new();
     outer.update(&*opad);
     outer.update(&*inner_digest);
-    outer.finalize()
+    Zeroizing::new(outer.finalize())
 }
 
 /// Computes RFC 5869 `HKDF-Extract` using SHA-384.
@@ -271,7 +291,7 @@ pub fn hkdf_sha384_extract(salt: &[u8], ikm: &[u8]) -> Zeroizing<[u8; SHA384_DIG
     } else {
         salt
     };
-    Zeroizing::new(hmac_sha384(effective_salt, ikm))
+    hmac_sha384(effective_salt, ikm)
 }
 
 /// Computes RFC 5869 `HKDF-Expand` using SHA-384, returning zeroized output key material.
@@ -299,7 +319,7 @@ pub fn hkdf_sha384_expand(
         }
         input.extend_from_slice(info);
         input.push(counter as u8);
-        *prev = hmac_sha384(prk, &input);
+        prev = hmac_sha384(prk, &input);
         has_prev = true;
         let take = (len - okm.len()).min(SHA384_DIGEST_LEN);
         okm.extend_from_slice(&prev[..take]);
@@ -308,7 +328,7 @@ pub fn hkdf_sha384_expand(
 }
 
 fn compress_block(state: &mut [u64; 8], block: &[u8; SHA384_BLOCK_LEN]) {
-    let mut w = [0_u64; 80];
+    let mut w = Zeroizing::new([0_u64; 80]);
     let (chunks, _) = block.as_chunks::<8>();
     for (slot, chunk) in w.iter_mut().take(16).zip(chunks) {
         *slot = u64::from_be_bytes(*chunk);

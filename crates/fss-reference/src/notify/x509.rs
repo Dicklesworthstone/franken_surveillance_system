@@ -14,7 +14,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use fss_core::{ContentDigest, TimestampNs, sha256};
+use fss_core::{CanonicalEncoder, ContentDigest, TimestampNs, sha256};
 
 use super::ecdsa_p256::{P256VerifyingKey, P384VerifyingKey};
 use super::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
@@ -23,6 +23,8 @@ use super::sha384::{sha384, sha512};
 
 /// Stable error code for all X.509 / TLS certificate verification refusals.
 pub const ERR_NOTIFY_TLS_CERT_001: &str = "ERR-NOTIFY-TLS-CERT-001";
+/// Canonical SHA-256 domain separator for [`TlsTrustPolicy::digest`].
+pub const NOTIFY_TLS_TRUST_POLICY_DOMAIN: &str = "fss.notify.tls_trust_policy.v1";
 /// Maximum DER byte size accepted for a single certificate (32 KiB).
 pub const MAX_CERT_DER_BYTES: usize = 32 * 1024;
 /// Maximum certificates allowed in a presented peer chain.
@@ -80,8 +82,17 @@ const OID_SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02
 const OID_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]; // 2.16.840.1.101.3.4.2.3
 
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
-const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
-const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f]; // 2.5.29.15
+const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11]; // 2.5.29.17
+const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13]; // 2.5.29.19
+const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25]; // 2.5.29.37
+const OID_EKU_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]; // 1.3.6.1.5.5.7.3.1
+const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00]; // 2.5.29.37.0
+
+/// RFC 5280 §4.2.1.3 `KeyUsage` bit 0 (`digitalSignature`, `byte0 & 0x80`).
+const KEY_USAGE_DIGITAL_SIGNATURE: u16 = 0x8000;
+/// RFC 5280 §4.2.1.3 `KeyUsage` bit 5 (`keyCertSign`, `byte0 & 0x04`).
+const KEY_USAGE_KEY_CERT_SIGN: u16 = 0x0400;
 
 /// Typed certificate parsing or verification error (always maps to [`ERR_NOTIFY_TLS_CERT_001`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -265,6 +276,16 @@ pub struct ParsedX509Cert {
     pub subject_cn: Option<String>,
     /// Parsed Subject Alternative Name entries (`2.5.29.17`).
     pub san_entries: Vec<SanEntry>,
+    /// Whether the Subject Alternative Name extension (`2.5.29.17`) was present in the cert.
+    pub has_san_extension: bool,
+    /// Optional RFC 5280 §4.2.1.3 `KeyUsage` (`2.5.29.15`) bitmask (`byte0 << 8 | byte1`).
+    pub key_usage: Option<u16>,
+    /// Whether an `ExtendedKeyUsage` (`2.5.29.37`) extension was present in the cert.
+    pub has_ext_key_usage: bool,
+    /// Whether `ExtendedKeyUsage` includes `id-kp-serverAuth` (`1.3.6.1.5.5.7.3.1`).
+    pub eku_server_auth: bool,
+    /// Whether `ExtendedKeyUsage` includes `anyExtendedKeyUsage` (`2.5.29.37.0`).
+    pub eku_any: bool,
     /// Whether `BasicConstraints` (`2.5.29.19`) sets `cA = TRUE`.
     pub is_ca: bool,
     /// Optional RFC 5280 §4.2.1.9 `BasicConstraints.pathLenConstraint`.
@@ -279,8 +300,10 @@ pub struct ParsedX509Cert {
     pub spki_sha256: ContentDigest,
     /// Validated subject public verifying key.
     pub public_key: PublicKey,
-    /// Parsed issuer signature algorithm (verified equal between outer cert and `tbsCertificate`).
+    /// Parsed issuer signature algorithm (verified byte-equal between outer cert and `tbsCertificate`).
     pub signature_algorithm: SignatureAlgorithm,
+    /// Raw DER TLV bytes of the verified `signatureAlgorithm` `AlgorithmIdentifier`.
+    signature_algorithm_raw: Vec<u8>,
     /// Raw issuer signature bytes from the certificate `BIT STRING`.
     pub signature: Vec<u8>,
 }
@@ -337,6 +360,37 @@ impl TlsTrustPolicy {
         self.pinned_leaf_spki_sha256.push(spki_sha256);
         self
     }
+
+    /// Canonical SHA-256 digest of this trust policy (sorted, deduplicated CA cert
+    /// SHA-256 hashes and pinned leaf SPKI SHA-256 hashes) under domain
+    /// `fss.notify.tls_trust_policy.v1`.
+    #[must_use]
+    pub fn digest(&self) -> ContentDigest {
+        let mut ca_digests: Vec<ContentDigest> = self
+            .trusted_ca_certs_der
+            .iter()
+            .map(|der| ContentDigest::sha256(der))
+            .collect();
+        ca_digests.sort();
+        ca_digests.dedup();
+
+        let mut pin_digests = self.pinned_leaf_spki_sha256.clone();
+        pin_digests.sort();
+        pin_digests.dedup();
+
+        let mut enc = CanonicalEncoder::new();
+        enc.text(NOTIFY_TLS_TRUST_POLICY_DOMAIN);
+        enc.u64(ca_digests.len() as u64);
+        for d in &ca_digests {
+            enc.digest(*d);
+        }
+        enc.u64(pin_digests.len() as u64);
+        for d in &pin_digests {
+            enc.digest(*d);
+            enc.bool(d.is_laboratory());
+        }
+        ContentDigest::sha256(&enc.finish())
+    }
 }
 
 /// Verified peer certificate identity returned by [`verify_certificate_chain`].
@@ -359,15 +413,23 @@ pub struct VerifiedPeerCert {
 /// P-521) are skipped safely during index load; peer certificate chains are still strictly
 /// validated with zero skipping during [`verify_certificate_chain`].
 pub fn load_system_root_cas_pem() -> Result<Vec<Vec<u8>>, X509Error> {
+    let mut last_err: Option<X509Error> = None;
     for candidate in SYSTEM_ROOT_CA_PATHS {
         let path = Path::new(candidate);
-        if path.exists() {
-            return load_root_cas_pem_from_path(path);
+        if matches!(
+            std::fs::metadata(path),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        ) {
+            continue;
+        }
+        match load_root_cas_pem_from_path(path) {
+            Ok(certs) => return Ok(certs),
+            Err(err) => last_err = Some(err),
         }
     }
-    Err(X509Error::new(
-        "no OS system root CA bundle found in standard locations",
-    ))
+    Err(last_err.unwrap_or_else(|| {
+        X509Error::new("no OS system root CA bundle found in standard locations")
+    }))
 }
 
 /// Reads and parses a root CA PEM bundle from `path` under the 4 MiB ceiling,
@@ -380,6 +442,12 @@ pub fn load_root_cas_pem_from_path(path: &Path) -> Result<Vec<Vec<u8>>, X509Erro
     }
     let file =
         File::open(path).map_err(|_| X509Error::new("unable to open root CA bundle file"))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|_| X509Error::new("unable to fstat root CA bundle file"))?;
+    if !fd_meta.is_file() {
+        return Err(X509Error::new("root CA bundle fd is not a regular file"));
+    }
     let mut raw = Vec::new();
     let limit = (MAX_SYSTEM_ROOT_BUNDLE_BYTES as u64).saturating_add(1);
     file.take(limit)
@@ -388,9 +456,7 @@ pub fn load_root_cas_pem_from_path(path: &Path) -> Result<Vec<Vec<u8>>, X509Erro
     if raw.len() > MAX_SYSTEM_ROOT_BUNDLE_BYTES {
         return Err(X509Error::new("system root CA bundle exceeds 4 MiB bound"));
     }
-    let pem = std::str::from_utf8(&raw)
-        .map_err(|_| X509Error::new("system root CA bundle is not valid UTF-8"))?;
-    let all_der = parse_pem_certificates_with_limit(pem, MAX_SYSTEM_ROOT_BUNDLE_BYTES)?;
+    let all_der = parse_pem_certificates_bytes(&raw, MAX_SYSTEM_ROOT_BUNDLE_BYTES)?;
     let supported: Vec<Vec<u8>> = all_der
         .into_iter()
         .filter(|der| parse_x509_der(der).is_ok())
@@ -416,7 +482,10 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
 
     let mut cert = DerReader::new(cert_body);
     let tbs_raw = cert.read_tlv_with_header(0x30)?;
-    let outer_sig_alg = parse_signature_algorithm(cert.read_tlv(0x30)?)?;
+    let outer_sig_alg_raw = cert.read_tlv_with_header(0x30)?;
+    let mut outer_sig_wrap = DerReader::new(outer_sig_alg_raw);
+    let outer_sig_alg = parse_signature_algorithm(outer_sig_wrap.read_tlv(0x30)?)?;
+    outer_sig_wrap.ensure_empty()?;
     let sig_bits = cert.read_bit_string()?;
     cert.ensure_empty()?;
     if sig_bits.is_empty() || sig_bits.len() > 1024 {
@@ -436,7 +505,15 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
     }
     ver_reader.ensure_empty()?;
     let _serial = tbs.read_tlv(0x02)?;
-    let inner_sig_alg = parse_signature_algorithm(tbs.read_tlv(0x30)?)?;
+    let inner_sig_alg_raw = tbs.read_tlv_with_header(0x30)?;
+    if inner_sig_alg_raw != outer_sig_alg_raw {
+        return Err(X509Error::new(
+            "X.509 inner tbsCertificate and outer signatureAlgorithm DER mismatch",
+        ));
+    }
+    let mut inner_sig_wrap = DerReader::new(inner_sig_alg_raw);
+    let inner_sig_alg = parse_signature_algorithm(inner_sig_wrap.read_tlv(0x30)?)?;
+    inner_sig_wrap.ensure_empty()?;
     if inner_sig_alg != outer_sig_alg {
         return Err(X509Error::new(
             "X.509 inner tbsCertificate and outer signatureAlgorithm mismatch",
@@ -450,21 +527,31 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
     let public_key = parse_spki(spki_raw)?;
     let spki_sha256 = ContentDigest::sha256(spki_raw);
 
-    let mut san_entries = Vec::new();
-    let mut is_ca = false;
-    let mut path_len_constraint = None;
+    let mut parsed_exts = ParsedExtensions::default();
+    let mut last_opt_rank = 0_u8;
     while !tbs.is_empty() {
         let (tag, content) = tbs.read_any_tlv()?;
+        let rank = match tag {
+            0x81 => 1,
+            0x82 => 2,
+            0xa3 => 3,
+            _ => {
+                return Err(X509Error::new(format!(
+                    "unexpected optional tbsCertificate tag 0x{tag:02x}"
+                )));
+            }
+        };
+        if rank <= last_opt_rank {
+            return Err(X509Error::new(
+                "duplicate or out-of-order optional tbsCertificate field",
+            ));
+        }
+        last_opt_rank = rank;
         if tag == 0xa3 {
             let mut ext_seq = DerReader::new(content);
             let exts_body = ext_seq.read_tlv(0x30)?;
             ext_seq.ensure_empty()?;
-            parse_extensions(
-                exts_body,
-                &mut san_entries,
-                &mut is_ca,
-                &mut path_len_constraint,
-            )?;
+            parse_extensions(exts_body, &mut parsed_exts)?;
         }
     }
     Ok(ParsedX509Cert {
@@ -472,15 +559,21 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
         issuer_der,
         subject_der: subject_raw.to_vec(),
         subject_cn,
-        san_entries,
-        is_ca,
-        path_len_constraint,
+        san_entries: parsed_exts.san_entries,
+        has_san_extension: parsed_exts.has_san_extension,
+        key_usage: parsed_exts.key_usage,
+        has_ext_key_usage: parsed_exts.has_ext_key_usage,
+        eku_server_auth: parsed_exts.eku_server_auth,
+        eku_any: parsed_exts.eku_any,
+        is_ca: parsed_exts.is_ca,
+        path_len_constraint: parsed_exts.path_len_constraint,
         not_before_unix_s,
         not_after_unix_s,
         spki_der: spki_raw.to_vec(),
         spki_sha256,
         public_key,
         signature_algorithm: outer_sig_alg,
+        signature_algorithm_raw: outer_sig_alg_raw.to_vec(),
         signature: sig_bits.to_vec(),
     })
 }
@@ -508,21 +601,29 @@ pub fn verify_certificate_chain(
     let now_s = i64::try_from(now.0.div_euclid(1_000_000_000))
         .map_err(|_| X509Error::new("timestamp outside valid Unix seconds range"))?;
 
-    let mut chain = Vec::with_capacity(chain_der.len());
-    for der in chain_der {
-        let cert = parse_x509_der(der)?;
-        if now_s < cert.not_before_unix_s || now_s > cert.not_after_unix_s {
-            return Err(X509Error::new(format!(
-                "certificate expired or not yet valid at unix_s={now_s}"
-            )));
-        }
-        chain.push(cert);
+    let leaf = parse_x509_der(&chain_der[0])?;
+    if now_s < leaf.not_before_unix_s || now_s > leaf.not_after_unix_s {
+        return Err(X509Error::new(format!(
+            "certificate expired or not yet valid at unix_s={now_s}"
+        )));
     }
-    let leaf = &chain[0];
-    if !matches_hostname(leaf, expected_hostname) {
+    if !matches_hostname(&leaf, expected_hostname) {
         return Err(X509Error::new(format!(
             "certificate SAN/CN does not match '{expected_hostname}'"
         )));
+    }
+    if leaf
+        .key_usage
+        .is_some_and(|ku| (ku & KEY_USAGE_DIGITAL_SIGNATURE) == 0)
+    {
+        return Err(X509Error::new(
+            "leaf certificate KeyUsage lacks digitalSignature",
+        ));
+    }
+    if leaf.has_ext_key_usage && !leaf.eku_server_auth {
+        return Err(X509Error::new(
+            "leaf certificate ExtendedKeyUsage lacks id-kp-serverAuth",
+        ));
     }
     if !trust.pinned_leaf_spki_sha256.is_empty()
         && !trust.pinned_leaf_spki_sha256.contains(&leaf.spki_sha256)
@@ -546,25 +647,35 @@ pub fn verify_certificate_chain(
                 "no currently valid supported CA roots in trust policy",
             ));
         }
-        verify_chain_to_roots(&chain, &roots)?;
+        verify_chain_to_roots(&leaf, &chain_der[1..], &roots, now_s)?;
     }
     Ok(VerifiedPeerCert {
-        leaf_public_key: leaf.public_key.clone(),
+        leaf_public_key: leaf.public_key,
         leaf_spki_sha256: leaf.spki_sha256,
         leaf_cert_sha256: ContentDigest::sha256(&chain_der[0]),
         verified_server_name: expected_hostname.to_ascii_lowercase(),
     })
 }
 
+fn ca_allows_server_auth_signing(ca: &ParsedX509Cert) -> bool {
+    ca.is_ca
+        && ca
+            .key_usage
+            .is_none_or(|ku| (ku & KEY_USAGE_KEY_CERT_SIGN) != 0)
+        && (!ca.has_ext_key_usage || ca.eku_server_auth || ca.eku_any)
+}
+
 fn verify_chain_to_roots(
-    chain: &[ParsedX509Cert],
+    leaf: &ParsedX509Cert,
+    rest_der: &[Vec<u8>],
     roots: &[ParsedX509Cert],
+    now_s: i64,
 ) -> Result<(), X509Error> {
-    let leaf = &chain[0];
-    // Allow directly pinned self-signed leaf certificate in trust roots.
+    // Allow directly pinned exact self-signed leaf certificate in trust roots.
     if roots.iter().any(|r| {
-        r.subject_der == leaf.subject_der
-            && r.spki_sha256 == leaf.spki_sha256
+        r.tbs_der == leaf.tbs_der
+            && r.signature_algorithm_raw == leaf.signature_algorithm_raw
+            && r.signature == leaf.signature
             && r.public_key
                 .verify_x509(leaf.signature_algorithm, &leaf.tbs_der, &leaf.signature)
                 .is_ok()
@@ -572,11 +683,13 @@ fn verify_chain_to_roots(
         return Ok(());
     }
 
-    // Walk up from leaf (`idx = 0`), accepting as soon as the current cert is signed by a
-    // trusted CA anchor whose BasicConstraints pathLenConstraint allows `idx` intermediates.
-    for (idx, current) in chain.iter().enumerate() {
+    // Walk up from leaf (`idx = 0`), lazily parsing intermediates so a valid shorter chain is
+    // not rejected by an expired or unparseable trailing cross-signed certificate.
+    let mut current_owned: Option<ParsedX509Cert> = None;
+    for idx in 0..=rest_der.len() {
+        let current = current_owned.as_ref().unwrap_or(leaf);
         if roots.iter().any(|r| {
-            r.is_ca
+            ca_allows_server_auth_signing(r)
                 && r.path_len_constraint.is_none_or(|max| idx <= max)
                 && current.issuer_der == r.subject_der
                 && r.public_key
@@ -589,9 +702,15 @@ fn verify_chain_to_roots(
         }) {
             return Ok(());
         }
-        if let Some(issuer) = chain.get(idx + 1) {
+        if let Some(issuer_der) = rest_der.get(idx) {
+            let issuer = parse_x509_der(issuer_der)?;
+            if now_s < issuer.not_before_unix_s || now_s > issuer.not_after_unix_s {
+                return Err(X509Error::new(format!(
+                    "certificate expired or not yet valid at unix_s={now_s}"
+                )));
+            }
             // `idx` intermediate CA certificates sit strictly between `leaf` and `issuer`.
-            if !issuer.is_ca
+            if !ca_allows_server_auth_signing(&issuer)
                 || issuer.path_len_constraint.is_some_and(|max| idx > max)
                 || current.issuer_der != issuer.subject_der
             {
@@ -607,6 +726,7 @@ fn verify_chain_to_roots(
                     &current.signature,
                 )
                 .map_err(|_| X509Error::new("intermediate certificate signature invalid"))?;
+            current_owned = Some(issuer);
         }
     }
     Err(X509Error::new(
@@ -622,7 +742,7 @@ fn matches_hostname(cert: &ParsedX509Cert, expected: &str) -> bool {
             .any(|e| matches!(e, SanEntry::IpAddress(a) if *a == ip));
     }
     let target = expected.to_ascii_lowercase();
-    if !cert.san_entries.is_empty() {
+    if cert.has_san_extension {
         return cert.san_entries.iter().any(|e| match e {
             SanEntry::DnsName(pat) => dns_pattern_matches(pat, &target),
             SanEntry::IpAddress(_) => false,
@@ -685,11 +805,11 @@ fn is_valid_dns_label(label: &str) -> bool {
 
 /// Decodes one or more `-----BEGIN CERTIFICATE-----` blocks from a PEM bundle (`<= 256 KiB`).
 pub fn parse_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, X509Error> {
-    parse_pem_certificates_with_limit(pem, MAX_PEM_BUNDLE_BYTES)
+    parse_pem_certificates_bytes(pem.as_bytes(), MAX_PEM_BUNDLE_BYTES)
 }
 
-fn parse_pem_certificates_with_limit(
-    pem: &str,
+fn parse_pem_certificates_bytes(
+    pem: &[u8],
     max_bytes: usize,
 ) -> Result<Vec<Vec<u8>>, X509Error> {
     if pem.len() > max_bytes {
@@ -697,29 +817,49 @@ fn parse_pem_certificates_with_limit(
             "PEM bundle exceeds {max_bytes}-byte bound"
         )));
     }
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    let (mut certs, mut rest) = (Vec::new(), pem);
-    while let Some(start) = rest.find(BEGIN) {
-        let after = &rest[start + BEGIN.len()..];
-        let end = after
-            .find(END)
-            .ok_or_else(|| X509Error::new("unterminated PEM block"))?;
-        let clean: String = after[..end]
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        let der = decode_base64_strict(&clean)?;
-        if der.is_empty() || der.len() > MAX_CERT_DER_BYTES {
-            return Err(X509Error::new("PEM certificate DER length out of bounds"));
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    const MAX_B64_LEN: usize = MAX_CERT_DER_BYTES.div_ceil(3) * 4;
+
+    let mut certs = Vec::new();
+    let mut b64_buf = Vec::new();
+    let mut in_block = false;
+    for line in pem.split(|&b| b == b'\n') {
+        let trimmed = line.trim_ascii();
+        if !in_block {
+            if trimmed == BEGIN {
+                in_block = true;
+                b64_buf.clear();
+            }
+            continue;
         }
-        certs.push(der);
-        if certs.len() > MAX_PEM_BUNDLE_CERTS {
-            return Err(X509Error::new(format!(
-                "PEM bundle exceeds {MAX_PEM_BUNDLE_CERTS}-certificate limit"
-            )));
+        if trimmed == END {
+            in_block = false;
+            let der = decode_base64_strict(&b64_buf)?;
+            if der.is_empty() || der.len() > MAX_CERT_DER_BYTES {
+                return Err(X509Error::new("PEM certificate DER length out of bounds"));
+            }
+            if certs.len() >= MAX_PEM_BUNDLE_CERTS {
+                return Err(X509Error::new(format!(
+                    "PEM bundle exceeds {MAX_PEM_BUNDLE_CERTS}-certificate limit"
+                )));
+            }
+            certs.push(der);
+        } else if trimmed == BEGIN {
+            return Err(X509Error::new("nested or unterminated PEM block"));
+        } else {
+            for &b in trimmed {
+                if !b.is_ascii_whitespace() {
+                    if b64_buf.len() >= MAX_B64_LEN {
+                        return Err(X509Error::new("PEM certificate DER length out of bounds"));
+                    }
+                    b64_buf.push(b);
+                }
+            }
         }
-        rest = &after[end + END.len()..];
+    }
+    if in_block {
+        return Err(X509Error::new("unterminated PEM block"));
     }
     Ok(certs)
 }
@@ -759,8 +899,8 @@ pub fn build_ed25519_x509_der(
     let validity = der_tlv(
         0x30,
         &[
-            encode_generalized_time(params.not_before_unix_s),
-            encode_generalized_time(params.not_after_unix_s),
+            encode_x509_time(params.not_before_unix_s),
+            encode_x509_time(params.not_after_unix_s),
         ]
         .concat(),
     );
@@ -1029,6 +1169,7 @@ fn parse_small_nonneg_der_int(bytes: &[u8], max_val: usize) -> Result<usize, X50
 fn extract_common_name(name_der: &[u8]) -> Result<Option<String>, X509Error> {
     let mut wrap = DerReader::new(name_der);
     let mut rdns = DerReader::new(wrap.read_tlv(0x30)?);
+    wrap.ensure_empty()?;
     let mut cn = None;
     while !rdns.is_empty() {
         let mut attrs = DerReader::new(rdns.read_tlv(0x31)?);
@@ -1036,6 +1177,7 @@ fn extract_common_name(name_der: &[u8]) -> Result<Option<String>, X509Error> {
             let mut attr = DerReader::new(attrs.read_tlv(0x30)?);
             let oid = attr.read_tlv(0x06)?;
             let (tag, bytes) = attr.read_any_tlv()?;
+            attr.ensure_empty()?;
             if oid == OID_COMMON_NAME && matches!(tag, 0x0c | 0x13 | 0x16) {
                 cn = Some(
                     std::str::from_utf8(bytes)
@@ -1048,67 +1190,148 @@ fn extract_common_name(name_der: &[u8]) -> Result<Option<String>, X509Error> {
     Ok(cn)
 }
 
-fn parse_extensions(
-    exts_body: &[u8],
-    san_entries: &mut Vec<SanEntry>,
-    is_ca: &mut bool,
-    path_len_constraint: &mut Option<usize>,
-) -> Result<(), X509Error> {
+#[derive(Default)]
+struct ParsedExtensions {
+    san_entries: Vec<SanEntry>,
+    has_san_extension: bool,
+    is_ca: bool,
+    path_len_constraint: Option<usize>,
+    key_usage: Option<u16>,
+    has_ext_key_usage: bool,
+    eku_server_auth: bool,
+    eku_any: bool,
+}
+
+fn parse_extensions(exts_body: &[u8], out: &mut ParsedExtensions) -> Result<(), X509Error> {
+    if exts_body.is_empty() {
+        return Err(X509Error::new("empty X.509 extensions SEQUENCE"));
+    }
     let mut reader = DerReader::new(exts_body);
+    let mut seen_oids: Vec<&[u8]> = Vec::new();
     while !reader.is_empty() {
         let mut ext = DerReader::new(reader.read_tlv(0x30)?);
         let oid = ext.read_tlv(0x06)?;
-        if ext.peek_tag() == Some(0x01) {
-            let _ = ext.read_tlv(0x01)?;
+        if oid.is_empty() {
+            return Err(X509Error::new("empty X.509 extension OID"));
         }
+        if seen_oids.contains(&oid) {
+            return Err(X509Error::new("duplicate X.509 extension OID"));
+        }
+        seen_oids.push(oid);
+        let critical = if ext.peek_tag() == Some(0x01) {
+            let flag = ext.read_tlv(0x01)?;
+            if flag != [0xff] {
+                return Err(X509Error::new(
+                    "non-canonical DER BOOLEAN in X.509 extension critical flag",
+                ));
+            }
+            true
+        } else {
+            false
+        };
         let octets = ext.read_tlv(0x04)?;
         ext.ensure_empty()?;
-        if oid == OID_SAN {
-            let mut sw = DerReader::new(octets);
-            let mut entries = DerReader::new(sw.read_tlv(0x30)?);
-            sw.ensure_empty()?;
-            while !entries.is_empty() {
-                if san_entries.len() >= MAX_SAN_ENTRIES {
-                    return Err(X509Error::new("exceeds max SAN count"));
+        match oid {
+            OID_SAN => {
+                out.has_san_extension = true;
+                let mut sw = DerReader::new(octets);
+                let entries_body = sw.read_tlv(0x30)?;
+                sw.ensure_empty()?;
+                if entries_body.is_empty() {
+                    return Err(X509Error::new("empty X.509 SubjectAltName extension"));
                 }
-                let (tag, val) = entries.read_any_tlv()?;
-                match tag {
-                    0x82 => {
-                        let name = std::str::from_utf8(val)
-                            .map_err(|_| X509Error::new("non-UTF-8 SAN"))?;
-                        if !name.is_ascii() || name.bytes().any(|b| b.is_ascii_control()) {
-                            return Err(X509Error::new("invalid character in DNS SAN"));
+                let mut entries = DerReader::new(entries_body);
+                let mut total_entries = 0_usize;
+                while !entries.is_empty() {
+                    total_entries += 1;
+                    if total_entries > MAX_SAN_ENTRIES {
+                        return Err(X509Error::new("exceeds max SAN count"));
+                    }
+                    let (tag, val) = entries.read_any_tlv()?;
+                    match tag {
+                        0x82 => {
+                            let name = std::str::from_utf8(val)
+                                .map_err(|_| X509Error::new("non-UTF-8 SAN"))?;
+                            if !name.is_ascii() || name.bytes().any(|b| b.is_ascii_control()) {
+                                return Err(X509Error::new("invalid character in DNS SAN"));
+                            }
+                            out.san_entries
+                                .push(SanEntry::DnsName(name.to_ascii_lowercase()));
                         }
-                        san_entries.push(SanEntry::DnsName(name.to_ascii_lowercase()));
+                        0x87 if val.len() == 4 => {
+                            out.san_entries.push(SanEntry::IpAddress(IpAddr::V4(
+                                Ipv4Addr::new(val[0], val[1], val[2], val[3]),
+                            )));
+                        }
+                        0x87 if val.len() == 16 => {
+                            let mut oct = [0_u8; 16];
+                            oct.copy_from_slice(val);
+                            out.san_entries
+                                .push(SanEntry::IpAddress(IpAddr::V6(Ipv6Addr::from(oct))));
+                        }
+                        0x87 => return Err(X509Error::new("invalid SAN iPAddress length")),
+                        _ => {}
                     }
-                    0x87 if val.len() == 4 => san_entries.push(SanEntry::IpAddress(IpAddr::V4(
-                        Ipv4Addr::new(val[0], val[1], val[2], val[3]),
-                    ))),
-                    0x87 if val.len() == 16 => {
-                        let mut oct = [0_u8; 16];
-                        oct.copy_from_slice(val);
-                        san_entries.push(SanEntry::IpAddress(IpAddr::V6(Ipv6Addr::from(oct))));
-                    }
-                    0x87 => return Err(X509Error::new("invalid SAN iPAddress length")),
-                    _ => {}
                 }
             }
-        } else if oid == OID_BASIC_CONSTRAINTS {
-            let mut bw = DerReader::new(octets);
-            let mut bc = DerReader::new(bw.read_tlv(0x30)?);
-            bw.ensure_empty()?;
-            if bc.peek_tag() == Some(0x01) {
-                let flag = bc.read_tlv(0x01)?;
-                if flag.len() != 1 {
-                    return Err(X509Error::new("malformed BasicConstraints cA"));
+            OID_BASIC_CONSTRAINTS => {
+                let mut bw = DerReader::new(octets);
+                let mut bc = DerReader::new(bw.read_tlv(0x30)?);
+                bw.ensure_empty()?;
+                if bc.peek_tag() == Some(0x01) {
+                    let flag = bc.read_tlv(0x01)?;
+                    if flag != [0xff] {
+                        return Err(X509Error::new(
+                            "non-canonical DER BOOLEAN in BasicConstraints cA",
+                        ));
+                    }
+                    out.is_ca = true;
                 }
-                *is_ca = flag[0] != 0;
+                if bc.peek_tag() == Some(0x02) {
+                    if !out.is_ca {
+                        return Err(X509Error::new(
+                            "BasicConstraints pathLenConstraint forbidden on non-CA certificate",
+                        ));
+                    }
+                    let pl = bc.read_tlv(0x02)?;
+                    out.path_len_constraint = Some(parse_small_nonneg_der_int(pl, 64)?);
+                }
+                bc.ensure_empty()?;
             }
-            if bc.peek_tag() == Some(0x02) {
-                let pl = bc.read_tlv(0x02)?;
-                *path_len_constraint = Some(parse_small_nonneg_der_int(pl, 64)?);
+            OID_KEY_USAGE => {
+                let mut kw = DerReader::new(octets);
+                let bits = kw.read_bit_string_with_unused()?;
+                kw.ensure_empty()?;
+                let b0 = bits[0];
+                let b1 = bits.get(1).copied().unwrap_or(0);
+                out.key_usage = Some((u16::from(b0) << 8) | u16::from(b1));
             }
-            bc.ensure_empty()?;
+            OID_EXT_KEY_USAGE => {
+                let mut ew = DerReader::new(octets);
+                let eku_body = ew.read_tlv(0x30)?;
+                ew.ensure_empty()?;
+                if eku_body.is_empty() {
+                    return Err(X509Error::new("empty X.509 ExtendedKeyUsage extension"));
+                }
+                let mut seq = DerReader::new(eku_body);
+                while !seq.is_empty() {
+                    let eku_oid = seq.read_tlv(0x06)?;
+                    if eku_oid.is_empty() {
+                        return Err(X509Error::new("empty OID in ExtendedKeyUsage"));
+                    }
+                    if eku_oid == OID_EKU_SERVER_AUTH {
+                        out.eku_server_auth = true;
+                    } else if eku_oid == OID_EKU_ANY {
+                        out.eku_any = true;
+                    }
+                }
+                out.has_ext_key_usage = true;
+            }
+            _ => {
+                if critical {
+                    return Err(X509Error::new("unsupported critical X.509 extension"));
+                }
+            }
         }
     }
     Ok(())
@@ -1126,18 +1349,30 @@ fn parse_validity(body: &[u8]) -> Result<(i64, i64), X509Error> {
 
 fn parse_x509_time(reader: &mut DerReader<'_>) -> Result<i64, X509Error> {
     let (tag, bytes) = reader.read_any_tlv()?;
+    if !bytes.is_ascii() {
+        return Err(X509Error::new("non-ASCII X.509 timestamp"));
+    }
     let s = std::str::from_utf8(bytes).map_err(|_| X509Error::new("non-ASCII X.509 timestamp"))?;
     let (year, rest) = match tag {
         0x17 if s.len() == 13 && s.ends_with('Z') => {
             let yy = parse_2d(&s[0..2])?;
             (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &s[2..12])
         }
-        0x18 if s.len() == 15 && s.ends_with('Z') => (
-            s[0..4]
+        0x18 if s.len() == 15 && s.ends_with('Z') => {
+            let year_str = &s[0..4];
+            if !year_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(X509Error::new("non-digit year in X.509 GeneralizedTime"));
+            }
+            let y = year_str
                 .parse::<i64>()
-                .map_err(|_| X509Error::new("invalid year"))?,
-            &s[4..14],
-        ),
+                .map_err(|_| X509Error::new("invalid year"))?;
+            if y < 2050 {
+                return Err(X509Error::new(
+                    "X.509 GeneralizedTime year must be >= 2050 (RFC 5280 §4.1.2.5)",
+                ));
+            }
+            (y, &s[4..14])
+        }
         _ => return Err(X509Error::new("unsupported X.509 time format")),
     };
     let (m, d, h, min, sec) = (
@@ -1148,14 +1383,42 @@ fn parse_x509_time(reader: &mut DerReader<'_>) -> Result<i64, X509Error> {
         parse_2d(&rest[8..10])?,
     );
     if !(1..=12).contains(&m)
-        || !(1..=31).contains(&d)
+        || d < 1
+        || d > days_in_month(year, m)
         || !(0..=23).contains(&h)
         || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
+        || !(0..=59).contains(&sec)
     {
         return Err(X509Error::new("out-of-range X.509 date field"));
     }
     Ok(days_from_civil(year, m, d) * 86_400 + h * 3_600 + min * 60 + sec)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_x509_time_der(der: &[u8]) -> Result<i64, X509Error> {
+    let mut reader = DerReader::new(der);
+    let ts = parse_x509_time(&mut reader)?;
+    reader.ensure_empty()?;
+    Ok(ts)
+}
+
+const fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+const fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
 }
 
 fn parse_2d(s: &str) -> Result<i64, X509Error> {
@@ -1174,7 +1437,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn encode_generalized_time(unix_s: i64) -> Vec<u8> {
+fn encode_x509_time(unix_s: i64) -> Vec<u8> {
     let (days, sod) = (unix_s.div_euclid(86_400), unix_s.rem_euclid(86_400));
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -1185,13 +1448,17 @@ fn encode_generalized_time(unix_s: i64) -> Vec<u8> {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    let text = format!(
-        "{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
-        sod / 3600,
-        (sod / 60) % 60,
-        sod % 60
-    );
-    der_tlv(0x18, text.as_bytes())
+    let hour = sod / 3600;
+    let minute = (sod / 60) % 60;
+    let second = sod % 60;
+    if (1950..=2049).contains(&year) {
+        let yy = year % 100;
+        let text = format!("{yy:02}{month:02}{day:02}{hour:02}{minute:02}{second:02}Z");
+        der_tlv(0x17, text.as_bytes())
+    } else {
+        let text = format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}Z");
+        der_tlv(0x18, text.as_bytes())
+    }
 }
 
 fn der_cn_name(cn: &str) -> Vec<u8> {
@@ -1292,12 +1559,33 @@ impl<'a> DerReader<'a> {
         }
         Ok(&content[1..])
     }
+    fn read_bit_string_with_unused(&mut self) -> Result<&'a [u8], X509Error> {
+        let content = self.read_tlv(0x03)?;
+        if content.len() < 2 {
+            return Err(X509Error::new("empty or truncated DER BIT STRING"));
+        }
+        let unused = content[0];
+        if unused > 7 {
+            return Err(X509Error::new("invalid DER BIT STRING unused-bits count"));
+        }
+        let payload = &content[1..];
+        let last = payload[payload.len() - 1];
+        if unused > 0 && (last & ((1_u8 << unused) - 1)) != 0 {
+            return Err(X509Error::new(
+                "non-zero unused trailing bits in DER BIT STRING",
+            ));
+        }
+        Ok(payload)
+    }
     fn read_tlv_inner(&mut self) -> Result<(&'a [u8], u8, &'a [u8]), X509Error> {
         let start = self.pos;
         let tag = *self
             .data
             .get(self.pos)
             .ok_or_else(|| X509Error::new("truncated DER tag"))?;
+        if (tag & 0x1f) == 0x1f {
+            return Err(X509Error::new("unsupported ASN.1 high-tag-number encoding"));
+        }
         let first = *self
             .data
             .get(self.pos + 1)
@@ -1340,15 +1628,19 @@ impl<'a> DerReader<'a> {
     }
 }
 
-fn decode_base64_strict(input: &str) -> Result<Vec<u8>, X509Error> {
-    let bytes = input.as_bytes();
+fn decode_base64_strict(bytes: &[u8]) -> Result<Vec<u8>, X509Error> {
     if !bytes.len().is_multiple_of(4) {
         return Err(X509Error::new("invalid base64 length in PEM block"));
     }
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
+    let chunks = bytes.as_chunks::<4>().0;
+    let num_chunks = chunks.len();
+    let mut out = Vec::with_capacity(num_chunks * 3);
+    for (idx, chunk) in chunks.iter().enumerate() {
         let (a, b) = (b64_val(chunk[0])?, b64_val(chunk[1])?);
         let (p2, p3) = (chunk[2] == b'=', chunk[3] == b'=');
+        if (p2 || p3) && idx + 1 < num_chunks {
+            return Err(X509Error::new("mid-stream PEM base64 padding"));
+        }
         if p2 && !p3 {
             return Err(X509Error::new("malformed PEM base64 padding"));
         }
@@ -1356,6 +1648,12 @@ fn decode_base64_strict(input: &str) -> Result<Vec<u8>, X509Error> {
             if p2 { 0 } else { b64_val(chunk[2])? },
             if p3 { 0 } else { b64_val(chunk[3])? },
         );
+        if p2 && (b & 0x0f) != 0 {
+            return Err(X509Error::new("non-zero trailing pad bits in PEM base64"));
+        }
+        if !p2 && p3 && (c & 0x03) != 0 {
+            return Err(X509Error::new("non-zero trailing pad bits in PEM base64"));
+        }
         out.push((a << 2) | (b >> 4));
         if !p2 {
             out.push((b << 4) | (c >> 2));

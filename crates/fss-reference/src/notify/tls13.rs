@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
-//! First-party pure-Rust RFC 8446 TLS 1.3 client & loopback server transport
+//! Pure-Rust RFC 8446 TLS 1.3 client & loopback server transport
 //! (`TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`,
 //! `x25519`, Ed25519 / ECDSA P-256 / ECDSA P-384 / RSA-PSS WebPKI verification,
-//! single-round `HelloRetryRequest`, ALPN, post-handshake `NewSessionTicket` handling,
-//! and `Zeroizing` key erasure).
+//! single-round `HelloRetryRequest`, ALPN, post-handshake `NewSessionTicket` and `KeyUpdate`
+//! handling, and `Zeroizing` key erasure).
+//!
+//! The handshake state machine, X.509 verifier, `AES-128-GCM`, `AES-256-GCM`, `SHA-384`,
+//! `X25519`, `Ed25519`, `ECDSA P-256/P-384`, and `RSA` are first-party pure Rust;
+//! `TLS_CHACHA20_POLY1305_SHA256` uses the pure-Rust `chacha20poly1305` crate.
 
 use core::fmt;
 use std::io::{self, Read, Write};
@@ -17,7 +21,7 @@ use fss_core::{Sha256Hasher, TimestampNs, sha256};
 use fss_vault::{
     EntropySource, constant_time_eq, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::aes_gcm::{Aes128Gcm, Aes256Gcm};
 use super::ed25519::Ed25519SigningKey;
@@ -25,10 +29,11 @@ use super::sha384::{
     Sha384Hasher, hkdf_sha384_expand, hkdf_sha384_extract, hmac_sha384, sha384,
 };
 use super::x509::{
-    ERR_NOTIFY_TLS_CERT_001, TLS_SIG_ECDSA_SECP256R1_SHA256, TLS_SIG_ECDSA_SECP384R1_SHA384,
-    TLS_SIG_ED25519, TLS_SIG_RSA_PKCS1_SHA256, TLS_SIG_RSA_PKCS1_SHA384, TLS_SIG_RSA_PKCS1_SHA512,
-    TLS_SIG_RSA_PSS_RSAE_SHA256, TLS_SIG_RSA_PSS_RSAE_SHA384, TLS_SIG_RSA_PSS_RSAE_SHA512,
-    TlsTrustPolicy, VerifiedPeerCert, X509Error, verify_certificate_chain,
+    ERR_NOTIFY_TLS_CERT_001, MAX_CERT_CHAIN_LEN, TLS_SIG_ECDSA_SECP256R1_SHA256,
+    TLS_SIG_ECDSA_SECP384R1_SHA384, TLS_SIG_ED25519, TLS_SIG_RSA_PKCS1_SHA256,
+    TLS_SIG_RSA_PKCS1_SHA384, TLS_SIG_RSA_PKCS1_SHA512, TLS_SIG_RSA_PSS_RSAE_SHA256,
+    TLS_SIG_RSA_PSS_RSAE_SHA384, TLS_SIG_RSA_PSS_RSAE_SHA512, TlsTrustPolicy, VerifiedPeerCert,
+    X509Error, verify_certificate_chain,
 };
 use super::x25519::{X25519PublicKey, X25519SecretKey};
 
@@ -44,6 +49,7 @@ const HS_ENCRYPTED_EXTENSIONS: u8 = 8;
 const HS_CERTIFICATE: u8 = 11;
 const HS_CERTIFICATE_VERIFY: u8 = 15;
 const HS_FINISHED: u8 = 20;
+const HS_KEY_UPDATE: u8 = 24;
 const HS_MESSAGE_HASH: u8 = 254;
 
 const EXT_SERVER_NAME: u16 = 0x0000;
@@ -74,10 +80,14 @@ pub const MAX_TLS_PLAINTEXT_LEN: usize = 16_384;
 pub const MAX_TLS_CIPHERTEXT_LEN: usize = MAX_TLS_PLAINTEXT_LEN + 256;
 /// Maximum cumulative handshake message buffer size (128 KiB, covers 4096-bit RSA chains).
 pub const MAX_TLS_HANDSHAKE_BYTES: usize = 128 * 1024;
-/// Maximum buffered post-handshake `NewSessionTicket` bytes (32 KiB).
+/// Maximum buffered post-handshake bytes (`NewSessionTicket` / `KeyUpdate`, 32 KiB).
 const MAX_POST_HANDSHAKE_BYTES: usize = 32 * 1024;
-/// Maximum consecutive post-handshake `NewSessionTicket` records skipped in one read call.
+/// Maximum consecutive post-handshake records (`NewSessionTicket` / `KeyUpdate`) processed per read.
 const MAX_CONSECUTIVE_POST_HS_RECORDS: usize = 16;
+/// Maximum consecutive zero-length decrypted `ApplicationData` records tolerated per read.
+const MAX_CONSECUTIVE_EMPTY_APP_RECORDS: usize = 4;
+/// Maximum total middlebox `ChangeCipherSpec` records tolerated across a handshake (including HRR).
+const MAX_HANDSHAKE_CCS_RECORDS: usize = 2;
 
 /// Negotiated RFC 8446 TLS 1.3 AEAD cipher suite.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -182,10 +192,12 @@ impl CipherSuite {
         let mut buf = SecretBuf::zeroed(self.hash_len());
         match self {
             Self::Aes128GcmSha256 | Self::ChaCha20Poly1305Sha256 => {
-                buf.bytes[..32].copy_from_slice(&hmac_sha256(key, data));
+                let mac = Zeroizing::new(hmac_sha256(key, data));
+                buf.bytes[..32].copy_from_slice(mac.as_slice());
             }
             Self::Aes256GcmSha384 => {
-                buf.bytes[..48].copy_from_slice(&hmac_sha384(key, data));
+                let mac = hmac_sha384(key, data);
+                buf.bytes[..48].copy_from_slice(mac.as_slice());
             }
         }
         buf
@@ -466,12 +478,16 @@ pub struct Tls13Stream<S: Read + Write> {
     cipher_suite: CipherSuite,
     send_cipher: TrafficCipher,
     recv_cipher: TrafficCipher,
+    send_app_secret: SecretBuf,
+    recv_app_secret: SecretBuf,
     read_buf: Zeroizing<Vec<u8>>,
     read_pos: usize,
-    post_hs_buf: Vec<u8>,
+    post_hs_buf: Zeroizing<Vec<u8>>,
     peer_cert: Option<VerifiedPeerCert>,
     negotiated_alpn: Option<Vec<u8>>,
     eof_received: bool,
+    fatal: bool,
+    write_closed: bool,
 }
 
 impl<S: Read + Write> Tls13Stream<S> {
@@ -496,10 +512,17 @@ impl<S: Read + Write> Tls13Stream<S> {
         entropy: &mut dyn EntropySource,
         alpn_protocols: &[&[u8]],
     ) -> Result<Self, Tls13Error> {
-        if server_name.len() > 253 {
-            return Err(Tls13Error::Protocol("SNI hostname exceeds 253 bytes".to_owned()));
+        if server_name.is_empty()
+            || server_name.len() > 253
+            || !server_name.is_ascii()
+            || server_name.bytes().any(|b| b.is_ascii_control())
+        {
+            return Err(Tls13Error::Protocol(
+                "invalid TLS server_name (must be 1..=253 printable ASCII bytes)".to_owned(),
+            ));
         }
         validate_alpn_list(alpn_protocols)?;
+        let sent_sni = server_name.parse::<IpAddr>().is_err();
 
         let mut client_random = [0_u8; 32];
         entropy
@@ -514,8 +537,13 @@ impl<S: Read + Write> Tls13Stream<S> {
         write_plaintext_record(&mut stream, CONTENT_HANDSHAKE, &ch1_msg)?;
         stream.flush()?;
 
-        let mut hs_buf = HandshakeReader::new();
+        let mut hs_buf = HandshakeReader::new(true);
         let sh1_msg = hs_buf.read_msg(&mut stream, None, HS_SERVER_HELLO)?;
+        if !hs_buf.is_empty() {
+            return Err(Tls13Error::Protocol(
+                "trailing handshake bytes across key change or flight boundary".to_owned(),
+            ));
+        }
         let (suite, server_pk, mut transcript) = match parse_server_hello_or_hrr(&sh1_msg[4..])? {
             ServerHelloOutcome::ServerHello {
                 suite,
@@ -564,6 +592,11 @@ impl<S: Read + Write> Tls13Stream<S> {
                 stream.flush()?;
 
                 let sh2_msg = hs_buf.read_msg(&mut stream, None, HS_SERVER_HELLO)?;
+                if !hs_buf.is_empty() {
+                    return Err(Tls13Error::Protocol(
+                        "trailing handshake bytes across key change or flight boundary".to_owned(),
+                    ));
+                }
                 match parse_server_hello_or_hrr(&sh2_msg[4..])? {
                     ServerHelloOutcome::HelloRetryRequest { .. } => {
                         return Err(Tls13Error::Protocol(
@@ -605,7 +638,7 @@ impl<S: Read + Write> Tls13Stream<S> {
         let mut recv_hs = TrafficCipher::from_secret(suite, &s_hs)?;
 
         let ee_msg = hs_buf.read_msg(&mut stream, Some(&mut recv_hs), HS_ENCRYPTED_EXTENSIONS)?;
-        let negotiated_alpn = parse_encrypted_extensions(&ee_msg[4..], alpn_protocols)?;
+        let negotiated_alpn = parse_encrypted_extensions(&ee_msg[4..], alpn_protocols, sent_sni)?;
         transcript.update(&ee_msg);
 
         let cert_msg = hs_buf.read_msg(&mut stream, Some(&mut recv_hs), HS_CERTIFICATE)?;
@@ -649,17 +682,23 @@ impl<S: Read + Write> Tls13Stream<S> {
         stream.write_all(&send_hs.encrypt_record(CONTENT_HANDSHAKE, &cf_msg)?)?;
         stream.flush()?;
 
+        let send_cipher = TrafficCipher::from_secret(suite, &c_ap)?;
+        let recv_cipher = TrafficCipher::from_secret(suite, &s_ap)?;
         Ok(Self {
             inner: stream,
             cipher_suite: suite,
-            send_cipher: TrafficCipher::from_secret(suite, &c_ap)?,
-            recv_cipher: TrafficCipher::from_secret(suite, &s_ap)?,
+            send_cipher,
+            recv_cipher,
+            send_app_secret: c_ap,
+            recv_app_secret: s_ap,
             read_buf: Zeroizing::new(Vec::new()),
             read_pos: 0,
-            post_hs_buf: Vec::new(),
+            post_hs_buf: Zeroizing::new(Vec::new()),
             peer_cert: Some(verified_cert),
             negotiated_alpn,
             eof_received: false,
+            fatal: false,
+            write_closed: false,
         })
     }
 
@@ -671,8 +710,14 @@ impl<S: Read + Write> Tls13Stream<S> {
         entropy: &mut dyn EntropySource,
     ) -> Result<Self, Tls13Error> {
         let suite = CipherSuite::ChaCha20Poly1305Sha256;
-        let mut hs_buf = HandshakeReader::new();
+        let mut hs_buf = HandshakeReader::new(false);
         let ch_msg = hs_buf.read_msg(&mut stream, None, HS_CLIENT_HELLO)?;
+        if !hs_buf.is_empty() {
+            return Err(Tls13Error::Protocol(
+                "trailing handshake bytes across key change or flight boundary".to_owned(),
+            ));
+        }
+        hs_buf.allow_ccs = true;
         let (session_id, client_pk) = parse_client_hello(&ch_msg[4..])?;
 
         let mut transcript = TranscriptHash::new(suite);
@@ -715,29 +760,42 @@ impl<S: Read + Write> Tls13Stream<S> {
         let sf_hash = transcript.digest()?;
 
         for msg in [&ee_msg, &cert_msg, &cv_msg, &sf_msg] {
-            stream.write_all(&send_hs.encrypt_record(CONTENT_HANDSHAKE, msg)?)?;
+            for chunk in msg.chunks(MAX_TLS_PLAINTEXT_LEN) {
+                stream.write_all(&send_hs.encrypt_record(CONTENT_HANDSHAKE, chunk)?)?;
+            }
         }
         stream.flush()?;
 
         let (c_ap, s_ap) = derive_app_secrets(suite, &hs_secret, &sf_hash)?;
         let cf_msg = hs_buf.read_msg(&mut stream, Some(&mut recv_hs), HS_FINISHED)?;
+        if !hs_buf.is_empty() {
+            return Err(Tls13Error::Protocol(
+                "trailing handshake bytes across key change or flight boundary".to_owned(),
+            ));
+        }
         let expected_cf = compute_finished_mac(suite, &c_hs, &sf_hash)?;
         if cf_msg.len() != 36 || !constant_time_eq(&cf_msg[4..36], expected_cf.as_slice()) {
             return Err(Tls13Error::Protocol(
                 "client Finished MAC mismatch".to_owned(),
             ));
         }
+        let send_cipher = TrafficCipher::from_secret(suite, &s_ap)?;
+        let recv_cipher = TrafficCipher::from_secret(suite, &c_ap)?;
         Ok(Self {
             inner: stream,
             cipher_suite: suite,
-            send_cipher: TrafficCipher::from_secret(suite, &s_ap)?,
-            recv_cipher: TrafficCipher::from_secret(suite, &c_ap)?,
+            send_cipher,
+            recv_cipher,
+            send_app_secret: s_ap,
+            recv_app_secret: c_ap,
             read_buf: Zeroizing::new(Vec::new()),
             read_pos: 0,
-            post_hs_buf: Vec::new(),
+            post_hs_buf: Zeroizing::new(Vec::new()),
             peer_cert: None,
             negotiated_alpn: None,
             eof_received: false,
+            fatal: false,
+            write_closed: false,
         })
     }
 
@@ -761,53 +819,119 @@ impl<S: Read + Write> Tls13Stream<S> {
 
     /// Encrypts and writes all application bytes in RFC 8446 bounded fragments.
     pub fn write_application_data(&mut self, data: &[u8]) -> Result<(), Tls13Error> {
-        for chunk in data.chunks(MAX_TLS_PLAINTEXT_LEN) {
-            let record = self
-                .send_cipher
-                .encrypt_record(CONTENT_APPLICATION_DATA, chunk)?;
-            self.inner.write_all(&record)?;
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
         }
-        self.inner.flush()?;
+        if self.write_closed {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 write side closed after close_notify".to_owned(),
+            ));
+        }
+        for chunk in data.chunks(MAX_TLS_PLAINTEXT_LEN) {
+            let record = match self
+                .send_cipher
+                .encrypt_record(CONTENT_APPLICATION_DATA, chunk)
+            {
+                Ok(rec) => rec,
+                Err(err) => {
+                    self.fatal = true;
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.inner.write_all(&record) {
+                self.fatal = true;
+                return Err(Tls13Error::Io(err));
+            }
+        }
+        if let Err(err) = self.inner.flush() {
+            self.fatal = true;
+            return Err(Tls13Error::Io(err));
+        }
         Ok(())
     }
 
     /// Reads decrypted application bytes into `buf`, returning `0` on clean `close_notify`.
     ///
-    /// Gracefully skips bounded post-handshake `NewSessionTicket` (`0x04`) records sent by
-    /// servers (such as OpenSSL, nginx, or Cloudflare) immediately after `Finished`.
+    /// Handles bounded post-handshake `NewSessionTicket` (`0x04`) and RFC 8446 §4.6.3
+    /// `KeyUpdate` (`0x18`) records transparently.
     pub fn read_application_data(&mut self, buf: &mut [u8]) -> Result<usize, Tls13Error> {
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
         if buf.is_empty() {
             return Ok(0);
         }
         let mut skipped_post_hs = 0_usize;
+        let mut empty_app_records = 0_usize;
         while self.read_pos >= self.read_buf.len() {
             if self.eof_received {
                 return Ok(0);
             }
+            self.read_buf.zeroize();
             self.read_buf.clear();
             self.read_pos = 0;
-            let (outer, header, payload) = read_raw_record(&mut self.inner)?;
+            let (outer, header, payload) =
+                match read_raw_record_tracking(&mut self.inner, MAX_TLS_CIPHERTEXT_LEN) {
+                    Ok(rec) => rec,
+                    Err((err, partial_consumed)) => {
+                        if partial_consumed || !matches!(err, Tls13Error::Io(_)) {
+                            self.fatal = true;
+                        }
+                        return Err(err);
+                    }
+                };
             if outer != CONTENT_APPLICATION_DATA {
+                self.fatal = true;
                 return Err(Tls13Error::Protocol(format!(
                     "unexpected record type {outer}"
                 )));
             }
-            let (inner_type, plain) = self.recv_cipher.decrypt_record(&header, &payload)?;
+            let (inner_type, plain) = match self.recv_cipher.decrypt_record(&header, &payload) {
+                Ok(dec) => dec,
+                Err(err) => {
+                    self.fatal = true;
+                    return Err(err);
+                }
+            };
             match inner_type {
                 CONTENT_APPLICATION_DATA => {
                     if !self.post_hs_buf.is_empty() {
+                        self.fatal = true;
                         return Err(Tls13Error::Protocol(
                             "interleaved application data during fragmented post-handshake message"
                                 .to_owned(),
                         ));
                     }
-                    self.read_buf.extend_from_slice(&plain);
+                    if plain.is_empty() {
+                        empty_app_records += 1;
+                        if empty_app_records > MAX_CONSECUTIVE_EMPTY_APP_RECORDS {
+                            self.fatal = true;
+                            return Err(Tls13Error::BudgetExceeded(
+                                "too many consecutive empty application data records",
+                            ));
+                        }
+                    } else {
+                        empty_app_records = 0;
+                        self.read_buf.extend_from_slice(&plain);
+                    }
                 }
                 CONTENT_ALERT if plain.len() == 2 && plain[0] == 1 && plain[1] == 0 => {
+                    if !self.post_hs_buf.is_empty() {
+                        self.fatal = true;
+                        return Err(Tls13Error::Protocol(
+                            "close_notify received during fragmented post-handshake message"
+                                .to_owned(),
+                        ));
+                    }
                     self.eof_received = true;
                     return Ok(0);
                 }
                 CONTENT_ALERT if plain.len() == 2 => {
+                    self.fatal = true;
                     return Err(Tls13Error::PeerAlert {
                         level: plain[0],
                         description: plain[1],
@@ -816,13 +940,18 @@ impl<S: Read + Write> Tls13Stream<S> {
                 CONTENT_HANDSHAKE => {
                     skipped_post_hs += 1;
                     if skipped_post_hs > MAX_CONSECUTIVE_POST_HS_RECORDS {
+                        self.fatal = true;
                         return Err(Tls13Error::BudgetExceeded(
                             "too many consecutive post-handshake records",
                         ));
                     }
-                    self.consume_post_handshake(&plain)?;
+                    if let Err(err) = self.consume_post_handshake(&plain) {
+                        self.fatal = true;
+                        return Err(err);
+                    }
                 }
                 other => {
+                    self.fatal = true;
                     return Err(Tls13Error::Protocol(format!(
                         "unexpected inner type {other}"
                     )));
@@ -849,35 +978,109 @@ impl<S: Read + Write> Tls13Stream<S> {
         self.post_hs_buf.extend_from_slice(bytes);
         while self.post_hs_buf.len() >= 4 {
             let msg_type = self.post_hs_buf[0];
-            if msg_type != HS_NEW_SESSION_TICKET {
-                return Err(Tls13Error::Protocol(format!(
-                    "unsupported post-handshake message type {msg_type}"
-                )));
-            }
             let body_len = (usize::from(self.post_hs_buf[1]) << 16)
                 | (usize::from(self.post_hs_buf[2]) << 8)
                 | usize::from(self.post_hs_buf[3]);
-            let total = 4 + body_len;
-            if total > MAX_POST_HANDSHAKE_BYTES {
-                return Err(Tls13Error::BudgetExceeded(
-                    "NewSessionTicket exceeds 32 KiB bound",
-                ));
+            match msg_type {
+                HS_NEW_SESSION_TICKET => {
+                    let total = 4 + body_len;
+                    if total > MAX_POST_HANDSHAKE_BYTES {
+                        return Err(Tls13Error::BudgetExceeded(
+                            "NewSessionTicket exceeds 32 KiB bound",
+                        ));
+                    }
+                    if self.post_hs_buf.len() < total {
+                        break;
+                    }
+                    self.post_hs_buf[..total].zeroize();
+                    self.post_hs_buf.drain(..total);
+                }
+                HS_KEY_UPDATE => {
+                    if body_len != 1 {
+                        return Err(Tls13Error::Protocol(
+                            "invalid KeyUpdate message length (must be 1)".to_owned(),
+                        ));
+                    }
+                    if self.post_hs_buf.len() < 5 {
+                        break;
+                    }
+                    if self.post_hs_buf.len() != 5 {
+                        return Err(Tls13Error::Protocol(
+                            "trailing post-handshake bytes across KeyUpdate record boundary"
+                                .to_owned(),
+                        ));
+                    }
+                    let request_update = self.post_hs_buf[4];
+                    if request_update > 1 {
+                        return Err(Tls13Error::Protocol(format!(
+                            "invalid KeyUpdate request_update value {request_update}"
+                        )));
+                    }
+                    self.post_hs_buf[..5].zeroize();
+                    self.post_hs_buf.drain(..5);
+                    let next_recv =
+                        next_traffic_secret(self.cipher_suite, &self.recv_app_secret)?;
+                    self.recv_cipher = TrafficCipher::from_secret(self.cipher_suite, &next_recv)?;
+                    self.recv_app_secret = next_recv;
+                    // RFC 8446 §4.6.3 / §6.1: after sending `close_notify`, no further records may
+                    // be sent; rotate the receive cipher cleanly without treating an in-flight
+                    // `KeyUpdate(update_requested)` as a fatal error.
+                    if request_update == 1 && !self.write_closed {
+                        let reply = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
+                        let rec = self
+                            .send_cipher
+                            .encrypt_record(CONTENT_HANDSHAKE, &reply)?;
+                        self.inner.write_all(&rec)?;
+                        self.inner.flush()?;
+                        let next_send =
+                            next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
+                        self.send_cipher =
+                            TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
+                        self.send_app_secret = next_send;
+                    }
+                }
+                _ => {
+                    return Err(Tls13Error::Protocol(format!(
+                        "unsupported post-handshake message type {msg_type}"
+                    )));
+                }
             }
-            if self.post_hs_buf.len() < total {
-                break;
-            }
-            self.post_hs_buf.drain(..total);
         }
         Ok(())
     }
 
     /// Sends an encrypted TLS 1.3 `close_notify` alert and flushes the stream.
+    ///
+    /// Poisons the write side (`write_closed = true`) so subsequent calls to
+    /// [`Self::write_application_data`] fail closed; repeating `close_notify` is a no-op.
     pub fn close_notify(&mut self) -> Result<(), Tls13Error> {
-        let rec = self
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
+        if self.write_closed {
+            return Ok(());
+        }
+        let rec = match self
             .send_cipher
-            .encrypt_record(CONTENT_ALERT, &[1_u8, 0_u8])?;
-        self.inner.write_all(&rec)?;
-        self.inner.flush()?;
+            .encrypt_record(CONTENT_ALERT, &[1_u8, 0_u8])
+        {
+            Ok(rec) => rec,
+            Err(err) => {
+                self.fatal = true;
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.inner.write_all(&rec) {
+            self.fatal = true;
+            return Err(Tls13Error::Io(err));
+        }
+        if let Err(err) = self.inner.flush() {
+            self.fatal = true;
+            return Err(Tls13Error::Io(err));
+        }
+        self.write_closed = true;
         Ok(())
     }
 
@@ -904,18 +1107,60 @@ impl<S: Read + Write> Tls13Stream<S> {
         self.inner.flush()?;
         Ok(())
     }
+
+    /// Sends an encrypted post-handshake `KeyUpdate` record and rotates the local send cipher
+    /// (test-only helper).
+    #[cfg(test)]
+    pub(crate) fn send_test_key_update(&mut self, request_update: u8) -> Result<(), Tls13Error> {
+        let msg = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, request_update];
+        let rec = self.send_cipher.encrypt_record(CONTENT_HANDSHAKE, &msg)?;
+        self.inner.write_all(&rec)?;
+        self.inner.flush()?;
+        let next_send = next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
+        self.send_cipher = TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
+        self.send_app_secret = next_send;
+        Ok(())
+    }
+
+    /// Sends a zero-length encrypted `ApplicationData` inner record (test-only helper).
+    #[cfg(test)]
+    pub(crate) fn send_test_empty_app_data(&mut self) -> Result<(), Tls13Error> {
+        let rec = self
+            .send_cipher
+            .encrypt_record(CONTENT_APPLICATION_DATA, &[])?;
+        self.inner.write_all(&rec)?;
+        self.inner.flush()?;
+        Ok(())
+    }
+
+    /// Sends raw encrypted inner `Handshake` bytes (test-only helper).
+    #[cfg(test)]
+    pub(crate) fn send_test_post_hs_raw(&mut self, payload: &[u8]) -> Result<(), Tls13Error> {
+        let rec = self
+            .send_cipher
+            .encrypt_record(CONTENT_HANDSHAKE, payload)?;
+        self.inner.write_all(&rec)?;
+        self.inner.flush()?;
+        Ok(())
+    }
 }
 
 struct HandshakeReader {
-    buf: Vec<u8>,
+    buf: Zeroizing<Vec<u8>>,
+    allow_ccs: bool,
+    ccs_seen: usize,
 }
 
 impl HandshakeReader {
-    const fn new() -> Self {
-        Self { buf: Vec::new() }
+    fn new(allow_ccs: bool) -> Self {
+        Self {
+            buf: Zeroizing::new(Vec::new()),
+            allow_ccs,
+            ccs_seen: 0,
+        }
     }
 
-    const fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
 
@@ -924,7 +1169,7 @@ impl HandshakeReader {
         stream: &mut S,
         mut cipher: Option<&mut TrafficCipher>,
         expected_type: u8,
-    ) -> Result<Vec<u8>, Tls13Error> {
+    ) -> Result<Zeroizing<Vec<u8>>, Tls13Error> {
         loop {
             if self.buf.len() >= 4 {
                 let len = (usize::from(self.buf[1]) << 16)
@@ -937,7 +1182,7 @@ impl HandshakeReader {
                     ));
                 }
                 if self.buf.len() >= total {
-                    let tail = self.buf.split_off(total);
+                    let tail = Zeroizing::new(self.buf.split_off(total));
                     let msg = core::mem::replace(&mut self.buf, tail);
                     if msg.first().copied() != Some(expected_type) {
                         return Err(Tls13Error::Protocol(format!(
@@ -948,13 +1193,29 @@ impl HandshakeReader {
                     return Ok(msg);
                 }
             }
-            let (outer, header, payload) = read_raw_record(stream)?;
+            let max_len = if cipher.is_some() {
+                MAX_TLS_CIPHERTEXT_LEN
+            } else {
+                MAX_TLS_PLAINTEXT_LEN
+            };
+            let (outer, header, payload) = read_raw_record(stream, max_len)?;
             if outer == CONTENT_CHANGE_CIPHER_SPEC {
+                if !self.allow_ccs {
+                    return Err(Tls13Error::Protocol(
+                        "unexpected ChangeCipherSpec before ClientHello".to_owned(),
+                    ));
+                }
                 if payload != [0x01] {
                     return Err(Tls13Error::Protocol(
                         "invalid middlebox ChangeCipherSpec payload".to_owned(),
                     ));
                 }
+                if self.ccs_seen >= MAX_HANDSHAKE_CCS_RECORDS {
+                    return Err(Tls13Error::Protocol(
+                        "too many ChangeCipherSpec records during handshake".to_owned(),
+                    ));
+                }
+                self.ccs_seen += 1;
                 continue;
             }
             let (inner_type, bytes) = if let Some(c) = cipher.as_deref_mut() {
@@ -969,10 +1230,9 @@ impl HandshakeReader {
                         "expected encrypted handshake record".to_owned(),
                     ));
                 }
-                let (t, p) = c.decrypt_record(&header, &payload)?;
-                (t, p.to_vec())
+                c.decrypt_record(&header, &payload)?
             } else {
-                (outer, payload)
+                (outer, Zeroizing::new(payload))
             };
             if inner_type == CONTENT_ALERT && bytes.len() == 2 {
                 return Err(Tls13Error::PeerAlert {
@@ -984,6 +1244,11 @@ impl HandshakeReader {
                 return Err(Tls13Error::Protocol(format!(
                     "unexpected handshake content {inner_type}"
                 )));
+            }
+            if bytes.is_empty() {
+                return Err(Tls13Error::Protocol(
+                    "zero-length handshake fragment forbidden (RFC 8446 §5.1)".to_owned(),
+                ));
             }
             if self.buf.len().saturating_add(bytes.len()) > MAX_TLS_HANDSHAKE_BYTES {
                 return Err(Tls13Error::BudgetExceeded(
@@ -1015,18 +1280,47 @@ fn write_plaintext_record<S: Write>(
     Ok(())
 }
 
-fn read_raw_record<S: Read>(stream: &mut S) -> Result<(u8, [u8; 5], Vec<u8>), Tls13Error> {
+fn read_raw_record_tracking<S: Read>(
+    stream: &mut S,
+    max_len: usize,
+) -> Result<(u8, [u8; 5], Vec<u8>), (Tls13Error, bool)> {
     let mut header = [0_u8; 5];
-    stream.read_exact(&mut header)?;
+    let mut hdr_read = 0_usize;
+    while hdr_read < 5 {
+        match stream.read(&mut header[hdr_read..]) {
+            Ok(0) => {
+                return Err((
+                    Tls13Error::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF reading TLS record header",
+                    )),
+                    hdr_read > 0,
+                ));
+            }
+            Ok(n) => hdr_read += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err((Tls13Error::Io(err), hdr_read > 0)),
+        }
+    }
     let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
-    if len == 0 || len > MAX_TLS_CIPHERTEXT_LEN {
-        return Err(Tls13Error::Protocol(format!(
-            "invalid TLS record length {len}"
-        )));
+    if len == 0 || len > max_len {
+        return Err((
+            Tls13Error::Protocol(format!("invalid TLS record length {len}")),
+            true,
+        ));
     }
     let mut payload = vec![0_u8; len];
-    stream.read_exact(&mut payload)?;
+    stream
+        .read_exact(&mut payload)
+        .map_err(|err| (Tls13Error::Io(err), true))?;
     Ok((header[0], header, payload))
+}
+
+fn read_raw_record<S: Read>(
+    stream: &mut S,
+    max_len: usize,
+) -> Result<(u8, [u8; 5], Vec<u8>), Tls13Error> {
+    read_raw_record_tracking(stream, max_len).map_err(|(err, _)| err)
 }
 
 fn build_hkdf_label(label: &[u8], context: &[u8], length: usize) -> Zeroizing<Vec<u8>> {
@@ -1093,6 +1387,16 @@ fn derive_app_secrets(
         derive_secret(suite, &master, b"c ap traffic", sf_hash)?,
         derive_secret(suite, &master, b"s ap traffic", sf_hash)?,
     ))
+}
+
+fn next_traffic_secret(
+    suite: CipherSuite,
+    current: &SecretBuf,
+) -> Result<SecretBuf, Tls13Error> {
+    let expanded = hkdf_expand_label_suite(suite, current, b"traffic upd", &[], suite.hash_len())?;
+    let mut next = SecretBuf::zeroed(suite.hash_len());
+    next.bytes[..suite.hash_len()].copy_from_slice(&expanded);
+    Ok(next)
 }
 
 fn compute_finished_mac(
@@ -1280,8 +1584,18 @@ fn parse_client_hello(body: &[u8]) -> Result<(Vec<u8>, X25519PublicKey), Tls13Er
     if body.len() < 38 {
         return Err(Tls13Error::Protocol("truncated ClientHello".to_owned()));
     }
+    if body[0..2] != LEGACY_VERSION {
+        return Err(Tls13Error::Protocol(
+            "ClientHello legacy_version must be 0x0303".to_owned(),
+        ));
+    }
     let mut pos = 34;
     let sid_len = usize::from(body[pos]);
+    if sid_len > 32 {
+        return Err(Tls13Error::Protocol(
+            "ClientHello legacy_session_id exceeds 32 bytes".to_owned(),
+        ));
+    }
     pos += 1;
     let sid = body
         .get(pos..pos + sid_len)
@@ -1289,6 +1603,11 @@ fn parse_client_hello(body: &[u8]) -> Result<(Vec<u8>, X25519PublicKey), Tls13Er
         .to_vec();
     pos += sid_len;
     let cs_len = usize::from(read_u16(body, &mut pos)?);
+    if cs_len < 2 || !cs_len.is_multiple_of(2) {
+        return Err(Tls13Error::Protocol(
+            "invalid ClientHello cipher_suites length".to_owned(),
+        ));
+    }
     let cs = body
         .get(pos..pos + cs_len)
         .ok_or_else(|| Tls13Error::Protocol("bad ciphers".to_owned()))?;
@@ -1307,11 +1626,26 @@ fn parse_client_hello(body: &[u8]) -> Result<(Vec<u8>, X25519PublicKey), Tls13Er
             .get(pos)
             .ok_or_else(|| Tls13Error::Protocol("bad comp".to_owned()))?,
     );
-    pos += 1 + comp_len;
+    pos += 1;
+    let comp = body
+        .get(pos..pos + comp_len)
+        .ok_or_else(|| Tls13Error::Protocol("bad comp".to_owned()))?;
+    if comp != [0x00] {
+        return Err(Tls13Error::Protocol(
+            "ClientHello legacy_compression_methods must be [0x00]".to_owned(),
+        ));
+    }
+    pos += comp_len;
     let ext_len = usize::from(read_u16(body, &mut pos)?);
     let exts = body
         .get(pos..pos + ext_len)
         .ok_or_else(|| Tls13Error::Protocol("bad exts".to_owned()))?;
+    if pos + ext_len != body.len() {
+        return Err(Tls13Error::Protocol(
+            "trailing bytes in ClientHello".to_owned(),
+        ));
+    }
+    let mut seen_exts: Vec<u16> = Vec::new();
     let (mut has_tls13, mut pk, mut ep) = (false, None, 0);
     while ep < exts.len() {
         let et = read_u16(exts, &mut ep)?;
@@ -1320,17 +1654,66 @@ fn parse_client_hello(body: &[u8]) -> Result<(Vec<u8>, X25519PublicKey), Tls13Er
             .get(ep..ep + el)
             .ok_or_else(|| Tls13Error::Protocol("bad ext".to_owned()))?;
         ep += el;
-        if et == EXT_SUPPORTED_VERSIONS && ed.len() >= 3 {
+        if seen_exts.contains(&et) {
+            return Err(Tls13Error::Protocol(format!(
+                "duplicate extension 0x{et:04x} in ClientHello"
+            )));
+        }
+        seen_exts.push(et);
+        if et == EXT_SUPPORTED_VERSIONS {
+            if ed.len() < 3 {
+                return Err(Tls13Error::Protocol(
+                    "malformed ClientHello supported_versions".to_owned(),
+                ));
+            }
+            let vlen = usize::from(ed[0]);
+            if vlen < 2 || !vlen.is_multiple_of(2) || vlen + 1 != ed.len() {
+                return Err(Tls13Error::Protocol(
+                    "invalid ClientHello supported_versions length".to_owned(),
+                ));
+            }
             has_tls13 = ed[1..].as_chunks::<2>().0.contains(&TLS_13_VERSION);
-        } else if et == EXT_KEY_SHARE && ed.len() >= 2 {
+        } else if et == EXT_KEY_SHARE {
+            if ed.len() < 2 {
+                return Err(Tls13Error::Protocol(
+                    "malformed ClientHello key_share".to_owned(),
+                ));
+            }
+            let list_len = usize::from(u16::from_be_bytes([ed[0], ed[1]]));
+            if list_len + 2 != ed.len() {
+                return Err(Tls13Error::Protocol(
+                    "invalid ClientHello key_share list length".to_owned(),
+                ));
+            }
+            let mut seen_groups: Vec<[u8; 2]> = Vec::new();
             let mut kp = 2;
-            while kp + 4 <= ed.len() {
+            while kp < ed.len() {
+                if kp + 4 > ed.len() {
+                    return Err(Tls13Error::Protocol(
+                        "truncated ClientHello key_share entry".to_owned(),
+                    ));
+                }
                 let grp = [ed[kp], ed[kp + 1]];
+                if seen_groups.contains(&grp) {
+                    return Err(Tls13Error::Protocol(
+                        "duplicate group in ClientHello key_share".to_owned(),
+                    ));
+                }
+                seen_groups.push(grp);
                 let kl = usize::from(u16::from_be_bytes([ed[kp + 2], ed[kp + 3]]));
                 kp += 4;
-                if grp == GROUP_X25519 && kl == 32 && kp + 32 <= ed.len() {
-                    let mut raw = [0_u8; 32];
-                    raw.copy_from_slice(&ed[kp..kp + 32]);
+                if kl == 0 {
+                    return Err(Tls13Error::Protocol(
+                        "empty key_exchange in ClientHello key_share".to_owned(),
+                    ));
+                }
+                let kdata = ed.get(kp..kp + kl).ok_or_else(|| {
+                    Tls13Error::Protocol("truncated ClientHello key_share key".to_owned())
+                })?;
+                if grp == GROUP_X25519 {
+                    let raw: [u8; 32] = kdata.try_into().map_err(|_| {
+                        Tls13Error::Protocol("invalid X25519 key_share length".to_owned())
+                    })?;
                     pk = Some(X25519PublicKey(raw));
                 }
                 kp += kl;
@@ -1370,6 +1753,11 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
     }
     let is_hrr = body[2..34] == HRR_RANDOM;
     let sid_len = usize::from(body[34]);
+    if sid_len > 32 {
+        return Err(Tls13Error::Protocol(
+            "ServerHello legacy_session_id_echo exceeds 32 bytes".to_owned(),
+        ));
+    }
     let mut pos = 35;
     let session_id = body
         .get(pos..pos + sid_len)
@@ -1401,7 +1789,8 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
         ));
     }
 
-    let (mut ok_v, mut pk, mut cookie, mut hrr_group, mut ep) = (false, None, None, None, 0);
+    let mut seen_exts: Vec<u16> = Vec::new();
+    let (mut ok_v, mut pk, mut cookie, mut ep) = (false, None, None, 0);
     while ep < exts.len() {
         let et = read_u16(exts, &mut ep)?;
         let el = usize::from(read_u16(exts, &mut ep)?);
@@ -1409,6 +1798,12 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
             .get(ep..ep + el)
             .ok_or_else(|| Tls13Error::Protocol("bad SH ext".to_owned()))?;
         ep += el;
+        if seen_exts.contains(&et) {
+            return Err(Tls13Error::Protocol(format!(
+                "duplicate extension 0x{et:04x} in ServerHello"
+            )));
+        }
+        seen_exts.push(et);
         match et {
             EXT_SUPPORTED_VERSIONS if ed == TLS_13_VERSION => {
                 ok_v = true;
@@ -1419,12 +1814,10 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
                 ));
             }
             EXT_KEY_SHARE if is_hrr => {
-                if ed.len() != 2 {
-                    return Err(Tls13Error::Protocol(
-                        "malformed HelloRetryRequest key_share extension".to_owned(),
-                    ));
-                }
-                hrr_group = Some([ed[0], ed[1]]);
+                return Err(Tls13Error::Protocol(
+                    "HelloRetryRequest key_share forbidden (CH1 exclusively sent X25519)"
+                        .to_owned(),
+                ));
             }
             EXT_KEY_SHARE => {
                 if ed.len() == 36 && ed[0..2] == GROUP_X25519 && ed[2..4] == [0, 32] {
@@ -1451,7 +1844,16 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
                 }
                 cookie = Some(ed[2..].to_vec());
             }
-            _ => {}
+            other => {
+                return Err(Tls13Error::Protocol(format!(
+                    "unsolicited extension 0x{other:04x} in {}",
+                    if is_hrr {
+                        "HelloRetryRequest"
+                    } else {
+                        "ServerHello"
+                    }
+                )));
+            }
         }
     }
     if !ok_v {
@@ -1460,17 +1862,9 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
         ));
     }
     if is_hrr {
-        if let Some(grp) = hrr_group
-            && grp != GROUP_X25519
-        {
-            return Err(Tls13Error::Protocol(format!(
-                "HelloRetryRequest requested unsupported group 0x{:02x}{:02x}",
-                grp[0], grp[1]
-            )));
-        }
-        if cookie.is_none() && hrr_group.is_none() {
+        if cookie.is_none() {
             return Err(Tls13Error::Protocol(
-                "HelloRetryRequest lacked cookie and key_share change".to_owned(),
+                "HelloRetryRequest lacked required cookie extension".to_owned(),
             ));
         }
         return Ok(ServerHelloOutcome::HelloRetryRequest {
@@ -1491,6 +1885,7 @@ fn parse_server_hello_or_hrr(body: &[u8]) -> Result<ServerHelloOutcome, Tls13Err
 fn parse_encrypted_extensions(
     body: &[u8],
     offered_alpn: &[&[u8]],
+    sent_sni: bool,
 ) -> Result<Option<Vec<u8>>, Tls13Error> {
     let mut pos = 0;
     let ext_len = usize::from(read_u16(body, &mut pos)?);
@@ -1502,6 +1897,7 @@ fn parse_encrypted_extensions(
             "trailing bytes in EncryptedExtensions".to_owned(),
         ));
     }
+    let mut seen_exts: Vec<u16> = Vec::new();
     let mut selected_alpn = None;
     let mut ep = 0;
     while ep < exts.len() {
@@ -1511,34 +1907,91 @@ fn parse_encrypted_extensions(
             .get(ep..ep + el)
             .ok_or_else(|| Tls13Error::Protocol("truncated EE extension".to_owned()))?;
         ep += el;
-        if et == EXT_ALPN {
-            if offered_alpn.is_empty() {
-                return Err(Tls13Error::Protocol(
-                    "server sent unsolicited ALPN extension".to_owned(),
-                ));
+        if seen_exts.contains(&et) {
+            return Err(Tls13Error::Protocol(format!(
+                "duplicate extension 0x{et:04x} in EncryptedExtensions"
+            )));
+        }
+        seen_exts.push(et);
+        match et {
+            EXT_ALPN => {
+                if offered_alpn.is_empty() {
+                    return Err(Tls13Error::Protocol(
+                        "server sent unsolicited ALPN extension".to_owned(),
+                    ));
+                }
+                if ed.len() < 4 {
+                    return Err(Tls13Error::Protocol(
+                        "malformed ALPN extension in EncryptedExtensions".to_owned(),
+                    ));
+                }
+                let list_len = usize::from(u16::from_be_bytes([ed[0], ed[1]]));
+                let proto_len = usize::from(ed[2]);
+                if list_len + 2 != ed.len() || proto_len == 0 || proto_len + 1 != list_len {
+                    return Err(Tls13Error::Protocol(
+                        "ALPN response must contain exactly one non-empty protocol".to_owned(),
+                    ));
+                }
+                let proto = &ed[3..3 + proto_len];
+                if !offered_alpn.contains(&proto) {
+                    return Err(Tls13Error::Protocol(
+                        "server selected unoffered ALPN protocol".to_owned(),
+                    ));
+                }
+                selected_alpn = Some(proto.to_vec());
             }
-            if ed.len() < 4 {
-                return Err(Tls13Error::Protocol(
-                    "malformed ALPN extension in EncryptedExtensions".to_owned(),
-                ));
+            EXT_SERVER_NAME => {
+                if !sent_sni {
+                    return Err(Tls13Error::Protocol(
+                        "server sent unsolicited server_name extension".to_owned(),
+                    ));
+                }
+                if !ed.is_empty() {
+                    return Err(Tls13Error::Protocol(
+                        "non-empty server_name extension in EncryptedExtensions".to_owned(),
+                    ));
+                }
             }
-            let list_len = usize::from(u16::from_be_bytes([ed[0], ed[1]]));
-            let proto_len = usize::from(ed[2]);
-            if list_len + 2 != ed.len() || proto_len == 0 || proto_len + 1 != list_len {
-                return Err(Tls13Error::Protocol(
-                    "ALPN response must contain exactly one non-empty protocol".to_owned(),
-                ));
+            EXT_SUPPORTED_GROUPS => {
+                if ed.len() < 2 {
+                    return Err(Tls13Error::Protocol(
+                        "malformed supported_groups extension in EncryptedExtensions".to_owned(),
+                    ));
+                }
+                let list_len = usize::from(u16::from_be_bytes([ed[0], ed[1]]));
+                if list_len < 2 || !list_len.is_multiple_of(2) || list_len + 2 != ed.len() {
+                    return Err(Tls13Error::Protocol(
+                        "invalid supported_groups extension in EncryptedExtensions".to_owned(),
+                    ));
+                }
             }
-            let proto = &ed[3..3 + proto_len];
-            if !offered_alpn.contains(&proto) {
-                return Err(Tls13Error::Protocol(
-                    "server selected unoffered ALPN protocol".to_owned(),
-                ));
+            other => {
+                return Err(Tls13Error::Protocol(format!(
+                    "unsolicited extension 0x{other:04x} in EncryptedExtensions"
+                )));
             }
-            selected_alpn = Some(proto.to_vec());
         }
     }
     Ok(selected_alpn)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_encrypted_extensions_for_test(
+    body: &[u8],
+    offered_alpn: &[&[u8]],
+    sent_sni: bool,
+) -> Result<Option<Vec<u8>>, Tls13Error> {
+    parse_encrypted_extensions(body, offered_alpn, sent_sni)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_certificate_message_for_test(body: &[u8]) -> Result<Vec<Vec<u8>>, Tls13Error> {
+    parse_certificate_message(body)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_client_hello_for_test(body: &[u8]) -> Result<(), Tls13Error> {
+    parse_client_hello(body).map(|_| ())
 }
 
 fn build_certificate_message(chain: &[Vec<u8>]) -> Vec<u8> {
@@ -1579,6 +2032,11 @@ fn parse_certificate_message(body: &[u8]) -> Result<Vec<Vec<u8>>, Tls13Error> {
     }
     let (mut certs, mut pos) = (Vec::new(), 0);
     while pos < list.len() {
+        if certs.len() >= MAX_CERT_CHAIN_LEN {
+            return Err(Tls13Error::Protocol(
+                "Certificate message exceeds maximum chain length".to_owned(),
+            ));
+        }
         if pos + 3 > list.len() {
             return Err(Tls13Error::Protocol("truncated cert entry".to_owned()));
         }
@@ -1586,15 +2044,21 @@ fn parse_certificate_message(body: &[u8]) -> Result<Vec<Vec<u8>>, Tls13Error> {
             | (usize::from(list[pos + 1]) << 8)
             | usize::from(list[pos + 2]);
         pos += 3;
+        if clen == 0 {
+            return Err(Tls13Error::Protocol(
+                "empty certificate entry in Certificate message".to_owned(),
+            ));
+        }
         let cert = list
             .get(pos..pos + clen)
             .ok_or_else(|| Tls13Error::Protocol("truncated cert DER".to_owned()))?;
         pos += clen;
         let ext_len = usize::from(read_u16(list, &mut pos)?);
-        if pos + ext_len > list.len() {
-            return Err(Tls13Error::Protocol("truncated cert ext".to_owned()));
+        if ext_len != 0 {
+            return Err(Tls13Error::Protocol(
+                "unsolicited CertificateEntry extensions in Certificate message".to_owned(),
+            ));
         }
-        pos += ext_len;
         certs.push(cert.to_vec());
     }
     Ok(certs)
