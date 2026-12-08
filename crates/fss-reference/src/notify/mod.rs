@@ -2,10 +2,12 @@
 //! Production TLS 1.3 HMAC-signed webhooks, multi-channel relays (ntfy, Pushover, SMTP-over-TLS),
 //! and idempotent escalation policies for Franken Surveillance System.
 //!
-//! Uses first-party pure-Rust RFC 8446 TLS 1.3 (`TLS_CHACHA20_POLY1305_SHA256`, `x25519`,
-//! `ed25519`), strict fail-closed X.509 verification (`ERR-NOTIFY-TLS-CERT-001`), vault-only
-//! credential loading via `fss_vault::{SecretStore, SecretAccessCx}`, and the `AGENTS.md`
-//! idempotent effect machine (`Prepared -> Committed -> AdapterAccepted | Indeterminate | Failed`).
+//! Uses first-party pure-Rust RFC 8446 TLS 1.3 (`TLS_AES_128_GCM_SHA256`,
+//! `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, `x25519`, Ed25519 / ECDSA P-256 /
+//! ECDSA P-384 / RSA-PSS WebPKI verification), strict fail-closed X.509 verification
+//! (`ERR-NOTIFY-TLS-CERT-001`), vault-only credential loading via
+//! `fss_vault::{SecretStore, SecretAccessCx}`, and the `AGENTS.md` idempotent effect machine
+//! (`Prepared -> Committed -> AdapterAccepted | Indeterminate | Failed`).
 
 use core::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -16,12 +18,20 @@ use fss_core::{
     OperationId, TimestampNs,
 };
 
+/// Pure-Rust zero-`unsafe` FIPS 197 AES-128/256 and NIST SP 800-38D AES-GCM AEAD.
+pub mod aes_gcm;
+/// Pure-Rust zero-`unsafe` NIST P-256 and P-384 ECDSA public-key signature verification.
+pub mod ecdsa_p256;
 /// Pure-Rust RFC 8032 Ed25519 keygen, signing, verification, and FIPS 180-4 SHA-512.
 pub mod ed25519;
 /// Idempotent durable effect driver, escalation policies, and secret-free JSONL audit records.
 pub mod escalation;
 /// Production TLS 1.3 ntfy and Pushover notification relays.
 pub mod relays;
+/// Pure-Rust zero-`unsafe` RFC 8017 RSA-PSS and RSA PKCS#1 v1.5 public-key verification.
+pub mod rsa_verify;
+/// Pure-Rust FIPS 180-4 SHA-384, HMAC-SHA-384, and RFC 5869 HKDF-SHA-384.
+pub mod sha384;
 /// Production SMTP-over-TLS (`SMTPS` implicit TLS 1.3 and `STARTTLS` upgrade) email relay.
 pub mod smtp;
 /// First-party pure-Rust RFC 8446 TLS 1.3 client & loopback server transport.
@@ -30,7 +40,7 @@ pub mod tls13;
 pub mod webhook;
 /// Pure-Rust RFC 7748 X25519 scalar multiplication and $GF(2^{255}-19)$ arithmetic.
 pub mod x25519;
-/// Strict bounded X.509 v3 DER parser, PEM bundle loader, Ed25519 cert builder, and verifier.
+/// Strict bounded X.509 v3 DER parser, PEM & OS root CA bundle loader, Ed25519 cert builder, and WebPKI verifier.
 pub mod x509;
 
 #[cfg(test)]

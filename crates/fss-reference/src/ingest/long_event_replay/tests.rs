@@ -331,16 +331,18 @@ fn screened_recipe_and_every_retained_scan_reservation_survive_cold_reconstructi
     let limits = LongEventReplayLimits::default();
     let profile = load_native_profile(
         &f.deployment,
-        current,
-        receipt.event_root,
-        None,
+        NativeProfileTarget {
+            event: current,
+            event_root: receipt.event_root,
+            pins: None,
+            basis: f.deployment.current_anchor().clone(),
+        },
         &limits,
         MetadataReader {
             remaining: limits.maximum_metadata_bytes,
             used: 0,
             objects: 0,
         },
-        f.deployment.current_anchor().clone(),
         &f.cx,
     )?;
     let exact_bytes = prefix_bytes + profile.metadata_bytes_read();

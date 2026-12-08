@@ -176,7 +176,7 @@ fn native_review_history_refuses_skips_aliases_retimestamps_and_source_scope_cha
             7 => next.model_receipts.clear(),
             8 => next.state = EventState::Hypothesized,
             _ => {
-                previous.state = EventState::Archived;
+                previous.state = EventState::Resolved;
                 next.supersedes = Some(previous.revision_digest());
             }
         }

@@ -1,26 +1,84 @@
 #![forbid(unsafe_code)]
-//! Strict bounded X.509 v3 DER certificate parser, PEM bundle loader, Ed25519 certificate
-//! generator, and fail-closed chain/pin/hostname/validity verifier (`ERR-NOTIFY-TLS-CERT-001`).
+//! Strict bounded X.509 v3 DER certificate parser, PEM & OS root CA bundle loader, Ed25519
+//! certificate generator, and fail-closed WebPKI chain/pin/hostname/validity verifier
+//! (`ERR-NOTIFY-TLS-CERT-001`).
+//!
+//! Supports Ed25519 (`1.3.101.112`), ECDSA NIST P-256 (`secp256r1`) and P-384 (`secp384r1`),
+//! RSA (`2048..=4096` bits) with RSASSA-PSS (`1.2.840.113549.1.1.10`) and RSASSA-PKCS1-v1_5
+//! SHA-256/384/512 (for X.509 certificate chains only; PKCS#1 v1.5 is strictly forbidden for
+//! TLS 1.3 `CertificateVerify` per RFC 8446 §4.4.3).
 
 use core::fmt;
+use std::fs::File;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 
-use fss_core::{ContentDigest, TimestampNs};
+use fss_core::{ContentDigest, TimestampNs, sha256};
 
+use super::ecdsa_p256::{P256VerifyingKey, P384VerifyingKey};
 use super::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
+use super::rsa_verify::{RsaHashAlgorithm, RsaPssParams, RsaPublicKey};
+use super::sha384::{sha384, sha512};
 
 /// Stable error code for all X.509 / TLS certificate verification refusals.
 pub const ERR_NOTIFY_TLS_CERT_001: &str = "ERR-NOTIFY-TLS-CERT-001";
 /// Maximum DER byte size accepted for a single certificate (32 KiB).
 pub const MAX_CERT_DER_BYTES: usize = 32 * 1024;
 /// Maximum certificates allowed in a presented peer chain.
-pub const MAX_CERT_CHAIN_LEN: usize = 4;
-/// Maximum PEM root bundle input size (256 KiB).
+pub const MAX_CERT_CHAIN_LEN: usize = 6;
+/// Maximum PEM root bundle input size for explicit `--ca-pem` bundles (256 KiB).
 pub const MAX_PEM_BUNDLE_BYTES: usize = 256 * 1024;
+/// Maximum byte size read when loading an OS system root CA PEM bundle (4 MiB).
+pub const MAX_SYSTEM_ROOT_BUNDLE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum certificates parsed from a single PEM bundle.
+pub const MAX_PEM_BUNDLE_CERTS: usize = 512;
 /// Maximum SAN entries parsed per certificate.
-pub const MAX_SAN_ENTRIES: usize = 64;
+pub const MAX_SAN_ENTRIES: usize = 128;
 
-const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
+/// Well-known Linux/BSD/macOS system root CA PEM bundle locations probed in order.
+pub const SYSTEM_ROOT_CA_PATHS: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+];
+
+/// TLS 1.3 `SignatureScheme` code points (RFC 8446 §4.2.3).
+pub const TLS_SIG_ECDSA_SECP256R1_SHA256: [u8; 2] = [0x04, 0x03];
+/// TLS 1.3 `SignatureScheme` code point for ECDSA P-384 + SHA-384.
+pub const TLS_SIG_ECDSA_SECP384R1_SHA384: [u8; 2] = [0x05, 0x03];
+/// TLS 1.3 `SignatureScheme` code point for RSA-PSS (rsaEncryption SPKI) + SHA-256.
+pub const TLS_SIG_RSA_PSS_RSAE_SHA256: [u8; 2] = [0x08, 0x04];
+/// TLS 1.3 `SignatureScheme` code point for RSA-PSS (rsaEncryption SPKI) + SHA-384.
+pub const TLS_SIG_RSA_PSS_RSAE_SHA384: [u8; 2] = [0x08, 0x05];
+/// TLS 1.3 `SignatureScheme` code point for RSA-PSS (rsaEncryption SPKI) + SHA-512.
+pub const TLS_SIG_RSA_PSS_RSAE_SHA512: [u8; 2] = [0x08, 0x06];
+/// TLS 1.3 `SignatureScheme` code point for Ed25519.
+pub const TLS_SIG_ED25519: [u8; 2] = [0x08, 0x07];
+/// TLS `SignatureScheme` code point for RSA PKCS#1 v1.5 + SHA-256 (X.509 certs only).
+pub const TLS_SIG_RSA_PKCS1_SHA256: [u8; 2] = [0x04, 0x01];
+/// TLS `SignatureScheme` code point for RSA PKCS#1 v1.5 + SHA-384 (X.509 certs only).
+pub const TLS_SIG_RSA_PKCS1_SHA384: [u8; 2] = [0x05, 0x01];
+/// TLS `SignatureScheme` code point for RSA PKCS#1 v1.5 + SHA-512 (X.509 certs only).
+pub const TLS_SIG_RSA_PKCS1_SHA512: [u8; 2] = [0x06, 0x01];
+
+const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70]; // 1.3.101.112
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]; // 1.2.840.10045.2.1
+const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]; // 1.2.840.10045.3.1.7
+const OID_SECP384R1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22]; // 1.3.132.0.34
+const OID_ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]; // 1.2.840.10045.4.3.2
+const OID_ECDSA_WITH_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03]; // 1.2.840.10045.4.3.3
+const OID_ECDSA_WITH_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04]; // 1.2.840.10045.4.3.4
+const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]; // 1.2.840.113549.1.1.1
+const OID_RSA_MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08]; // 1.2.840.113549.1.1.8
+const OID_RSASSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]; // 1.2.840.113549.1.1.10
+const OID_SHA256_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]; // 1.2.840.113549.1.1.11
+const OID_SHA384_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c]; // 1.2.840.113549.1.1.12
+const OID_SHA512_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d]; // 1.2.840.113549.1.1.13
+const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]; // 2.16.840.1.101.3.4.2.1
+const OID_SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02]; // 2.16.840.1.101.3.4.2.2
+const OID_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]; // 2.16.840.1.101.3.4.2.3
+
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
@@ -54,6 +112,137 @@ impl fmt::Display for X509Error {
 
 impl std::error::Error for X509Error {}
 
+/// Validated subject public key extracted from an X.509 `SubjectPublicKeyInfo`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PublicKey {
+    /// RFC 8032 Ed25519 verifying key (`1.3.101.112`).
+    Ed25519(Ed25519VerifyingKey),
+    /// NIST P-256 (`secp256r1`) uncompressed ECDSA verifying key.
+    EcdsaP256(Box<P256VerifyingKey>),
+    /// NIST P-384 (`secp384r1`) uncompressed ECDSA verifying key.
+    EcdsaP384(Box<P384VerifyingKey>),
+    /// RSA (`1.2.840.113549.1.1.1`, `2048..=4096` bits) verifying key.
+    Rsa(Box<RsaPublicKey>),
+}
+
+impl PublicKey {
+    /// Returns the inner Ed25519 key if this SPKI is Ed25519.
+    #[must_use]
+    pub const fn as_ed25519(&self) -> Option<&Ed25519VerifyingKey> {
+        match self {
+            Self::Ed25519(vk) => Some(vk),
+            _ => None,
+        }
+    }
+
+    /// Verifies an X.509 certificate `tbsCertificate` signature under `alg`.
+    pub fn verify_x509(
+        &self,
+        alg: SignatureAlgorithm,
+        tbs_der: &[u8],
+        signature: &[u8],
+    ) -> Result<(), X509Error> {
+        match (self, alg) {
+            (Self::Ed25519(vk), SignatureAlgorithm::Ed25519) => vk
+                .verify(tbs_der, signature)
+                .map_err(|_| X509Error::new("Ed25519 certificate signature invalid")),
+            (Self::EcdsaP256(vk), SignatureAlgorithm::EcdsaSha256) => vk
+                .verify_sha256(tbs_der, signature)
+                .map_err(|_| X509Error::new("ECDSA P-256 SHA-256 certificate signature invalid")),
+            (Self::EcdsaP256(vk), SignatureAlgorithm::EcdsaSha384) => vk
+                .verify_prehashed(&sha384(tbs_der), signature)
+                .map_err(|_| X509Error::new("ECDSA P-256 SHA-384 certificate signature invalid")),
+            (Self::EcdsaP256(vk), SignatureAlgorithm::EcdsaSha512) => vk
+                .verify_prehashed(&sha512(tbs_der), signature)
+                .map_err(|_| X509Error::new("ECDSA P-256 SHA-512 certificate signature invalid")),
+            (Self::EcdsaP384(vk), SignatureAlgorithm::EcdsaSha384) => vk
+                .verify_sha384(tbs_der, signature)
+                .map_err(|_| X509Error::new("ECDSA P-384 SHA-384 certificate signature invalid")),
+            (Self::EcdsaP384(vk), SignatureAlgorithm::EcdsaSha256) => vk
+                .verify_prehashed(&sha256(tbs_der), signature)
+                .map_err(|_| X509Error::new("ECDSA P-384 SHA-256 certificate signature invalid")),
+            (Self::EcdsaP384(vk), SignatureAlgorithm::EcdsaSha512) => vk
+                .verify_prehashed(&sha512(tbs_der), signature)
+                .map_err(|_| X509Error::new("ECDSA P-384 SHA-512 certificate signature invalid")),
+            (Self::Rsa(vk), SignatureAlgorithm::RsaPkcs1(hash)) => vk
+                .verify_pkcs1_v15(hash, tbs_der, signature)
+                .map_err(|_| X509Error::new("RSA PKCS#1 v1.5 certificate signature invalid")),
+            (Self::Rsa(vk), SignatureAlgorithm::RsaPss(params)) => vk
+                .verify_pss_with_params(params, tbs_der, signature)
+                .map_err(|_| X509Error::new("RSA-PSS certificate signature invalid")),
+            _ => Err(X509Error::new(
+                "issuer public key type incompatible with certificate signature algorithm",
+            )),
+        }
+    }
+
+    /// Verifies a TLS 1.3 `CertificateVerify` signature under strict RFC 8446 §4.2.3 / §4.4.3 rules.
+    ///
+    /// Rejects RSA PKCS#1 v1.5 schemes (`0x0401`, `0x0501`, `0x0601`) and mismatched curve/hash pairs.
+    pub fn verify_tls13_certificate_verify(
+        &self,
+        scheme: [u8; 2],
+        content: &[u8],
+        signature: &[u8],
+    ) -> Result<(), X509Error> {
+        if matches!(
+            scheme,
+            TLS_SIG_RSA_PKCS1_SHA256 | TLS_SIG_RSA_PKCS1_SHA384 | TLS_SIG_RSA_PKCS1_SHA512
+        ) {
+            return Err(X509Error::new(
+                "RSA PKCS#1 v1.5 forbidden in TLS 1.3 CertificateVerify (RFC 8446 §4.4.3)",
+            ));
+        }
+        match (self, scheme) {
+            (Self::Ed25519(vk), TLS_SIG_ED25519) => vk
+                .verify(content, signature)
+                .map_err(|_| X509Error::new("TLS CertificateVerify Ed25519 signature invalid")),
+            (Self::EcdsaP256(vk), TLS_SIG_ECDSA_SECP256R1_SHA256) => vk
+                .verify_sha256(content, signature)
+                .map_err(|_| X509Error::new("TLS CertificateVerify ECDSA P-256 signature invalid")),
+            (Self::EcdsaP384(vk), TLS_SIG_ECDSA_SECP384R1_SHA384) => vk
+                .verify_sha384(content, signature)
+                .map_err(|_| X509Error::new("TLS CertificateVerify ECDSA P-384 signature invalid")),
+            (Self::Rsa(vk), TLS_SIG_RSA_PSS_RSAE_SHA256) => vk
+                .verify_pss(RsaHashAlgorithm::Sha256, content, signature)
+                .map_err(|_| {
+                    X509Error::new("TLS CertificateVerify RSA-PSS SHA-256 signature invalid")
+                }),
+            (Self::Rsa(vk), TLS_SIG_RSA_PSS_RSAE_SHA384) => vk
+                .verify_pss(RsaHashAlgorithm::Sha384, content, signature)
+                .map_err(|_| {
+                    X509Error::new("TLS CertificateVerify RSA-PSS SHA-384 signature invalid")
+                }),
+            (Self::Rsa(vk), TLS_SIG_RSA_PSS_RSAE_SHA512) => vk
+                .verify_pss(RsaHashAlgorithm::Sha512, content, signature)
+                .map_err(|_| {
+                    X509Error::new("TLS CertificateVerify RSA-PSS SHA-512 signature invalid")
+                }),
+            _ => Err(X509Error::new(format!(
+                "unsupported or key-mismatched TLS 1.3 CertificateVerify scheme 0x{:02x}{:02x}",
+                scheme[0], scheme[1]
+            ))),
+        }
+    }
+}
+
+/// Supported X.509 certificate signature algorithms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignatureAlgorithm {
+    /// RFC 8410 Ed25519 (`1.3.101.112`).
+    Ed25519,
+    /// RFC 5758 `ecdsa-with-SHA256` (`1.2.840.10045.4.3.2`).
+    EcdsaSha256,
+    /// RFC 5758 `ecdsa-with-SHA384` (`1.2.840.10045.4.3.3`).
+    EcdsaSha384,
+    /// RFC 5758 `ecdsa-with-SHA512` (`1.2.840.10045.4.3.4`).
+    EcdsaSha512,
+    /// RFC 8017 / RFC 4055 `sha{256,384,512}WithRSAEncryption` (X.509 chains only).
+    RsaPkcs1(RsaHashAlgorithm),
+    /// RFC 4055 `id-RSASSA-PSS` (`1.2.840.113549.1.1.10`) with parsed parameters.
+    RsaPss(RsaPssParams),
+}
+
 /// Parsed Subject Alternative Name entry from extension `2.5.29.17`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SanEntry {
@@ -63,7 +252,7 @@ pub enum SanEntry {
     IpAddress(IpAddr),
 }
 
-/// Parsed, verified-structure X.509 v3 certificate supporting Ed25519 SPKI and signatures.
+/// Parsed, verified-structure X.509 v3 certificate supporting Ed25519, ECDSA P-256/P-384, and RSA.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedX509Cert {
     /// Raw DER encoding of `tbsCertificate` covered by the issuer signature.
@@ -78,6 +267,8 @@ pub struct ParsedX509Cert {
     pub san_entries: Vec<SanEntry>,
     /// Whether `BasicConstraints` (`2.5.29.19`) sets `cA = TRUE`.
     pub is_ca: bool,
+    /// Optional RFC 5280 §4.2.1.9 `BasicConstraints.pathLenConstraint`.
+    pub path_len_constraint: Option<usize>,
     /// Certificate validity start (`notBefore`) as Unix epoch seconds.
     pub not_before_unix_s: i64,
     /// Certificate validity end (`notAfter`) as Unix epoch seconds.
@@ -86,10 +277,12 @@ pub struct ParsedX509Cert {
     pub spki_der: Vec<u8>,
     /// SHA-256 digest of `spki_der` for SPKI pinning and delivery receipts.
     pub spki_sha256: ContentDigest,
-    /// Ed25519 subject public verifying key.
-    pub public_key: Ed25519VerifyingKey,
-    /// Raw 64-byte Ed25519 issuer signature over `tbs_der`.
-    pub signature: [u8; 64],
+    /// Validated subject public verifying key.
+    pub public_key: PublicKey,
+    /// Parsed issuer signature algorithm (verified equal between outer cert and `tbsCertificate`).
+    pub signature_algorithm: SignatureAlgorithm,
+    /// Raw issuer signature bytes from the certificate `BIT STRING`.
+    pub signature: Vec<u8>,
 }
 
 /// Explicit trust anchor policy for TLS 1.3 peer certificate verification (no bypass option).
@@ -111,7 +304,7 @@ impl TlsTrustPolicy {
         }
     }
 
-    /// Creates a trust policy parsed from a bounded PEM root bundle.
+    /// Creates a trust policy parsed from a bounded PEM root bundle (`<= 256 KiB`).
     pub fn from_pem_bundle(pem: &str) -> Result<Self, X509Error> {
         let certs = parse_pem_certificates(pem)?;
         if certs.is_empty() {
@@ -119,6 +312,13 @@ impl TlsTrustPolicy {
                 "PEM root bundle contained zero certificates",
             ));
         }
+        Ok(Self::from_ca_certs_der(certs))
+    }
+
+    /// Creates a trust policy populated from the host OS system root CA bundle
+    /// via [`load_system_root_cas_pem`].
+    pub fn from_system_roots() -> Result<Self, X509Error> {
+        let certs = load_system_root_cas_pem()?;
         Ok(Self::from_ca_certs_der(certs))
     }
 
@@ -142,8 +342,8 @@ impl TlsTrustPolicy {
 /// Verified peer certificate identity returned by [`verify_certificate_chain`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedPeerCert {
-    /// Leaf certificate's Ed25519 verifying key used to verify TLS 1.3 `CertificateVerify`.
-    pub leaf_public_key: Ed25519VerifyingKey,
+    /// Leaf certificate's verifying key used to verify TLS 1.3 `CertificateVerify`.
+    pub leaf_public_key: PublicKey,
     /// SHA-256 digest of the leaf certificate's `SubjectPublicKeyInfo`.
     pub leaf_spki_sha256: ContentDigest,
     /// SHA-256 digest of the leaf certificate DER bytes.
@@ -152,7 +352,58 @@ pub struct VerifiedPeerCert {
     pub verified_server_name: String,
 }
 
-/// Parses one DER-encoded X.509 v3 Ed25519 certificate under strict size and syntax bounds.
+/// Scans standard OS root CA PEM bundle paths (bounded at [`MAX_SYSTEM_ROOT_BUNDLE_BYTES`])
+/// and returns DER bytes for every valid, supported certificate found.
+///
+/// Legacy root entries using unsupported signature algorithms or curves (for example SHA-1 or
+/// P-521) are skipped safely during index load; peer certificate chains are still strictly
+/// validated with zero skipping during [`verify_certificate_chain`].
+pub fn load_system_root_cas_pem() -> Result<Vec<Vec<u8>>, X509Error> {
+    for candidate in SYSTEM_ROOT_CA_PATHS {
+        let path = Path::new(candidate);
+        if path.exists() {
+            return load_root_cas_pem_from_path(path);
+        }
+    }
+    Err(X509Error::new(
+        "no OS system root CA bundle found in standard locations",
+    ))
+}
+
+/// Reads and parses a root CA PEM bundle from `path` under the 4 MiB ceiling,
+/// skipping certificates with unsupported legacy algorithms during index load.
+pub fn load_root_cas_pem_from_path(path: &Path) -> Result<Vec<Vec<u8>>, X509Error> {
+    let meta = std::fs::metadata(path)
+        .map_err(|_| X509Error::new("unable to stat root CA bundle file"))?;
+    if !meta.is_file() {
+        return Err(X509Error::new("root CA bundle path is not a regular file"));
+    }
+    let file =
+        File::open(path).map_err(|_| X509Error::new("unable to open root CA bundle file"))?;
+    let mut raw = Vec::new();
+    let limit = (MAX_SYSTEM_ROOT_BUNDLE_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut raw)
+        .map_err(|_| X509Error::new("failed reading root CA bundle file"))?;
+    if raw.len() > MAX_SYSTEM_ROOT_BUNDLE_BYTES {
+        return Err(X509Error::new("system root CA bundle exceeds 4 MiB bound"));
+    }
+    let pem = std::str::from_utf8(&raw)
+        .map_err(|_| X509Error::new("system root CA bundle is not valid UTF-8"))?;
+    let all_der = parse_pem_certificates_with_limit(pem, MAX_SYSTEM_ROOT_BUNDLE_BYTES)?;
+    let supported: Vec<Vec<u8>> = all_der
+        .into_iter()
+        .filter(|der| parse_x509_der(der).is_ok())
+        .collect();
+    if supported.is_empty() {
+        return Err(X509Error::new(
+            "root CA bundle contained zero supported X.509 certificates",
+        ));
+    }
+    Ok(supported)
+}
+
+/// Parses one DER-encoded X.509 v3 certificate under strict size and syntax bounds.
 pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
     if der.is_empty() || der.len() > MAX_CERT_DER_BYTES {
         return Err(X509Error::new(
@@ -165,16 +416,17 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
 
     let mut cert = DerReader::new(cert_body);
     let tbs_raw = cert.read_tlv_with_header(0x30)?;
-    verify_ed25519_alg_id(cert.read_tlv(0x30)?)?;
+    let outer_sig_alg = parse_signature_algorithm(cert.read_tlv(0x30)?)?;
     let sig_bits = cert.read_bit_string()?;
     cert.ensure_empty()?;
-    if sig_bits.len() != 64 {
+    if sig_bits.is_empty() || sig_bits.len() > 1024 {
+        return Err(X509Error::new("certificate signature length out of bounds"));
+    }
+    if matches!(outer_sig_alg, SignatureAlgorithm::Ed25519) && sig_bits.len() != 64 {
         return Err(X509Error::new(
             "Ed25519 certificate signature must be 64 bytes",
         ));
     }
-    let mut signature = [0_u8; 64];
-    signature.copy_from_slice(sig_bits);
 
     let mut tbs_wrap = DerReader::new(tbs_raw);
     let mut tbs = DerReader::new(tbs_wrap.read_tlv(0x30)?);
@@ -184,24 +436,35 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
     }
     ver_reader.ensure_empty()?;
     let _serial = tbs.read_tlv(0x02)?;
-    verify_ed25519_alg_id(tbs.read_tlv(0x30)?)?;
+    let inner_sig_alg = parse_signature_algorithm(tbs.read_tlv(0x30)?)?;
+    if inner_sig_alg != outer_sig_alg {
+        return Err(X509Error::new(
+            "X.509 inner tbsCertificate and outer signatureAlgorithm mismatch",
+        ));
+    }
     let issuer_der = tbs.read_tlv_with_header(0x30)?.to_vec();
     let (not_before_unix_s, not_after_unix_s) = parse_validity(tbs.read_tlv(0x30)?)?;
     let subject_raw = tbs.read_tlv_with_header(0x30)?;
     let subject_cn = extract_common_name(subject_raw)?;
     let spki_raw = tbs.read_tlv_with_header(0x30)?;
-    let public_key = parse_ed25519_spki(spki_raw)?;
+    let public_key = parse_spki(spki_raw)?;
     let spki_sha256 = ContentDigest::sha256(spki_raw);
 
     let mut san_entries = Vec::new();
     let mut is_ca = false;
+    let mut path_len_constraint = None;
     while !tbs.is_empty() {
         let (tag, content) = tbs.read_any_tlv()?;
         if tag == 0xa3 {
             let mut ext_seq = DerReader::new(content);
             let exts_body = ext_seq.read_tlv(0x30)?;
             ext_seq.ensure_empty()?;
-            parse_extensions(exts_body, &mut san_entries, &mut is_ca)?;
+            parse_extensions(
+                exts_body,
+                &mut san_entries,
+                &mut is_ca,
+                &mut path_len_constraint,
+            )?;
         }
     }
     Ok(ParsedX509Cert {
@@ -211,12 +474,14 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Cert, X509Error> {
         subject_cn,
         san_entries,
         is_ca,
+        path_len_constraint,
         not_before_unix_s,
         not_after_unix_s,
         spki_der: spki_raw.to_vec(),
         spki_sha256,
         public_key,
-        signature,
+        signature_algorithm: outer_sig_alg,
+        signature: sig_bits.to_vec(),
     })
 }
 
@@ -269,20 +534,22 @@ pub fn verify_certificate_chain(
     if !trust.trusted_ca_certs_der.is_empty() {
         let mut roots = Vec::with_capacity(trust.trusted_ca_certs_der.len());
         for root_der in &trust.trusted_ca_certs_der {
-            let root = parse_x509_der(root_der)?;
-            if now_s >= root.not_before_unix_s && now_s <= root.not_after_unix_s {
+            if let Ok(root) = parse_x509_der(root_der)
+                && now_s >= root.not_before_unix_s
+                && now_s <= root.not_after_unix_s
+            {
                 roots.push(root);
             }
         }
         if roots.is_empty() {
             return Err(X509Error::new(
-                "no currently valid CA roots in trust policy",
+                "no currently valid supported CA roots in trust policy",
             ));
         }
         verify_chain_to_roots(&chain, &roots)?;
     }
     Ok(VerifiedPeerCert {
-        leaf_public_key: leaf.public_key,
+        leaf_public_key: leaf.public_key.clone(),
         leaf_spki_sha256: leaf.spki_sha256,
         leaf_cert_sha256: ContentDigest::sha256(&chain_der[0]),
         verified_server_name: expected_hostname.to_ascii_lowercase(),
@@ -294,34 +561,53 @@ fn verify_chain_to_roots(
     roots: &[ParsedX509Cert],
 ) -> Result<(), X509Error> {
     let leaf = &chain[0];
+    // Allow directly pinned self-signed leaf certificate in trust roots.
     if roots.iter().any(|r| {
         r.subject_der == leaf.subject_der
             && r.spki_sha256 == leaf.spki_sha256
-            && r.public_key.verify(&leaf.tbs_der, &leaf.signature).is_ok()
+            && r.public_key
+                .verify_x509(leaf.signature_algorithm, &leaf.tbs_der, &leaf.signature)
+                .is_ok()
     }) {
         return Ok(());
     }
-    for pair in chain.windows(2) {
-        let (child, issuer) = (&pair[0], &pair[1]);
-        if !issuer.is_ca || child.issuer_der != issuer.subject_der {
-            return Err(X509Error::new(
-                "certificate chain issuer/CA constraint failed",
-            ));
+
+    // Walk up from leaf (`idx = 0`), accepting as soon as the current cert is signed by a
+    // trusted CA anchor whose BasicConstraints pathLenConstraint allows `idx` intermediates.
+    for (idx, current) in chain.iter().enumerate() {
+        if roots.iter().any(|r| {
+            r.is_ca
+                && r.path_len_constraint.is_none_or(|max| idx <= max)
+                && current.issuer_der == r.subject_der
+                && r.public_key
+                    .verify_x509(
+                        current.signature_algorithm,
+                        &current.tbs_der,
+                        &current.signature,
+                    )
+                    .is_ok()
+        }) {
+            return Ok(());
         }
-        issuer
-            .public_key
-            .verify(&child.tbs_der, &child.signature)
-            .map_err(|_| X509Error::new("intermediate certificate signature invalid"))?;
-    }
-    let top = chain
-        .last()
-        .ok_or_else(|| X509Error::new("empty certificate chain"))?;
-    if roots.iter().any(|r| {
-        r.is_ca
-            && top.issuer_der == r.subject_der
-            && r.public_key.verify(&top.tbs_der, &top.signature).is_ok()
-    }) {
-        return Ok(());
+        if let Some(issuer) = chain.get(idx + 1) {
+            // `idx` intermediate CA certificates sit strictly between `leaf` and `issuer`.
+            if !issuer.is_ca
+                || issuer.path_len_constraint.is_some_and(|max| idx > max)
+                || current.issuer_der != issuer.subject_der
+            {
+                return Err(X509Error::new(
+                    "certificate chain issuer/CA constraint failed",
+                ));
+            }
+            issuer
+                .public_key
+                .verify_x509(
+                    current.signature_algorithm,
+                    &current.tbs_der,
+                    &current.signature,
+                )
+                .map_err(|_| X509Error::new("intermediate certificate signature invalid"))?;
+        }
     }
     Err(X509Error::new(
         "certificate chain not signed by any trusted CA root",
@@ -347,26 +633,69 @@ fn matches_hostname(cert: &ParsedX509Cert, expected: &str) -> bool {
         .is_some_and(|cn| dns_pattern_matches(&cn.to_ascii_lowercase(), &target))
 }
 
-fn dns_pattern_matches(pattern: &str, hostname: &str) -> bool {
-    if pattern == hostname {
-        return true;
+/// Strict RFC 6125 single-leftmost-label wildcard DNS hostname matcher.
+///
+/// Rejects bare `*`, multi-level matches (`a.b.example.com` vs `*.example.com`),
+/// apex matches (`example.com` vs `*.example.com`), TLD wildcards (`*.com`),
+/// partial-label wildcards (`f*.example.com`), and IP address literals.
+#[must_use]
+pub fn dns_pattern_matches(pattern: &str, hostname: &str) -> bool {
+    if pattern.is_empty()
+        || hostname.is_empty()
+        || pattern.len() > 253
+        || hostname.len() > 253
+        || pattern.contains('\0')
+        || hostname.contains('\0')
+        || hostname.parse::<IpAddr>().is_ok()
+    {
+        return false;
+    }
+    let pattern = pattern.to_ascii_lowercase();
+    let hostname = hostname.to_ascii_lowercase();
+    if !pattern.contains('*') {
+        return pattern == hostname;
     }
     let Some(suffix) = pattern.strip_prefix("*.") else {
         return false;
     };
-    if suffix.is_empty() || suffix.contains('*') || !suffix.contains('.') {
+    if suffix.is_empty()
+        || suffix.contains('*')
+        || !suffix.contains('.')
+        || suffix.starts_with('.')
+        || suffix.ends_with('.')
+        || suffix.contains("..")
+    {
         return false;
     }
     hostname
         .strip_suffix(suffix)
-        .and_then(|p| p.strip_suffix('.'))
-        .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+        .and_then(|prefix| prefix.strip_suffix('.'))
+        .is_some_and(is_valid_dns_label)
 }
 
-/// Decodes one or more `-----BEGIN CERTIFICATE-----` blocks from a PEM bundle.
+fn is_valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Decodes one or more `-----BEGIN CERTIFICATE-----` blocks from a PEM bundle (`<= 256 KiB`).
 pub fn parse_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, X509Error> {
-    if pem.len() > MAX_PEM_BUNDLE_BYTES {
-        return Err(X509Error::new("PEM bundle exceeds 256 KiB bound"));
+    parse_pem_certificates_with_limit(pem, MAX_PEM_BUNDLE_BYTES)
+}
+
+fn parse_pem_certificates_with_limit(
+    pem: &str,
+    max_bytes: usize,
+) -> Result<Vec<Vec<u8>>, X509Error> {
+    if pem.len() > max_bytes {
+        return Err(X509Error::new(format!(
+            "PEM bundle exceeds {max_bytes}-byte bound"
+        )));
     }
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
@@ -385,8 +714,10 @@ pub fn parse_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, X509Error> {
             return Err(X509Error::new("PEM certificate DER length out of bounds"));
         }
         certs.push(der);
-        if certs.len() > 64 {
-            return Err(X509Error::new("PEM bundle exceeds 64-certificate limit"));
+        if certs.len() > MAX_PEM_BUNDLE_CERTS {
+            return Err(X509Error::new(format!(
+                "PEM bundle exceeds {MAX_PEM_BUNDLE_CERTS}-certificate limit"
+            )));
         }
         rest = &after[end + END.len()..];
     }
@@ -498,29 +829,201 @@ pub fn encode_cert_pem(der: &[u8]) -> String {
     out
 }
 
-fn verify_ed25519_alg_id(body: &[u8]) -> Result<(), X509Error> {
-    let mut r = DerReader::new(body);
-    let oid = r.read_tlv(0x06)?;
-    r.ensure_empty()?;
-    if oid != OID_ED25519 {
-        return Err(X509Error::new(
-            "unsupported X.509 algorithm OID (Ed25519 required)",
-        ));
+fn ensure_absent_or_null(reader: &mut DerReader<'_>) -> Result<(), X509Error> {
+    if !reader.is_empty() {
+        let null_body = reader.read_tlv(0x05)?;
+        if !null_body.is_empty() {
+            return Err(X509Error::new("malformed DER NULL parameter"));
+        }
+        reader.ensure_empty()?;
     }
     Ok(())
 }
 
-fn parse_ed25519_spki(spki_raw: &[u8]) -> Result<Ed25519VerifyingKey, X509Error> {
+fn parse_hash_algorithm_id(body: &[u8]) -> Result<RsaHashAlgorithm, X509Error> {
+    let mut r = DerReader::new(body);
+    let oid = r.read_tlv(0x06)?;
+    ensure_absent_or_null(&mut r)?;
+    match oid {
+        OID_SHA256 => Ok(RsaHashAlgorithm::Sha256),
+        OID_SHA384 => Ok(RsaHashAlgorithm::Sha384),
+        OID_SHA512 => Ok(RsaHashAlgorithm::Sha512),
+        _ => Err(X509Error::new("unsupported or weak RSASSA-PSS hash OID")),
+    }
+}
+
+fn parse_rsa_pss_params(seq_body: &[u8]) -> Result<RsaPssParams, X509Error> {
+    let mut r = DerReader::new(seq_body);
+    let mut hash: Option<RsaHashAlgorithm> = None;
+    let mut mgf1_hash: Option<RsaHashAlgorithm> = None;
+    let mut salt_len: usize = 20; // RFC 4055 §3.1 default when [2] is omitted
+    let mut last_tag: u8 = 0;
+
+    while !r.is_empty() {
+        let (tag, content) = r.read_any_tlv()?;
+        if tag <= last_tag {
+            return Err(X509Error::new("out-of-order RSASSA-PSS-params fields"));
+        }
+        last_tag = tag;
+        let mut inner = DerReader::new(content);
+        match tag {
+            0xa0 => {
+                let alg_seq = inner.read_tlv(0x30)?;
+                inner.ensure_empty()?;
+                hash = Some(parse_hash_algorithm_id(alg_seq)?);
+            }
+            0xa1 => {
+                let mut mgf = DerReader::new(inner.read_tlv(0x30)?);
+                inner.ensure_empty()?;
+                if mgf.read_tlv(0x06)? != OID_RSA_MGF1 {
+                    return Err(X509Error::new(
+                        "unsupported RSASSA-PSS maskGenAlgorithm (MGF1 required)",
+                    ));
+                }
+                let mgf_hash_seq = mgf.read_tlv(0x30)?;
+                mgf.ensure_empty()?;
+                mgf1_hash = Some(parse_hash_algorithm_id(mgf_hash_seq)?);
+            }
+            0xa2 => {
+                let int_bytes = inner.read_tlv(0x02)?;
+                inner.ensure_empty()?;
+                salt_len = parse_small_nonneg_der_int(int_bytes, 512)?;
+            }
+            0xa3 => {
+                let trailer = inner.read_tlv(0x02)?;
+                inner.ensure_empty()?;
+                if trailer != [0x01] {
+                    return Err(X509Error::new(
+                        "unsupported RSASSA-PSS trailerField (must be 1)",
+                    ));
+                }
+            }
+            _ => {
+                return Err(X509Error::new(
+                    "unexpected context tag in RSASSA-PSS-params",
+                ));
+            }
+        }
+    }
+
+    // RFC 4055 defaults omitted hash/mgf1 to SHA-1, which we strictly refuse.
+    let hash = hash.ok_or_else(|| X509Error::new("RSASSA-PSS default SHA-1 hash refused"))?;
+    let mgf1_hash =
+        mgf1_hash.ok_or_else(|| X509Error::new("RSASSA-PSS default MGF1-SHA-1 refused"))?;
+    Ok(RsaPssParams {
+        hash,
+        mgf1_hash,
+        salt_len,
+    })
+}
+
+fn parse_signature_algorithm(body: &[u8]) -> Result<SignatureAlgorithm, X509Error> {
+    let mut r = DerReader::new(body);
+    let oid = r.read_tlv(0x06)?;
+    match oid {
+        OID_ED25519 => {
+            r.ensure_empty()?;
+            Ok(SignatureAlgorithm::Ed25519)
+        }
+        OID_ECDSA_WITH_SHA256 => {
+            r.ensure_empty()?;
+            Ok(SignatureAlgorithm::EcdsaSha256)
+        }
+        OID_ECDSA_WITH_SHA384 => {
+            r.ensure_empty()?;
+            Ok(SignatureAlgorithm::EcdsaSha384)
+        }
+        OID_ECDSA_WITH_SHA512 => {
+            r.ensure_empty()?;
+            Ok(SignatureAlgorithm::EcdsaSha512)
+        }
+        OID_SHA256_WITH_RSA => {
+            ensure_absent_or_null(&mut r)?;
+            Ok(SignatureAlgorithm::RsaPkcs1(RsaHashAlgorithm::Sha256))
+        }
+        OID_SHA384_WITH_RSA => {
+            ensure_absent_or_null(&mut r)?;
+            Ok(SignatureAlgorithm::RsaPkcs1(RsaHashAlgorithm::Sha384))
+        }
+        OID_SHA512_WITH_RSA => {
+            ensure_absent_or_null(&mut r)?;
+            Ok(SignatureAlgorithm::RsaPkcs1(RsaHashAlgorithm::Sha512))
+        }
+        OID_RSASSA_PSS => {
+            let params_seq = r.read_tlv(0x30)?;
+            r.ensure_empty()?;
+            Ok(SignatureAlgorithm::RsaPss(parse_rsa_pss_params(
+                params_seq,
+            )?))
+        }
+        _ => Err(X509Error::new("unsupported X.509 signature algorithm OID")),
+    }
+}
+
+fn parse_spki(spki_raw: &[u8]) -> Result<PublicKey, X509Error> {
     let mut wrap = DerReader::new(spki_raw);
     let mut inner = DerReader::new(wrap.read_tlv(0x30)?);
     wrap.ensure_empty()?;
-    verify_ed25519_alg_id(inner.read_tlv(0x30)?)?;
+    let mut alg = DerReader::new(inner.read_tlv(0x30)?);
+    let alg_oid = alg.read_tlv(0x06)?;
     let key_bits = inner.read_bit_string()?;
     inner.ensure_empty()?;
-    let key: [u8; 32] = key_bits
-        .try_into()
-        .map_err(|_| X509Error::new("Ed25519 SPKI key must be 32 bytes"))?;
-    Ed25519VerifyingKey::from_bytes(key).map_err(|_| X509Error::new("invalid Ed25519 SPKI key"))
+
+    match alg_oid {
+        OID_ED25519 => {
+            alg.ensure_empty()?;
+            let key: [u8; 32] = key_bits
+                .try_into()
+                .map_err(|_| X509Error::new("Ed25519 SPKI key must be 32 bytes"))?;
+            let vk = Ed25519VerifyingKey::from_bytes(key)
+                .map_err(|_| X509Error::new("invalid Ed25519 SPKI key"))?;
+            Ok(PublicKey::Ed25519(vk))
+        }
+        OID_EC_PUBLIC_KEY => {
+            let curve_oid = alg.read_tlv(0x06)?;
+            alg.ensure_empty()?;
+            match curve_oid {
+                OID_PRIME256V1 => {
+                    let vk = P256VerifyingKey::from_sec1_uncompressed(key_bits)
+                        .map_err(|_| X509Error::new("invalid ECDSA P-256 SPKI key"))?;
+                    Ok(PublicKey::EcdsaP256(Box::new(vk)))
+                }
+                OID_SECP384R1 => {
+                    let vk = P384VerifyingKey::from_sec1_uncompressed(key_bits)
+                        .map_err(|_| X509Error::new("invalid ECDSA P-384 SPKI key"))?;
+                    Ok(PublicKey::EcdsaP384(Box::new(vk)))
+                }
+                _ => Err(X509Error::new("unsupported ECDSA curve OID in SPKI")),
+            }
+        }
+        OID_RSA_ENCRYPTION => {
+            ensure_absent_or_null(&mut alg)?;
+            let vk = RsaPublicKey::from_pkcs1_der(key_bits)
+                .map_err(|_| X509Error::new("invalid or weak RSA SPKI key"))?;
+            Ok(PublicKey::Rsa(Box::new(vk)))
+        }
+        _ => Err(X509Error::new("unsupported X.509 SPKI algorithm OID")),
+    }
+}
+
+fn parse_small_nonneg_der_int(bytes: &[u8], max_val: usize) -> Result<usize, X509Error> {
+    if bytes.is_empty() || (bytes[0] & 0x80) != 0 {
+        return Err(X509Error::new("negative or empty DER INTEGER"));
+    }
+    if bytes.len() > 1 && bytes[0] == 0x00 && (bytes[1] & 0x80) == 0 {
+        return Err(X509Error::new("non-minimal DER INTEGER"));
+    }
+    let mut acc = 0_usize;
+    for &b in bytes {
+        acc = acc
+            .checked_shl(8)
+            .and_then(|v| v.checked_add(usize::from(b)))
+            .ok_or_else(|| X509Error::new("DER INTEGER overflow"))?;
+        if acc > max_val {
+            return Err(X509Error::new("DER INTEGER exceeds permitted bound"));
+        }
+    }
+    Ok(acc)
 }
 
 fn extract_common_name(name_der: &[u8]) -> Result<Option<String>, X509Error> {
@@ -549,6 +1052,7 @@ fn parse_extensions(
     exts_body: &[u8],
     san_entries: &mut Vec<SanEntry>,
     is_ca: &mut bool,
+    path_len_constraint: &mut Option<usize>,
 ) -> Result<(), X509Error> {
     let mut reader = DerReader::new(exts_body);
     while !reader.is_empty() {
@@ -569,11 +1073,14 @@ fn parse_extensions(
                 }
                 let (tag, val) = entries.read_any_tlv()?;
                 match tag {
-                    0x82 => san_entries.push(SanEntry::DnsName(
-                        std::str::from_utf8(val)
-                            .map_err(|_| X509Error::new("non-UTF-8 SAN"))?
-                            .to_ascii_lowercase(),
-                    )),
+                    0x82 => {
+                        let name = std::str::from_utf8(val)
+                            .map_err(|_| X509Error::new("non-UTF-8 SAN"))?;
+                        if !name.is_ascii() || name.bytes().any(|b| b.is_ascii_control()) {
+                            return Err(X509Error::new("invalid character in DNS SAN"));
+                        }
+                        san_entries.push(SanEntry::DnsName(name.to_ascii_lowercase()));
+                    }
                     0x87 if val.len() == 4 => san_entries.push(SanEntry::IpAddress(IpAddr::V4(
                         Ipv4Addr::new(val[0], val[1], val[2], val[3]),
                     ))),
@@ -597,6 +1104,11 @@ fn parse_extensions(
                 }
                 *is_ca = flag[0] != 0;
             }
+            if bc.peek_tag() == Some(0x02) {
+                let pl = bc.read_tlv(0x02)?;
+                *path_len_constraint = Some(parse_small_nonneg_der_int(pl, 64)?);
+            }
+            bc.ensure_empty()?;
         }
     }
     Ok(())
@@ -799,13 +1311,19 @@ impl<'a> DerReader<'a> {
                 return Err(X509Error::new("unsupported DER length encoding"));
             }
             let mut acc = 0_usize;
-            for _ in 0..count {
+            for i in 0..count {
                 let b = *self
                     .data
                     .get(self.pos)
                     .ok_or_else(|| X509Error::new("truncated DER len"))?;
+                if i == 0 && b == 0 {
+                    return Err(X509Error::new("non-minimal DER length encoding"));
+                }
                 self.pos += 1;
                 acc = (acc << 8) | usize::from(b);
+            }
+            if acc < 0x80 {
+                return Err(X509Error::new("non-canonical long DER length"));
             }
             acc
         };

@@ -637,12 +637,14 @@ mod tests {
                 case_refusal: None,
             };
             let captured = super::super::capture(
-                &root,
+                super::super::CaptureContext {
+                    root: &root,
+                    history: &history,
+                    head: &head,
+                },
                 &req,
                 &published_fb,
                 &position,
-                &history,
-                &head,
                 &mut journal.store,
                 TimestampNs(1_000),
             )?;
