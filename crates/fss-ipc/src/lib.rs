@@ -80,8 +80,9 @@ pub use protocol::{
 pub use security::{
     DAEMON_SOCKET_NAME, FORBIDDEN_GROUP_WORLD_MASK, IPC_DEPLOYMENT_ROOT_DIGEST_DOMAIN,
     MAX_CAPABILITY_ID_LEN, MAX_HANDSHAKE_CAPABILITIES, OWNER_ONLY_DIR_MODE, OWNER_ONLY_SOCKET_MODE,
-    RUN_DIR_NAME, SocketInode, SocketProbeState, default_run_dir, default_socket_path,
-    deployment_root_digest, validate_capabilities, validate_capability_id,
+    PeerCredentials, RUN_DIR_NAME, SocketInode, SocketProbeState, default_run_dir,
+    default_socket_path, deployment_root_digest, validate_capabilities, validate_capability_id,
+    validate_socket_for_client_owner, verify_peer_uid,
 };
 pub use server::{DaemonIpcHandler, DeltaStreamSink, IpcServer, IpcServerConfig, RequestContext};
 pub use status::{

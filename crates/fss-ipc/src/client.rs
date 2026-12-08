@@ -16,7 +16,7 @@ use crate::protocol::{
 };
 use crate::security::{
     default_run_dir, default_socket_path, deployment_root_digest, validate_capabilities,
-    validate_socket_for_client,
+    validate_socket_for_client_owner, verify_peer_uid,
 };
 use crate::trace::{IpcTraceEvent, format_trace_jsonl};
 use crate::transport::{
@@ -77,7 +77,8 @@ impl IpcClient {
         validate_capabilities(&config.capabilities)?;
         let run_dir = default_run_dir(&config.deployment_root);
         let socket_path = default_socket_path(&config.deployment_root);
-        validate_socket_for_client(&config.deployment_root, &run_dir, &socket_path)?;
+        let expected_owner_uid =
+            validate_socket_for_client_owner(&config.deployment_root, &run_dir, &socket_path)?;
 
         let started = Instant::now();
         let mut stream = UnixStream::connect(&socket_path).map_err(|err| {
@@ -94,6 +95,7 @@ impl IpcClient {
                 IpcError::io("connect_unix_socket", err)
             }
         })?;
+        verify_peer_uid(&stream, &socket_path, expected_owner_uid)?;
         stream
             .set_read_timeout(Some(config.io_timeout))
             .map_err(|err| IpcError::io("set_client_read_timeout", err))?;

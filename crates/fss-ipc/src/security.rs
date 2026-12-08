@@ -46,6 +46,17 @@ pub struct SocketInode {
     pub ino: u64,
 }
 
+/// Kernel-verified Unix domain socket peer credentials (`SO_PEERCRED` / `LOCAL_PEERCRED`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PeerCredentials {
+    /// Effective user ID of the peer process at socket connect time.
+    pub uid: u32,
+    /// Effective group ID of the peer process at socket connect time.
+    pub gid: u32,
+    /// Process ID of the peer process when provided by the kernel.
+    pub pid: Option<i32>,
+}
+
 /// Liveness result returned by a bounded local socket connect probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SocketProbeState {
@@ -346,6 +357,16 @@ pub fn validate_socket_for_client(
     run_dir: &Path,
     socket_path: &Path,
 ) -> Result<(), IpcError> {
+    validate_socket_for_client_owner(deployment_root, run_dir, socket_path).map(|_| ())
+}
+
+/// Validates runtime directory and socket security before a client connects and returns the
+/// verified owner UID for subsequent kernel peer-credential verification ([`verify_peer_uid`]).
+pub fn validate_socket_for_client_owner(
+    deployment_root: &Path,
+    run_dir: &Path,
+    socket_path: &Path,
+) -> Result<u32, IpcError> {
     let run_meta = match fs::symlink_metadata(run_dir) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -386,7 +407,82 @@ pub fn validate_socket_for_client(
             reason: "daemon socket owner does not match runtime directory owner".to_owned(),
         });
     }
-    Ok(())
+    Ok(run_uid)
+}
+
+/// Queries kernel peer credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` / `getpeereid` on
+/// macOS/BSD) via safe `asupersync` wrappers and verifies that the peer's UID equals
+/// `expected_uid`.
+///
+/// Fails closed with [`IpcError::InsecurePermissions`] (`ERR-IPC-SECURITY-VIOLATION-001`) on UID
+/// mismatch or unsupported platforms. Restores blocking socket mode (`set_nonblocking(false)`)
+/// after inspecting credentials because `asupersync::net::unix::stream::UnixStream::from_std`
+/// toggles `O_NONBLOCK` on the shared open file description.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+pub fn verify_peer_uid(
+    stream: &UnixStream,
+    socket_path: &Path,
+    expected_uid: u32,
+) -> Result<PeerCredentials, IpcError> {
+    let cloned = stream
+        .try_clone()
+        .map_err(|err| IpcError::io("clone_socket_for_peer_cred", err))?;
+    let async_stream = asupersync::net::unix::stream::UnixStream::from_std(cloned)
+        .map_err(|err| IpcError::io("wrap_socket_for_peer_cred", err))?;
+    let cred_result = async_stream.peer_cred();
+    drop(async_stream);
+    stream
+        .set_nonblocking(false)
+        .map_err(|err| IpcError::io("restore_blocking_after_peer_cred", err))?;
+    let cred = cred_result.map_err(|err| IpcError::InsecurePermissions {
+        path: socket_path.to_path_buf(),
+        mode: OWNER_ONLY_SOCKET_MODE,
+        reason: format!("failed querying kernel peer credentials: {}", err.kind()),
+    })?;
+    if cred.uid != expected_uid {
+        return Err(IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: OWNER_ONLY_SOCKET_MODE,
+            reason: format!(
+                "peer credential uid {} does not match required owner uid {expected_uid}",
+                cred.uid
+            ),
+        });
+    }
+    Ok(PeerCredentials {
+        uid: cred.uid,
+        gid: cred.gid,
+        pid: cred.pid,
+    })
+}
+
+/// Fail-closed fallback on Unix targets without kernel peer-credential support.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+pub fn verify_peer_uid(
+    _stream: &UnixStream,
+    socket_path: &Path,
+    _expected_uid: u32,
+) -> Result<PeerCredentials, IpcError> {
+    Err(IpcError::InsecurePermissions {
+        path: socket_path.to_path_buf(),
+        mode: OWNER_ONLY_SOCKET_MODE,
+        reason: "kernel Unix peer credential verification is unavailable on this platform"
+            .to_owned(),
+    })
 }
 
 fn verify_socket_entry_type(socket_path: &Path, meta: &fs::Metadata) -> Result<(), IpcError> {
@@ -404,4 +500,62 @@ fn verify_socket_entry_type(socket_path: &Path, meta: &fs::Metadata) -> Result<(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod peer_cred_tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::error::ERR_IPC_SECURITY_VIOLATION_001;
+
+    fn current_process_uid() -> Result<u32, Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let probe_dir = std::env::temp_dir().join(format!(
+            "fss-ipc-uid-probe-{}-{nanos}",
+            std::process::id()
+        ));
+        let uid = validate_or_create_run_dir(&probe_dir)?;
+        let _ = fs::remove_dir(&probe_dir);
+        Ok(uid)
+    }
+
+    #[test]
+    fn verify_peer_uid_accepts_same_process_uid_and_restores_blocking_io()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let expected_uid = current_process_uid()?;
+        let (mut a, mut b) = UnixStream::pair()?;
+        let sock_path = Path::new("/tmp/daemon.sock");
+
+        let creds = verify_peer_uid(&a, sock_path, expected_uid)?;
+        assert_eq!(creds.uid, expected_uid);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert_eq!(creds.pid, Some(i32::try_from(std::process::id())?));
+
+        // Blocking writes/reads must keep working cleanly after peer_cred inspection.
+        b.write_all(b"ping")?;
+        let mut buf = [0_u8; 4];
+        a.read_exact(&mut buf)?;
+        assert_eq!(&buf, b"ping");
+        Ok(())
+    }
+
+    #[test]
+    fn verify_peer_uid_rejects_mismatched_uid_with_security_violation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let actual_uid = current_process_uid()?;
+        let wrong_uid = actual_uid.wrapping_add(1);
+        let (a, _b) = UnixStream::pair()?;
+        let sock_path = Path::new("/tmp/daemon.sock");
+
+        let result = verify_peer_uid(&a, sock_path, wrong_uid);
+        assert!(matches!(result, Err(IpcError::InsecurePermissions { .. })));
+        if let Err(err) = result {
+            assert_eq!(err.error_id(), ERR_IPC_SECURITY_VIOLATION_001);
+        }
+        Ok(())
+    }
 }

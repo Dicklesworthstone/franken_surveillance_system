@@ -24,9 +24,9 @@ use crate::error::IpcError;
 use crate::protocol::{BoundedControlOp, HandshakeRequest, IpcResponse, StreamEndReason};
 use crate::security::{
     SocketInode, default_run_dir, default_socket_path, deployment_root_digest, harden_bound_socket,
-    prepare_socket_for_bind, remove_owned_socket,
+    prepare_socket_for_bind, remove_owned_socket, verify_peer_uid,
 };
-use crate::server_conn::{handle_connection, reject_connection_limit};
+use crate::server_conn::{handle_connection, reject_connection_limit, reject_peer_uid};
 use crate::transport::{FrameFlags, MAX_RESPONSE_FRAME_BYTES, write_frame};
 
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -292,6 +292,8 @@ impl IpcServerConfig {
 
 pub(crate) struct SharedServerState {
     pub(crate) config: IpcServerConfig,
+    pub(crate) socket_path: PathBuf,
+    pub(crate) owner_uid: u32,
     pub(crate) deployment_root_digest: ContentDigest,
     pub(crate) handler: Arc<dyn DaemonIpcHandler>,
     pub(crate) shutdown: AtomicBool,
@@ -382,6 +384,8 @@ impl IpcServer {
         let root_digest = deployment_root_digest(&config.deployment_root);
         let shared = Arc::new(SharedServerState {
             config,
+            socket_path: socket_path.clone(),
+            owner_uid,
             deployment_root_digest: root_digest,
             handler,
             shutdown: AtomicBool::new(false),
@@ -466,6 +470,10 @@ fn run_accept_loop(
                 if shared.shutdown.load(Ordering::Acquire) || cancel.is_cancelled() {
                     drop(stream);
                     break;
+                }
+                if let Err(err) = verify_peer_uid(&stream, &shared.socket_path, shared.owner_uid) {
+                    reject_peer_uid(stream, &err);
+                    continue;
                 }
                 if !try_acquire_connection_slot(&shared) {
                     reject_connection_limit(stream, shared.config.max_connections);

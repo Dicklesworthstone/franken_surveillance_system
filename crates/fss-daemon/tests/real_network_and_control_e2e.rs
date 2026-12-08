@@ -547,17 +547,29 @@ fn daemon_v2_root_passes_fss_doctor_and_fss_orient_live_and_stopped() -> TestRes
     let _ = sup.step_tick(t0 + 200_000_000)?;
 
     // Trigger a corroborated multi-camera event across independent failure domains.
-    let motion_rect = ImageRect::new(10, 10, 12, 12)?;
+    // Distinct viewing-angle motion rects ensure distinct source_digest bytes so the
+    // anti-cloned-stream `source:<sha256>` domain does not collapse two cameras into one.
+    let motion_rect_a = ImageRect::new(10, 10, 12, 12)?;
+    let motion_rect_b = ImageRect::new(11, 10, 12, 12)?;
     controls
         .get("sensor:cam-a")
         .ok_or("missing cam-a")?
-        .inject_motion(motion_rect, "person", 930_000, None, 101);
+        .inject_motion(motion_rect_a, "person", 930_000, None, 101);
     controls
         .get("sensor:cam-b")
         .ok_or("missing cam-b")?
-        .inject_motion(motion_rect, "person", 940_000, None, 102);
+        .inject_motion(motion_rect_b, "person", 940_000, None, 102);
     let tick = sup.step_tick(t0 + 300_000_000)?;
-    assert!(tick.corroborated_events >= 1, "expected corroborated event");
+    assert!(
+        tick.corroborated_events >= 1,
+        "expected corroborated event (frames_rx={}, frames_commit={}, shared_held={}, privacy={:?}, history={:?}, decisions={:?})",
+        tick.frames_received,
+        tick.frames_committed,
+        tick.shared_domain_held_events,
+        tick.perception_privacy_refusal,
+        tick.perception_event_history_refusal,
+        tick.decisions
+    );
 
     // 1. LIVE-LOCKED verification: daemon still holds <root>/LOCK!
     assert!(dir.path().join("LAYOUT").is_file(), "v2 LAYOUT missing");

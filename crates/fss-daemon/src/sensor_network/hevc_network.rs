@@ -31,6 +31,7 @@ pub(super) struct HevcSessionState {
     last_elapsed_ns: u64,
     next: Option<Control>,
     control_blocked: bool,
+    handshake_rtt_recorded: bool,
 }
 
 #[derive(Default)]
@@ -370,8 +371,10 @@ impl NetworkAdapterDriver {
             deadline_ns: RTSP_SESSION_LEASE_NS,
             max_steps: RTSP_MAX_STEPS,
         };
+        let connect_started = Instant::now();
         let conn = LiveHevcConnection::connect(config, 0, &authority)
             .map_err(|failure| network_error(failure.reason))?;
+        self.record_rtt_sample(connect_started.elapsed());
         self.session = ActiveSession::Hevc(Box::new(HevcSessionState {
             conn,
             authority,
@@ -380,6 +383,7 @@ impl NetworkAdapterDriver {
             last_elapsed_ns: 0,
             next: Some(Control::Request(ClientCommand::Describe)),
             control_blocked: false,
+            handshake_rtt_recorded: false,
         }));
         Ok(())
     }
@@ -401,19 +405,20 @@ impl NetworkAdapterDriver {
             return SensorDriverEvent::Disconnected(SensorDisconnectReason::AuthFailure);
         };
         let mut refused = None;
+        let mut observed_handshake_rtt = None;
         if let ActiveSession::Hevc(state) = &mut self.session {
             for _ in 0..MAX_RTSP_POLL_STEPS_PER_TICK {
                 let elapsed = u64::try_from(state.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX / 2)
                     .max(state.last_elapsed_ns);
                 state.last_elapsed_ns = elapsed;
-                self.step_counter = self.step_counter.saturating_add(1);
-                let cnonce = derive_cnonce(
-                    self.sensor_id.as_str(),
-                    self.generation,
-                    self.step_counter,
-                    now_ns,
-                );
+                let cnonce = match generate_cnonce() {
+                    Ok(nonce) => nonce,
+                    Err(reason) => {
+                        refused = Some(reason);
+                        break;
+                    }
+                };
                 let progress = match state.step(&credentials, has_credentials, cnonce, elapsed) {
                     Ok(progress) => progress,
                     Err(reason) => {
@@ -421,6 +426,10 @@ impl NetworkAdapterDriver {
                         break;
                     }
                 };
+                if !state.handshake_rtt_recorded && state.decoder.is_some() {
+                    state.handshake_rtt_recorded = true;
+                    observed_handshake_rtt = Some(state.started.elapsed());
+                }
                 let had_picture = progress.picture.is_some();
                 if let Some(picture) = progress.picture {
                     let result = state
@@ -451,6 +460,9 @@ impl NetworkAdapterDriver {
                     break;
                 }
             }
+        }
+        if let Some(rtt) = observed_handshake_rtt {
+            self.record_rtt_sample(rtt);
         }
         if let Some(reason) = refused {
             self.disconnect();
@@ -485,9 +497,11 @@ impl NetworkAdapterDriver {
         let source = decoded.source;
         let dimensions = [pic.width(), pic.height()];
         self.dimensions = dimensions;
-        let pixels = i420_to_rgb(pic.luma(), pic.cb(), pic.cr(), dimensions)
+        let matrix = VideoColorMatrix::for_dimensions_limited(dimensions);
+        let pixels = i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dimensions, matrix)
             .map(|pixels| FramePixelInput::Rgb { pixels })
             .map_err(|_| driver_error("HEVC decoded picture has invalid RGB plane dimensions"))?;
+        let (rtt_jitter_ns, node_clock_uncertainty_ns) = self.frame_timing_uncertainty_ns();
         Ok(Some(Arc::new(CameraFrame {
             sensor_id: self.sensor_id.clone(),
             stream_generation: self.generation,
@@ -495,8 +509,8 @@ impl NetworkAdapterDriver {
             sequence: self.sequence,
             media_pts_ns: source.media_pts_ns,
             host_receive_ns: source.host_receive_ns,
-            rtt_jitter_ns: 10_000_000,
-            node_clock_uncertainty_ns: 2_000_000,
+            rtt_jitter_ns,
+            node_clock_uncertainty_ns,
             codec: MediaCodec::H265,
             is_keyframe: pic.is_irap(),
             discontinuity_before: source.discontinuity_before

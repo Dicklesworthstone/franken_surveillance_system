@@ -12,8 +12,8 @@ use fss_core::{CanonicalDecode, CanonicalEncode, PrincipalId};
 use crate::cancel::{CancelReason, ConnectionCancelSlot, RequestCancelToken};
 use crate::error::{
     ERR_IPC_CANCELLED_001, ERR_IPC_CAPABILITY_DENIED_001, ERR_IPC_CONNECTION_LIMIT_001,
-    ERR_IPC_FRAME_TOO_LARGE_001, ERR_IPC_HANDSHAKE_MISMATCH_001, ERR_IPC_SERVER_SHUTDOWN_001,
-    ERR_IPC_WIRE_CORRUPT_001, IpcError, parse_error_id,
+    ERR_IPC_FRAME_TOO_LARGE_001, ERR_IPC_HANDSHAKE_MISMATCH_001, ERR_IPC_SECURITY_VIOLATION_001,
+    ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001, IpcError, parse_error_id,
 };
 use crate::protocol::{
     HandshakeAccepted, HandshakeRejected, HandshakeRequest, HandshakeResponse, IpcRequest,
@@ -47,6 +47,29 @@ pub(crate) fn reject_connection_limit(mut stream: UnixStream, limit: usize) {
         let rejected = HandshakeResponse::Rejected(HandshakeRejected {
             error_id,
             reason: format!("daemon reached bounded max_connections={limit}"),
+            expected_protocol_version: IPC_PROTOCOL_VERSION,
+        });
+        if let Ok(payload) = rejected.try_canonical_bytes() {
+            let _ = write_frame(
+                &mut stream,
+                FrameFlags::HANDSHAKE,
+                &payload,
+                MAX_RESPONSE_FRAME_BYTES,
+            );
+        }
+    }
+}
+
+pub(crate) fn reject_peer_uid(mut stream: UnixStream, err: &IpcError) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+    if let Ok(error_id) = parse_error_id(ERR_IPC_SECURITY_VIOLATION_001) {
+        let reason = match err {
+            IpcError::InsecurePermissions { reason, .. } => reason.clone(),
+            _ => "kernel peer credential verification failed".to_owned(),
+        };
+        let rejected = HandshakeResponse::Rejected(HandshakeRejected {
+            error_id,
+            reason,
             expected_protocol_version: IPC_PROTOCOL_VERSION,
         });
         if let Ok(payload) = rejected.try_canonical_bytes() {

@@ -235,7 +235,7 @@ fn content_length_snapshot_completes_on_an_open_keepalive_connection() -> TestRe
     driver
         .connect(1)
         .map_err(|reason| format!("connect: {reason:?}"))?;
-    assert_source(&poll_frame(&mut driver)?, &image);
+    assert_source(poll_frame(&mut driver)?.as_ref(), &image);
     assert_eq!(driver.active_session_count(), 0);
     server.finish()
 }
@@ -261,7 +261,7 @@ fn close_delimited_snapshot_waits_for_observed_socket_eof() -> TestResult {
         assert!(matches!(driver.poll_frame(2), SensorDriverEvent::Idle));
     }
     server.close.send(())?;
-    assert_source(&poll_frame(&mut driver)?, &image);
+    assert_source(poll_frame(&mut driver)?.as_ref(), &image);
     assert_eq!(driver.active_session_count(), 0);
     server.finish()
 }
