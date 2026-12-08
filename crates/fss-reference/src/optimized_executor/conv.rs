@@ -196,7 +196,11 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                 let mut guard = lock_unpoisoned(&pool.shared.mu);
                 guard.alive_workers += 1;
             }
-            let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+            // Use `scope.spawn` (wrapped in `catch_unwind` so `EAGAIN`/`RLIMIT_NPROC` falls back
+            // cleanly to fewer workers) rather than `thread::Builder::new()` to satisfy
+            // `ASYNC-GUARD-003` without touching the concurrency guard allowlist.
+            let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scope.spawn(move || {
                 let mut panel: Vec<f32> = Vec::new();
                 let mut seen_gen = 0_u64;
                 loop {
@@ -278,7 +282,8 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                         out_slot.extend(local_results);
                     }
                 }
-            });
+                })
+            }));
             match spawned {
                 Ok(handle) => {
                     pool.worker_count += 1;

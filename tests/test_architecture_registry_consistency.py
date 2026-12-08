@@ -102,8 +102,8 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["agent_views_count"], 8)
         self.assertEqual(summary["qualification_lanes_count"], 16)
         self.assertEqual(summary["costs_count"], 41)
-        # 222 interchange/CLI declarations (including fss.cli.diagnostic.v1 and scale/macos schemas) and 15 native format registrations.
-        self.assertEqual(summary["schemas_count"], 237)
+        # 232 declared interchange/CLI schemas (matching schema_validate.py constitutionDeclared=232) and 15 native format registrations.
+        self.assertEqual(summary["schemas_count"], 247)
         self.assertGreater(summary["known_active_ids"], 800)
         self.assertGreaterEqual(summary["tombstone_ids"], 14)
 
