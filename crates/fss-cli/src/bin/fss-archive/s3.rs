@@ -16,7 +16,7 @@ mod s3_io;
 #[path = "s3_verify.rs"]
 mod verification;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
@@ -42,8 +42,10 @@ use fss_object::multipart::{
 use fss_object::planner::{ChunkPolicy, MIN_PART_SIZE, plan_chunks};
 use fss_object::upload_journal::{FileUploadJournal, UploadJournalLimits};
 use fss_object::uploader::{StagedUpload, minimum_upload_budget};
+use fss_cli::pack_archive_cmd::load_tls_trust_policy_inputs;
 use fss_reference::s3_upload::{
-    NativeS3Transport, S3Clock, S3Credentials, S3Endpoint, S3Error, S3Limits,
+    NativeS3Transport, S3AddressingStyle, S3Clock, S3Credentials, S3Endpoint, S3Error, S3Limits,
+    S3ObjectLockMode, S3ObjectLockPolicy,
 };
 use fss_runtime::authority::AuthorityCx;
 use fss_runtime::grant::GrantSet;
@@ -57,12 +59,17 @@ const PRINCIPAL: &str = "principal:archive-s3-operator";
 
 pub(super) const HELP: &str = "fss-archive upload-s3-prepare | upload-s3-resume | upload-s3-abort | upload-s3-reconcile | upload-s3-verify | upload-s3-restore\n\
   Required: --source ABSOLUTE_FILE --source-sha256 sha256:HEX --source-bytes U64\n\
-            --journal ABSOLUTE_DIR --peer IP:PORT --host HOST:PORT --region NAME\n\
+            --journal ABSOLUTE_DIR --host HOST[:PORT] --region NAME\n\
             --bucket NAME --key OBJECT_KEY --credentials ABSOLUTE_FILE\n\
-            --plaintext-approval sha256:HEX --operation OPERATION_ID\n\
-            --deadline-ns I128 --max-memory-bytes U64 --max-wire-bytes U64\n\
-            --max-requests U64 --max-local-bytes U64 --max-local-operations U64\n\
+            --operation OPERATION_ID --deadline-ns I128\n\
+            --max-memory-bytes U64 --max-wire-bytes U64 --max-requests U64\n\
+            --max-local-bytes U64 --max-local-operations U64\n\
+  Plaintext route: --peer IP:PORT --plaintext-approval sha256:HEX (loopback/private only; --host accepts HOST[:PORT])\n\
+  HTTPS TLS 1.3 route: --https [--peer IP:PORT] [--port 1..65535] (--host takes bare HOST without :PORT)\n\
+            and >=1 trust anchor: --system-roots | --ca-pem ABSOLUTE_FILE | --pin-spki sha256:HEX\n\
   Optional: --part-bytes U64 (default 5 MiB, maximum 64 MiB)\n\
+            --addressing-style path|virtual-hosted (default path)\n\
+            --object-lock-mode GOVERNANCE|COMPLIANCE --object-lock-retain-until YYYY-MM-DDTHH:MM:SSZ\n\
   Resume/abort/reconcile/verify/restore additionally require: --minimum-sequence U64 --minimum-root sha256:HEX\n\
   Reconcile/verify/restore additionally require: --observation-operation OPERATION_ID\n\
                                   --observation-receipt NEW_ABSOLUTE_FILE\n\
@@ -87,17 +94,20 @@ pub(super) const HELP: &str = "fss-archive upload-s3-prepare | upload-s3-resume 
   Local write failures may leave an incomplete private output; inspect it before retrying.\n\
   Credentials file: access key, secret key, optional session token, one per LF-terminated\n\
   line. The file must be private to its owner. Credential values never enter argv/reports.\n\
-  Only explicitly approved loopback/private S3-compatible HTTP endpoints are admitted.\n\
-  This transfers one object of at most 64 MiB. It does not encrypt source bytes, publish\n\
-  an archive graph, verify replicas, or connect directly using TLS. Verify and restore prove the\n\
-  exact object's independent retrieval for this observation.\n\n\
+  Supports explicitly approved loopback/private HTTP or verified RFC 8446 TLS 1.3 HTTPS\n\
+  endpoints with optional DNS lookup and explicit trust anchors. Transfers at most 64 MiB.\n\
+  Does not encrypt source bytes, publish an archive graph, or verify replicas.\n\n\
 fss-archive verify-s3-object | restore-s3-object\n\
   Required: --object-sha256 sha256:HEX --object-bytes U64\n\
-            --peer IP:PORT --host HOST:PORT --region NAME --bucket NAME --key OBJECT_KEY\n\
-            --credentials ABSOLUTE_FILE --plaintext-approval sha256:HEX\n\
-            --operation OPERATION_ID --deadline-ns I128 --receipt NEW_ABSOLUTE_FILE\n\
+            --host HOST[:PORT] --region NAME --bucket NAME --key OBJECT_KEY\n\
+            --credentials ABSOLUTE_FILE --operation OPERATION_ID\n\
+            --deadline-ns I128 --receipt NEW_ABSOLUTE_FILE\n\
             --max-memory-bytes U64 --max-wire-bytes U64 --max-requests U64\n\
             --max-local-bytes U64 --max-local-operations U64\n\
+  Plaintext route: --peer IP:PORT --plaintext-approval sha256:HEX\n\
+  HTTPS TLS 1.3 route: --https [--peer IP:PORT] [--port 1..65535]\n\
+            and >=1 trust anchor: --system-roots | --ca-pem ABSOLUTE_FILE | --pin-spki sha256:HEX\n\
+  Optional: --addressing-style path|virtual-hosted (default path)\n\
   Reads every byte in bounded signed ranges and verifies the independently retained\n\
   full-object SHA-256 and length. A fresh read owner stores an immutable verification\n\
   receipt; no upload journal is opened or changed. Object reads require media authority.\n\
@@ -107,7 +117,7 @@ fss-archive verify-s3-object | restore-s3-object\n\
   Neither a local source nor an original upload journal is needed. Failed publication\n\
   may leave a private partial output; no existing file is overwritten or cleaned up.\n\
   This proves that one object was readable at that time, not future availability,\n\
-  replica count, encryption or archive graph closure. The local HTTP profile still applies.\n";
+  replica count, encryption or archive graph closure.\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Command {
@@ -191,14 +201,263 @@ struct ObservationOptions {
     receipt: PathBuf,
 }
 
+fn transport_profile_label(endpoint: &S3Endpoint) -> &'static str {
+    if endpoint.is_https() {
+        "verified_tls13_https_sigv4"
+    } else {
+        "approved_local_plaintext_sigv4"
+    }
+}
+
+fn parse_flag_map<'a>(
+    args: &'a [OsString],
+    allowed_value: &[&str],
+    allowed_bool: &[&str],
+) -> Result<(BTreeMap<&'a str, &'a OsStr>, BTreeSet<&'a str>)> {
+    let max_args = 1 + allowed_value.len() * 2 + allowed_bool.len();
+    if args.len() > max_args || args.iter().any(|arg| arg.as_encoded_bytes().len() > 4096) {
+        return Err(malformed(
+            "command, argument count or argument size refused",
+        ));
+    }
+    let mut values = BTreeMap::new();
+    let mut flags = BTreeSet::new();
+    let mut i = 1_usize;
+    while i < args.len() {
+        let key = args[i].to_str().ok_or(Error::Argument(
+            ERR_CLI_INVALID_UNICODE,
+            "option name must be UTF-8",
+        ))?;
+        if allowed_bool.contains(&key) {
+            if !flags.insert(key) {
+                return Err(Error::Argument(
+                    ERR_CLI_DUPLICATE_OPTION,
+                    "duplicate option",
+                ));
+            }
+            i += 1;
+            continue;
+        }
+        if !allowed_value.contains(&key) {
+            return Err(Error::Argument(ERR_CLI_UNKNOWN_OPTION, "unknown option"));
+        }
+        if values.contains_key(key) {
+            return Err(Error::Argument(
+                ERR_CLI_DUPLICATE_OPTION,
+                "duplicate option",
+            ));
+        }
+        let value = args
+            .get(i + 1)
+            .filter(|value| {
+                !value.is_empty() && !value.to_str().is_some_and(|value| value.starts_with("--"))
+            })
+            .ok_or(Error::Argument(
+                ERR_CLI_MISSING_VALUE,
+                "missing option value",
+            ))?;
+        values.insert(key, value.as_os_str());
+        i += 2;
+    }
+    Ok((values, flags))
+}
+
+fn parse_abs_path(raw: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(raw);
+    if !path.is_absolute()
+        || raw.chars().any(char::is_control)
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+    {
+        return Err(malformed("absolute normalized path required"));
+    }
+    Ok(path)
+}
+
+fn parse_sha256_digest(raw: &str) -> Result<ContentDigest> {
+    let value =
+        ContentDigest::parse(raw).map_err(|_| malformed("nonzero SHA-256 digest required"))?;
+    if value.algorithm() != DigestAlgorithm::Sha256
+        || value.is_laboratory()
+        || value.bytes() == [0; 32]
+    {
+        return Err(malformed("nonzero canonical SHA-256 digest required"));
+    }
+    Ok(value)
+}
+
+fn parse_s3_endpoint<'a>(
+    values: &BTreeMap<&str, &'a OsStr>,
+    flags: &BTreeSet<&str>,
+    allow_object_lock: bool,
+    require_future_lock: bool,
+) -> Result<(S3Endpoint, Option<PathBuf>)> {
+    let text = |key: &str| -> Result<&'a str> {
+        (*values.get(key).ok_or(Error::Argument(
+            ERR_CLI_MISSING_VALUE,
+            "required option missing",
+        ))?)
+        .to_str()
+        .ok_or(Error::Argument(
+            ERR_CLI_INVALID_UNICODE,
+            "option value must be UTF-8",
+        ))
+    };
+    let opt_text = |key: &str| -> Result<Option<&'a str>> {
+        values
+            .get(key)
+            .map(|raw| {
+                (*raw).to_str().ok_or(Error::Argument(
+                    ERR_CLI_INVALID_UNICODE,
+                    "option value must be UTF-8",
+                ))
+            })
+            .transpose()
+    };
+
+    let host = text("--host")?;
+    let region = text("--region")?;
+    let bucket = text("--bucket")?;
+    let key = text("--key")?;
+    let use_https = flags.contains("--https")
+        || flags.contains("--system-roots")
+        || values.contains_key("--ca-pem")
+        || values.contains_key("--pin-spki");
+    let explicit_port = opt_text("--port")?
+        .map(|raw| {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(malformed("--port must be an integer in 1..=65535"));
+            }
+            let p = raw
+                .parse::<u16>()
+                .map_err(|_| malformed("--port must be in 1..=65535"))?;
+            if p == 0 {
+                return Err(malformed("--port must be nonzero"));
+            }
+            Ok(p)
+        })
+        .transpose()?;
+    let pinned_peer = opt_text("--peer")?
+        .map(|raw| {
+            raw.parse::<SocketAddr>()
+                .map_err(|_| malformed("pinned IP address and port required"))
+        })
+        .transpose()?;
+
+    let mut ca_pem_path = None;
+    let mut endpoint = if use_https {
+        if values.contains_key("--plaintext-approval") {
+            return Err(malformed(
+                "--plaintext-approval cannot be combined with --https",
+            ));
+        }
+        let port = match (pinned_peer, explicit_port) {
+            (Some(peer), Some(p)) if peer.port() != p => {
+                return Err(malformed("--port conflicts with --peer port"));
+            }
+            (Some(peer), _) => peer.port(),
+            (None, Some(p)) => p,
+            (None, None) => 443,
+        };
+        if let Some(raw_ca) = opt_text("--ca-pem")? {
+            ca_pem_path = Some(parse_abs_path(raw_ca)?);
+        }
+        let pin_spki = opt_text("--pin-spki")?.map(parse_sha256_digest).transpose()?;
+        let trust = load_tls_trust_policy_inputs(
+            flags.contains("--system-roots"),
+            ca_pem_path.as_deref(),
+            pin_spki,
+        )
+        .map_err(|(_, _, exit)| {
+            if exit == ExitIdentity::MISSING_VALUE {
+                Error::Argument(
+                    ERR_CLI_MISSING_VALUE,
+                    "--https requires at least one trust anchor (--system-roots, --ca-pem, or --pin-spki)",
+                )
+            } else if exit == ExitIdentity::RUNTIME_FAILURE {
+                Error::Runtime("OS system root CA bundle could not be loaded")
+            } else {
+                malformed("invalid TLS trust anchor configuration")
+            }
+        })?;
+        S3Endpoint::new_https(pinned_peer, host, port, region, bucket, key, trust)
+            .map_err(|_| malformed("HTTPS S3 endpoint configuration refused"))?
+    } else {
+        if explicit_port.is_some() {
+            return Err(malformed("--port requires --https"));
+        }
+        let peer = pinned_peer.ok_or(Error::Argument(
+            ERR_CLI_MISSING_VALUE,
+            "required option missing",
+        ))?;
+        let approval = parse_sha256_digest(text("--plaintext-approval")?)?;
+        S3Endpoint::new(peer, host, region, bucket, key, approval)
+            .map_err(|_| malformed("local S3 endpoint or explicit plaintext approval refused"))?
+    };
+
+    if let Some(raw_style) = opt_text("--addressing-style")? {
+        let style = S3AddressingStyle::parse(raw_style)
+            .map_err(|_| malformed("invalid --addressing-style (expected path or virtual-hosted)"))?;
+        endpoint = endpoint
+            .with_addressing_style(style)
+            .map_err(|_| malformed("endpoint or bucket incompatible with --addressing-style"))?;
+    }
+
+    if allow_object_lock {
+        match (
+            opt_text("--object-lock-mode")?,
+            opt_text("--object-lock-retain-until")?,
+        ) {
+            (None, None) => {}
+            (Some(raw_mode), Some(raw_until)) => {
+                let mode = S3ObjectLockMode::parse(raw_mode).map_err(|_| {
+                    malformed("invalid --object-lock-mode (expected GOVERNANCE or COMPLIANCE)")
+                })?;
+                let lock = S3ObjectLockPolicy::new(mode, raw_until).map_err(|_| {
+                    malformed(
+                        "invalid --object-lock-retain-until (expected YYYY-MM-DDTHH:MM:SSZ)",
+                    )
+                })?;
+                if require_future_lock {
+                    let now = wall_now()?;
+                    lock.ensure_in_future(now).map_err(|_| {
+                        malformed("--object-lock-retain-until must be strictly in the future")
+                    })?;
+                }
+                endpoint = endpoint
+                    .with_object_lock(lock)
+                    .map_err(|_| malformed("S3 Object Lock policy refused"))?;
+            }
+            _ => {
+                return Err(Error::Argument(
+                    ERR_CLI_MISSING_VALUE,
+                    "--object-lock-mode and --object-lock-retain-until must be supplied together",
+                ));
+            }
+        }
+    }
+
+    Ok((endpoint, ca_pem_path))
+}
+
 fn parse(args: &[OsString]) -> Result<Options> {
-    const ALLOWED: [&str; 26] = [
+    const ALLOWED_VALUE: [&str; 32] = [
         "--source",
         "--source-sha256",
         "--source-bytes",
         "--journal",
         "--peer",
         "--host",
+        "--port",
+        "--ca-pem",
+        "--pin-spki",
+        "--addressing-style",
+        "--object-lock-mode",
+        "--object-lock-retain-until",
         "--region",
         "--bucket",
         "--key",
@@ -220,10 +479,8 @@ fn parse(args: &[OsString]) -> Result<Options> {
         "--completion-observation-sha256",
         "--output",
     ];
-    if !handles(args)
-        || args.len() > 1 + ALLOWED.len() * 2
-        || args.iter().any(|arg| arg.as_encoded_bytes().len() > 4096)
-    {
+    const ALLOWED_BOOL: [&str; 2] = ["--https", "--system-roots"];
+    if !handles(args) {
         return Err(malformed(
             "command, argument count or argument size refused",
         ));
@@ -237,32 +494,7 @@ fn parse(args: &[OsString]) -> Result<Options> {
         Some("upload-s3-restore") => Command::Restore,
         _ => return Err(malformed("unknown S3 upload command")),
     };
-    let mut values = BTreeMap::new();
-    for pair in args[1..].chunks(2) {
-        let key = pair[0].to_str().ok_or(Error::Argument(
-            ERR_CLI_INVALID_UNICODE,
-            "option name must be UTF-8",
-        ))?;
-        if !ALLOWED.contains(&key) {
-            return Err(Error::Argument(ERR_CLI_UNKNOWN_OPTION, "unknown option"));
-        }
-        if values.contains_key(key) {
-            return Err(Error::Argument(
-                ERR_CLI_DUPLICATE_OPTION,
-                "duplicate option",
-            ));
-        }
-        let value = pair
-            .get(1)
-            .filter(|value| {
-                !value.is_empty() && !value.to_str().is_some_and(|value| value.starts_with("--"))
-            })
-            .ok_or(Error::Argument(
-                ERR_CLI_MISSING_VALUE,
-                "missing option value",
-            ))?;
-        values.insert(key, value.as_os_str());
-    }
+    let (values, flags) = parse_flag_map(args, &ALLOWED_VALUE, &ALLOWED_BOOL)?;
     let text = |key: &str| -> Result<&str> {
         values
             .get(key)
@@ -289,33 +521,8 @@ fn parse(args: &[OsString]) -> Result<Options> {
         }
         Ok(value)
     };
-    let digest = |key: &str| -> Result<ContentDigest> {
-        let value = ContentDigest::parse(text(key)?)
-            .map_err(|_| malformed("nonzero SHA-256 digest required"))?;
-        if value.algorithm() != DigestAlgorithm::Sha256
-            || value.is_laboratory()
-            || value.bytes() == [0; 32]
-        {
-            return Err(malformed("nonzero canonical SHA-256 digest required"));
-        }
-        Ok(value)
-    };
-    let path = |key: &str| -> Result<PathBuf> {
-        let value = text(key)?;
-        let path = PathBuf::from(value);
-        if !path.is_absolute()
-            || value.chars().any(char::is_control)
-            || path.components().any(|part| {
-                matches!(
-                    part,
-                    std::path::Component::CurDir | std::path::Component::ParentDir
-                )
-            })
-        {
-            return Err(malformed("absolute normalized path required"));
-        }
-        Ok(path)
-    };
+    let digest = |key: &str| -> Result<ContentDigest> { parse_sha256_digest(text(key)?) };
+    let path = |key: &str| -> Result<PathBuf> { parse_abs_path(text(key)?) };
     let raw_deadline = text("--deadline-ns")?;
     if raw_deadline.is_empty() || !raw_deadline.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(malformed("positive decimal deadline required"));
@@ -343,17 +550,8 @@ fn parse(args: &[OsString]) -> Result<Options> {
             ));
         }
     };
-    let endpoint = S3Endpoint::new(
-        text("--peer")?
-            .parse::<SocketAddr>()
-            .map_err(|_| malformed("pinned IP address and port required"))?,
-        text("--host")?,
-        text("--region")?,
-        text("--bucket")?,
-        text("--key")?,
-        digest("--plaintext-approval")?,
-    )
-    .map_err(|_| malformed("local S3 endpoint or explicit plaintext approval refused"))?;
+    let (endpoint, ca_pem_path) =
+        parse_s3_endpoint(&values, &flags, true, command == Command::Prepare)?;
     let source = path("--source")?;
     let credentials = path("--credentials")?;
     let journal = path("--journal")?;
@@ -365,6 +563,15 @@ fn parse(args: &[OsString]) -> Result<Options> {
     {
         return Err(malformed(
             "source, credentials and journal must have separate paths",
+        ));
+    }
+    if let Some(ca_pem) = &ca_pem_path
+        && [&source, &credentials, &journal]
+            .iter()
+            .any(|other| ca_pem.starts_with(other) || other.starts_with(ca_pem))
+    {
+        return Err(malformed(
+            "--ca-pem must be separate from source, credentials and journal",
         ));
     }
     let operation = OperationId::parse(text("--operation")?)
@@ -382,7 +589,8 @@ fn parse(args: &[OsString]) -> Result<Options> {
         }
         let receipt = path("--observation-receipt")?;
         if [&source, &credentials, &journal]
-            .iter()
+            .into_iter()
+            .chain(ca_pem_path.iter())
             .any(|other| receipt.starts_with(other) || other.starts_with(&receipt))
         {
             return Err(malformed("observation receipt must have a separate path"));
@@ -435,6 +643,7 @@ fn parse(args: &[OsString]) -> Result<Options> {
         let output = path("--output")?;
         if [&source, &credentials, &journal]
             .into_iter()
+            .chain(ca_pem_path.iter())
             .chain(observation.iter().map(|value| &value.receipt))
             .chain(completion_observation.iter().map(|value| &value.path))
             .any(|other| output.starts_with(other) || other.starts_with(&output))
@@ -788,7 +997,7 @@ impl Report {
             ("next_action", string(next)),
             (
                 "transport_profile",
-                string("approved_local_plaintext_sigv4"),
+                string(transport_profile_label(&options.endpoint)),
             ),
             ("independent_retrievability_verified", "false".into()),
             ("graph_closure_verified", "false".into()),

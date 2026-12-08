@@ -167,7 +167,8 @@ pub(super) fn request_head(
     maximum: usize,
 ) -> Result<Zeroizing<Vec<u8>>, S3Error> {
     let timestamp = date(now)?;
-    let path = format!("/{}/{}", endpoint.bucket, encode(&endpoint.key, true));
+    let encoded_key = encode(&endpoint.key, true);
+    let path = endpoint.request_path(&encoded_key);
     let mut headers = Headers(BTreeMap::new());
     headers.0.insert("host", endpoint.host.clone());
     headers.0.insert("x-amz-date", timestamp.clone());

@@ -27,7 +27,7 @@ mod upload;
 mod work;
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).take(66).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(96).collect();
     if mirror_sealed::handles(&args) {
         return mirror_sealed::dispatch(&args);
     }

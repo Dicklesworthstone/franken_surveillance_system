@@ -7,6 +7,10 @@ use fss_core::{
     ContractError,
 };
 
+/// Maximum finding labels admitted per visual screen snapshot (`conservative-optical-v1`
+/// can report up to 7 co-occurring findings).
+const MAX_VISUAL_SCREEN_FINDINGS: u32 = 7;
+
 /// Last published camera assessment. Acquisition and visual screening are independent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CameraHealthSnapshot {
@@ -107,7 +111,7 @@ impl CanonicalDecode for CameraHealthSnapshot {
             }
             let consecutive_clear_frames = d.u8()?;
             let count = d.u32()?;
-            if count > 4 {
+            if count > MAX_VISUAL_SCREEN_FINDINGS {
                 return Err(ContractError::InvalidIdentifier);
             }
             let findings = (0..count)
@@ -134,5 +138,43 @@ impl CanonicalDecode for CameraHealthSnapshot {
             transport_state,
             screen,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_with_findings(count: usize) -> CameraHealthSnapshot {
+        CameraHealthSnapshot {
+            camera_id: "cam-1".to_owned(),
+            assessed_at_ns: 1_700_000_000_000_000_000,
+            head_commit_sequence: 42,
+            stream_generation: 1,
+            transport_state: "streaming".to_owned(),
+            screen: Some(VisualScreenSnapshot {
+                policy: "conservative-optical-v1".to_owned(),
+                state: "held".to_owned(),
+                consecutive_clear_frames: 0,
+                findings: (0..count).map(|i| format!("finding_{i}")).collect(),
+                refusal: None,
+                observation_digest: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn camera_health_findings_cap_allows_seven_and_rejects_eight() {
+        let ok = snapshot_with_findings(7);
+        let bytes = ok.canonical_bytes();
+        let decoded = CameraHealthSnapshot::from_canonical_bytes(&bytes);
+        assert_eq!(decoded, Ok(ok));
+
+        let too_many = snapshot_with_findings(8);
+        let bytes = too_many.canonical_bytes();
+        assert_eq!(
+            CameraHealthSnapshot::from_canonical_bytes(&bytes),
+            Err(ContractError::InvalidIdentifier)
+        );
     }
 }

@@ -34,11 +34,15 @@ struct VerifyOptions {
 }
 
 fn parse(args: &[OsString]) -> Result<VerifyOptions> {
-    const ALLOWED: [&str; 18] = [
+    const ALLOWED_VALUE: [&str; 22] = [
         "--object-sha256",
         "--object-bytes",
         "--peer",
         "--host",
+        "--port",
+        "--ca-pem",
+        "--pin-spki",
+        "--addressing-style",
         "--region",
         "--bucket",
         "--key",
@@ -54,41 +58,11 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
         "--receipt",
         "--output",
     ];
-    if !handles(args)
-        || args.len() > 1 + ALLOWED.len() * 2
-        || args.iter().any(|arg| arg.as_encoded_bytes().len() > 4096)
-    {
+    const ALLOWED_BOOL: [&str; 2] = ["--https", "--system-roots"];
+    if !handles(args) {
         return Err(malformed("verification command or argument bound refused"));
     }
-    let mut values = BTreeMap::new();
-    for pair in args[1..].chunks(2) {
-        let key = pair[0].to_str().ok_or(Error::Argument(
-            ERR_CLI_INVALID_UNICODE,
-            "option name must be UTF-8",
-        ))?;
-        if !ALLOWED.contains(&key) {
-            return Err(Error::Argument(
-                ERR_CLI_UNKNOWN_OPTION,
-                "unknown verification option",
-            ));
-        }
-        if values.contains_key(key) {
-            return Err(Error::Argument(
-                ERR_CLI_DUPLICATE_OPTION,
-                "duplicate verification option",
-            ));
-        }
-        let value = pair
-            .get(1)
-            .filter(|value| {
-                !value.is_empty() && !value.to_str().is_some_and(|value| value.starts_with("--"))
-            })
-            .ok_or(Error::Argument(
-                ERR_CLI_MISSING_VALUE,
-                "missing option value",
-            ))?;
-        values.insert(key, value.as_os_str());
-    }
+    let (values, flags) = parse_flag_map(args, &ALLOWED_VALUE, &ALLOWED_BOOL)?;
     let text = |key: &str| -> Result<&str> {
         values
             .get(key)
@@ -115,33 +89,8 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
         }
         Ok(value)
     };
-    let digest = |key: &str| -> Result<ContentDigest> {
-        let value = ContentDigest::parse(text(key)?)
-            .map_err(|_| malformed("canonical SHA-256 digest required"))?;
-        if value.algorithm() != DigestAlgorithm::Sha256
-            || value.is_laboratory()
-            || value.bytes() == [0; 32]
-        {
-            return Err(malformed("nonzero canonical SHA-256 digest required"));
-        }
-        Ok(value)
-    };
-    let path = |key: &str| -> Result<PathBuf> {
-        let raw = text(key)?;
-        let value = PathBuf::from(raw);
-        if !value.is_absolute()
-            || raw.chars().any(char::is_control)
-            || value.components().any(|part| {
-                matches!(
-                    part,
-                    std::path::Component::CurDir | std::path::Component::ParentDir
-                )
-            })
-        {
-            return Err(malformed("absolute normalized path required"));
-        }
-        Ok(value)
-    };
+    let digest = |key: &str| -> Result<ContentDigest> { parse_sha256_digest(text(key)?) };
+    let path = |key: &str| -> Result<PathBuf> { parse_abs_path(text(key)?) };
     let raw_deadline = text("--deadline-ns")?;
     if raw_deadline.is_empty() || !raw_deadline.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(malformed("positive decimal deadline required"));
@@ -154,26 +103,26 @@ fn parse(args: &[OsString]) -> Result<VerifyOptions> {
     if deadline.0 == 0 {
         return Err(malformed("positive deadline required"));
     }
-    let endpoint = S3Endpoint::new(
-        text("--peer")?
-            .parse::<SocketAddr>()
-            .map_err(|_| malformed("pinned IP address and port required"))?,
-        text("--host")?,
-        text("--region")?,
-        text("--bucket")?,
-        text("--key")?,
-        digest("--plaintext-approval")?,
-    )
-    .map_err(|_| malformed("local endpoint or explicit plaintext approval refused"))?;
+    let (endpoint, ca_pem_path) = parse_s3_endpoint(&values, &flags, false, false)?;
     let credentials = path("--credentials")?;
     let receipt = path("--receipt")?;
     if receipt.starts_with(&credentials) || credentials.starts_with(&receipt) {
         return Err(malformed("receipt and credential paths must be separate"));
     }
+    if let Some(ca_pem) = &ca_pem_path
+        && [&credentials, &receipt]
+            .iter()
+            .any(|other| ca_pem.starts_with(other) || other.starts_with(ca_pem))
+    {
+        return Err(malformed(
+            "--ca-pem must be separate from credentials and receipt",
+        ));
+    }
     let restore_output = if args[0] == OsStr::new("restore-s3-object") {
         let output = path("--output")?;
         if [&credentials, &receipt]
             .into_iter()
+            .chain(ca_pem_path.iter())
             .any(|other| output.starts_with(other) || other.starts_with(&output))
         {
             return Err(malformed(
@@ -592,7 +541,7 @@ fn render(
         ("next_action", string(next)),
         (
             "transport_profile",
-            string("approved_local_plaintext_sigv4"),
+            string(transport_profile_label(&options.endpoint)),
         ),
         ("graph_closure_verified", "false".into()),
         ("client_side_encryption_performed", "false".into()),

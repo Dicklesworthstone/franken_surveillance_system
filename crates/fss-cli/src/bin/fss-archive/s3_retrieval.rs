@@ -399,7 +399,7 @@ fn render(
         ("next_action", string(next)),
         (
             "transport_profile",
-            string("approved_local_plaintext_sigv4"),
+            string(transport_profile_label(&options.endpoint)),
         ),
         ("independent_retrievability_verified", verified.to_string()),
         ("graph_closure_verified", "false".into()),

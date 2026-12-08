@@ -1181,4 +1181,710 @@ mod durable {
             std::io::ErrorKind::WouldBlock
         );
     }
+
+    fn bind_localhost_listener() -> TcpListener {
+        use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+        let ip = ("localhost", 0)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut it| it.find(|addr| addr.ip().is_loopback()))
+            .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |addr| addr.ip());
+        TcpListener::bind(SocketAddr::new(ip, 0)).unwrap()
+    }
+
+    fn property_with_budget(
+        resource: &str,
+        budget: BudgetVector,
+    ) -> (AuthorityCx, AuthorityCx, RegionTree) {
+        let (mut root, mut tree) = AuthorityCx::root(
+            spec(budget),
+            RegionId::new("region:s3-tls-process").unwrap(),
+            RegionKind::Process,
+            budget,
+            NOW,
+        )
+        .unwrap();
+        let mut parent = root
+            .scope_down(
+                &mut tree,
+                RegionId::new("region:s3-tls-property").unwrap(),
+                RegionKind::Property,
+                budget,
+                spec(budget),
+                NOW,
+            )
+            .unwrap();
+        let mut grants = GrantSet::empty();
+        for grant in [
+            RuntimeGrant::ObjectStage,
+            RuntimeGrant::ObjectPublish,
+            RuntimeGrant::AdapterNet,
+            RuntimeGrant::AdapterAuth,
+        ] {
+            grants = grants.with_scope(grant, [resource.to_owned()].into_iter().collect());
+        }
+        parent.narrow_grants(grants).unwrap();
+        (root, parent, tree)
+    }
+
+    fn read_tls_request(
+        tls: &mut fss_reference::notify::tls13::Tls13Stream<TcpStream>,
+    ) -> (String, Vec<u8>) {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let head_end = loop {
+            let n = tls.read_application_data(&mut chunk).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+            assert!(bytes.len() <= 32 * 1024);
+            if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8(bytes[..head_end].to_vec()).unwrap();
+        let length: usize = head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        while bytes.len() - head_end < length {
+            let n = tls.read_application_data(&mut chunk).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        (head, bytes[head_end..head_end + length].to_vec())
+    }
+
+    fn write_tls_reply(
+        tls: &mut fss_reference::notify::tls13::Tls13Stream<TcpStream>,
+        code: u16,
+        headers: &str,
+        body: &str,
+    ) {
+        let head = format!(
+            "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+            body.len()
+        );
+        tls.write_application_data(head.as_bytes()).unwrap();
+        if !body.is_empty() {
+            tls.write_application_data(body.as_bytes()).unwrap();
+        }
+        let _ = tls.close_notify();
+    }
+
+    #[test]
+    fn object_lock_binds_digest_recovery_head_reconcile_and_resumes_over_tls13_dns() {
+        use fss_reference::notify::ed25519::Ed25519SigningKey;
+        use fss_reference::notify::tls13::Tls13Stream;
+        use fss_reference::notify::x509::{
+            CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der,
+        };
+        use fss_reference::s3_upload::{S3ObjectLockMode, S3ObjectLockPolicy};
+        use fss_vault::OsEntropy;
+
+        let now_s = i64::try_from(NOW.0 / 1_000_000_000).unwrap();
+        let ca_sk = Ed25519SigningKey::from_seed([0x21_u8; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0x22_u8; 32]);
+        let ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 1,
+                issuer_cn: "FSS S3 Contract CA",
+                subject_cn: "FSS S3 Contract CA",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let leaf_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 2,
+                issuer_cn: "FSS S3 Contract CA",
+                subject_cn: "localhost",
+                san_dns: &["localhost"],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+
+        let listener = bind_localhost_listener();
+        let port = listener.local_addr().unwrap().port();
+        let trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der.clone()]);
+        let dup_trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der.clone(), ca_der]);
+
+        let base_ep =
+            S3Endpoint::new_https(None, "localhost", port, "us-east-1", "archive", KEY, trust)
+                .unwrap();
+        let dup_ep = S3Endpoint::new_https(
+            None,
+            "LOCALHOST",
+            port,
+            "us-east-1",
+            "archive",
+            KEY,
+            dup_trust,
+        )
+        .unwrap();
+        assert_eq!(base_ep.digest(), dup_ep.digest());
+
+        let lock =
+            S3ObjectLockPolicy::new(S3ObjectLockMode::Compliance, "2030-06-01T00:00:00Z").unwrap();
+        let alt_lock =
+            S3ObjectLockPolicy::new(S3ObjectLockMode::Governance, "2030-06-01T00:00:00Z").unwrap();
+        let locked_ep = base_ep.clone().with_object_lock(lock.clone()).unwrap();
+        assert_ne!(base_ep.digest(), locked_ep.digest());
+        assert_eq!(locked_ep.object_lock(), Some(&lock));
+        // Replacing an already-bound distinct lock policy must fail closed.
+        assert_eq!(
+            locked_ep.clone().with_object_lock(alt_lock.clone()).unwrap_err(),
+            S3Error::Configuration
+        );
+        // Conflicting NativeS3Transport::with_object_lock must fail closed.
+        assert_eq!(
+            NativeS3Transport::new(locked_ep.clone(), credentials(), S3Limits::default(), Clock)
+                .unwrap()
+                .with_object_lock(alt_lock.clone())
+                .unwrap_err(),
+            S3Error::Binding
+        );
+
+        // Past retention timestamp relative to NOW (2013-05-24) fails closed before any I/O.
+        let past_lock =
+            S3ObjectLockPolicy::new(S3ObjectLockMode::Compliance, "2013-05-23T23:59:59Z").unwrap();
+        let past_ep = base_ep.clone().with_object_lock(past_lock).unwrap();
+        let past_res = past_ep.resource().to_owned();
+        let (_pr, mut pp, mut pt) = property(&past_res);
+        let mut past_transport =
+            NativeS3Transport::new(past_ep, credentials(), S3Limits::default(), Clock).unwrap();
+        let mut past_upload = StagedUpload::stage(
+            &mut pp,
+            &mut pt,
+            &mut past_transport,
+            spec(allowance()).operation_id,
+            3,
+            ChunkPolicy {
+                part_size: MIN_PART_SIZE,
+            },
+            ContentDigest::sha256(b"abc"),
+            spec(allowance()),
+            &past_res,
+            NOW,
+        )
+        .unwrap();
+        assert!(past_upload.start(&pt, NOW).is_err());
+
+        let mut budget = allowance();
+        budget.bytes *= 2;
+        budget.network_bytes *= 2;
+        budget.storage_operations += 6;
+        let resource = locked_ep.resource().to_owned();
+        let directory = Directory::new();
+
+        std::thread::scope(|scope| {
+            let server_leaf = leaf_der.clone();
+            let server_sk = leaf_sk;
+            let server = scope.spawn(move || {
+                // 1. InitiateMultipartUpload over TLS 1.3 + DNS localhost with signed Object Lock.
+                let tcp = accept(&listener);
+                let mut entropy = OsEntropy::new();
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_leaf),
+                    &server_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, body) = read_tls_request(&mut tls);
+                assert!(head.starts_with(&format!("POST {TARGET}?uploads= HTTP/1.1\r\n")));
+                assert!(body.is_empty());
+                assert!(head.contains("x-amz-object-lock-mode: COMPLIANCE\r\n"));
+                assert!(head.contains("x-amz-object-lock-retain-until-date: 2030-06-01T00:00:00Z\r\n"));
+                assert!(
+                    request_value(&head, "authorization")
+                        .contains("x-amz-object-lock-mode;x-amz-object-lock-retain-until-date")
+                );
+                let meta: Vec<String> = [
+                    "x-amz-meta-fss-intent",
+                    "x-amz-meta-fss-plan",
+                    "x-amz-meta-fss-root",
+                    "x-amz-meta-fss-origin",
+                ]
+                .into_iter()
+                .map(|name| request_value(&head, name).to_owned())
+                .collect();
+                write_tls_reply(
+                    &mut tls,
+                    200,
+                    "",
+                    &format!(
+                        "<InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>archive</Bucket><Key>{KEY}</Key><UploadId>tls-lock-up-1</UploadId></InitiateMultipartUploadResult>"
+                    ),
+                );
+                drop(tls);
+
+                // 2. UploadPart 1.
+                let tcp = accept(&listener);
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_leaf),
+                    &server_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, body) = read_tls_request(&mut tls);
+                assert!(head.starts_with(&format!(
+                    "PUT {TARGET}?partNumber=1&uploadId=tls-lock-up-1 HTTP/1.1\r\n"
+                )));
+                assert_eq!(body, b"abc");
+                write_tls_reply(
+                    &mut tls,
+                    200,
+                    &format!("ETag: \"tls-part-1\"\r\nx-amz-checksum-sha256: {CHECKSUM}\r\n"),
+                    "",
+                );
+                drop(tls);
+
+                // 3. CompleteMultipartUpload -> drop connection to force Uncertain(Complete).
+                let tcp = accept(&listener);
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_leaf),
+                    &server_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, _) = read_tls_request(&mut tls);
+                assert!(head.starts_with(&format!(
+                    "POST {TARGET}?uploadId=tls-lock-up-1 HTTP/1.1\r\n"
+                )));
+                drop(tls);
+
+                // 4. HEAD #1: wrong Object Lock mode -> reconcile MUST keep Unknown/Uncertain.
+                let tcp = accept(&listener);
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_leaf),
+                    &server_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, body) = read_tls_request(&mut tls);
+                assert!(head.starts_with(&format!("HEAD {TARGET} HTTP/1.1\r\n")));
+                assert!(body.is_empty());
+                let bad_head = format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Length: 3\r\n\
+                     ETag: \"tls-whole-1\"\r\n\
+                     x-amz-meta-fss-intent: {}\r\n\
+                     x-amz-meta-fss-plan: {}\r\n\
+                     x-amz-meta-fss-root: {}\r\n\
+                     x-amz-meta-fss-origin: {}\r\n\
+                     x-amz-checksum-sha256: {COMPOSITE}\r\n\
+                     x-amz-checksum-type: COMPOSITE\r\n\
+                     x-amz-object-lock-mode: GOVERNANCE\r\n\
+                     x-amz-object-lock-retain-until-date: 2030-06-01T00:00:00Z\r\n\
+                     Connection: close\r\n\r\n",
+                    meta[0], meta[1], meta[2], meta[3]
+                );
+                tls.write_application_data(bad_head.as_bytes()).unwrap();
+                let _ = tls.close_notify();
+                drop(tls);
+
+                // 5. HEAD #2: exact Object Lock headers -> reconcile proves Completed.
+                let tcp = accept(&listener);
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&server_leaf),
+                    &server_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, body) = read_tls_request(&mut tls);
+                assert!(head.starts_with(&format!("HEAD {TARGET} HTTP/1.1\r\n")));
+                assert!(body.is_empty());
+                let ok_head = format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Length: 3\r\n\
+                     ETag: \"tls-whole-1\"\r\n\
+                     x-amz-meta-fss-intent: {}\r\n\
+                     x-amz-meta-fss-plan: {}\r\n\
+                     x-amz-meta-fss-root: {}\r\n\
+                     x-amz-meta-fss-origin: {}\r\n\
+                     x-amz-checksum-sha256: {COMPOSITE}\r\n\
+                     x-amz-checksum-type: COMPOSITE\r\n\
+                     x-amz-object-lock-mode: COMPLIANCE\r\n\
+                     x-amz-object-lock-retain-until-date: 2030-06-01T00:00:00Z\r\n\
+                     Connection: close\r\n\r\n",
+                    meta[0], meta[1], meta[2], meta[3]
+                );
+                tls.write_application_data(ok_head.as_bytes()).unwrap();
+                let _ = tls.close_notify();
+            });
+
+            // Phase A: start + upload part 0 over TLS 1.3 DNS, then interrupt (drop live handles).
+            let (minimum, expected) = {
+                let mut journal =
+                    FileUploadJournal::create(&directory.0, limits(), Arc::new(HostSpoolIo))
+                        .unwrap();
+                let (_root, mut parent, mut tree) = property_with_budget(&resource, budget);
+                let mut transport = NativeS3Transport::new(
+                    locked_ep.clone(),
+                    credentials(),
+                    S3Limits::default(),
+                    Clock,
+                )
+                .unwrap();
+                let mut upload = StagedUpload::stage(
+                    &mut parent,
+                    &mut tree,
+                    &mut transport,
+                    spec(budget).operation_id,
+                    3,
+                    ChunkPolicy {
+                        part_size: MIN_PART_SIZE,
+                    },
+                    ContentDigest::sha256(b"abc"),
+                    spec(budget),
+                    &resource,
+                    NOW,
+                )
+                .unwrap();
+                let minimum = upload.attach_journal(&tree, NOW, &mut journal).unwrap();
+                let expected = upload.intent().clone();
+                upload.start(&tree, NOW).unwrap();
+                upload.upload_part(&tree, NOW, 0, b"abc").unwrap();
+                (minimum, expected)
+            };
+
+            // Phase B: cold reopen rejects missing or downgraded Object Lock policy!
+            let pin_after_complete = {
+                let mut journal =
+                    FileUploadJournal::open(&directory.0, limits(), Arc::new(HostSpoolIo), minimum)
+                        .unwrap();
+                let recovery = MultipartRecovery::read(&journal, minimum).unwrap();
+                assert_eq!(recovery.phase(), MultipartPhase::Uploading);
+                assert_eq!(
+                    NativeS3Transport::from_recovery(
+                        base_ep.clone(),
+                        credentials(),
+                        S3Limits::default(),
+                        Clock,
+                        &recovery,
+                    )
+                    .unwrap_err(),
+                    S3Error::Binding
+                );
+                let downgraded = base_ep.clone().with_object_lock(alt_lock).unwrap();
+                assert_eq!(
+                    NativeS3Transport::from_recovery(
+                        downgraded,
+                        credentials(),
+                        S3Limits::default(),
+                        Clock,
+                        &recovery,
+                    )
+                    .unwrap_err(),
+                    S3Error::Binding
+                );
+                let mut transport = NativeS3Transport::from_recovery(
+                    locked_ep.clone(),
+                    credentials(),
+                    S3Limits::default(),
+                    Clock,
+                    &recovery,
+                )
+                .unwrap();
+                let child_spec = spec(recovery.remaining_budget());
+                let (_root, mut parent, mut tree) =
+                    property_with_budget(&resource, recovery.remaining_budget());
+                let mut upload = StagedUpload::recover(
+                    &mut parent,
+                    &mut tree,
+                    &mut transport,
+                    &mut journal,
+                    recovery,
+                    &expected,
+                    child_spec,
+                    NOW,
+                )
+                .unwrap();
+                assert!(upload.finish(&mut tree, NOW).is_err());
+                assert_eq!(
+                    upload.phase(),
+                    MultipartPhase::Uncertain(TransportOperation::Complete)
+                );
+                upload.journal_pin().unwrap()
+            };
+
+            // Phase C: HEAD #1 has wrong mode (GOVERNANCE != COMPLIANCE) -> stays Uncertain.
+            let pin_after_head1 = {
+                let mut journal = FileUploadJournal::open(
+                    &directory.0,
+                    limits(),
+                    Arc::new(HostSpoolIo),
+                    pin_after_complete,
+                )
+                .unwrap();
+                let recovery = MultipartRecovery::read(&journal, pin_after_complete).unwrap();
+                let mut transport = NativeS3Transport::from_recovery(
+                    locked_ep.clone(),
+                    credentials(),
+                    S3Limits::default(),
+                    Clock,
+                    &recovery,
+                )
+                .unwrap();
+                let child_spec = spec(recovery.remaining_budget());
+                let (_root, mut parent, mut tree) =
+                    property_with_budget(&resource, recovery.remaining_budget());
+                let mut upload = StagedUpload::recover(
+                    &mut parent,
+                    &mut tree,
+                    &mut transport,
+                    &mut journal,
+                    recovery,
+                    &expected,
+                    child_spec,
+                    NOW,
+                )
+                .unwrap();
+                assert_eq!(
+                    upload.reconcile(&mut tree, NOW).unwrap(),
+                    MultipartPhase::Uncertain(TransportOperation::Complete)
+                );
+                upload.journal_pin().unwrap()
+            };
+
+            // Phase D: HEAD #2 matches exact COMPLIANCE + retain-until -> transitions to Completed.
+            {
+                let mut journal = FileUploadJournal::open(
+                    &directory.0,
+                    limits(),
+                    Arc::new(HostSpoolIo),
+                    pin_after_head1,
+                )
+                .unwrap();
+                let recovery = MultipartRecovery::read(&journal, pin_after_head1).unwrap();
+                let mut transport = NativeS3Transport::from_recovery(
+                    locked_ep,
+                    credentials(),
+                    S3Limits::default(),
+                    Clock,
+                    &recovery,
+                )
+                .unwrap();
+                let child_spec = spec(recovery.remaining_budget());
+                let (_root, mut parent, mut tree) =
+                    property_with_budget(&resource, recovery.remaining_budget());
+                let mut upload = StagedUpload::recover(
+                    &mut parent,
+                    &mut tree,
+                    &mut transport,
+                    &mut journal,
+                    recovery,
+                    &expected,
+                    child_spec,
+                    NOW,
+                )
+                .unwrap();
+                assert_eq!(
+                    upload.reconcile(&mut tree, NOW).unwrap(),
+                    MultipartPhase::Completed
+                );
+                assert_eq!(
+                    upload.finish(&mut tree, NOW).unwrap().parts[0].etag.0,
+                    "\"tls-part-1\""
+                );
+            }
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn https_virtual_hosted_host_path_ipv6_and_validation_invariants() {
+        use fss_reference::notify::ed25519::Ed25519SigningKey;
+        use fss_reference::notify::tls13::Tls13Stream;
+        use fss_reference::notify::x509::{
+            CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der,
+        };
+        use fss_reference::s3_upload::S3AddressingStyle;
+        use fss_vault::OsEntropy;
+
+        let now_s = i64::try_from(NOW.0 / 1_000_000_000).unwrap();
+        let ca_sk = Ed25519SigningKey::from_seed([0x31_u8; 32]);
+        let leaf_sk = Ed25519SigningKey::from_seed([0x32_u8; 32]);
+        let ca_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 1,
+                issuer_cn: "FSS VHost CA",
+                subject_cn: "FSS VHost CA",
+                san_dns: &[],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: true,
+            },
+            &ca_sk.verifying_key(),
+            &ca_sk,
+        );
+        let leaf_der = build_ed25519_x509_der(
+            &CertBuilderParams {
+                serial: 2,
+                issuer_cn: "FSS VHost CA",
+                subject_cn: "my-archive.localhost",
+                san_dns: &["my-archive.localhost"],
+                san_ips: &[],
+                not_before_unix_s: now_s - 3600,
+                not_after_unix_s: now_s + 3600,
+                is_ca: false,
+            },
+            &leaf_sk.verifying_key(),
+            &ca_sk,
+        );
+        let trust = TlsTrustPolicy::from_ca_certs_der(vec![ca_der]);
+
+        // Bracketed and canonical IPv6 produce identical digest; mismatched port & dotted bucket fail.
+        let v6_a = S3Endpoint::new_https(
+            Some("[::1]:8443".parse().unwrap()),
+            "[::1]",
+            8443,
+            "us-east-1",
+            "my-archive",
+            "pack/seg1.fsep",
+            trust.clone(),
+        )
+        .unwrap();
+        let v6_b = S3Endpoint::new_https(
+            Some("[::1]:8443".parse().unwrap()),
+            "0:0::1",
+            8443,
+            "us-east-1",
+            "my-archive",
+            "pack/seg1.fsep",
+            trust.clone(),
+        )
+        .unwrap();
+        assert_eq!(v6_a.digest(), v6_b.digest());
+        assert_eq!(
+            v6_a.with_addressing_style(S3AddressingStyle::VirtualHosted)
+                .unwrap_err(),
+            S3Error::Configuration
+        );
+        assert_eq!(
+            S3Endpoint::new_https(
+                Some("127.0.0.1:9443".parse().unwrap()),
+                "localhost",
+                8443,
+                "us-east-1",
+                "my-archive",
+                "k",
+                trust.clone(),
+            )
+            .unwrap_err(),
+            S3Error::Configuration
+        );
+        assert_eq!(
+            S3Endpoint::new_https(
+                None,
+                "s3.example.com",
+                443,
+                "us-east-1",
+                "dotted.bucket",
+                "k",
+                trust.clone(),
+            )
+            .unwrap()
+            .with_addressing_style(S3AddressingStyle::VirtualHosted)
+            .unwrap_err(),
+            S3Error::Configuration
+        );
+        for bad_host in ["[s3.example.com]", "[127.0.0.1]", "0.0.0.0", "::", "224.0.0.1"] {
+            assert_eq!(
+                S3Endpoint::new_https(
+                    None,
+                    bad_host,
+                    443,
+                    "us-east-1",
+                    "my-archive",
+                    "k",
+                    trust.clone(),
+                )
+                .unwrap_err(),
+                S3Error::Configuration
+            );
+        }
+
+        // Live virtual-hosted TLS 1.3 InitiateMultipartUpload sends Host: <bucket>.localhost:<port> and /<key>.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ep = S3Endpoint::new_https(
+            Some(addr),
+            "localhost",
+            addr.port(),
+            "us-east-1",
+            "my-archive",
+            "pack/seg1.fsep",
+            trust,
+        )
+        .unwrap()
+        .with_addressing_style(S3AddressingStyle::VirtualHosted)
+        .unwrap();
+        assert_eq!(ep.host(), format!("my-archive.localhost:{}", addr.port()));
+        let resource = ep.resource().to_owned();
+        let expected_host = format!("host: my-archive.localhost:{}\r\n", addr.port());
+
+        std::thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let tcp = accept(&listener);
+                let mut entropy = OsEntropy::new();
+                let mut tls = Tls13Stream::accept_server(
+                    tcp,
+                    std::slice::from_ref(&leaf_der),
+                    &leaf_sk,
+                    &mut entropy,
+                )
+                .unwrap();
+                let (head, _) = read_tls_request(&mut tls);
+                assert!(head.starts_with("POST /pack/seg1.fsep?uploads= HTTP/1.1\r\n"));
+                assert!(head.contains(&expected_host));
+                write_tls_reply(
+                    &mut tls,
+                    200,
+                    "",
+                    "<InitiateMultipartUploadResult><Bucket>my-archive</Bucket><Key>pack/seg1.fsep</Key><UploadId>vhost-1</UploadId></InitiateMultipartUploadResult>",
+                );
+            });
+            let (_root, mut parent, mut tree) = property(&resource);
+            let mut transport =
+                NativeS3Transport::new(ep, credentials(), S3Limits::default(), Clock).unwrap();
+            let mut upload = StagedUpload::stage(
+                &mut parent,
+                &mut tree,
+                &mut transport,
+                spec(allowance()).operation_id,
+                3,
+                ChunkPolicy {
+                    part_size: MIN_PART_SIZE,
+                },
+                ContentDigest::sha256(b"abc"),
+                spec(allowance()),
+                &resource,
+                NOW,
+            )
+            .unwrap();
+            upload.start(&tree, NOW).unwrap();
+            assert_eq!(upload.phase(), MultipartPhase::Uploading);
+            server.join().unwrap();
+        });
+    }
 }

@@ -28,7 +28,7 @@ mod xml;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use fss_core::{
     BudgetVector, CanonicalEncoder, ContentDigest, DigestAlgorithm, RuntimeGrant, TimestampNs,
@@ -80,17 +80,19 @@ impl S3ObjectLockMode {
 pub struct S3ObjectLockPolicy {
     mode: S3ObjectLockMode,
     retain_until_utc: String,
+    retain_until_unix_s: i64,
 }
 
 impl S3ObjectLockPolicy {
     /// Validates and constructs an S3 Object Lock retention policy.
     pub fn new(mode: S3ObjectLockMode, retain_until_utc: &str) -> Result<Self, S3Error> {
-        if !is_valid_iso8601_utc_second(retain_until_utc) {
+        let Some(retain_until_unix_s) = parse_iso8601_utc_second(retain_until_utc) else {
             return Err(S3Error::Configuration);
-        }
+        };
         Ok(Self {
             mode,
             retain_until_utc: retain_until_utc.to_owned(),
+            retain_until_unix_s,
         })
     }
 
@@ -106,6 +108,21 @@ impl S3ObjectLockPolicy {
         &self.retain_until_utc
     }
 
+    /// Exact Unix UTC second corresponding to `retain_until_utc`.
+    #[must_use]
+    pub const fn retain_until_unix_s(&self) -> i64 {
+        self.retain_until_unix_s
+    }
+
+    /// Refuses past or already-elapsed retention deadlines relative to `now`.
+    pub fn ensure_in_future(&self, now: TimestampNs) -> Result<(), S3Error> {
+        let now_s = now.0.div_euclid(1_000_000_000);
+        if i128::from(self.retain_until_unix_s) <= now_s {
+            return Err(S3Error::Configuration);
+        }
+        Ok(())
+    }
+
     pub(super) fn headers(&self) -> [(&'static str, String); 2] {
         [
             ("x-amz-object-lock-mode", self.mode.as_str().to_owned()),
@@ -117,7 +134,58 @@ impl S3ObjectLockPolicy {
     }
 }
 
-fn is_valid_iso8601_utc_second(raw: &str) -> bool {
+/// Bucket addressing style for S3-compatible HTTP `Host` headers and SigV4 request targets.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum S3AddressingStyle {
+    /// Path-style addressing (`Host: <host>[:<port>]`, target `/<bucket>/<key>`).
+    #[default]
+    PathStyle,
+    /// Virtual-hosted-style addressing (`Host: <bucket>.<host>[:<port>]`, target `/<key>`).
+    VirtualHosted,
+}
+
+impl S3AddressingStyle {
+    /// Parses CLI/config addressing style (`path` or `virtual-hosted`).
+    pub fn parse(raw: &str) -> Result<Self, S3Error> {
+        match raw {
+            "path" | "path-style" | "path_style" => Ok(Self::PathStyle),
+            "virtual-hosted" | "virtual_hosted" => Ok(Self::VirtualHosted),
+            _ => Err(S3Error::Configuration),
+        }
+    }
+
+    /// Canonical CLI/JSON representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PathStyle => "path",
+            Self::VirtualHosted => "virtual-hosted",
+        }
+    }
+}
+
+/// Compares a `HeadObject` `x-amz-object-lock-retain-until-date` header value against the
+/// canonical 20-byte `YYYY-MM-DDTHH:MM:SSZ` timestamp sent at upload time, accepting AWS S3 /
+/// MinIO's zero-valued fractional-second serialization (e.g., `.000Z` .. `.000000000Z`).
+fn retain_until_header_matches(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
+    }
+    let Some(base_expected) = expected.strip_suffix('Z') else {
+        return false;
+    };
+    let Some(body) = actual.strip_suffix('Z') else {
+        return false;
+    };
+    let Some((prefix, frac)) = body.split_once('.') else {
+        return false;
+    };
+    prefix == base_expected
+        && (1..=9).contains(&frac.len())
+        && frac.bytes().all(|b| b == b'0')
+}
+
+fn parse_iso8601_utc_second(raw: &str) -> Option<i64> {
     let b = raw.as_bytes();
     if b.len() != 20
         || b[4] != b'-'
@@ -127,7 +195,7 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
         || b[16] != b':'
         || b[19] != b'Z'
     {
-        return false;
+        return None;
     }
     let parse_u32 = |slice: &[u8]| -> Option<u32> {
         std::str::from_utf8(slice)
@@ -135,23 +203,21 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
             .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
             .and_then(|s| s.parse::<u32>().ok())
     };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        parse_u32(&b[0..4]),
-        parse_u32(&b[5..7]),
-        parse_u32(&b[8..10]),
-        parse_u32(&b[11..13]),
-        parse_u32(&b[14..16]),
-        parse_u32(&b[17..19]),
-    ) else {
-        return false;
-    };
+    let (year, month, day, hour, minute, second) = (
+        parse_u32(&b[0..4])?,
+        parse_u32(&b[5..7])?,
+        parse_u32(&b[8..10])?,
+        parse_u32(&b[11..13])?,
+        parse_u32(&b[14..16])?,
+        parse_u32(&b[17..19])?,
+    );
     if !(1970..=9999).contains(&year)
         || !(1..=12).contains(&month)
         || hour > 23
         || minute > 59
         || second > 59
     {
-        return false;
+        return None;
     }
     let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let max_day = match month {
@@ -159,38 +225,103 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
         4 | 6 | 9 | 11 => 30,
         2 if leap => 29,
         2 => 28,
-        _ => return false,
+        _ => return None,
     };
-    day >= 1 && day <= max_day
+    if day < 1 || day > max_day {
+        return None;
+    }
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
 }
 
-fn validate_s3_sni_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
+fn is_valid_s3_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_forbidden_s3_ip(ip: IpAddr) -> bool {
+    ip.is_unspecified() || ip.is_multicast()
+}
+
+fn normalize_s3_https_host(raw: &str) -> Option<(String, bool)> {
+    if raw.is_empty() || raw.len() > 253 {
+        return None;
     }
-    if host.parse::<IpAddr>().is_ok() {
-        return true;
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let inner = after_open.strip_suffix(']')?;
+        let ip = inner.parse::<Ipv6Addr>().ok()?;
+        let addr = IpAddr::V6(ip);
+        if is_forbidden_s3_ip(addr) {
+            return None;
+        }
+        return Some((ip.to_string(), true));
     }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return false;
+    if raw.contains('[') || raw.contains(']') {
+        return None;
     }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        if is_forbidden_s3_ip(ip) {
+            return None;
+        }
+        return Some((ip.to_string(), matches!(ip, IpAddr::V6(_))));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
+        return None;
+    }
+    if lower.split('.').all(is_valid_s3_dns_label) {
+        Some((lower, false))
+    } else {
+        None
+    }
+}
+
+fn strip_s3_host_port(raw: &str) -> &str {
+    if let Some(after_open) = raw.strip_prefix('[')
+        && let Some((inner, rest)) = after_open.split_once(']')
+        && (rest.is_empty() || rest.starts_with(':'))
+        && inner.parse::<Ipv6Addr>().is_ok()
+    {
+        return inner;
+    }
+    if raw.parse::<Ipv6Addr>().is_ok() {
+        return raw;
+    }
+    if let Some((host_part, port_part)) = raw.rsplit_once(':')
+        && !host_part.is_empty()
+        && !port_part.is_empty()
+        && port_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return host_part;
+    }
+    raw
+}
+
+fn validate_s3_region(region: &str) -> bool {
+    let b = region.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && (b[b.len() - 1].is_ascii_lowercase() || b[b.len() - 1].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && !region.contains("--")
 }
 
 fn validate_s3_common_parts(region: &str, bucket: &str, key: &str) -> bool {
-    !region.is_empty()
-        && region.len() <= 63
-        && region
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    validate_s3_region(region)
         && (3..=63).contains(&bucket.len())
         && bucket
             .bytes()
@@ -248,11 +379,17 @@ impl fmt::Display for S3Error {
 }
 impl std::error::Error for S3Error {}
 
-/// Pinned path-style S3 route (either owner-approved local plaintext HTTP/1.1 or verified
-/// RFC 8446 TLS 1.3 HTTPS with optional DNS resolution for AWS S3, Cloudflare R2, and Backblaze B2).
+/// Pinned S3 route (either owner-approved local plaintext HTTP/1.1 or verified RFC 8446 TLS 1.3
+/// HTTPS with optional DNS resolution for AWS S3, Cloudflare R2, and Backblaze B2). Defaults to
+/// path-style addressing (`S3AddressingStyle::PathStyle`); call [`Self::with_addressing_style`]
+/// for virtual-hosted style and [`Self::with_object_lock`] to canonically bind WORM retention.
 #[derive(Clone)]
 pub struct S3Endpoint {
     transport: S3TransportMode,
+    addressing_style: S3AddressingStyle,
+    object_lock: Option<S3ObjectLockPolicy>,
+    plaintext_approval: Option<ContentDigest>,
+    base_host: String,
     host: String,
     region: String,
     bucket: String,
@@ -278,6 +415,7 @@ impl S3Endpoint {
             }
         };
         if !local
+            || is_forbidden_s3_ip(peer.ip())
             || peer.port() == 0
             || host.is_empty()
             || host.len() > 253
@@ -286,21 +424,28 @@ impl S3Endpoint {
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
             || !validate_s3_common_parts(region, bucket, key)
             || plaintext_approval.algorithm() != DigestAlgorithm::Sha256
+            || plaintext_approval.is_laboratory()
             || plaintext_approval.bytes() == [0; 32]
         {
             return Err(S3Error::Configuration);
         }
-        let mut e = CanonicalEncoder::new();
-        e.text("fss.s3_local_endpoint.v1");
-        e.text(&peer.to_string());
-        e.text(host);
-        e.text(region);
-        e.text(bucket);
-        e.text(key);
-        e.digest(plaintext_approval);
-        let digest = ContentDigest::sha256(&e.finish());
+        let transport = S3TransportMode::PlaintextLocal { peer };
+        let digest = Self::compute_digest(
+            &transport,
+            S3AddressingStyle::PathStyle,
+            None,
+            Some(plaintext_approval),
+            host,
+            region,
+            bucket,
+            key,
+        )?;
         Ok(Self {
-            transport: S3TransportMode::PlaintextLocal { peer },
+            transport,
+            addressing_style: S3AddressingStyle::PathStyle,
+            object_lock: None,
+            plaintext_approval: Some(plaintext_approval),
+            base_host: strip_s3_host_port(host).to_owned(),
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
@@ -327,73 +472,54 @@ impl S3Endpoint {
         key: &str,
         trust: TlsTrustPolicy,
     ) -> Result<Self, S3Error> {
-        let normalized_host = host
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .unwrap_or(host);
+        let Some((normalized_host, is_ipv6)) = normalize_s3_https_host(host) else {
+            return Err(S3Error::Configuration);
+        };
         if port == 0
-            || pinned_peer.is_some_and(|addr| addr.port() == 0)
-            || !validate_s3_sni_host(normalized_host)
+            || pinned_peer
+                .is_some_and(|addr| addr.port() != port || is_forbidden_s3_ip(addr.ip()))
             || !validate_s3_common_parts(region, bucket, key)
             || (trust.trusted_ca_certs_der.is_empty() && trust.pinned_leaf_spki_sha256.is_empty())
-            || trust
-                .pinned_leaf_spki_sha256
-                .iter()
-                .any(|d| d.algorithm() != DigestAlgorithm::Sha256 || d.bytes() == [0; 32])
+            || trust.pinned_leaf_spki_sha256.iter().any(|d| {
+                d.algorithm() != DigestAlgorithm::Sha256
+                    || d.is_laboratory()
+                    || d.bytes() == [0; 32]
+            })
         {
             return Err(S3Error::Configuration);
         }
-        let is_ipv6 = matches!(normalized_host.parse::<IpAddr>(), Ok(IpAddr::V6(_)));
         let host_header = match (is_ipv6, port) {
             (true, 443) => format!("[{normalized_host}]"),
             (true, p) => format!("[{normalized_host}]:{p}"),
-            (false, 443) => normalized_host.to_owned(),
+            (false, 443) => normalized_host.clone(),
             (false, p) => format!("{normalized_host}:{p}"),
         };
         if host_header.len() > 253 {
             return Err(S3Error::Configuration);
         }
 
-        let mut ca_digests: Vec<ContentDigest> = trust
-            .trusted_ca_certs_der
-            .iter()
-            .map(|der| ContentDigest::sha256(der))
-            .collect();
-        ca_digests.sort_by_key(|d| d.bytes());
-        let mut pin_digests = trust.pinned_leaf_spki_sha256.clone();
-        pin_digests.sort_by_key(|d| d.bytes());
-
-        let mut e = CanonicalEncoder::new();
-        e.text(S3_HTTPS_ENDPOINT_DOMAIN);
-        match pinned_peer {
-            Some(addr) => {
-                e.bool(true);
-                e.text(&addr.to_string());
-            }
-            None => e.bool(false),
-        }
-        e.text(normalized_host);
-        e.u64(u64::from(port));
-        e.text(&host_header);
-        e.text(region);
-        e.text(bucket);
-        e.text(key);
-        e.u64(ca_digests.len() as u64);
-        for d in &ca_digests {
-            e.digest(*d);
-        }
-        e.u64(pin_digests.len() as u64);
-        for d in &pin_digests {
-            e.digest(*d);
-        }
-        let digest = ContentDigest::sha256(&e.finish());
+        let transport = S3TransportMode::HttpsTls13 {
+            pinned_peer,
+            port,
+            sni_host: normalized_host.clone(),
+            trust,
+        };
+        let digest = Self::compute_digest(
+            &transport,
+            S3AddressingStyle::PathStyle,
+            None,
+            None,
+            &host_header,
+            region,
+            bucket,
+            key,
+        )?;
         Ok(Self {
-            transport: S3TransportMode::HttpsTls13 {
-                pinned_peer,
-                port,
-                sni_host: normalized_host.to_owned(),
-                trust,
-            },
+            transport,
+            addressing_style: S3AddressingStyle::PathStyle,
+            object_lock: None,
+            plaintext_approval: None,
+            base_host: normalized_host,
             host: host_header,
             region: region.to_owned(),
             bucket: bucket.to_owned(),
@@ -403,10 +529,253 @@ impl S3Endpoint {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn compute_digest(
+        transport: &S3TransportMode,
+        addressing_style: S3AddressingStyle,
+        object_lock: Option<&S3ObjectLockPolicy>,
+        plaintext_approval: Option<ContentDigest>,
+        host_header: &str,
+        region: &str,
+        bucket: &str,
+        key: &str,
+    ) -> Result<ContentDigest, S3Error> {
+        let mut e = CanonicalEncoder::new();
+        match transport {
+            S3TransportMode::PlaintextLocal { peer } => {
+                let approval = plaintext_approval.ok_or(S3Error::Configuration)?;
+                e.text("fss.s3_local_endpoint.v1");
+                e.text(&peer.to_string());
+                e.text(host_header);
+                e.text(region);
+                e.text(bucket);
+                e.text(key);
+                e.digest(approval);
+            }
+            S3TransportMode::HttpsTls13 {
+                pinned_peer,
+                port,
+                sni_host,
+                trust,
+            } => {
+                e.text(S3_HTTPS_ENDPOINT_DOMAIN);
+                match pinned_peer {
+                    Some(addr) => {
+                        e.bool(true);
+                        e.text(&addr.to_string());
+                    }
+                    None => e.bool(false),
+                }
+                e.text(sni_host);
+                e.u64(u64::from(*port));
+                e.text(host_header);
+                e.text(region);
+                e.text(bucket);
+                e.text(key);
+                e.digest(trust.digest());
+            }
+        }
+        // Append optional fields strictly when non-default so existing PathStyle + None
+        // plaintext endpoint digests remain 100% bit-identical.
+        if addressing_style == S3AddressingStyle::VirtualHosted {
+            e.text("virtual_hosted_v1");
+        }
+        if let Some(lock) = object_lock {
+            e.text("object_lock_v1");
+            e.text(lock.mode.as_str());
+            e.text(&lock.retain_until_utc);
+        }
+        Ok(ContentDigest::sha256(&e.finish()))
+    }
+
+    /// Canonically binds an S3 Object Lock WORM retention policy into [`Self::digest`] and
+    /// [`Self::resource`] so durable upload recovery and `HEAD` reconciliation verify it.
+    ///
+    /// Refuses replacing an already-bound distinct policy (prevents silent WORM downgrade).
+    pub fn with_object_lock(mut self, policy: S3ObjectLockPolicy) -> Result<Self, S3Error> {
+        if let Some(existing) = &self.object_lock {
+            return if existing == &policy {
+                Ok(self)
+            } else {
+                Err(S3Error::Configuration)
+            };
+        }
+        self.object_lock = Some(policy);
+        self.digest = Self::compute_digest(
+            &self.transport,
+            self.addressing_style,
+            self.object_lock.as_ref(),
+            self.plaintext_approval,
+            &self.host,
+            &self.region,
+            &self.bucket,
+            &self.key,
+        )?;
+        self.resource = format!("archive:s3:{}", signing::hex(&self.digest.bytes()));
+        Ok(self)
+    }
+
+    /// Selects path-style (default) or virtual-hosted-style bucket addressing.
+    ///
+    /// Under [`S3AddressingStyle::VirtualHosted`], IP literal hosts are refused, HTTPS endpoints
+    /// require single-label RFC 952/1123 buckets (no `.`, matching wildcard TLS certificates),
+    /// `Host` becomes `<bucket>.<host>[:<port>]`, and [`Self::digest`] binds the style.
+    pub fn with_addressing_style(mut self, style: S3AddressingStyle) -> Result<Self, S3Error> {
+        if style == self.addressing_style {
+            return Ok(self);
+        }
+        match style {
+            S3AddressingStyle::PathStyle => {
+                let (new_transport, new_host) = match self.transport {
+                    S3TransportMode::PlaintextLocal { peer } => {
+                        let restored = self
+                            .host
+                            .strip_prefix(&format!("{}.", self.bucket))
+                            .unwrap_or(&self.base_host)
+                            .to_owned();
+                        (S3TransportMode::PlaintextLocal { peer }, restored)
+                    }
+                    S3TransportMode::HttpsTls13 {
+                        pinned_peer,
+                        port,
+                        trust,
+                        ..
+                    } => {
+                        let is_ipv6 = self.base_host.parse::<Ipv6Addr>().is_ok();
+                        let h = match (is_ipv6, port) {
+                            (true, 443) => format!("[{}]", self.base_host),
+                            (true, p) => format!("[{}]:{p}", self.base_host),
+                            (false, 443) => self.base_host.clone(),
+                            (false, p) => format!("{}:{p}", self.base_host),
+                        };
+                        (
+                            S3TransportMode::HttpsTls13 {
+                                pinned_peer,
+                                port,
+                                sni_host: self.base_host.clone(),
+                                trust,
+                            },
+                            h,
+                        )
+                    }
+                };
+                self.digest = Self::compute_digest(
+                    &new_transport,
+                    style,
+                    self.object_lock.as_ref(),
+                    self.plaintext_approval,
+                    &new_host,
+                    &self.region,
+                    &self.bucket,
+                    &self.key,
+                )?;
+                self.resource = format!("archive:s3:{}", signing::hex(&self.digest.bytes()));
+                self.transport = new_transport;
+                self.host = new_host;
+                self.addressing_style = style;
+                Ok(self)
+            }
+            S3AddressingStyle::VirtualHosted => {
+                if self.base_host.parse::<IpAddr>().is_ok() {
+                    return Err(S3Error::Configuration);
+                }
+                let is_https = self.is_https();
+                let bucket_ok = if is_https {
+                    !self.bucket.contains('.') && is_valid_s3_dns_label(&self.bucket)
+                } else {
+                    !self.bucket.contains("..")
+                        && self.bucket.split('.').all(is_valid_s3_dns_label)
+                };
+                if !bucket_ok {
+                    return Err(S3Error::Configuration);
+                }
+                let base_lower = self.base_host.to_ascii_lowercase();
+                if base_lower.starts_with('.')
+                    || base_lower.ends_with('.')
+                    || base_lower.contains("..")
+                    || !base_lower.split('.').all(is_valid_s3_dns_label)
+                {
+                    return Err(S3Error::Configuration);
+                }
+                let vhost = format!("{}.{base_lower}", self.bucket);
+                if vhost.len() > 253 {
+                    return Err(S3Error::Configuration);
+                }
+                let (new_transport, new_host) = match self.transport {
+                    S3TransportMode::PlaintextLocal { peer } => {
+                        let h = format!("{}.{}", self.bucket, self.host);
+                        if h.len() > 253 {
+                            return Err(S3Error::Configuration);
+                        }
+                        (S3TransportMode::PlaintextLocal { peer }, h)
+                    }
+                    S3TransportMode::HttpsTls13 {
+                        pinned_peer,
+                        port,
+                        trust,
+                        ..
+                    } => {
+                        let h = if port == 443 {
+                            vhost.clone()
+                        } else {
+                            format!("{vhost}:{port}")
+                        };
+                        if h.len() > 253 {
+                            return Err(S3Error::Configuration);
+                        }
+                        (
+                            S3TransportMode::HttpsTls13 {
+                                pinned_peer,
+                                port,
+                                sni_host: vhost,
+                                trust,
+                            },
+                            h,
+                        )
+                    }
+                };
+                self.digest = Self::compute_digest(
+                    &new_transport,
+                    style,
+                    self.object_lock.as_ref(),
+                    self.plaintext_approval,
+                    &new_host,
+                    &self.region,
+                    &self.bucket,
+                    &self.key,
+                )?;
+                self.resource = format!("archive:s3:{}", signing::hex(&self.digest.bytes()));
+                self.transport = new_transport;
+                self.host = new_host;
+                self.addressing_style = style;
+                Ok(self)
+            }
+        }
+    }
+
+    pub(super) fn request_path(&self, encoded_key: &str) -> String {
+        match self.addressing_style {
+            S3AddressingStyle::PathStyle => format!("/{}/{encoded_key}", self.bucket),
+            S3AddressingStyle::VirtualHosted => format!("/{encoded_key}"),
+        }
+    }
+
     /// Returns `true` when this route uses verified RFC 8446 TLS 1.3 HTTPS transport.
     #[must_use]
     pub const fn is_https(&self) -> bool {
         matches!(self.transport, S3TransportMode::HttpsTls13 { .. })
+    }
+
+    /// Returns the bound bucket addressing style (`PathStyle` or `VirtualHosted`).
+    #[must_use]
+    pub const fn addressing_style(&self) -> S3AddressingStyle {
+        self.addressing_style
+    }
+
+    /// Returns the optional Object Lock WORM retention policy bound to this endpoint.
+    #[must_use]
+    pub const fn object_lock(&self) -> Option<&S3ObjectLockPolicy> {
+        self.object_lock.as_ref()
     }
 
     /// Canonical HTTP `Host` header value bound to this route.
@@ -626,12 +995,13 @@ impl<C: S3Clock> NativeS3Transport<C> {
         clock: C,
     ) -> Result<Self, S3Error> {
         limits.validate()?;
+        let object_lock = endpoint.object_lock().cloned();
         Ok(Self {
             endpoint,
             credentials,
             limits,
             clock,
-            object_lock: None,
+            object_lock,
             intent: None,
             origin: None,
             upload: None,
@@ -643,11 +1013,31 @@ impl<C: S3Clock> NativeS3Transport<C> {
         })
     }
 
-    /// Attach an optional S3 Object Lock WORM retention policy signed on `InitiateMultipartUpload`.
-    #[must_use]
-    pub fn with_object_lock(mut self, policy: S3ObjectLockPolicy) -> Self {
+    /// Attach or verify an S3 Object Lock WORM retention policy against [`S3Endpoint::object_lock`].
+    ///
+    /// Prefer binding the policy directly on [`S3Endpoint::with_object_lock`] before constructing
+    /// authority scopes so `endpoint.resource()` matches `UploadIntent`. Fails closed with
+    /// [`S3Error::Binding`] if a conflicting policy is already bound or an upload intent is active.
+    pub fn with_object_lock(mut self, policy: S3ObjectLockPolicy) -> Result<Self, S3Error> {
+        if let Some(bound) = self.endpoint.object_lock() {
+            if bound != &policy {
+                return Err(S3Error::Binding);
+            }
+            self.object_lock = Some(policy);
+            return Ok(self);
+        }
+        if self.intent.is_some() {
+            return Err(S3Error::Binding);
+        }
+        self.endpoint = self.endpoint.with_object_lock(policy.clone())?;
         self.object_lock = Some(policy);
-        self
+        Ok(self)
+    }
+
+    /// Returns the bound [`S3Endpoint`].
+    #[must_use]
+    pub const fn endpoint(&self) -> &S3Endpoint {
+        &self.endpoint
     }
 
     /// Bind inert verified journal data. It grants no authority or network I/O.
@@ -817,13 +1207,16 @@ impl<C: S3Clock> NativeS3Transport<C> {
         cx: &mut TransportCx<'_>,
         intent: &UploadIntent,
     ) -> Result<UploadId, S3Error> {
-        self.check(cx, TransportOperation::Initiate)?;
+        let now = self.check(cx, TransportOperation::Initiate)?;
         self.bind(intent, cx.origin_binding())?;
         if self.phase == MultipartPhase::Uploading {
             return self.upload.clone().ok_or(S3Error::Binding);
         }
         if self.phase != MultipartPhase::Prepared {
             return Err(S3Error::Uncertain);
+        }
+        if let Some(lock) = &self.object_lock {
+            lock.ensure_in_future(now)?;
         }
         self.phase = MultipartPhase::Uncertain(TransportOperation::Initiate);
         let mut headers = vec![
@@ -1121,6 +1514,16 @@ impl<C: S3Clock> NativeS3Transport<C> {
                 return Ok(observation);
             }
         }
+        if let Some(lock) = &self.object_lock
+            && (response.optional_header("x-amz-object-lock-mode")? != Some(lock.mode().as_str())
+                || !response
+                    .optional_header("x-amz-object-lock-retain-until-date")?
+                    .is_some_and(|actual| {
+                        retain_until_header_matches(actual, lock.retain_until_utc())
+                    }))
+        {
+            return Ok(observation);
+        }
         if response.optional_header("content-range")?.is_some()
             || response
                 .optional_header("x-amz-delete-marker")?
@@ -1276,5 +1679,26 @@ impl<C: S3Clock> MultipartTransport for NativeS3Transport<C> {
     ) -> Result<Reconciliation, String> {
         self.reconcile_inner(cx, intent)
             .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod pass2_object_lock_tests {
+    use super::retain_until_header_matches;
+
+    #[test]
+    fn retain_until_matches_exact_and_aws_zero_fractional_seconds() {
+        let exp = "2030-01-01T00:00:00Z";
+        assert!(retain_until_header_matches("2030-01-01T00:00:00Z", exp));
+        assert!(retain_until_header_matches("2030-01-01T00:00:00.0Z", exp));
+        assert!(retain_until_header_matches("2030-01-01T00:00:00.000Z", exp));
+        assert!(retain_until_header_matches("2030-01-01T00:00:00.000000Z", exp));
+        assert!(retain_until_header_matches("2030-01-01T00:00:00.000000000Z", exp));
+        // Non-zero fractional seconds, empty dot, >9 digits, missing Z, or shifted second must fail.
+        assert!(!retain_until_header_matches("2030-01-01T00:00:00.001Z", exp));
+        assert!(!retain_until_header_matches("2029-12-31T23:59:59.999Z", exp));
+        assert!(!retain_until_header_matches("2030-01-01T00:00:00.Z", exp));
+        assert!(!retain_until_header_matches("2030-01-01T00:00:00.0000000000Z", exp));
+        assert!(!retain_until_header_matches("2030-01-01T00:00:00.000+00:00", exp));
     }
 }

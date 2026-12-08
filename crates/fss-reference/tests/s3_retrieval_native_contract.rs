@@ -628,3 +628,175 @@ fn object_identity_is_validated_before_any_authority_or_media_work() {
         S3Error::Configuration
     );
 }
+
+#[test]
+fn verify_s3_object_with_bytes_succeeds_over_tls13_virtual_hosted_and_refuses_wrong_ca() {
+    use fss_reference::notify::ed25519::Ed25519SigningKey;
+    use fss_reference::notify::tls13::Tls13Stream;
+    use fss_reference::notify::x509::{
+        CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der,
+    };
+    use fss_reference::s3_upload::S3AddressingStyle;
+    use fss_reference::s3_upload::verification::{
+        verification_with_bytes_budget, verify_s3_object_with_bytes,
+    };
+    use fss_vault::OsEntropy;
+
+    let now_s = i64::try_from(NOW.0 / 1_000_000_000).unwrap();
+    let ca_sk = Ed25519SigningKey::from_seed([0x51_u8; 32]);
+    let wrong_ca_sk = Ed25519SigningKey::from_seed([0x53_u8; 32]);
+    let leaf_sk = Ed25519SigningKey::from_seed([0x52_u8; 32]);
+    let ca_der = build_ed25519_x509_der(
+        &CertBuilderParams {
+            serial: 1,
+            issuer_cn: "FSS Verify CA",
+            subject_cn: "FSS Verify CA",
+            san_dns: &[],
+            san_ips: &[],
+            not_before_unix_s: now_s - 3600,
+            not_after_unix_s: now_s + 3600,
+            is_ca: true,
+        },
+        &ca_sk.verifying_key(),
+        &ca_sk,
+    );
+    let wrong_ca_der = build_ed25519_x509_der(
+        &CertBuilderParams {
+            serial: 9,
+            issuer_cn: "Wrong Verify CA",
+            subject_cn: "Wrong Verify CA",
+            san_dns: &[],
+            san_ips: &[],
+            not_before_unix_s: now_s - 3600,
+            not_after_unix_s: now_s + 3600,
+            is_ca: true,
+        },
+        &wrong_ca_sk.verifying_key(),
+        &wrong_ca_sk,
+    );
+    let leaf_der = build_ed25519_x509_der(
+        &CertBuilderParams {
+            serial: 2,
+            issuer_cn: "FSS Verify CA",
+            subject_cn: "my-archive.localhost",
+            san_dns: &["my-archive.localhost"],
+            san_ips: &[],
+            not_before_unix_s: now_s - 3600,
+            not_after_unix_s: now_s + 3600,
+            is_ca: false,
+        },
+        &leaf_sk.verifying_key(),
+        &ca_sk,
+    );
+
+    let payload = b"verified-tls13-virtual-hosted-packfile-bytes";
+    let object_pin = pin(payload);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ok_ep = S3Endpoint::new_https(
+        Some(addr),
+        "localhost",
+        addr.port(),
+        "us-east-1",
+        "my-archive",
+        "packs/p1.fsep",
+        TlsTrustPolicy::from_ca_certs_der(vec![ca_der]),
+    )
+    .unwrap()
+    .with_addressing_style(S3AddressingStyle::VirtualHosted)
+    .unwrap();
+    let bad_ep = S3Endpoint::new_https(
+        Some(addr),
+        "localhost",
+        addr.port(),
+        "us-east-1",
+        "my-archive",
+        "packs/p1.fsep",
+        TlsTrustPolicy::from_ca_certs_der(vec![wrong_ca_der]),
+    )
+    .unwrap()
+    .with_addressing_style(S3AddressingStyle::VirtualHosted)
+    .unwrap();
+    let expected_host = format!("host: my-archive.localhost:{}\r\n", addr.port());
+
+    std::thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            let mut entropy = OsEntropy::new();
+            // Connection 1: valid CA virtual-hosted range GET.
+            let tcp = accept(&listener);
+            let mut tls = Tls13Stream::accept_server(
+                tcp,
+                std::slice::from_ref(&leaf_der),
+                &leaf_sk,
+                &mut entropy,
+            )
+            .unwrap();
+            let mut req_buf = Vec::new();
+            let mut tmp = [0_u8; 2048];
+            while !req_buf.ends_with(b"\r\n\r\n") {
+                let n = tls.read_application_data(&mut tmp).unwrap();
+                assert!(n > 0);
+                req_buf.extend_from_slice(&tmp[..n]);
+            }
+            let head = String::from_utf8(req_buf).unwrap();
+            assert!(head.starts_with("GET /packs/p1.fsep HTTP/1.1\r\n"));
+            assert!(head.contains(&expected_host));
+            let resp_head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\nETag: \"vhost-etag-1\"\r\nConnection: close\r\n\r\n",
+                payload.len(),
+                payload.len() - 1,
+                payload.len()
+            );
+            tls.write_application_data(resp_head.as_bytes()).unwrap();
+            tls.write_application_data(payload).unwrap();
+            let _ = tls.close_notify();
+            drop(tls);
+
+            // Connection 2: client rejects untrusted CA during TLS handshake.
+            let tcp = accept(&listener);
+            let _ = Tls13Stream::accept_server(
+                tcp,
+                std::slice::from_ref(&leaf_der),
+                &leaf_sk,
+                &mut entropy,
+            );
+        });
+
+        let allowance = verification_with_bytes_budget(object_pin, limits()).unwrap();
+        let (_root, _prop, mut reader, tree) = owners(&ok_ep, object_pin, allowance, &READ_GRANTS);
+        let verified = verify_s3_object_with_bytes(
+            &ok_ep,
+            &credentials(),
+            limits(),
+            &mut Clock,
+            S3ReadIo {
+                authority: &mut reader,
+                tree: &tree,
+                now: NOW,
+            },
+            object_pin,
+        )
+        .unwrap();
+        assert_eq!(verified.bytes(), payload);
+        assert_eq!(verified.receipt().endpoint_digest(), ok_ep.digest());
+
+        let (_root2, _prop2, mut reader2, tree2) =
+            owners(&bad_ep, object_pin, allowance, &READ_GRANTS);
+        let err = verify_s3_object_with_bytes(
+            &bad_ep,
+            &credentials(),
+            limits(),
+            &mut Clock,
+            S3ReadIo {
+                authority: &mut reader2,
+                tree: &tree2,
+                now: NOW,
+            },
+            object_pin,
+        )
+        .unwrap_err();
+        assert_eq!(err, S3Error::Protocol);
+
+        server.join().unwrap();
+    });
+}

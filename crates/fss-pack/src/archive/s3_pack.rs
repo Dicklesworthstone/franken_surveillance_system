@@ -10,7 +10,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm, TimestampNs};
@@ -68,20 +68,22 @@ impl ColdObjectLockMode {
 pub struct ColdObjectLockPolicy {
     mode: ColdObjectLockMode,
     retain_until_utc: String,
+    retain_until_unix_s: i64,
 }
 
 impl ColdObjectLockPolicy {
     /// Validates and constructs an Object Lock retention policy.
     pub fn new(mode: ColdObjectLockMode, retain_until_utc: &str) -> Result<Self, PackError> {
-        if !is_valid_iso8601_utc_second(retain_until_utc) {
+        let Some(retain_until_unix_s) = parse_iso8601_utc_second(retain_until_utc) else {
             return Err(PackError::InvalidConfig {
                 detail: "invalid Object Lock retain-until timestamp (expected YYYY-MM-DDTHH:MM:SSZ)"
                     .to_owned(),
             });
-        }
+        };
         Ok(Self {
             mode,
             retain_until_utc: retain_until_utc.to_owned(),
+            retain_until_unix_s,
         })
     }
 
@@ -97,6 +99,24 @@ impl ColdObjectLockPolicy {
         &self.retain_until_utc
     }
 
+    /// Exact Unix UTC second corresponding to `retain_until_utc`.
+    #[must_use]
+    pub const fn retain_until_unix_s(&self) -> i64 {
+        self.retain_until_unix_s
+    }
+
+    /// Verifies that `retain_until_utc` is strictly in the future relative to `now_ns`.
+    pub fn ensure_in_future(&self, now_ns: TimestampNs) -> Result<(), PackError> {
+        let now_s = now_ns.0.div_euclid(1_000_000_000);
+        if i128::from(self.retain_until_unix_s) <= now_s {
+            return Err(PackError::InvalidConfig {
+                detail: "Object Lock retain-until timestamp must be strictly in the future"
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     fn push_headers(&self, target: &mut Vec<(&'static str, String)>) {
         target.push(("x-amz-object-lock-mode", self.mode.as_str().to_owned()));
         target.push((
@@ -106,7 +126,7 @@ impl ColdObjectLockPolicy {
     }
 }
 
-fn is_valid_iso8601_utc_second(raw: &str) -> bool {
+fn parse_iso8601_utc_second(raw: &str) -> Option<i64> {
     let b = raw.as_bytes();
     if b.len() != 20
         || b[4] != b'-'
@@ -116,7 +136,7 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
         || b[16] != b':'
         || b[19] != b'Z'
     {
-        return false;
+        return None;
     }
     let parse_u32 = |slice: &[u8]| -> Option<u32> {
         std::str::from_utf8(slice)
@@ -124,23 +144,21 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
             .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
             .and_then(|s| s.parse::<u32>().ok())
     };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        parse_u32(&b[0..4]),
-        parse_u32(&b[5..7]),
-        parse_u32(&b[8..10]),
-        parse_u32(&b[11..13]),
-        parse_u32(&b[14..16]),
-        parse_u32(&b[17..19]),
-    ) else {
-        return false;
-    };
+    let (year, month, day, hour, minute, second) = (
+        parse_u32(&b[0..4])?,
+        parse_u32(&b[5..7])?,
+        parse_u32(&b[8..10])?,
+        parse_u32(&b[11..13])?,
+        parse_u32(&b[14..16])?,
+        parse_u32(&b[17..19])?,
+    );
     if !(1970..=9999).contains(&year)
         || !(1..=12).contains(&month)
         || hour > 23
         || minute > 59
         || second > 59
     {
-        return false;
+        return None;
     }
     let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let max_day = match month {
@@ -148,30 +166,152 @@ fn is_valid_iso8601_utc_second(raw: &str) -> bool {
         4 | 6 | 9 | 11 => 30,
         2 if leap => 29,
         2 => 28,
-        _ => return false,
+        _ => return None,
     };
-    day >= 1 && day <= max_day
+    if day < 1 || day > max_day {
+        return None;
+    }
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
 }
 
-fn validate_sni_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
+fn is_valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_forbidden_ip(ip: IpAddr) -> bool {
+    ip.is_unspecified() || ip.is_multicast()
+}
+
+/// Normalizes an HTTPS host input: strips `[...]` ONLY for valid IPv6 literals, rejects
+/// unspecified/multicast IPs, canonicalizes IP literals, and lowercases validated DNS hostnames.
+fn normalize_https_host(raw: &str) -> Option<(String, bool)> {
+    if raw.is_empty() || raw.len() > 253 {
+        return None;
     }
-    if host.parse::<IpAddr>().is_ok() {
-        return true;
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let inner = after_open.strip_suffix(']')?;
+        let ip = inner.parse::<Ipv6Addr>().ok()?;
+        let addr = IpAddr::V6(ip);
+        if is_forbidden_ip(addr) {
+            return None;
+        }
+        return Some((ip.to_string(), true));
     }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return false;
+    if raw.contains('[') || raw.contains(']') {
+        return None;
     }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return None;
+        }
+        return Some((ip.to_string(), matches!(ip, IpAddr::V6(_))));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
+        return None;
+    }
+    if lower.split('.').all(is_valid_dns_label) {
+        Some((lower, false))
+    } else {
+        None
+    }
+}
+
+fn validate_region(region: &str) -> bool {
+    let b = region.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && (b[b.len() - 1].is_ascii_lowercase() || b[b.len() - 1].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && !region.contains("--")
+}
+
+fn strip_host_port(raw: &str) -> &str {
+    if let Some(after_open) = raw.strip_prefix('[')
+        && let Some((inner, rest)) = after_open.split_once(']')
+        && (rest.is_empty() || rest.starts_with(':'))
+        && inner.parse::<Ipv6Addr>().is_ok()
+    {
+        return inner;
+    }
+    if raw.parse::<Ipv6Addr>().is_ok() {
+        return raw;
+    }
+    if let Some((host_part, port_part)) = raw.rsplit_once(':')
+        && !host_part.is_empty()
+        && !port_part.is_empty()
+        && port_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return host_part;
+    }
+    raw
+}
+
+/// Bucket addressing style for S3/R2/B2 HTTP requests and SigV4 canonicalization.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ColdS3AddressingStyle {
+    /// Path-style addressing (`Host: <host>[:<port>]`, target `/<bucket>/<key>`).
+    #[default]
+    PathStyle,
+    /// Virtual-hosted-style addressing (`Host: <bucket>.<host>[:<port>]`, target `/<key>`).
+    VirtualHosted,
+}
+
+impl ColdS3AddressingStyle {
+    /// Parses CLI/config addressing style (`path` or `virtual-hosted`).
+    pub fn parse(raw: &str) -> Result<Self, PackError> {
+        match raw {
+            "path" | "path-style" | "path_style" => Ok(Self::PathStyle),
+            "virtual-hosted" | "virtual_hosted" => Ok(Self::VirtualHosted),
+            _ => Err(PackError::InvalidConfig {
+                detail: "invalid S3 addressing style (expected path or virtual-hosted)".to_owned(),
+            }),
+        }
+    }
+
+    /// Canonical CLI/JSON representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PathStyle => "path",
+            Self::VirtualHosted => "virtual-hosted",
+        }
+    }
+}
+
+/// Typed transport addressing mode for [`ColdS3Endpoint`] (no synthetic `0.0.0.0` placeholder peers).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ColdEndpointTransport {
+    /// Approved loopback/private/link-local plaintext HTTP/1.1 with pinned socket peer.
+    PlaintextLocal {
+        /// Pinned non-public peer socket address.
+        peer: SocketAddr,
+    },
+    /// Verified RFC 8446 TLS 1.3 HTTPS with optional pinned socket peer or bounded DNS lookup.
+    HttpsTls13 {
+        /// Optional pinned socket address (`None` resolves `(sni_host, port)` at connect time).
+        pinned_peer: Option<SocketAddr>,
+        /// Target TCP port (`1..=65535`).
+        port: u16,
+        /// Normalized lowercase DNS hostname or bare IP literal (no brackets or `:port`).
+        sni_host: String,
+    },
 }
 
 /// Bidirectional stream returned by a [`ColdStreamConnector`] (for example verified TLS 1.3).
@@ -198,14 +338,13 @@ pub trait ColdStreamConnector: Send + Sync {
 #[derive(Clone)]
 pub struct ColdS3Endpoint {
     provider: ColdProviderKind,
-    peer: SocketAddr,
-    pinned_peer: Option<SocketAddr>,
-    port: u16,
-    sni_host: String,
-    https: bool,
+    transport: ColdEndpointTransport,
+    addressing_style: ColdS3AddressingStyle,
+    base_host: String,
     host: String,
     region: String,
     bucket: String,
+    trust_binding: Option<ContentDigest>,
     endpoint_approval: ContentDigest,
     endpoint_digest: ContentDigest,
 }
@@ -226,7 +365,7 @@ impl ColdS3Endpoint {
                 ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
             }
         };
-        if !is_local {
+        if !is_local || is_forbidden_ip(peer.ip()) {
             return Err(PackError::ArchiveTransport {
                 detail: "plaintext HTTP/1.1 cold transport refuses non-local peer IP".to_owned(),
             });
@@ -248,18 +387,15 @@ impl ColdS3Endpoint {
         trust_binding: ContentDigest,
         endpoint_approval: ContentDigest,
     ) -> Result<Self, PackError> {
-        let normalized = host
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .unwrap_or(host);
+        let Some((normalized, is_ipv6)) = normalize_https_host(host) else {
+            return Err(PackError::InvalidConfig {
+                detail: "invalid HTTPS cold S3/R2/B2 hostname or forbidden IP address".to_owned(),
+            });
+        };
         if port == 0
-            || pinned_peer.is_some_and(|addr| addr.port() == 0)
-            || !validate_sni_host(normalized)
-            || region.is_empty()
-            || region.len() > 63
-            || !region
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || pinned_peer
+                .is_some_and(|addr| addr.port() != port || is_forbidden_ip(addr.ip()))
+            || !validate_region(region)
             || !(3..=63).contains(&bucket.len())
             || !bucket
                 .bytes()
@@ -267,8 +403,10 @@ impl ColdS3Endpoint {
             || !bucket.as_bytes()[0].is_ascii_alphanumeric()
             || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
             || trust_binding.algorithm() != DigestAlgorithm::Sha256
+            || trust_binding.is_laboratory()
             || trust_binding.bytes() == [0_u8; 32]
             || endpoint_approval.algorithm() != DigestAlgorithm::Sha256
+            || endpoint_approval.is_laboratory()
             || endpoint_approval.bytes() == [0_u8; 32]
         {
             return Err(PackError::InvalidConfig {
@@ -276,11 +414,10 @@ impl ColdS3Endpoint {
                     .to_owned(),
             });
         }
-        let is_ipv6 = matches!(normalized.parse::<IpAddr>(), Ok(IpAddr::V6(_)));
         let host_header = match (is_ipv6, port) {
             (true, 443) => format!("[{normalized}]"),
             (true, p) => format!("[{normalized}]:{p}"),
-            (false, 443) => normalized.to_owned(),
+            (false, 443) => normalized.clone(),
             (false, p) => format!("{normalized}:{p}"),
         };
         if host_header.len() > 253 {
@@ -289,35 +426,31 @@ impl ColdS3Endpoint {
             });
         }
 
-        let mut enc = CanonicalEncoder::new();
-        enc.text(PACK_COLD_HTTPS_ENDPOINT_DOMAIN);
-        enc.tag(provider.to_tag());
-        match pinned_peer {
-            Some(addr) => {
-                enc.bool(true);
-                enc.text(&addr.to_string());
-            }
-            None => enc.bool(false),
-        }
-        enc.text(normalized);
-        enc.u64(u64::from(port));
-        enc.text(&host_header);
-        enc.text(region);
-        enc.text(bucket);
-        enc.digest(trust_binding);
-        enc.digest(endpoint_approval);
-        let endpoint_digest = ContentDigest::sha256(&enc.finish_checked()?);
+        let transport = ColdEndpointTransport::HttpsTls13 {
+            pinned_peer,
+            port,
+            sni_host: normalized.clone(),
+        };
+        let endpoint_digest = Self::compute_digest(
+            provider,
+            &transport,
+            ColdS3AddressingStyle::PathStyle,
+            &host_header,
+            region,
+            bucket,
+            Some(trust_binding),
+            endpoint_approval,
+        )?;
 
         Ok(Self {
             provider,
-            peer: pinned_peer.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], port))),
-            pinned_peer,
-            port,
-            sni_host: normalized.to_owned(),
-            https: true,
+            transport,
+            addressing_style: ColdS3AddressingStyle::PathStyle,
+            base_host: normalized,
             host: host_header,
             region: region.to_owned(),
             bucket: bucket.to_owned(),
+            trust_binding: Some(trust_binding),
             endpoint_approval,
             endpoint_digest,
         })
@@ -337,11 +470,7 @@ impl ColdS3Endpoint {
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-            || region.is_empty()
-            || region.len() > 63
-            || !region
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !validate_region(region)
             || !(3..=63).contains(&bucket.len())
             || !bucket
                 .bytes()
@@ -349,6 +478,7 @@ impl ColdS3Endpoint {
             || !bucket.as_bytes()[0].is_ascii_alphanumeric()
             || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
             || endpoint_approval.algorithm() != DigestAlgorithm::Sha256
+            || endpoint_approval.is_laboratory()
             || endpoint_approval.bytes() == [0_u8; 32]
         {
             return Err(PackError::InvalidConfig {
@@ -357,53 +487,284 @@ impl ColdS3Endpoint {
             });
         }
 
-        let mut enc = CanonicalEncoder::new();
-        enc.text(PACK_COLD_ENDPOINT_DOMAIN);
-        enc.tag(provider.to_tag());
-        enc.text(&peer.to_string());
-        enc.text(host);
-        enc.text(region);
-        enc.text(bucket);
-        enc.digest(endpoint_approval);
-        let endpoint_digest = ContentDigest::sha256(&enc.finish_checked()?);
+        let transport = ColdEndpointTransport::PlaintextLocal { peer };
+        let endpoint_digest = Self::compute_digest(
+            provider,
+            &transport,
+            ColdS3AddressingStyle::PathStyle,
+            host,
+            region,
+            bucket,
+            None,
+            endpoint_approval,
+        )?;
 
         Ok(Self {
             provider,
-            peer,
-            pinned_peer: Some(peer),
-            port: peer.port(),
-            sni_host: host.to_owned(),
-            https: false,
+            transport,
+            addressing_style: ColdS3AddressingStyle::PathStyle,
+            base_host: strip_host_port(host).to_owned(),
             host: host.to_owned(),
             region: region.to_owned(),
             bucket: bucket.to_owned(),
+            trust_binding: None,
             endpoint_approval,
             endpoint_digest,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn compute_digest(
+        provider: ColdProviderKind,
+        transport: &ColdEndpointTransport,
+        addressing_style: ColdS3AddressingStyle,
+        host_header: &str,
+        region: &str,
+        bucket: &str,
+        trust_binding: Option<ContentDigest>,
+        endpoint_approval: ContentDigest,
+    ) -> Result<ContentDigest, PackError> {
+        let mut enc = CanonicalEncoder::new();
+        match transport {
+            ColdEndpointTransport::PlaintextLocal { peer } => {
+                enc.text(PACK_COLD_ENDPOINT_DOMAIN);
+                enc.tag(provider.to_tag());
+                enc.text(&peer.to_string());
+                enc.text(host_header);
+                enc.text(region);
+                enc.text(bucket);
+                enc.digest(endpoint_approval);
+            }
+            ColdEndpointTransport::HttpsTls13 {
+                pinned_peer,
+                port,
+                sni_host,
+            } => {
+                let trust = trust_binding.ok_or_else(|| PackError::InvalidConfig {
+                    detail: "HTTPS cold S3 endpoint requires a trust binding digest".to_owned(),
+                })?;
+                enc.text(PACK_COLD_HTTPS_ENDPOINT_DOMAIN);
+                enc.tag(provider.to_tag());
+                match pinned_peer {
+                    Some(addr) => {
+                        enc.bool(true);
+                        enc.text(&addr.to_string());
+                    }
+                    None => enc.bool(false),
+                }
+                enc.text(sni_host);
+                enc.u64(u64::from(*port));
+                enc.text(host_header);
+                enc.text(region);
+                enc.text(bucket);
+                enc.digest(trust);
+                enc.digest(endpoint_approval);
+            }
+        }
+        if addressing_style == ColdS3AddressingStyle::VirtualHosted {
+            enc.text("virtual_hosted_v1");
+        }
+        Ok(ContentDigest::sha256(&enc.finish_checked()?))
+    }
+
+    /// Selects path-style (default) or virtual-hosted-style bucket addressing.
+    ///
+    /// Under [`ColdS3AddressingStyle::VirtualHosted`], IP literal hosts are refused, TLS endpoints
+    /// require single-label RFC 952/1123 buckets (no `.`, avoiding wildcard certificate mismatch),
+    /// `Host` becomes `<bucket>.<host>[:<port>]`, and the canonical digest binds the style.
+    /// Leaving [`ColdS3AddressingStyle::PathStyle`] keeps endpoint digests bit-identical.
+    pub fn with_addressing_style(
+        mut self,
+        style: ColdS3AddressingStyle,
+    ) -> Result<Self, PackError> {
+        if style == self.addressing_style {
+            return Ok(self);
+        }
+        match style {
+            ColdS3AddressingStyle::PathStyle => {
+                // Reconstruct path-style headers from `base_host`.
+                let (new_transport, new_host) = match self.transport {
+                    ColdEndpointTransport::PlaintextLocal { peer } => {
+                        let suffix = self
+                            .host
+                            .strip_prefix(&format!("{}.", self.bucket))
+                            .unwrap_or(&self.base_host)
+                            .to_owned();
+                        (ColdEndpointTransport::PlaintextLocal { peer }, suffix)
+                    }
+                    ColdEndpointTransport::HttpsTls13 {
+                        pinned_peer, port, ..
+                    } => {
+                        let is_ipv6 = self.base_host.parse::<Ipv6Addr>().is_ok();
+                        let h = match (is_ipv6, port) {
+                            (true, 443) => format!("[{}]", self.base_host),
+                            (true, p) => format!("[{}]:{p}", self.base_host),
+                            (false, 443) => self.base_host.clone(),
+                            (false, p) => format!("{}:{p}", self.base_host),
+                        };
+                        (
+                            ColdEndpointTransport::HttpsTls13 {
+                                pinned_peer,
+                                port,
+                                sni_host: self.base_host.clone(),
+                            },
+                            h,
+                        )
+                    }
+                };
+                self.endpoint_digest = Self::compute_digest(
+                    self.provider,
+                    &new_transport,
+                    style,
+                    &new_host,
+                    &self.region,
+                    &self.bucket,
+                    self.trust_binding,
+                    self.endpoint_approval,
+                )?;
+                self.transport = new_transport;
+                self.host = new_host;
+                self.addressing_style = style;
+                Ok(self)
+            }
+            ColdS3AddressingStyle::VirtualHosted => {
+                if self.base_host.parse::<IpAddr>().is_ok() {
+                    return Err(PackError::InvalidConfig {
+                        detail: "virtual-hosted S3 addressing requires a DNS hostname, not an IP literal"
+                            .to_owned(),
+                    });
+                }
+                let is_https = self.is_https();
+                let bucket_ok = if is_https {
+                    !self.bucket.contains('.') && is_valid_dns_label(&self.bucket)
+                } else {
+                    !self.bucket.contains("..") && self.bucket.split('.').all(is_valid_dns_label)
+                };
+                if !bucket_ok {
+                    return Err(PackError::InvalidConfig {
+                        detail: "bucket name is incompatible with virtual-hosted S3 DNS/TLS addressing"
+                            .to_owned(),
+                    });
+                }
+                let base_lower = self.base_host.to_ascii_lowercase();
+                if base_lower.starts_with('.')
+                    || base_lower.ends_with('.')
+                    || base_lower.contains("..")
+                    || !base_lower.split('.').all(is_valid_dns_label)
+                {
+                    return Err(PackError::InvalidConfig {
+                        detail: "base host is not a valid DNS name for virtual-hosted S3 addressing"
+                            .to_owned(),
+                    });
+                }
+                let vhost = format!("{}.{base_lower}", self.bucket);
+                if vhost.len() > 253 {
+                    return Err(PackError::InvalidConfig {
+                        detail: "virtual-hosted S3 hostname exceeds 253 bytes".to_owned(),
+                    });
+                }
+                let (new_transport, new_host) = match self.transport {
+                    ColdEndpointTransport::PlaintextLocal { peer } => {
+                        let new_host = format!("{}.{}", self.bucket, self.host);
+                        if new_host.len() > 253 {
+                            return Err(PackError::InvalidConfig {
+                                detail: "virtual-hosted S3 Host header exceeds 253 bytes"
+                                    .to_owned(),
+                            });
+                        }
+                        (ColdEndpointTransport::PlaintextLocal { peer }, new_host)
+                    }
+                    ColdEndpointTransport::HttpsTls13 {
+                        pinned_peer, port, ..
+                    } => {
+                        let new_host = if port == 443 {
+                            vhost.clone()
+                        } else {
+                            format!("{vhost}:{port}")
+                        };
+                        if new_host.len() > 253 {
+                            return Err(PackError::InvalidConfig {
+                                detail: "virtual-hosted HTTPS S3 Host header exceeds 253 bytes"
+                                    .to_owned(),
+                            });
+                        }
+                        (
+                            ColdEndpointTransport::HttpsTls13 {
+                                pinned_peer,
+                                port,
+                                sni_host: vhost,
+                            },
+                            new_host,
+                        )
+                    }
+                };
+                self.endpoint_digest = Self::compute_digest(
+                    self.provider,
+                    &new_transport,
+                    style,
+                    &new_host,
+                    &self.region,
+                    &self.bucket,
+                    self.trust_binding,
+                    self.endpoint_approval,
+                )?;
+                self.transport = new_transport;
+                self.host = new_host;
+                self.addressing_style = style;
+                Ok(self)
+            }
+        }
+    }
+
+    /// Returns the typed transport addressing mode.
+    #[must_use]
+    pub const fn transport(&self) -> &ColdEndpointTransport {
+        &self.transport
+    }
+
+    /// Returns the bucket addressing style (`PathStyle` or `VirtualHosted`).
+    #[must_use]
+    pub const fn addressing_style(&self) -> ColdS3AddressingStyle {
+        self.addressing_style
+    }
+
     /// Returns whether this endpoint requires verified TLS 1.3 HTTPS transport.
     #[must_use]
     pub const fn is_https(&self) -> bool {
-        self.https
+        matches!(self.transport, ColdEndpointTransport::HttpsTls13 { .. })
     }
 
     /// Returns the optional pinned socket address (`None` indicates DNS resolution of `sni_host:port`).
     #[must_use]
     pub const fn pinned_peer(&self) -> Option<SocketAddr> {
-        self.pinned_peer
+        match self.transport {
+            ColdEndpointTransport::PlaintextLocal { peer } => Some(peer),
+            ColdEndpointTransport::HttpsTls13 { pinned_peer, .. } => pinned_peer,
+        }
     }
 
     /// Returns the target TCP port.
     #[must_use]
     pub const fn port(&self) -> u16 {
-        self.port
+        match self.transport {
+            ColdEndpointTransport::PlaintextLocal { peer } => peer.port(),
+            ColdEndpointTransport::HttpsTls13 { port, .. } => port,
+        }
     }
 
     /// Returns the SNI / DNS hostname (without brackets or `:port`).
     #[must_use]
     pub fn sni_host(&self) -> &str {
-        &self.sni_host
+        match &self.transport {
+            ColdEndpointTransport::PlaintextLocal { .. } => strip_host_port(&self.host),
+            ColdEndpointTransport::HttpsTls13 { sni_host, .. } => sni_host.as_str(),
+        }
+    }
+
+    /// Returns the normalized base host without bucket prefix, brackets, or `:port`.
+    #[must_use]
+    pub fn base_host(&self) -> &str {
+        &self.base_host
     }
 
     /// Returns the provider family (`AwsS3`, `CloudflareR2`, `BackblazeB2`, `LocalS3Compatible`).
@@ -412,10 +773,10 @@ impl ColdS3Endpoint {
         self.provider
     }
 
-    /// Returns the pinned socket address (no DNS resolution).
+    /// Returns the pinned socket address when present (`None` for DNS-resolved HTTPS routes).
     #[must_use]
-    pub const fn peer(&self) -> SocketAddr {
-        self.peer
+    pub const fn peer(&self) -> Option<SocketAddr> {
+        self.pinned_peer()
     }
 
     /// Returns the explicit HTTP `Host` header value.
@@ -784,6 +1145,7 @@ impl S3CompatiblePackTransport {
         let connect_timeout = Duration::from_millis(self.limits.connect_timeout_ms);
         let io_timeout = Duration::from_millis(self.limits.io_timeout_ms);
         let effective_max = max_response_bytes.min(self.limits.max_response_bytes);
+        let head_request = method == "HEAD";
         if let Some(connector) = &self.connector {
             let mut stream =
                 connector.connect(&self.endpoint, connect_timeout, io_timeout, now_ns)?;
@@ -792,19 +1154,23 @@ impl S3CompatiblePackTransport {
                 write_socket_all(stream.as_mut(), body)?;
             }
             let _ = stream.flush();
-            return read_http1_response(stream.as_mut(), self.limits.max_header_bytes, effective_max);
+            return read_http1_response(
+                stream.as_mut(),
+                self.limits.max_header_bytes,
+                effective_max,
+                head_request,
+            );
         }
-        if self.endpoint.is_https() {
+        let ColdEndpointTransport::PlaintextLocal { peer } = self.endpoint.transport else {
             return Err(PackError::ArchiveTransport {
                 detail: "refusing plaintext connect for HTTPS cold S3 endpoint".to_owned(),
             });
-        }
-        let mut stream =
-            TcpStream::connect_timeout(&self.endpoint.peer, connect_timeout).map_err(|_| {
-                PackError::ArchiveTransport {
-                    detail: "TCP connect to cold S3 endpoint failed".to_owned(),
-                }
-            })?;
+        };
+        let mut stream = TcpStream::connect_timeout(&peer, connect_timeout).map_err(|_| {
+            PackError::ArchiveTransport {
+                detail: "TCP connect to cold S3 endpoint failed".to_owned(),
+            }
+        })?;
         stream
             .set_write_timeout(Some(io_timeout))
             .map_err(|_| PackError::ArchiveTransport {
@@ -821,7 +1187,12 @@ impl S3CompatiblePackTransport {
             write_socket_all(&mut stream, body)?;
         }
 
-        read_http1_response(&mut stream, self.limits.max_header_bytes, effective_max)
+        read_http1_response(
+            &mut stream,
+            self.limits.max_header_bytes,
+            effective_max,
+            head_request,
+        )
     }
 
     fn abort_multipart_best_effort(&self, object_key: &str, upload_id: &str, now_ns: TimestampNs) {
@@ -874,6 +1245,7 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             ("x-amz-checksum-sha256", checksum_b64),
         ];
         if let Some(lock) = &self.object_lock {
+            lock.ensure_in_future(now_ns)?;
             lock.push_headers(&mut headers);
         }
         let reply = self.execute_signed(
@@ -928,6 +1300,7 @@ impl ColdPackTransport for S3CompatiblePackTransport {
 
         let mut init_headers = vec![("x-amz-checksum-algorithm", "SHA256".to_owned())];
         if let Some(lock) = &self.object_lock {
+            lock.ensure_in_future(now_ns)?;
             lock.push_headers(&mut init_headers);
         }
         let init_reply = self.execute_signed(
@@ -1134,5 +1507,151 @@ impl ColdPackTransport for S3CompatiblePackTransport {
             etag,
             body: reply.body,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_dns_endpoint_has_no_dummy_peer_and_normalizes_host_and_ipv6()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let trust = ContentDigest::sha256(b"trust-anchor");
+        let approval = ContentDigest::sha256(b"endpoint-approval");
+
+        let dns = ColdS3Endpoint::new_https_approved(
+            ColdProviderKind::AwsS3,
+            None,
+            "S3.US-EAST-1.AmazonAWS.com",
+            443,
+            "us-east-1",
+            "archive-bucket",
+            trust,
+            approval,
+        )?;
+        assert_eq!(dns.peer(), None);
+        assert_eq!(dns.pinned_peer(), None);
+        assert_eq!(dns.sni_host(), "s3.us-east-1.amazonaws.com");
+        assert_eq!(dns.host(), "s3.us-east-1.amazonaws.com");
+        assert!(matches!(
+            dns.transport(),
+            ColdEndpointTransport::HttpsTls13 {
+                pinned_peer: None,
+                port: 443,
+                ..
+            }
+        ));
+
+        // Bracketed and unbracketed IPv6 produce identical normalized host & digest.
+        let v6_a = ColdS3Endpoint::new_https_approved(
+            ColdProviderKind::LocalS3Compatible,
+            Some("[::1]:8443".parse()?),
+            "[::1]",
+            8443,
+            "auto",
+            "archive-bucket",
+            trust,
+            approval,
+        )?;
+        let v6_b = ColdS3Endpoint::new_https_approved(
+            ColdProviderKind::LocalS3Compatible,
+            Some("[::1]:8443".parse()?),
+            "0:0::1",
+            8443,
+            "auto",
+            "archive-bucket",
+            trust,
+            approval,
+        )?;
+        assert_eq!(v6_a.endpoint_digest(), v6_b.endpoint_digest());
+        assert_eq!(v6_a.sni_host(), "::1");
+        assert_eq!(v6_a.host(), "[::1]:8443");
+
+        // Local plaintext strips :port and [...] in sni_host().
+        let local = ColdS3Endpoint::new_local_approved(
+            ColdProviderKind::LocalS3Compatible,
+            "[::1]:9000".parse()?,
+            "[::1]:9000",
+            "us-east-1",
+            "archive-bucket",
+            approval,
+        )?;
+        assert_eq!(local.sni_host(), "::1");
+        assert_eq!(local.peer(), Some("[::1]:9000".parse()?));
+
+        // Reject mismatched pinned_peer port, bracketed non-IPv6, unspecified/multicast, bad region.
+        assert!(
+            ColdS3Endpoint::new_https_approved(
+                ColdProviderKind::AwsS3,
+                Some("127.0.0.1:9443".parse()?),
+                "s3.example.com",
+                443,
+                "us-east-1",
+                "archive-bucket",
+                trust,
+                approval,
+            )
+            .is_err()
+        );
+        for bad_host in ["[s3.example.com]", "[127.0.0.1]", "0.0.0.0", "::", "224.0.0.1", "ff02::1"]
+        {
+            assert!(
+                ColdS3Endpoint::new_https_approved(
+                    ColdProviderKind::AwsS3,
+                    None,
+                    bad_host,
+                    443,
+                    "us-east-1",
+                    "archive-bucket",
+                    trust,
+                    approval,
+                )
+                .is_err(),
+                "host `{bad_host}` must be rejected"
+            );
+        }
+        assert!(
+            ColdS3Endpoint::new_https_approved(
+                ColdProviderKind::AwsS3,
+                None,
+                "s3.example.com",
+                443,
+                "-bad-region",
+                "archive-bucket",
+                trust,
+                approval,
+            )
+            .is_err()
+        );
+
+        // Dotted bucket refused under HTTPS virtual-hosted addressing; IP literal refused too.
+        let dotted = ColdS3Endpoint::new_https_approved(
+            ColdProviderKind::AwsS3,
+            None,
+            "s3.example.com",
+            443,
+            "us-east-1",
+            "my.dotted.bucket",
+            trust,
+            approval,
+        )?;
+        assert!(
+            dotted
+                .with_addressing_style(ColdS3AddressingStyle::VirtualHosted)
+                .is_err()
+        );
+        assert!(
+            v6_a.with_addressing_style(ColdS3AddressingStyle::VirtualHosted)
+                .is_err()
+        );
+
+        // Past retention date refused.
+        let past = ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2020-01-01T00:00:00Z")?;
+        assert!(past.ensure_in_future(TimestampNs(1_760_000_000_000_000_000)).is_err());
+        let future =
+            ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
+        future.ensure_in_future(TimestampNs(1_760_000_000_000_000_000))?;
+        Ok(())
     }
 }

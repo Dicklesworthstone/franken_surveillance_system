@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asupersync::{
     bytes::BytesMut,
@@ -21,69 +21,94 @@ use fss_object::multipart::TransportCx;
 use fss_vault::OsEntropy;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::notify::tls13::{Tls13Error, Tls13Stream};
+use crate::notify::tls13::{MAX_TLS_PLAINTEXT_LEN, Tls13Error, Tls13Stream};
 
 use super::{S3Clock, S3Endpoint, S3Error, S3Limits, S3TransportMode};
 
 /// Maximum resolved candidate socket addresses tried for one HTTPS DNS lookup.
 const MAX_RESOLVED_S3_ADDRS: usize = 8;
 
+enum IoStep {
+    Bytes(usize),
+    Interrupted,
+}
+
+fn map_tls_err(err: Tls13Error) -> S3Error {
+    match err {
+        Tls13Error::Io(_) => S3Error::Io,
+        Tls13Error::BudgetExceeded(_) => S3Error::Limit,
+        Tls13Error::Certificate(_)
+        | Tls13Error::Protocol(_)
+        | Tls13Error::PeerAlert { .. }
+        | Tls13Error::EntropyFailed => S3Error::Protocol,
+    }
+}
+
 enum S3Stream {
     Plain(TcpStream),
-    Tls {
-        stream: Box<Tls13Stream<TcpStream>>,
-        timeout_fd: TcpStream,
-    },
+    Tls(Box<Tls13Stream<TcpStream>>),
 }
 
 impl S3Stream {
     fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Self::Plain(sock) => sock.set_write_timeout(timeout),
-            Self::Tls { timeout_fd, .. } => timeout_fd.set_write_timeout(timeout),
+            Self::Tls(stream) => stream.get_ref().set_write_timeout(timeout),
         }
     }
 
     fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Self::Plain(sock) => sock.set_read_timeout(timeout),
-            Self::Tls { timeout_fd, .. } => timeout_fd.set_read_timeout(timeout),
+            Self::Tls(stream) => stream.get_ref().set_read_timeout(timeout),
         }
     }
-}
 
-impl Read for S3Stream {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    /// Reads bytes while preserving typed `Tls13Error` categories (`Protocol`, `Limit`, `Io`).
+    /// Never signals retryable `Interrupted` for TLS streams because a partial TLS record may
+    /// already have been consumed from the underlying socket.
+    fn read_s3(&mut self, buf: &mut [u8]) -> Result<IoStep, S3Error> {
         match self {
-            Self::Plain(sock) => sock.read(buf),
-            Self::Tls { stream, .. } => stream.read_application_data(buf).map_err(|err| match err {
-                Tls13Error::Io(io_err) => io_err,
-                other => std::io::Error::other(other.to_string()),
-            }),
+            Self::Plain(sock) => match sock.read(buf) {
+                Ok(n) => Ok(IoStep::Bytes(n)),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                    Ok(IoStep::Interrupted)
+                }
+                Err(_) => Err(S3Error::Io),
+            },
+            Self::Tls(stream) => stream
+                .read_application_data(buf)
+                .map(IoStep::Bytes)
+                .map_err(map_tls_err),
         }
     }
-}
 
-impl Write for S3Stream {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    /// Writes bytes capped to `MAX_TLS_PLAINTEXT_LEN` (16 KiB) per TLS record write while
+    /// preserving typed `Tls13Error` categories. Never retries `Interrupted` after invoking
+    /// `write_application_data` because record sequence state or partial ciphertext may have
+    /// been emitted.
+    fn write_s3(&mut self, buf: &[u8]) -> Result<IoStep, S3Error> {
         match self {
-            Self::Plain(sock) => sock.write(buf),
-            Self::Tls { stream, .. } => {
+            Self::Plain(sock) => match sock.write(buf) {
+                Ok(n) => Ok(IoStep::Bytes(n)),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                    Ok(IoStep::Interrupted)
+                }
+                Err(_) => Err(S3Error::Io),
+            },
+            Self::Tls(stream) => {
+                let take = buf.len().min(MAX_TLS_PLAINTEXT_LEN);
                 stream
-                    .write_application_data(buf)
-                    .map_err(|err| match err {
-                        Tls13Error::Io(io_err) => io_err,
-                        other => std::io::Error::other(other.to_string()),
-                    })?;
-                Ok(buf.len())
+                    .write_application_data(&buf[..take])
+                    .map_err(map_tls_err)?;
+                Ok(IoStep::Bytes(take))
             }
         }
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Plain(sock) => sock.flush(),
-            Self::Tls { .. } => Ok(()),
+    fn flush_s3(&mut self) {
+        if let Self::Plain(sock) = self {
+            let _ = sock.flush();
         }
     }
 }
@@ -96,8 +121,13 @@ fn connect_s3_stream<B: Boundary>(
     match &endpoint.transport {
         S3TransportMode::PlaintextLocal { peer } => {
             let timeout = gate.timeout(limits.connect_timeout_ns)?;
-            let socket = TcpStream::connect_timeout(peer, timeout).map_err(|_| S3Error::Io)?;
-            Ok(S3Stream::Plain(socket))
+            match TcpStream::connect_timeout(peer, timeout) {
+                Ok(socket) => Ok(S3Stream::Plain(socket)),
+                Err(_) => {
+                    gate.boundary()?;
+                    Err(S3Error::Io)
+                }
+            }
         }
         S3TransportMode::HttpsTls13 {
             pinned_peer,
@@ -105,40 +135,82 @@ fn connect_s3_stream<B: Boundary>(
             sni_host,
             trust,
         } => {
+            let connect_started = gate.boundary()?;
+            let connect_deadline = TimestampNs(
+                connect_started
+                    .0
+                    .checked_add(i128::from(limits.connect_timeout_ns))
+                    .ok_or(S3Error::Clock)?,
+            )
+            .min(gate.deadline);
+            let wall_deadline = Instant::now() + Duration::from_nanos(limits.connect_timeout_ns);
             let candidates: Vec<SocketAddr> = if let Some(addr) = pinned_peer {
                 vec![*addr]
             } else {
-                let _ = gate.boundary()?;
-                let resolved: Vec<SocketAddr> = (sni_host.as_str(), *port)
-                    .to_socket_addrs()
-                    .map_err(|_| S3Error::Io)?
+                let iter = match (sni_host.as_str(), *port).to_socket_addrs() {
+                    Ok(iter) => iter,
+                    Err(_) => {
+                        gate.boundary()?;
+                        return Err(S3Error::Io);
+                    }
+                };
+                let resolved: Vec<SocketAddr> = iter
+                    .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_multicast())
                     .take(MAX_RESOLVED_S3_ADDRS)
                     .collect();
                 if resolved.is_empty() {
+                    gate.boundary()?;
                     return Err(S3Error::Io);
                 }
                 resolved
             };
             let mut connected = None;
             for addr in candidates {
-                let timeout = gate.timeout(limits.connect_timeout_ns)?;
-                if let Ok(sock) = TcpStream::connect_timeout(&addr, timeout) {
+                let now = gate.boundary()?;
+                let clock_rem = connect_deadline.0.saturating_sub(now.0);
+                if clock_rem <= 0 {
+                    return Err(S3Error::Deadline);
+                }
+                let Some(wall_rem) = wall_deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if wall_rem.is_zero() {
+                    break;
+                }
+                let step_timeout = Duration::from_nanos(
+                    u64::try_from(clock_rem).unwrap_or(u64::MAX),
+                )
+                .min(wall_rem);
+                if let Ok(sock) = TcpStream::connect_timeout(&addr, step_timeout) {
                     connected = Some(sock);
                     break;
                 }
             }
-            let tcp = connected.ok_or(S3Error::Io)?;
-            let timeout_fd = tcp.try_clone().map_err(|_| S3Error::Io)?;
-            let hs_timeout = gate.timeout(limits.connect_timeout_ns)?;
-            timeout_fd
-                .set_read_timeout(Some(hs_timeout))
-                .map_err(|_| S3Error::Io)?;
-            timeout_fd
-                .set_write_timeout(Some(hs_timeout))
-                .map_err(|_| S3Error::Io)?;
+            let Some(tcp) = connected else {
+                gate.boundary()?;
+                return Err(S3Error::Io);
+            };
             let now = gate.boundary()?;
+            let hs_clock_rem = connect_deadline.0.saturating_sub(now.0);
+            if hs_clock_rem <= 0 {
+                return Err(S3Error::Deadline);
+            }
+            let Some(hs_wall_rem) = wall_deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+            else {
+                return Err(S3Error::Deadline);
+            };
+            let hs_timeout = Duration::from_nanos(
+                u64::try_from(hs_clock_rem).unwrap_or(u64::MAX),
+            )
+            .min(hs_wall_rem);
+            tcp.set_read_timeout(Some(hs_timeout))
+                .map_err(|_| S3Error::Io)?;
+            tcp.set_write_timeout(Some(hs_timeout))
+                .map_err(|_| S3Error::Io)?;
             let mut entropy = OsEntropy::new();
-            let tls = Tls13Stream::connect_client_with_alpn(
+            let tls = match Tls13Stream::connect_client_with_alpn(
                 tcp,
                 sni_host,
                 trust,
@@ -146,18 +218,16 @@ fn connect_s3_stream<B: Boundary>(
                 &mut entropy,
                 &[b"http/1.1"],
             )
-            .map_err(|err| match err {
-                Tls13Error::Io(_) => S3Error::Io,
-                Tls13Error::BudgetExceeded(_) => S3Error::Limit,
-                Tls13Error::Certificate(_)
-                | Tls13Error::Protocol(_)
-                | Tls13Error::PeerAlert { .. }
-                | Tls13Error::EntropyFailed => S3Error::Protocol,
-            })?;
-            Ok(S3Stream::Tls {
-                stream: Box::new(tls),
-                timeout_fd,
-            })
+            .map_err(map_tls_err)
+            {
+                Ok(stream) => stream,
+                Err(S3Error::Io) => {
+                    gate.boundary()?;
+                    return Err(S3Error::Io);
+                }
+                Err(other) => return Err(other),
+            };
+            Ok(S3Stream::Tls(Box::new(tls)))
         }
     }
 }
@@ -288,11 +358,18 @@ impl<B: Boundary> Gate<'_, B> {
                 .map_err(|_| S3Error::Io)?;
             self.boundary()?;
             let count = bytes.len().min(maximum);
-            match socket.write(&bytes[..count]) {
-                Ok(0) => return Err(S3Error::Io),
-                Ok(written) => bytes = &bytes[written..],
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(S3Error::Io),
+            match socket.write_s3(&bytes[..count]) {
+                Ok(IoStep::Bytes(0)) => {
+                    self.boundary()?;
+                    return Err(S3Error::Io);
+                }
+                Ok(IoStep::Bytes(written)) => bytes = &bytes[written..],
+                Ok(IoStep::Interrupted) => {}
+                Err(S3Error::Io) => {
+                    self.boundary()?;
+                    return Err(S3Error::Io);
+                }
+                Err(other) => return Err(other),
             }
         }
         Ok(())
@@ -476,7 +553,7 @@ pub(super) fn exchange_with_boundary<B: Boundary>(
     let mut socket = connect_s3_stream(endpoint, limits, &mut gate)?;
     gate.write(&mut socket, head, limits.io_bytes, limits.io_timeout_ns)?;
     gate.write(&mut socket, body, limits.io_bytes, limits.io_timeout_ns)?;
-    let _ = socket.flush();
+    socket.flush_s3();
 
     let mut codec = Http1ClientCodec::new()
         .max_headers_size(limits.header_bytes)
@@ -522,8 +599,8 @@ pub(super) fn exchange_with_boundary<B: Boundary>(
         if capacity == 0 {
             return Err(S3Error::Limit);
         }
-        match socket.read(&mut input[..capacity]) {
-            Ok(0) => {
+        match socket.read_s3(&mut input[..capacity]) {
+            Ok(IoStep::Bytes(0)) => {
                 if head_response {
                     return Err(S3Error::Protocol);
                 }
@@ -540,13 +617,17 @@ pub(super) fn exchange_with_boundary<B: Boundary>(
                 gate.boundary()?;
                 return Ok(response);
             }
-            Ok(read) => {
+            Ok(IoStep::Bytes(read)) => {
                 total = total.checked_add(read).ok_or(S3Error::Limit)?;
                 buffer.0.extend_from_slice(&input[..read]);
                 input[..read].fill(0);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return Err(S3Error::Io),
+            Ok(IoStep::Interrupted) => {}
+            Err(S3Error::Io) => {
+                gate.boundary()?;
+                return Err(S3Error::Io);
+            }
+            Err(other) => return Err(other),
         }
     }
 }

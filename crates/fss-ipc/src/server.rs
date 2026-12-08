@@ -341,6 +341,7 @@ impl IpcServer {
                 return Err(err);
             }
         };
+        let unlink_guard = SocketUnlinkGuard::new(&socket_path, socket_inode);
         listener
             .set_nonblocking(true)
             .map_err(|err| IpcError::io("set_listener_nonblocking", err))?;
@@ -369,17 +370,12 @@ impl IpcServer {
                 io::Error::other(err.to_string()),
             )
         })?;
-        let worker_group = match ScopedWorkerGroup::new(bounds) {
-            Ok(group) => group,
-            Err(err) => {
-                drop(listener);
-                remove_owned_socket(&socket_path, socket_inode);
-                return Err(IpcError::io(
-                    "init_ipc_worker_group",
-                    io::Error::other(err.to_string()),
-                ));
-            }
-        };
+        let worker_group = ScopedWorkerGroup::new(bounds).map_err(|err| {
+            IpcError::io(
+                "init_ipc_worker_group",
+                io::Error::other(err.to_string()),
+            )
+        })?;
 
         let root_digest = deployment_root_digest(&config.deployment_root);
         let shared = Arc::new(SharedServerState {
@@ -400,13 +396,13 @@ impl IpcServer {
             run_accept_loop(listener, accept_shared, accept_spawner, cancel);
         }) {
             let _ = worker_group.drain_and_shutdown();
-            remove_owned_socket(&socket_path, socket_inode);
             return Err(IpcError::io(
                 "spawn_accept_worker",
                 io::Error::other(err.to_string()),
             ));
         }
 
+        unlink_guard.disarm();
         Ok(Self {
             socket_path,
             socket_inode,
@@ -471,8 +467,8 @@ fn run_accept_loop(
                     drop(stream);
                     break;
                 }
-                if let Err(err) = verify_peer_uid(&stream, &shared.socket_path, shared.owner_uid) {
-                    reject_peer_uid(stream, &err);
+                if verify_peer_uid(&stream, &shared.socket_path, shared.owner_uid).is_err() {
+                    reject_peer_uid(stream);
                     continue;
                 }
                 if !try_acquire_connection_slot(&shared) {
@@ -513,6 +509,34 @@ fn run_accept_loop(
                     break;
                 }
             }
+        }
+    }
+}
+
+struct SocketUnlinkGuard<'a> {
+    socket_path: &'a Path,
+    inode: SocketInode,
+    armed: bool,
+}
+
+impl<'a> SocketUnlinkGuard<'a> {
+    const fn new(socket_path: &'a Path, inode: SocketInode) -> Self {
+        Self {
+            socket_path,
+            inode,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SocketUnlinkGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            remove_owned_socket(self.socket_path, self.inode);
         }
     }
 }

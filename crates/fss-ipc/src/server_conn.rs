@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Per-connection handshake, buffered reader loop, and bounded request executor for `IpcServer`.
 
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -23,7 +23,7 @@ use crate::security::validate_capabilities;
 use crate::server::{DeltaStreamSink, RequestContext, SharedServerState};
 use crate::transport::{
     FrameFlags, IPC_PROTOCOL_VERSION, MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES, PollFrame,
-    poll_read_frame, read_frame, write_frame,
+    encode_frame_to_vec, poll_read_frame, read_frame, write_frame,
 };
 
 const READER_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -60,25 +60,23 @@ pub(crate) fn reject_connection_limit(mut stream: UnixStream, limit: usize) {
     }
 }
 
-pub(crate) fn reject_peer_uid(mut stream: UnixStream, err: &IpcError) {
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+pub(crate) fn reject_peer_uid(mut stream: UnixStream) {
+    // Strictly non-blocking single-write rejection so an unauthorized peer cannot stall the
+    // accept loop, with a generic wire reason that never leaks owner or peer UIDs.
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
     if let Ok(error_id) = parse_error_id(ERR_IPC_SECURITY_VIOLATION_001) {
-        let reason = match err {
-            IpcError::InsecurePermissions { reason, .. } => reason.clone(),
-            _ => "kernel peer credential verification failed".to_owned(),
-        };
         let rejected = HandshakeResponse::Rejected(HandshakeRejected {
             error_id,
-            reason,
+            reason: "peer credential verification failed".to_owned(),
             expected_protocol_version: IPC_PROTOCOL_VERSION,
         });
-        if let Ok(payload) = rejected.try_canonical_bytes() {
-            let _ = write_frame(
-                &mut stream,
-                FrameFlags::HANDSHAKE,
-                &payload,
-                MAX_RESPONSE_FRAME_BYTES,
-            );
+        if let Ok(payload) = rejected.try_canonical_bytes()
+            && let Ok(frame) =
+                encode_frame_to_vec(FrameFlags::HANDSHAKE, &payload, MAX_RESPONSE_FRAME_BYTES)
+        {
+            let _ = stream.write(&frame);
         }
     }
 }

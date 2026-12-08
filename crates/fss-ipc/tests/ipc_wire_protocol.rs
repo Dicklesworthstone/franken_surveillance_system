@@ -570,8 +570,12 @@ fn camera_health_protocol_roundtrips_and_refuses_out_of_contract_labels_and_coun
         assert_eq!(IpcResponse::from_canonical_bytes(&bytes)?, message);
         assert!(IpcResponse::from_canonical_bytes(&bytes[..bytes.len() - 1]).is_err());
     }
+    let mut max_valid = row.clone();
+    max_valid.screen.as_mut().ok_or("screen missing")?.findings = vec!["x".to_owned(); 7];
+    let max_bytes = response(max_valid.clone()).try_canonical_bytes()?;
+    assert_eq!(IpcResponse::from_canonical_bytes(&max_bytes)?, response(max_valid));
     let mut invalid = row.clone();
-    invalid.screen.as_mut().ok_or("screen missing")?.findings = vec!["x".to_owned(); 5];
+    invalid.screen.as_mut().ok_or("screen missing")?.findings = vec!["x".to_owned(); 8];
     assert!(IpcResponse::from_canonical_bytes(&response(invalid).canonical_bytes()).is_err());
     row.screen.as_mut().ok_or("screen missing")?.refusal = Some("forbidden payload!".to_owned());
     assert!(IpcResponse::from_canonical_bytes(&response(row).canonical_bytes()).is_err());

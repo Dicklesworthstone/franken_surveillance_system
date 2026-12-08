@@ -14,27 +14,32 @@
 //!   preview -> `--approve <sha256>` (`fss.pack_archive.cli_approval.v1`).
 //! - `verify` on plaintext sealed packs is strictly read-only and lock-free.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm, TimestampNs};
 use fss_pack::crypto::pack_io::{decrypt_and_verify_sealed_pack_file, encrypt_pack_file_with_pin};
 use fss_pack::packfile::{verify_sealed_pack_bytes, verify_sealed_pack_with_digest};
 use fss_pack::{
     ColdArchivePolicy, ColdObjectLockMode, ColdObjectLockPolicy, ColdPackArchiveManifest,
-    ColdProviderKind, ColdS3Credentials, ColdS3Endpoint, ColdS3Limits, ColdStorageTier, ColdStream,
-    ColdStreamConnector, ColdUploadMode, DEFAULT_ENCRYPTION_CHUNK_BYTES, DekId, DurabilityMode,
-    ERR_CRYPTO_AUTH_FAILED_001, ERR_CRYPTO_KEY_ERASED_001, EncryptedStreamKind, KeyEncryptionKey,
-    KeyEnvelopeCatalog, KeyEpoch, MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PackConfig, PackError, PackId,
-    PackStore, S3CompatiblePackTransport, SCHEMA_EPOCH_PACKFILE, archive_sealed_pack_with_pin,
+    ColdProviderKind, ColdS3AddressingStyle, ColdS3Credentials, ColdS3Endpoint, ColdS3Limits,
+    ColdStorageTier, ColdStream, ColdStreamConnector, ColdUploadMode,
+    DEFAULT_ENCRYPTION_CHUNK_BYTES, DekId, DurabilityMode, ERR_CRYPTO_AUTH_FAILED_001,
+    ERR_CRYPTO_KEY_ERASED_001, EncryptedStreamKind, KeyEncryptionKey, KeyEnvelopeCatalog, KeyEpoch,
+    MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PackConfig, PackError, PackId, PackStore,
+    S3CompatiblePackTransport, SCHEMA_EPOCH_PACKFILE, archive_sealed_pack_with_pin,
     decrypt_and_verify_pack_bytes, fetch_cold_pack_manifest, restore_cold_pack_to_dir,
     verify_sealed_pack,
 };
-use fss_reference::notify::tls13::{Tls13Error, Tls13Stream};
-use fss_reference::notify::x509::TlsTrustPolicy;
+use fss_reference::notify::tls13::{MAX_TLS_PLAINTEXT_LEN, Tls13Error, Tls13Stream};
+use fss_reference::notify::x509::{TlsTrustPolicy, parse_x509_der};
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, ERR_SECRET_INVALID_INPUT_001, LocalEncryptedVault,
     OsEntropy, SecretId, SecretScope,
@@ -83,8 +88,9 @@ struct ArchiveOpts {
     site_id: String,
     s3_peer: Option<SocketAddr>,
     s3_host: Option<String>,
-    s3_port: u16,
+    s3_port: Option<u16>,
     s3_https: bool,
+    s3_addressing_style: ColdS3AddressingStyle,
     tls_system_roots: bool,
     tls_ca_pem: Option<PathBuf>,
     tls_pin_spki: Option<ContentDigest>,
@@ -140,7 +146,7 @@ pub fn execute_pack_archive_command(
         "verify" => exec_verify(args),
         "audit" => audit::execute(args, control),
         "pin-root" | "verify-replica" | "copy-root" => replica::execute(verb, args, control),
-        "upload" => exec_upload(args),
+        "upload" => exec_upload(args, control),
         "restore" => exec_restore(args, control),
         "crypto-erase" => exec_crypto_erase(args),
         other => err_json(
@@ -176,8 +182,9 @@ fn parse_archive_opts(
         site_id: "site:default".to_owned(),
         s3_peer: None,
         s3_host: None,
-        s3_port: 443,
+        s3_port: None,
         s3_https: false,
+        s3_addressing_style: ColdS3AddressingStyle::PathStyle,
         tls_system_roots: false,
         tls_ca_pem: None,
         tls_pin_spki: None,
@@ -203,6 +210,19 @@ fn parse_archive_opts(
         audit_download_limit: None,
     };
 
+    let mut seen_https = false;
+    let mut seen_system_roots = false;
+    let mut seen_addressing_style = false;
+    let mut seen_region = false;
+    let mut seen_provider = false;
+    let mut seen_tier = false;
+    let dup_err = |name: &str| {
+        err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!("{name} must be supplied at most once"),
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    };
     let mut i = 0_usize;
     while i < tokens.len() {
         let raw = tokens[i].as_str();
@@ -324,6 +344,9 @@ fn parse_archive_opts(
             "--kek-endpoint" => opts.kek_endpoint = Some(next_val(&mut i, "--kek-endpoint")?),
             "--site" | "--site-id" => opts.site_id = next_val(&mut i, "--site")?,
             "--peer" => {
+                if opts.s3_peer.is_some() {
+                    return Err(dup_err("--peer"));
+                }
                 let s = next_val(&mut i, "--peer")?;
                 opts.s3_peer = Some(s.parse::<SocketAddr>().map_err(|_| {
                     err_json(
@@ -333,10 +356,23 @@ fn parse_archive_opts(
                     )
                 })?);
             }
-            "--host" => opts.s3_host = Some(next_val(&mut i, "--host")?),
-            "--port" => {
+            "--host" => {
+                if opts.s3_host.is_some() {
+                    return Err(dup_err("--host"));
+                }
+                opts.s3_host = Some(next_val(&mut i, "--host")?);
+            }
+            "--port" if matches!(verb, "upload" | "audit" | "restore") => {
+                if opts.s3_port.is_some() {
+                    return Err(dup_err("--port"));
+                }
                 let s = next_val(&mut i, "--port")?;
-                let port = s.parse::<u16>().map_err(|_| {
+                let port = if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+                    s.parse::<u16>().ok()
+                } else {
+                    None
+                }
+                .ok_or_else(|| {
                     err_json(
                         "ERR-CLI-MALFORMED-VALUE-001",
                         "invalid --port (expected 1..=65535)",
@@ -350,9 +386,9 @@ fn parse_archive_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     ));
                 }
-                opts.s3_port = port;
+                opts.s3_port = Some(port);
             }
-            "--https" => {
+            "--https" if matches!(verb, "upload" | "audit" | "restore") => {
                 if inline.is_some() {
                     return Err(err_json(
                         "ERR-CLI-MALFORMED-VALUE-001",
@@ -360,9 +396,13 @@ fn parse_archive_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     ));
                 }
+                if seen_https {
+                    return Err(dup_err("--https"));
+                }
+                seen_https = true;
                 opts.s3_https = true;
             }
-            "--system-roots" => {
+            "--system-roots" if matches!(verb, "upload" | "audit" | "restore") => {
                 if inline.is_some() {
                     return Err(err_json(
                         "ERR-CLI-MALFORMED-VALUE-001",
@@ -370,32 +410,70 @@ fn parse_archive_opts(
                         ExitIdentity::MALFORMED_VALUE,
                     ));
                 }
+                if seen_system_roots {
+                    return Err(dup_err("--system-roots"));
+                }
+                seen_system_roots = true;
                 opts.tls_system_roots = true;
                 opts.s3_https = true;
             }
-            "--ca-pem" => {
+            "--ca-pem" if matches!(verb, "upload" | "audit" | "restore") => {
+                if opts.tls_ca_pem.is_some() {
+                    return Err(dup_err("--ca-pem"));
+                }
                 opts.tls_ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?));
                 opts.s3_https = true;
             }
-            "--pin-spki" => {
-                opts.tls_pin_spki = Some(parse_digest(
-                    "--pin-spki",
-                    &next_val(&mut i, "--pin-spki")?,
-                )?);
+            "--pin-spki" if matches!(verb, "upload" | "audit" | "restore") => {
+                if opts.tls_pin_spki.is_some() {
+                    return Err(dup_err("--pin-spki"));
+                }
+                let pin = parse_canonical_sha256("--pin-spki", &next_val(&mut i, "--pin-spki")?)?;
+                opts.tls_pin_spki = Some(pin);
                 opts.s3_https = true;
             }
-            "--object-lock-mode" => {
+            "--addressing-style" if matches!(verb, "upload" | "audit" | "restore") => {
+                if seen_addressing_style {
+                    return Err(dup_err("--addressing-style"));
+                }
+                seen_addressing_style = true;
+                let raw = next_val(&mut i, "--addressing-style")?;
+                opts.s3_addressing_style =
+                    ColdS3AddressingStyle::parse(&raw).map_err(pack_err_to_json)?;
+            }
+            "--object-lock-mode" if verb == "upload" => {
+                if opts.object_lock_mode.is_some() {
+                    return Err(dup_err("--object-lock-mode"));
+                }
                 let raw = next_val(&mut i, "--object-lock-mode")?;
                 opts.object_lock_mode =
                     Some(ColdObjectLockMode::parse(&raw).map_err(pack_err_to_json)?);
             }
-            "--object-lock-retain-until" => {
+            "--object-lock-retain-until" if verb == "upload" => {
+                if opts.object_lock_retain_until.is_some() {
+                    return Err(dup_err("--object-lock-retain-until"));
+                }
                 opts.object_lock_retain_until =
                     Some(next_val(&mut i, "--object-lock-retain-until")?);
             }
-            "--region" => opts.s3_region = next_val(&mut i, "--region")?,
-            "--bucket" => opts.s3_bucket = Some(next_val(&mut i, "--bucket")?),
+            "--region" => {
+                if seen_region {
+                    return Err(dup_err("--region"));
+                }
+                seen_region = true;
+                opts.s3_region = next_val(&mut i, "--region")?;
+            }
+            "--bucket" => {
+                if opts.s3_bucket.is_some() {
+                    return Err(dup_err("--bucket"));
+                }
+                opts.s3_bucket = Some(next_val(&mut i, "--bucket")?);
+            }
             "--provider" => {
+                if seen_provider {
+                    return Err(dup_err("--provider"));
+                }
+                seen_provider = true;
                 let s = next_val(&mut i, "--provider")?;
                 opts.s3_provider = match s.as_str() {
                     "aws-s3" | "aws_s3" => ColdProviderKind::AwsS3,
@@ -414,6 +492,10 @@ fn parse_archive_opts(
                 };
             }
             "--tier" => {
+                if seen_tier {
+                    return Err(dup_err("--tier"));
+                }
+                seen_tier = true;
                 let s = next_val(&mut i, "--tier")?;
                 opts.s3_tier = match s.as_str() {
                     "standard" => ColdStorageTier::Standard,
@@ -442,12 +524,18 @@ fn parse_archive_opts(
                 opts.s3_endpoint_scope = Some(next_val(&mut i, "--s3-endpoint-scope")?);
             }
             "--endpoint-approval" => {
-                opts.endpoint_approval = Some(parse_digest(
+                if opts.endpoint_approval.is_some() {
+                    return Err(dup_err("--endpoint-approval"));
+                }
+                opts.endpoint_approval = Some(parse_canonical_sha256(
                     "--endpoint-approval",
                     &next_val(&mut i, "--endpoint-approval")?,
                 )?);
             }
             "--min-pack-bytes" => {
+                if opts.min_pack_bytes.is_some() {
+                    return Err(dup_err("--min-pack-bytes"));
+                }
                 opts.min_pack_bytes = Some(
                     next_val(&mut i, "--min-pack-bytes")?
                         .parse::<u64>()
@@ -461,6 +549,9 @@ fn parse_archive_opts(
                 );
             }
             "--multipart-threshold-bytes" => {
+                if opts.multipart_threshold_bytes.is_some() {
+                    return Err(dup_err("--multipart-threshold-bytes"));
+                }
                 opts.multipart_threshold_bytes = Some(
                     next_val(&mut i, "--multipart-threshold-bytes")?
                         .parse::<u64>()
@@ -474,6 +565,9 @@ fn parse_archive_opts(
                 );
             }
             "--multipart-part-bytes" => {
+                if opts.multipart_part_bytes.is_some() {
+                    return Err(dup_err("--multipart-part-bytes"));
+                }
                 opts.multipart_part_bytes = Some(
                     next_val(&mut i, "--multipart-part-bytes")?
                         .parse::<usize>()
@@ -486,7 +580,12 @@ fn parse_archive_opts(
                         })?,
                 );
             }
-            "--key-prefix" => opts.key_prefix = Some(next_val(&mut i, "--key-prefix")?),
+            "--key-prefix" => {
+                if opts.key_prefix.is_some() {
+                    return Err(dup_err("--key-prefix"));
+                }
+                opts.key_prefix = Some(next_val(&mut i, "--key-prefix")?);
+            }
             "--dek-id" => {
                 let s = next_val(&mut i, "--dek-id")?;
                 opts.dek_id = Some(DekId::from_hex(&s).map_err(pack_err_to_json)?);
@@ -494,7 +593,13 @@ fn parse_archive_opts(
             "--reason" => opts.reason = Some(next_val(&mut i, "--reason")?),
             "--principal" => opts.principal = next_val(&mut i, "--principal")?,
             "--approve" => {
-                opts.approve = Some(parse_digest("--approve", &next_val(&mut i, "--approve")?)?);
+                if opts.approve.is_some() {
+                    return Err(dup_err("--approve"));
+                }
+                opts.approve = Some(parse_canonical_sha256(
+                    "--approve",
+                    &next_val(&mut i, "--approve")?,
+                )?);
             }
             "--json" => {}
             other => {
@@ -550,6 +655,25 @@ fn parse_archive_opts(
                 ));
             }
         }
+    }
+    if opts.s3_port.is_some() && !opts.s3_https {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "`--port` requires `--https` (plaintext routes take the port from `--peer <ip:port>`)",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if let (Some(peer), Some(port)) = (opts.s3_peer, opts.s3_port)
+        && peer.port() != port
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!(
+                "`--port {port}` conflicts with `--peer` port {}",
+                peer.port()
+            ),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
     }
     Ok(opts)
 }
@@ -822,7 +946,7 @@ fn exec_verify(args: &[ArgToken]) -> (String, ExitIdentity) {
     }
 }
 
-fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
+fn exec_upload(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (String, ExitIdentity) {
     let opts = match parse_archive_opts("upload", args) {
         Ok(o) => o,
         Err(e) => return e,
@@ -847,7 +971,8 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let object_lock = match build_object_lock_policy(&opts) {
+    let now = current_timestamp_ns();
+    let object_lock = match build_object_lock_policy(&opts, now) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -864,31 +989,14 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
     );
 
     let Some(supplied) = opts.approve else {
-        let endpoint_flags = if endpoint.is_https() {
-            match endpoint.pinned_peer() {
-                Some(peer) => format!(
-                    "--https --peer {} --host {} --port {}",
-                    peer,
-                    endpoint.sni_host(),
-                    endpoint.port()
-                ),
-                None => format!(
-                    "--https --host {} --port {}",
-                    endpoint.sni_host(),
-                    endpoint.port()
-                ),
-            }
-        } else {
-            format!("--peer {} --host {}", endpoint.peer(), endpoint.host())
-        };
-        let approve_cmd = format!(
-            "fss archive upload --packs-dir {} --pack-id {} {} --bucket {} --region {} --approve {} --key-catalog <file.fskc> --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --s3-secret-id <id> --access-key-id <id> --json",
-            packs_dir.display(),
+        let approve_cmd = format_upload_approve_command(
+            &packs_dir,
             pack_id,
-            endpoint_flags,
-            endpoint.bucket(),
-            endpoint.region(),
-            expected_approval.to_text(),
+            &opts,
+            &endpoint,
+            &policy,
+            object_lock.as_ref(),
+            expected_approval,
         );
         return (
             object(&[
@@ -900,6 +1008,23 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
                 (
                     "endpoint_digest",
                     string(&endpoint.endpoint_digest().to_text()),
+                ),
+                ("https", endpoint.is_https().to_string()),
+                (
+                    "addressing_style",
+                    string(endpoint.addressing_style().as_str()),
+                ),
+                (
+                    "object_lock_mode",
+                    optional_string(object_lock.as_ref().map(|l| l.mode().as_str())),
+                ),
+                (
+                    "object_lock_retain_until",
+                    optional_string(
+                        object_lock
+                            .as_ref()
+                            .map(ColdObjectLockPolicy::retain_until_utc),
+                    ),
                 ),
                 ("storage_tier", string(policy.storage_tier.as_str())),
                 ("approval_digest", string(&expected_approval.to_text())),
@@ -916,6 +1041,13 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
                 expected_approval.to_text()
             ),
             ExitIdentity::AGENT_REFUSED,
+        );
+    }
+    if control.is_cancelled() {
+        return err_json(
+            "ERR-CLI-READ-CANCELLED-001",
+            "archive upload cancelled before vault unlock",
+            ExitIdentity::RUNTIME_FAILURE,
         );
     }
 
@@ -943,14 +1075,28 @@ fn exec_upload(args: &[ArgToken]) -> (String, ExitIdentity) {
             return pack_err_to_json(err);
         }
     };
-    let mut transport =
-        match build_s3_transport(endpoint, s3_creds, tls_trust, object_lock) {
-            Ok(t) => t,
-            Err(err) => {
-                vault.lock();
-                return err;
-            }
-        };
+    let cancel_flag = Arc::new(AtomicBool::new(control.is_cancelled()));
+    let mut transport = match build_s3_transport_with_cancel(
+        endpoint,
+        s3_creds,
+        tls_trust,
+        object_lock,
+        Some(cancel_flag),
+    ) {
+        Ok(t) => t,
+        Err(err) => {
+            vault.lock();
+            return err;
+        }
+    };
+    if control.is_cancelled() {
+        vault.lock();
+        return err_json(
+            "ERR-CLI-READ-CANCELLED-001",
+            "archive upload cancelled before upload",
+            ExitIdentity::RUNTIME_FAILURE,
+        );
+    }
     let mut entropy = OsEntropy::new();
     let now = current_timestamp_ns();
     let res = archive_sealed_pack_with_pin(
@@ -1060,13 +1206,16 @@ fn exec_restore(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Stri
             return pack_err_to_json(err);
         }
     };
-    let mut transport = match build_s3_transport(endpoint, s3_creds, tls_trust, None) {
-        Ok(t) => t,
-        Err(err) => {
-            vault.lock();
-            return err;
-        }
-    };
+    let cancel_flag = Arc::new(AtomicBool::new(control.is_cancelled()));
+    let mut transport =
+        match build_s3_transport_with_cancel(endpoint, s3_creds, tls_trust, None, Some(cancel_flag))
+        {
+            Ok(t) => t,
+            Err(err) => {
+                vault.lock();
+                return err;
+            }
+        };
     if control.is_cancelled() {
         vault.lock();
         return err_json(
@@ -1305,11 +1454,175 @@ fn resolve_packs_dir(opts: &ArchiveOpts) -> Result<PathBuf, (String, ExitIdentit
 const MAX_CA_PEM_BYTES: u64 = 256 * 1024;
 const MAX_RESOLVED_COLD_ADDRS: usize = 8;
 
+fn provider_cli_name(provider: ColdProviderKind) -> &'static str {
+    match provider {
+        ColdProviderKind::AwsS3 => "aws-s3",
+        ColdProviderKind::CloudflareR2 => "cloudflare-r2",
+        ColdProviderKind::BackblazeB2 => "backblaze-b2",
+        ColdProviderKind::LocalS3Compatible => "local-s3",
+    }
+}
+
+fn shell_quote_if_needed(raw: &str) -> String {
+    if !raw.is_empty()
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'_' | b'.' | b'/' | b':' | b'@' | b'=' | b'+' | b'-')
+        })
+    {
+        return raw.to_owned();
+    }
+    let mut quoted = String::with_capacity(raw.len() + 2);
+    quoted.push('\'');
+    for ch in raw.chars() {
+        if ch == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+fn format_upload_approve_command(
+    packs_dir: &Path,
+    pack_id: PackId,
+    opts: &ArchiveOpts,
+    endpoint: &ColdS3Endpoint,
+    policy: &ColdArchivePolicy,
+    object_lock: Option<&ColdObjectLockPolicy>,
+    expected_approval: ContentDigest,
+) -> String {
+    let packs_arg = shell_quote_if_needed(&packs_dir.to_string_lossy());
+    let mut parts = vec![
+        "fss archive upload".to_owned(),
+        format!("--packs-dir {packs_arg}"),
+        format!("--pack-id {pack_id}"),
+    ];
+    if endpoint.is_https() {
+        parts.push("--https".to_owned());
+        if let Some(peer) = endpoint.pinned_peer() {
+            parts.push(format!("--peer {peer}"));
+        }
+        parts.push(format!("--host {}", shell_quote_if_needed(endpoint.base_host())));
+        parts.push(format!("--port {}", endpoint.port()));
+        if opts.tls_system_roots {
+            parts.push("--system-roots".to_owned());
+        }
+        if let Some(ca_pem) = &opts.tls_ca_pem {
+            parts.push(format!(
+                "--ca-pem {}",
+                shell_quote_if_needed(&ca_pem.to_string_lossy())
+            ));
+        }
+        if let Some(pin) = opts.tls_pin_spki {
+            parts.push(format!("--pin-spki {}", pin.to_text()));
+        }
+    } else {
+        if let Some(peer) = endpoint.pinned_peer() {
+            parts.push(format!("--peer {peer}"));
+        }
+        let base_plain_host = opts.s3_host.as_deref().unwrap_or_else(|| endpoint.host());
+        parts.push(format!("--host {}", shell_quote_if_needed(base_plain_host)));
+    }
+    parts.push(format!(
+        "--addressing-style {}",
+        endpoint.addressing_style().as_str()
+    ));
+    parts.push(format!(
+        "--provider {}",
+        provider_cli_name(endpoint.provider())
+    ));
+    parts.push(format!("--tier {}", policy.storage_tier.as_str()));
+    if let Some(prefix) = &opts.key_prefix {
+        parts.push(format!("--key-prefix {}", shell_quote_if_needed(prefix)));
+    }
+    if let Some(min_b) = opts.min_pack_bytes {
+        parts.push(format!("--min-pack-bytes {min_b}"));
+    }
+    if let Some(mp_t) = opts.multipart_threshold_bytes {
+        parts.push(format!("--multipart-threshold-bytes {mp_t}"));
+    }
+    if let Some(mp_p) = opts.multipart_part_bytes {
+        parts.push(format!("--multipart-part-bytes {mp_p}"));
+    }
+    if let Some(ep_approval) = opts.endpoint_approval {
+        parts.push(format!("--endpoint-approval {}", ep_approval.to_text()));
+    }
+    if let Some(lock) = object_lock {
+        parts.push(format!("--object-lock-mode {}", lock.mode().as_str()));
+        parts.push(format!(
+            "--object-lock-retain-until {}",
+            lock.retain_until_utc()
+        ));
+    }
+    parts.push(format!("--bucket {}", endpoint.bucket()));
+    parts.push(format!("--region {}", endpoint.region()));
+    parts.push(format!("--approve {}", expected_approval.to_text()));
+    parts.push("--key-catalog <file.fskc> --vault-dir <vault-dir> --passphrase-file <0600-file> --kek-secret-id <id> --s3-secret-id <id> --access-key-id <id> --json".to_owned());
+    parts.join(" ")
+}
+
+fn normalize_cli_https_host(raw: &str) -> Result<String, (String, ExitIdentity)> {
+    let invalid = || {
+        err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "invalid HTTPS `--host` (expected DNS hostname or non-unspecified/non-multicast IP literal)",
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    };
+    if raw.is_empty() || raw.len() > 253 {
+        return Err(invalid());
+    }
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let Some(inner) = after_open.strip_suffix(']') else {
+            return Err(invalid());
+        };
+        let ip = inner.parse::<Ipv6Addr>().map_err(|_| invalid())?;
+        let addr = IpAddr::V6(ip);
+        if addr.is_unspecified() || addr.is_multicast() {
+            return Err(invalid());
+        }
+        return Ok(ip.to_string());
+    }
+    if raw.contains('[') || raw.contains(']') {
+        return Err(invalid());
+    }
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        if ip.is_unspecified() || ip.is_multicast() {
+            return Err(invalid());
+        }
+        return Ok(ip.to_string());
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
+        return Err(invalid());
+    }
+    if lower.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        Ok(lower)
+    } else {
+        Err(invalid())
+    }
+}
+
 struct Tls13ColdStream(Tls13Stream<TcpStream>);
 
 impl Read for Tls13ColdStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.0.read_application_data(buf).map_err(|err| match err {
+            // Never return ErrorKind::Interrupted so callers do not retry mid-TLS-record.
+            Tls13Error::Io(io_err) if io_err.kind() == std::io::ErrorKind::Interrupted => {
+                std::io::Error::other("TLS 1.3 read interrupted mid-record")
+            }
             Tls13Error::Io(io_err) => io_err,
             other => std::io::Error::other(other.to_string()),
         })
@@ -1318,13 +1631,19 @@ impl Read for Tls13ColdStream {
 
 impl Write for Tls13ColdStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let take = buf.len().min(MAX_TLS_PLAINTEXT_LEN);
         self.0
-            .write_application_data(buf)
+            .write_application_data(&buf[..take])
             .map_err(|err| match err {
+                // Never return ErrorKind::Interrupted after write_application_data may have
+                // advanced the TLS record sequence number or emitted partial ciphertext.
+                Tls13Error::Io(io_err) if io_err.kind() == std::io::ErrorKind::Interrupted => {
+                    std::io::Error::other("TLS 1.3 write interrupted mid-record")
+                }
                 Tls13Error::Io(io_err) => io_err,
                 other => std::io::Error::other(other.to_string()),
             })?;
-        Ok(buf.len())
+        Ok(take)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1332,8 +1651,38 @@ impl Write for Tls13ColdStream {
     }
 }
 
-struct Tls13ColdStreamConnector {
+/// Verified RFC 8446 TLS 1.3 [`ColdStreamConnector`] with shared connect/handshake deadline,
+/// cooperative cancellation checks across DNS candidates, and bounded 16 KiB TLS writes.
+pub struct Tls13ColdStreamConnector {
     trust: TlsTrustPolicy,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Tls13ColdStreamConnector {
+    /// Constructs a connector bound to explicit [`TlsTrustPolicy`] anchors.
+    #[must_use]
+    pub const fn new(trust: TlsTrustPolicy) -> Self {
+        Self {
+            trust,
+            cancel: None,
+        }
+    }
+
+    /// Constructs a connector that polls `cancel` before DNS lookup, each candidate connect,
+    /// and the TLS 1.3 handshake.
+    #[must_use]
+    pub const fn with_cancel(trust: TlsTrustPolicy, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            trust,
+            cancel: Some(cancel),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
 }
 
 impl ColdStreamConnector for Tls13ColdStreamConnector {
@@ -1344,6 +1693,14 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
         io_timeout: Duration,
         now_ns: TimestampNs,
     ) -> Result<Box<dyn ColdStream>, PackError> {
+        if self.is_cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        let Some(connect_deadline) = Instant::now().checked_add(connect_timeout) else {
+            return Err(PackError::InvalidConfig {
+                detail: "connect timeout overflows monotonic clock".to_owned(),
+            });
+        };
         let candidates: Vec<SocketAddr> = if let Some(addr) = endpoint.pinned_peer() {
             vec![addr]
         } else {
@@ -1352,6 +1709,7 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
                 .map_err(|_| PackError::ArchiveTransport {
                     detail: "DNS resolution for HTTPS cold S3 endpoint failed".to_owned(),
                 })?
+                .filter(|addr| !addr.ip().is_unspecified() && !addr.ip().is_multicast())
                 .take(MAX_RESOLVED_COLD_ADDRS)
                 .collect();
             if resolved.is_empty() {
@@ -1364,7 +1722,16 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
         };
         let mut connected = None;
         for addr in candidates {
-            if let Ok(sock) = TcpStream::connect_timeout(&addr, connect_timeout) {
+            if self.is_cancelled() {
+                return Err(PackError::Cancelled);
+            }
+            let Some(remaining) = connect_deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            if let Ok(sock) = TcpStream::connect_timeout(&addr, remaining) {
                 connected = Some(sock);
                 break;
             }
@@ -1372,13 +1739,24 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
         let tcp = connected.ok_or_else(|| PackError::ArchiveTransport {
             detail: "TCP connect to HTTPS cold S3 endpoint failed".to_owned(),
         })?;
-        tcp.set_read_timeout(Some(io_timeout))
-            .map_err(|_| PackError::ArchiveTransport {
-                detail: "failed to configure HTTPS socket read timeout".to_owned(),
+        if self.is_cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        // Apply remaining connect timeout strictly during the TLS 1.3 handshake, then switch
+        // the underlying socket to `io_timeout` once application data begins.
+        let hs_timeout = connect_deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| PackError::ArchiveTransport {
+                detail: "HTTPS cold S3 connect timeout expired before TLS handshake".to_owned(),
             })?;
-        tcp.set_write_timeout(Some(io_timeout))
+        tcp.set_read_timeout(Some(hs_timeout))
             .map_err(|_| PackError::ArchiveTransport {
-                detail: "failed to configure HTTPS socket write timeout".to_owned(),
+                detail: "failed to configure HTTPS handshake read timeout".to_owned(),
+            })?;
+        tcp.set_write_timeout(Some(hs_timeout))
+            .map_err(|_| PackError::ArchiveTransport {
+                detail: "failed to configure HTTPS handshake write timeout".to_owned(),
             })?;
         let mut entropy = OsEntropy::new();
         let tls = Tls13Stream::connect_client_with_alpn(
@@ -1392,64 +1770,145 @@ impl ColdStreamConnector for Tls13ColdStreamConnector {
         .map_err(|err| PackError::ArchiveTransport {
             detail: format!("TLS 1.3 handshake/verification failed for cold S3 endpoint: {err}"),
         })?;
+        tls.get_ref()
+            .set_read_timeout(Some(io_timeout))
+            .map_err(|_| PackError::ArchiveTransport {
+                detail: "failed to configure HTTPS socket read timeout".to_owned(),
+            })?;
+        tls.get_ref()
+            .set_write_timeout(Some(io_timeout))
+            .map_err(|_| PackError::ArchiveTransport {
+                detail: "failed to configure HTTPS socket write timeout".to_owned(),
+            })?;
         Ok(Box::new(Tls13ColdStream(tls)))
     }
 }
 
-fn load_tls_trust_policy(opts: &ArchiveOpts) -> Result<TlsTrustPolicy, (String, ExitIdentity)> {
+/// Securely builds a [`TlsTrustPolicy`] from CLI flags (`--system-roots`, `--ca-pem`, `--pin-spki`).
+///
+/// Opens `--ca-pem` with `O_NOFOLLOW | O_NONBLOCK` on Unix, verifies the opened file descriptor
+/// refers to a regular file within `1..=262144` bytes, parses the PEM bundle, validates every
+/// certificate with [`parse_x509_der`], and rejects non-SHA-256, zero, or laboratory SPKI pins.
+pub fn load_tls_trust_policy_inputs(
+    system_roots: bool,
+    ca_pem_path: Option<&Path>,
+    pin_spki: Option<ContentDigest>,
+) -> Result<TlsTrustPolicy, (&'static str, String, ExitIdentity)> {
     let mut trusted_ca_certs_der = Vec::new();
     let mut pinned_leaf_spki_sha256 = Vec::new();
-    if opts.tls_system_roots {
+    if system_roots {
         let sys = TlsTrustPolicy::from_system_roots().map_err(|err| {
-            err_json(
+            (
                 "ERR-NOTIFY-TLS-CERT-001",
-                &format!("failed to load OS system root CA bundle: {err}"),
+                format!("failed to load OS system root CA bundle: {err}"),
                 ExitIdentity::RUNTIME_FAILURE,
             )
         })?;
         trusted_ca_certs_der.extend(sys.trusted_ca_certs_der);
     }
-    if let Some(ca_path) = &opts.tls_ca_pem {
-        let meta = fs::symlink_metadata(ca_path).map_err(|err| {
-            err_json(
-                "ERR-CLI-MALFORMED-VALUE-001",
-                &format!("cannot read `--ca-pem`: {err}"),
-                ExitIdentity::MALFORMED_VALUE,
-            )
-        })?;
-        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_CA_PEM_BYTES {
-            return Err(err_json(
-                "ERR-CLI-MALFORMED-VALUE-001",
-                "`--ca-pem` must be a regular non-symlink file in 1..=262144 bytes",
-                ExitIdentity::MALFORMED_VALUE,
-            ));
-        }
-        let mut pem = String::new();
-        File::open(ca_path)
-            .and_then(|f| f.take(MAX_CA_PEM_BYTES + 1).read_to_string(&mut pem))
-            .map_err(|err| {
-                err_json(
+    if let Some(ca_path) = ca_pem_path {
+        let mut open = OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        open.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        #[cfg(not(unix))]
+        {
+            let sym_meta = fs::symlink_metadata(ca_path).map_err(|err| {
+                (
                     "ERR-CLI-MALFORMED-VALUE-001",
-                    &format!("failed reading `--ca-pem`: {err}"),
+                    format!("cannot read `--ca-pem`: {err}"),
                     ExitIdentity::MALFORMED_VALUE,
                 )
             })?;
-        let bundle = TlsTrustPolicy::from_pem_bundle(&pem).map_err(|err| {
-            err_json(
-                "ERR-NOTIFY-TLS-CERT-001",
-                &format!("invalid `--ca-pem` bundle: {err}"),
+            if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+                return Err((
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    "`--ca-pem` must be a regular non-symlink file in 1..=262144 bytes".to_owned(),
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
+        }
+        let file = open.open(ca_path).map_err(|err| {
+            (
+                "ERR-CLI-MALFORMED-VALUE-001",
+                format!("cannot open `--ca-pem`: {err}"),
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?;
+        let meta = file.metadata().map_err(|err| {
+            (
+                "ERR-CLI-MALFORMED-VALUE-001",
+                format!("cannot stat `--ca-pem`: {err}"),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        if !meta.file_type().is_file() {
+            return Err((
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "`--ca-pem` must be a regular non-symlink file".to_owned(),
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_CA_PEM_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|err| {
+                (
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    format!("failed reading `--ca-pem`: {err}"),
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+        if raw.is_empty() || raw.len() as u64 > MAX_CA_PEM_BYTES {
+            return Err((
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "`--ca-pem` must contain 1..=262144 bytes".to_owned(),
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        let pem = std::str::from_utf8(&raw).map_err(|_| {
+            (
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "`--ca-pem` must be valid UTF-8 PEM text".to_owned(),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        let bundle = TlsTrustPolicy::from_pem_bundle(pem).map_err(|err| {
+            (
+                "ERR-NOTIFY-TLS-CERT-001",
+                format!("invalid `--ca-pem` bundle: {err}"),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
+        for der in &bundle.trusted_ca_certs_der {
+            parse_x509_der(der).map_err(|err| {
+                (
+                    "ERR-NOTIFY-TLS-CERT-001",
+                    format!("invalid X.509 certificate in `--ca-pem`: {err}"),
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+        }
         trusted_ca_certs_der.extend(bundle.trusted_ca_certs_der);
     }
-    if let Some(pin) = opts.tls_pin_spki {
+    if let Some(pin) = pin_spki {
+        if pin.algorithm() != DigestAlgorithm::Sha256
+            || pin.is_laboratory()
+            || pin.bytes() == [0; 32]
+        {
+            return Err((
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "`--pin-spki` requires a nonzero non-laboratory `sha256:<hex>` digest".to_owned(),
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
         pinned_leaf_spki_sha256.push(pin);
     }
     if trusted_ca_certs_der.is_empty() && pinned_leaf_spki_sha256.is_empty() {
-        return Err(err_json(
+        return Err((
             "ERR-CLI-MISSING-VALUE-001",
-            "`--https` requires at least one trust anchor (`--system-roots`, `--ca-pem <file>`, or `--pin-spki <sha256>`)",
+            "`--https` requires at least one trust anchor (`--system-roots`, `--ca-pem <file>`, or `--pin-spki <sha256>`)"
+                .to_owned(),
             ExitIdentity::MISSING_VALUE,
         ));
     }
@@ -1459,38 +1918,26 @@ fn load_tls_trust_policy(opts: &ArchiveOpts) -> Result<TlsTrustPolicy, (String, 
     })
 }
 
-fn tls_trust_binding_digest(trust: &TlsTrustPolicy) -> ContentDigest {
-    let mut ca_digests: Vec<ContentDigest> = trust
-        .trusted_ca_certs_der
-        .iter()
-        .map(|der| ContentDigest::sha256(der))
-        .collect();
-    ca_digests.sort_by_key(|d| d.bytes());
-    let mut pin_digests = trust.pinned_leaf_spki_sha256.clone();
-    pin_digests.sort_by_key(|d| d.bytes());
-    let mut enc = CanonicalEncoder::new();
-    enc.text("fss.canonical.v1");
-    enc.text(PACK_ARCHIVE_CLI_APPROVAL_DOMAIN);
-    enc.text("tls_trust");
-    enc.u64(ca_digests.len() as u64);
-    for d in &ca_digests {
-        enc.digest(*d);
-    }
-    enc.u64(pin_digests.len() as u64);
-    for d in &pin_digests {
-        enc.digest(*d);
-    }
-    ContentDigest::sha256(&enc.finish())
+fn load_tls_trust_policy(opts: &ArchiveOpts) -> Result<TlsTrustPolicy, (String, ExitIdentity)> {
+    load_tls_trust_policy_inputs(
+        opts.tls_system_roots,
+        opts.tls_ca_pem.as_deref(),
+        opts.tls_pin_spki,
+    )
+    .map_err(|(code, msg, exit)| err_json(code, &msg, exit))
 }
 
 fn build_object_lock_policy(
     opts: &ArchiveOpts,
+    now_ns: TimestampNs,
 ) -> Result<Option<ColdObjectLockPolicy>, (String, ExitIdentity)> {
     match (&opts.object_lock_mode, &opts.object_lock_retain_until) {
         (None, None) => Ok(None),
-        (Some(mode), Some(until)) => ColdObjectLockPolicy::new(*mode, until)
-            .map(Some)
-            .map_err(pack_err_to_json),
+        (Some(mode), Some(until)) => {
+            let policy = ColdObjectLockPolicy::new(*mode, until).map_err(pack_err_to_json)?;
+            policy.ensure_in_future(now_ns).map_err(pack_err_to_json)?;
+            Ok(Some(policy))
+        }
         _ => Err(err_json(
             "ERR-CLI-MISSING-VALUE-001",
             "`--object-lock-mode` and `--object-lock-retain-until` must be supplied together",
@@ -1517,9 +1964,21 @@ fn build_s3_endpoint_with_trust(
         )
     })?;
     if opts.s3_https {
+        let normalized_host = normalize_cli_https_host(host)?;
         let trust = load_tls_trust_policy(opts)?;
-        let trust_binding = tls_trust_binding_digest(&trust);
-        let port = opts.s3_peer.map_or(opts.s3_port, |addr| addr.port());
+        let trust_binding = trust.digest();
+        let port = match (opts.s3_peer, opts.s3_port) {
+            (Some(peer), Some(p)) if peer.port() != p => {
+                return Err(err_json(
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    &format!("`--port {p}` conflicts with `--peer` port {}", peer.port()),
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
+            (Some(peer), _) => peer.port(),
+            (None, Some(p)) => p,
+            (None, None) => 443,
+        };
         let approval = opts.endpoint_approval.unwrap_or_else(|| {
             let mut enc = CanonicalEncoder::new();
             enc.text("fss.canonical.v1");
@@ -1531,7 +1990,7 @@ fn build_s3_endpoint_with_trust(
             } else {
                 enc.bool(false);
             }
-            enc.text(host);
+            enc.text(&normalized_host);
             enc.u64(u64::from(port));
             enc.text(&opts.s3_region);
             enc.text(bucket);
@@ -1541,13 +2000,14 @@ fn build_s3_endpoint_with_trust(
         let endpoint = ColdS3Endpoint::new_https_approved(
             opts.s3_provider,
             opts.s3_peer,
-            host,
+            &normalized_host,
             port,
             &opts.s3_region,
             bucket,
             trust_binding,
             approval,
         )
+        .and_then(|ep| ep.with_addressing_style(opts.s3_addressing_style))
         .map_err(pack_err_to_json)?;
         return Ok((endpoint, Some(trust)));
     }
@@ -1577,6 +2037,7 @@ fn build_s3_endpoint_with_trust(
         bucket,
         approval,
     )
+    .and_then(|ep| ep.with_addressing_style(opts.s3_addressing_style))
     .map_err(pack_err_to_json)?;
     Ok((endpoint, None))
 }
@@ -1587,12 +2048,26 @@ fn build_s3_transport(
     tls_trust: Option<TlsTrustPolicy>,
     object_lock: Option<ColdObjectLockPolicy>,
 ) -> Result<S3CompatiblePackTransport, (String, ExitIdentity)> {
+    build_s3_transport_with_cancel(endpoint, credentials, tls_trust, object_lock, None)
+}
+
+fn build_s3_transport_with_cancel(
+    endpoint: ColdS3Endpoint,
+    credentials: ColdS3Credentials,
+    tls_trust: Option<TlsTrustPolicy>,
+    object_lock: Option<ColdObjectLockPolicy>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<S3CompatiblePackTransport, (String, ExitIdentity)> {
     let mut transport = if let Some(trust) = tls_trust {
+        let connector = match cancel {
+            Some(flag) => Tls13ColdStreamConnector::with_cancel(trust, flag),
+            None => Tls13ColdStreamConnector::new(trust),
+        };
         S3CompatiblePackTransport::with_connector(
             endpoint,
             credentials,
             ColdS3Limits::default(),
-            Box::new(Tls13ColdStreamConnector { trust }),
+            Box::new(connector),
         )
     } else {
         S3CompatiblePackTransport::new(endpoint, credentials, ColdS3Limits::default())
@@ -1851,17 +2326,38 @@ fn parse_digest(flag: &str, raw: &str) -> Result<ContentDigest, (String, ExitIde
     })
 }
 
+fn parse_canonical_sha256(flag: &str, raw: &str) -> Result<ContentDigest, (String, ExitIdentity)> {
+    let digest = parse_digest(flag, raw)?;
+    if digest.algorithm() != DigestAlgorithm::Sha256
+        || digest.is_laboratory()
+        || digest.bytes() == [0; 32]
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            &format!("{flag} requires a nonzero non-laboratory `sha256:<hex>` digest"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    Ok(digest)
+}
+
 fn pack_err_to_json(err: PackError) -> (String, ExitIdentity) {
-    let code = match &err {
-        PackError::CryptoKeyErased { .. } => ERR_CRYPTO_KEY_ERASED_001,
+    let (code, exit) = match &err {
+        PackError::CryptoKeyErased { .. } => {
+            (ERR_CRYPTO_KEY_ERASED_001, ExitIdentity::RUNTIME_FAILURE)
+        }
         PackError::CryptoAuthFailed { .. }
         | PackError::CryptoAuthority { .. }
-        | PackError::CryptoKeyNotFound { .. } => ERR_CRYPTO_AUTH_FAILED_001,
-        PackError::StoreLocked => "ERR-PACK-STORE-LOCKED-001",
-        PackError::InvalidConfig { .. } => "ERR-CLI-MALFORMED-VALUE-001",
-        _ => "ERR-PACK-ARCHIVE-001",
+        | PackError::CryptoKeyNotFound { .. } => {
+            (ERR_CRYPTO_AUTH_FAILED_001, ExitIdentity::RUNTIME_FAILURE)
+        }
+        PackError::StoreLocked => ("ERR-PACK-STORE-LOCKED-001", ExitIdentity::RUNTIME_FAILURE),
+        PackError::InvalidConfig { .. } => {
+            ("ERR-CLI-MALFORMED-VALUE-001", ExitIdentity::MALFORMED_VALUE)
+        }
+        _ => ("ERR-PACK-ARCHIVE-001", ExitIdentity::RUNTIME_FAILURE),
     };
-    err_json(code, &err.to_string(), ExitIdentity::RUNTIME_FAILURE)
+    err_json(code, &err.to_string(), exit)
 }
 
 fn read_bounded_regular_file(

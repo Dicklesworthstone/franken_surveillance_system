@@ -347,10 +347,20 @@ pub fn remove_owned_socket(socket_path: &Path, expected: SocketInode) {
     }
 }
 
+/// Pre-connect filesystem identity snapshot used to detect TOCTOU swaps across `connect()`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ValidatedClientSocket {
+    pub(crate) owner_uid: u32,
+    pub(crate) client_gid: u32,
+    pub(crate) root_inode: SocketInode,
+    pub(crate) run_inode: SocketInode,
+    pub(crate) socket_inode: SocketInode,
+}
+
 /// Validates runtime directory and socket security before a client connects.
 ///
-/// Missing `run` directory or missing `daemon.sock` returns [`IpcError::DaemonOffline`].
-/// Any symlink, non-socket, group/world permission bit, or owner mismatch fails closed with
+/// Missing `deployment_root`, `run` directory, or `daemon.sock` returns [`IpcError::DaemonOffline`].
+/// Any symlink, non-socket, forbidden permission bit, or owner mismatch fails closed with
 /// [`IpcError::InsecurePath`] or [`IpcError::InsecurePermissions`].
 pub fn validate_socket_for_client(
     deployment_root: &Path,
@@ -360,13 +370,48 @@ pub fn validate_socket_for_client(
     validate_socket_for_client_owner(deployment_root, run_dir, socket_path).map(|_| ())
 }
 
-/// Validates runtime directory and socket security before a client connects and returns the
-/// verified owner UID for subsequent kernel peer-credential verification ([`verify_peer_uid`]).
+/// Validates deployment root, runtime directory, and socket security before a client connects
+/// and returns the verified owner UID (matching the calling process's effective UID) for
+/// subsequent kernel peer-credential verification ([`verify_peer_uid`]).
 pub fn validate_socket_for_client_owner(
     deployment_root: &Path,
     run_dir: &Path,
     socket_path: &Path,
 ) -> Result<u32, IpcError> {
+    validate_socket_for_client_snapshot(deployment_root, run_dir, socket_path)
+        .map(|snapshot| snapshot.owner_uid)
+}
+
+pub(crate) fn validate_socket_for_client_snapshot(
+    deployment_root: &Path,
+    run_dir: &Path,
+    socket_path: &Path,
+) -> Result<ValidatedClientSocket, IpcError> {
+    let root_meta = match fs::symlink_metadata(deployment_root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(IpcError::daemon_offline(
+                deployment_root,
+                socket_path,
+                "deployment root does not exist",
+            ));
+        }
+        Err(err) => return Err(IpcError::io("stat_client_deployment_root", err)),
+    };
+    let root_ft = root_meta.file_type();
+    if root_ft.is_symlink() {
+        return Err(IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: "deployment root must not be a symlink".to_owned(),
+        });
+    }
+    if !root_ft.is_dir() {
+        return Err(IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: "deployment root path exists and is not a directory".to_owned(),
+        });
+    }
+
     let run_meta = match fs::symlink_metadata(run_dir) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -407,7 +452,252 @@ pub fn validate_socket_for_client_owner(
             reason: "daemon socket owner does not match runtime directory owner".to_owned(),
         });
     }
-    Ok(run_uid)
+
+    let client_creds = current_process_credentials(socket_path)?;
+    let root_mode = root_meta.permissions().mode() & 0o777;
+    if root_meta.uid() != client_creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root owner does not match current client effective uid".to_owned(),
+        });
+    }
+    if (root_mode & 0o002) != 0 {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root must not be world-writable".to_owned(),
+        });
+    }
+    // User Private Group (UPG) systems such as Ubuntu/Debian default to umask 0002, so newly
+    // created owner directories carry mode 0o775 with gid == primary user gid. Reject group-write
+    // whenever the directory belongs to any group other than the client's effective primary group;
+    // `run/` beneath it remains strictly 0o700 and the kernel peer UID must still equal euid.
+    if (root_mode & 0o020) != 0 && root_meta.gid() != client_creds.gid {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root must not be writable by a non-primary group".to_owned(),
+        });
+    }
+    if run_uid != client_creds.uid {
+        return Err(IpcError::InsecurePermissions {
+            path: run_dir.to_path_buf(),
+            mode: run_meta.permissions().mode() & 0o777,
+            reason: "runtime directory owner does not match current client effective uid"
+                .to_owned(),
+        });
+    }
+
+    Ok(ValidatedClientSocket {
+        owner_uid: run_uid,
+        client_gid: client_creds.gid,
+        root_inode: SocketInode {
+            dev: root_meta.dev(),
+            ino: root_meta.ino(),
+        },
+        run_inode: SocketInode {
+            dev: run_meta.dev(),
+            ino: run_meta.ino(),
+        },
+        socket_inode: SocketInode {
+            dev: sock_meta.dev(),
+            ino: sock_meta.ino(),
+        },
+    })
+}
+
+/// Re-stats `deployment_root`, `run_dir`, and `socket_path` post-connect without following
+/// symlinks to ensure their `(dev, ino)` identities, owners, and modes did not change across
+/// `UnixStream::connect` (closes pre-connect TOCTOU replacement).
+pub(crate) fn verify_client_socket_unchanged(
+    deployment_root: &Path,
+    run_dir: &Path,
+    socket_path: &Path,
+    expected: &ValidatedClientSocket,
+) -> Result<(), IpcError> {
+    let root_meta = fs::symlink_metadata(deployment_root).map_err(|err| IpcError::InsecurePath {
+        path: deployment_root.to_path_buf(),
+        reason: format!("deployment root unavailable after connect: {}", err.kind()),
+    })?;
+    if root_meta.file_type().is_symlink()
+        || !root_meta.file_type().is_dir()
+        || root_meta.dev() != expected.root_inode.dev
+        || root_meta.ino() != expected.root_inode.ino
+    {
+        return Err(IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: "deployment root identity changed during socket connect".to_owned(),
+        });
+    }
+    let root_mode = root_meta.permissions().mode() & 0o777;
+    if root_meta.uid() != expected.owner_uid
+        || (root_mode & 0o002) != 0
+        || ((root_mode & 0o020) != 0 && root_meta.gid() != expected.client_gid)
+    {
+        return Err(IpcError::InsecurePermissions {
+            path: deployment_root.to_path_buf(),
+            mode: root_mode,
+            reason: "deployment root owner or permissions changed during socket connect".to_owned(),
+        });
+    }
+
+    let run_meta = fs::symlink_metadata(run_dir).map_err(|err| IpcError::InsecurePath {
+        path: run_dir.to_path_buf(),
+        reason: format!(
+            "runtime directory unavailable after connect: {}",
+            err.kind()
+        ),
+    })?;
+    let run_uid = verify_run_dir_metadata(run_dir, &run_meta)?;
+    if run_meta.dev() != expected.run_inode.dev || run_meta.ino() != expected.run_inode.ino {
+        return Err(IpcError::InsecurePath {
+            path: run_dir.to_path_buf(),
+            reason: "runtime directory identity changed during socket connect".to_owned(),
+        });
+    }
+    if run_uid != expected.owner_uid {
+        return Err(IpcError::InsecurePermissions {
+            path: run_dir.to_path_buf(),
+            mode: run_meta.permissions().mode() & 0o777,
+            reason: "runtime directory owner changed during socket connect".to_owned(),
+        });
+    }
+
+    let sock_meta = fs::symlink_metadata(socket_path).map_err(|err| IpcError::InsecurePath {
+        path: socket_path.to_path_buf(),
+        reason: format!("daemon socket unavailable after connect: {}", err.kind()),
+    })?;
+    verify_socket_entry_type(socket_path, &sock_meta)?;
+    if sock_meta.dev() != expected.socket_inode.dev || sock_meta.ino() != expected.socket_inode.ino
+    {
+        return Err(IpcError::InsecurePath {
+            path: socket_path.to_path_buf(),
+            reason: "daemon socket identity changed during socket connect".to_owned(),
+        });
+    }
+    let sock_mode = sock_meta.permissions().mode() & 0o777;
+    if sock_mode != OWNER_ONLY_SOCKET_MODE || sock_meta.uid() != expected.owner_uid {
+        return Err(IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: sock_mode,
+            reason: "daemon socket owner or permissions changed during socket connect".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Queries the calling process's effective UID/GID without `unsafe` via an ephemeral
+/// connected `UnixStream::pair()` and kernel `peer_cred()`.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn current_process_credentials(socket_path: &Path) -> Result<PeerCredentials, IpcError> {
+    let (a, _peer) = UnixStream::pair().map_err(|err| IpcError::InsecurePermissions {
+        path: socket_path.to_path_buf(),
+        mode: OWNER_ONLY_SOCKET_MODE,
+        reason: format!(
+            "failed creating local socket pair for process credential check: {}",
+            err.kind()
+        ),
+    })?;
+    let async_stream = asupersync::net::unix::stream::UnixStream::from_std(a).map_err(|err| {
+        IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: OWNER_ONLY_SOCKET_MODE,
+            reason: format!(
+                "failed wrapping local socket pair for process credential check: {}",
+                err.kind()
+            ),
+        }
+    })?;
+    let cred = async_stream
+        .peer_cred()
+        .map_err(|err| IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: OWNER_ONLY_SOCKET_MODE,
+            reason: format!("failed querying current process credentials: {}", err.kind()),
+        })?;
+    if cred.uid == u32::MAX {
+        return Err(IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: OWNER_ONLY_SOCKET_MODE,
+            reason: "kernel reported invalid sentinel effective uid".to_owned(),
+        });
+    }
+    Ok(PeerCredentials {
+        uid: cred.uid,
+        gid: cred.gid,
+        pid: cred.pid,
+    })
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+fn current_process_credentials(socket_path: &Path) -> Result<PeerCredentials, IpcError> {
+    Err(IpcError::InsecurePermissions {
+        path: socket_path.to_path_buf(),
+        mode: OWNER_ONLY_SOCKET_MODE,
+        reason: "kernel Unix peer credential verification is unavailable on this platform"
+            .to_owned(),
+    })
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+struct RestoreBlocking<'a> {
+    stream: &'a UnixStream,
+    armed: bool,
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+impl<'a> RestoreBlocking<'a> {
+    const fn new(stream: &'a UnixStream) -> Self {
+        Self {
+            stream,
+            armed: true,
+        }
+    }
+
+    fn restore_now(mut self) -> io::Result<()> {
+        self.armed = false;
+        self.stream.set_nonblocking(false)
+    }
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+impl Drop for RestoreBlocking<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.stream.set_nonblocking(false);
+        }
+    }
 }
 
 /// Queries kernel peer credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` / `getpeereid` on
@@ -415,12 +705,12 @@ pub fn validate_socket_for_client_owner(
 /// `expected_uid`.
 ///
 /// Fails closed with [`IpcError::InsecurePermissions`] (`ERR-IPC-SECURITY-VIOLATION-001`) on UID
-/// mismatch or unsupported platforms. Restores blocking socket mode (`set_nonblocking(false)`)
-/// after inspecting credentials because `asupersync::net::unix::stream::UnixStream::from_std`
-/// toggles `O_NONBLOCK` on the shared open file description.
+/// mismatch, sentinel `u32::MAX` UID, wrapper error, or unsupported platforms. Always restores
+/// blocking socket mode (`set_nonblocking(false)`) via an RAII drop guard because
+/// `asupersync::net::unix::stream::UnixStream::from_std` toggles `O_NONBLOCK` on the shared open
+/// file description.
 #[cfg(any(
     target_os = "linux",
-    target_os = "android",
     target_os = "macos",
     target_os = "freebsd",
     target_os = "openbsd",
@@ -431,22 +721,36 @@ pub fn verify_peer_uid(
     socket_path: &Path,
     expected_uid: u32,
 ) -> Result<PeerCredentials, IpcError> {
+    let restore = RestoreBlocking::new(stream);
     let cloned = stream
         .try_clone()
-        .map_err(|err| IpcError::io("clone_socket_for_peer_cred", err))?;
-    let async_stream = asupersync::net::unix::stream::UnixStream::from_std(cloned)
-        .map_err(|err| IpcError::io("wrap_socket_for_peer_cred", err))?;
+        .map_err(|err| IpcError::InsecurePermissions {
+            path: socket_path.to_path_buf(),
+            mode: OWNER_ONLY_SOCKET_MODE,
+            reason: format!(
+                "failed cloning socket for kernel peer credential check: {}",
+                err.kind()
+            ),
+        })?;
+    let async_stream =
+        asupersync::net::unix::stream::UnixStream::from_std(cloned).map_err(|err| {
+            IpcError::InsecurePermissions {
+                path: socket_path.to_path_buf(),
+                mode: OWNER_ONLY_SOCKET_MODE,
+                reason: format!(
+                    "failed wrapping socket for kernel peer credential check: {}",
+                    err.kind()
+                ),
+            }
+        })?;
     let cred_result = async_stream.peer_cred();
     drop(async_stream);
-    stream
-        .set_nonblocking(false)
-        .map_err(|err| IpcError::io("restore_blocking_after_peer_cred", err))?;
     let cred = cred_result.map_err(|err| IpcError::InsecurePermissions {
         path: socket_path.to_path_buf(),
         mode: OWNER_ONLY_SOCKET_MODE,
         reason: format!("failed querying kernel peer credentials: {}", err.kind()),
     })?;
-    if cred.uid != expected_uid {
+    if cred.uid == u32::MAX || cred.uid != expected_uid {
         return Err(IpcError::InsecurePermissions {
             path: socket_path.to_path_buf(),
             mode: OWNER_ONLY_SOCKET_MODE,
@@ -456,6 +760,9 @@ pub fn verify_peer_uid(
             ),
         });
     }
+    restore
+        .restore_now()
+        .map_err(|err| IpcError::io("restore_blocking_after_peer_cred", err))?;
     Ok(PeerCredentials {
         uid: cred.uid,
         gid: cred.gid,
@@ -466,7 +773,6 @@ pub fn verify_peer_uid(
 /// Fail-closed fallback on Unix targets without kernel peer-credential support.
 #[cfg(not(any(
     target_os = "linux",
-    target_os = "android",
     target_os = "macos",
     target_os = "freebsd",
     target_os = "openbsd",
@@ -532,7 +838,7 @@ mod peer_cred_tests {
 
         let creds = verify_peer_uid(&a, sock_path, expected_uid)?;
         assert_eq!(creds.uid, expected_uid);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(target_os = "linux")]
         assert_eq!(creds.pid, Some(i32::try_from(std::process::id())?));
 
         // Blocking writes/reads must keep working cleanly after peer_cred inspection.
@@ -556,6 +862,80 @@ mod peer_cred_tests {
         if let Err(err) = result {
             assert_eq!(err.error_id(), ERR_IPC_SECURITY_VIOLATION_001);
         }
+
+        // Sentinel u32::MAX must also fail closed with ERR_IPC_SECURITY_VIOLATION_001.
+        let sentinel = verify_peer_uid(&a, sock_path, u32::MAX);
+        assert!(matches!(sentinel, Err(IpcError::InsecurePermissions { .. })));
+        if let Err(err) = sentinel {
+            assert_eq!(err.error_id(), ERR_IPC_SECURITY_VIOLATION_001);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn client_socket_snapshot_checks_euid_root_and_post_connect_inode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        // Use `/tmp` directly because remote test harnesses may set a long `TMPDIR`
+        // that pushes the Unix socket path past `SUN_LEN` (108 bytes on Linux).
+        let base = std::path::PathBuf::from(format!(
+            "/tmp/fi-{}-{:x}",
+            std::process::id(),
+            nanos as u64
+        ));
+        let root = base.join("d");
+        let run_dir = default_run_dir(&root);
+        let sock_path = default_socket_path(&root);
+        fs::create_dir_all(&root)?;
+        fs::set_permissions(&root, Permissions::from_mode(0o755))?;
+        let _owner = validate_or_create_run_dir(&run_dir)?;
+        let listener1 = UnixListener::bind(&sock_path)?;
+        fs::set_permissions(&sock_path, Permissions::from_mode(0o600))?;
+
+        let self_creds = current_process_credentials(&sock_path)?;
+        let snapshot = validate_socket_for_client_snapshot(&root, &run_dir, &sock_path)?;
+        assert_eq!(snapshot.owner_uid, self_creds.uid);
+        verify_client_socket_unchanged(&root, &run_dir, &sock_path, &snapshot)?;
+
+        // World-writable deployment_root must be rejected.
+        fs::set_permissions(&root, Permissions::from_mode(0o777))?;
+        let world_err = validate_socket_for_client_snapshot(&root, &run_dir, &sock_path);
+        assert!(matches!(
+            world_err,
+            Err(IpcError::InsecurePermissions { mode: 0o777, .. })
+        ));
+        fs::set_permissions(&root, Permissions::from_mode(0o755))?;
+
+        // Symlink deployment_root must be rejected.
+        let root_link = base.join("dep-link");
+        symlink(&root, &root_link)?;
+        let sym_err = validate_socket_for_client_snapshot(
+            &root_link,
+            &default_run_dir(&root_link),
+            &default_socket_path(&root_link),
+        );
+        assert!(matches!(sym_err, Err(IpcError::InsecurePath { .. })));
+
+        // Swapping daemon.sock to a new socket inode must fail post-connect re-stat.
+        // Keep the old inode allocated at a sibling path so tmpfs/ext4 cannot reuse its inode number.
+        let archived_sock = base.join("old.sock");
+        fs::rename(&sock_path, &archived_sock)?;
+        let _listener2 = UnixListener::bind(&sock_path)?;
+        fs::set_permissions(&sock_path, Permissions::from_mode(0o600))?;
+        let swapped_err = verify_client_socket_unchanged(&root, &run_dir, &sock_path, &snapshot);
+        assert!(matches!(swapped_err, Err(IpcError::InsecurePath { .. })));
+        drop(listener1);
+
+        // Swapping run_dir to a fresh directory inode must also fail post-connect re-stat.
+        let run_dir_alt = base.join("dep-run-alt");
+        let _ = validate_or_create_run_dir(&run_dir_alt)?;
+        let err = verify_client_socket_unchanged(&root, &run_dir_alt, &sock_path, &snapshot);
+        assert!(matches!(err, Err(IpcError::InsecurePath { .. })));
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }
