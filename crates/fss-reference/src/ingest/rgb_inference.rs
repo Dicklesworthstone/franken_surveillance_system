@@ -98,17 +98,34 @@ pub enum RgbInferenceError {
 }
 impl std::fmt::Display for RgbInferenceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::InvalidInput => "invalid RGB model, source or mask contract",
-            Self::Limit => "RGB inference complete-output or resource bound",
-            Self::SourceMismatch => "RGB source or permission digest mismatch",
-            Self::NonFinite => "nonfinite RGB model parameter or output",
-            Self::Graph(_) => "RGB model graph refused",
-            Self::Decode(_) => "RGB JPEG decoding failed",
-            Self::Execution(_) => "RGB preprocessing or model execution refused",
-            Self::Tensor(_) => "RGB tensor construction failed",
-            Self::Contract(_) => "RGB derivation encoding failed",
-        })
+        match self {
+            Self::InvalidInput => f.write_str("invalid RGB model, source or mask contract"),
+            Self::Limit => f.write_str("RGB inference complete-output or resource bound"),
+            Self::SourceMismatch => f.write_str("RGB source or permission digest mismatch"),
+            Self::NonFinite => f.write_str("nonfinite RGB model parameter or output"),
+            Self::Graph(err) => write!(f, "RGB model graph refused: {err}"),
+            Self::Decode(err) => write!(f, "RGB JPEG decoding failed: {err}"),
+            Self::Execution(ExecError::BudgetExceeded {
+                macs,
+                max_macs,
+                bytes,
+                max_bytes,
+            }) => {
+                let tripped = match (*bytes > *max_bytes, *macs > *max_macs) {
+                    (true, true) => "max_tensor_bytes and max_macs",
+                    (true, false) => "max_tensor_bytes",
+                    (false, true) => "max_macs",
+                    (false, false) => "execution budget",
+                };
+                write!(
+                    f,
+                    "RGB model execution budget exceeded ({tripped}): tensor_bytes={bytes}/{max_bytes}, macs={macs}/{max_macs}"
+                )
+            }
+            Self::Execution(err) => write!(f, "RGB preprocessing or model execution refused: {err}"),
+            Self::Tensor(err) => write!(f, "RGB tensor construction failed: {err}"),
+            Self::Contract(err) => write!(f, "RGB derivation encoding failed: {err}"),
+        }
     }
 }
 impl std::error::Error for RgbInferenceError {}

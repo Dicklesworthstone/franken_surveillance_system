@@ -518,8 +518,20 @@ pub fn screen_optical_quality(
     thresholds: OpticalThresholds,
     cx: &ReplayCx,
 ) -> Result<OpticalQualityMetrics, HealthError> {
-    cx.checkpoint("sensor_health:optical_start")
-        .map_err(|_| HealthError::Cancelled)?;
+    screen_optical_quality_with_checkpoint(frame, thresholds, || {
+        cx.checkpoint("sensor_health:optical_row")
+            .map_err(|_| HealthError::Cancelled)
+    })
+}
+
+/// Live-supervisor variant of [`screen_optical_quality`] taking an arbitrary cooperative
+/// cancellation checkpoint closure matching [`sequential::SequentialHealthScreen::observe_with_checkpoint`].
+pub fn screen_optical_quality_with_checkpoint(
+    frame: HealthFrame<'_>,
+    thresholds: OpticalThresholds,
+    mut checkpoint: impl FnMut() -> Result<(), HealthError>,
+) -> Result<OpticalQualityMetrics, HealthError> {
+    checkpoint()?;
     let [width, height] = frame.dimensions;
     let count = u64::from(width) * u64::from(height);
     if width == 0
@@ -538,8 +550,7 @@ pub fn screen_optical_quality(
     let h = height as usize;
     let mut glare_pixels = 0_u64;
     for row in frame.pixels.chunks_exact(w) {
-        cx.checkpoint("sensor_health:optical_glare_row")
-            .map_err(|_| HealthError::Cancelled)?;
+        checkpoint()?;
         for &px in row {
             if px >= thresholds.glare_luma_min {
                 glare_pixels += 1;
@@ -557,8 +568,7 @@ pub fn screen_optical_quality(
         let mut sum_lap: i128 = 0;
         let mut sum_lap_sq: u128 = 0;
         for y in 1..(h - 1) {
-            cx.checkpoint("sensor_health:optical_laplacian_row")
-                .map_err(|_| HealthError::Cancelled)?;
+            checkpoint()?;
             let row_above = (y - 1) * w;
             let row_mid = y * w;
             let row_below = (y + 1) * w;

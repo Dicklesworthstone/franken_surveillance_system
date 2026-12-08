@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use fss_core::{CanonicalEncoder, ContentDigest, Generation};
 use fss_model_ir::{
@@ -68,11 +69,10 @@ mod tests;
 pub const MAX_EXEC_THREADS: usize = 64;
 
 /// Minimum work per thread, in multiply-accumulate equivalents, before a convolution is split
-/// further: a few milliseconds of kernel time, because one scoped spawn plus join measured
-/// 0.3-1 ms on loaded shared hosts (docs/PERF_LEDGER.md PERF-002). A pure scheduling heuristic:
-/// it depends only on the prepared geometry and the requested count, never on the host, and it
-/// cannot change any output bit (every partition is bit-identical).
-const MIN_MACS_PER_THREAD: u64 = 1 << 23;
+/// further. Lowered from `1 << 23` to `1 << 21` (~2.1M MACs) because [`conv::ScopedConvPool`]
+/// spawns worker threads and allocates their scratch panels ONCE per graph execution rather than
+/// per convolution layer (`RC-09`). Pure scheduling heuristic: cannot change any output bit.
+const MIN_MACS_PER_THREAD: u64 = 1 << 21;
 
 /// Explicit worker-thread count for one optimized execution (1..=[`MAX_EXEC_THREADS`]).
 ///
@@ -979,7 +979,7 @@ impl OptimizedGraph {
                 ));
             }
         }
-        let mut env: Vec<Option<Vec<f32>>> = vec![None; self.slot_count];
+        let mut env: Vec<Option<Arc<Vec<f32>>>> = vec![None; self.slot_count];
         let mut peak = 0_usize;
         for (port, _) in &self.runtime_inputs {
             let tensor = bound
@@ -1026,36 +1026,51 @@ impl OptimizedGraph {
             if let Some(tensor) = bound.get(port.name()) {
                 let values = tensor.to_vec::<f32>()?;
                 peak += values.len() * 4;
-                env[*slot] = Some(values);
+                env[*slot] = Some(Arc::new(values));
             }
         }
         let mut scratch: Vec<f32> = Vec::new();
         let mut scratch_peak = 0_usize;
         let mut threads_used = 1_usize;
-        for step in &self.steps {
-            cx.checkpoint("node-execution")?;
-            let mut out = Vec::new();
-            let (used, worker_scratch) =
-                self.execute(step, &mut env, &mut out, &mut scratch, parallelism, cx)?;
-            threads_used = threads_used.max(used);
-            if out.len() != step.output_len {
-                return Err(mismatch(
-                    &step.node_id,
-                    step.op.stable_id(),
-                    "output element count",
-                ));
-            }
-            // Everything resident at this instant: live activations, the new output, scratch.
-            let live: usize =
-                env.iter().flatten().map(|v| v.len() * 4).sum::<usize>() + out.len() * 4;
-            // Worker panels and stack tile accumulators count at this step only.
-            let step_scratch = (scratch.capacity() + worker_scratch) * 4;
-            scratch_peak = scratch_peak.max(step_scratch);
-            peak = peak.max(live + step_scratch);
-            env[step.output] = Some(out);
-            for slot in &step.release {
-                env[*slot] = None;
-            }
+        let max_pool_threads = if parallelism.threads <= 1 {
+            1
+        } else {
+            self.steps
+                .iter()
+                .filter_map(|step| match &step.kernel {
+                    Kernel::Conv(conv) => Some(conv.requested_threads(parallelism)),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(1)
+        };
+        if max_pool_threads > 1 {
+            std::thread::scope(|scope| {
+                let pool = conv::ScopedConvPool::new(scope, max_pool_threads - 1, cx);
+                let step_result = self.run_all_steps(
+                    &mut env,
+                    &mut scratch,
+                    &mut scratch_peak,
+                    &mut peak,
+                    &mut threads_used,
+                    parallelism,
+                    Some(&pool),
+                    cx,
+                );
+                pool.shutdown();
+                step_result
+            })?;
+        } else {
+            self.run_all_steps(
+                &mut env,
+                &mut scratch,
+                &mut scratch_peak,
+                &mut peak,
+                &mut threads_used,
+                parallelism,
+                None,
+                cx,
+            )?;
         }
         let mut outputs = BTreeMap::new();
         for (port, source) in &self.outputs {
@@ -1078,35 +1093,92 @@ impl OptimizedGraph {
         ))
     }
 
-    fn value<'a>(&'a self, env: &'a [Option<Vec<f32>>], s: Source) -> Result<&'a [f32], ExecError> {
+    #[allow(clippy::too_many_arguments)]
+    fn run_all_steps<'scope, 'a: 'scope>(
+        &'a self,
+        env: &mut [Option<Arc<Vec<f32>>>],
+        scratch: &mut Vec<f32>,
+        scratch_peak: &mut usize,
+        peak: &mut usize,
+        threads_used: &mut usize,
+        parallelism: Parallelism,
+        pool: Option<&conv::ScopedConvPool<'scope, 'a>>,
+        cx: &ScalarExecCx,
+    ) -> Result<(), ExecError> {
+        for step in &self.steps {
+            cx.checkpoint("node-execution")?;
+            let mut out = Vec::new();
+            let (used, worker_scratch) =
+                self.execute(step, env, &mut out, scratch, parallelism, pool, cx)?;
+            *threads_used = (*threads_used).max(used);
+            if out.len() != step.output_len {
+                return Err(mismatch(
+                    &step.node_id,
+                    step.op.stable_id(),
+                    "output element count",
+                ));
+            }
+            let live: usize =
+                env.iter().flatten().map(|v| v.len() * 4).sum::<usize>() + out.len() * 4;
+            let step_scratch = (scratch.capacity() + worker_scratch) * 4;
+            *scratch_peak = (*scratch_peak).max(step_scratch);
+            *peak = (*peak).max(live + step_scratch);
+            env[step.output] = Some(Arc::new(out));
+            for slot in &step.release {
+                env[*slot] = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn value<'a>(
+        &'a self,
+        env: &'a [Option<Arc<Vec<f32>>>],
+        s: Source,
+    ) -> Result<&'a [f32], ExecError> {
         match s {
             Source::Const(c) => self.constants.get(c).map(Vec::as_slice),
-            Source::Slot(slot) => env.get(slot).and_then(Option::as_deref),
+            Source::Slot(slot) => env.get(slot).and_then(|v| v.as_deref().map(Vec::as_slice)),
+        }
+        .ok_or_else(|| mismatch("optimized", "optimized_value", "value not live"))
+    }
+
+    fn conv_input<'a>(
+        &'a self,
+        env: &[Option<Arc<Vec<f32>>>],
+        s: Source,
+    ) -> Result<conv::ConvInput<'a>, ExecError> {
+        match s {
+            Source::Const(c) => self.constants.get(c).map(|v| conv::ConvInput::Const(v.as_slice())),
+            Source::Slot(slot) => env.get(slot).and_then(|v| v.as_ref().map(|a| conv::ConvInput::Slot(Arc::clone(a)))),
         }
         .ok_or_else(|| mismatch("optimized", "optimized_value", "value not live"))
     }
 
     /// Execute one step; returns (threads used, additional ephemeral scratch floats).
-    fn execute(
-        &self,
-        step: &Step,
-        env: &mut [Option<Vec<f32>>],
+    #[allow(clippy::too_many_arguments)]
+    fn execute<'scope, 'a: 'scope>(
+        &'a self,
+        step: &'a Step,
+        env: &mut [Option<Arc<Vec<f32>>>],
         out: &mut Vec<f32>,
         scratch: &mut Vec<f32>,
         parallelism: Parallelism,
+        pool: Option<&conv::ScopedConvPool<'scope, 'a>>,
         cx: &ScalarExecCx,
     ) -> Result<(usize, usize), ExecError> {
-        let first = |env: &[Option<Vec<f32>>]| -> Result<Vec<f32>, ExecError> {
+        let first = |env: &[Option<Arc<Vec<f32>>>]| -> Result<Vec<f32>, ExecError> {
             Ok(self.value(env, step.sources[0])?.to_vec())
         };
         match &step.kernel {
             Kernel::Conv(conv) => {
                 out.resize(conv.output_len(), 0.0);
-                return conv.run(
-                    self.value(env, step.sources[0])?,
+                return conv.run_with_pool(
+                    self.conv_input(env, step.sources[0])?,
                     out,
                     scratch,
                     parallelism,
+                    pool,
                     cx,
                 );
             }
@@ -1150,9 +1222,10 @@ impl OptimizedGraph {
             Kernel::Copy => match step.sources[0] {
                 // Last use of an activation: move the buffer instead of copying it.
                 Source::Slot(slot) if step.release.contains(&slot) => {
-                    *out = env[slot].take().ok_or_else(|| {
+                    let arc = env[slot].take().ok_or_else(|| {
                         mismatch(&step.node_id, step.op.stable_id(), "value not live")
                     })?;
+                    *out = Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone());
                 }
                 Source::Slot(_) | Source::Const(_) => *out = first(env)?,
             },

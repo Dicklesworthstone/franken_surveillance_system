@@ -13,7 +13,9 @@
 //! non-finite values follow the same arithmetic.
 
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{Scope, ScopedJoinHandle};
 
 use fss_model_ir::{GraphNode, TensorPort};
 
@@ -32,6 +34,309 @@ const SILU_WORK: u64 = 24;
 /// Queue chunks per thread when a convolution is split: enough that a thread the host schedules
 /// late leaves its share to the others, few enough that repacked input panels stay cheap.
 const CHUNKS_PER_THREAD: usize = 3;
+
+/// Borrowed constant or refcounted slot input shared across persistent scoped Conv2d workers
+/// without copying activation tensors (`#![forbid(unsafe_code)]`).
+#[derive(Clone)]
+pub(super) enum ConvInput<'a> {
+    Const(&'a [f32]),
+    Slot(Arc<Vec<f32>>),
+}
+
+impl ConvInput<'_> {
+    #[inline]
+    fn as_slice(&self) -> &[f32] {
+        match self {
+            Self::Const(slice) => slice,
+            Self::Slot(arc) => arc.as_slice(),
+        }
+    }
+}
+
+struct ConvJob<'a> {
+    conv: &'a PreparedConv,
+    input: ConvInput<'a>,
+    chunks: Vec<(Range<usize>, usize, usize)>,
+    next_chunk: AtomicUsize,
+    active_workers: usize,
+    failed: AtomicBool,
+    first_err: Mutex<Option<ExecError>>,
+    results: Mutex<Vec<(usize, Vec<f32>)>>,
+}
+
+struct PoolInner<'a> {
+    generation: u64,
+    shutdown: bool,
+    busy: usize,
+    job: Option<Arc<ConvJob<'a>>>,
+}
+
+struct PoolShared<'a> {
+    mu: Mutex<PoolInner<'a>>,
+    work_cv: Condvar,
+    done_cv: Condvar,
+}
+
+struct WorkerDoneGuard<'b, 'a> {
+    shared: &'b PoolShared<'a>,
+}
+
+impl Drop for WorkerDoneGuard<'_, '_> {
+    fn drop(&mut self) {
+        let mut guard = match self.shared.mu.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.busy = guard.busy.saturating_sub(1);
+        if guard.busy == 0 {
+            self.shared.done_cv.notify_one();
+        }
+    }
+}
+
+/// Region-scoped persistent worker pool reused across every `Conv2d` layer in a single
+/// [`super::OptimizedGraph`] execution, eliminating per-layer OS thread spawn/join overhead and
+/// per-layer worker scratch reallocations while remaining 100% safe Rust (`#![forbid(unsafe_code)]`)
+/// and strictly bit-identical to single-threaded execution.
+pub(super) struct ScopedConvPool<'scope, 'a> {
+    worker_count: usize,
+    shared: Arc<PoolShared<'a>>,
+    handles: Vec<ScopedJoinHandle<'scope, ()>>,
+}
+
+impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
+    /// Spawns `worker_count` persistent scoped workers (for `worker_count + 1` total threads
+    /// including the calling thread). Every worker is joined deterministically on [`Self::shutdown`]
+    /// or [`Drop`].
+    pub(super) fn new(
+        scope: &'scope Scope<'scope, 'a>,
+        worker_count: usize,
+        cx: &'a ScalarExecCx,
+    ) -> Self {
+        let shared = Arc::new(PoolShared {
+            mu: Mutex::new(PoolInner {
+                generation: 0,
+                shutdown: false,
+                busy: 0,
+                job: None,
+            }),
+            work_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+        let mut handles = Vec::with_capacity(worker_count);
+        for worker_id in 0..worker_count {
+            let worker_shared = Arc::clone(&shared);
+            handles.push(scope.spawn(move || {
+                let mut panel: Vec<f32> = Vec::new();
+                let mut seen_gen = 0_u64;
+                loop {
+                    let job = {
+                        let mut guard = match worker_shared.mu.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        while !guard.shutdown && guard.generation == seen_gen {
+                            guard = match worker_shared.work_cv.wait(guard) {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                        }
+                        if guard.shutdown {
+                            return;
+                        }
+                        seen_gen = guard.generation;
+                        guard.job.clone()
+                    };
+                    let _done = WorkerDoneGuard {
+                        shared: &worker_shared,
+                    };
+                    let Some(job) = job else {
+                        continue;
+                    };
+                    if worker_id >= job.active_workers {
+                        continue;
+                    }
+                    let need = job.conv.scratch_floats();
+                    panel.clear();
+                    panel.resize(need, 0.0);
+                    let x = job.input.as_slice();
+                    let mut local_results: Vec<(usize, Vec<f32>)> = Vec::new();
+                    loop {
+                        if job.failed.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let idx = job.next_chunk.fetch_add(1, Ordering::Relaxed);
+                        let Some((range, base, len)) = job.chunks.get(idx) else {
+                            break;
+                        };
+                        let mut buf = vec![0.0_f32; *len];
+                        let mut slab = Slab {
+                            values: &mut buf,
+                            base: *base,
+                        };
+                        if let Err(err) =
+                            job.conv.run_units(x, &mut slab, range.clone(), &mut panel, cx)
+                        {
+                            job.failed.store(true, Ordering::Release);
+                            let mut slot = match job.first_err.lock() {
+                                Ok(g) => g,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            break;
+                        }
+                        local_results.push((*base, buf));
+                    }
+                    if !local_results.is_empty() {
+                        let mut out_slot = match job.results.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        out_slot.extend(local_results);
+                    }
+                }
+            }));
+        }
+        Self {
+            worker_count,
+            shared,
+            handles,
+        }
+    }
+
+    /// Executes one multi-threaded `Conv2d` layer across `threads` total threads (`threads - 1`
+    /// persistent workers plus the calling thread, which writes its chunks directly into `out`).
+    pub(super) fn run_conv(
+        &self,
+        conv: &'a PreparedConv,
+        input: ConvInput<'a>,
+        out: &mut [f32],
+        scratch: &mut Vec<f32>,
+        threads: usize,
+        cx: &ScalarExecCx,
+    ) -> Result<(usize, usize), ExecError> {
+        let active_workers = threads.saturating_sub(1).min(self.worker_count);
+        let used_threads = active_workers + 1;
+        let units = conv.unit_count();
+        let plane = conv.h_out * conv.w_out;
+        let chunk_count = units.min(used_threads * CHUNKS_PER_THREAD);
+        let mut chunks = Vec::with_capacity(chunk_count);
+        let mut offset = 0_usize;
+        for chunk in 0..chunk_count {
+            let range = units * chunk / chunk_count..units * (chunk + 1) / chunk_count;
+            let end = conv.unit_plane(range.end) * plane;
+            chunks.push((range, offset, end - offset));
+            offset = end;
+        }
+        let job = Arc::new(ConvJob {
+            conv,
+            input: input.clone(),
+            chunks,
+            next_chunk: AtomicUsize::new(0),
+            active_workers,
+            failed: AtomicBool::new(false),
+            first_err: Mutex::new(None),
+            results: Mutex::new(Vec::with_capacity(chunk_count)),
+        });
+        {
+            let mut guard = match self.shared.mu.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.job = Some(Arc::clone(&job));
+            guard.busy = self.worker_count;
+            guard.generation = guard.generation.wrapping_add(1);
+            self.shared.work_cv.notify_all();
+        }
+
+        // Calling thread steals chunks concurrently and writes directly into `out` (zero copy).
+        let x = input.as_slice();
+        let mut main_err: Option<ExecError> = None;
+        loop {
+            if job.failed.load(Ordering::Acquire) {
+                break;
+            }
+            let idx = job.next_chunk.fetch_add(1, Ordering::Relaxed);
+            let Some((range, base, len)) = job.chunks.get(idx) else {
+                break;
+            };
+            let mut slab = Slab {
+                values: &mut out[*base..*base + *len],
+                base: *base,
+            };
+            if let Err(err) = conv.run_units(x, &mut slab, range.clone(), scratch, cx) {
+                job.failed.store(true, Ordering::Release);
+                main_err = Some(err);
+                break;
+            }
+        }
+
+        // Wait until every persistent worker finishes acknowledging this generation.
+        {
+            let mut guard = match self.shared.mu.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            while guard.busy > 0 {
+                guard = match self.shared.done_cv.wait(guard) {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+            guard.job = None;
+        }
+
+        if let Some(err) = main_err {
+            return Err(err);
+        }
+        let worker_err = match job.first_err.lock() {
+            Ok(mut g) => g.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(err) = worker_err {
+            return Err(err);
+        }
+        let mut produced = match job.results.lock() {
+            Ok(mut g) => std::mem::take(&mut *g),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for (base, buf) in produced.drain(..) {
+            out[base..base + buf.len()].copy_from_slice(&buf);
+        }
+        Ok((used_threads, active_workers * conv.scratch_floats()))
+    }
+
+    fn signal_shutdown(&self) {
+        let mut guard = match self.shared.mu.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.shutdown = true;
+        guard.job = None;
+        self.shared.work_cv.notify_all();
+    }
+
+    /// Gracefully wakes and joins every worker, re-raising any worker panic unchanged.
+    pub(super) fn shutdown(mut self) {
+        self.signal_shutdown();
+        for handle in self.handles.drain(..) {
+            handle
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        }
+    }
+}
+
+impl Drop for ScopedConvPool<'_, '_> {
+    fn drop(&mut self) {
+        self.signal_shutdown();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
 
 /// The output slice one thread owns: `values[i]` is global output element `base + i`.
 struct Slab<'a> {
@@ -361,6 +666,13 @@ impl PreparedConv {
     /// changes timing only, never a bit (and a worker the host schedules late simply takes
     /// fewer chunks). Every worker is joined before this returns, on success, error or
     /// cancellation; each checks cancellation at every output row.
+    /// Number of threads this prepared convolution requests under `parallelism`.
+    pub(super) fn requested_threads(&self, parallelism: Parallelism) -> usize {
+        parallelism.threads_for(self.unit_count(), self.work())
+    }
+
+    /// Standalone execution without a persistent pool (kept for direct unit tests).
+    #[cfg(test)]
     pub(super) fn run(
         &self,
         x: &[f32],
@@ -369,6 +681,19 @@ impl PreparedConv {
         parallelism: Parallelism,
         cx: &ScalarExecCx,
     ) -> Result<(usize, usize), ExecError> {
+        self.run_with_pool(ConvInput::Const(x), out, scratch, parallelism, None, cx)
+    }
+
+    pub(super) fn run_with_pool<'scope, 'a: 'scope>(
+        &'a self,
+        input: ConvInput<'a>,
+        out: &mut [f32],
+        scratch: &mut Vec<f32>,
+        parallelism: Parallelism,
+        pool: Option<&ScopedConvPool<'scope, 'a>>,
+        cx: &ScalarExecCx,
+    ) -> Result<(usize, usize), ExecError> {
+        let x = input.as_slice();
         if x.len() != self.batch * self.c_in * self.h_in * self.w_in
             || out.len() != self.output_len()
         {
@@ -389,6 +714,9 @@ impl PreparedConv {
             };
             self.run_units(x, &mut slab, 0..units, scratch, cx)?;
             return Ok((1, 0));
+        }
+        if let Some(persistent) = pool {
+            return persistent.run_conv(self, input, out, scratch, threads, cx);
         }
         let plane = self.h_out * self.w_out;
         let chunks = units.min(threads * CHUNKS_PER_THREAD);
