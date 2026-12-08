@@ -39,9 +39,12 @@ use crate::manifest_parse::{
     opt_text, opt_u8, opt_u64, parse_camera_entry, parse_topology, reject_forbidden_secret_keys,
     req_text,
 };
+use crate::standing_alerts::{MAX_STANDING_ALERT_RULES, StandingAlertRule};
 
-/// Required schema identifier for `site.json` daemon manifests.
+/// Required schema identifier for `site.json` daemon manifests (`v1`).
 pub const SITE_MANIFEST_SCHEMA: &str = "fss.site_manifest.v1";
+/// Unified site manifest schema accepted by both `fss site validate|probe|plan` and `fss-daemon run`.
+pub const SITE_MANIFEST_V2_SCHEMA: &str = "fss.site_manifest.v2";
 /// Canonical digest domain for [`SiteManifest::digest`].
 pub const DAEMON_SITE_MANIFEST_DOMAIN: &str = "fss.daemon.site_manifest.v1";
 
@@ -254,6 +257,8 @@ pub struct SiteManifest {
     pub cameras: Vec<CameraManifestEntry>,
     /// Site overlap, homography, and transit-corridor topology feeding `C8`.
     pub topology: SiteTopologyManifest,
+    /// Optional operator-approved standing bounded live alert rules (`RC-06`).
+    pub alert_rules: Vec<StandingAlertRule>,
 }
 
 impl SiteManifest {
@@ -311,10 +316,13 @@ impl SiteManifest {
         reject_forbidden_secret_keys(root, "root")?;
 
         let schema = req_text(root, "schema")?;
-        if schema != SITE_MANIFEST_SCHEMA {
+        let is_site_camera_v1 = schema == fss_reference::site::SITE_MANIFEST_SCHEMA;
+        let is_unified_v2 = schema == SITE_MANIFEST_V2_SCHEMA;
+        if schema != SITE_MANIFEST_SCHEMA && !is_site_camera_v1 && !is_unified_v2 {
             return Err(DaemonError::InvalidManifest {
                 detail: format!(
-                    "unsupported schema `{schema}` (expected `{SITE_MANIFEST_SCHEMA}`)"
+                    "unsupported schema `{schema}` (expected `{SITE_MANIFEST_SCHEMA}`, `{SITE_MANIFEST_V2_SCHEMA}`, or `{}`)",
+                    fss_reference::site::SITE_MANIFEST_SCHEMA
                 ),
             });
         }
@@ -361,19 +369,58 @@ impl SiteManifest {
             None | Some(Value::Null) => None,
             Some(value) => Some(DetectorCalibrationProfile::from_value(value)?),
         };
-        let raw_cameras = root.get("cameras").and_then(Value::array).ok_or_else(|| {
-            DaemonError::InvalidManifest {
-                detail: "manifest requires a `cameras` array".to_owned(),
+        let cameras = if is_site_camera_v1 || (is_unified_v2 && root.contains_key("sources")) {
+            if root.contains_key("cameras") {
+                return Err(DaemonError::InvalidManifest {
+                    detail: "manifest must declare either `sources` or `cameras`, not both"
+                        .to_owned(),
+                });
             }
-        })?;
-        let mut cameras = Vec::with_capacity(raw_cameras.len());
-        for (idx, item) in raw_cameras.iter().enumerate() {
-            cameras.push(parse_camera_entry(item, idx)?);
-        }
+            let onboarding =
+                fss_reference::site::parse_manifest(text.as_bytes()).map_err(|err| {
+                    DaemonError::InvalidManifest {
+                        detail: format!("invalid site onboarding manifest: {err}"),
+                    }
+                })?;
+            cameras_from_site_onboarding(&onboarding)?
+        } else {
+            let raw_cameras = root.get("cameras").and_then(Value::array).ok_or_else(|| {
+                DaemonError::InvalidManifest {
+                    detail: "manifest requires a `cameras` array (or `sources` in `fss.site_manifest.v2`)"
+                        .to_owned(),
+                }
+            })?;
+            let mut parsed = Vec::with_capacity(raw_cameras.len());
+            for (idx, item) in raw_cameras.iter().enumerate() {
+                parsed.push(parse_camera_entry(item, idx)?);
+            }
+            parsed
+        };
 
         let topology = match root.get("topology") {
             None | Some(Value::Null) => SiteTopologyManifest::default(),
             Some(val) => parse_topology(val)?,
+        };
+        let alert_rules = match root.get("alert_rules") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(val) => {
+                let raw_rules = val.array().ok_or_else(|| DaemonError::InvalidManifest {
+                    detail: "alert_rules must be a JSON array".to_owned(),
+                })?;
+                if raw_rules.len() > MAX_STANDING_ALERT_RULES {
+                    return Err(DaemonError::InvalidManifest {
+                        detail: format!(
+                            "alert_rules count {} exceeds bound {MAX_STANDING_ALERT_RULES}",
+                            raw_rules.len()
+                        ),
+                    });
+                }
+                let mut parsed_rules = Vec::with_capacity(raw_rules.len());
+                for (idx, item) in raw_rules.iter().enumerate() {
+                    parsed_rules.push(StandingAlertRule::from_json_value(item, idx)?);
+                }
+                parsed_rules
+            }
         };
 
         let manifest = Self {
@@ -392,6 +439,7 @@ impl SiteManifest {
             detector_calibration,
             cameras,
             topology,
+            alert_rules,
         };
         manifest.validate()?;
         Ok(manifest)
@@ -440,6 +488,20 @@ impl SiteManifest {
             return Err(DaemonError::InvalidManifest {
                 detail: "detector_min_score_ppm must be in 1..=1_000_000".to_owned(),
             });
+        }
+        if self.alert_rules.len() > MAX_STANDING_ALERT_RULES {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!("alert_rules count exceeds bound {MAX_STANDING_ALERT_RULES}"),
+            });
+        }
+        let mut seen_rules = BTreeSet::new();
+        for (idx, rule) in self.alert_rules.iter().enumerate() {
+            rule.validate_structure(&format!("alert_rules[{idx}]"))?;
+            if !seen_rules.insert(rule.rule_id.as_str()) {
+                return Err(DaemonError::InvalidManifest {
+                    detail: format!("duplicate standing alert rule_id `{}`", rule.rule_id),
+                });
+            }
         }
         if self.cameras.is_empty() || self.cameras.len() > MAX_SENSOR_REGIONS {
             return Err(DaemonError::InvalidManifest {
@@ -676,6 +738,13 @@ impl SiteManifest {
             enc.digest(pkg_digest);
             enc.u32(self.detector_min_score_ppm.unwrap_or(0));
         }
+        if !self.alert_rules.is_empty() {
+            enc.text("alert_rules");
+            enc.u32(self.alert_rules.len() as u32);
+            for rule in &self.alert_rules {
+                rule.encode_canonical(&mut enc);
+            }
+        }
         enc
     }
 }
@@ -713,4 +782,187 @@ pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), D
         }
     }
     Ok(())
+}
+
+/// Projects validated `fss.site_camera_manifest.v1` / unified `fss.site_manifest.v2` `sources`
+/// entries into daemon [`CameraManifestEntry`] records without inventing credentials.
+fn cameras_from_site_onboarding(
+    site: &fss_reference::site::SiteManifest,
+) -> Result<Vec<CameraManifestEntry>, DaemonError> {
+    use fss_reference::site::SourceKind;
+
+    let route_domain = format!("network:{}", site.network_route.as_str());
+    let mut cameras = Vec::with_capacity(site.sources.len());
+    for src in &site.sources {
+        let sensor_id = match SensorId::parse(&src.source_id) {
+            Ok(id) => id,
+            Err(_) => {
+                let suffix = src
+                    .source_id
+                    .strip_prefix("source:")
+                    .unwrap_or(&src.source_id);
+                SensorId::parse(format!("sensor:{suffix}")).map_err(|_| {
+                    DaemonError::InvalidManifest {
+                        detail: format!(
+                            "source_id `{}` cannot be mapped to a canonical SensorId",
+                            src.source_id
+                        ),
+                    }
+                })?
+            }
+        };
+        let (adapter, endpoint) = match src.kind {
+            SourceKind::Rtsp | SourceKind::NvrChannel => {
+                let path = src.presentation.as_deref().unwrap_or("/");
+                (CameraAdapterKind::Rtsp, format!("rtsp://{}{path}", src.peer))
+            }
+            SourceKind::Onvif => {
+                let path = src.onvif_service_path.as_deref().unwrap_or("/");
+                let scheme = if src.plaintext { "http" } else { "https" };
+                (
+                    CameraAdapterKind::OnvifHttp,
+                    format!("{scheme}://{}{path}", src.peer),
+                )
+            }
+            SourceKind::UnifiProtect => {
+                let cam_ref = src.unifi_camera_id.as_deref().unwrap_or("camera");
+                (
+                    CameraAdapterKind::UniFiProtect,
+                    format!("rtsps://{}/{cam_ref}", src.peer),
+                )
+            }
+        };
+        let mut zones: BTreeSet<String> = src.zones.iter().map(|z| z.zone_id.clone()).collect();
+        let primary_zone = src
+            .zones
+            .first()
+            .map(|z| z.zone_id.clone())
+            .unwrap_or_else(|| "default".to_owned());
+        zones.insert(primary_zone.clone());
+        let failure_domains = BTreeSet::from([route_domain.clone()]);
+        cameras.push(CameraManifestEntry {
+            sensor_id,
+            adapter,
+            endpoint,
+            secret_id: None,
+            priority_tier: CameraPriorityTier::Standard,
+            primary_zone,
+            zones,
+            dimensions: DEFAULT_CAMERA_DIMENSIONS,
+            osd_ignore_rects: Vec::new(),
+            failure_domains,
+            reconnect_min_ms: DEFAULT_RECONNECT_MIN_MS,
+            reconnect_max_ms: DEFAULT_RECONNECT_MAX_MS,
+            stall_timeout_ms: DEFAULT_STALL_TIMEOUT_MS,
+            ring_max_frames: DEFAULT_RING_MAX_FRAMES,
+            ring_max_bytes: DEFAULT_RING_MAX_BYTES,
+            retain_hot_ns: None,
+            max_sensor_bytes: None,
+            gop_frames: DEFAULT_GOP_FRAMES,
+            auth_realm: None,
+            allow_inband_sps_pps: false,
+            setup_companion_tracks: false,
+        });
+    }
+    Ok(cameras)
+}
+
+#[cfg(test)]
+mod unified_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn unified_v2_manifest_parses_in_both_site_and_daemon_parsers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let json = r#"{
+            "schema": "fss.site_manifest.v2",
+            "site_id": "site:home-main",
+            "generation": 1,
+            "network_route": "lan",
+            "deployment_root": "/var/lib/fss/home",
+            "retain_hot_ns": 3600000000000,
+            "sources": [{
+                "source_id": "source:front-door",
+                "generation": 1,
+                "kind": "rtsp",
+                "peer": "192.168.1.50:554",
+                "authority": "192.168.1.50:554",
+                "presentation": "/h264Preview_01_main",
+                "control_root": "/h264Preview_01_main",
+                "stream_role": "main",
+                "authentication": null,
+                "retention_class": "ordinary",
+                "rights_verdict_ref": "fldt:rights:home-owner",
+                "zones": [],
+                "payment_masks": [],
+                "max_connections": 1,
+                "owner_authorized": true,
+                "plaintext": true,
+                "retain_originals": true
+            }]
+        }"#;
+        let onboarding = fss_reference::site::parse_manifest(json.as_bytes())?;
+        assert_eq!(onboarding.site_id, "site:home-main");
+        assert_eq!(onboarding.sources.len(), 1);
+
+        let daemon = SiteManifest::parse_json(json)?;
+        assert_eq!(daemon.site_id, "site:home-main");
+        assert_eq!(daemon.deployment_root, PathBuf::from("/var/lib/fss/home"));
+        assert_eq!(daemon.retain_hot_ns, 3_600_000_000_000);
+        assert_eq!(daemon.cameras.len(), 1);
+        assert_eq!(daemon.cameras[0].adapter, CameraAdapterKind::Rtsp);
+        assert_eq!(
+            daemon.cameras[0].endpoint,
+            "rtsp://192.168.1.50:554/h264Preview_01_main"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn daemon_accepts_legacy_site_camera_manifest_v1_and_refuses_secrets_in_v2()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let legacy_v1 = r#"{
+            "schema": "fss.site_camera_manifest.v1",
+            "site_id": "site:legacy-cam",
+            "generation": 1,
+            "network_route": "lan",
+            "sources": [{
+                "source_id": "source:driveway",
+                "generation": 1,
+                "kind": "rtsp",
+                "peer": "127.0.0.1:8554",
+                "authority": "127.0.0.1:8554",
+                "presentation": "/live",
+                "control_root": "/live",
+                "stream_role": "main",
+                "authentication": null,
+                "retention_class": "ordinary",
+                "rights_verdict_ref": "fldt:rights:test",
+                "zones": [],
+                "payment_masks": [],
+                "max_connections": 1,
+                "owner_authorized": true,
+                "plaintext": true,
+                "retain_originals": true
+            }]
+        }"#;
+        let daemon = SiteManifest::parse_json(legacy_v1)?;
+        assert_eq!(daemon.cameras.len(), 1);
+        assert_eq!(daemon.cameras[0].endpoint, "rtsp://127.0.0.1:8554/live");
+
+        let with_secret = r#"{
+            "schema": "fss.site_manifest.v2",
+            "site_id": "site:bad",
+            "generation": 1,
+            "network_route": "lan",
+            "password": "leaked",
+            "sources": []
+        }"#;
+        assert!(fss_reference::site::parse_manifest(with_secret.as_bytes()).is_err());
+        assert!(matches!(
+            SiteManifest::parse_json(with_secret),
+            Err(DaemonError::SecretInManifest { .. })
+        ));
+        Ok(())
+    }
 }

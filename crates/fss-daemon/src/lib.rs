@@ -24,6 +24,7 @@ mod sensor_synthetic;
 /// Cross-platform service and daemon lifecycle management (`DOC-019`).
 pub mod service_lifecycle;
 mod source_clock;
+pub mod standing_alerts;
 pub mod storage;
 mod storage_types;
 pub mod supervisor;
@@ -56,7 +57,14 @@ pub use manifest::{
     DEFAULT_GOP_FRAMES, DEFAULT_RECONNECT_MAX_MS, DEFAULT_RECONNECT_MIN_MS, DEFAULT_RETAIN_HOT_NS,
     DEFAULT_RING_MAX_BYTES, DEFAULT_RING_MAX_FRAMES, DEFAULT_SCRUB_BUDGET_BYTES_PER_TICK,
     DEFAULT_SITE_RING_CAP_BYTES, DEFAULT_STALL_TIMEOUT_MS, ManifestHomography,
-    SITE_MANIFEST_SCHEMA, SiteManifest, SiteTopologyManifest,
+    SITE_MANIFEST_SCHEMA, SITE_MANIFEST_V2_SCHEMA, SiteManifest, SiteTopologyManifest,
+    reject_secret_in_endpoint,
+};
+pub use standing_alerts::{
+    AlertPolicyBasis, DAEMON_STANDING_ALERT_RULE_DOMAIN, FeedbackActionPayload,
+    SINGLE_SENSOR_ALERT_PREFIX, StandingAlertDecision, StandingAlertEngine, StandingAlertIntent,
+    StandingAlertRule, StandingDeliveryOutcome, SuppressionReason, compute_retry_delay_ns,
+    dispatch_standing_alert_webhook,
 };
 pub use perception::{PerceptionConfig, PerceptionEngine, PerceptionTickOutcome};
 pub use regions::{DaemonRegionTree, RegionShutdownProof, SensorRegionDrainReceipt};

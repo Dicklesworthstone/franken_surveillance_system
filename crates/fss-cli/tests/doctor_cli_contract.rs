@@ -120,12 +120,12 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
-fn test_doctor_without_root_retains_design_only_byte_for_byte() -> TestResult {
+fn test_doctor_without_root_reports_honest_no_deployment_root_status() -> TestResult {
     let _serial = serial();
     let (stdout, exit_id) = execute_fss_with_exit(FssCommand::Doctor(DoctorArgs { root: None }));
     assert_eq!(exit_id, ExitIdentity::SUCCESS);
     let expected = format!(
-        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"design_only\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"not_implemented\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}",
+        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}",
         env!("CARGO_PKG_VERSION")
     );
     assert_eq!(stdout, expected);

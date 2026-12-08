@@ -78,6 +78,31 @@ impl NotificationOutboxStatus {
 }
 
 impl DaemonSupervisor {
+    /// Inspects the live standing alert rule evaluator without stopping the daemon.
+    #[must_use]
+    pub fn standing_alerts(&self) -> &crate::standing_alerts::StandingAlertEngine {
+        &self.standing_alerts
+    }
+
+    /// Drains admitted live standing alert intents queued since the previous drain without
+    /// stopping the daemon.
+    pub fn drain_pending_standing_alerts(
+        &mut self,
+    ) -> Vec<crate::standing_alerts::StandingAlertIntent> {
+        self.standing_alerts.drain_pending()
+    }
+
+    /// Records the delivery outcome (`Delivered`, `Indeterminate`, or `FailedBeforeSend`) for a
+    /// standing alert rule, updating its circuit breaker while keeping `Indeterminate` dedup keys.
+    pub fn record_standing_alert_outcome(
+        &mut self,
+        rule_id: &str,
+        outcome: crate::standing_alerts::StandingDeliveryOutcome,
+    ) {
+        self.standing_alerts
+            .record_outcome(rule_id, outcome, self.last_now_ns);
+    }
+
     /// Inspects retained notification references while this supervisor owns their custody.
     /// Unlike offline inspection this does not reopen files or compete for custody locks.
     pub fn notification_outbox(
@@ -121,6 +146,14 @@ impl DaemonSupervisor {
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
     ) {
+        if !self.standing_alerts.rules().is_empty() {
+            let _ = self.standing_alerts.evaluate_and_enqueue(
+                event,
+                receipt.authority_root,
+                event.revision_digest(),
+                self.last_now_ns,
+            );
+        }
         let Some(outbox) = self.notification_outbox.as_mut() else {
             let error = unavailable_error(self.notification_outbox_open_error.as_ref());
             self.record_notification_refusal(&error);

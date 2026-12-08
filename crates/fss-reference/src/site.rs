@@ -57,8 +57,10 @@ use fss_core::{ContentDigest, DigestAlgorithm};
 
 pub use parse::{parse_manifest, parse_probe_receipts};
 
-/// Manifest input schema identity.
+/// Manifest input schema identity (`v1` site onboarding schema).
 pub const SITE_MANIFEST_SCHEMA: &str = "fss.site_camera_manifest.v1";
+/// Unified site manifest schema accepted by both `fss site validate|probe|plan` and `fss-daemon run`.
+pub const SITE_MANIFEST_V2_SCHEMA: &str = "fss.site_manifest.v2";
 /// One observation receipt schema identity. Receipt files contain a bounded JSON array.
 pub const SITE_PROBE_RECEIPT_SCHEMA: &str = "fss.site_probe_receipt.v1";
 /// Maximum complete input document, before parsing or allocating decoded values.

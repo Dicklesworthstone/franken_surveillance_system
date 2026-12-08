@@ -106,6 +106,8 @@ pub mod protocol_taint;
 pub mod qsr_query_cmd;
 /// Read-only AOP-005 projection of the verified event-record query engine.
 pub mod query_cmd;
+/// One-command site onboarding wizard generating unified `fss.site_manifest.v2` manifests.
+pub mod quickstart_cmd;
 pub mod recording_query_cmd;
 pub mod redact;
 /// Shared bounded recorder timestamp projection for archive and retained-media queries.

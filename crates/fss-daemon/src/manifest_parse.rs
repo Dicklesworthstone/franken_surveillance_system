@@ -341,7 +341,7 @@ pub(crate) fn opt_text<'a>(
     }
 }
 
-fn opt_bool(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<bool>, DaemonError> {
+pub(crate) fn opt_bool(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<bool>, DaemonError> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),

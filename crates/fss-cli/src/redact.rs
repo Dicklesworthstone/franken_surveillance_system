@@ -251,7 +251,50 @@ pub fn redact_sensitive_bytes(bytes: &[u8]) -> Vec<u8> {
     stage1
 }
 
-const FSS_COMMANDS: [&str; 5] = ["help", "version", "capabilities", "doctor", "status"];
+const FSS_COMMANDS: &[&str] = &[
+    "help",
+    "version",
+    "capabilities",
+    "doctor",
+    "status",
+    "session",
+    "orient",
+    "explain",
+    "follow",
+    "query",
+    "investigate",
+    "plan",
+    "commit",
+    "wait",
+    "cancel",
+    "handoff",
+    "feedback",
+    "migrate",
+    "site",
+    "service",
+    "adapter-compat",
+    "calibration",
+    "negative-evidence",
+    "camera",
+    "media",
+    "infer",
+    "event",
+    "fuse",
+    "graph",
+    "hold",
+    "privacy",
+    "backup",
+    "vault",
+    "notify",
+    "archive",
+    "quickstart",
+    "open",
+    "resume",
+    "validate",
+    "probe",
+    "preview",
+    "dispatch",
+];
 
 const LAB_COMMANDS: [&str; 6] = ["help", "list", "matrix", "self-test", "run", "replay"];
 
@@ -440,6 +483,9 @@ mod tests {
     #[test]
     fn is_safe_to_echo_recognizes_commands_and_not_arbitrary_numerics() {
         assert!(is_safe_to_echo("status"));
+        assert!(is_safe_to_echo("session"));
+        assert!(is_safe_to_echo("query"));
+        assert!(is_safe_to_echo("notify"));
         assert!(!is_safe_to_echo("42"));
         assert!(is_safe_to_echo("--repeat"));
         assert!(!is_safe_to_echo("secret_token"));

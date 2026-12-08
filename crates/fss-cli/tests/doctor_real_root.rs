@@ -502,7 +502,7 @@ impl JournalReadIo for PermissionDeniedLayoutIo {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_no_root_legacy_design_only_output_unchanged() -> TestResult {
+fn test_no_root_doctor_reports_honest_unqualified_status() -> TestResult {
     let _serial = serial();
     let started = Instant::now();
     let output = Command::new(env!("CARGO_BIN_EXE_fss"))
@@ -512,13 +512,13 @@ fn test_no_root_legacy_design_only_output_unchanged() -> TestResult {
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
     let expected = format!(
-        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"design_only\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"not_implemented\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}\n",
+        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}\n",
         env!("CARGO_PKG_VERSION")
     );
     let exact_match = stdout == expected && stderr.is_empty();
-    let rec = Record::new("doctor_no_root_design_only")
+    let rec = Record::new("doctor_no_root_status")
         .check("exit_code", 0_i32, exit_code)
-        .check("exact_design_only_output", true, exact_match);
+        .check("exact_no_root_status_output", true, exact_match);
     rec.emit_checked(started.elapsed().as_millis(), rec.passed());
     assert_eq!(exit_code, 0);
     assert!(stderr.is_empty(), "unexpected stderr: {stderr}");

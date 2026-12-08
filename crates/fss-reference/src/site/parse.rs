@@ -11,8 +11,8 @@ use fss_core::json_input::{self, Value};
 use super::{
     ClockOffsetDirection, ClockWitness, MAX_PAYMENT_MASKS, MAX_PROBE_FRAMES, MAX_SITE_INPUT_BYTES,
     MAX_SITE_SOURCES, MAX_SOURCE_ZONES, MAX_ZONE_VERTICES, NetworkRoute, PaymentMask, ProbeCodec,
-    SITE_MANIFEST_SCHEMA, SITE_PROBE_RECEIPT_SCHEMA, SiteAuthentication, SiteError, SiteManifest,
-    SiteProbeReceipt, SiteSource, SiteZone, SourceKind, StreamRole,
+    SITE_MANIFEST_SCHEMA, SITE_MANIFEST_V2_SCHEMA, SITE_PROBE_RECEIPT_SCHEMA, SiteAuthentication,
+    SiteError, SiteManifest, SiteProbeReceipt, SiteSource, SiteZone, SourceKind, StreamRole,
 };
 
 type Fields = BTreeMap<String, Value>;
@@ -20,20 +20,53 @@ type Fields = BTreeMap<String, Value>;
 mod clock;
 use clock::clock_observation;
 
-/// Decode one complete site manifest. Syntax, bounds and semantics are checked before return.
+/// Explicit top-level keys admitted in `fss.site_camera_manifest.v1` (strict).
+const V1_MANIFEST_KEYS: &[&str] = &[
+    "schema",
+    "site_id",
+    "generation",
+    "network_route",
+    "sources",
+];
+
+/// Explicit top-level keys admitted in unified `fss.site_manifest.v2` (onboarding + daemon runtime;
+/// still rejects every unknown or secret-bearing key fail-closed).
+const V2_MANIFEST_KEYS: &[&str] = &[
+    "schema",
+    "site_id",
+    "generation",
+    "network_route",
+    "sources",
+    "deployment_root",
+    "ring_cap_bytes",
+    "soft_watermark_pct",
+    "hard_watermark_pct",
+    "pack_target_bytes",
+    "scrub_budget_bytes_per_tick",
+    "retain_hot_ns",
+    "ipc_socket_override",
+    "detector_package_path",
+    "detector_package_digest",
+    "detector_min_score_ppm",
+    "detector_calibration",
+    "topology",
+    "alert_rules",
+];
+
+/// Decode one complete site manifest (`fss.site_camera_manifest.v1` or unified
+/// `fss.site_manifest.v2`). Syntax, bounds and semantics are checked before return.
 pub fn parse_manifest(bytes: &[u8]) -> Result<SiteManifest, SiteError> {
     let value = parse(bytes)?;
-    let fields = object(
-        &value,
-        &[
-            "schema",
-            "site_id",
-            "generation",
-            "network_route",
-            "sources",
-        ],
-    )?;
-    schema(fields, SITE_MANIFEST_SCHEMA)?;
+    let raw_fields = value.object().ok_or(SiteError::Shape)?;
+    let allowed = match raw_fields.get("schema").and_then(Value::text) {
+        Some(SITE_MANIFEST_V2_SCHEMA) => V2_MANIFEST_KEYS,
+        _ => V1_MANIFEST_KEYS,
+    };
+    let fields = object(&value, allowed)?;
+    let declared_schema = text(fields, "schema")?;
+    if declared_schema != SITE_MANIFEST_SCHEMA && declared_schema != SITE_MANIFEST_V2_SCHEMA {
+        return Err(SiteError::InvalidField("schema"));
+    }
     let sources = array(fields, "sources", 1, MAX_SITE_SOURCES)?;
     let manifest = SiteManifest {
         site_id: text(fields, "site_id")?.to_owned(),

@@ -546,6 +546,8 @@ impl DaemonSupervisor {
         }
         let digest = reloaded.digest();
         let site = reloaded.site_id.clone();
+        self.standing_alerts
+            .reload_rules(reloaded.alert_rules.clone());
         self.manifest = reloaded;
         if let Some(shared) = &self.control_shared {
             shared.publish_active_manifest_digest(digest)?;

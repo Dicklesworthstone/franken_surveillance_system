@@ -77,6 +77,7 @@ pub struct DaemonSupervisor {
     // Failed custody stays unavailable for this process, even if its files are later repaired.
     pub(crate) notification_outbox_open_error: Option<EffectPersistenceError>,
     pub(crate) notification_scan: NotificationScanState,
+    pub(crate) standing_alerts: crate::standing_alerts::StandingAlertEngine,
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) perception_event_history_refusal: Option<&'static str>,
@@ -287,6 +288,8 @@ impl DaemonSupervisor {
             None
         };
 
+        let standing_alerts =
+            crate::standing_alerts::StandingAlertEngine::new(config.manifest.alert_rules.clone());
         let mut supervisor = Self {
             manifest: config.manifest,
             manifest_path: config.manifest_path,
@@ -299,6 +302,7 @@ impl DaemonSupervisor {
             notification_outbox,
             notification_outbox_open_error,
             notification_scan: NotificationScanState::default(),
+            standing_alerts,
             perception,
             perception_privacy_refusal: None,
             perception_event_history_refusal: None,

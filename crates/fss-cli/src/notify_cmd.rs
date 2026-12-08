@@ -108,13 +108,18 @@ struct NotifyOpts {
     disclosure: DisclosureProfile,
     metadata_approval: Option<ContentDigest>,
     event_id: Option<EventId>,
-    event_root: ContentDigest,
-    event_revision_digest: ContentDigest,
-    event_summary: String,
+    event_root: Option<ContentDigest>,
+    event_revision_digest: Option<ContentDigest>,
+    event_kind: Option<String>,
+    event_lifecycle: Option<String>,
+    event_revision_num: Option<u64>,
+    event_zones: Vec<String>,
+    event_summary: Option<String>,
     operation_id: OperationId,
     idempotency_key: IdempotencyKey,
     ca_pem: Option<PathBuf>,
     pin_spki: Option<ContentDigest>,
+    system_roots: bool,
     approve: Option<ContentDigest>,
     vault_dir: Option<PathBuf>,
     passphrase_file: Option<PathBuf>,
@@ -178,11 +183,16 @@ fn parse_notify_opts(
     let mut event_id_raw: Option<String> = None;
     let mut event_root_raw: Option<String> = None;
     let mut event_rev_raw: Option<String> = None;
-    let mut event_summary = "Corroborated surveillance event".to_owned();
+    let mut event_kind_raw: Option<String> = None;
+    let mut event_lifecycle_raw: Option<String> = None;
+    let mut event_rev_num: Option<u64> = None;
+    let mut event_zones: Vec<String> = Vec::new();
+    let mut event_summary: Option<String> = None;
     let mut op_id_raw: Option<String> = None;
     let mut idem_raw: Option<String> = None;
     let mut ca_pem: Option<PathBuf> = None;
     let mut pin_spki_raw: Option<String> = None;
+    let mut system_roots = false;
     let mut approve_raw: Option<String> = None;
     let mut vault_dir: Option<PathBuf> = None;
     let mut passphrase_file: Option<PathBuf> = None;
@@ -244,11 +254,28 @@ fn parse_notify_opts(
             "--event-id" => event_id_raw = Some(next_val(&mut i, "--event-id")?),
             "--event-root" => event_root_raw = Some(next_val(&mut i, "--event-root")?),
             "--event-revision" => event_rev_raw = Some(next_val(&mut i, "--event-revision")?),
-            "--summary" => event_summary = next_val(&mut i, "--summary")?,
+            "--event-kind" => event_kind_raw = Some(next_val(&mut i, "--event-kind")?),
+            "--event-lifecycle" => {
+                event_lifecycle_raw = Some(next_val(&mut i, "--event-lifecycle")?);
+            }
+            "--event-revision-num" => {
+                let s = next_val(&mut i, "--event-revision-num")?;
+                let parsed = s.parse::<u64>().ok().filter(|n| *n >= 1).ok_or_else(|| {
+                    err_json(
+                        "ERR-CLI-MALFORMED-VALUE-001",
+                        "--event-revision-num must be a positive integer",
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?;
+                event_rev_num = Some(parsed);
+            }
+            "--zone" => event_zones.push(next_val(&mut i, "--zone")?),
+            "--summary" => event_summary = Some(next_val(&mut i, "--summary")?),
             "--operation-id" => op_id_raw = Some(next_val(&mut i, "--operation-id")?),
             "--idempotency-key" => idem_raw = Some(next_val(&mut i, "--idempotency-key")?),
             "--ca-pem" => ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?)),
             "--pin-spki" => pin_spki_raw = Some(next_val(&mut i, "--pin-spki")?),
+            "--system-roots" => system_roots = true,
             "--approve" => approve_raw = Some(next_val(&mut i, "--approve")?),
             "--vault-dir" => vault_dir = Some(PathBuf::from(next_val(&mut i, "--vault-dir")?)),
             "--passphrase-file" => {
@@ -353,10 +380,44 @@ fn parse_notify_opts(
         })?),
         None => None,
     };
-    let event_root = parse_opt_digest("--event-root", event_root_raw)?
-        .unwrap_or_else(|| ContentDigest::sha256(target_id.as_bytes()));
-    let event_revision_digest =
-        parse_opt_digest("--event-revision", event_rev_raw)?.unwrap_or(event_root);
+    let event_root = parse_opt_digest("--event-root", event_root_raw)?;
+    let event_revision_digest = parse_opt_digest("--event-revision", event_rev_raw)?;
+    if let Some(ref kind) = event_kind_raw
+        && !matches!(
+            kind.as_str(),
+            "perimeter_breach"
+                | "covert_approach"
+                | "sensor_tamper"
+                | "unknown_presence"
+                | "benign_routine"
+                | "unclassified"
+        )
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "invalid --event-kind (expected canonical EventKind spelling)",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if let Some(ref lifecycle) = event_lifecycle_raw
+        && !matches!(
+            lifecycle.as_str(),
+            "hypothesized"
+                | "witnessed"
+                | "corroborated"
+                | "adjudicated"
+                | "alert_delivered"
+                | "resolved"
+                | "indeterminate"
+                | "rejected"
+        )
+    {
+        return Err(err_json(
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "invalid --event-lifecycle (expected canonical EventState spelling)",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
     let operation_id = OperationId::parse(op_id_raw.as_deref().ok_or_else(|| {
         err_json(
             "ERR-CLI-MISSING-VALUE-001",
@@ -411,11 +472,16 @@ fn parse_notify_opts(
         event_id,
         event_root,
         event_revision_digest,
+        event_kind: event_kind_raw,
+        event_lifecycle: event_lifecycle_raw,
+        event_revision_num: event_rev_num,
+        event_zones,
         event_summary,
         operation_id,
         idempotency_key,
         ca_pem,
         pin_spki,
+        system_roots,
         approve,
         vault_dir,
         passphrase_file,
@@ -535,17 +601,25 @@ fn load_trust_policy(opts: &NotifyOpts) -> Result<TlsTrustPolicy, (String, ExitI
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?
+    } else if opts.system_roots {
+        TlsTrustPolicy::from_system_roots().map_err(|err| {
+            err_json(
+                err.error_code(),
+                &err.to_string(),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        })?
     } else if let Some(pin) = opts.pin_spki {
         TlsTrustPolicy::from_pinned_leaf_spki(pin)
     } else {
         return Err(err_json(
             "ERR-NOTIFY-TLS-CERT-001",
-            "explicit TLS 1.3 trust anchor required: supply `--ca-pem <file>` or `--pin-spki <sha256>`",
+            "explicit TLS 1.3 trust anchor required: supply `--ca-pem <file>`, `--pin-spki <sha256>`, or `--system-roots`",
             ExitIdentity::MISSING_VALUE,
         ));
     };
     if let Some(pin) = opts.pin_spki
-        && opts.ca_pem.is_some()
+        && (opts.ca_pem.is_some() || opts.system_roots)
     {
         policy = policy.with_pinned_leaf_spki(pin);
     }
@@ -688,8 +762,13 @@ fn build_target(
 }
 
 fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdentity)> {
-    let event_metadata = match opts.disclosure {
-        DisclosureProfile::ReferencesV1 => None,
+    let fallback_root = opts
+        .event_root
+        .unwrap_or_else(|| ContentDigest::sha256(opts.target_id.as_bytes()));
+    let fallback_rev = opts.event_revision_digest.unwrap_or(fallback_root);
+
+    let (event_root, event_revision_digest, event_metadata) = match opts.disclosure {
+        DisclosureProfile::ReferencesV1 => (fallback_root, fallback_rev, None),
         DisclosureProfile::EventMetadataV1 | DisclosureProfile::EventMetadataVisualV1 => {
             let event_id = opts.event_id.clone().ok_or_else(|| {
                 err_json(
@@ -698,21 +777,111 @@ fn build_payload(opts: &NotifyOpts) -> Result<NotifyPayload, (String, ExitIdenti
                     ExitIdentity::MISSING_VALUE,
                 )
             })?;
-            Some(NotifyEventMetadata {
-                event_id,
-                revision: 1,
-                kind: "unknown_presence".to_owned(),
-                lifecycle: "corroborated".to_owned(),
-                zone_ids: Vec::new(),
-                summary: opts.event_summary.clone(),
-            })
+            if let Some(ref root) = opts.root {
+                let snapshot = fss_reference::agent_orient::read_deployment(
+                    root,
+                    &fss_reference::agent_orient::OrientLimits::default(),
+                )
+                .map_err(|err| {
+                    err_json(
+                        "ERR-NOTIFY-EVENT-READ-001",
+                        &format!("failed reading canonical deployment ledger at --root: {err:?}"),
+                        ExitIdentity::RUNTIME_FAILURE,
+                    )
+                })?;
+                let retained = snapshot
+                    .events
+                    .iter()
+                    .find(|row| row.event.event_id == event_id)
+                    .ok_or_else(|| {
+                        err_json(
+                            "ERR-NOTIFY-EVENT-NOT-FOUND-001",
+                            &format!(
+                                "event `{}` not found in canonical deployment ledger",
+                                event_id.as_str()
+                            ),
+                            ExitIdentity::MALFORMED_VALUE,
+                        )
+                    })?;
+                if let Some(expected_root) = opts.event_root
+                    && expected_root != retained.event_root
+                {
+                    return Err(err_json(
+                        "ERR-NOTIFY-EVENT-MISMATCH-001",
+                        "--event-root does not match committed ledger event root",
+                        ExitIdentity::AGENT_REFUSED,
+                    ));
+                }
+                if let Some(expected_rev) = opts.event_revision_digest
+                    && expected_rev != retained.revision_digest
+                {
+                    return Err(err_json(
+                        "ERR-NOTIFY-EVENT-MISMATCH-001",
+                        "--event-revision does not match committed ledger revision digest",
+                        ExitIdentity::AGENT_REFUSED,
+                    ));
+                }
+                let kind = retained.event.kind.as_str().to_owned();
+                let lifecycle = retained.event.state.as_str().to_owned();
+                let summary = opts.event_summary.clone().unwrap_or_else(|| {
+                    if lifecycle == "corroborated" {
+                        format!("Corroborated {kind} event {}", event_id.as_str())
+                    } else {
+                        format!(
+                            "[UNCORROBORATED · {lifecycle}] {kind} event {}",
+                            event_id.as_str()
+                        )
+                    }
+                });
+                (
+                    retained.event_root,
+                    retained.revision_digest,
+                    Some(NotifyEventMetadata {
+                        event_id,
+                        revision: retained.event.revision,
+                        kind,
+                        lifecycle,
+                        zone_ids: retained.event.zone_ids.clone(),
+                        summary,
+                    }),
+                )
+            } else {
+                // Standalone journal mode (no --root ledger to inspect): never fabricate
+                // `"corroborated"` unless the caller explicitly declares it.
+                let kind = opts
+                    .event_kind
+                    .clone()
+                    .unwrap_or_else(|| "unclassified".to_owned());
+                let lifecycle = opts
+                    .event_lifecycle
+                    .clone()
+                    .unwrap_or_else(|| "hypothesized".to_owned());
+                let summary = opts.event_summary.clone().unwrap_or_else(|| {
+                    format!(
+                        "[UNVERIFIED · {lifecycle}] {kind} event {}",
+                        event_id.as_str()
+                    )
+                });
+                (
+                    fallback_root,
+                    fallback_rev,
+                    Some(NotifyEventMetadata {
+                        event_id,
+                        revision: opts.event_revision_num.unwrap_or(1),
+                        kind,
+                        lifecycle,
+                        zone_ids: opts.event_zones.clone(),
+                        summary,
+                    }),
+                )
+            }
         }
     };
     let payload = NotifyPayload {
         operation_id: opts.operation_id.clone(),
         idempotency_key: opts.idempotency_key.clone(),
-        event_root: opts.event_root,
-        event_revision_digest: opts.event_revision_digest,
+        event_root,
+        event_revision_digest,
         channel: opts.channel.as_str().to_owned(),
         event_metadata,
         visual_attachment: None,
@@ -736,8 +905,8 @@ fn compute_cli_approval(
     enc.digest(route_digest);
     enc.text(opts.operation_id.as_str());
     enc.text(opts.idempotency_key.as_str());
-    enc.digest(opts.event_root);
-    enc.digest(opts.event_revision_digest);
+    enc.digest(payload.event_root);
+    enc.digest(payload.event_revision_digest);
     enc.text(opts.disclosure.as_str());
     enc.digest(compute_notification_request_digest(payload, route_digest));
     enc.text(&opts.principal);
@@ -1080,4 +1249,123 @@ fn err_json(code: &str, message: &str, exit: ExitIdentity) -> (String, ExitIdent
         ]),
         exit,
     )
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    fn toks(items: &[&str]) -> Vec<ArgToken> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| ArgToken::new(i, (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn standalone_notify_defaults_honestly_instead_of_fabricating_corroborated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pin = ContentDigest::sha256(b"leaf-spki").to_text();
+        let meta_app = ContentDigest::sha256(b"meta-ok").to_text();
+        let opts = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "hook-1",
+                "--url",
+                "https://hooks.example.test/a",
+                "--secret-id",
+                "secret:webhook:h1",
+                "--operation-id",
+                "op:n:1",
+                "--idempotency-key",
+                "idem:n:1",
+                "--pin-spki",
+                &pin,
+                "--disclosure",
+                "event-metadata-v1",
+                "--metadata-approval",
+                &meta_app,
+                "--event-id",
+                "evt:1",
+            ]),
+        )
+        .map_err(|(m, _)| m)?;
+        let payload = build_payload(&opts).map_err(|(m, _)| m)?;
+        let meta = payload.event_metadata.ok_or("missing event_metadata")?;
+        assert_eq!(meta.kind, "unclassified");
+        assert_eq!(meta.lifecycle, "hypothesized");
+        assert!(meta.summary.contains("[UNVERIFIED"));
+
+        // Explicit flags propagate accurately and invalid kind is rejected fail-closed.
+        let opts2 = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "hook-1",
+                "--url",
+                "https://hooks.example.test/a",
+                "--secret-id",
+                "secret:webhook:h1",
+                "--operation-id",
+                "op:n:2",
+                "--idempotency-key",
+                "idem:n:2",
+                "--pin-spki",
+                &pin,
+                "--disclosure",
+                "event-metadata-v1",
+                "--metadata-approval",
+                &meta_app,
+                "--event-id",
+                "evt:2",
+                "--event-kind",
+                "perimeter_breach",
+                "--event-lifecycle",
+                "witnessed",
+                "--event-revision-num",
+                "3",
+                "--zone",
+                "zone:driveway",
+            ]),
+        )
+        .map_err(|(m, _)| m)?;
+        let meta2 = build_payload(&opts2)
+            .map_err(|(m, _)| m)?
+            .event_metadata
+            .ok_or("missing meta2")?;
+        assert_eq!(meta2.kind, "perimeter_breach");
+        assert_eq!(meta2.lifecycle, "witnessed");
+        assert_eq!(meta2.revision, 3);
+        assert_eq!(meta2.zone_ids, vec!["zone:driveway".to_owned()]);
+
+        let bad = parse_notify_opts(
+            "preview",
+            &toks(&[
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "hook-1",
+                "--url",
+                "https://hooks.example.test/a",
+                "--secret-id",
+                "secret:webhook:h1",
+                "--operation-id",
+                "op:n:3",
+                "--idempotency-key",
+                "idem:n:3",
+                "--pin-spki",
+                &pin,
+                "--event-kind",
+                "bogus_kind",
+            ]),
+        );
+        assert!(bad.is_err());
+        Ok(())
+    }
 }
