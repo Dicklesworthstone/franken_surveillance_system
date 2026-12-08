@@ -423,11 +423,17 @@ pub(crate) fn build_camera_health(
             let camera_id = id.as_str().to_owned();
             let screen = slot.health.as_ref().map(|health| {
                 let row = health.status();
+                let findings = row
+                    .findings
+                    .iter()
+                    .map(|f| f.as_str().to_owned())
+                    .chain(row.optical_findings.iter().map(|f| f.as_str().to_owned()))
+                    .collect();
                 fss_ipc::VisualScreenSnapshot {
                     policy: row.policy.as_str().to_owned(),
                     state: row.state.as_str().to_owned(),
                     consecutive_clear_frames: row.consecutive_clear_frames,
-                    findings: row.findings.iter().map(|f| f.as_str().to_owned()).collect(),
+                    findings,
                     refusal: row.refusal.map(str::to_owned),
                     observation_digest: row.observation_digest,
                 }

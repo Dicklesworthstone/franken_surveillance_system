@@ -60,11 +60,20 @@ impl VideoColorMatrix {
         }
     }
 
-    /// Selects the standard matrix by declared frame dimensions (`>= 1280x720` → BT.709 limited,
-    /// otherwise BT.601 limited) when SPS VUI omits explicit colour coefficients.
+    /// Alias of [`Self::transform_label`] returning the versioned transform identity string.
+    #[must_use]
+    pub const fn transform_identity(&self) -> &'static str {
+        self.transform_label()
+    }
+
+    /// Selects the standard matrix by declared frame dimensions in an orientation-invariant way
+    /// (`max(w, h) >= 1280 || min(w, h) >= 720` → BT.709 limited, otherwise BT.601 limited) when
+    /// SPS VUI omits explicit colour coefficients.
     #[must_use]
     pub const fn for_dimensions_limited(dimensions: [u32; 2]) -> Self {
-        if dimensions[0] >= 1280 || dimensions[1] >= 720 {
+        let [w, h] = dimensions;
+        let (long_edge, short_edge) = if w >= h { (w, h) } else { (h, w) };
+        if long_edge >= 1280 || short_edge >= 720 {
             Self::Bt709Limited
         } else {
             Self::Bt601Limited
@@ -87,9 +96,11 @@ impl VideoColorMatrix {
     /// Returns `(y_offset, y_scale, cr_to_r, cb_to_g, cr_to_g, cb_to_b)` in Q16.
     const fn q16_coefficients(self) -> (i32, i32, i32, i32, i32, i32) {
         match self {
-            // BT.601: Kr = 0.299, Kb = 0.114
+            // BT.601: Kr = 0.299, Kb = 0.114.
+            // Full-range Cb->G uses 22_554 (JFIF round(0.34414 * 65536)) to match
+            // `fss_codec_mjpeg::color` and `unifi_direct::video_still` bit-for-bit.
             Self::Bt601Limited => (16, Y_SCALE, CR_TO_R, CB_TO_G, CR_TO_G, CB_TO_B),
-            Self::Bt601Full => (0, 65_536, 91_881, 22_553, 46_802, 116_130),
+            Self::Bt601Full => (0, 65_536, 91_881, 22_554, 46_802, 116_130),
             // BT.709: Kr = 0.2126, Kb = 0.0722
             Self::Bt709Limited => (16, 76_309, 117_489, 13_975, 34_925, 138_438),
             Self::Bt709Full => (0, 65_536, 103_206, 12_276, 30_679, 121_609),
@@ -175,7 +186,7 @@ pub fn i420_to_rgb_with_matrix(
     Ok(rgb)
 }
 
-/// Complete RGB decode receipt for a retained video picture converted by this transform.
+/// Complete RGB decode receipt for a retained video picture converted by [`VideoColorMatrix::Bt601Limited`].
 ///
 /// `encoded_sha256` is the retained segment's source digest, `codec_receipt` the retained
 /// frame receipt digest and `i420` its packed-plane digest; all three are bound into the
@@ -188,9 +199,33 @@ pub fn video_rgb_receipt(
     dimensions: [u32; 2],
     rgb: &[u8],
 ) -> RgbDecodeReceipt {
+    video_rgb_receipt_with_matrix(
+        encoded_sha256,
+        codec_receipt,
+        i420,
+        dimensions,
+        rgb,
+        VideoColorMatrix::Bt601Limited,
+    )
+}
+
+/// Complete RGB decode receipt for a retained video picture converted under an explicit
+/// [`VideoColorMatrix`].
+///
+/// Binds `matrix.transform_identity()`, `codec_receipt`, and `i420` into the recorded decoder
+/// identity. For [`VideoColorMatrix::Bt601Limited`], output is bit-identical to [`video_rgb_receipt`].
+#[must_use]
+pub fn video_rgb_receipt_with_matrix(
+    encoded_sha256: [u8; 32],
+    codec_receipt: ContentDigest,
+    i420: ContentDigest,
+    dimensions: [u32; 2],
+    rgb: &[u8],
+    matrix: VideoColorMatrix,
+) -> RgbDecodeReceipt {
     let mut e = CanonicalEncoder::new();
     e.text(VIDEO_RGB_RECEIPT_DOMAIN);
-    e.digest(video_rgb_transform_identity());
+    e.digest(ContentDigest::sha256(matrix.transform_identity().as_bytes()));
     e.digest(codec_receipt);
     e.digest(i420);
     RgbDecodeReceipt {
@@ -270,9 +305,42 @@ mod tests {
         assert_eq!(ycbcr_to_rgb(16, 128, 128, VideoColorMatrix::Bt601Full), [16, 16, 16]);
         assert_eq!(ycbcr_to_rgb(182, 30, 12, VideoColorMatrix::Bt709Full), [0, 255, 0]);
         assert_eq!(VideoColorMatrix::for_dimensions_limited([640, 480]), VideoColorMatrix::Bt601Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([480, 720]), VideoColorMatrix::Bt601Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([720, 480]), VideoColorMatrix::Bt601Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([576, 720]), VideoColorMatrix::Bt601Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([720, 1280]), VideoColorMatrix::Bt709Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([1280, 720]), VideoColorMatrix::Bt709Limited);
         assert_eq!(VideoColorMatrix::for_dimensions_limited([1920, 1080]), VideoColorMatrix::Bt709Limited);
+        assert_eq!(VideoColorMatrix::for_dimensions_limited([1080, 1920]), VideoColorMatrix::Bt709Limited);
         let rgb = i420_to_rgb_with_matrix(&[173, 173, 173, 173], &[42], &[26], [2, 2], VideoColorMatrix::Bt709Limited)?;
         assert_eq!(&rgb[0..3], &[0, 255, 1]);
+
+        let src = ContentDigest::sha256(b"src").bytes();
+        let codec = ContentDigest::sha256(b"codec");
+        let i420 = ContentDigest::sha256(b"i420");
+        let default_receipt = video_rgb_receipt(src, codec, i420, [2, 2], &rgb);
+        let bt601_receipt = video_rgb_receipt_with_matrix(
+            src,
+            codec,
+            i420,
+            [2, 2],
+            &rgb,
+            VideoColorMatrix::Bt601Limited,
+        );
+        let bt709_receipt = video_rgb_receipt_with_matrix(
+            src,
+            codec,
+            i420,
+            [2, 2],
+            &rgb,
+            VideoColorMatrix::Bt709Limited,
+        );
+        assert_eq!(default_receipt, bt601_receipt);
+        assert_ne!(bt601_receipt.decoder, bt709_receipt.decoder);
+        assert_eq!(
+            VideoColorMatrix::Bt601Limited.transform_identity(),
+            VIDEO_RGB_TRANSFORM
+        );
         Ok(())
     }
 }

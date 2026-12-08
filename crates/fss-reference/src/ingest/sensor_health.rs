@@ -529,6 +529,39 @@ pub fn screen_optical_quality(
 pub fn screen_optical_quality_with_checkpoint(
     frame: HealthFrame<'_>,
     thresholds: OpticalThresholds,
+    checkpoint: impl FnMut() -> Result<(), HealthError>,
+) -> Result<OpticalQualityMetrics, HealthError> {
+    screen_optical_quality_masked_with_checkpoint(frame, thresholds, &[], checkpoint)
+}
+
+/// Mask-aware variant of [`screen_optical_quality`] operating strictly on an already-masked luma
+/// buffer (`mask_rects` are `[x, y, width, height]` rectangles in decoded-pixel coordinates).
+pub fn screen_optical_quality_masked(
+    frame: HealthFrame<'_>,
+    thresholds: OpticalThresholds,
+    mask_rects: &[[u32; 4]],
+    cx: &ReplayCx,
+) -> Result<OpticalQualityMetrics, HealthError> {
+    screen_optical_quality_masked_with_checkpoint(frame, thresholds, mask_rects, || {
+        cx.checkpoint("sensor_health:optical_row")
+            .map_err(|_| HealthError::Cancelled)
+    })
+}
+
+/// Mask-aware optical screening operating strictly on an already-masked luma buffer
+/// (`mask_rects` are `[x, y, width, height]` rectangles in decoded-pixel coordinates).
+///
+/// Glare saturation is counted and normalized strictly over unmasked pixels so masked black fill
+/// cannot dilute localized highlight glare. The 4-neighbor discrete Laplacian is evaluated strictly
+/// where `(x, y)` and all four cardinal neighbors `(x±1, y)`, `(x, y±1)` lie outside every mask
+/// rectangle, eliminating synthetic step edges along mask borders and zero-Laplacian dilution
+/// inside masked regions. When zero valid unmasked interior samples remain, emits
+/// [`OpticalFinding::InsufficientResolution`]. When `mask_rects` is empty, measurements match
+/// [`screen_optical_quality_with_checkpoint`] bit-for-bit.
+pub fn screen_optical_quality_masked_with_checkpoint(
+    frame: HealthFrame<'_>,
+    thresholds: OpticalThresholds,
+    mask_rects: &[[u32; 4]],
     mut checkpoint: impl FnMut() -> Result<(), HealthError>,
 ) -> Result<OpticalQualityMetrics, HealthError> {
     checkpoint()?;
@@ -548,22 +581,58 @@ pub fn screen_optical_quality_with_checkpoint(
 
     let w = width as usize;
     let h = height as usize;
-    let mut glare_pixels = 0_u64;
-    for row in frame.pixels.chunks_exact(w) {
-        checkpoint()?;
-        for &px in row {
-            if px >= thresholds.glare_luma_min {
-                glare_pixels += 1;
+    let clipped: Vec<(usize, usize, usize, usize)> = mask_rects
+        .iter()
+        .filter_map(|&[rx, ry, rw, rh]| {
+            let x0 = rx.min(width) as usize;
+            let y0 = ry.min(height) as usize;
+            let x1 = (u64::from(rx).saturating_add(u64::from(rw))).min(u64::from(width)) as usize;
+            let y1 = (u64::from(ry).saturating_add(u64::from(rh))).min(u64::from(height)) as usize;
+            (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+        })
+        .collect();
+
+    let (glare_pixels, glare_ppm) = if clipped.is_empty() {
+        let mut glare = 0_u64;
+        for row in frame.pixels.chunks_exact(w) {
+            checkpoint()?;
+            for &px in row {
+                if px >= thresholds.glare_luma_min {
+                    glare += 1;
+                }
             }
         }
-    }
-    let glare_ppm = ((u128::from(glare_pixels) * 1_000_000) / u128::from(count)) as u32;
+        let ppm = ((u128::from(glare) * 1_000_000) / u128::from(count)) as u32;
+        (glare, ppm)
+    } else {
+        let mut row_mask = vec![false; w];
+        let mut unmasked = 0_u64;
+        let mut glare = 0_u64;
+        for (y, row) in frame.pixels.chunks_exact(w).enumerate() {
+            checkpoint()?;
+            fill_optical_row_mask(&mut row_mask, y, &clipped);
+            for (&px, &masked) in row.iter().zip(&row_mask) {
+                if !masked {
+                    unmasked += 1;
+                    if px >= thresholds.glare_luma_min {
+                        glare += 1;
+                    }
+                }
+            }
+        }
+        let ppm = if unmasked == 0 {
+            0
+        } else {
+            ((u128::from(glare) * 1_000_000) / u128::from(unmasked)) as u32
+        };
+        (glare, ppm)
+    };
 
     let mut findings = Vec::new();
     let (interior_pixels, laplacian_variance_x1000) = if w < 3 || h < 3 {
         findings.push(OpticalFinding::InsufficientResolution);
         (0, 0)
-    } else {
+    } else if clipped.is_empty() {
         let interior = (w as u64 - 2) * (h as u64 - 2);
         let mut sum_lap: i128 = 0;
         let mut sum_lap_sq: u128 = 0;
@@ -583,28 +652,65 @@ pub fn screen_optical_quality_with_checkpoint(
                 sum_lap_sq += (lap * lap) as u128;
             }
         }
-        // Var(L) = (N * sum(L^2) - (sum(L))^2) / N^2; scaled by 1000 in exact u128 arithmetic.
-        let n = u128::from(interior);
-        let sum_sq_term = n.saturating_mul(sum_lap_sq);
-        let mean_sq_term = sum_lap
-            .unsigned_abs()
-            .saturating_mul(sum_lap.unsigned_abs());
-        let numer = sum_sq_term.saturating_sub(mean_sq_term);
-        let denom = n.saturating_mul(n);
-        let var_x1000 = numer
-            .saturating_mul(1000)
-            .checked_div(denom)
-            .map_or(0, |scaled| u64::try_from(scaled).unwrap_or(u64::MAX));
+        let var_x1000 = compute_laplacian_variance_x1000(interior, sum_lap, sum_lap_sq);
         if var_x1000 < thresholds.min_laplacian_variance_x1000 {
             findings.push(OpticalFinding::SevereBlur);
         }
         (interior, var_x1000)
+    } else {
+        let mut above_mask = vec![false; w];
+        let mut mid_mask = vec![false; w];
+        let mut below_mask = vec![false; w];
+        fill_optical_row_mask(&mut above_mask, 0, &clipped);
+        fill_optical_row_mask(&mut mid_mask, 1, &clipped);
+        let mut interior = 0_u64;
+        let mut sum_lap: i128 = 0;
+        let mut sum_lap_sq: u128 = 0;
+        for y in 1..(h - 1) {
+            checkpoint()?;
+            fill_optical_row_mask(&mut below_mask, y + 1, &clipped);
+            let row_above = (y - 1) * w;
+            let row_mid = y * w;
+            let row_below = (y + 1) * w;
+            for x in 1..(w - 1) {
+                if mid_mask[x]
+                    || above_mask[x]
+                    || below_mask[x]
+                    || mid_mask[x - 1]
+                    || mid_mask[x + 1]
+                {
+                    continue;
+                }
+                let center = i64::from(frame.pixels[row_mid + x]);
+                let lap = i64::from(frame.pixels[row_above + x])
+                    + i64::from(frame.pixels[row_below + x])
+                    + i64::from(frame.pixels[row_mid + x - 1])
+                    + i64::from(frame.pixels[row_mid + x + 1])
+                    - 4 * center;
+                interior += 1;
+                sum_lap += i128::from(lap);
+                sum_lap_sq += (lap * lap) as u128;
+            }
+            std::mem::swap(&mut above_mask, &mut mid_mask);
+            std::mem::swap(&mut mid_mask, &mut below_mask);
+        }
+        if interior == 0 {
+            findings.push(OpticalFinding::InsufficientResolution);
+            (0, 0)
+        } else {
+            let var_x1000 = compute_laplacian_variance_x1000(interior, sum_lap, sum_lap_sq);
+            if var_x1000 < thresholds.min_laplacian_variance_x1000 {
+                findings.push(OpticalFinding::SevereBlur);
+            }
+            (interior, var_x1000)
+        }
     };
 
     if glare_pixels > 0 && glare_ppm >= thresholds.max_glare_ppm {
         findings.push(OpticalFinding::LocalizedHighlightGlare);
     }
 
+    checkpoint()?;
     let luma_digest = ContentDigest::sha256(frame.pixels);
     Ok(OpticalQualityMetrics {
         source_generation: frame.source_generation,
@@ -619,6 +725,30 @@ pub fn screen_optical_quality_with_checkpoint(
         thresholds,
         findings,
     })
+}
+
+fn fill_optical_row_mask(row_mask: &mut [bool], y: usize, rects: &[(usize, usize, usize, usize)]) {
+    row_mask.fill(false);
+    for &(x0, y0, x1, y1) in rects {
+        if y >= y0 && y < y1 {
+            row_mask[x0..x1].fill(true);
+        }
+    }
+}
+
+fn compute_laplacian_variance_x1000(interior: u64, sum_lap: i128, sum_lap_sq: u128) -> u64 {
+    // Var(L) = (N * sum(L^2) - (sum(L))^2) / N^2; scaled by 1000 in exact u128 arithmetic.
+    let n = u128::from(interior);
+    let sum_sq_term = n.saturating_mul(sum_lap_sq);
+    let mean_sq_term = sum_lap
+        .unsigned_abs()
+        .saturating_mul(sum_lap.unsigned_abs());
+    let numer = sum_sq_term.saturating_sub(mean_sq_term);
+    let denom = n.saturating_mul(n);
+    numer
+        .saturating_mul(1000)
+        .checked_div(denom)
+        .map_or(0, |scaled| u64::try_from(scaled).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -762,6 +892,107 @@ mod optical_tests {
             &cx,
         );
         assert_eq!(cancelled, Err(HealthError::Cancelled));
+        Ok(())
+    }
+
+    #[test]
+    fn mask_aware_optical_screening_ignores_mask_border_step_edge_and_glare_dilution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ingest::privacy_mask::MASK_FILL_LUMA;
+
+        let cx = test_cx()?;
+        // Smooth blurred linear ramp (Laplacian == 0) with an interior privacy mask filled with
+        // MASK_FILL_LUMA (16). Naive unmasked screening mistakes the mask border for crisp edges.
+        let mut blurred = vec![0_u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                blurred[y * 32 + x] = 140 + (x as u8);
+            }
+        }
+        let mask_rect = [8_u32, 8, 12, 12];
+        for y in 8..20 {
+            blurred[y * 32 + 8..y * 32 + 20].fill(MASK_FILL_LUMA);
+        }
+        let naive = screen_optical_quality(
+            make_frame([32, 32], &blurred)?,
+            OpticalThresholds::default(),
+            &cx,
+        )?;
+        assert!(
+            naive.laplacian_variance_x1000 > OpticalThresholds::default().min_laplacian_variance_x1000,
+            "unmasked baseline demonstrates the synthetic mask-border sharpness spike"
+        );
+        let masked = screen_optical_quality_masked(
+            make_frame([32, 32], &blurred)?,
+            OpticalThresholds::default(),
+            &[mask_rect],
+            &cx,
+        )?;
+        assert_eq!(masked.laplacian_variance_x1000, 0);
+        assert_eq!(masked.findings, vec![OpticalFinding::SevereBlur]);
+
+        // Glare denominator counts strictly unmasked pixels: 50% of frame masked, 25% of the
+        // unmasked half blown out at 255 (= 12.5% of total frame, below 15% naive threshold).
+        let mut glare_frame = vec![0_u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                glare_frame[y * 32 + x] = if y < 16 {
+                    MASK_FILL_LUMA
+                } else if y < 20 {
+                    255
+                } else if (x + y) % 2 == 0 {
+                    180
+                } else {
+                    60
+                };
+            }
+        }
+        let glare = screen_optical_quality_masked(
+            make_frame([32, 32], &glare_frame)?,
+            OpticalThresholds::default(),
+            &[[0, 0, 32, 16]],
+            &cx,
+        )?;
+        assert_eq!(glare.glare_pixels, 4 * 32);
+        assert_eq!(glare.glare_ppm, 250_000);
+        assert_eq!(glare.findings, vec![OpticalFinding::LocalizedHighlightGlare]);
+
+        // Fully masked frame has zero valid interior unmasked pixels -> InsufficientResolution.
+        let full_masked = screen_optical_quality_masked(
+            make_frame([32, 32], &[MASK_FILL_LUMA; 32 * 32])?,
+            OpticalThresholds::default(),
+            &[[0, 0, 32, 32]],
+            &cx,
+        )?;
+        assert_eq!(full_masked.interior_pixels, 0);
+        assert_eq!(full_masked.glare_ppm, 0);
+        assert_eq!(
+            full_masked.findings,
+            vec![OpticalFinding::InsufficientResolution]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn optical_screen_checks_cancellation_before_hashing_luma()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 4x4 frame: 1 entry + 4 glare rows + 2 interior rows = 7 checkpoints before sha256;
+        // the 8th checkpoint right before `ContentDigest::sha256` must cancel cleanly.
+        let mut calls = 0_usize;
+        let res = screen_optical_quality_with_checkpoint(
+            make_frame([4, 4], &[120; 16])?,
+            OpticalThresholds::default(),
+            || {
+                calls += 1;
+                if calls == 8 {
+                    Err(HealthError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(res, Err(HealthError::Cancelled));
+        assert_eq!(calls, 8);
         Ok(())
     }
 }

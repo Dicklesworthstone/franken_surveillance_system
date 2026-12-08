@@ -180,6 +180,7 @@ pub struct SyntheticCameraDriver {
     sequence: u64,
     discontinuity_next: bool,
     last_default_tick_ns: Option<i128>,
+    last_media_pts_ns: Option<i128>,
 }
 
 impl SyntheticCameraDriver {
@@ -196,6 +197,7 @@ impl SyntheticCameraDriver {
             sequence: 0,
             discontinuity_next: false,
             last_default_tick_ns: None,
+            last_media_pts_ns: None,
         }
     }
 }
@@ -228,6 +230,7 @@ impl SensorDriver for SyntheticCameraDriver {
         self.generation = generation;
         self.sequence = 0;
         self.discontinuity_next = generation > 1;
+        self.last_media_pts_ns = None;
         Ok(())
     }
 
@@ -257,6 +260,7 @@ impl SensorDriver for SyntheticCameraDriver {
             return SensorDriverEvent::Disconnected(reason);
         }
         if matches!(next_spec, Some(SyntheticFrameSpec::Stall)) {
+            self.last_default_tick_ns = Some(now_ns);
             return SensorDriverEvent::Idle;
         }
         if next_spec.is_none() && self.last_default_tick_ns == Some(now_ns) {
@@ -326,13 +330,19 @@ impl SensorDriver for SyntheticCameraDriver {
         };
         let discontinuity_before = self.discontinuity_next;
         self.discontinuity_next = false;
+        let base_pts_ns = now_ns.saturating_sub(5_000_000);
+        let media_pts_ns = match self.last_media_pts_ns {
+            Some(prev) => base_pts_ns.max(prev.saturating_add(1)),
+            None => base_pts_ns,
+        };
+        self.last_media_pts_ns = Some(media_pts_ns);
 
         SensorDriverEvent::Frame(Arc::new(CameraFrame {
             sensor_id: self.sensor_id.clone(),
             stream_generation: self.generation,
             stream_id,
             sequence: self.sequence,
-            media_pts_ns: now_ns.saturating_sub(5_000_000),
+            media_pts_ns,
             host_receive_ns: now_ns,
             rtt_jitter_ns: 4_000_000,
             node_clock_uncertainty_ns: 1_000_000,
@@ -365,5 +375,84 @@ impl SensorDriver for SyntheticCameraDriver {
 
     fn adapter_kind(&self) -> CameraAdapterKind {
         CameraAdapterKind::Synthetic
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fss_reference::ingest::model_pool::CameraPriorityTier;
+
+    use super::*;
+
+    fn sample_entry() -> Result<CameraManifestEntry, Box<dyn std::error::Error>> {
+        Ok(CameraManifestEntry {
+            sensor_id: SensorId::parse("sensor:synth:burst")?,
+            adapter: CameraAdapterKind::Synthetic,
+            endpoint: "synthetic://burst".to_owned(),
+            secret_id: None,
+            priority_tier: CameraPriorityTier::Standard,
+            primary_zone: "zone:entry".to_owned(),
+            zones: BTreeSet::from(["zone:entry".to_owned()]),
+            dimensions: [16, 16],
+            osd_ignore_rects: Vec::new(),
+            failure_domains: BTreeSet::from(["power:main".to_owned()]),
+            reconnect_min_ms: 100,
+            reconnect_max_ms: 1000,
+            stall_timeout_ms: 5000,
+            ring_max_frames: 8,
+            ring_max_bytes: 65_536,
+            retain_hot_ns: None,
+            max_sensor_bytes: None,
+            gop_frames: 1,
+            auth_realm: None,
+            allow_inband_sps_pps: false,
+            setup_companion_tracks: false,
+        })
+    }
+
+    #[test]
+    fn multi_frame_scripted_burst_has_strictly_monotonic_pts_and_stall_marks_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let entry = sample_entry()?;
+        let control = SyntheticCameraControl::new(entry.sensor_id.clone());
+        let mut driver = SyntheticCameraDriver::new(&entry, Arc::clone(&control));
+        driver.connect(1).map_err(|err| format!("{err:?}"))?;
+
+        for _ in 0..3 {
+            control.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+        }
+        let tick_ns: i128 = 1_700_000_000_100_000_000;
+        let mut pts = Vec::new();
+        for _ in 0..3 {
+            match driver.poll_frame(tick_ns) {
+                SensorDriverEvent::Frame(frame) => pts.push(frame.media_pts_ns),
+                other => return Err(format!("expected Frame, got {other:?}").into()),
+            }
+        }
+        assert_eq!(pts.len(), 3);
+        assert!(pts[0] < pts[1] && pts[1] < pts[2], "PTS must strictly increase: {pts:?}");
+        assert_eq!(pts[0], tick_ns - 5_000_000);
+        assert_eq!(pts[1], tick_ns - 4_999_999);
+        assert_eq!(pts[2], tick_ns - 4_999_998);
+
+        // Stall marks `last_default_tick_ns`, so a repeat poll on the same tick stays Idle.
+        let stall_tick_ns = tick_ns + 100_000_000;
+        control.push_spec(SyntheticFrameSpec::Stall);
+        assert!(matches!(driver.poll_frame(stall_tick_ns), SensorDriverEvent::Idle));
+        assert!(matches!(driver.poll_frame(stall_tick_ns), SensorDriverEvent::Idle));
+
+        // Reconnect clears `last_media_pts_ns` for the new generation.
+        driver.connect(2).map_err(|err| format!("{err:?}"))?;
+        let reconnect_tick_ns = tick_ns;
+        control.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+        match driver.poll_frame(reconnect_tick_ns) {
+            SensorDriverEvent::Frame(frame) => {
+                assert_eq!(frame.media_pts_ns, reconnect_tick_ns - 5_000_000);
+            }
+            other => return Err(format!("expected Frame after reconnect, got {other:?}").into()),
+        }
+        Ok(())
     }
 }

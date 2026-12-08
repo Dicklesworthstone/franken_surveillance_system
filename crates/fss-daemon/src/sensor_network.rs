@@ -12,7 +12,7 @@
 //! closed with an explicit typed [`SensorDisconnectReason::DriverError`].
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ use fss_reference::rtsp::client::{ClientConfig, ClientError};
 use fss_reference::rtsp::live_avc::automatic::{AutomaticAvcConnection, AutomaticAvcStep};
 use fss_reference::rtsp::live_avc::{LiveAvcConfig, LiveAvcError, LiveAvcStep, SocketReadiness};
 use fss_reference::rtsp::tcp::{
-    TcpAuthority, TcpBinding, TcpDenial, TcpLimits, TcpOperation, TcpSecurityPolicy,
+    TcpAuthority, TcpBinding, TcpDenial, TcpLimits, TcpOperation, TcpSecurityPolicy, TcpWriteStep,
 };
 use fss_vault::{EntropySource, OsEntropy, SecretBytes, SecretId};
 
@@ -58,6 +58,7 @@ const RTSP_SESSION_LEASE_NS: u64 = 24 * 3_600 * 1_000_000_000;
 const RTSP_MAX_STEPS: u64 = 100_000_000;
 const MAX_DNS_HOSTNAME_BYTES: usize = 253;
 const MAX_DNS_LABEL_BYTES: usize = 63;
+const MAX_RESOLVED_SOCKET_ADDRS: usize = 8;
 const MIN_MEASURED_RTT_JITTER_NS: u64 = 100_000;
 const MAX_MEASURED_TIMING_UNCERTAINTY_NS: u64 = 5_000_000_000;
 const BASE_LOCAL_CLOCK_UNCERTAINTY_NS: u64 = 500_000;
@@ -102,7 +103,6 @@ struct HttpMjpegSessionState {
     decoder: HttpSourceDecoder,
     eof_observed: bool,
     read_buf: Vec<u8>,
-    request_sent_at: Option<Instant>,
     first_byte_rtt_recorded: bool,
 }
 
@@ -177,6 +177,12 @@ impl NetworkAdapterDriver {
         }
     }
 
+    pub(super) fn reset_rtt_samples(&mut self) {
+        self.rtt_min_ns = None;
+        self.rtt_max_ns = None;
+        self.last_rtt_ns = None;
+    }
+
     pub(super) fn record_rtt_sample(&mut self, elapsed: Duration) {
         let sample_ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).max(1);
         self.last_rtt_ns = Some(sample_ns);
@@ -237,7 +243,8 @@ impl NetworkAdapterDriver {
         generation: u64,
         addr: SocketAddr,
     ) -> Result<(), SensorDisconnectReason> {
-        let Some(authority_str) = extract_endpoint_authority(&self.endpoint) else {
+        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let Some(authority_str) = extract_endpoint_authority(&self.endpoint, self.adapter) else {
             return Err(SensorDisconnectReason::DriverError(
                 "invalid RTSP endpoint authority".to_owned(),
             ));
@@ -296,7 +303,7 @@ impl NetworkAdapterDriver {
                 _ => SensorDisconnectReason::NetworkDrop,
             }
         })?;
-        self.record_rtt_sample(connect_started.elapsed());
+        let connect_rtt = connect_started.elapsed();
         if self.allow_inband_sps_pps {
             conn.set_allow_inband_parameter_sets(true).map_err(|_| {
                 SensorDisconnectReason::DriverError(
@@ -320,6 +327,7 @@ impl NetworkAdapterDriver {
             last_elapsed_ns: 0,
             handshake_rtt_recorded: false,
         }));
+        self.record_rtt_sample(connect_rtt);
         Ok(())
     }
 
@@ -328,18 +336,20 @@ impl NetworkAdapterDriver {
         generation: u64,
         addr: SocketAddr,
     ) -> Result<(), SensorDisconnectReason> {
-        let decoder = HttpSourceDecoder::new(&self.sensor_id, generation)?;
-        let connect_started = Instant::now();
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-            .map_err(|_| SensorDisconnectReason::NetworkDrop)?;
-        self.record_rtt_sample(connect_started.elapsed());
-        stream
-            .set_nonblocking(true)
-            .map_err(|_| SensorDisconnectReason::NetworkDrop)?;
-
-        let host_header =
-            extract_endpoint_authority(&self.endpoint).unwrap_or_else(|| addr.to_string());
+        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let host_header = extract_endpoint_authority(&self.endpoint, self.adapter)
+            .unwrap_or_else(|| addr.to_string());
         let path_and_query = extract_endpoint_path_and_query(&self.endpoint);
+        if path_and_query
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err(SensorDisconnectReason::DriverError(
+                "HTTP camera endpoint path contains forbidden whitespace or control characters"
+                    .to_owned(),
+            ));
+        }
+        let decoder = HttpSourceDecoder::new(&self.sensor_id, generation)?;
         let mut req_bytes = Vec::with_capacity(256);
         req_bytes.extend_from_slice(b"GET ");
         req_bytes.extend_from_slice(path_and_query.as_bytes());
@@ -361,6 +371,20 @@ impl NetworkAdapterDriver {
         }
         req_bytes.extend_from_slice(b"\r\n");
 
+        let connect_started = Instant::now();
+        let stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            Ok(stream) => stream,
+            Err(_) => {
+                req_bytes.fill(0);
+                return Err(SensorDisconnectReason::NetworkDrop);
+            }
+        };
+        let connect_rtt = connect_started.elapsed();
+        if stream.set_nonblocking(true).is_err() {
+            req_bytes.fill(0);
+            return Err(SensorDisconnectReason::NetworkDrop);
+        }
+
         self.session = ActiveSession::HttpMjpeg(Box::new(HttpMjpegSessionState {
             stream,
             pending_request: req_bytes,
@@ -368,9 +392,9 @@ impl NetworkAdapterDriver {
             decoder,
             eof_observed: false,
             read_buf: Vec::with_capacity(MAX_HTTP_BUFFER_BYTES),
-            request_sent_at: None,
             first_byte_rtt_recorded: false,
         }));
+        self.record_rtt_sample(connect_rtt);
         Ok(())
     }
 
@@ -395,6 +419,9 @@ impl NetworkAdapterDriver {
         let mut disconnect_reason = None;
         let mut clean_end = false;
         let mut observed_handshake_rtt = None;
+        // Scoped strictly to this poll call so cross-tick supervisor sleep is never misattributed
+        // to network RTT.
+        let mut control_sent_in_tick: Option<Instant> = None;
 
         if let ActiveSession::Rtsp(state) = &mut self.session {
             for _ in 0..MAX_RTSP_POLL_STEPS_PER_TICK {
@@ -403,12 +430,18 @@ impl NetworkAdapterDriver {
                 let elapsed_ns = raw_elapsed.max(state.last_elapsed_ns);
                 state.last_elapsed_ns = elapsed_ns;
 
-                let cnonce = match generate_cnonce() {
-                    Ok(nonce) => nonce,
-                    Err(reason) => {
-                        disconnect_reason = Some(reason);
-                        break;
+                // Draw OS entropy lazily only when an RTSP control/Digest request is actually
+                // about to be constructed (`needs_credentials()` == `control.action().is_some()`).
+                let cnonce = if state.conn.needs_credentials() {
+                    match generate_cnonce() {
+                        Ok(nonce) => nonce,
+                        Err(reason) => {
+                            disconnect_reason = Some(reason);
+                            break;
+                        }
                     }
+                } else {
+                    [0_u8; 16]
                 };
 
                 match state.conn.poll(
@@ -422,8 +455,20 @@ impl NetworkAdapterDriver {
                     &state.authority,
                 ) {
                     Ok(AutomaticAvcStep::Queued(_)) => {}
-                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Wire(_)))
-                    | Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(_))) => {}
+                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(TcpWriteStep::Sent { .. }))) => {
+                        if !state.handshake_rtt_recorded {
+                            control_sent_in_tick = Some(Instant::now());
+                        }
+                    }
+                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(_))) => {}
+                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Wire(_))) => {
+                        if !state.handshake_rtt_recorded
+                            && let Some(sent_at) = control_sent_in_tick.take()
+                        {
+                            state.handshake_rtt_recorded = true;
+                            observed_handshake_rtt = Some(sent_at.elapsed());
+                        }
+                    }
                     Ok(AutomaticAvcStep::Live(LiveAvcStep::Pending(_))) => break,
                     // Socket EOF is not protocol EOF: accepted RTP/NAL/picture input still
                     // belongs to this generation and must drain before the codec is flushed.
@@ -433,9 +478,11 @@ impl NetworkAdapterDriver {
                         break;
                     }
                     Ok(AutomaticAvcStep::Live(LiveAvcStep::Protocol { event, transport })) => {
-                        if !state.handshake_rtt_recorded {
+                        if !state.handshake_rtt_recorded
+                            && let Some(sent_at) = control_sent_in_tick.take()
+                        {
                             state.handshake_rtt_recorded = true;
-                            observed_handshake_rtt = Some(state.started.elapsed());
+                            observed_handshake_rtt = Some(sent_at.elapsed());
                         }
                         let media_result = match event {
                             DigestAvcPoll::AuthenticationRequired { .. } => {
@@ -512,12 +559,12 @@ impl NetworkAdapterDriver {
             }
         }
 
-        if let Some(rtt) = observed_handshake_rtt {
-            self.record_rtt_sample(rtt);
-        }
         if let Some(reason) = disconnect_reason {
             self.disconnect();
             return SensorDriverEvent::Disconnected(reason);
+        }
+        if let Some(rtt) = observed_handshake_rtt {
+            self.record_rtt_sample(rtt);
         }
         self.buffered_rtsp_event()
             .unwrap_or(SensorDriverEvent::Idle)
@@ -602,8 +649,12 @@ impl NetworkAdapterDriver {
         let mut disconnect_reason: Option<SensorDisconnectReason> = None;
         let mut response_finished = false;
         let mut observed_first_byte_rtt = None;
+        // Measure HTTP first-byte RTT only when write completion and first response bytes occur
+        // in the same poll, avoiding cross-tick supervisor sleep pollution.
+        let mut request_sent_in_tick: Option<Instant> = None;
 
         if let ActiveSession::HttpMjpeg(state) = &mut self.session {
+            let had_pending = !state.pending_request.is_empty();
             // Each nonblocking poll bounds writes, reads, and parser work independently.
             match write_http_request(
                 &mut state.stream,
@@ -612,8 +663,8 @@ impl NetworkAdapterDriver {
             ) {
                 Ok(false) => return SensorDriverEvent::Idle,
                 Ok(true) => {
-                    if state.request_sent_at.is_none() {
-                        state.request_sent_at = Some(Instant::now());
+                    if had_pending && !state.first_byte_rtt_recorded {
+                        request_sent_in_tick = Some(Instant::now());
                     }
                 }
                 Err(reason) => disconnect_reason = Some(reason),
@@ -631,7 +682,7 @@ impl NetworkAdapterDriver {
                     disconnect_reason = Some(reason);
                 } else if !state.first_byte_rtt_recorded
                     && state.read_buf.len() > before_len
-                    && let Some(sent_at) = state.request_sent_at
+                    && let Some(sent_at) = request_sent_in_tick.take()
                 {
                     state.first_byte_rtt_recorded = true;
                     observed_first_byte_rtt = Some(sent_at.elapsed());
@@ -649,7 +700,9 @@ impl NetworkAdapterDriver {
                 }
             }
         }
-        if let Some(rtt) = observed_first_byte_rtt {
+        if disconnect_reason.is_none()
+            && let Some(rtt) = observed_first_byte_rtt
+        {
             self.record_rtt_sample(rtt);
         }
 
@@ -745,6 +798,7 @@ impl SensorDriver for NetworkAdapterDriver {
         if !matches!(self.session, ActiveSession::Disconnected) {
             self.disconnect();
         }
+        self.reset_rtt_samples();
         let stream_name = format!(
             "stream:{}:g{generation}",
             native_sensor_component(&self.sensor_id)
@@ -756,16 +810,18 @@ impl SensorDriver for NetworkAdapterDriver {
         })?;
         match self.adapter {
             CameraAdapterKind::Rtsp => {
-                let addr = self.resolve_connect_addr()?;
-                self.connect_rtsp(generation, addr)?;
+                let addrs = self.resolve_connect_addrs()?;
+                self.connect_first_candidate(&addrs, |drv, addr| drv.connect_rtsp(generation, addr))?;
             }
             CameraAdapterKind::RtspHevc => {
-                let addr = self.resolve_connect_addr()?;
-                self.connect_hevc(generation, addr)?;
+                let addrs = self.resolve_connect_addrs()?;
+                self.connect_first_candidate(&addrs, |drv, addr| drv.connect_hevc(generation, addr))?;
             }
             CameraAdapterKind::OnvifHttp => {
-                let addr = self.resolve_connect_addr()?;
-                self.connect_http_mjpeg(generation, addr)?;
+                let addrs = self.resolve_connect_addrs()?;
+                self.connect_first_candidate(&addrs, |drv, addr| {
+                    drv.connect_http_mjpeg(generation, addr)
+                })?;
             }
             CameraAdapterKind::Tutk => {
                 return Err(SensorDisconnectReason::DriverError(
@@ -815,6 +871,7 @@ impl SensorDriver for NetworkAdapterDriver {
             _ => {}
         }
         self.pending_disconnect = None;
+        self.reset_rtt_samples();
     }
 
     fn active_session_count(&self) -> u32 {
@@ -852,9 +909,7 @@ impl SensorDriver for NetworkAdapterDriver {
         self.allow_inband_sps_pps = entry.allow_inband_sps_pps;
         self.setup_companion_tracks = entry.setup_companion_tracks;
         if transport_changed {
-            self.rtt_min_ns = None;
-            self.rtt_max_ns = None;
-            self.last_rtt_ns = None;
+            self.reset_rtt_samples();
             if self.active_session_count() > 0 {
                 self.disconnect();
             }
@@ -923,8 +978,39 @@ fn read_http_into_buffer(
     Ok(())
 }
 
-fn extract_endpoint_authority(endpoint: &str) -> Option<String> {
-    let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
+pub(super) fn strip_allowed_scheme(
+    endpoint: &str,
+    adapter: CameraAdapterKind,
+) -> Result<&str, SensorDisconnectReason> {
+    let expected = match adapter {
+        CameraAdapterKind::Rtsp | CameraAdapterKind::RtspHevc => "rtsp",
+        CameraAdapterKind::OnvifHttp => "http",
+        CameraAdapterKind::Tutk
+        | CameraAdapterKind::UniFiProtect
+        | CameraAdapterKind::Synthetic => {
+            return Err(SensorDisconnectReason::DriverError(format!(
+                "adapter {adapter:?} does not support direct plaintext network endpoints"
+            )));
+        }
+    };
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        return Err(SensorDisconnectReason::DriverError(format!(
+            "camera endpoint must start with {expected}:// (missing URL scheme)"
+        )));
+    };
+    if !scheme.eq_ignore_ascii_case(expected) {
+        return Err(SensorDisconnectReason::DriverError(format!(
+            "unsupported camera endpoint scheme for {adapter:?}: only plaintext {expected}:// is supported (refusing silent downgrade)"
+        )));
+    }
+    Ok(rest)
+}
+
+pub(super) fn extract_endpoint_authority(
+    endpoint: &str,
+    adapter: CameraAdapterKind,
+) -> Option<String> {
+    let rest = strip_allowed_scheme(endpoint, adapter).ok()?;
     let authority = rest.split(['/', '?', '#']).next()?;
     if authority.is_empty() {
         None
@@ -935,22 +1021,65 @@ fn extract_endpoint_authority(endpoint: &str) -> Option<String> {
 
 fn extract_endpoint_path_and_query(endpoint: &str) -> String {
     let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
-    match rest.find('/') {
-        Some(pos) => {
-            let tail = &rest[pos..];
-            tail.split('#').next().unwrap_or("/").to_owned()
+    let before_fragment = rest.split('#').next().unwrap_or("");
+    match before_fragment.find(['/', '?']) {
+        Some(pos) if before_fragment.as_bytes()[pos] == b'?' => {
+            format!("/{}", &before_fragment[pos..])
         }
+        Some(pos) => before_fragment[pos..].to_owned(),
         None => "/".to_owned(),
     }
 }
 
 impl NetworkAdapterDriver {
-    fn resolve_connect_addr(&self) -> Result<SocketAddr, SensorDisconnectReason> {
+    fn resolve_connect_addrs(&self) -> Result<Vec<SocketAddr>, SensorDisconnectReason> {
+        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
         if let Some(literal) = self.peer_addr {
-            return Ok(literal);
+            return Ok(vec![literal]);
         }
         resolve_endpoint_socket_addr(&self.endpoint, self.adapter)
     }
+
+    fn connect_first_candidate(
+        &mut self,
+        addrs: &[SocketAddr],
+        mut attempt: impl FnMut(&mut Self, SocketAddr) -> Result<(), SensorDisconnectReason>,
+    ) -> Result<(), SensorDisconnectReason> {
+        let mut last_network_err = None;
+        for &addr in addrs {
+            self.reset_rtt_samples();
+            match attempt(self, addr) {
+                Ok(()) => return Ok(()),
+                Err(SensorDisconnectReason::NetworkDrop) => {
+                    last_network_err = Some(SensorDisconnectReason::NetworkDrop);
+                }
+                Err(err) => {
+                    self.reset_rtt_samples();
+                    return Err(err);
+                }
+            }
+        }
+        self.reset_rtt_samples();
+        Err(last_network_err.unwrap_or(SensorDisconnectReason::NetworkDrop))
+    }
+}
+
+fn is_routable_peer_addr(addr: SocketAddr) -> bool {
+    addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+}
+
+fn filter_resolved_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut candidates = Vec::new();
+    for addr in addrs {
+        if !is_routable_peer_addr(addr) || candidates.contains(&addr) {
+            continue;
+        }
+        candidates.push(addr);
+        if candidates.len() >= MAX_RESOLVED_SOCKET_ADDRS {
+            break;
+        }
+    }
+    candidates
 }
 
 fn default_adapter_port(adapter: CameraAdapterKind) -> Option<u16> {
@@ -964,7 +1093,7 @@ fn default_adapter_port(adapter: CameraAdapterKind) -> Option<u16> {
 }
 
 fn parse_endpoint_literal_addr(endpoint: &str, adapter: CameraAdapterKind) -> Option<SocketAddr> {
-    let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
+    let rest = strip_allowed_scheme(endpoint, adapter).ok()?;
     let host_port = rest.split(['/', '?', '#']).next()?;
     if host_port.is_empty()
         || host_port.contains('@')
@@ -973,12 +1102,13 @@ fn parse_endpoint_literal_addr(endpoint: &str, adapter: CameraAdapterKind) -> Op
         return None;
     }
     if let Ok(addr) = host_port.parse::<SocketAddr>() {
-        return (addr.port() != 0).then_some(addr);
+        return is_routable_peer_addr(addr).then_some(addr);
     }
     let default_port = default_adapter_port(adapter)?;
     format!("{host_port}:{default_port}")
         .parse::<SocketAddr>()
         .ok()
+        .filter(|&addr| is_routable_peer_addr(addr))
 }
 
 fn parse_endpoint_host_and_port(
@@ -988,7 +1118,7 @@ fn parse_endpoint_host_and_port(
     let default_port = default_adapter_port(adapter).ok_or_else(|| {
         SensorDisconnectReason::DriverError("adapter has no network endpoint".to_owned())
     })?;
-    let rest = endpoint.split_once("://").map_or(endpoint, |(_, r)| r);
+    let rest = strip_allowed_scheme(endpoint, adapter)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         return Err(SensorDisconnectReason::DriverError(
@@ -1026,9 +1156,12 @@ fn parse_endpoint_host_and_port(
                 "unexpected trailing characters after IPv6 address in camera endpoint".to_owned(),
             ));
         };
-        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+        let parsed = ipv6.parse::<Ipv6Addr>().map_err(|_| {
+            SensorDisconnectReason::DriverError("invalid IPv6 address in camera endpoint".to_owned())
+        })?;
+        if parsed.is_unspecified() || parsed.is_multicast() {
             return Err(SensorDisconnectReason::DriverError(
-                "invalid IPv6 address in camera endpoint".to_owned(),
+                "camera endpoint IP address must not be unspecified or multicast".to_owned(),
             ));
         }
         return Ok((ipv6.to_owned(), port));
@@ -1038,6 +1171,14 @@ fn parse_endpoint_host_and_port(
         (authority, default_port)
     };
 
+    if let Ok(parsed) = host.parse::<Ipv4Addr>() {
+        if parsed.is_unspecified() || parsed.is_multicast() {
+            return Err(SensorDisconnectReason::DriverError(
+                "camera endpoint IP address must not be unspecified or multicast".to_owned(),
+            ));
+        }
+        return Ok((host.to_owned(), port));
+    }
     validate_dns_hostname(host)?;
     Ok((host.to_owned(), port))
 }
@@ -1097,16 +1238,21 @@ fn validate_dns_hostname(host: &str) -> Result<(), SensorDisconnectReason> {
 fn resolve_endpoint_socket_addr(
     endpoint: &str,
     adapter: CameraAdapterKind,
-) -> Result<SocketAddr, SensorDisconnectReason> {
+) -> Result<Vec<SocketAddr>, SensorDisconnectReason> {
+    let _ = strip_allowed_scheme(endpoint, adapter)?;
     if let Some(literal) = parse_endpoint_literal_addr(endpoint, adapter) {
-        return Ok(literal);
+        return Ok(vec![literal]);
     }
     let (host, port) = parse_endpoint_host_and_port(endpoint, adapter)?;
     // Use standard synchronous OS resolution (no detached timeout threads, per AGENTS.md).
-    let mut addrs = (host.as_str(), port)
+    let addrs = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|_| SensorDisconnectReason::NetworkDrop)?;
-    addrs.next().ok_or(SensorDisconnectReason::NetworkDrop)
+    let candidates = filter_resolved_addrs(addrs);
+    if candidates.is_empty() {
+        return Err(SensorDisconnectReason::NetworkDrop);
+    }
+    Ok(candidates)
 }
 
 pub(super) fn generate_cnonce() -> Result<[u8; 16], SensorDisconnectReason> {
@@ -1258,24 +1404,43 @@ mod http_tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let v4 = resolve_endpoint_socket_addr("rtsp://127.0.0.1:8554/stream", CameraAdapterKind::Rtsp)
             .map_err(|err| format!("{err:?}"))?;
-        assert_eq!(v4, "127.0.0.1:8554".parse::<SocketAddr>()?);
+        assert_eq!(v4, vec!["127.0.0.1:8554".parse::<SocketAddr>()?]);
 
         let v4_default = resolve_endpoint_socket_addr("rtsp://127.0.0.1/live", CameraAdapterKind::Rtsp)
             .map_err(|err| format!("{err:?}"))?;
-        assert_eq!(v4_default.port(), 554);
+        assert_eq!(v4_default[0].port(), 554);
 
         let v6 = resolve_endpoint_socket_addr("rtsp://[::1]:8554/stream", CameraAdapterKind::Rtsp)
             .map_err(|err| format!("{err:?}"))?;
-        assert_eq!(v6, "[::1]:8554".parse::<SocketAddr>()?);
+        assert_eq!(v6, vec!["[::1]:8554".parse::<SocketAddr>()?]);
 
         let v6_default = resolve_endpoint_socket_addr("http://[::1]/mjpeg", CameraAdapterKind::OnvifHttp)
             .map_err(|err| format!("{err:?}"))?;
-        assert_eq!(v6_default.port(), 80);
+        assert_eq!(v6_default[0].port(), 80);
 
         let local = resolve_endpoint_socket_addr("rtsp://localhost:8554/h264", CameraAdapterKind::Rtsp)
             .map_err(|err| format!("{err:?}"))?;
-        assert!(local.ip().is_loopback());
-        assert_eq!(local.port(), 8554);
+        assert!(!local.is_empty() && local.len() <= MAX_RESOLVED_SOCKET_ADDRS);
+        assert!(local.iter().all(|addr| addr.ip().is_loopback() && addr.port() == 8554));
+
+        // Dual-stack candidate filter skips unspecified/multicast, deduplicates, and caps at 8.
+        let mut raw = vec![
+            "0.0.0.0:554".parse::<SocketAddr>()?,
+            "[::]:554".parse::<SocketAddr>()?,
+            "224.0.0.1:554".parse::<SocketAddr>()?,
+            "[ff02::1]:554".parse::<SocketAddr>()?,
+            "[::1]:8554".parse::<SocketAddr>()?,
+            "127.0.0.1:8554".parse::<SocketAddr>()?,
+            "[::1]:8554".parse::<SocketAddr>()?,
+        ];
+        for octet in 2..=12_u8 {
+            raw.push(format!("127.0.0.{octet}:8554").parse::<SocketAddr>()?);
+        }
+        let filtered = filter_resolved_addrs(raw);
+        assert_eq!(filtered.len(), MAX_RESOLVED_SOCKET_ADDRS);
+        assert_eq!(filtered[0], "[::1]:8554".parse::<SocketAddr>()?);
+        assert_eq!(filtered[1], "127.0.0.1:8554".parse::<SocketAddr>()?);
+        assert!(filtered.iter().all(|a| !a.ip().is_unspecified() && !a.ip().is_multicast()));
 
         let long_host = format!("rtsp://{}.lan:554/s", "a".repeat(255));
         for bad in [
@@ -1285,7 +1450,15 @@ mod http_tests {
             "rtsp://cam..lan:554/s",
             "rtsp://-bad.lan:554/s",
             "rtsp://127.0.0.1:0/s",
+            "rtsp://0.0.0.0:554/s",
+            "rtsp://[::]:554/s",
+            "rtsp://224.0.0.1:554/s",
+            "rtsp://[ff02::1]:554/s",
             "rtsp://[::1/s",
+            "rtsps://127.0.0.1:322/s",
+            "http://127.0.0.1:80/s",
+            "https://127.0.0.1:443/s",
+            "127.0.0.1:554/s",
             long_host.as_str(),
         ] {
             let res = resolve_endpoint_socket_addr(bad, CameraAdapterKind::Rtsp);
@@ -1294,6 +1467,33 @@ mod http_tests {
                 "expected DriverError for malformed endpoint {bad:?}, got {res:?}"
             );
         }
+
+        // Strict scheme enforcement prevents silent plaintext downgrade before DNS/connect.
+        for (adapter, bad_url) in [
+            (CameraAdapterKind::OnvifHttp, "https://127.0.0.1:443/mjpeg"),
+            (CameraAdapterKind::OnvifHttp, "https://camera.invalid/mjpeg"),
+            (CameraAdapterKind::OnvifHttp, "rtsp://127.0.0.1:554/stream"),
+            (CameraAdapterKind::OnvifHttp, "127.0.0.1:80/mjpeg"),
+            (CameraAdapterKind::Rtsp, "rtsps://127.0.0.1:322/stream"),
+            (CameraAdapterKind::RtspHevc, "rtsps://127.0.0.1:322/stream"),
+            (CameraAdapterKind::RtspHevc, "http://127.0.0.1:80/stream"),
+            (CameraAdapterKind::RtspHevc, "ftp://127.0.0.1/stream"),
+        ] {
+            assert!(
+                matches!(
+                    strip_allowed_scheme(bad_url, adapter),
+                    Err(SensorDisconnectReason::DriverError(_))
+                ),
+                "expected DriverError rejecting {bad_url:?} for {adapter:?}"
+            );
+        }
+
+        // Fragment stripping before path/query delimiter extraction.
+        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1#frag/bar"), "/");
+        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1?fps=5#frag/bar"), "/?fps=5");
+        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1?a=1/b#x"), "/?a=1/b");
+        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1/mjpeg?fps=5#x"), "/mjpeg?fps=5");
+        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1"), "/");
 
         let unresolvable = resolve_endpoint_socket_addr(
             "rtsp://fss-nonexistent-host.invalid:554/s",
@@ -1355,7 +1555,18 @@ mod http_tests {
         assert!(lan_jitter > loopback_jitter);
         assert!(lan_clock > loopback_clock);
 
-        // Changing endpoint clears stale RTT observations.
+        // disconnect() resets RTT samples back to conservative unmeasured fallbacks.
+        drv.disconnect();
+        assert_eq!(
+            drv.frame_timing_uncertainty_ns(),
+            (
+                UNMEASURED_FALLBACK_RTT_JITTER_NS,
+                UNMEASURED_FALLBACK_CLOCK_UNCERTAINTY_NS
+            )
+        );
+
+        // Changing endpoint also clears stale RTT observations.
+        drv.record_rtt_sample(Duration::from_millis(20));
         let mut moved = entry;
         moved.endpoint = "rtsp://127.0.0.1:9554/stream".to_owned();
         drv.update_manifest_entry(&moved);
@@ -1366,6 +1577,16 @@ mod http_tests {
                 UNMEASURED_FALLBACK_CLOCK_UNCERTAINTY_NS
             )
         );
+
+        // connect() fails closed with DriverError on https:// OnvifHttp without touching network.
+        let mut https_entry = moved;
+        https_entry.adapter = CameraAdapterKind::OnvifHttp;
+        https_entry.endpoint = "https://127.0.0.1:443/mjpeg".to_owned();
+        let mut https_drv = NetworkAdapterDriver::new(&https_entry);
+        assert!(matches!(
+            https_drv.connect(1),
+            Err(SensorDisconnectReason::DriverError(_))
+        ));
         Ok(())
     }
 }

@@ -9,7 +9,7 @@ use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_reference::ingest::sensor_health::{
     HealthError, HealthFinding, HealthFrame, HealthObservation, OpticalFinding,
     OpticalQualityMetrics, OpticalThresholds, POLICY_NAME, policy_bytes, policy_digest,
-    screen_optical_quality_with_checkpoint, sequential::SequentialHealthScreen,
+    screen_optical_quality_masked_with_checkpoint, sequential::SequentialHealthScreen,
 };
 
 use crate::{CameraFrame, DaemonError};
@@ -17,10 +17,21 @@ use crate::{CameraFrame, DaemonError};
 /// Consecutive fresh clear measurements needed to release this policy's own hold.
 /// Eight includes the longest fixed-policy finding horizon (exact repetition).
 pub const SENSOR_HEALTH_CLEAR_FRAMES: u8 = 8;
+/// Consecutive frames for fixed `conservative-v1` clipping/contrast-collapse holds.
+const BASE_DEGRADATION_RUN_FRAMES: usize = 3;
 /// Consecutive frames with severe optical blur or glare before `conservative-optical-v1` holds.
 pub const OPTICAL_DEGRADATION_RUN_FRAMES: u8 = 3;
 /// Immutable name of the opt-in policy combining `conservative-v1` with optical blur/glare holds.
 pub const OPTICAL_POLICY_NAME: &str = "conservative-optical-v1";
+/// Versioned canonical digest domain for `conservative-optical-v1` transition evidence receipts.
+pub const OPTICAL_HEALTH_TRANSITION_DOMAIN: &str = "fss.daemon.sensor_health_transition.optical.v1";
+const OPTICAL_POLICY_BYTES: &[u8] = b"fss.daemon.sensor_health.policy.optical.v1:\
+conservative-optical-v1:base=conservative-v1:dark<=20:bright>=235:\
+clipped_fraction>=995000ppm:clipped_run>=3:equal_luma_run>=8:\
+contrast=p95-p05:textured>=32:collapsed<=2:collapsed_run>=3:\
+min_laplacian_variance_x1000=50000:glare_luma_min=250:max_glare_ppm=150000:\
+optical_degraded_run>=3:insufficient_resolution=not_clear:\
+no_tamper_or_coverage_authority";
 
 /// Explicit visual-degradation policy selection. No policy is enabled by default.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +63,28 @@ impl SensorHealthPolicy {
         match self {
             Self::ConservativeV1 => POLICY_NAME,
             Self::ConservativeOpticalV1 => OPTICAL_POLICY_NAME,
+        }
+    }
+
+    /// Exact fixed canonical policy bytes for this screening policy.
+    ///
+    /// [`Self::ConservativeV1`] returns [`fss_reference::ingest::sensor_health::policy_bytes`]
+    /// bit-identically; [`Self::ConservativeOpticalV1`] binds the optical thresholds and
+    /// consecutive-run hold horizon.
+    #[must_use]
+    pub const fn policy_bytes(self) -> &'static [u8] {
+        match self {
+            Self::ConservativeV1 => policy_bytes(),
+            Self::ConservativeOpticalV1 => OPTICAL_POLICY_BYTES,
+        }
+    }
+
+    /// SHA-256 digest of every fixed threshold and interpretation of this screening policy.
+    #[must_use]
+    pub fn policy_digest(self) -> ContentDigest {
+        match self {
+            Self::ConservativeV1 => policy_digest(),
+            Self::ConservativeOpticalV1 => ContentDigest::sha256(OPTICAL_POLICY_BYTES),
         }
     }
 }
@@ -173,7 +206,8 @@ impl CameraHealth {
 
     /// A buffered clear frame cannot authorize perception under a different mask.
     pub(crate) fn admits_at_binding(&self, frame: &CameraFrame, binding: &MaskBinding) -> bool {
-        self.admits_frame(frame) && self.generation == Some(source_generation(frame, Ok(binding)))
+        self.admits_frame(frame)
+            && self.generation == Some(source_generation(frame, Ok(binding), self.status.policy))
     }
 
     /// Source loss invalidates temporal comparisons and queued cognition admission.
@@ -207,7 +241,7 @@ impl CameraHealth {
         mut checkpoint: impl FnMut() -> Result<(), HealthError>,
     ) -> Option<HealthTransition> {
         let before = self.status.state;
-        let generation = source_generation(frame, binding);
+        let generation = source_generation(frame, binding, self.status.policy);
         let old_refusal = self.status.refusal;
         let received = TimestampNs(frame.host_receive_ns);
         if self.generation != Some(generation) || !contiguous {
@@ -217,6 +251,8 @@ impl CameraHealth {
             self.blind_since = blind_since.or(Some(received));
             self.generation = Some(generation);
             self.screen = Some(SequentialHealthScreen::new(generation));
+        } else if frame.discontinuity_before {
+            self.optical_degraded_run = 0;
         }
         let measurement = binding.and_then(|binding| {
             self.measure(frame, generation, contiguous, binding, &mut checkpoint)
@@ -229,22 +265,25 @@ impl CameraHealth {
                 self.recent_arrivals.push_back(received);
                 self.status.observations = self.status.observations.saturating_add(1);
                 self.status.observation_digest = Some(observation.digest());
-                let actionable_optical: Vec<OpticalFinding> = optical
+                let optical_policy = self.status.policy == SensorHealthPolicy::ConservativeOpticalV1;
+                let optical_all_findings: Vec<OpticalFinding> = optical
                     .as_ref()
-                    .map(|m| {
-                        m.findings
-                            .iter()
-                            .copied()
-                            .filter(|f| {
-                                matches!(
-                                    f,
-                                    OpticalFinding::SevereBlur
-                                        | OpticalFinding::LocalizedHighlightGlare
-                                )
-                            })
-                            .collect()
-                    })
+                    .map(|m| m.findings.clone())
                     .unwrap_or_default();
+                let actionable_optical: Vec<OpticalFinding> = optical_all_findings
+                    .iter()
+                    .copied()
+                    .filter(|f| {
+                        matches!(
+                            f,
+                            OpticalFinding::SevereBlur | OpticalFinding::LocalizedHighlightGlare
+                        )
+                    })
+                    .collect();
+                let optical_insufficient = optical_policy
+                    && optical.as_ref().is_none_or(|m| {
+                        m.findings.contains(&OpticalFinding::InsufficientResolution)
+                    });
                 if actionable_optical.is_empty() {
                     self.optical_degraded_run = 0;
                 } else {
@@ -254,11 +293,58 @@ impl CameraHealth {
                         .min(OPTICAL_DEGRADATION_RUN_FRAMES);
                 }
                 let enforce_optical_hold =
-                    self.status.policy == SensorHealthPolicy::ConservativeOpticalV1
-                        && self.optical_degraded_run >= OPTICAL_DEGRADATION_RUN_FRAMES;
+                    optical_policy && self.optical_degraded_run >= OPTICAL_DEGRADATION_RUN_FRAMES;
                 self.status.optical_metrics = optical;
 
-                if observation.findings.is_empty() && !enforce_optical_hold {
+                if !observation.findings.is_empty() || enforce_optical_hold {
+                    self.status.state = SensorHealthState::Held;
+                    self.status.consecutive_clear_frames = 0;
+                    // The threshold confirms a run which started before this observation.
+                    let mut run = 0_usize;
+                    if observation
+                        .findings
+                        .contains(&HealthFinding::ExactFrameRepetition)
+                    {
+                        run = run.max(usize::from(SENSOR_HEALTH_CLEAR_FRAMES));
+                    } else if !observation.findings.is_empty() {
+                        run = run.max(BASE_DEGRADATION_RUN_FRAMES);
+                    }
+                    if enforce_optical_hold {
+                        run = run.max(usize::from(OPTICAL_DEGRADATION_RUN_FRAMES));
+                    }
+                    let first = self
+                        .recent_arrivals
+                        .get(self.recent_arrivals.len().saturating_sub(run))
+                        .copied()
+                        .unwrap_or(received);
+                    self.blind_since =
+                        Some(self.blind_since.map_or(first, |since| since.min(first)));
+                    self.status.findings = observation.findings.clone();
+                    self.status.optical_findings = if enforce_optical_hold {
+                        optical_all_findings
+                    } else if optical_insufficient {
+                        vec![OpticalFinding::InsufficientResolution]
+                    } else {
+                        Vec::new()
+                    };
+                    self.status.refusal = None;
+                    self.admitted_since = None;
+                } else if optical_insufficient {
+                    // An unscreenable frame (< 3x3 or zero unmasked interior 4-neighborhoods)
+                    // must never be treated as optically clear.
+                    self.status.state = SensorHealthState::Held;
+                    self.status.consecutive_clear_frames = 0;
+                    self.blind_since =
+                        Some(self.blind_since.map_or(received, |since| since.min(received)));
+                    self.status.findings.clear();
+                    self.status.optical_findings = vec![OpticalFinding::InsufficientResolution];
+                    self.status.refusal = None;
+                    self.admitted_since = None;
+                } else if optical_policy && !actionable_optical.is_empty() {
+                    // Transient blur/glare below OPTICAL_DEGRADATION_RUN_FRAMES does not hold
+                    // yet, but must never advance the consecutive clear streak.
+                    self.status.consecutive_clear_frames = 0;
+                } else {
                     self.status.consecutive_clear_frames = self
                         .status
                         .consecutive_clear_frames
@@ -272,31 +358,6 @@ impl CameraHealth {
                         self.admitted_since
                             .get_or_insert((frame.stream_generation, frame.sequence));
                     }
-                } else {
-                    self.status.state = SensorHealthState::Held;
-                    self.status.consecutive_clear_frames = 0;
-                    // The threshold confirms a run which started before this observation.
-                    // All fixed-policy findings require three positions except exact repeats.
-                    let run = if observation
-                        .findings
-                        .contains(&HealthFinding::ExactFrameRepetition)
-                    {
-                        8
-                    } else {
-                        3
-                    };
-                    let first =
-                        self.recent_arrivals[self.recent_arrivals.len().saturating_sub(run)];
-                    self.blind_since =
-                        Some(self.blind_since.map_or(first, |since| since.min(first)));
-                    self.status.findings = observation.findings.clone();
-                    self.status.optical_findings = if enforce_optical_hold {
-                        actionable_optical
-                    } else {
-                        Vec::new()
-                    };
-                    self.status.refusal = None;
-                    self.admitted_since = None;
                 }
                 self.latest = Some(observation);
             }
@@ -388,10 +449,22 @@ impl CameraHealth {
             .samples
             .saturating_add(screen.samples_used().saturating_sub(before_samples));
         let observation = result.map_err(health_reason)?;
-        // Run additive Stage-1 Laplacian blur & glare screening on the same masked luma plane.
-        let optical = match screen_optical_quality_with_checkpoint(
+        // Run additive Stage-1 mask-aware Laplacian blur & glare screening strictly on the
+        // already-masked luma plane so denied pixels are never accessed and mask borders do not
+        // inject synthetic step edges or dilute glare share.
+        let mask_rects: Vec<[u32; 4]> = match binding {
+            MaskBinding::Policy(retained) => retained
+                .policy
+                .regions()
+                .iter()
+                .map(|r| [r.x(), r.y(), r.width(), r.height()])
+                .collect(),
+            MaskBinding::NoPolicy => Vec::new(),
+        };
+        let optical = match screen_optical_quality_masked_with_checkpoint(
             health_frame,
             OpticalThresholds::default(),
+            &mask_rects,
             checkpoint,
         ) {
             Ok(metrics) => Some(metrics),
@@ -428,15 +501,30 @@ impl CameraHealth {
         binding: Result<&MaskBinding, &'static str>,
     ) -> Vec<u8> {
         let mut e = CanonicalEncoder::new();
-        match binding {
-            Ok(MaskBinding::NoPolicy) => e.text("fss.daemon.sensor_health_transition.v1"),
-            _ => {
-                e.text("fss.daemon.sensor_health_transition.v2");
+        match self.status.policy {
+            SensorHealthPolicy::ConservativeV1 => {
+                match binding {
+                    Ok(MaskBinding::NoPolicy) => e.text("fss.daemon.sensor_health_transition.v1"),
+                    _ => {
+                        e.text("fss.daemon.sensor_health_transition.v2");
+                        encode_privacy(&mut e, binding);
+                    }
+                }
+                e.bytes(policy_bytes());
+                e.digest(policy_digest());
+            }
+            SensorHealthPolicy::ConservativeOpticalV1 => {
+                e.text(OPTICAL_HEALTH_TRANSITION_DOMAIN);
                 encode_privacy(&mut e, binding);
+                e.bytes(self.status.policy.policy_bytes());
+                e.digest(self.status.policy.policy_digest());
+                let thresholds = OpticalThresholds::default();
+                e.u64(thresholds.min_laplacian_variance_x1000);
+                e.u8(thresholds.glare_luma_min);
+                e.u32(thresholds.max_glare_ppm);
+                e.u8(OPTICAL_DEGRADATION_RUN_FRAMES);
             }
         }
-        e.bytes(policy_bytes());
-        e.digest(policy_digest());
         e.text("clear_only_releases_visual_hold_requires_independent_source_continuity");
         e.u8(SENSOR_HEALTH_CLEAR_FRAMES);
         e.text(frame.sensor_id.as_str());
@@ -455,6 +543,16 @@ impl CameraHealth {
         e.bool(self.latest.is_some());
         if let Some(observation) = &self.latest {
             e.bytes(&observation.canonical_bytes());
+        }
+        if self.status.policy == SensorHealthPolicy::ConservativeOpticalV1 {
+            e.bool(self.status.optical_metrics.is_some());
+            if let Some(metrics) = &self.status.optical_metrics {
+                e.bytes(&metrics.canonical_bytes());
+            }
+            e.u32(self.status.optical_findings.len() as u32);
+            for finding in &self.status.optical_findings {
+                e.text(finding.as_str());
+            }
         }
         e.finish()
     }
@@ -503,6 +601,7 @@ fn encode_privacy(e: &mut CanonicalEncoder, binding: Result<&MaskBinding, &'stat
 fn source_generation(
     frame: &CameraFrame,
     binding: Result<&MaskBinding, &'static str>,
+    policy: SensorHealthPolicy,
 ) -> ContentDigest {
     let mut e = CanonicalEncoder::new();
     match binding {
@@ -517,7 +616,7 @@ fn source_generation(
     e.u64(frame.stream_generation);
     e.u32(frame.dimensions[0]);
     e.u32(frame.dimensions[1]);
-    e.digest(policy_digest());
+    e.digest(policy.policy_digest());
     ContentDigest::sha256(&e.finish())
 }
 
@@ -624,6 +723,134 @@ mod optical_wiring_tests {
         assert_eq!(opt.status().state, SensorHealthState::Held);
         assert_eq!(opt.status().optical_findings, vec![OpticalFinding::SevereBlur]);
         assert!(transition.is_some_and(|t| t.held && t.reason == "severe_blur"));
+        Ok(())
+    }
+
+    #[test]
+    fn optical_policy_has_distinct_digest_and_transition_domain_while_v1_is_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = OpticalThresholds::default();
+        assert_eq!(thresholds.min_laplacian_variance_x1000, 50_000);
+        assert_eq!(thresholds.glare_luma_min, 250);
+        assert_eq!(thresholds.max_glare_ppm, 150_000);
+        assert_eq!(OPTICAL_DEGRADATION_RUN_FRAMES, 3);
+
+        assert_eq!(SensorHealthPolicy::ConservativeV1.policy_bytes(), policy_bytes());
+        assert_eq!(SensorHealthPolicy::ConservativeV1.policy_digest(), policy_digest());
+        assert_ne!(
+            SensorHealthPolicy::ConservativeOpticalV1.policy_digest(),
+            SensorHealthPolicy::ConservativeV1.policy_digest()
+        );
+
+        let mut base = CameraHealth::new(SensorHealthPolicy::ConservativeV1, [16, 16]);
+        let mut opt = CameraHealth::new(SensorHealthPolicy::ConservativeOpticalV1, [16, 16]);
+        let frame = make_luma_frame(1, blurred_gradient(1))?;
+        base.observe(&frame, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+        opt.observe(&frame, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+
+        let base_ev = base.evidence().ok_or("missing base evidence")?;
+        let opt_ev = opt.evidence().ok_or("missing optical evidence")?;
+        assert_ne!(ContentDigest::sha256(base_ev), ContentDigest::sha256(opt_ev));
+
+        let mut base_dec = fss_core::CanonicalDecoder::new(base_ev);
+        assert_eq!(base_dec.text()?, "fss.daemon.sensor_health_transition.v1");
+        assert_eq!(base_dec.bytes()?, policy_bytes());
+        assert_eq!(base_dec.digest()?, policy_digest());
+
+        let mut opt_dec = fss_core::CanonicalDecoder::new(opt_ev);
+        assert_eq!(opt_dec.text()?, OPTICAL_HEALTH_TRANSITION_DOMAIN);
+        assert_eq!(opt_dec.text()?, "no_policy_declared");
+        assert_eq!(
+            opt_dec.bytes()?,
+            SensorHealthPolicy::ConservativeOpticalV1.policy_bytes()
+        );
+        assert_eq!(
+            opt_dec.digest()?,
+            SensorHealthPolicy::ConservativeOpticalV1.policy_digest()
+        );
+        assert_eq!(opt_dec.u64()?, thresholds.min_laplacian_variance_x1000);
+        assert_eq!(opt_dec.u8()?, thresholds.glare_luma_min);
+        assert_eq!(opt_dec.u32()?, thresholds.max_glare_ppm);
+        assert_eq!(opt_dec.u8()?, OPTICAL_DEGRADATION_RUN_FRAMES);
+
+        // Optical metrics canonical bytes must be embedded inside optical evidence.
+        let metrics = opt
+            .status()
+            .optical_metrics
+            .ok_or("missing optical metrics")?;
+        let metrics_bytes = metrics.canonical_bytes();
+        assert!(
+            opt_ev
+                .windows(metrics_bytes.len())
+                .any(|slice| slice == metrics_bytes.as_slice()),
+            "optical transition evidence must embed optical_metrics canonical bytes"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn optical_policy_handles_clear_streak_discontinuity_privacy_masks_and_insufficient_resolution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, RetainedMaskPolicy};
+
+        let mut opt = CameraHealth::new(SensorHealthPolicy::ConservativeOpticalV1, [16, 16]);
+        // Blurred frames must NOT increment consecutive_clear_frames during warmup.
+        for seq in 1..=2 {
+            let f = make_luma_frame(seq, sharp_pattern(seq))?;
+            opt.observe(&f, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+        }
+        assert_eq!(opt.status().consecutive_clear_frames, 2);
+        let blur1 = make_luma_frame(3, blurred_gradient(3))?;
+        opt.observe(&blur1, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+        assert_eq!(opt.status().consecutive_clear_frames, 0);
+        assert_eq!(opt.status().state, SensorHealthState::Warming);
+
+        // Discontinuity resets optical_degraded_run so 2 blur + gap + 1 blur does not hold.
+        let blur2 = make_luma_frame(4, blurred_gradient(4))?;
+        opt.observe(&blur2, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+        let mut blur_after_gap = make_luma_frame(5, blurred_gradient(5))?;
+        blur_after_gap.discontinuity_before = true;
+        opt.observe(&blur_after_gap, true, Ok(&MaskBinding::NoPolicy), || Ok(()));
+        assert_eq!(opt.status().state, SensorHealthState::Warming);
+        assert_eq!(opt.status().consecutive_clear_frames, 0);
+
+        // Privacy-masked blurred frame must still trigger SevereBlur (no mask-border bypass).
+        let sensor_id = SensorId::parse("sensor:optical:test")?;
+        let policy = PrivacyMaskPolicy::new(sensor_id.clone(), [16, 16], &[[4, 4, 6, 6]])?;
+        let binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: policy.digest(),
+            policy,
+            generation: 1,
+        }));
+        let mut masked_opt = CameraHealth::new(SensorHealthPolicy::ConservativeOpticalV1, [16, 16]);
+        for seq in 1..=3 {
+            let f = make_luma_frame(seq, blurred_gradient(seq))?;
+            masked_opt.observe(&f, true, Ok(&binding), || Ok(()));
+        }
+        assert_eq!(masked_opt.status().state, SensorHealthState::Held);
+        assert_eq!(
+            masked_opt.status().optical_findings,
+            vec![OpticalFinding::SevereBlur]
+        );
+
+        // Fully masked frame leaves zero unmasked interior pixels -> InsufficientResolution hold.
+        let full_policy = PrivacyMaskPolicy::new(sensor_id, [16, 16], &[[0, 0, 16, 16]])?;
+        let full_binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: full_policy.digest(),
+            policy: full_policy,
+            generation: 2,
+        }));
+        let mut unscreenable =
+            CameraHealth::new(SensorHealthPolicy::ConservativeOpticalV1, [16, 16]);
+        let first = make_luma_frame(1, sharp_pattern(1))?;
+        let tr = unscreenable.observe(&first, true, Ok(&full_binding), || Ok(()));
+        assert_eq!(unscreenable.status().state, SensorHealthState::Held);
+        assert_eq!(unscreenable.status().consecutive_clear_frames, 0);
+        assert_eq!(
+            unscreenable.status().optical_findings,
+            vec![OpticalFinding::InsufficientResolution]
+        );
+        assert!(tr.is_some_and(|t| t.held && t.reason == "insufficient_resolution"));
         Ok(())
     }
 }

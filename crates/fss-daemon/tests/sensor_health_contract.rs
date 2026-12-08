@@ -133,6 +133,18 @@ impl Fixture {
     }
 
     fn with_source(enabled: bool, enable_ipc: bool, rtp: bool) -> Result<Self, TestError> {
+        Self::with_policy(
+            enabled.then_some(SensorHealthPolicy::ConservativeV1),
+            enable_ipc,
+            rtp,
+        )
+    }
+
+    fn with_policy(
+        policy: Option<SensorHealthPolicy>,
+        enable_ipc: bool,
+        rtp: bool,
+    ) -> Result<Self, TestError> {
         let (adapter, endpoint, timeout_ms) = if rtp {
             ("rtsp", "rtsp://127.0.0.1/health", 200)
         } else {
@@ -167,7 +179,7 @@ impl Fixture {
         config.custom_drivers = BTreeMap::from([(sensor_id.clone(), driver)]);
         config.started_at_ns = START_NS;
         config.enable_ipc = enable_ipc;
-        config.sensor_health_policy = enabled.then_some(SensorHealthPolicy::ConservativeV1);
+        config.sensor_health_policy = policy;
         Ok(Self {
             supervisor: DaemonSupervisor::start(config)?,
             inputs,
@@ -626,5 +638,25 @@ fn operator_reads_last_completed_visual_assessment_through_live_ipc() -> TestRes
     assert_eq!(query(&fixture)?, held, "a repeated read must not advance screening");
     fixture.step((0..8).map(|n| textured(n).into()))?;
     assert_eq!(query(&fixture)?.screen.ok_or("missing recovered screen")?.state, "clear");
+    fixture.finish()
+}
+
+#[test]
+fn optical_policy_surfaces_optical_findings_through_live_ipc() -> TestResult {
+    let mut fixture =
+        Fixture::with_policy(Some(SensorHealthPolicy::ConservativeOpticalV1), true, false)?;
+    // Three distinct mid-grey flat frames trigger SevereBlur without dark/bright clipping,
+    // exact frame repetition, or contrast collapse (no prior textured frame).
+    fixture.step([flat(120).into(), flat(121).into(), flat(122).into()])?;
+    let (_, row) = fss_daemon::query_camera_health(
+        &fixture._dir.0,
+        None,
+        fss_core::PrincipalId::parse("principal:local-operator")?,
+        fixture.sensor_id.as_str(),
+    )?;
+    let screen = row.screen.as_ref().ok_or("missing optical screen")?;
+    assert_eq!(screen.policy, "conservative-optical-v1");
+    assert_eq!(screen.state, "held");
+    assert_eq!(screen.findings, vec!["severe_blur".to_owned()]);
     fixture.finish()
 }

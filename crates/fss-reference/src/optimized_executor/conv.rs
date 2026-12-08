@@ -14,7 +14,7 @@
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use fss_model_ir::{GraphNode, TensorPort};
@@ -67,8 +67,12 @@ struct ConvJob<'a> {
 struct PoolInner<'a> {
     generation: u64,
     shutdown: bool,
+    worker_panicked: bool,
+    alive_workers: usize,
     busy: usize,
     job: Option<Arc<ConvJob<'a>>>,
+    #[cfg(test)]
+    inject_panic_worker: Option<usize>,
 }
 
 struct PoolShared<'a> {
@@ -77,20 +81,68 @@ struct PoolShared<'a> {
     done_cv: Condvar,
 }
 
+fn lock_unpoisoned<T>(mu: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mu.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    match cv.wait(guard) {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn worker_pool_error(reason: &str) -> ExecError {
+    ExecError::ShapeMismatch {
+        node_id: "optimized-conv".to_owned(),
+        op_id: "OP-CONV2D-001",
+        reason: reason.to_owned(),
+    }
+}
+
 struct WorkerDoneGuard<'b, 'a> {
     shared: &'b PoolShared<'a>,
+    job: Option<&'b Arc<ConvJob<'a>>>,
 }
 
 impl Drop for WorkerDoneGuard<'_, '_> {
     fn drop(&mut self) {
-        let mut guard = match self.shared.mu.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.busy = guard.busy.saturating_sub(1);
-        if guard.busy == 0 {
-            self.shared.done_cv.notify_one();
+        let panicked = std::thread::panicking();
+        if panicked && let Some(job) = self.job {
+            job.failed.store(true, Ordering::Release);
         }
+        let mut guard = lock_unpoisoned(&self.shared.mu);
+        if panicked {
+            guard.worker_panicked = true;
+            guard.alive_workers = guard.alive_workers.saturating_sub(1);
+        }
+        guard.busy = guard.busy.saturating_sub(1);
+        if guard.busy == 0 || panicked {
+            self.shared.done_cv.notify_all();
+        }
+    }
+}
+
+struct CallerDispatchGuard<'b, 'a> {
+    shared: &'b PoolShared<'a>,
+    job: &'b Arc<ConvJob<'a>>,
+    completed: bool,
+}
+
+impl Drop for CallerDispatchGuard<'_, '_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        self.job.failed.store(true, Ordering::Release);
+        let mut guard = lock_unpoisoned(&self.shared.mu);
+        while guard.busy > 0 {
+            guard = wait_unpoisoned(&self.shared.done_cv, guard);
+        }
+        guard.job = None;
     }
 }
 
@@ -100,14 +152,17 @@ impl Drop for WorkerDoneGuard<'_, '_> {
 /// and strictly bit-identical to single-threaded execution.
 pub(super) struct ScopedConvPool<'scope, 'a> {
     worker_count: usize,
+    dispatch_mu: Mutex<()>,
     shared: Arc<PoolShared<'a>>,
     handles: Vec<ScopedJoinHandle<'scope, ()>>,
 }
 
 impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
-    /// Spawns `worker_count` persistent scoped workers (for `worker_count + 1` total threads
-    /// including the calling thread). Every worker is joined deterministically on [`Self::shutdown`]
-    /// or [`Drop`].
+    /// Spawns up to `worker_count` persistent scoped workers (for up to `worker_count + 1` total
+    /// threads including the calling thread). If the OS refuses to spawn a thread (`EAGAIN` /
+    /// `RLIMIT_NPROC`), spawning stops cleanly with the workers already created (falling back to
+    /// calling-thread execution if `0` spawned) without deadlocking `std::thread::scope`. Every
+    /// spawned worker is joined deterministically on [`Self::shutdown`] or [`Drop`].
     pub(super) fn new(
         scope: &'scope Scope<'scope, 'a>,
         worker_count: usize,
@@ -117,45 +172,77 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
             mu: Mutex::new(PoolInner {
                 generation: 0,
                 shutdown: false,
+                worker_panicked: false,
+                alive_workers: 0,
                 busy: 0,
                 job: None,
+                #[cfg(test)]
+                inject_panic_worker: None,
             }),
             work_cv: Condvar::new(),
             done_cv: Condvar::new(),
         });
-        let mut handles = Vec::with_capacity(worker_count);
+        // Construct `pool` before the spawn loop so `Drop::signal_shutdown` always wakes and
+        // joins already-spawned workers if a later spawn fails or unwinds.
+        let mut pool = Self {
+            worker_count: 0,
+            dispatch_mu: Mutex::new(()),
+            shared,
+            handles: Vec::with_capacity(worker_count),
+        };
         for worker_id in 0..worker_count {
-            let worker_shared = Arc::clone(&shared);
-            handles.push(scope.spawn(move || {
+            let worker_shared = Arc::clone(&pool.shared);
+            {
+                let mut guard = lock_unpoisoned(&pool.shared.mu);
+                guard.alive_workers += 1;
+            }
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let mut panel: Vec<f32> = Vec::new();
                 let mut seen_gen = 0_u64;
                 loop {
-                    let job = {
-                        let mut guard = match worker_shared.mu.lock() {
-                            Ok(g) => g,
-                            Err(poisoned) => poisoned.into_inner(),
-                        };
+                    let (job, should_panic) = {
+                        let mut guard = lock_unpoisoned(&worker_shared.mu);
                         while !guard.shutdown && guard.generation == seen_gen {
-                            guard = match worker_shared.work_cv.wait(guard) {
-                                Ok(g) => g,
-                                Err(poisoned) => poisoned.into_inner(),
-                            };
+                            guard = wait_unpoisoned(&worker_shared.work_cv, guard);
                         }
                         if guard.shutdown {
+                            if guard.generation != seen_gen {
+                                guard.busy = guard.busy.saturating_sub(1);
+                            }
+                            guard.alive_workers = guard.alive_workers.saturating_sub(1);
+                            worker_shared.done_cv.notify_all();
                             return;
                         }
                         seen_gen = guard.generation;
-                        guard.job.clone()
+                        #[cfg(test)]
+                        let panic_here = if guard.inject_panic_worker == Some(worker_id) {
+                            guard.inject_panic_worker = None;
+                            true
+                        } else {
+                            false
+                        };
+                        #[cfg(not(test))]
+                        let panic_here = false;
+                        (guard.job.clone(), panic_here)
                     };
                     let _done = WorkerDoneGuard {
                         shared: &worker_shared,
+                        job: job.as_ref(),
                     };
-                    let Some(job) = job else {
+                    let Some(job) = job.as_ref() else {
                         continue;
                     };
                     if worker_id >= job.active_workers {
                         continue;
                     }
+                    #[cfg(test)]
+                    if should_panic {
+                        std::panic::resume_unwind(Box::new(
+                            "injected persistent Conv2d worker panic",
+                        ));
+                    }
+                    #[cfg(not(test))]
+                    let _ = should_panic;
                     let need = job.conv.scratch_floats();
                     panel.clear();
                     panel.resize(need, 0.0);
@@ -178,10 +265,7 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                             job.conv.run_units(x, &mut slab, range.clone(), &mut panel, cx)
                         {
                             job.failed.store(true, Ordering::Release);
-                            let mut slot = match job.first_err.lock() {
-                                Ok(g) => g,
-                                Err(poisoned) => poisoned.into_inner(),
-                            };
+                            let mut slot = lock_unpoisoned(&job.first_err);
                             if slot.is_none() {
                                 *slot = Some(err);
                             }
@@ -189,25 +273,36 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                         }
                         local_results.push((*base, buf));
                     }
-                    if !local_results.is_empty() {
-                        let mut out_slot = match job.results.lock() {
-                            Ok(g) => g,
-                            Err(poisoned) => poisoned.into_inner(),
-                        };
+                    if !local_results.is_empty() && !job.failed.load(Ordering::Acquire) {
+                        let mut out_slot = lock_unpoisoned(&job.results);
                         out_slot.extend(local_results);
                     }
                 }
-            }));
+            });
+            match spawned {
+                Ok(handle) => {
+                    pool.worker_count += 1;
+                    pool.handles.push(handle);
+                }
+                Err(_) => {
+                    let mut guard = lock_unpoisoned(&pool.shared.mu);
+                    guard.alive_workers = guard.alive_workers.saturating_sub(1);
+                    break;
+                }
+            }
         }
-        Self {
-            worker_count,
-            shared,
-            handles,
-        }
+        pool
     }
 
-    /// Executes one multi-threaded `Conv2d` layer across `threads` total threads (`threads - 1`
-    /// persistent workers plus the calling thread, which writes its chunks directly into `out`).
+    #[cfg(test)]
+    fn inject_worker_panic(&self, worker_id: usize) {
+        let mut guard = lock_unpoisoned(&self.shared.mu);
+        guard.inject_panic_worker = Some(worker_id);
+    }
+
+    /// Executes one multi-threaded `Conv2d` layer across up to `threads` total threads
+    /// (`threads - 1` persistent workers plus the calling thread, which writes its chunks directly
+    /// into `out`). Dispatches are serialized via `self.dispatch_mu` so `&self` calls cannot race.
     pub(super) fn run_conv(
         &self,
         conv: &'a PreparedConv,
@@ -217,7 +312,25 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
         threads: usize,
         cx: &ScalarExecCx,
     ) -> Result<(usize, usize), ExecError> {
-        let active_workers = threads.saturating_sub(1).min(self.worker_count);
+        let _dispatch = lock_unpoisoned(&self.dispatch_mu);
+        let available_workers = {
+            let guard = lock_unpoisoned(&self.shared.mu);
+            if guard.worker_panicked || guard.shutdown {
+                return Err(worker_pool_error(
+                    "persistent Conv2d worker pool poisoned by prior worker panic or shutdown",
+                ));
+            }
+            guard.alive_workers.min(self.worker_count)
+        };
+        let active_workers = threads.saturating_sub(1).min(available_workers);
+        if active_workers == 0 {
+            let mut slab = Slab {
+                values: out,
+                base: 0,
+            };
+            conv.run_units(input.as_slice(), &mut slab, 0..conv.unit_count(), scratch, cx)?;
+            return Ok((1, 0));
+        }
         let used_threads = active_workers + 1;
         let units = conv.unit_count();
         let plane = conv.h_out * conv.w_out;
@@ -241,19 +354,27 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
             results: Mutex::new(Vec::with_capacity(chunk_count)),
         });
         {
-            let mut guard = match self.shared.mu.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = lock_unpoisoned(&self.shared.mu);
+            if guard.worker_panicked || guard.shutdown {
+                return Err(worker_pool_error(
+                    "persistent Conv2d worker pool poisoned by prior worker panic or shutdown",
+                ));
+            }
             guard.job = Some(Arc::clone(&job));
-            guard.busy = self.worker_count;
+            guard.busy = guard.alive_workers;
             guard.generation = guard.generation.wrapping_add(1);
             self.shared.work_cv.notify_all();
         }
+        let mut dispatch_guard = CallerDispatchGuard {
+            shared: &self.shared,
+            job: &job,
+            completed: false,
+        };
 
         // Calling thread steals chunks concurrently and writes directly into `out` (zero copy).
         let x = input.as_slice();
         let mut main_err: Option<ExecError> = None;
+        let mut main_floats = 0_usize;
         loop {
             if job.failed.load(Ordering::Acquire) {
                 break;
@@ -271,51 +392,66 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                 main_err = Some(err);
                 break;
             }
+            main_floats = main_floats.saturating_add(*len);
         }
 
         // Wait until every persistent worker finishes acknowledging this generation.
-        {
-            let mut guard = match self.shared.mu.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+        let worker_panicked = {
+            let mut guard = lock_unpoisoned(&self.shared.mu);
             while guard.busy > 0 {
-                guard = match self.shared.done_cv.wait(guard) {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
+                guard = wait_unpoisoned(&self.shared.done_cv, guard);
             }
             guard.job = None;
-        }
+            guard.worker_panicked
+        };
+        dispatch_guard.completed = true;
+        drop(dispatch_guard);
 
         if let Some(err) = main_err {
             return Err(err);
         }
-        let worker_err = match job.first_err.lock() {
-            Ok(mut g) => g.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        };
+        let worker_err = lock_unpoisoned(&job.first_err).take();
         if let Some(err) = worker_err {
             return Err(err);
         }
-        let mut produced = match job.results.lock() {
-            Ok(mut g) => std::mem::take(&mut *g),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        };
+        if worker_panicked {
+            return Err(worker_pool_error(
+                "persistent Conv2d worker panicked during execution",
+            ));
+        }
+        if job.failed.load(Ordering::Acquire) {
+            return Err(worker_pool_error(
+                "persistent Conv2d job aborted before completion",
+            ));
+        }
+        let mut produced = std::mem::take(&mut *lock_unpoisoned(&job.results));
+        let worker_staging_floats: usize = produced
+            .iter()
+            .fold(0_usize, |acc, (_, buf)| acc.saturating_add(buf.len()));
+        if main_floats.saturating_add(worker_staging_floats) != out.len() {
+            return Err(worker_pool_error(
+                "persistent Conv2d workers returned incomplete output chunks",
+            ));
+        }
         for (base, buf) in produced.drain(..) {
             out[base..base + buf.len()].copy_from_slice(&buf);
         }
-        Ok((used_threads, active_workers * conv.scratch_floats()))
+        let worker_panel_floats = active_workers.saturating_mul(conv.scratch_floats());
+        Ok((
+            used_threads,
+            worker_panel_floats.saturating_add(worker_staging_floats),
+        ))
     }
 
     fn signal_shutdown(&self) {
-        let mut guard = match self.shared.mu.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = lock_unpoisoned(&self.shared.mu);
+        if let Some(job) = guard.job.as_ref() {
+            job.failed.store(true, Ordering::Release);
+        }
         guard.shutdown = true;
         guard.job = None;
         self.shared.work_cv.notify_all();
+        self.shared.done_cv.notify_all();
     }
 
     /// Gracefully wakes and joins every worker, re-raising any worker panic unchanged.
@@ -1028,5 +1164,114 @@ fn tile(acc: &mut [[f32; NR]; MR], a: &[f32], b: &[f32]) {
 fn axpy(acc: &mut [f32; NR], b: &[f32; NR], a: f32) {
     for (s, bj) in acc.iter_mut().zip(b) {
         *s += *bj * a;
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use fss_core::Generation;
+    use fss_model_ir::{AttributeMap, GraphNode, OpCode, TensorPort};
+    use fss_tensor::{DType, Shape};
+
+    use super::*;
+
+    fn sample_conv() -> Result<(PreparedConv, Vec<f32>), Box<dyn std::error::Error>> {
+        let g = Generation(1);
+        let x_port = TensorPort::new("x", DType::F32, Shape::new(vec![1, 4, 8, 8])?, g)?;
+        let w_port = TensorPort::new("w", DType::F32, Shape::new(vec![16, 4, 1, 1])?, g)?;
+        let y_port = TensorPort::new("y", DType::F32, Shape::new(vec![1, 16, 8, 8])?, g)?;
+        let node = GraphNode::new(
+            "conv0",
+            OpCode::Conv2d,
+            "conv0",
+            vec!["x".to_owned(), "w".to_owned()],
+            vec!["y".to_owned()],
+            AttributeMap::new(),
+        )?;
+        let weights: Vec<f32> = (0..16 * 4).map(|i| ((i % 7) as f32) * 0.25 + 0.1).collect();
+        let input: Vec<f32> = (0..4 * 8 * 8).map(|i| ((i % 11) as f32) * 0.5 - 1.0).collect();
+        let conv = PreparedConv::prepare(&node, &x_port, (&w_port, &weights), None, &y_port)?
+            .ok_or("expected prepared pointwise conv")?;
+        Ok((conv, input))
+    }
+
+    #[test]
+    fn worker_panic_returns_error_instead_of_zero_holes_and_does_not_deadlock_next_dispatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (conv, input) = sample_conv()?;
+        let cx = ScalarExecCx::new();
+        let mut scratch = vec![0.0_f32; conv.scratch_floats()];
+        let mut out_first = vec![0.0_f32; conv.output_len()];
+        let mut out_second = vec![0.0_f32; conv.output_len()];
+
+        std::thread::scope(|scope| {
+            let pool = ScopedConvPool::new(scope, 2, &cx);
+            pool.inject_worker_panic(0);
+
+            let first = pool.run_conv(
+                &conv,
+                ConvInput::Const(&input),
+                &mut out_first,
+                &mut scratch,
+                3,
+                &cx,
+            );
+            assert!(
+                first.is_err(),
+                "worker panic must return Err rather than Ok with zeroed output holes"
+            );
+
+            // Subsequent dispatch on the poisoned pool must fail immediately without hanging on
+            // the dead worker thread.
+            let second = pool.run_conv(
+                &conv,
+                ConvInput::Const(&input),
+                &mut out_second,
+                &mut scratch,
+                3,
+                &cx,
+            );
+            assert!(
+                second.is_err(),
+                "subsequent dispatch after worker panic must return Err immediately"
+            );
+            // Dropping `pool` cleanly signals shutdown and joins both workers without hanging.
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn zero_worker_pool_falls_back_to_calling_thread_bit_identically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (conv, input) = sample_conv()?;
+        let cx = ScalarExecCx::new();
+        let mut ref_scratch = Vec::new();
+        let mut ref_out = vec![0.0_f32; conv.output_len()];
+        conv.run(
+            &input,
+            &mut ref_out,
+            &mut ref_scratch,
+            Parallelism::new(super::super::ExecThreads::SINGLE),
+            &cx,
+        )?;
+
+        let mut pool_scratch = vec![0.0_f32; conv.scratch_floats()];
+        let mut pool_out = vec![0.0_f32; conv.output_len()];
+        let (used, worker_scratch) = std::thread::scope(|scope| {
+            let pool = ScopedConvPool::new(scope, 0, &cx);
+            let res = pool.run_conv(
+                &conv,
+                ConvInput::Const(&input),
+                &mut pool_out,
+                &mut pool_scratch,
+                4,
+                &cx,
+            );
+            pool.shutdown();
+            res
+        })?;
+        assert_eq!((used, worker_scratch), (1, 0));
+        assert_eq!(pool_out, ref_out);
+        Ok(())
     }
 }

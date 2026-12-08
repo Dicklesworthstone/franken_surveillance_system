@@ -39,6 +39,8 @@ struct Progress {
     picture: Option<HevcPictureGroup>,
     ended: bool,
     pending: bool,
+    request_sent: bool,
+    response_received: bool,
 }
 
 impl HevcSessionState {
@@ -50,10 +52,11 @@ impl HevcSessionState {
         &mut self,
         credentials: &DigestCredentials<'_>,
         has_credentials: bool,
-        cnonce: [u8; 16],
         now: u64,
     ) -> Result<Progress, SensorDisconnectReason> {
         if let Some(next) = self.next.filter(|_| !self.control_blocked) {
+            // Draw OS entropy lazily only when an RTSP control or Digest response is prepared.
+            let cnonce = generate_cnonce()?;
             let result = match next {
                 Control::Request(command) => {
                     self.conn
@@ -87,15 +90,22 @@ impl HevcSessionState {
                     ..Progress::default()
                 })
             }
-            LiveHevcStep::Wire(_) | LiveHevcStep::Write(_) | LiveHevcStep::InputEnded => {
-                Ok(Progress::default())
-            }
+            LiveHevcStep::Write(TcpWriteStep::Sent { .. }) => Ok(Progress {
+                request_sent: true,
+                ..Progress::default()
+            }),
+            LiveHevcStep::Wire(_) => Ok(Progress {
+                response_received: true,
+                ..Progress::default()
+            }),
+            LiveHevcStep::Write(_) | LiveHevcStep::InputEnded => Ok(Progress::default()),
             LiveHevcStep::Ended => Ok(Progress {
                 ended: true,
                 ..Progress::default()
             }),
             LiveHevcStep::Protocol { event, transport } => {
-                let progress = self.accept_event(event, has_credentials)?;
+                let mut progress = self.accept_event(event, has_credentials)?;
+                progress.response_received = true;
                 if transport.is_some() && !progress.ended {
                     return Err(SensorDisconnectReason::NetworkDrop);
                 }
@@ -329,7 +339,8 @@ impl NetworkAdapterDriver {
                 "HEVC daemon mode requires SDP parameter sets and no companion-track SETUP",
             ));
         }
-        let authority_str = extract_endpoint_authority(&self.endpoint)
+        let _ = strip_allowed_scheme(&self.endpoint, self.adapter)?;
+        let authority_str = extract_endpoint_authority(&self.endpoint, self.adapter)
             .ok_or_else(|| driver_error("invalid HEVC RTSP endpoint authority"))?;
         let binding = TcpBinding::new(
             StreamKey {
@@ -374,7 +385,7 @@ impl NetworkAdapterDriver {
         let connect_started = Instant::now();
         let conn = LiveHevcConnection::connect(config, 0, &authority)
             .map_err(|failure| network_error(failure.reason))?;
-        self.record_rtt_sample(connect_started.elapsed());
+        let connect_rtt = connect_started.elapsed();
         self.session = ActiveSession::Hevc(Box::new(HevcSessionState {
             conn,
             authority,
@@ -385,6 +396,7 @@ impl NetworkAdapterDriver {
             control_blocked: false,
             handshake_rtt_recorded: false,
         }));
+        self.record_rtt_sample(connect_rtt);
         Ok(())
     }
 
@@ -406,29 +418,31 @@ impl NetworkAdapterDriver {
         };
         let mut refused = None;
         let mut observed_handshake_rtt = None;
+        // Scoped strictly to this poll call so cross-tick supervisor sleep is never misattributed
+        // to network RTT.
+        let mut control_sent_in_tick: Option<Instant> = None;
         if let ActiveSession::Hevc(state) = &mut self.session {
             for _ in 0..MAX_RTSP_POLL_STEPS_PER_TICK {
                 let elapsed = u64::try_from(state.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX / 2)
                     .max(state.last_elapsed_ns);
                 state.last_elapsed_ns = elapsed;
-                let cnonce = match generate_cnonce() {
-                    Ok(nonce) => nonce,
-                    Err(reason) => {
-                        refused = Some(reason);
-                        break;
-                    }
-                };
-                let progress = match state.step(&credentials, has_credentials, cnonce, elapsed) {
+                let progress = match state.step(&credentials, has_credentials, elapsed) {
                     Ok(progress) => progress,
                     Err(reason) => {
                         refused = Some(reason);
                         break;
                     }
                 };
-                if !state.handshake_rtt_recorded && state.decoder.is_some() {
+                if progress.request_sent && !state.handshake_rtt_recorded {
+                    control_sent_in_tick = Some(Instant::now());
+                }
+                if progress.response_received
+                    && !state.handshake_rtt_recorded
+                    && let Some(sent_at) = control_sent_in_tick.take()
+                {
                     state.handshake_rtt_recorded = true;
-                    observed_handshake_rtt = Some(state.started.elapsed());
+                    observed_handshake_rtt = Some(sent_at.elapsed());
                 }
                 let had_picture = progress.picture.is_some();
                 if let Some(picture) = progress.picture {
@@ -461,12 +475,12 @@ impl NetworkAdapterDriver {
                 }
             }
         }
-        if let Some(rtt) = observed_handshake_rtt {
-            self.record_rtt_sample(rtt);
-        }
         if let Some(reason) = refused {
             self.disconnect();
             return SensorDriverEvent::Disconnected(reason);
+        }
+        if let Some(rtt) = observed_handshake_rtt {
+            self.record_rtt_sample(rtt);
         }
         self.buffered_rtsp_event()
             .unwrap_or(SensorDriverEvent::Idle)
