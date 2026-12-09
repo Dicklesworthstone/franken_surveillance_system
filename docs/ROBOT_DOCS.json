@@ -2142,9 +2142,24 @@
       "id": "ERR-OBSERVER-AUDIO-FORBIDDEN-001"
     },
     {
+      "description": "Direct semantic observer endpoint rejected credentials (HTTP `401`/`403`) or Respan gateway rejected the observer API key (HTTP `403`); observer key is quarantined locally",
+      "guidance": "Rotate or replace the scoped `SemanticObserver` key in `fss-vault` using mode-0600 file input (`fss observer key rotate`); do not retry unchanged.",
+      "id": "ERR-OBSERVER-AUTH-001"
+    },
+    {
       "description": "Semantic observer question contract or text field contains a forbidden `INV-018` biometric, person-identity, facial-recognition, demographic, or cross-property re-identification query",
       "guidance": "Remove the forbidden biometric/identity phrasing and resubmit an operator-approved physical-safety question contract; do not retry unchanged.",
       "id": "ERR-OBSERVER-BIOMETRIC-001"
+    },
+    {
+      "description": "Semantic observer endpoint or driver refused an unsupported request shape, modality, model option, or FastAPI HTTP `400` capability mismatch (for example images sent to text-only `span-02` or live probe on an unsupported driver)",
+      "guidance": "Run `fss observer probe` and align `QuestionContract` / `ProviderCapabilities` to the concrete model (`0` automatic retries unchanged).",
+      "id": "ERR-OBSERVER-CAPABILITY-001"
+    },
+    {
+      "description": "Semantic observer endpoint reported exhausted balance or unactivated billing (`401` with `code == \"activation_required\"`, or HTTP `402`)",
+      "guidance": "Restore provider account credits/activation or fall back to local pure-Rust / LAN sidecar cognition; do not retry in a tight loop.",
+      "id": "ERR-OBSERVER-CREDITS-001"
     },
     {
       "description": "Semantic observer endpoint, resolved peer IP, proxy environment, redirect hop, or `NetworkZone::Model` / `RuntimeGrant::ModelInfer` check was refused fail-closed (`ADR-0017`, `RISK-030`)",
@@ -2165,6 +2180,11 @@
       "description": "Semantic observer egress refused because the sensor lacks a verified privacy-mask binding or complete pre-egress redaction receipt (`INV-038`)",
       "guidance": "Configure and bind an explicit privacy mask policy for the sensor and re-run ON-LAN `EgressMediaGate::prepare`; never transmit unmasked frames or retry unchanged.",
       "id": "ERR-OBSERVER-MASK-REQUIRED-001"
+    },
+    {
+      "description": "Respan gateway (`is_respan_gateway == true`) reported HTTP `401` (excluding `activation_required`), indicating a rejected BYOK upstream provider key rather than an invalid Respan gateway key",
+      "guidance": "Do not quarantine the Respan gateway key; trip the breaker for that upstream model route only and inspect upstream BYOK credentials before retrying.",
+      "id": "ERR-OBSERVER-UPSTREAM-AUTH-001"
     },
     {
       "description": "Pure-Rust RFC 6455 semantic observer WebSocket handshake, ALPN negotiation, framing, close code, incremental UTF-8 check, or auto-pong flood cap failed closed",

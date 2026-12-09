@@ -34,14 +34,28 @@ use fss_runtime::network_zone::{
     ERR_NET_CANCELLED_001, ERR_NET_INVALID_INPUT_001, ERR_NET_SSRF_OR_DNS_PIN_001,
 };
 
+/// Direct Anthropic `/v1/messages` vision observer driver (`anthropic.messages.v1`, `SSO-06`).
+pub mod anthropic;
 /// Anti-SSRF DNS policy, endpoint canonicalization, and `NetworkZone::Model` enforcer integration.
 pub mod dns;
 /// ON-LAN pre-egress media firewall, private-field `RedactedEgressFrame`, 2x2 contact sheet,
 /// and side-channel-safe post-response spatial clamping.
 pub mod firewall;
+/// Direct Google Gemini `:generateContent` vision observer driver (`gemini.vision.v1`, `SSO-06`).
+pub mod gemini;
+/// Bounded RFC 9112 HTTP/1.1 chunked keep-alive client pool and float-free JSON helpers (`SSO-06`).
+pub mod http_pool;
+/// Direct OpenAI-compatible, Ollama, `llama.cpp`, vLLM, and Responses API vision observer driver (`openai_compat.vision.v1`, `SSO-06`).
+pub mod openai_compat;
+/// Respan cloud and owner-hosted LAN System One stateless observer driver and synthetic probe (`SSO-06`).
+pub mod systemone;
 
 pub use dns::*;
 pub use firewall::*;
+pub use http_pool::{
+    ERR_OBSERVER_AUTH_001, ERR_OBSERVER_CAPABILITY_001, ERR_OBSERVER_CREDITS_001,
+    ERR_OBSERVER_UPSTREAM_AUTH_001,
+};
 
 /// Stable registered error ID returned when `require_mask_policy` is enabled and a sensor has
 /// `MaskBinding::NoPolicy` (`docs/STREAMING_SEMANTIC_OBSERVER_PLAN.md` §6.3, `SSO-04`).
@@ -139,6 +153,29 @@ impl ProviderCapabilities {
     }
 }
 
+/// Per-request anytime reasoning mode override supplied on [`ObserverBeatRequest`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObserverReasoningMode {
+    /// Let the backend decide whether to spend reasoning tokens up to `reasoning_budget_ms`.
+    Auto,
+    /// Explicitly request reasoning up to `reasoning_budget_ms` (e.g., deep review / `number`).
+    On,
+    /// Disable optional backend reasoning for minimum latency.
+    Off,
+}
+
+impl ObserverReasoningMode {
+    /// Returns the wire spelling (`"auto"`, `"on"`, or `"off"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Bounded stateless evaluation request passed to [`StatelessSemanticObserver::evaluate`].
 ///
 /// Carries **only** [`RedactedEgressFrame`] handles — never raw pixel slices. Text-only
@@ -162,6 +199,8 @@ pub struct ObserverBeatRequest {
     pub source_media_pts_ns: Option<i128>,
     /// Host monotonic timestamp recorded at frame capture.
     pub capture_monotonic_ns: TimestampNs,
+    /// Optional anytime reasoning mode override (`"auto"`, `"on"`, or `"off"`).
+    pub reasoning_mode: Option<ObserverReasoningMode>,
     /// Optional anytime reasoning time budget in milliseconds.
     pub reasoning_budget_ms: Option<u32>,
     /// Fresh CSPRNG session identifier scoped to `memory_epoch`.
@@ -189,6 +228,7 @@ impl fmt::Debug for ObserverBeatRequest {
             .field("clock_basis", &self.clock_basis)
             .field("source_media_pts_ns", &self.source_media_pts_ns)
             .field("capture_monotonic_ns", &self.capture_monotonic_ns)
+            .field("reasoning_mode", &self.reasoning_mode)
             .field("reasoning_budget_ms", &self.reasoning_budget_ms)
             .field("session_id", &self.session_id)
             .field("memory_epoch", &self.memory_epoch)
@@ -541,6 +581,19 @@ pub enum ObserverTransportError {
         /// Superseded `mask_epoch` carried by the frame.
         observed: u64,
     },
+    /// Upstream server transient `5xx` failure (e.g., `500`, `502`, `503`); retryable with backoff.
+    ServerError {
+        /// Raw HTTP `5xx` status code returned by the peer.
+        status: u16,
+        /// Secret-free refusal detail.
+        detail: String,
+    },
+    /// Model generation was an unpinned alias where a concrete pinned ID is required
+    /// (`ERR-NET-STALE-GENERATION-001`).
+    StaleModelGeneration {
+        /// Secret-free refusal detail.
+        detail: String,
+    },
     /// Framing, codec marker, HTTP, WebSocket, or response-schema protocol violation.
     ProtocolError {
         /// Secret-free refusal detail.
@@ -576,13 +629,15 @@ impl ObserverTransportError {
             Self::NotObservable { .. } => "observer_not_observable",
             Self::InvalidInput { .. } => ERR_NET_INVALID_INPUT_001,
             Self::DnsBlocked { .. } => ERR_NET_SSRF_OR_DNS_PIN_001,
-            Self::AuthRejected { .. } => "ERR-AUTH-DENIED-001",
-            Self::UpstreamAuthRejected { .. } => "observer_upstream_auth_rejected",
-            Self::CreditsExhausted { .. } => "observer_credits_exhausted",
-            Self::CapabilityUnsupported { .. } => "observer_capability_unsupported",
+            Self::AuthRejected { .. } => ERR_OBSERVER_AUTH_001,
+            Self::UpstreamAuthRejected { .. } => ERR_OBSERVER_UPSTREAM_AUTH_001,
+            Self::CreditsExhausted { .. } => ERR_OBSERVER_CREDITS_001,
+            Self::CapabilityUnsupported { .. } => ERR_OBSERVER_CAPABILITY_001,
             Self::RateLimited { .. } => "observer_rate_limited",
             Self::Timeout { .. } => "observer_timeout",
             Self::LeaseExpired { .. } => ERR_OBSERVER_LEASE_EXPIRED_001,
+            Self::ServerError { .. } => "observer_server_error",
+            Self::StaleModelGeneration { .. } => "ERR-NET-STALE-GENERATION-001",
             Self::ProtocolError { .. } => "observer_protocol_error",
             Self::WirePending { .. } => "observer_wire_pending",
             Self::Cancelled { .. } => ERR_NET_CANCELLED_001,
@@ -597,7 +652,7 @@ impl ObserverTransportError {
     #[must_use]
     pub const fn is_retryable(&self) -> bool {
         match self {
-            Self::RateLimited { .. } | Self::Timeout { .. } => true,
+            Self::RateLimited { .. } | Self::Timeout { .. } | Self::ServerError { .. } => true,
             Self::Io { kind, .. } => matches!(
                 kind,
                 io::ErrorKind::TimedOut
@@ -620,6 +675,7 @@ impl ObserverTransportError {
             | Self::CapabilityUnsupported { .. }
             | Self::LeaseExpired { .. }
             | Self::MaskEpochStale { .. }
+            | Self::StaleModelGeneration { .. }
             | Self::ProtocolError { .. }
             | Self::WirePending { .. }
             | Self::Cancelled { .. } => false,
@@ -633,7 +689,7 @@ impl ObserverTransportError {
             Self::PrivacyRedacted { .. } => Some(KnowledgeState::Redacted),
             Self::NotObservable { .. } => Some(KnowledgeState::NotObservable),
             Self::MaskEpochStale { .. } => Some(KnowledgeState::Stale),
-            Self::Timeout { .. } => Some(KnowledgeState::Indeterminate),
+            Self::Timeout { .. } | Self::ServerError { .. } => Some(KnowledgeState::Indeterminate),
             _ => None,
         }
     }
@@ -699,6 +755,14 @@ impl fmt::Display for ObserverTransportError {
                 "observer mask_epoch stale ({}): expected {expected}, observed {observed}",
                 KnowledgeState::Stale.id()
             ),
+            Self::ServerError { status, detail } => write!(
+                f,
+                "observer upstream server error HTTP {status} ({}): {detail}",
+                KnowledgeState::Indeterminate.id()
+            ),
+            Self::StaleModelGeneration { detail } => {
+                write!(f, "ERR-NET-STALE-GENERATION-001: {detail}")
+            }
             Self::ProtocolError { detail } => write!(f, "observer protocol error: {detail}"),
             Self::WirePending { driver_id } => {
                 write!(f, "observer driver `{driver_id}` wire protocol is pending")
@@ -713,8 +777,13 @@ impl std::error::Error for ObserverTransportError {}
 
 impl From<ObserverContractError> for ObserverTransportError {
     fn from(value: ObserverContractError) -> Self {
-        Self::InvalidInput {
-            detail: value.to_string(),
+        match value {
+            ObserverContractError::UnpinnedModelAlias { .. } => Self::StaleModelGeneration {
+                detail: value.to_string(),
+            },
+            other => Self::InvalidInput {
+                detail: other.to_string(),
+            },
         }
     }
 }
@@ -931,6 +1000,7 @@ mod tests {
             clock_basis: ClockBasis::HostMonotonic,
             source_media_pts_ns: None,
             capture_monotonic_ns: TimestampNs(150),
+            reasoning_mode: None,
             reasoning_budget_ms: Some(250),
             session_id: "sess:abc123".to_owned(),
             memory_epoch: 1,
@@ -1069,6 +1139,7 @@ mod tests {
             clock_basis: ClockBasis::HostMonotonic,
             source_media_pts_ns: None,
             capture_monotonic_ns: TimestampNs(150),
+            reasoning_mode: None,
             reasoning_budget_ms: None,
             session_id: "sess:digest-check".to_owned(),
             memory_epoch: 1,

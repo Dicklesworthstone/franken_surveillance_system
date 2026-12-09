@@ -132,7 +132,13 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
     };
 
     let tail = &tokens[2..];
-    if help::has_standalone_help_flag(tail) {
+    let show_help = if matches!(verb.backend, UnifiedBackend::InProcessObserver) {
+        !crate::observer_cmd::contains_forbidden_argv_secret_flag(tail)
+            && crate::observer_cmd::has_standalone_help_for_verb(verb.verb, tail)
+    } else {
+        help::has_standalone_help_flag(tail)
+    };
+    if show_help {
         return Ok(UnifiedParseOutcome::Help(render_verb_help(verb)));
     }
 
@@ -149,7 +155,7 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
     }
 
     let json = if matches!(verb.backend, UnifiedBackend::InProcessObserver) {
-        crate::observer_cmd::has_standalone_json(tail)
+        crate::observer_cmd::has_standalone_json_for_verb(verb.verb, tail)
     } else {
         matches!(
             verb.backend,

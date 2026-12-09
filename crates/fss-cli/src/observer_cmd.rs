@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! `fss observer key <import|rotate|revoke>` — operator CLI for managing scope-bound
-//! [`fss_vault::AdapterFamily::SemanticObserver`] API keys under `ADR-0017` (`SSO-03`).
+//! `fss observer <key|probe>` — operator CLI for managing scope-bound
+//! [`fss_vault::AdapterFamily::SemanticObserver`] API keys (`ADR-0017`, `SSO-03`) and running
+//! fail-closed offline dry-run or synthetic geometric live capability probes (`SSO-06`).
 //!
 //! Semantic plane: `"authority"`.
 //!
@@ -8,27 +9,59 @@
 //! - Delegates vault file reading (`O_NOFOLLOW | O_NONBLOCK`, `is_file()`, `(dev, ino)`,
 //!   `(mode & 0o7177) == 0`, zeroizing read buffer), locking, initialization, and AEAD
 //!   persistence directly to [`crate::vault_cmd`]; zero duplicated crypto or file-read code.
-//! - Rejects inline secret CLI flags (`--api-key`, `--key`, `--token`, `--secret`, `--password`,
-//!   `--passphrase`, `-k`, `-t`, `-p`, `-s`, including `=` and attached short forms `-k...`)
-//!   fail-closed BEFORE any filesystem I/O and with ZERO secret echo.
-//! - Canonicalizes `--endpoint` via [`fss_vault::canonicalize_observer_endpoint_scope`] before
-//!   opening any key or passphrase file, refusing credential query params, inline userinfo,
-//!   fragments, non-loopback plaintext `http://`/`ws://`, and scopes exceeding `256` bytes.
+//! - Rejects inline secret CLI flags (`--api-key`, `--apikey`, `--key`, `--token`, `--secret`,
+//!   `--password`, `--passphrase`, `-k`, `-t`, `-p`, `-s`, including `=` and attached short forms
+//!   `-k...`) fail-closed BEFORE any filesystem or network I/O and with ZERO secret echo.
+//! - Canonicalizes `--endpoint` / `--base-url` via [`fss_vault::canonicalize_observer_endpoint_scope`]
+//!   and [`ObserverDnsPolicy::validate_endpoint`] before opening any key, PEM, or passphrase file,
+//!   refusing credential query params, inline userinfo, fragments, non-loopback plaintext
+//!   `http://`/`ws://`, unpinned off-loopback LAN TLS targets, and scopes exceeding `256` bytes.
+//! - `fss observer probe` runs offline dry-run by default (zero network packets); `--allow-live-probe`
+//!   sends ONLY synthetic text or `build_synthetic_probe_frame_280x280()` (never a live camera
+//!   frame) and immediately wipes/revokes its short-lived [`SystemOneBearerLease`].
 //! - Bounds observer API key files to [`MAX_OBSERVER_SECRET_BYTES`] (`4096` bytes, strictly
-//!   within [`fss_vault::MAX_SECRET_BYTES`]).
-//! - Never prints raw secret bytes, passphrase bytes, or raw un-canonicalized endpoint queries
-//!   to stdout, stderr, or JSON responses.
+//!   within [`fss_vault::MAX_SECRET_BYTES`]) and `--ca-pem` bundles to `256 KiB`.
+//! - Never prints raw secret bytes, passphrase bytes, proxy env values, or raw un-canonicalized
+//!   endpoint queries to stdout, stderr, or JSON responses.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use fss_core::semantic_observer::{
+    ERR_NET_STALE_GENERATION_001, MAX_OBSERVER_LINEAGE_FIELD_BYTES, ObserverExecutionTier,
+    ObserverLineage, RateCard, is_unpinned_model_alias,
+};
+use fss_core::{ContentDigest, DigestAlgorithm, TimestampNs};
+#[cfg(unix)]
+use fss_reference::notify::x509::MAX_PEM_BUNDLE_BYTES;
+use fss_reference::notify::x509::{ERR_NOTIFY_TLS_CERT_001, TlsTrustPolicy};
+use fss_reference::observer_net::dns::{
+    DEFAULT_OBSERVER_CONNECT_TIMEOUT_MS, MAX_OBSERVER_CONNECT_TIMEOUT_MS, ObserverDnsPolicy,
+    ValidatedObserverEndpoint, detect_ignored_proxy_env_present,
+};
+use fss_reference::observer_net::http_pool::{
+    DEFAULT_HTTP_IO_TIMEOUT_MS, ERR_OBSERVER_AUTH_001, ERR_OBSERVER_CAPABILITY_001,
+    ERR_OBSERVER_CREDITS_001, ERR_OBSERVER_UPSTREAM_AUTH_001, HttpPoolConfig,
+    MAX_HTTP_IO_TIMEOUT_MS,
+};
+use fss_reference::observer_net::systemone::{
+    DEFAULT_LAN_COLD_START_TIMEOUT_MS, RespanPrivacyOptOut, SYSTEMONE_LAN_DRIVER_ID,
+    SYSTEMONE_RESPAN_DRIVER_ID, SystemOneAuthMode, SystemOneBearerLease, SystemOneConfig,
+    SystemOneObserver, SystemOneProbeReport, SystemOneReasoningMode,
+};
+use fss_reference::observer_net::{
+    ERR_OBSERVER_EGRESS_DENIED_001, ObserverTransportError, ProviderCapabilities,
+};
 use fss_vault::{
-    AdapterFamily, CAP_SECRET_ROTATE_001, ERR_SECRET_INVALID_INPUT_001,
-    ERR_SECRET_PERMISSION_DENIED_001, MAX_SECRET_BYTES, SecretHandle, SecretId, SecretScope,
+    AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, ERR_SECRET_INVALID_INPUT_001,
+    ERR_SECRET_NOT_FOUND_001, ERR_SECRET_PERMISSION_DENIED_001, ERR_SECRET_REVOKED_001,
+    ERR_SECRET_STORAGE_IO_001, LocalEncryptedVault, MAX_SECRET_BYTES, MAX_SECRET_LEASE_TTL_NS,
+    SecretAccessCx, SecretHandle, SecretId, SecretScope, SecretStore, VAULT_FILENAME,
     canonicalize_observer_endpoint_scope,
 };
 
-use crate::agent_json::{object, string};
+use crate::agent_json::{object, optional_string, string, strings};
 use crate::error::{
     ERR_CLI_DUPLICATE_OPTION, ERR_CLI_MALFORMED_VALUE, ERR_CLI_MISSING_VALUE,
     ERR_CLI_READ_CANCELLED, ERR_CLI_UNEXPECTED_POSITIONAL, ERR_CLI_UNKNOWN_COMMAND,
@@ -37,8 +70,8 @@ use crate::error::{
 use crate::redact::{redact_argument, redact_value_or_digest};
 use crate::token::ArgToken;
 use crate::vault_cmd::{
-    VaultOpError, VaultRevokeRequest, VaultWriteRequest, read_secret_file_0600_checked,
-    render_handle_json, revoke_secret, store_or_rotate_secret,
+    VaultOpError, VaultRevokeRequest, VaultWriteRequest, build_secret_cx, current_timestamp_ns,
+    read_secret_file_0600_checked, render_handle_json, revoke_secret, store_or_rotate_secret,
 };
 
 /// Canonical JSON response schema for `fss observer key <import|rotate|revoke>`.
@@ -47,26 +80,56 @@ pub const OBSERVER_KEY_CLI_RESPONSE_SCHEMA: &str = "fss.observer_key_response.v1
 /// Canonical JSON error schema for `fss observer key <import|rotate|revoke>`.
 pub const OBSERVER_KEY_CLI_ERROR_SCHEMA: &str = "fss.observer_key_error.v1";
 
+/// Canonical JSON response schema for `fss observer probe`.
+pub const OBSERVER_PROBE_CLI_RESPONSE_SCHEMA: &str = "fss.observer_probe_response.v1";
+
+/// Canonical JSON error schema for `fss observer probe`.
+pub const OBSERVER_PROBE_CLI_ERROR_SCHEMA: &str = "fss.observer_probe_error.v1";
+
+/// Inclusive lower bound in milliseconds accepted for `fss observer probe --timeout-ms`.
+pub const MIN_OBSERVER_PROBE_TIMEOUT_MS: u64 = 1;
+
+/// Inclusive upper bound in milliseconds accepted for `fss observer probe --timeout-ms` (`120 s`).
+pub const MAX_OBSERVER_PROBE_TIMEOUT_MS: u64 = MAX_HTTP_IO_TIMEOUT_MS;
+
 /// Maximum permitted decoded byte length for a semantic observer API key (`4 KiB`).
 pub const MAX_OBSERVER_SECRET_BYTES: usize = 4 * 1024;
 
 /// Maximum permitted ASCII byte length for `--provider <id>`.
 pub const MAX_OBSERVER_PROVIDER_ID_LEN: usize = 64;
 
+/// Canonical normalized (`-` mapped to `_`, ASCII lowercase, `--` stripped) inline long secret
+/// flags forbidden on `fss observer` CLI argv. Matched strictly by exact equality before `'='` so
+/// file-path and identifier options (such as `--secret-file`, `--secret-id`, `--passphrase-file`,
+/// `--vault-passphrase-file`, and `--pin-spki`) remain accepted.
 const FORBIDDEN_LONG_SECRET_FLAGS: &[&str] = &[
-    "--api-key",
-    "--apikey",
-    "--key",
-    "--token",
-    "--secret",
-    "--password",
-    "--passphrase",
-    "--pass",
-    "--bearer",
-    "--auth",
-    "--authorization",
-    "--hmac-key",
-    "--value",
+    "api_key",
+    "apikey",
+    "x_api_key",
+    "x_goog_api_key",
+    "respan_api_key",
+    "openai_api_key",
+    "anthropic_api_key",
+    "key",
+    "token",
+    "access_token",
+    "refresh_token",
+    "bearer_token",
+    "secret",
+    "secret_key",
+    "client_secret",
+    "password",
+    "passwd",
+    "pwd",
+    "passphrase",
+    "pass",
+    "bearer",
+    "auth",
+    "authorization",
+    "credential",
+    "credentials",
+    "hmac_key",
+    "value",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,7 +176,48 @@ struct ObserverKeyOpts {
     json: bool,
 }
 
-const VALUE_TAKING_FLAGS: &[&str] = &[
+struct ObserverProbeOpts {
+    root: PathBuf,
+    provider: String,
+    base_url: Option<String>,
+    model: Option<String>,
+    secret_id: Option<String>,
+    passphrase_file: Option<PathBuf>,
+    ca_pem: Option<PathBuf>,
+    pin_spki: Option<String>,
+    timeout_ms: Option<u64>,
+    principal: String,
+    allow_live_probe: bool,
+    allow_unpinned_lab_alias: bool,
+    allow_insecure_loopback_sidecar: bool,
+    lan_no_auth: bool,
+    json: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProbeDriverKind {
+    SystemOneRespan,
+    SystemOneLan,
+    NonSystemOneCloud,
+}
+
+struct ProviderPreset {
+    tier: ObserverExecutionTier,
+    is_respan_gateway: bool,
+    driver_kind: ProbeDriverKind,
+    driver_id: &'static str,
+    default_base_url: Option<&'static str>,
+    default_model: &'static str,
+    model_family: &'static str,
+    backbone_family: &'static str,
+    training_lineage: &'static str,
+    license_id: &'static str,
+    default_capabilities: ProviderCapabilities,
+    use_assets_mode: bool,
+    is_custom: bool,
+}
+
+const KEY_VALUE_TAKING_FLAGS: &[&str] = &[
     "--root",
     "--provider",
     "--endpoint",
@@ -124,17 +228,74 @@ const VALUE_TAKING_FLAGS: &[&str] = &[
     "--principal",
 ];
 
-/// Returns `true` when `args` contains a standalone `--json` flag rather than `--json` consumed
-/// as the value of a preceding value-taking observer option.
-pub(crate) fn has_standalone_json(args: &[ArgToken]) -> bool {
+const KEY_REVOKE_VALUE_TAKING_FLAGS: &[&str] = &[
+    "--root",
+    "--provider",
+    "--endpoint",
+    "--passphrase-file",
+    "--vault-passphrase-file",
+    "--secret-id",
+    "--principal",
+];
+
+const PROBE_VALUE_TAKING_FLAGS: &[&str] = &[
+    "--root",
+    "--provider",
+    "--base-url",
+    "--model",
+    "--secret-id",
+    "--passphrase-file",
+    "--vault-passphrase-file",
+    "--ca-pem",
+    "--pin-spki",
+    "--timeout-ms",
+    "--principal",
+];
+
+#[cfg(all(test, unix))]
+const VALUE_TAKING_FLAGS: &[&str] = &[
+    "--root",
+    "--provider",
+    "--endpoint",
+    "--base-url",
+    "--model",
+    "--secret-file",
+    "--passphrase-file",
+    "--vault-passphrase-file",
+    "--secret-id",
+    "--principal",
+    "--ca-pem",
+    "--pin-spki",
+    "--timeout-ms",
+];
+
+fn value_taking_flags_for_verb(verb: &str, args: &[ArgToken]) -> &'static [&'static str] {
+    match verb {
+        "key" => {
+            if args.first().map(ArgToken::as_str) == Some("revoke") {
+                KEY_REVOKE_VALUE_TAKING_FLAGS
+            } else {
+                KEY_VALUE_TAKING_FLAGS
+            }
+        }
+        "probe" => PROBE_VALUE_TAKING_FLAGS,
+        _ => &[],
+    }
+}
+
+fn contains_standalone_flag(
+    args: &[ArgToken],
+    value_taking_flags: &[&str],
+    predicate: fn(&str) -> bool,
+) -> bool {
     let mut i = 0_usize;
     while i < args.len() {
         let s = args[i].as_str();
-        if VALUE_TAKING_FLAGS.contains(&s) {
+        if value_taking_flags.contains(&s) {
             i = i.saturating_add(2);
             continue;
         }
-        if s == "--json" {
+        if predicate(s) {
             return true;
         }
         i += 1;
@@ -142,66 +303,122 @@ pub(crate) fn has_standalone_json(args: &[ArgToken]) -> bool {
     false
 }
 
-/// Executes an in-process `fss observer <verb>` command (`key <import|rotate|revoke>`).
+/// Returns `true` when `args` contains a standalone `--json` flag for observer `verb` (`"key"` or
+/// `"probe"`), rather than `--json` consumed as the value of an option accepted by that verb
+/// (excluding `--secret-file` when the `key` sub-action is `"revoke"`).
+pub(crate) fn has_standalone_json_for_verb(verb: &str, args: &[ArgToken]) -> bool {
+    let flags = value_taking_flags_for_verb(verb, args);
+    contains_standalone_flag(args, flags, |s| s == "--json")
+}
+
+/// Returns `true` when `args` contains a standalone `--help` or `-h` flag for observer `verb`
+/// (`"key"` or `"probe"`), rather than a value consumed by an option accepted by that verb
+/// (excluding `--secret-file` when the `key` sub-action is `"revoke"`).
+pub(crate) fn has_standalone_help_for_verb(verb: &str, args: &[ArgToken]) -> bool {
+    let flags = value_taking_flags_for_verb(verb, args);
+    contains_standalone_flag(args, flags, |s| matches!(s, "--help" | "-h"))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn has_standalone_json(args: &[ArgToken]) -> bool {
+    contains_standalone_flag(args, VALUE_TAKING_FLAGS, |s| s == "--json")
+}
+
+/// Executes an in-process `fss observer <verb>` command (`key <import|rotate|revoke>` or `probe`).
 #[must_use]
 pub fn execute_observer_command(
     verb: &str,
     args: &[ArgToken],
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
-    let json = has_standalone_json(args);
+    let json = has_standalone_json_for_verb(verb, args);
+    let err_schema = err_schema_for_verb(verb);
     if control.is_cancelled() {
-        return err_out(
+        return err_out_with_schema(
             json,
+            err_schema,
             ERR_CLI_READ_CANCELLED,
             "observer operation cancelled before dispatch",
             ExitIdentity::RUNTIME_FAILURE,
         );
     }
 
-    // Refuse inline secret flags fail-closed BEFORE action dispatch or any filesystem I/O,
+    // Refuse inline secret flags fail-closed BEFORE action dispatch or any filesystem/network I/O,
     // with ZERO echo of any argument value.
     if contains_forbidden_argv_secret_flag(args) {
-        return err_out(
+        return err_out_with_schema(
             json,
+            err_schema,
             ERR_SECRET_INVALID_INPUT_001,
             "inline secrets and passphrases are forbidden on CLI argv; use owner-only mode-0600 --secret-file and --passphrase-file (or --vault-passphrase-file)",
             ExitIdentity::MALFORMED_VALUE,
         );
     }
 
-    if verb != "key" {
-        return err_out(
+    match verb {
+        "help" | "--help" | "-h" => (observer_help_text().to_owned(), ExitIdentity::SUCCESS),
+        "key" => execute_observer_key(args, json),
+        "probe" => execute_observer_probe(args, json, control),
+        other => err_out(
             json,
             ERR_CLI_UNKNOWN_COMMAND,
             &format!(
-                "unknown observer verb `{}` (expected `key`)",
-                redact_value_or_digest(verb)
+                "unknown observer verb `{}` (expected `key` or `probe`)",
+                redact_value_or_digest(other)
             ),
             ExitIdentity::UNKNOWN_COMMAND,
-        );
+        ),
     }
-
-    execute_observer_key(args, json)
 }
 
-fn contains_forbidden_argv_secret_flag(args: &[ArgToken]) -> bool {
+fn matches_normalized_long_flag(flag_name: &str, canonical_snake: &str) -> bool {
+    flag_name.len() == canonical_snake.len()
+        && flag_name.bytes().zip(canonical_snake.bytes()).all(|(a, b)| {
+            let normalized = match a.to_ascii_lowercase() {
+                b'-' => b'_',
+                other => other,
+            };
+            normalized == b
+        })
+}
+
+fn redact_unknown_option(option: &str) -> String {
+    if !option.starts_with("--") {
+        let prefix = option.split_once('=').map_or(option, |(k, _)| k);
+        if prefix.len() > 2 {
+            return "[redacted]".to_owned();
+        }
+        return redact_value_or_digest(option);
+    }
+    redact_argument(option)
+}
+
+/// Returns `true` when `args` contains any forbidden inline short (including bundled/attached such
+/// as `-vkSECRET`) or normalized long secret CLI flag.
+pub(crate) fn contains_forbidden_argv_secret_flag(args: &[ArgToken]) -> bool {
     for tok in args {
         let s = tok.as_str();
         let bytes = s.as_bytes();
-        // Catch standalone (`-k`), equals (`-k=...`), and attached (`-kSECRET`) short forms.
-        if bytes.len() >= 2
-            && bytes[0] == b'-'
-            && matches!(bytes[1].to_ascii_lowercase(), b'k' | b't' | b'p' | b's')
-        {
-            return true;
+        // Catch standalone (`-k`), equals (`-k=...`), bundled (`-vk...`), and attached (`-kSECRET`)
+        // single-dash short forms containing `k`, `t`, `p`, or `s` (ASCII case-insensitive) before
+        // any `'='` delimiter.
+        if bytes.len() >= 2 && bytes[0] == b'-' && bytes[1] != b'-' {
+            let prefix = s.split_once('=').map_or(s, |(k, _)| k);
+            if prefix.as_bytes()[1..]
+                .iter()
+                .any(|b| matches!(b.to_ascii_lowercase(), b'k' | b't' | b'p' | b's'))
+            {
+                return true;
+            }
         }
-        let flag_name = s.split_once('=').map_or(s, |(k, _)| k);
-        if FORBIDDEN_LONG_SECRET_FLAGS
-            .iter()
-            .any(|forbidden| forbidden.eq_ignore_ascii_case(flag_name))
-        {
-            return true;
+        if let Some(long_rest) = s.strip_prefix("--") {
+            let flag_name = long_rest.split_once('=').map_or(long_rest, |(k, _)| k);
+            if FORBIDDEN_LONG_SECRET_FLAGS
+                .iter()
+                .any(|forbidden| matches_normalized_long_flag(flag_name, forbidden))
+            {
+                return true;
+            }
         }
     }
     false
@@ -230,7 +447,7 @@ fn execute_observer_key(args: &[ArgToken], json: bool) -> (String, ExitIdentity)
                 ERR_CLI_UNKNOWN_OPTION,
                 &format!(
                     "unknown option `{}` for `fss observer key` (expected `import`, `rotate`, or `revoke`)",
-                    redact_argument(other)
+                    redact_unknown_option(other)
                 ),
                 ExitIdentity::UNKNOWN_OPTION,
             );
@@ -249,10 +466,7 @@ fn execute_observer_key(args: &[ArgToken], json: bool) -> (String, ExitIdentity)
     };
 
     let tail = &args[1..];
-    if tail
-        .iter()
-        .any(|tok| matches!(tok.as_str(), "--help" | "-h"))
-    {
+    if has_standalone_help_for_verb("key", args) {
         return (observer_key_help_text().to_owned(), ExitIdentity::SUCCESS);
     }
 
@@ -538,7 +752,10 @@ fn parse_key_opts(
                 return Err(err_out(
                     json,
                     ERR_CLI_UNKNOWN_OPTION,
-                    &format!("unknown option `{}` for `{label}`", redact_argument(other)),
+                    &format!(
+                        "unknown option `{}` for `{label}`",
+                        redact_unknown_option(other)
+                    ),
                     ExitIdentity::UNKNOWN_OPTION,
                 ));
             }
@@ -702,11 +919,42 @@ fn vault_err_out(json: bool, err: VaultOpError) -> (String, ExitIdentity) {
     err_out(json, err.code, &err.message, err.exit)
 }
 
+fn err_schema_for_verb(verb: &str) -> &'static str {
+    if verb == "probe" {
+        OBSERVER_PROBE_CLI_ERROR_SCHEMA
+    } else {
+        OBSERVER_KEY_CLI_ERROR_SCHEMA
+    }
+}
+
+fn probe_err_out(
+    json: bool,
+    code: &str,
+    message: &str,
+    exit: ExitIdentity,
+) -> (String, ExitIdentity) {
+    err_out_with_schema(json, OBSERVER_PROBE_CLI_ERROR_SCHEMA, code, message, exit)
+}
+
+fn probe_vault_err_out(json: bool, err: VaultOpError) -> (String, ExitIdentity) {
+    probe_err_out(json, err.code, &err.message, err.exit)
+}
+
 fn err_out(json: bool, code: &str, message: &str, exit: ExitIdentity) -> (String, ExitIdentity) {
+    err_out_with_schema(json, OBSERVER_KEY_CLI_ERROR_SCHEMA, code, message, exit)
+}
+
+fn err_out_with_schema(
+    json: bool,
+    schema: &str,
+    code: &str,
+    message: &str,
+    exit: ExitIdentity,
+) -> (String, ExitIdentity) {
     if json {
         (
             object(&[
-                ("schema", string(OBSERVER_KEY_CLI_ERROR_SCHEMA)),
+                ("schema", string(schema)),
                 ("error_id", string(code)),
                 ("message", string(message)),
             ]),
@@ -715,6 +963,1620 @@ fn err_out(json: bool, code: &str, message: &str, exit: ExitIdentity) -> (String
     } else {
         (format!("error [{code}]: {message}"), exit)
     }
+}
+
+fn resolve_provider_preset(provider: &str) -> ProviderPreset {
+    match provider {
+        "respan" | "respan-span02" => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: true,
+            driver_kind: ProbeDriverKind::SystemOneRespan,
+            driver_id: SYSTEMONE_RESPAN_DRIVER_ID,
+            default_base_url: Some("https://gateway.respan.ai/api/v1/systemone"),
+            default_model: "span-02",
+            model_family: "span",
+            backbone_family: "systemone-unknown",
+            training_lineage: "respan-systemone",
+            license_id: "Commercial-API-ToS",
+            default_capabilities: ProviderCapabilities::respan_span02(),
+            use_assets_mode: false,
+            is_custom: false,
+        },
+        "respan-jev" => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: true,
+            driver_kind: ProbeDriverKind::SystemOneRespan,
+            driver_id: SYSTEMONE_RESPAN_DRIVER_ID,
+            default_base_url: Some("https://gateway.respan.ai/api/v1/systemone"),
+            default_model: "jev",
+            model_family: "jev",
+            backbone_family: "systemone-vlm",
+            training_lineage: "respan-systemone",
+            license_id: "Commercial-API-ToS",
+            default_capabilities: ProviderCapabilities::respan_jev(),
+            use_assets_mode: true,
+            is_custom: false,
+        },
+        "lan" | "lan-systemone" => ProviderPreset {
+            tier: ObserverExecutionTier::OwnerHostedLanSidecar,
+            is_respan_gateway: false,
+            driver_kind: ProbeDriverKind::SystemOneLan,
+            driver_id: SYSTEMONE_LAN_DRIVER_ID,
+            default_base_url: None,
+            default_model: "span-02",
+            model_family: "span",
+            backbone_family: "systemone-unknown",
+            training_lineage: "owner-lan-systemone",
+            license_id: "Owner-Hosted-LAN",
+            default_capabilities: ProviderCapabilities::lan_span02_sidecar(),
+            use_assets_mode: false,
+            is_custom: false,
+        },
+        "openai" => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: false,
+            driver_kind: ProbeDriverKind::NonSystemOneCloud,
+            driver_id: "openai.chat.v1",
+            default_base_url: Some("https://api.openai.com/v1/chat/completions"),
+            default_model: "gpt-4o-mini-2024-07-18",
+            model_family: "gpt",
+            backbone_family: "openai-gpt",
+            training_lineage: "openai",
+            license_id: "Commercial-API-ToS",
+            default_capabilities: ProviderCapabilities::default(),
+            use_assets_mode: false,
+            is_custom: false,
+        },
+        "anthropic" => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: false,
+            driver_kind: ProbeDriverKind::NonSystemOneCloud,
+            driver_id: "anthropic.messages.v1",
+            default_base_url: Some("https://api.anthropic.com/v1/messages"),
+            default_model: "claude-sonnet-4-20250514",
+            model_family: "claude",
+            backbone_family: "anthropic-claude",
+            training_lineage: "anthropic",
+            license_id: "Commercial-API-ToS",
+            default_capabilities: ProviderCapabilities::default(),
+            use_assets_mode: false,
+            is_custom: false,
+        },
+        "gemini" => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: false,
+            driver_kind: ProbeDriverKind::NonSystemOneCloud,
+            driver_id: "gemini.generate.v1",
+            default_base_url: Some("https://generativelanguage.googleapis.com/v1beta/models"),
+            default_model: "gemini-2.5-flash-001",
+            model_family: "gemini",
+            backbone_family: "google-gemini",
+            training_lineage: "google-gemini",
+            license_id: "Commercial-API-ToS",
+            default_capabilities: ProviderCapabilities::default(),
+            use_assets_mode: false,
+            is_custom: false,
+        },
+        _ => ProviderPreset {
+            tier: ObserverExecutionTier::ExternalCloudApi,
+            is_respan_gateway: false,
+            driver_kind: ProbeDriverKind::NonSystemOneCloud,
+            driver_id: "custom.observer.v1",
+            default_base_url: None,
+            default_model: "custom-model",
+            model_family: "custom",
+            backbone_family: "custom-unknown",
+            training_lineage: "custom",
+            license_id: "Unreviewed-Custom-ToS",
+            default_capabilities: ProviderCapabilities::default(),
+            use_assets_mode: false,
+            is_custom: true,
+        },
+    }
+}
+
+fn effective_probe_profile(
+    preset: &ProviderPreset,
+    model: &str,
+) -> (ProviderCapabilities, bool, &'static str) {
+    match preset.driver_kind {
+        ProbeDriverKind::SystemOneRespan => {
+            let lower = model.to_ascii_lowercase();
+            if lower == "jev" || lower.starts_with("jev-") {
+                (ProviderCapabilities::respan_jev(), true, "jev")
+            } else if lower == "span-02" || lower.starts_with("span-") {
+                (ProviderCapabilities::respan_span02(), false, "span")
+            } else {
+                (
+                    preset.default_capabilities,
+                    preset.use_assets_mode,
+                    preset.model_family,
+                )
+            }
+        }
+        ProbeDriverKind::SystemOneLan => (ProviderCapabilities::lan_span02_sidecar(), false, "span"),
+        ProbeDriverKind::NonSystemOneCloud => {
+            (ProviderCapabilities::default(), false, preset.model_family)
+        }
+    }
+}
+
+fn validate_model_id(model: &str) -> Result<(), &'static str> {
+    if model.is_empty()
+        || model.len() > MAX_OBSERVER_LINEAGE_FIELD_BYTES
+        || !model.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err("`--model` must be 1..=128 printable graphic ASCII bytes without whitespace or control characters");
+    }
+    Ok(())
+}
+
+fn is_unversioned_family_alias(model: &str) -> bool {
+    matches!(model.to_ascii_lowercase().as_str(), "jev" | "span-02")
+}
+
+fn is_exact_loopback_endpoint(endpoint: &ValidatedObserverEndpoint) -> bool {
+    endpoint.host() == "127.0.0.1" || endpoint.host() == "::1"
+}
+
+const fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_spki_pin(raw: &str) -> Result<ContentDigest, &'static str> {
+    let hex = match raw.split_once(':') {
+        Some((prefix, rest)) => {
+            if !prefix.eq_ignore_ascii_case("sha256") {
+                return Err("`--pin-spki` prefix must be `sha256:` or omitted");
+            }
+            rest
+        }
+        None => raw,
+    };
+    if hex.len() != 64 {
+        return Err("`--pin-spki` must be exactly 64 hex characters (optional `sha256:` prefix)");
+    }
+    let hex_bytes = hex.as_bytes();
+    let mut out = [0_u8; 32];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let hi = decode_hex_nibble(hex_bytes[idx * 2])
+            .ok_or("`--pin-spki` contains a non-hex character")?;
+        let lo = decode_hex_nibble(hex_bytes[idx * 2 + 1])
+            .ok_or("`--pin-spki` contains a non-hex character")?;
+        *slot = (hi << 4) | lo;
+    }
+    if out == [0_u8; 32] {
+        return Err("`--pin-spki` must not be the all-zero SHA-256 digest");
+    }
+    Ok(ContentDigest::new(DigestAlgorithm::Sha256, out))
+}
+
+fn parse_probe_timeout_ms(raw: &str) -> Result<u64, &'static str> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("`--timeout-ms` must be an unsigned integer within 1..=120000");
+    }
+    let parsed = raw
+        .parse::<u64>()
+        .map_err(|_| "`--timeout-ms` must be an unsigned integer within 1..=120000")?;
+    if !(MIN_OBSERVER_PROBE_TIMEOUT_MS..=MAX_OBSERVER_PROBE_TIMEOUT_MS).contains(&parsed) {
+        return Err("`--timeout-ms` must be within 1..=120000");
+    }
+    Ok(parsed)
+}
+
+#[cfg(unix)]
+fn load_ca_pem_policy(pem_path: &Path) -> Result<TlsTrustPolicy, VaultOpError> {
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let meta = fs::symlink_metadata(pem_path).map_err(|err| VaultOpError {
+        code: ERR_NOTIFY_TLS_CERT_001,
+        message: format!("cannot stat `--ca-pem`: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PEM_BUNDLE_BYTES as u64
+    {
+        return Err(VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: "`--ca-pem` must be a regular non-symlink file <= 256 KiB".to_owned(),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
+    }
+    let mut open_opts = OpenOptions::new();
+    open_opts.read(true);
+    open_opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    let file = open_opts.open(pem_path).map_err(|err| {
+        let is_symlink = err.raw_os_error() == Some(nix::libc::ELOOP);
+        VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: if is_symlink {
+                "`--ca-pem` must be a regular non-symlink file <= 256 KiB".to_owned()
+            } else {
+                format!("cannot open `--ca-pem`: {err}")
+            },
+            exit: if is_symlink {
+                ExitIdentity::MALFORMED_VALUE
+            } else {
+                ExitIdentity::RUNTIME_FAILURE
+            },
+        }
+    })?;
+    let opened_meta = file.metadata().map_err(|err| VaultOpError {
+        code: ERR_NOTIFY_TLS_CERT_001,
+        message: format!("cannot stat opened `--ca-pem`: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_PEM_BUNDLE_BYTES as u64 {
+        return Err(VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: "`--ca-pem` must be a regular non-symlink file <= 256 KiB".to_owned(),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
+    }
+    if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+        return Err(VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: "`--ca-pem` file identity changed during open (TOCTOU)".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let mut pem_bytes = Vec::new();
+    file.take((MAX_PEM_BUNDLE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut pem_bytes)
+        .map_err(|err| VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: format!("cannot read `--ca-pem`: {err}"),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        })?;
+    if pem_bytes.is_empty() || pem_bytes.len() > MAX_PEM_BUNDLE_BYTES {
+        return Err(VaultOpError {
+            code: ERR_NOTIFY_TLS_CERT_001,
+            message: "`--ca-pem` must contain 1..=262144 bytes (<= 256 KiB)".to_owned(),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
+    }
+    let pem = String::from_utf8(pem_bytes).map_err(|_| VaultOpError {
+        code: ERR_NOTIFY_TLS_CERT_001,
+        message: "`--ca-pem` must be valid UTF-8 PEM text".to_owned(),
+        exit: ExitIdentity::MALFORMED_VALUE,
+    })?;
+    TlsTrustPolicy::from_pem_bundle(&pem).map_err(|err| VaultOpError {
+        code: err.error_code(),
+        message: err.to_string(),
+        exit: ExitIdentity::MALFORMED_VALUE,
+    })
+}
+
+/// Fails closed on non-Unix targets where POSIX `O_NOFOLLOW` and `(dev, ino)` verification are
+/// unavailable for `--ca-pem`.
+#[cfg(not(unix))]
+fn load_ca_pem_policy(_pem_path: &Path) -> Result<TlsTrustPolicy, VaultOpError> {
+    Err(VaultOpError {
+        code: ERR_NOTIFY_TLS_CERT_001,
+        message: "CA PEM symlink/identity enforcement requires a Unix target (fail-closed)"
+            .to_owned(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })
+}
+
+fn build_probe_tls_trust(
+    ca_pem: Option<&Path>,
+    pin_spki: Option<ContentDigest>,
+    endpoint_is_tls: bool,
+    allow_live_probe: bool,
+) -> Result<(Option<TlsTrustPolicy>, &'static str), VaultOpError> {
+    let explicit_policy = match (ca_pem, pin_spki) {
+        (Some(pem_path), Some(pin)) => {
+            let policy = load_ca_pem_policy(pem_path)?.with_pinned_leaf_spki(pin);
+            Some((policy, "ca_pem_and_pin_spki"))
+        }
+        (Some(pem_path), None) => {
+            let policy = load_ca_pem_policy(pem_path)?;
+            Some((policy, "ca_pem"))
+        }
+        (None, Some(pin)) => Some((TlsTrustPolicy::from_pinned_leaf_spki(pin), "pin_spki")),
+        (None, None) => None,
+    };
+
+    if !endpoint_is_tls {
+        return Ok((None, "plaintext_loopback_opt_in"));
+    }
+    if let Some((policy, source)) = explicit_policy {
+        return Ok((Some(policy), source));
+    }
+    if allow_live_probe {
+        let policy = TlsTrustPolicy::from_system_roots().map_err(|err| VaultOpError {
+            code: err.error_code(),
+            message: format!(
+                "{err}; supply explicit `--ca-pem <path>` or `--pin-spki <sha256-hex>`"
+            ),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        })?;
+        Ok((Some(policy), "system_roots"))
+    } else {
+        Ok((None, "system_roots_on_live_probe"))
+    }
+}
+
+fn check_vault_presence(vault_dir: &Path) -> Result<bool, VaultOpError> {
+    match fs::symlink_metadata(vault_dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err(VaultOpError {
+                code: ERR_SECRET_PERMISSION_DENIED_001,
+                message: "vault directory `<root>/vault` must be a regular non-symlink directory"
+                    .to_owned(),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            });
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(VaultOpError {
+                code: ERR_SECRET_STORAGE_IO_001,
+                message: format!("cannot inspect `<root>/vault` directory: {err}"),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            });
+        }
+    }
+    let vault_file = vault_dir.join(VAULT_FILENAME);
+    match fs::symlink_metadata(&vault_file) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            Err(VaultOpError {
+                code: ERR_SECRET_PERMISSION_DENIED_001,
+                message: "vault file `<root>/vault/vault.fssv` must be a regular non-symlink file"
+                    .to_owned(),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            })
+        }
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(VaultOpError {
+            code: ERR_SECRET_STORAGE_IO_001,
+            message: format!("cannot inspect `<root>/vault/vault.fssv`: {err}"),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        }),
+    }
+}
+
+fn build_probe_secret_cx(principal: &str, scope: SecretScope) -> Result<SecretAccessCx, VaultOpError> {
+    build_secret_cx(principal, "op:observer:probe", &[CAP_SECRET_READ_001], scope).map_err(
+        |(_, exit)| VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: "failed building scoped SecretAccessCx for observer probe (verify `--principal` identity)".to_owned(),
+            exit,
+        },
+    )
+}
+
+fn inspect_vault_secret_handle(
+    vault_dir: &Path,
+    passphrase_file: &Path,
+    secret_id: &SecretId,
+    scope: SecretScope,
+    principal: &str,
+) -> Result<SecretHandle, VaultOpError> {
+    let passphrase = read_secret_file_0600_checked(passphrase_file, false, MAX_SECRET_BYTES)?;
+    if !check_vault_presence(vault_dir)? {
+        return Err(VaultOpError {
+            code: ERR_SECRET_NOT_FOUND_001,
+            message: "vault file `<root>/vault/vault.fssv` does not exist; import a key first with `fss observer key import`".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let cx = build_probe_secret_cx(principal, scope)?;
+    let mut vault = LocalEncryptedVault::open(vault_dir);
+    if let Err(err) = vault.unlock(&passphrase) {
+        vault.lock();
+        return Err(VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let handles_res = vault.list_handles(&cx);
+    vault.lock();
+    drop(passphrase);
+    let handles = handles_res.map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    let Some(handle) = handles.into_iter().find(|h| &h.secret_id == secret_id) else {
+        return Err(VaultOpError {
+            code: ERR_SECRET_NOT_FOUND_001,
+            message: "no active SemanticObserver secret handle found matching exact secret_id and canonical endpoint scope".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    };
+    if handle.revoked {
+        return Err(VaultOpError {
+            code: ERR_SECRET_REVOKED_001,
+            message: "scoped SemanticObserver secret handle is revoked; rotate or import a new key"
+                .to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    Ok(handle)
+}
+
+struct VaultLeaseRequest<'a> {
+    vault_dir: &'a Path,
+    passphrase_file: &'a Path,
+    secret_id: &'a SecretId,
+    scope: SecretScope,
+    principal: &'a str,
+    now_ns: TimestampNs,
+    timeout_ms: u64,
+}
+
+fn load_vault_bearer_lease(
+    req: VaultLeaseRequest<'_>,
+) -> Result<(SecretHandle, SystemOneBearerLease), VaultOpError> {
+    let passphrase = read_secret_file_0600_checked(req.passphrase_file, false, MAX_SECRET_BYTES)?;
+    if !check_vault_presence(req.vault_dir)? {
+        return Err(VaultOpError {
+            code: ERR_SECRET_NOT_FOUND_001,
+            message: "vault file `<root>/vault/vault.fssv` does not exist; import a key first with `fss observer key import`".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let cx = build_probe_secret_cx(req.principal, req.scope)?;
+    let mut vault = LocalEncryptedVault::open(req.vault_dir);
+    if let Err(err) = vault.unlock(&passphrase) {
+        vault.lock();
+        return Err(VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let fetched_res = vault.fetch(&cx, req.secret_id);
+    vault.lock();
+    drop(passphrase);
+    let fetched = fetched_res.map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    let handle = fetched.handle().clone();
+    let raw_bytes = fetched.secret().as_slice();
+    let raw_str = if raw_bytes.is_empty() || raw_bytes.len() > MAX_OBSERVER_SECRET_BYTES {
+        None
+    } else {
+        std::str::from_utf8(raw_bytes)
+            .ok()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_graphic()))
+    };
+    let Some(valid_token) = raw_str else {
+        drop(fetched);
+        return Err(VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: "vault observer secret must be 1..=4096 printable graphic ASCII bytes without whitespace".to_owned(),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
+    };
+    // Bound lease TTL to cover up to 5 sequential synthetic probe steps while staying strictly
+    // inside `MAX_SECRET_LEASE_TTL_NS` (`900 s`).
+    let ttl_ns = req
+        .timeout_ms
+        .saturating_mul(5)
+        .max(10_000)
+        .saturating_mul(1_000_000)
+        .min(MAX_SECRET_LEASE_TTL_NS);
+    let expires_at_ns = TimestampNs(req.now_ns.0.saturating_add(i128::from(ttl_ns)));
+    // Converts directly into `zeroize::Zeroizing<String>` via `From<String>`.
+    let lease_res = SystemOneBearerLease::new(
+        valid_token.to_owned().into(),
+        handle.generation,
+        req.now_ns,
+        expires_at_ns,
+    );
+    drop(fetched);
+    let lease = lease_res.map_err(|err| VaultOpError {
+        code: observer_transport_error_code(&err),
+        message: err.to_string(),
+        exit: ExitIdentity::MALFORMED_VALUE,
+    })?;
+    Ok((handle, lease))
+}
+
+const fn observer_transport_error_code(err: &ObserverTransportError) -> &'static str {
+    match err {
+        ObserverTransportError::AuthRejected { .. } => ERR_OBSERVER_AUTH_001,
+        ObserverTransportError::UpstreamAuthRejected { .. } => ERR_OBSERVER_UPSTREAM_AUTH_001,
+        ObserverTransportError::CreditsExhausted { .. } => ERR_OBSERVER_CREDITS_001,
+        ObserverTransportError::CapabilityUnsupported { .. } => ERR_OBSERVER_CAPABILITY_001,
+        _ => err.error_code(),
+    }
+}
+
+fn execute_observer_probe(
+    args: &[ArgToken],
+    json: bool,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
+    if args.first().is_some_and(|tok| tok.as_str() == "help")
+        || has_standalone_help_for_verb("probe", args)
+    {
+        return (observer_probe_help_text().to_owned(), ExitIdentity::SUCCESS);
+    }
+
+    let opts = match parse_probe_opts(args, json) {
+        Ok(parsed) => parsed,
+        Err(err) => return err,
+    };
+
+    if let Err(reason) = validate_provider_id(&opts.provider) {
+        return probe_err_out(
+            opts.json,
+            ERR_SECRET_INVALID_INPUT_001,
+            &reason,
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let preset = resolve_provider_preset(&opts.provider);
+    let raw_base_url = match opts.base_url.as_deref().or(preset.default_base_url) {
+        Some(url) => url,
+        None => {
+            return probe_err_out(
+                opts.json,
+                ERR_CLI_MISSING_VALUE,
+                &format!(
+                    "`fss observer probe` requires `--base-url <url>` for provider `{}`",
+                    opts.provider
+                ),
+                ExitIdentity::MISSING_VALUE,
+            );
+        }
+    };
+
+    if opts.lan_no_auth && preset.tier != ObserverExecutionTier::OwnerHostedLanSidecar {
+        return probe_err_out(
+            opts.json,
+            ERR_OBSERVER_EGRESS_DENIED_001,
+            "`--lan-no-auth` is forbidden for ExternalCloudApi endpoints; use a scoped fss-vault credential",
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let timeout_ms = opts.timeout_ms.unwrap_or(match preset.tier {
+        ObserverExecutionTier::OwnerHostedLanSidecar => DEFAULT_LAN_COLD_START_TIMEOUT_MS,
+        ObserverExecutionTier::ExternalCloudApi | ObserverExecutionTier::LocalPureRustFmpk => {
+            DEFAULT_HTTP_IO_TIMEOUT_MS
+        }
+    });
+    let connect_timeout_ms = if opts.timeout_ms.is_some() {
+        u32::try_from(timeout_ms.min(u64::from(MAX_OBSERVER_CONNECT_TIMEOUT_MS)))
+            .unwrap_or(MAX_OBSERVER_CONNECT_TIMEOUT_MS)
+    } else {
+        DEFAULT_OBSERVER_CONNECT_TIMEOUT_MS
+    };
+
+    let mut dns_policy = ObserverDnsPolicy::for_tier(preset.tier)
+        .with_insecure_loopback_sidecar(opts.allow_insecure_loopback_sidecar);
+    dns_policy.connect_timeout_ms = connect_timeout_ms;
+
+    let endpoint = match dns_policy.validate_endpoint(raw_base_url) {
+        Ok(ep) => ep,
+        Err(err) => {
+            return probe_err_out(
+                opts.json,
+                observer_transport_error_code(&err),
+                &err.to_string(),
+                ExitIdentity::MALFORMED_VALUE,
+            );
+        }
+    };
+
+    if endpoint.is_websocket()
+        && matches!(
+            preset.driver_kind,
+            ProbeDriverKind::SystemOneRespan | ProbeDriverKind::SystemOneLan
+        )
+    {
+        return probe_err_out(
+            opts.json,
+            ERR_CLI_MALFORMED_VALUE,
+            "SystemOne HTTP probe requires `https://` (or loopback `http://` with `--allow-insecure-loopback-sidecar`), not `ws://`/`wss://`",
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let is_loopback = is_exact_loopback_endpoint(&endpoint);
+    if preset.tier == ObserverExecutionTier::OwnerHostedLanSidecar
+        && !is_loopback
+        && opts.ca_pem.is_none()
+        && opts.pin_spki.is_none()
+    {
+        return probe_err_out(
+            opts.json,
+            ERR_OBSERVER_EGRESS_DENIED_001,
+            "non-loopback OwnerHostedLanSidecar endpoint requires explicit `--ca-pem <path>` or `--pin-spki <sha256-hex>`",
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let pin_spki = match opts.pin_spki.as_deref() {
+        Some(raw) => match parse_spki_pin(raw) {
+            Ok(pin) => Some(pin),
+            Err(reason) => {
+                return probe_err_out(
+                    opts.json,
+                    ERR_CLI_MALFORMED_VALUE,
+                    reason,
+                    ExitIdentity::MALFORMED_VALUE,
+                );
+            }
+        },
+        None => None,
+    };
+
+    let model_was_defaulted = opts.model.is_none();
+    let model = opts
+        .model
+        .unwrap_or_else(|| preset.default_model.to_owned());
+    if let Err(reason) = validate_model_id(&model) {
+        return probe_err_out(
+            opts.json,
+            ERR_CLI_MALFORMED_VALUE,
+            reason,
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let unpinned_alias = is_unpinned_model_alias(&model);
+    if unpinned_alias && !opts.allow_unpinned_lab_alias {
+        return probe_err_out(
+            opts.json,
+            ERR_NET_STALE_GENERATION_001,
+            "requested `--model` is an unpinned mutable alias; pass a pinned `--model <version>` or explicitly opt in for lab probing with `--allow-unpinned-lab-alias`",
+            ExitIdentity::MALFORMED_VALUE,
+        );
+    }
+
+    let raw_secret_id = opts
+        .secret_id
+        .unwrap_or_else(|| format!("secret:observer:{}", opts.provider));
+    let secret_id = match SecretId::parse(raw_secret_id) {
+        Ok(id) => id,
+        Err(err) => {
+            return probe_err_out(
+                opts.json,
+                err.error_id(),
+                &err.to_string(),
+                ExitIdentity::MALFORMED_VALUE,
+            );
+        }
+    };
+
+    let target_id = format!("observer:{}", opts.provider);
+    let scope = match SecretScope::new(
+        AdapterFamily::SemanticObserver,
+        target_id,
+        endpoint.canonical_scope(),
+    ) {
+        Ok(scope) => scope,
+        Err(err) => {
+            return probe_err_out(
+                opts.json,
+                err.error_id(),
+                &err.to_string(),
+                ExitIdentity::MALFORMED_VALUE,
+            );
+        }
+    };
+
+    if let Err(err) = validate_deployment_root(&opts.root) {
+        return probe_vault_err_out(opts.json, err);
+    }
+
+    let (tls_trust_policy, tls_trust_source) = match build_probe_tls_trust(
+        opts.ca_pem.as_deref(),
+        pin_spki,
+        endpoint.is_tls(),
+        opts.allow_live_probe,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return probe_vault_err_out(opts.json, err),
+    };
+    let tls_trust_policy_digest = tls_trust_policy.as_ref().map(|p| p.digest().to_text());
+
+    let vault_dir = opts.root.join("vault");
+    let vault_present = match check_vault_presence(&vault_dir) {
+        Ok(present) => present,
+        Err(err) => return probe_vault_err_out(opts.json, err),
+    };
+
+    let ignored_proxy_env_vars = detect_ignored_proxy_env_present();
+    let (capabilities, use_assets_mode, model_family) = effective_probe_profile(&preset, &model);
+    let unversioned_family_alias = is_unversioned_family_alias(&model);
+
+    let mut warnings: Vec<String> = Vec::new();
+    if unpinned_alias {
+        warnings.push(
+            "unpinned lab alias opt-in (`--allow-unpinned-lab-alias`) is active; not eligible for production"
+                .to_owned(),
+        );
+    } else if unversioned_family_alias {
+        warnings.push(format!(
+            "model `{model}` is an unversioned floating family alias; prefer a pinned `--model <version>` for production (or pass `--allow-unpinned-lab-alias` for lab probing)"
+        ));
+    }
+    if preset.is_custom && model_was_defaulted {
+        warnings.push(
+            "custom provider preset defaulted `--model` to `custom-model`; pass explicit pinned `--model <version>`"
+                .to_owned(),
+        );
+    }
+    if !endpoint.is_tls() && (opts.ca_pem.is_some() || pin_spki.is_some()) {
+        warnings.push(
+            "explicit TLS trust anchor validated but unused on plaintext loopback `--base-url`"
+                .to_owned(),
+        );
+    }
+    if !ignored_proxy_env_vars.is_empty() {
+        warnings.push(format!(
+            "direct-only egress ignores ambient proxy env vars: {}",
+            ignored_proxy_env_vars.join(", ")
+        ));
+    }
+
+    let privacy_opt_out = RespanPrivacyOptOut::default();
+    let opt_out_requested = preset.is_respan_gateway
+        && capabilities.supports_disable_log_header
+        && !privacy_opt_out.allow_provider_logging;
+    let retention_class = match preset.driver_kind {
+        ProbeDriverKind::SystemOneRespan | ProbeDriverKind::SystemOneLan => Some(
+            privacy_opt_out
+                .retention_class(preset.tier, opt_out_requested)
+                .as_str(),
+        ),
+        ProbeDriverKind::NonSystemOneCloud => None,
+    };
+    let auth_mode_label = if opts.lan_no_auth {
+        "none_local_lan"
+    } else {
+        "bearer_vault_lease"
+    };
+
+    if !opts.allow_live_probe {
+        let (vault_checked, secret_status, secret_handle) = if opts.lan_no_auth {
+            (false, "not_required_lan_no_auth", None)
+        } else if let Some(pass_path) = opts.passphrase_file.as_deref() {
+            match inspect_vault_secret_handle(
+                &vault_dir,
+                pass_path,
+                &secret_id,
+                scope,
+                &opts.principal,
+            ) {
+                Ok(handle) => (true, "active", Some(handle)),
+                Err(err) => return probe_vault_err_out(opts.json, err),
+            }
+        } else if vault_present {
+            (false, "unchecked_passphrase_not_provided", None)
+        } else {
+            (false, "vault_not_initialized", None)
+        };
+
+        let view = ProbeRenderView {
+            provider: opts.provider,
+            driver_id: preset.driver_id.to_owned(),
+            tier: preset.tier,
+            is_respan_gateway: preset.is_respan_gateway,
+            endpoint_scope: endpoint.canonical_scope().to_owned(),
+            scheme: endpoint.scheme().to_owned(),
+            is_tls: endpoint.is_tls(),
+            is_plaintext_loopback: endpoint.is_plaintext_loopback(),
+            tls_trust_source,
+            tls_trust_policy_digest,
+            tls_alpn: None,
+            requested_model: model,
+            resolved_model: None,
+            unpinned_model_alias: unpinned_alias,
+            allow_unpinned_lab_alias: opts.allow_unpinned_lab_alias,
+            unversioned_family_alias,
+            timeout_ms,
+            auth_mode: auth_mode_label,
+            secret_id: secret_id.as_str().to_owned(),
+            vault_present,
+            vault_checked,
+            secret_status,
+            secret_handle,
+            privacy_opt_out_enabled: capabilities.supports_disable_log_header,
+            retention_class,
+            ignored_proxy_env_vars,
+            live_probed: false,
+            capabilities,
+            supports_images_observed: None,
+            supports_assets_observed: None,
+            supports_box_observed: None,
+            supports_number_with_assets_observed: None,
+            supports_reasoning_budget_observed: None,
+            respan_log_id: None,
+            key_quarantined: false,
+            warnings,
+            diagnostic: "offline dry-run validation succeeded (zero network packets sent; pass `--allow-live-probe` for active synthetic probe)".to_owned(),
+        };
+        return (render_probe_success(opts.json, &view), ExitIdentity::SUCCESS);
+    }
+
+    // Live probe (`--allow-live-probe`).
+    let now_ns = current_timestamp_ns();
+    let (auth_mode, vault_checked, secret_status, secret_handle) = if opts.lan_no_auth {
+        (
+            SystemOneAuthMode::NoneLocalLan,
+            false,
+            "not_required_lan_no_auth",
+            None,
+        )
+    } else {
+        let Some(pass_path) = opts.passphrase_file.as_deref() else {
+            return probe_err_out(
+                opts.json,
+                ERR_CLI_MISSING_VALUE,
+                "`fss observer probe --allow-live-probe` requires `--passphrase-file <0600-file>` (or `--vault-passphrase-file <0600-file>`, or `--lan-no-auth` for LAN sidecars)",
+                ExitIdentity::MISSING_VALUE,
+            );
+        };
+        match load_vault_bearer_lease(VaultLeaseRequest {
+            vault_dir: &vault_dir,
+            passphrase_file: pass_path,
+            secret_id: &secret_id,
+            scope,
+            principal: &opts.principal,
+            now_ns,
+            timeout_ms,
+        }) {
+            Ok((handle, lease)) => (
+                SystemOneAuthMode::bearer_with_lease(lease),
+                true,
+                "active",
+                Some(handle),
+            ),
+            Err(err) => return probe_vault_err_out(opts.json, err),
+        }
+    };
+
+    if preset.driver_kind == ProbeDriverKind::NonSystemOneCloud {
+        if let SystemOneAuthMode::BearerVaultLease {
+            lease: Some(mut active),
+            ..
+        } = auth_mode
+        {
+            active.revoke();
+        }
+        return probe_err_out(
+            opts.json,
+            ERR_OBSERVER_CAPABILITY_001,
+            "live active synthetic capability probe currently supports only SystemOne providers (`respan`, `respan-span02`, `respan-jev`, `lan`, `lan-systemone`); endpoint and scoped vault lease validated successfully and zero network requests were sent (omit `--allow-live-probe` for offline dry-run output)",
+            ExitIdentity::RUNTIME_FAILURE,
+        );
+    }
+
+    let lineage_template = ObserverLineage {
+        tier: preset.tier,
+        provider_id: opts.provider.clone(),
+        requested_model: model.clone(),
+        resolved_model: model.clone(),
+        model_family: model_family.to_owned(),
+        backbone_family: preset.backbone_family.to_owned(),
+        training_lineage: preset.training_lineage.to_owned(),
+        preprocess_id: "preproc:synthetic-probe-280x280".to_owned(),
+        license_id: preset.license_id.to_owned(),
+        license_approved: false,
+        commercial_use_allowed: false,
+        terms_digest: ContentDigest::sha256(b"fss-observer-probe-terms-placeholder-v1"),
+        unpinned_lab_alias: opts.allow_unpinned_lab_alias,
+    };
+
+    let http_config = HttpPoolConfig {
+        connect_timeout_ms,
+        io_timeout_ms: timeout_ms,
+        tls_trust_policy,
+        ..HttpPoolConfig::default()
+    };
+
+    let config = SystemOneConfig {
+        driver_id: preset.driver_id.to_owned(),
+        is_respan_gateway: preset.is_respan_gateway,
+        endpoint: endpoint.clone(),
+        dns_policy,
+        http_config,
+        auth_mode,
+        lineage_template,
+        capabilities,
+        privacy_opt_out,
+        reasoning_mode: SystemOneReasoningMode::Auto,
+        default_reasoning_budget_ms: None,
+        max_inflight_requests: 1,
+        cold_start_timeout_ms: timeout_ms,
+        use_assets_mode,
+        supports_number_with_assets: capabilities.supports_number_with_assets,
+        retention_policy_id: SystemOneConfig::default_retention_policy_id(preset.tier, false)
+            .to_owned(),
+        rate_card: RateCard::FreeLocal,
+        clock_unix_ns: now_ns,
+    };
+
+    let mut observer = match SystemOneObserver::new(config) {
+        Ok(obs) => obs,
+        Err(err) => {
+            return probe_err_out(
+                opts.json,
+                observer_transport_error_code(&err),
+                &err.to_string(),
+                ExitIdentity::MALFORMED_VALUE,
+            );
+        }
+    };
+
+    let cancel = || control.is_cancelled();
+    let probe_res = observer.probe_capabilities(true, &cancel);
+    let quarantined = observer.key_quarantined();
+    observer.clear_bearer_token();
+    drop(observer);
+
+    let report = match probe_res {
+        Ok(report) => report,
+        Err(err) => {
+            let detail = if quarantined {
+                format!("{err} (observer key handle quarantined; rotate key before retrying)")
+            } else {
+                err.to_string()
+            };
+            return probe_err_out(
+                opts.json,
+                observer_transport_error_code(&err),
+                &detail,
+                ExitIdentity::RUNTIME_FAILURE,
+            );
+        }
+    };
+
+    let view = build_live_probe_view(
+        report,
+        ProbeViewContext {
+            provider: opts.provider,
+            tier: preset.tier,
+            is_respan_gateway: preset.is_respan_gateway,
+            endpoint,
+            tls_trust_source,
+            tls_trust_policy_digest,
+            requested_model: model,
+            unpinned_model_alias: unpinned_alias,
+            allow_unpinned_lab_alias: opts.allow_unpinned_lab_alias,
+            unversioned_family_alias,
+            timeout_ms,
+            auth_mode: auth_mode_label,
+            secret_id: secret_id.as_str().to_owned(),
+            vault_present,
+            vault_checked,
+            secret_status,
+            secret_handle,
+            retention_class,
+            ignored_proxy_env_vars,
+            warnings,
+        },
+    );
+    (render_probe_success(opts.json, &view), ExitIdentity::SUCCESS)
+}
+
+struct ProbeViewContext {
+    provider: String,
+    tier: ObserverExecutionTier,
+    is_respan_gateway: bool,
+    endpoint: ValidatedObserverEndpoint,
+    tls_trust_source: &'static str,
+    tls_trust_policy_digest: Option<String>,
+    requested_model: String,
+    unpinned_model_alias: bool,
+    allow_unpinned_lab_alias: bool,
+    unversioned_family_alias: bool,
+    timeout_ms: u64,
+    auth_mode: &'static str,
+    secret_id: String,
+    vault_present: bool,
+    vault_checked: bool,
+    secret_status: &'static str,
+    secret_handle: Option<SecretHandle>,
+    retention_class: Option<&'static str>,
+    ignored_proxy_env_vars: Vec<&'static str>,
+    warnings: Vec<String>,
+}
+
+struct ProbeRenderView {
+    provider: String,
+    driver_id: String,
+    tier: ObserverExecutionTier,
+    is_respan_gateway: bool,
+    endpoint_scope: String,
+    scheme: String,
+    is_tls: bool,
+    is_plaintext_loopback: bool,
+    tls_trust_source: &'static str,
+    tls_trust_policy_digest: Option<String>,
+    tls_alpn: Option<String>,
+    requested_model: String,
+    resolved_model: Option<String>,
+    unpinned_model_alias: bool,
+    allow_unpinned_lab_alias: bool,
+    unversioned_family_alias: bool,
+    timeout_ms: u64,
+    auth_mode: &'static str,
+    secret_id: String,
+    vault_present: bool,
+    vault_checked: bool,
+    secret_status: &'static str,
+    secret_handle: Option<SecretHandle>,
+    privacy_opt_out_enabled: bool,
+    retention_class: Option<&'static str>,
+    ignored_proxy_env_vars: Vec<&'static str>,
+    live_probed: bool,
+    capabilities: ProviderCapabilities,
+    supports_images_observed: Option<bool>,
+    supports_assets_observed: Option<bool>,
+    supports_box_observed: Option<bool>,
+    supports_number_with_assets_observed: Option<bool>,
+    supports_reasoning_budget_observed: Option<bool>,
+    respan_log_id: Option<String>,
+    key_quarantined: bool,
+    warnings: Vec<String>,
+    diagnostic: String,
+}
+
+fn build_live_probe_view(report: SystemOneProbeReport, ctx: ProbeViewContext) -> ProbeRenderView {
+    ProbeRenderView {
+        provider: ctx.provider,
+        driver_id: report.driver_id,
+        tier: ctx.tier,
+        is_respan_gateway: ctx.is_respan_gateway,
+        endpoint_scope: report.endpoint_scope,
+        scheme: ctx.endpoint.scheme().to_owned(),
+        is_tls: ctx.endpoint.is_tls(),
+        is_plaintext_loopback: ctx.endpoint.is_plaintext_loopback(),
+        tls_trust_source: ctx.tls_trust_source,
+        tls_trust_policy_digest: ctx.tls_trust_policy_digest,
+        tls_alpn: report.tls_alpn,
+        requested_model: ctx.requested_model,
+        resolved_model: report.resolved_model,
+        unpinned_model_alias: ctx.unpinned_model_alias,
+        allow_unpinned_lab_alias: ctx.allow_unpinned_lab_alias,
+        unversioned_family_alias: ctx.unversioned_family_alias,
+        timeout_ms: ctx.timeout_ms,
+        auth_mode: ctx.auth_mode,
+        secret_id: ctx.secret_id,
+        vault_present: ctx.vault_present,
+        vault_checked: ctx.vault_checked,
+        secret_status: ctx.secret_status,
+        secret_handle: ctx.secret_handle,
+        privacy_opt_out_enabled: report.capabilities.supports_disable_log_header,
+        retention_class: ctx.retention_class,
+        ignored_proxy_env_vars: ctx.ignored_proxy_env_vars,
+        live_probed: report.live_probed,
+        capabilities: report.capabilities,
+        supports_images_observed: report.supports_images_observed,
+        supports_assets_observed: report.supports_assets_observed,
+        supports_box_observed: report.supports_box_observed,
+        supports_number_with_assets_observed: report.supports_number_with_assets_observed,
+        supports_reasoning_budget_observed: report.supports_reasoning_budget_observed,
+        respan_log_id: report.respan_log_id,
+        key_quarantined: report.key_quarantined,
+        warnings: ctx.warnings,
+        diagnostic: report.diagnostic,
+    }
+}
+
+fn optional_bool_json(value: Option<bool>) -> String {
+    value.map_or_else(|| "null".to_owned(), |b| b.to_string())
+}
+
+fn render_capabilities_json(caps: &ProviderCapabilities) -> String {
+    object(&[
+        ("supports_noul", caps.supports_noul.to_string()),
+        ("supports_choice", caps.supports_choice.to_string()),
+        ("supports_score", caps.supports_score.to_string()),
+        ("supports_number", caps.supports_number.to_string()),
+        ("supports_box2d", caps.supports_box2d.to_string()),
+        ("supports_heatmap2d", caps.supports_heatmap2d.to_string()),
+        ("supports_images", caps.supports_images.to_string()),
+        (
+            "supports_number_with_assets",
+            caps.supports_number_with_assets.to_string(),
+        ),
+        (
+            "supports_streaming_ws",
+            caps.supports_streaming_ws.to_string(),
+        ),
+        (
+            "supports_binary_ws_frames",
+            caps.supports_binary_ws_frames.to_string(),
+        ),
+        (
+            "supports_reasoning_budget_ms",
+            caps.supports_reasoning_budget_ms.to_string(),
+        ),
+        (
+            "supports_disable_log_header",
+            caps.supports_disable_log_header.to_string(),
+        ),
+        (
+            "supports_token_logprobs",
+            caps.supports_token_logprobs.to_string(),
+        ),
+        ("min_image_edge_px", caps.min_image_edge_px.to_string()),
+        ("max_image_edge_px", caps.max_image_edge_px.to_string()),
+        (
+            "max_images_per_request",
+            caps.max_images_per_request.to_string(),
+        ),
+    ])
+}
+
+fn render_probe_success(json: bool, view: &ProbeRenderView) -> String {
+    let status = if view.live_probed {
+        "probed"
+    } else {
+        "dry_run_valid"
+    };
+    if json {
+        let observed = object(&[
+            (
+                "supports_images",
+                optional_bool_json(view.supports_images_observed),
+            ),
+            (
+                "supports_assets",
+                optional_bool_json(view.supports_assets_observed),
+            ),
+            (
+                "supports_box",
+                optional_bool_json(view.supports_box_observed),
+            ),
+            (
+                "supports_number_with_assets",
+                optional_bool_json(view.supports_number_with_assets_observed),
+            ),
+            (
+                "supports_reasoning_budget",
+                optional_bool_json(view.supports_reasoning_budget_observed),
+            ),
+        ]);
+        let handle_json = view
+            .secret_handle
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), render_handle_json);
+        object(&[
+            ("schema", string(OBSERVER_PROBE_CLI_RESPONSE_SCHEMA)),
+            ("action", string("probe")),
+            ("status", string(status)),
+            ("provider", string(&view.provider)),
+            ("driver_id", string(&view.driver_id)),
+            ("tier", string(view.tier.as_str())),
+            ("is_respan_gateway", view.is_respan_gateway.to_string()),
+            ("endpoint_scope", string(&view.endpoint_scope)),
+            ("scheme", string(&view.scheme)),
+            ("is_tls", view.is_tls.to_string()),
+            (
+                "is_plaintext_loopback",
+                view.is_plaintext_loopback.to_string(),
+            ),
+            ("tls_trust_source", string(view.tls_trust_source)),
+            (
+                "tls_trust_policy_digest",
+                optional_string(view.tls_trust_policy_digest.as_deref()),
+            ),
+            ("tls_alpn", optional_string(view.tls_alpn.as_deref())),
+            ("requested_model", string(&view.requested_model)),
+            (
+                "resolved_model",
+                optional_string(view.resolved_model.as_deref()),
+            ),
+            (
+                "unpinned_model_alias",
+                view.unpinned_model_alias.to_string(),
+            ),
+            (
+                "allow_unpinned_lab_alias",
+                view.allow_unpinned_lab_alias.to_string(),
+            ),
+            (
+                "unversioned_family_alias",
+                view.unversioned_family_alias.to_string(),
+            ),
+            ("timeout_ms", view.timeout_ms.to_string()),
+            ("auth_mode", string(view.auth_mode)),
+            ("secret_id", string(&view.secret_id)),
+            ("vault_present", view.vault_present.to_string()),
+            ("vault_checked", view.vault_checked.to_string()),
+            ("secret_status", string(view.secret_status)),
+            ("secret_handle", handle_json),
+            (
+                "privacy_opt_out_enabled",
+                view.privacy_opt_out_enabled.to_string(),
+            ),
+            ("retention_class", optional_string(view.retention_class)),
+            ("direct_only_egress", "true".to_owned()),
+            (
+                "ignored_proxy_env_vars",
+                strings(view.ignored_proxy_env_vars.iter().copied()),
+            ),
+            ("live_probed", view.live_probed.to_string()),
+            ("synthetic_frame_only", "true".to_owned()),
+            ("capabilities", render_capabilities_json(&view.capabilities)),
+            ("observed", observed),
+            (
+                "respan_log_id",
+                optional_string(view.respan_log_id.as_deref()),
+            ),
+            ("key_quarantined", view.key_quarantined.to_string()),
+            ("warnings", strings(&view.warnings)),
+            ("diagnostic", string(&view.diagnostic)),
+        ])
+    } else {
+        let mut line = format!(
+            "observer probe: status={status} provider={} driver_id={} tier={} endpoint_scope={} tls_trust={} requested_model={} resolved_model={} live_probed={} synthetic_frame_only=true auth_mode={} secret_status={} vault_present={} privacy_opt_out={} key_quarantined={} supports_images={} supports_box2d={} supports_reasoning_budget_ms={}",
+            view.provider,
+            view.driver_id,
+            view.tier.as_str(),
+            view.endpoint_scope,
+            view.tls_trust_source,
+            view.requested_model,
+            view.resolved_model.as_deref().unwrap_or("none"),
+            view.live_probed,
+            view.auth_mode,
+            view.secret_status,
+            view.vault_present,
+            view.privacy_opt_out_enabled,
+            view.key_quarantined,
+            view.capabilities.supports_images,
+            view.capabilities.supports_box2d,
+            view.capabilities.supports_reasoning_budget_ms,
+        );
+        if let Some(ref log_id) = view.respan_log_id {
+            line.push_str(&format!(" respan_log_id={log_id}"));
+        }
+        if !view.ignored_proxy_env_vars.is_empty() {
+            line.push_str(&format!(
+                " ignored_proxy_env_vars={}",
+                view.ignored_proxy_env_vars.join(",")
+            ));
+        }
+        for warning in &view.warnings {
+            line.push_str(&format!("\nwarning: {warning}"));
+        }
+        line
+    }
+}
+
+fn set_probe_bool_flag(
+    slot: &mut bool,
+    flag: &str,
+    inline: Option<&str>,
+    json: bool,
+) -> Result<(), (String, ExitIdentity)> {
+    if inline.is_some() {
+        return Err(probe_err_out(
+            json,
+            ERR_CLI_MALFORMED_VALUE,
+            &format!("`{flag}` does not accept a value"),
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if *slot {
+        return Err(probe_err_out(
+            json,
+            ERR_CLI_DUPLICATE_OPTION,
+            &format!("duplicate option `{flag}` for `fss observer probe`"),
+            ExitIdentity::DUPLICATE_OPTION,
+        ));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn parse_probe_opts(
+    tokens: &[ArgToken],
+    json: bool,
+) -> Result<ObserverProbeOpts, (String, ExitIdentity)> {
+    const LABEL: &str = "fss observer probe";
+    let mut root: Option<PathBuf> = None;
+    let mut provider: Option<String> = None;
+    let mut base_url: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut secret_id: Option<String> = None;
+    let mut passphrase_file: Option<(PathBuf, &'static str)> = None;
+    let mut ca_pem: Option<PathBuf> = None;
+    let mut pin_spki: Option<String> = None;
+    let mut timeout_ms: Option<u64> = None;
+    let mut principal: Option<String> = None;
+    let mut allow_live_probe = false;
+    let mut allow_unpinned_lab_alias = false;
+    let mut allow_insecure_loopback_sidecar = false;
+    let mut lan_no_auth = false;
+    let mut seen_json = false;
+
+    let dup = |opt: &str| {
+        probe_err_out(
+            json,
+            ERR_CLI_DUPLICATE_OPTION,
+            &format!("duplicate option `{opt}` for `{LABEL}`"),
+            ExitIdentity::DUPLICATE_OPTION,
+        )
+    };
+
+    let mut i = 0_usize;
+    while i < tokens.len() {
+        let raw = tokens[i].as_str();
+        if !raw.starts_with('-') {
+            return Err(probe_err_out(
+                json,
+                ERR_CLI_UNEXPECTED_POSITIONAL,
+                &format!(
+                    "unexpected positional argument `{}` for `{LABEL}`",
+                    redact_value_or_digest(raw)
+                ),
+                ExitIdentity::UNEXPECTED_POSITIONAL,
+            ));
+        }
+        let (flag, inline) = match raw.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (raw, None),
+        };
+        let next_val = |idx: &mut usize, name: &str| -> Result<String, (String, ExitIdentity)> {
+            if let Some(v) = inline {
+                if v.is_empty() {
+                    return Err(probe_err_out(
+                        json,
+                        ERR_CLI_MALFORMED_VALUE,
+                        &format!("empty value for `{name}` in `{LABEL}`"),
+                        ExitIdentity::MALFORMED_VALUE,
+                    ));
+                }
+                return Ok(v.to_owned());
+            }
+            *idx += 1;
+            let Some(tok) = tokens.get(*idx) else {
+                return Err(probe_err_out(
+                    json,
+                    ERR_CLI_MISSING_VALUE,
+                    &format!("missing value for `{name}` in `{LABEL}`"),
+                    ExitIdentity::MISSING_VALUE,
+                ));
+            };
+            if tok.as_str().is_empty() {
+                return Err(probe_err_out(
+                    json,
+                    ERR_CLI_MALFORMED_VALUE,
+                    &format!("empty value for `{name}` in `{LABEL}`"),
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
+            Ok(tok.as_str().to_owned())
+        };
+
+        match flag {
+            "--root" => {
+                if root.is_some() {
+                    return Err(dup("--root"));
+                }
+                root = Some(PathBuf::from(next_val(&mut i, "--root")?));
+            }
+            "--provider" => {
+                if provider.is_some() {
+                    return Err(dup("--provider"));
+                }
+                provider = Some(next_val(&mut i, "--provider")?);
+            }
+            "--base-url" => {
+                if base_url.is_some() {
+                    return Err(dup("--base-url"));
+                }
+                base_url = Some(next_val(&mut i, "--base-url")?);
+            }
+            "--model" => {
+                if model.is_some() {
+                    return Err(dup("--model"));
+                }
+                model = Some(next_val(&mut i, "--model")?);
+            }
+            "--secret-id" => {
+                if secret_id.is_some() {
+                    return Err(dup("--secret-id"));
+                }
+                secret_id = Some(next_val(&mut i, "--secret-id")?);
+            }
+            "--passphrase-file" => {
+                if let Some((_, prev_flag)) = &passphrase_file {
+                    return Err(if *prev_flag == "--passphrase-file" {
+                        dup("--passphrase-file")
+                    } else {
+                        probe_err_out(
+                            json,
+                            ERR_CLI_DUPLICATE_OPTION,
+                            "`--passphrase-file` and `--vault-passphrase-file` are synonyms and cannot both be specified for `fss observer probe`",
+                            ExitIdentity::DUPLICATE_OPTION,
+                        )
+                    });
+                }
+                passphrase_file = Some((
+                    PathBuf::from(next_val(&mut i, "--passphrase-file")?),
+                    "--passphrase-file",
+                ));
+            }
+            "--vault-passphrase-file" => {
+                if let Some((_, prev_flag)) = &passphrase_file {
+                    return Err(if *prev_flag == "--vault-passphrase-file" {
+                        dup("--vault-passphrase-file")
+                    } else {
+                        probe_err_out(
+                            json,
+                            ERR_CLI_DUPLICATE_OPTION,
+                            "`--passphrase-file` and `--vault-passphrase-file` are synonyms and cannot both be specified for `fss observer probe`",
+                            ExitIdentity::DUPLICATE_OPTION,
+                        )
+                    });
+                }
+                passphrase_file = Some((
+                    PathBuf::from(next_val(&mut i, "--vault-passphrase-file")?),
+                    "--vault-passphrase-file",
+                ));
+            }
+            "--ca-pem" => {
+                if ca_pem.is_some() {
+                    return Err(dup("--ca-pem"));
+                }
+                ca_pem = Some(PathBuf::from(next_val(&mut i, "--ca-pem")?));
+            }
+            "--pin-spki" => {
+                if pin_spki.is_some() {
+                    return Err(dup("--pin-spki"));
+                }
+                pin_spki = Some(next_val(&mut i, "--pin-spki")?);
+            }
+            "--timeout-ms" => {
+                if timeout_ms.is_some() {
+                    return Err(dup("--timeout-ms"));
+                }
+                let raw_ms = next_val(&mut i, "--timeout-ms")?;
+                let parsed = parse_probe_timeout_ms(&raw_ms).map_err(|reason| {
+                    probe_err_out(
+                        json,
+                        ERR_CLI_MALFORMED_VALUE,
+                        reason,
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?;
+                timeout_ms = Some(parsed);
+            }
+            "--principal" => {
+                if principal.is_some() {
+                    return Err(dup("--principal"));
+                }
+                principal = Some(next_val(&mut i, "--principal")?);
+            }
+            "--allow-live-probe" => {
+                set_probe_bool_flag(&mut allow_live_probe, "--allow-live-probe", inline, json)?;
+            }
+            "--allow-unpinned-lab-alias" => {
+                set_probe_bool_flag(
+                    &mut allow_unpinned_lab_alias,
+                    "--allow-unpinned-lab-alias",
+                    inline,
+                    json,
+                )?;
+            }
+            "--allow-insecure-loopback-sidecar" => {
+                set_probe_bool_flag(
+                    &mut allow_insecure_loopback_sidecar,
+                    "--allow-insecure-loopback-sidecar",
+                    inline,
+                    json,
+                )?;
+            }
+            "--lan-no-auth" => {
+                set_probe_bool_flag(&mut lan_no_auth, "--lan-no-auth", inline, json)?;
+            }
+            "--json" => {
+                set_probe_bool_flag(&mut seen_json, "--json", inline, json)?;
+            }
+            other => {
+                return Err(probe_err_out(
+                    json,
+                    ERR_CLI_UNKNOWN_OPTION,
+                    &format!(
+                        "unknown option `{}` for `{LABEL}`",
+                        redact_unknown_option(other)
+                    ),
+                    ExitIdentity::UNKNOWN_OPTION,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    let Some(root) = root else {
+        return Err(probe_err_out(
+            json,
+            ERR_CLI_MISSING_VALUE,
+            "`fss observer probe` requires `--root <dir>`",
+            ExitIdentity::MISSING_VALUE,
+        ));
+    };
+    let Some(provider) = provider else {
+        return Err(probe_err_out(
+            json,
+            ERR_CLI_MISSING_VALUE,
+            "`fss observer probe` requires `--provider <id>`",
+            ExitIdentity::MISSING_VALUE,
+        ));
+    };
+
+    Ok(ObserverProbeOpts {
+        root,
+        provider,
+        base_url,
+        model,
+        secret_id,
+        passphrase_file: passphrase_file.map(|(p, _)| p),
+        ca_pem,
+        pin_spki,
+        timeout_ms,
+        principal: principal.unwrap_or_else(|| "principal:local-operator".to_owned()),
+        allow_live_probe,
+        allow_unpinned_lab_alias,
+        allow_insecure_loopback_sidecar,
+        lan_no_auth,
+        json: seen_json,
+    })
+}
+
+fn observer_help_text() -> &'static str {
+    "fss observer — Semantic observer key management and capability probing (zero argv secrets)\n\n\
+     USAGE:\n  \
+       fss observer key <import|rotate|revoke> [OPTIONS]\n  \
+       fss observer probe --root <dir> --provider <id> [OPTIONS]\n\n\
+     VERBS:\n  \
+       key     Import, rotate, or revoke scope-bound SemanticObserver API keys via 0600 files\n  \
+       probe   Validate observer endpoint/TLS/vault posture offline, or run a synthetic live probe\n\n\
+     Run `fss observer <verb> --help` for full option documentation.\n"
+}
+
+fn observer_probe_help_text() -> &'static str {
+    "fss observer probe — Offline dry-run validation and synthetic geometric capability probe (never sends live camera frames)\n\n\
+     USAGE:\n  \
+       fss observer probe --root <dir> --provider <id> [--base-url <url>] [--model <id>] [--secret-id <id>] [--passphrase-file <0600>] [--principal <principal-id>] [--ca-pem <path>] [--pin-spki <sha256-hex>] [--timeout-ms <ms>] [--allow-live-probe] [--allow-unpinned-lab-alias] [--allow-insecure-loopback-sidecar] [--lan-no-auth] [--json]\n\n\
+     PROVIDERS:\n  \
+       respan, respan-span02           Default https://gateway.respan.ai/api/v1/systemone (model: span-02, respan.systemone.v1)\n  \
+       respan-jev                      Default https://gateway.respan.ai/api/v1/systemone (model: jev [unversioned alias], respan.systemone.v1)\n  \
+       lan, lan-systemone              Owner-hosted ON-LAN sidecar; requires --base-url (lan.systemone.v1)\n  \
+       openai, anthropic, gemini       ExternalCloudApi presets (offline validation; live probe returns ERR-OBSERVER-CAPABILITY-001)\n  \
+       <custom-id>                     ExternalCloudApi fail-closed SSRF policy; requires --base-url\n\n\
+     OPTIONS:\n  \
+       --root <dir>                        Existing deployment root directory (vault at <root>/vault)\n  \
+       --provider <id>                     Lowercase provider ID matching [a-z0-9][a-z0-9._-]* (1..=64)\n  \
+       --base-url <url>                    Override/supply endpoint URL (secret-free; https or loopback http)\n  \
+       --model <id>                        Pinned model ID (unpinned aliases require --allow-unpinned-lab-alias)\n  \
+       --secret-id <id>                    Optional canonical SecretId (default secret:observer:<provider>)\n  \
+       --passphrase-file <0600>            Owner-only 0600 regular file supplying vault passphrase\n  \
+       --vault-passphrase-file <0600>      Explicit synonym for --passphrase-file (mutually exclusive)\n  \
+       --ca-pem <path>                     Regular non-symlink PEM root CA bundle (<= 256 KiB)\n  \
+       --pin-spki <sha256-hex>             Non-zero 64-hex leaf SPKI SHA-256 pin (optional sha256: prefix)\n  \
+       --timeout-ms <ms>                   HTTP timeout in milliseconds (1..=120000)\n  \
+       --principal <id>                    Audit principal identity (default principal:local-operator)\n  \
+       --allow-live-probe                  Execute live synthetic probe (default: offline dry-run, 0 packets)\n  \
+       --allow-unpinned-lab-alias          Permit mutable lab model aliases (e.g. latest, *-preview)\n  \
+       --allow-insecure-loopback-sidecar   Permit plaintext http:// strictly on 127.0.0.1 or [::1] for LAN\n  \
+       --lan-no-auth                       Skip bearer auth for OwnerHostedLanSidecar (forbidden on cloud)\n  \
+       --json                              Emit deterministic machine-readable JSON output\n  \
+       --help, -h                          Print this usage summary and exit 0\n"
 }
 
 fn observer_key_help_text() -> &'static str {
@@ -785,11 +2647,11 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use fss_core::json_input::{Value, parse as parse_json};
-    use fss_vault::{CAP_SECRET_READ_001, LocalEncryptedVault, SecretBytes, SecretStore};
+    use fss_vault::SecretBytes;
 
     use super::*;
     use crate::fss_cmd::{execute_live_fss_with_exit, parse_fss_args};
-    use crate::vault_cmd::{build_secret_cx, execute_vault_command};
+    use crate::vault_cmd::execute_vault_command;
 
     const CANARY_V1: &str = "TEST-CANARY-OBSERVER-KEY-1111";
     const CANARY_V2: &str = "TEST-CANARY-OBSERVER-KEY-2222";
@@ -1669,5 +3531,972 @@ mod tests {
             parsed_json,
             Ok(crate::unified::UnifiedParseOutcome::Command(ref cmd)) if cmd.is_json()
         ));
+    }
+
+    const CANARY_PROBE: &str = "CANARY-PROBE-9911";
+
+    fn make_tokens(xs: &[&str]) -> Vec<ArgToken> {
+        xs.iter()
+            .enumerate()
+            .map(|(index, raw)| ArgToken {
+                raw: (*raw).to_owned(),
+                index,
+            })
+            .collect()
+    }
+
+    fn run_probe(args: &[&str]) -> (String, ExitIdentity) {
+        let control = crate::RequestControl::uncancelled();
+        execute_observer_command("probe", &make_tokens(args), &control)
+    }
+
+    fn read_http1_request(
+        stream: &mut std::net::TcpStream,
+    ) -> Result<(String, String), Box<dyn std::error::Error>> {
+        use std::io::Read as _;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut header_end: Option<usize> = None;
+        let mut content_len: usize = 0;
+
+        loop {
+            if let Some(end) = header_end
+                && buf.len() >= end.saturating_add(content_len)
+            {
+                break;
+            }
+            if buf.len() > 128 * 1024 {
+                return Err("mock server request exceeded 128 KiB".into());
+            }
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                let head_str = std::str::from_utf8(&buf[..pos])?;
+                for line in head_str.split("\r\n").skip(1) {
+                    if let Some((name, val)) = line.split_once(':')
+                        && name.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = val.trim().parse::<usize>()?;
+                    }
+                }
+                header_end = Some(end);
+            }
+        }
+        let end = header_end.ok_or("incomplete HTTP/1.1 request headers")?;
+        let head = std::str::from_utf8(&buf[..end])?.to_owned();
+        let body_slice = buf
+            .get(end..end.saturating_add(content_len))
+            .ok_or("truncated HTTP/1.1 request body")?;
+        let body = std::str::from_utf8(body_slice)?.to_owned();
+        Ok((head, body))
+    }
+
+    #[test]
+    fn probe_offline_dry_run_respan_json_and_text_zero_io()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("probe-dry-respan")?;
+        let root = tmp.path().join("deploy");
+        fs::create_dir_all(&root)?;
+        let root_s = root.to_str().ok_or("utf-8 root")?;
+
+        let (out, exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--model",
+            "span-02-2026-12",
+            "--json",
+        ]);
+        assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
+        let doc = parse_json(&out)?;
+        let obj = doc.object().ok_or("probe json object")?;
+        assert_eq!(
+            obj.get("schema").and_then(Value::text),
+            Some(OBSERVER_PROBE_CLI_RESPONSE_SCHEMA)
+        );
+        assert_eq!(obj.get("action").and_then(Value::text), Some("probe"));
+        assert_eq!(
+            obj.get("status").and_then(Value::text),
+            Some("dry_run_valid")
+        );
+        assert_eq!(obj.get("provider").and_then(Value::text), Some("respan"));
+        assert_eq!(
+            obj.get("driver_id").and_then(Value::text),
+            Some(SYSTEMONE_RESPAN_DRIVER_ID)
+        );
+        assert_eq!(
+            obj.get("tier").and_then(Value::text),
+            Some("external_cloud_api")
+        );
+        assert_eq!(
+            obj.get("is_respan_gateway").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("endpoint_scope").and_then(Value::text),
+            Some("https://gateway.respan.ai:443/api/v1/systemone")
+        );
+        assert_eq!(
+            obj.get("requested_model").and_then(Value::text),
+            Some("span-02-2026-12")
+        );
+        assert_eq!(obj.get("resolved_model"), Some(&Value::Null));
+        assert_eq!(obj.get("live_probed").and_then(Value::boolean), Some(false));
+        assert_eq!(
+            obj.get("synthetic_frame_only").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("direct_only_egress").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("privacy_opt_out_enabled").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("vault_present").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(
+            obj.get("vault_checked").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(
+            obj.get("unpinned_model_alias").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(
+            obj.get("unversioned_family_alias").and_then(Value::boolean),
+            Some(false)
+        );
+        assert!(
+            !root.join("vault").exists(),
+            "dry-run probe must not create <root>/vault"
+        );
+
+        // Human-readable mode.
+        let (text_out, text_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan-jev",
+            "--timeout-ms",
+            "5000",
+        ]);
+        assert_eq!(text_exit, ExitIdentity::SUCCESS, "{text_out}");
+        assert!(text_out.contains("status=dry_run_valid"));
+        assert!(text_out.contains("live_probed=false"));
+        assert!(text_out.contains("synthetic_frame_only=true"));
+        assert!(text_out.contains("requested_model=jev"));
+        assert!(text_out.contains("supports_images=true"));
+        assert!(text_out.contains("warning: model `jev`"));
+
+        // Verify `--help` / `-h` on both `observer` and `observer probe`.
+        let control = crate::RequestControl::uncancelled();
+        let (obs_help, obs_help_exit) = execute_observer_command("--help", &[], &control);
+        assert_eq!(obs_help_exit, ExitIdentity::SUCCESS);
+        assert!(obs_help.contains("probe"));
+        assert!(obs_help.contains("key"));
+
+        let (probe_help, probe_help_exit) = run_probe(&["--help"]);
+        assert_eq!(probe_help_exit, ExitIdentity::SUCCESS);
+        assert!(probe_help.contains("--allow-live-probe"));
+        assert!(probe_help.contains("--pin-spki"));
+        Ok(())
+    }
+
+    #[test]
+    fn probe_rejects_inline_secret_flags_and_url_secrets_before_io_with_zero_echo()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let missing_root = "/nonexistent-fss-probe-root-never-touched";
+        let api_eq = format!("--api-key={CANARY_PROBE}");
+        let apikey_eq = format!("--apikey={CANARY_PROBE}");
+        let key_eq = format!("--key={CANARY_PROBE}");
+        let tok_eq = format!("--token={CANARY_PROBE}");
+        let sec_eq = format!("--secret={CANARY_PROBE}");
+        let pw_eq = format!("--password={CANARY_PROBE}");
+        let pp_eq = format!("--passphrase={CANARY_PROBE}");
+        let short_k = format!("-k{CANARY_PROBE}");
+        let short_t = format!("-t{CANARY_PROBE}");
+        let short_p = format!("-p{CANARY_PROBE}");
+        let short_s = format!("-s{CANARY_PROBE}");
+
+        let flag_cases: &[&[&str]] = &[
+            &["--root", missing_root, "--provider", "respan", &api_eq],
+            &["--root", missing_root, "--provider", "respan", &apikey_eq],
+            &["--root", missing_root, "--provider", "respan", &key_eq],
+            &["--root", missing_root, "--provider", "respan", &tok_eq],
+            &["--root", missing_root, "--provider", "respan", &sec_eq],
+            &["--root", missing_root, "--provider", "respan", &pw_eq],
+            &["--root", missing_root, "--provider", "respan", &pp_eq],
+            &["--root", missing_root, "--provider", "respan", &short_k],
+            &["--root", missing_root, "--provider", "respan", &short_t],
+            &["--root", missing_root, "--provider", "respan", &short_p],
+            &["--root", missing_root, "--provider", "respan", &short_s],
+            &["--api-key", CANARY_PROBE],
+            &["-k", CANARY_PROBE],
+        ];
+        for &base in flag_cases {
+            for with_json in [false, true] {
+                let mut argv = base.to_vec();
+                if with_json {
+                    argv.push("--json");
+                }
+                let (out, exit) = run_probe(&argv);
+                assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{argv:?}: {out}");
+                assert!(out.contains(ERR_SECRET_INVALID_INPUT_001), "{out}");
+                assert!(
+                    !out.contains(CANARY_PROBE),
+                    "leaked canary in inline flag error: {out}"
+                );
+            }
+        }
+
+        let url_key = format!("https://gateway.respan.ai/api/v1/systemone?key={CANARY_PROBE}");
+        let url_api_key =
+            format!("https://gateway.respan.ai/api/v1/systemone?api_key={CANARY_PROBE}");
+        let url_userinfo =
+            format!("https://user:{CANARY_PROBE}@gateway.respan.ai/api/v1/systemone");
+        let url_frag = format!("https://gateway.respan.ai/api/v1/systemone#{CANARY_PROBE}");
+
+        for bad_url in [&url_key, &url_api_key, &url_userinfo, &url_frag] {
+            for with_json in [false, true] {
+                let mut argv = vec![
+                    "--root",
+                    missing_root,
+                    "--provider",
+                    "respan",
+                    "--base-url",
+                    bad_url.as_str(),
+                ];
+                if with_json {
+                    argv.push("--json");
+                }
+                let (out, exit) = run_probe(&argv);
+                assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{out}");
+                assert!(
+                    !out.contains(CANARY_PROBE),
+                    "leaked canary in endpoint error: {out}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn probe_enforces_lan_plaintext_tls_pinning_and_auth_policies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("probe-lan-policy")?;
+        let root = tmp.path().join("deploy");
+        fs::create_dir_all(&root)?;
+        let root_s = root.to_str().ok_or("utf-8 root")?;
+
+        // 1. Plaintext non-loopback LAN refused even with `--allow-insecure-loopback-sidecar`.
+        let (pt_out, pt_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--base-url",
+            "http://192.168.1.50:8000/v1/systemone",
+            "--allow-insecure-loopback-sidecar",
+            "--json",
+        ]);
+        assert_eq!(pt_exit, ExitIdentity::MALFORMED_VALUE, "{pt_out}");
+        assert!(pt_out.contains(ERR_OBSERVER_EGRESS_DENIED_001), "{pt_out}");
+
+        // 2. Plaintext loopback LAN refused WITHOUT `--allow-insecure-loopback-sidecar`.
+        let (lb_out, lb_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--base-url",
+            "http://127.0.0.1:8000/v1/systemone",
+            "--json",
+        ]);
+        assert_eq!(lb_exit, ExitIdentity::MALFORMED_VALUE, "{lb_out}");
+        assert!(lb_out.contains(ERR_OBSERVER_EGRESS_DENIED_001), "{lb_out}");
+
+        // 3. Non-loopback TLS LAN WITHOUT `--ca-pem` or `--pin-spki` refused fail-closed.
+        let (nopin_out, nopin_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--base-url",
+            "https://192.168.1.50:8000/v1/systemone",
+            "--json",
+        ]);
+        assert_eq!(nopin_exit, ExitIdentity::MALFORMED_VALUE, "{nopin_out}");
+        assert!(
+            nopin_out.contains(ERR_OBSERVER_EGRESS_DENIED_001),
+            "{nopin_out}"
+        );
+
+        // 4. Non-loopback TLS LAN WITH `--pin-spki sha256:<64hex>` (and bare 64-hex) accepted.
+        let pin_hex = "ab".repeat(32);
+        let pin_prefixed = format!("sha256:{pin_hex}");
+        for pin_arg in [pin_prefixed.as_str(), pin_hex.as_str()] {
+            let (ok_out, ok_exit) = run_probe(&[
+                "--root",
+                root_s,
+                "--provider",
+                "lan",
+                "--base-url",
+                "https://192.168.1.50:8000/v1/systemone",
+                "--pin-spki",
+                pin_arg,
+                "--json",
+            ]);
+            assert_eq!(ok_exit, ExitIdentity::SUCCESS, "{ok_out}");
+            let doc = parse_json(&ok_out)?;
+            let obj = doc.object().ok_or("lan pin json")?;
+            assert_eq!(
+                obj.get("tls_trust_source").and_then(Value::text),
+                Some("pin_spki")
+            );
+            assert!(
+                obj.get("tls_trust_policy_digest")
+                    .and_then(Value::text)
+                    .is_some_and(|d| d.starts_with("sha256:"))
+            );
+            assert_eq!(
+                obj.get("privacy_opt_out_enabled").and_then(Value::boolean),
+                Some(false)
+            );
+        }
+
+        // All-zero SPKI pin refused.
+        let zero_pin = format!("sha256:{}", "00".repeat(32));
+        let (zp_out, zp_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--base-url",
+            "https://192.168.1.50:8000/v1/systemone",
+            "--pin-spki",
+            &zero_pin,
+            "--json",
+        ]);
+        assert_eq!(zp_exit, ExitIdentity::MALFORMED_VALUE, "{zp_out}");
+
+        // Symlink `--ca-pem` refused.
+        let real_pem = tmp.path().join("real.pem");
+        fs::write(&real_pem, b"not-a-cert")?;
+        let sym_pem = tmp.path().join("link.pem");
+        symlink(&real_pem, &sym_pem)?;
+        let sym_s = sym_pem.to_str().ok_or("utf-8 sym")?;
+        let (sp_out, sp_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--base-url",
+            "https://192.168.1.50:8000/v1/systemone",
+            "--ca-pem",
+            sym_s,
+            "--json",
+        ]);
+        assert_eq!(sp_exit, ExitIdentity::MALFORMED_VALUE, "{sp_out}");
+        assert!(sp_out.contains(ERR_NOTIFY_TLS_CERT_001), "{sp_out}");
+
+        // 5. `--lan-no-auth` on ExternalCloudApi (`respan`) refused fail-closed.
+        let (cloud_out, cloud_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--lan-no-auth",
+            "--json",
+        ]);
+        assert_eq!(cloud_exit, ExitIdentity::MALFORMED_VALUE, "{cloud_out}");
+        assert!(
+            cloud_out.contains(ERR_OBSERVER_EGRESS_DENIED_001),
+            "{cloud_out}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn probe_enforces_unpinned_model_alias_and_flag_hygiene()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("probe-alias")?;
+        let root = tmp.path().join("deploy");
+        fs::create_dir_all(&root)?;
+        let root_s = root.to_str().ok_or("utf-8 root")?;
+
+        // `--model latest` refused without `--allow-unpinned-lab-alias`.
+        let (ref_out, ref_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--model",
+            "latest",
+            "--json",
+        ]);
+        assert_eq!(ref_exit, ExitIdentity::MALFORMED_VALUE, "{ref_out}");
+        assert!(ref_out.contains(ERR_NET_STALE_GENERATION_001), "{ref_out}");
+
+        // Accepted with `--allow-unpinned-lab-alias`.
+        let (ok_out, ok_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--model",
+            "latest",
+            "--allow-unpinned-lab-alias",
+            "--json",
+        ]);
+        assert_eq!(ok_exit, ExitIdentity::SUCCESS, "{ok_out}");
+        let doc = parse_json(&ok_out)?;
+        let obj = doc.object().ok_or("alias json")?;
+        assert_eq!(
+            obj.get("unpinned_model_alias").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("allow_unpinned_lab_alias").and_then(Value::boolean),
+            Some(true)
+        );
+
+        // Invalid `--timeout-ms` rejected.
+        for bad_ms in ["0", "120001", "abc", "+500"] {
+            let (out, exit) = run_probe(&[
+                "--root",
+                root_s,
+                "--provider",
+                "respan",
+                "--timeout-ms",
+                bad_ms,
+                "--json",
+            ]);
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{bad_ms}: {out}");
+        }
+
+        // Duplicate flags, unknown flags, unexpected positionals, boolean inline values rejected.
+        let (_, dup_exit) = run_probe(&[
+            "--root", root_s, "--provider", "respan", "--provider", "respan",
+        ]);
+        assert_eq!(dup_exit, ExitIdentity::DUPLICATE_OPTION);
+
+        let (_, unk_exit) = run_probe(&["--root", root_s, "--provider", "respan", "--bogus"]);
+        assert_eq!(unk_exit, ExitIdentity::UNKNOWN_OPTION);
+
+        let (_, pos_exit) = run_probe(&["--root", root_s, "--provider", "respan", "extra"]);
+        assert_eq!(pos_exit, ExitIdentity::UNEXPECTED_POSITIONAL);
+
+        let (_, bool_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--allow-live-probe=true",
+        ]);
+        assert_eq!(bool_exit, ExitIdentity::MALFORMED_VALUE);
+
+        // `has_standalone_json` accurately skips values of all new value-taking probe flags.
+        assert!(!has_standalone_json(&make_tokens(&[
+            "observer",
+            "probe",
+            "--root",
+            "/tmp/x",
+            "--provider",
+            "respan",
+            "--base-url",
+            "--json",
+        ])));
+        assert!(has_standalone_json(&make_tokens(&[
+            "observer",
+            "probe",
+            "--root",
+            "/tmp/x",
+            "--provider",
+            "respan",
+            "--base-url",
+            "--json",
+            "--json",
+        ])));
+        for flag in [
+            "--base-url",
+            "--model",
+            "--ca-pem",
+            "--pin-spki",
+            "--timeout-ms",
+        ] {
+            assert!(
+                !has_standalone_json(&make_tokens(&[flag, "--json"])),
+                "expected false for `{flag} --json`"
+            );
+            assert!(
+                has_standalone_json(&make_tokens(&[flag, "--json", "--json"])),
+                "expected true for `{flag} --json --json`"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn probe_vault_readiness_and_non_systemone_live_refusal_zero_leak()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("probe-vault")?;
+        let root = tmp.path().join("deploy");
+        fs::create_dir_all(&root)?;
+        let pass_file = tmp.path().join("vault.pass");
+        let key_file = tmp.path().join("openai.key");
+        write_mode_file(&pass_file, CANARY_PASS.as_bytes(), 0o600)?;
+        write_mode_file(&key_file, CANARY_PROBE.as_bytes(), 0o600)?;
+
+        let root_s = root.to_str().ok_or("utf-8 root")?;
+        let pass_s = pass_file.to_str().ok_or("utf-8 pass")?;
+        let key_s = key_file.to_str().ok_or("utf-8 key")?;
+
+        let (imp_out, imp_exit, _) = run_cli(&[
+            "observer",
+            "key",
+            "import",
+            "--root",
+            root_s,
+            "--provider",
+            "openai",
+            "--endpoint",
+            "https://api.openai.com/v1/chat/completions",
+            "--secret-file",
+            key_s,
+            "--passphrase-file",
+            pass_s,
+            "--json",
+        ])?;
+        assert_eq!(imp_exit, ExitIdentity::SUCCESS, "{imp_out}");
+
+        // Offline dry-run with passphrase verifies active handle metadata without echoing secrets.
+        let (dry_out, dry_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "openai",
+            "--passphrase-file",
+            pass_s,
+            "--json",
+        ]);
+        assert_eq!(dry_exit, ExitIdentity::SUCCESS, "{dry_out}");
+        assert!(!dry_out.contains(CANARY_PROBE));
+        assert_no_canaries(&dry_out, "openai dry-run");
+        let dry_doc = parse_json(&dry_out)?;
+        let dry_obj = dry_doc.object().ok_or("openai dry json")?;
+        assert_eq!(
+            dry_obj.get("vault_present").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            dry_obj.get("vault_checked").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            dry_obj.get("secret_status").and_then(Value::text),
+            Some("active")
+        );
+        assert_eq!(
+            dry_obj.get("live_probed").and_then(Value::boolean),
+            Some(false)
+        );
+
+        // Live probe on non-SystemOne cloud returns structured ERR-OBSERVER-CAPABILITY-001.
+        let (live_out, live_exit) = run_probe(&[
+            "--root",
+            root_s,
+            "--provider",
+            "openai",
+            "--passphrase-file",
+            pass_s,
+            "--allow-live-probe",
+            "--json",
+        ]);
+        assert_eq!(live_exit, ExitIdentity::RUNTIME_FAILURE, "{live_out}");
+        assert!(live_out.contains(ERR_OBSERVER_CAPABILITY_001), "{live_out}");
+        assert!(!live_out.contains(CANARY_PROBE));
+        assert_no_canaries(&live_out, "openai live refusal");
+        Ok(())
+    }
+
+    #[test]
+    fn probe_live_loopback_lan_no_auth_and_vault_bearer_zero_respan_header()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+
+        let synth = fss_reference::observer_net::systemone::build_synthetic_probe_frame_280x280()?;
+        assert_eq!(synth.width(), 280);
+        assert_eq!(synth.height(), 280);
+
+        let tmp = TempDirGuard::new("probe-live-lan")?;
+        let root = tmp.path().join("deploy");
+        fs::create_dir_all(&root)?;
+        let root_s = root.to_str().ok_or("utf-8 root")?;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let base_url = format!("http://127.0.0.1:{}/v1/systemone", addr.port());
+
+        // Case 1: unauthenticated `--lan-no-auth` loopback live probe.
+        let (out, exit, captured_head, captured_body) = std::thread::scope(
+            |scope| -> Result<(String, ExitIdentity, String, String), Box<dyn std::error::Error>> {
+                let server = scope.spawn(
+                    || -> Result<(String, String), String> {
+                        let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+                        let (head, body) =
+                            read_http1_request(&mut stream).map_err(|e| e.to_string())?;
+                        let resp_body = r#"{"model":"span-02-local-2026-12","answers":{"q_probe_noul":{"type":"noul","yes":0.9,"no":0.1}},"usage":{"input_tokens":12,"output_tokens":0,"reasoning_tokens":0,"latency_ms":4}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        stream
+                            .write_all(resp.as_bytes())
+                            .map_err(|e| e.to_string())?;
+                        stream.flush().map_err(|e| e.to_string())?;
+                        Ok((head, body))
+                    },
+                );
+
+                let (out, exit) = run_probe(&[
+                    "--root",
+                    root_s,
+                    "--provider",
+                    "lan",
+                    "--base-url",
+                    &base_url,
+                    "--lan-no-auth",
+                    "--allow-insecure-loopback-sidecar",
+                    "--allow-live-probe",
+                    "--timeout-ms",
+                    "5000",
+                    "--json",
+                ]);
+                let (head, body) = server
+                    .join()
+                    .map_err(|_| "mock loopback server thread panicked")?
+                    .map_err(io::Error::other)?;
+                Ok((out, exit, head, body))
+            },
+        )?;
+
+        assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
+        assert!(
+            captured_head.starts_with("POST /v1/systemone HTTP/1.1\r\n"),
+            "unexpected request line: {captured_head}"
+        );
+        let head_lower = captured_head.to_ascii_lowercase();
+        assert!(
+            !head_lower.contains("x-data-respan-params"),
+            "LAN probe must NEVER send X-Data-Respan-Params header: {captured_head}"
+        );
+        assert!(
+            !head_lower.contains("\r\nauthorization:"),
+            "--lan-no-auth probe must not send Authorization header: {captured_head}"
+        );
+        assert!(
+            !captured_body.contains("respan_params"),
+            "LAN probe must NEVER send respan_params in body: {captured_body}"
+        );
+
+        let doc = parse_json(&out)?;
+        let obj = doc.object().ok_or("live probe json")?;
+        assert_eq!(
+            obj.get("schema").and_then(Value::text),
+            Some(OBSERVER_PROBE_CLI_RESPONSE_SCHEMA)
+        );
+        assert_eq!(obj.get("status").and_then(Value::text), Some("probed"));
+        assert_eq!(
+            obj.get("driver_id").and_then(Value::text),
+            Some(SYSTEMONE_LAN_DRIVER_ID)
+        );
+        assert_eq!(obj.get("live_probed").and_then(Value::boolean), Some(true));
+        assert_eq!(
+            obj.get("synthetic_frame_only").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            obj.get("resolved_model").and_then(Value::text),
+            Some("span-02-local-2026-12")
+        );
+        assert_eq!(
+            obj.get("privacy_opt_out_enabled").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(
+            obj.get("key_quarantined").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(obj.get("respan_log_id"), Some(&Value::Null));
+        let observed = obj
+            .get("observed")
+            .and_then(Value::object)
+            .ok_or("observed object")?;
+        assert_eq!(
+            observed
+                .get("supports_reasoning_budget")
+                .and_then(Value::boolean),
+            Some(true)
+        );
+
+        // Case 2: vault-leased bearer token loopback live probe (verifies Authorization header
+        // and zero canary leakage in CLI output).
+        let pass_file = tmp.path().join("vault.pass");
+        let key_file = tmp.path().join("lan.key");
+        write_mode_file(&pass_file, CANARY_PASS.as_bytes(), 0o600)?;
+        write_mode_file(&key_file, CANARY_PROBE.as_bytes(), 0o600)?;
+        let pass_s = pass_file.to_str().ok_or("utf-8 pass")?;
+        let key_s = key_file.to_str().ok_or("utf-8 key")?;
+
+        let (imp_out, imp_exit, _) = run_cli(&[
+            "observer",
+            "key",
+            "import",
+            "--root",
+            root_s,
+            "--provider",
+            "lan",
+            "--endpoint",
+            &base_url,
+            "--secret-file",
+            key_s,
+            "--passphrase-file",
+            pass_s,
+            "--json",
+        ])?;
+        assert_eq!(imp_exit, ExitIdentity::SUCCESS, "{imp_out}");
+
+        let (out2, exit2, head2, body2) = std::thread::scope(
+            |scope| -> Result<(String, ExitIdentity, String, String), Box<dyn std::error::Error>> {
+                let server = scope.spawn(|| -> Result<(String, String), String> {
+                    let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+                    let (head, body) =
+                        read_http1_request(&mut stream).map_err(|e| e.to_string())?;
+                    let resp_body = r#"{"model":"span-02-local-2026-12","answers":{"q_probe_noul":{"type":"noul","yes":0.9,"no":0.1}},"usage":{"input_tokens":12,"output_tokens":0,"reasoning_tokens":0,"latency_ms":4}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    stream
+                        .write_all(resp.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                    stream.flush().map_err(|e| e.to_string())?;
+                    Ok((head, body))
+                });
+
+                let (out, exit) = run_probe(&[
+                    "--root",
+                    root_s,
+                    "--provider",
+                    "lan",
+                    "--base-url",
+                    &base_url,
+                    "--passphrase-file",
+                    pass_s,
+                    "--allow-insecure-loopback-sidecar",
+                    "--allow-live-probe",
+                    "--timeout-ms",
+                    "5000",
+                    "--json",
+                ]);
+                let (head, body) = server
+                    .join()
+                    .map_err(|_| "mock loopback server thread panicked")?
+                    .map_err(io::Error::other)?;
+                Ok((out, exit, head, body))
+            },
+        )?;
+
+        assert_eq!(exit2, ExitIdentity::SUCCESS, "{out2}");
+        assert!(!out2.contains(CANARY_PROBE), "leaked bearer canary: {out2}");
+        assert_no_canaries(&out2, "live lan bearer");
+        assert!(
+            head2.contains(&format!("Authorization: Bearer {CANARY_PROBE}\r\n")),
+            "expected Bearer header on wire"
+        );
+        assert!(!head2.to_ascii_lowercase().contains("x-data-respan-params"));
+        assert!(!body2.contains("respan_params"));
+        Ok(())
+    }
+
+    #[test]
+    fn pass7_bundled_short_normalized_long_secret_flags_help_ordering_and_verb_scoped_flags() {
+        const CANARY_P7: &str = "CANARY_SECRET_999";
+        let control = crate::RequestControl::uncancelled();
+
+        // [#19] Bundled short secret flags and normalized long secret flags rejected with zero echo.
+        for bad_args in [
+            vec!["-vkCANARY_SECRET_999"],
+            vec!["-vkFOOBAR_999"],
+            vec!["-vKFOOBAR_999"],
+            vec!["-vt=CANARY_SECRET_999"],
+            vec!["-vpFOOBAR_999"],
+            vec!["-vsFOOBAR_999"],
+            vec!["--x-api-key=CANARY_SECRET_999"],
+            vec!["--x_api_key=CANARY_SECRET_999"],
+            vec!["--x-goog-api-key=CANARY_SECRET_999"],
+            vec!["--respan-api-key", CANARY_P7],
+            vec!["--openai-api-key", CANARY_P7],
+            vec!["--anthropic-api-key=CANARY_SECRET_999"],
+            vec!["--access-token=CANARY_SECRET_999"],
+            vec!["--refresh-token=CANARY_SECRET_999"],
+            vec!["--bearer-token=CANARY_SECRET_999"],
+            vec!["--secret-key=CANARY_SECRET_999"],
+            vec!["--client-secret=CANARY_SECRET_999"],
+            vec!["--passwd=CANARY_SECRET_999"],
+            vec!["--pwd=CANARY_SECRET_999"],
+            vec!["--credential=CANARY_SECRET_999"],
+            vec!["--credentials=CANARY_SECRET_999"],
+        ] {
+            let (out, exit) = run_probe(&bad_args);
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{bad_args:?}: {out}");
+            assert!(
+                out.contains(ERR_SECRET_INVALID_INPUT_001),
+                "{bad_args:?}: {out}"
+            );
+            assert!(
+                !out.contains(CANARY_P7) && !out.contains("FOOBAR_999"),
+                "leaked canary for {bad_args:?}: {out}"
+            );
+        }
+
+        // Unknown bundled single-dash flag without k/t/p/s must still redact attached payload.
+        let (unk_probe_out, unk_probe_exit) = run_probe(&["-vzFOOBAR_999"]);
+        assert_eq!(unk_probe_exit, ExitIdentity::UNKNOWN_OPTION);
+        assert!(
+            !unk_probe_out.contains("FOOBAR_999"),
+            "probe echoed unknown attached short flag: {unk_probe_out}"
+        );
+        let (unk_key_out, unk_key_exit) = execute_observer_command(
+            "key",
+            &make_tokens(&["import", "-vzFOOBAR_999"]),
+            &control,
+        );
+        assert_eq!(unk_key_exit, ExitIdentity::UNKNOWN_OPTION);
+        assert!(
+            !unk_key_out.contains("FOOBAR_999"),
+            "key echoed unknown attached short flag: {unk_key_out}"
+        );
+
+        // Legitimate observer flags must NOT falsely match forbidden secret flag names.
+        assert!(!contains_forbidden_argv_secret_flag(&make_tokens(&[
+            "--root",
+            "/tmp/deploy",
+            "--provider",
+            "respan",
+            "--secret-file",
+            "/tmp/key",
+            "--secret-id",
+            "secret:observer:respan",
+            "--passphrase-file",
+            "/tmp/pass",
+            "--vault-passphrase-file",
+            "/tmp/pass",
+            "--pin-spki",
+            "sha256:01",
+            "--help",
+            "-h",
+        ])));
+
+        // [#18] Unified parser dispatches `--api-key ... --help` so inline secret refusal runs
+        // before help rendering, renders help for benign `observer probe --help`, and ignores
+        // `--help` consumed as the value of a probe option (`--model --help`).
+        let secret_help_tokens =
+            make_tokens(&["observer", "probe", "--api-key", CANARY_P7, "--help"]);
+        let parsed_secret_help = crate::unified::parse_unified_tokens(&secret_help_tokens);
+        assert!(
+            matches!(
+                parsed_secret_help,
+                Ok(crate::unified::UnifiedParseOutcome::Command(_))
+            ),
+            "expected Command dispatch for secret + --help, got {parsed_secret_help:?}"
+        );
+        if let Ok(crate::unified::UnifiedParseOutcome::Command(cmd)) = parsed_secret_help {
+            let (out, exit) = crate::unified::execute_unified_with_control(&cmd, &control);
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{out}");
+            assert!(out.contains(ERR_SECRET_INVALID_INPUT_001), "{out}");
+            assert!(!out.contains(CANARY_P7), "leaked canary: {out}");
+        }
+
+        let benign_help =
+            crate::unified::parse_unified_tokens(&make_tokens(&["observer", "probe", "--help"]));
+        assert!(
+            matches!(benign_help, Ok(crate::unified::UnifiedParseOutcome::Help(_))),
+            "expected Help for benign observer probe --help, got {benign_help:?}"
+        );
+
+        let model_val_help = crate::unified::parse_unified_tokens(&make_tokens(&[
+            "observer",
+            "probe",
+            "--root",
+            "/r",
+            "--provider",
+            "respan",
+            "--model",
+            "--help",
+        ]));
+        assert!(
+            matches!(
+                model_val_help,
+                Ok(crate::unified::UnifiedParseOutcome::Command(_))
+            ),
+            "expected Command when --help is the value of --model, got {model_val_help:?}"
+        );
+
+        // `execute_observer_key` ignores `--help` consumed as the value of a key option, while
+        // `key revoke` does not treat `--secret-file` as value-taking.
+        let (key_val_out, key_val_exit) = execute_observer_command(
+            "key",
+            &make_tokens(&["import", "--root", "--help"]),
+            &control,
+        );
+        assert_eq!(key_val_exit, ExitIdentity::MISSING_VALUE, "{key_val_out}");
+        assert!(!has_standalone_help_for_verb(
+            "key",
+            &make_tokens(&["import", "--secret-file", "--help"])
+        ));
+        assert!(has_standalone_help_for_verb(
+            "key",
+            &make_tokens(&["revoke", "--secret-file", "--help"])
+        ));
+
+        // [#30] Cross-verb value flags do not swallow standalone `--json` or `--help`.
+        assert!(has_standalone_json_for_verb(
+            "probe",
+            &make_tokens(&["--endpoint", "--json"])
+        ));
+        assert!(has_standalone_json_for_verb(
+            "key",
+            &make_tokens(&["import", "--model", "--json"])
+        ));
+        assert!(has_standalone_json_for_verb(
+            "key",
+            &make_tokens(&["revoke", "--secret-file", "--json"])
+        ));
+        assert!(!has_standalone_json_for_verb(
+            "key",
+            &make_tokens(&["import", "--secret-file", "--json"])
+        ));
+        assert!(!has_standalone_json_for_verb(
+            "probe",
+            &make_tokens(&["--model", "--json"])
+        ));
+
+        // [#29] Probe usage line advertises `[--principal <principal-id>]`.
+        assert!(observer_probe_help_text().contains("[--principal <principal-id>]"));
     }
 }

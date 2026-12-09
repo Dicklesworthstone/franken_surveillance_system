@@ -137,7 +137,9 @@ pub mod net;
 pub mod nl_query_compiler;
 /// Production TLS 1.3 HMAC-signed webhooks, multi-channel relays (ntfy, Pushover, SMTP), and escalation policies.
 pub mod notify;
-/// Shared semantic observer traits, fail-closed SSRF DNS policy, and ON-LAN pre-egress privacy firewall (`SSO-04`).
+/// Pixel-free advisory semantic observer cognition (`SSO-11` `Span-02` anytime `WorldEnvelope` adjudicator).
+pub mod observer_cognition;
+/// Shared semantic observer traits, fail-closed SSRF DNS policy, ON-LAN pre-egress privacy firewall (`SSO-04`), and bounded HTTP/1.1 drivers (`SSO-06`).
 pub mod observer_net;
 /// Owner-scoped, read-only ONVIF Media1 negotiation into the native RTSP path.
 pub mod onvif;
