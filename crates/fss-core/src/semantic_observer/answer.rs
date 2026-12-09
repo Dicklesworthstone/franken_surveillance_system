@@ -393,9 +393,13 @@ pub struct QuantizedHeatmap2d {
     pub mask_binding_digest: ContentDigest,
     /// Whether egress letterbox coordinates were inverted back to source-sensor space.
     pub letterbox_inverted: bool,
-    /// Horizontal peak coordinate in normalized source-sensor PPM (`0..=1_000_000`).
+    /// Horizontal peak coordinate in normalized `[0, 1_000_000]` PPM matching the coordinate frame
+    /// selected by `self.letterbox_inverted` (source-sensor frame when `true`, padded egress grid
+    /// frame when `false`; `(0, 0)` with `peak_y_ppm` when `peak_mass_ppm == 0`).
     pub peak_x_ppm: u32,
-    /// Vertical peak coordinate in normalized source-sensor PPM (`0..=1_000_000`).
+    /// Vertical peak coordinate in normalized `[0, 1_000_000]` PPM matching the coordinate frame
+    /// selected by `self.letterbox_inverted` (source-sensor frame when `true`, padded egress grid
+    /// frame when `false`; `(0, 0)` with `peak_x_ppm` when `peak_mass_ppm == 0`).
     pub peak_y_ppm: u32,
     /// Peak cell mass in PPM (`0..=1_000_000`).
     pub peak_mass_ppm: u32,

@@ -503,6 +503,7 @@ pub struct Tls13Stream<S: Read + Write> {
     negotiated_alpn: Option<Vec<u8>>,
     eof_received: bool,
     fatal: bool,
+    write_fatal: bool,
     write_closed: bool,
     consecutive_post_hs: usize,
     consecutive_empty_app: usize,
@@ -721,6 +722,7 @@ impl<S: Read + Write> Tls13Stream<S> {
             negotiated_alpn,
             eof_received: false,
             fatal: false,
+            write_fatal: false,
             write_closed: false,
             consecutive_post_hs: 0,
             consecutive_empty_app: 0,
@@ -873,6 +875,7 @@ impl<S: Read + Write> Tls13Stream<S> {
             negotiated_alpn: selected_alpn.map(<[u8]>::to_vec),
             eof_received: false,
             fatal: false,
+            write_fatal: false,
             write_closed: false,
             consecutive_post_hs: 0,
             consecutive_empty_app: 0,
@@ -923,11 +926,17 @@ impl<S: Read + Write> Tls13Stream<S> {
         self.inner_flush_pending
     }
 
-    /// Returns `true` if this connection has been permanently poisoned by a fatal TLS or
-    /// non-retryable transport I/O error.
+    /// Returns `true` if this connection has been permanently poisoned by a fatal TLS/read error
+    /// or a non-retryable outbound write/flush transport error.
+    ///
+    /// A write-side transport failure observed during [`Self::flush_pending_writes`] poisons only
+    /// further outbound operations (latching `write_fatal = true` and `write_closed = true`),
+    /// so [`Self::read_application_data`] and [`Self::try_read_application_data`] can still drain
+    /// queued inbound records and a peer `close_notify` cleanly unless a read or protocol error
+    /// has latched `fatal`.
     #[must_use]
     pub const fn is_fatal(&self) -> bool {
-        self.fatal
+        self.fatal || self.write_fatal
     }
 
     fn clear_raw_recv_buf(&mut self) {
@@ -1003,11 +1012,14 @@ impl<S: Read + Write> Tls13Stream<S> {
     /// Retries [`io::ErrorKind::Interrupted`]. On `WouldBlock` or `TimedOut`, preserves the exact
     /// unflushed buffer offset (and [`Self::has_pending_flush`] when `inner.flush()` blocks after
     /// bytes were written) and returns `Err(Tls13Error::Io(err))` with `is_fatal() == false`.
-    /// On `Ok(0)` from `write`, returns [`io::ErrorKind::UnexpectedEof`] and latches `fatal = true`.
-    /// Clears and zeroizes the outbound staging buffer once all queued bytes have been written,
-    /// and clears [`Self::has_pending_flush`] only once `inner.flush()` returns `Ok(())`.
+    /// On `Ok(0)` from `write`, returns [`io::ErrorKind::UnexpectedEof`] and latches the write
+    /// side fatal (`is_fatal() == true`, `write_closed = true`) while clearing and zeroizing the
+    /// outbound staging buffer so inbound reads may still drain queued peer records and
+    /// `close_notify`. Clears and zeroizes the outbound staging buffer once all queued bytes have
+    /// been written, and clears [`Self::has_pending_flush`] only once `inner.flush()` returns
+    /// `Ok(())`.
     pub fn flush_pending_writes(&mut self) -> Result<usize, Tls13Error> {
-        if self.fatal {
+        if self.fatal || self.write_fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
             ));
@@ -1021,7 +1033,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             let remaining = self.raw_send_buf.len() - self.raw_send_pos;
             match self.inner.write(&self.raw_send_buf[self.raw_send_pos..]) {
                 Ok(0) => {
-                    self.fatal = true;
+                    self.write_fatal = true;
+                    self.write_closed = true;
+                    self.clear_raw_send_buf();
                     return Err(Tls13Error::Io(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "unexpected EOF writing staged TLS 1.3 record",
@@ -1034,6 +1048,9 @@ impl<S: Read + Write> Tls13Stream<S> {
                 }
                 Ok(_) => {
                     self.fatal = true;
+                    self.write_fatal = true;
+                    self.write_closed = true;
+                    self.clear_raw_send_buf();
                     return Err(Tls13Error::Protocol(
                         "underlying stream write returned more bytes than requested".to_owned(),
                     ));
@@ -1041,7 +1058,9 @@ impl<S: Read + Write> Tls13Stream<S> {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
                 Err(err) => {
-                    self.fatal = true;
+                    self.write_fatal = true;
+                    self.write_closed = true;
+                    self.clear_raw_send_buf();
                     return Err(Tls13Error::Io(err));
                 }
             }
@@ -1056,7 +1075,9 @@ impl<S: Read + Write> Tls13Stream<S> {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
                 Err(err) => {
-                    self.fatal = true;
+                    self.write_fatal = true;
+                    self.write_closed = true;
+                    self.clear_raw_send_buf();
                     return Err(Tls13Error::Io(err));
                 }
             }
@@ -1078,7 +1099,7 @@ impl<S: Read + Write> Tls13Stream<S> {
     /// [`Self::flush_pending_writes`] until [`Self::pending_write_bytes`] returns `0` and
     /// [`Self::has_pending_flush`] returns `false`.
     pub fn try_write_application_data(&mut self, plaintext: &[u8]) -> Result<usize, Tls13Error> {
-        if self.fatal {
+        if self.fatal || self.write_fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
             ));
@@ -1114,7 +1135,7 @@ impl<S: Read + Write> Tls13Stream<S> {
     /// `KeyUpdate(0)` reply staged during [`Self::try_read_application_data`]) is flushed first to
     /// preserve exact sequence order.
     pub fn write_application_data(&mut self, data: &[u8]) -> Result<(), Tls13Error> {
-        if self.fatal {
+        if self.fatal || self.write_fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
             ));
@@ -1290,6 +1311,9 @@ impl<S: Read + Write> Tls13Stream<S> {
         buf: &mut [u8],
         queue_key_update_reply: bool,
     ) -> Result<usize, Tls13Error> {
+        // Check only read/protocol `self.fatal` (not `self.write_fatal`) so callers can finish
+        // draining already-queued inbound application records and a peer `close_notify` after
+        // write-side teardown (e.g., `BrokenPipe` when echoing a WebSocket `Close` frame).
         if self.fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
@@ -1463,7 +1487,7 @@ impl<S: Read + Write> Tls13Stream<S> {
                     // RFC 8446 §4.6.3 / §6.1: after sending `close_notify`, no further records may
                     // be sent; rotate the receive cipher cleanly without treating an in-flight
                     // `KeyUpdate(update_requested)` as a fatal error.
-                    if request_update == 1 && !self.write_closed {
+                    if request_update == 1 && !self.write_closed && !self.write_fatal {
                         let reply = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
                         if queue_key_update_reply {
                             // Encrypt and stage KeyUpdate(0) under the pre-rotation send cipher
@@ -1516,7 +1540,7 @@ impl<S: Read + Write> Tls13Stream<S> {
     /// callers can finish delivery with [`Self::flush_pending_writes`]. Repeating this call after
     /// the write side is closed is a no-op (returning `Ok(())` while non-fatal).
     pub fn queue_close_notify(&mut self) -> Result<(), Tls13Error> {
-        if self.fatal {
+        if self.fatal || self.write_fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
             ));
@@ -1542,7 +1566,7 @@ impl<S: Read + Write> Tls13Stream<S> {
     /// [`Self::write_application_data`] or [`Self::try_write_application_data`] fail closed;
     /// repeating `close_notify` flushes any remaining staged bytes and is otherwise a no-op.
     pub fn close_notify(&mut self) -> Result<(), Tls13Error> {
-        if self.fatal {
+        if self.fatal || self.write_fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
             ));

@@ -155,11 +155,14 @@ const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
 ];
 
 fn is_attached_short_secret_flag(arg: &str) -> bool {
-    let b = arg.as_bytes();
+    let prefix = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    let b = prefix.as_bytes();
     b.len() > 2
         && b[0] == b'-'
-        && matches!(b[1].to_ascii_lowercase(), b'p' | b's' | b't' | b'k')
-        && b[2] != b'='
+        && b[1] != b'-'
+        && b[1..]
+            .iter()
+            .any(|c| matches!(c.to_ascii_lowercase(), b'p' | b's' | b't' | b'k'))
 }
 
 fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
@@ -171,7 +174,9 @@ fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
     if b.len() >= 2
         && b[0] == b'-'
         && b[1] != b'-'
-        && matches!(b[1].to_ascii_lowercase(), b'p' | b's' | b't' | b'k')
+        && b[1..]
+            .iter()
+            .any(|c| matches!(c.to_ascii_lowercase(), b'p' | b's' | b't' | b'k'))
     {
         return true;
     }
@@ -188,6 +193,9 @@ fn has_forbidden_argv_secret_flag<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool
 }
 
 fn strip_inline_value(arg: &str) -> &str {
+    if arg.contains("://") {
+        return "[REDACTED]";
+    }
     if is_attached_short_secret_flag(arg) {
         return match arg.as_bytes()[1] {
             b'p' => "-p[REDACTED]",
@@ -201,7 +209,12 @@ fn strip_inline_value(arg: &str) -> &str {
             _ => "[REDACTED]",
         };
     }
-    arg.split_once('=').map_or(arg, |(flag, _)| flag)
+    let prefix = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    let b = prefix.as_bytes();
+    if b.len() > 2 && b[0] == b'-' && b[1] != b'-' {
+        return "[REDACTED]";
+    }
+    prefix
 }
 
 fn calibration_basis_cmd(args: &[String]) -> ExitCode {
@@ -783,10 +796,25 @@ mod argv_secret_tests {
             ("-kCANARY_SECRET", "-k[REDACTED]"),
             ("-pCANARY_SECRET=extra", "-p[REDACTED]"),
             ("-p=CANARY_SECRET", "-p"),
+            ("-vkCANARY_SECRET", "[REDACTED]"),
+            ("-xpCANARY_SECRET", "[REDACTED]"),
+            ("-vxCANARY_SECRET", "[REDACTED]"),
+            ("--rtsp://u:CANARY_SECRET@host/stream", "[REDACTED]"),
+            ("--rtsp://u:CANARY_SECRET=pad@host/stream", "[REDACTED]"),
         ] {
             let stripped = strip_inline_value(raw);
             assert_eq!(stripped, expected, "strip_inline_value({raw})");
             assert!(!stripped.contains("CANARY_SECRET"), "{stripped}");
+        }
+        for bundled in ["-vkCANARY_SECRET", "-xpCANARY_SECRET"] {
+            assert!(
+                is_attached_short_secret_flag(bundled),
+                "bundled short flag {bundled} must count as attached short secret flag"
+            );
+            assert!(
+                is_forbidden_argv_secret_flag(bundled),
+                "bundled short flag {bundled} must be rejected"
+            );
         }
     }
 }

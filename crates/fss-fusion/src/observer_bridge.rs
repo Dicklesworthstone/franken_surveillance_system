@@ -1051,6 +1051,20 @@ pub fn project_answer_to_evidence(
         .validate()
         .map_err(|err| FusionError::InvalidInput(format!("invalid bound answer: {err}")))?;
     validate_answer_matches_question(question, &answer.value)?;
+    if !receipt.answers.is_empty() && !receipt.answers.iter().any(|a| a == answer) {
+        return Err(FusionError::InvalidInput(format!(
+            "bound answer for question {:?} is not present in receipt.answers",
+            answer.question_id
+        )));
+    }
+    if let ObserverAnswerValue::Heatmap2d(heatmap) = &answer.value
+        && heatmap.mask_binding_digest != receipt.mask_binding_digest
+    {
+        return Err(FusionError::InvalidInput(
+            "answer.heatmap.mask_binding_digest does not match receipt.mask_binding_digest"
+                .to_owned(),
+        ));
+    }
 
     let projected = project_answer(&question.target_projection, &answer.value)?;
     let model_drift = binding.and_then(|b| {
@@ -1063,12 +1077,18 @@ pub fn project_answer_to_evidence(
             .flatten()
     });
 
+    let non_bracket_state = match receipt.knowledge_state {
+        KnowledgeState::Known | KnowledgeState::Estimated | KnowledgeState::Unknown => {
+            KnowledgeState::Unknown
+        }
+        degraded => degraded,
+    };
     let (calibration, knowledge_state) = match &projected {
         ProjectedScore::Abstained { reason_code } => (
             Calibration::Uncalibrated {
                 reason: bounded_reason("observer_abstained:", reason_code),
             },
-            KnowledgeState::Unknown,
+            non_bracket_state,
         ),
         ProjectedScore::Indeterminate { reason } => (
             Calibration::Uncalibrated {
@@ -1080,10 +1100,23 @@ pub fn project_answer_to_evidence(
             Calibration::Uncalibrated {
                 reason: bounded_reason(reason, ""),
             },
-            KnowledgeState::Unknown,
+            non_bracket_state,
         ),
         ProjectedScore::Bracket { lo_ppm, hi_ppm } => {
-            if let Some(drift) = &model_drift {
+            if !matches!(
+                receipt.knowledge_state,
+                KnowledgeState::Estimated | KnowledgeState::Known
+            ) {
+                (
+                    Calibration::Uncalibrated {
+                        reason: bounded_reason(
+                            "observer_receipt_state:",
+                            receipt.knowledge_state.as_str(),
+                        ),
+                    },
+                    receipt.knowledge_state,
+                )
+            } else if let Some(drift) = &model_drift {
                 let detail = format!(
                     "{}->{}",
                     drift.expected_resolved_model, drift.observed_resolved_model
@@ -1220,7 +1253,8 @@ fn normalize_egress_tag(raw: &str) -> Result<String, FusionError> {
             "egress zone {raw:?} must be non-empty printable ASCII"
         )));
     }
-    let tag = format!("{EGRESS_PREFIX}{zone}");
+    let zone_lower = zone.to_ascii_lowercase();
+    let tag = format!("{EGRESS_PREFIX}{zone_lower}");
     validate_domain_slot(&tag, "egress availability tag")?;
     Ok(tag)
 }
@@ -1335,8 +1369,9 @@ pub fn build_observer_failure_domains(
             continue;
         }
         validate_domain_slot(raw, "infrastructure failure domain")?;
-        if !seen_domains.contains(raw) {
-            infra_set.insert(raw.to_owned());
+        let normalized = raw.to_ascii_lowercase();
+        if !seen_domains.contains(&normalized) {
+            infra_set.insert(normalized);
         }
     }
     for &zone in params.egress_zones {
@@ -2179,12 +2214,13 @@ impl DriftQuotaTracker {
     /// mutating tracker state.
     #[must_use]
     pub fn remaining(&self, kind: DriftQuotaKind, now_ns: i128) -> u32 {
+        let effective_now = self.last_now_ns.map_or(now_ns, |last| now_ns.max(last));
         match kind {
             DriftQuotaKind::PeriodicHygiene => {
                 let active = self
                     .periodic_timestamps_ns
                     .iter()
-                    .filter(|&&ts| within_sliding_window(ts, now_ns, self.window_ns))
+                    .filter(|&&ts| within_sliding_window(ts, effective_now, self.window_ns))
                     .count() as u32;
                 self.periodic_hygiene_cap.saturating_sub(active)
             }
@@ -2192,7 +2228,7 @@ impl DriftQuotaTracker {
                 let active = self
                     .reserved_timestamps_ns
                     .iter()
-                    .filter(|&&ts| within_sliding_window(ts, now_ns, self.window_ns))
+                    .filter(|&&ts| within_sliding_window(ts, effective_now, self.window_ns))
                     .count() as u32;
                 self.reserved_flip_and_injection_cap.saturating_sub(active)
             }
@@ -5689,6 +5725,233 @@ mod tests {
         );
         assert!(!reset_mon.streaming_hysteresis_active());
         assert!(!reset_mon.stateless_hysteresis_active());
+        Ok(())
+    }
+
+    #[test]
+    fn pass8_receipt_state_lowercase_infra_binding_and_stale_remaining() -> TestResult {
+        // [H1] Never launder degraded/conflicted receipt knowledge_state on Bracket, Abstained,
+        // or AdvisoryOnly projections, while keeping Unknown for Estimated/Known non-brackets.
+        let contract = ContentDigest::sha256(b"contract-pass8");
+        let manifest = sample_manifest(contract, "q_entry", &HypothesisTargetProjection::NoulYes);
+        let key = manifest.calibration_key();
+        let cal = ScoreCalibration::from_counts(&key, &[0, 500_000], &[(5, 50), (50, 5)])?;
+        let question = base_noul_question("q_entry", Some(key));
+        let lineage = sample_lineage("respan", "span-03", "span-03-2026-12-07");
+        let base_receipt = sample_receipt("cam-front", lineage, contract, true)?;
+        let answer = BoundAnswer {
+            question_id: "q_entry".to_owned(),
+            value: ObserverAnswerValue::Noul {
+                yes_ppm: 920_000,
+                no_ppm: 80_000,
+            },
+        };
+        let abstained = BoundAnswer {
+            question_id: "q_entry".to_owned(),
+            value: ObserverAnswerValue::Abstained {
+                reason_code: "heavy_glare".to_owned(),
+            },
+        };
+        let hm_question = BoundQuestion {
+            question_id: "q_hm".to_owned(),
+            spec: QuestionSpec::Heatmap2d {
+                instructions: "Highlight doorway motion.".to_owned(),
+                grid_width: 4,
+                grid_height: 4,
+            },
+            temporal_support: TemporalSupportClass::SingleFrameObservable,
+            target_projection: HypothesisTargetProjection::NonNumericAdvisoryOnly,
+            height_model: HeightProjectionModel::GroundContactSurface,
+            supports_world: None,
+            falsifier_hint: None,
+            allow_abstain: false,
+            calibration_key: None,
+        };
+        let matching_hm = BoundAnswer {
+            question_id: "q_hm".to_owned(),
+            value: ObserverAnswerValue::Heatmap2d(QuantizedHeatmap2d {
+                width: 4,
+                height: 4,
+                cells_u16: vec![0; 16],
+                mask_applied: false,
+                renormalized_over_unmasked: false,
+                mask_binding_digest: base_receipt.mask_binding_digest,
+                letterbox_inverted: true,
+                peak_x_ppm: 0,
+                peak_y_ppm: 0,
+                peak_mass_ppm: 0,
+                total_mass_ppm: 0,
+            }),
+        };
+        let domains: BTreeSet<String> = ["observer:fam:span-03".to_owned()].into_iter().collect();
+        let binding = Some(ObserverCalibrationBinding {
+            manifest: &manifest,
+            calibration: &cal,
+            observed_fps_milli: 5_000,
+            observed_grayscale_only: false,
+        });
+
+        for state in [
+            KnowledgeState::Stale,
+            KnowledgeState::Redacted,
+            KnowledgeState::NotObservable,
+            KnowledgeState::Conflicted,
+            KnowledgeState::Indeterminate,
+            KnowledgeState::Unknown,
+        ] {
+            let mut receipt = base_receipt.clone();
+            receipt.knowledge_state = state;
+            let bracket_out = project_answer_to_evidence(
+                "obs:p8:bracket",
+                &receipt,
+                &question,
+                &answer,
+                domains.clone(),
+                binding,
+            )?;
+            assert_eq!(bracket_out.knowledge_state, state);
+            assert_eq!(
+                bracket_out.item.calibration,
+                Calibration::Uncalibrated {
+                    reason: format!("observer_receipt_state:{}", state.as_str()),
+                }
+            );
+
+            let abs_out = project_answer_to_evidence(
+                "obs:p8:abstain",
+                &receipt,
+                &question,
+                &abstained,
+                domains.clone(),
+                None,
+            )?;
+            assert_eq!(abs_out.knowledge_state, state);
+
+            let adv_out = project_answer_to_evidence(
+                "obs:p8:advisory",
+                &receipt,
+                &hm_question,
+                &matching_hm,
+                domains.clone(),
+                None,
+            )?;
+            assert_eq!(adv_out.knowledge_state, state);
+        }
+
+        let adv_est = project_answer_to_evidence(
+            "obs:p8:advisory-est",
+            &base_receipt,
+            &hm_question,
+            &matching_hm,
+            domains.clone(),
+            None,
+        )?;
+        assert_eq!(adv_est.knowledge_state, KnowledgeState::Unknown);
+
+        // [M5] Infra failure domains and egress zone names ASCII-lowercase and deduplicate.
+        let jev_lineage = sample_lineage("ReSpAn", "JEV", "jev-1.0.0");
+        let built = build_observer_failure_domains(ObserverDomainParams {
+            lineage: &jev_lineage,
+            session_epoch: None,
+            frame_preprocess: None,
+            infra_domains: &[
+                "OBSERVER:FAM:JEV",
+                "Power:UPS-A",
+                "power:ups-a",
+                "EGRESS:US-East",
+            ],
+            egress_zones: &["US-EAST"],
+        })?;
+        assert_eq!(
+            built.failure_domains,
+            vec![
+                "observer:prov:respan".to_owned(),
+                "observer:fam:jev".to_owned(),
+                "observer:bb:jev-bb".to_owned(),
+                "observer:lin:jev-lin".to_owned(),
+                "power:ups-a".to_owned(),
+            ]
+        );
+        assert_eq!(
+            built.availability_ablation_tags,
+            vec!["egress:us-east".to_owned()]
+        );
+
+        // [L4] Non-empty receipt.answers must contain `answer`, and Heatmap2d mask digest must match.
+        let mut receipt_with_answers = base_receipt.clone();
+        receipt_with_answers.answers = vec![BoundAnswer {
+            question_id: "q_entry".to_owned(),
+            value: ObserverAnswerValue::Noul {
+                yes_ppm: 100_000,
+                no_ppm: 900_000,
+            },
+        }];
+        assert!(matches!(
+            project_answer_to_evidence(
+                "obs:p8:unbound",
+                &receipt_with_answers,
+                &question,
+                &answer,
+                domains.clone(),
+                binding,
+            ),
+            Err(FusionError::InvalidInput(_))
+        ));
+        receipt_with_answers.answers = vec![answer.clone()];
+        let bound_ok = project_answer_to_evidence(
+            "obs:p8:bound",
+            &receipt_with_answers,
+            &question,
+            &answer,
+            domains.clone(),
+            binding,
+        )?;
+        assert_eq!(bound_ok.knowledge_state, KnowledgeState::Estimated);
+
+        let mismatched_hm = BoundAnswer {
+            question_id: "q_hm".to_owned(),
+            value: ObserverAnswerValue::Heatmap2d(QuantizedHeatmap2d {
+                width: 4,
+                height: 4,
+                cells_u16: vec![0; 16],
+                mask_applied: false,
+                renormalized_over_unmasked: false,
+                mask_binding_digest: ContentDigest::sha256(b"other-mask-v2"),
+                letterbox_inverted: true,
+                peak_x_ppm: 0,
+                peak_y_ppm: 0,
+                peak_mass_ppm: 0,
+                total_mass_ppm: 0,
+            }),
+        };
+        assert!(matches!(
+            project_answer_to_evidence(
+                "obs:p8:hm-mask-mismatch",
+                &base_receipt,
+                &hm_question,
+                &mismatched_hm,
+                domains,
+                None,
+            ),
+            Err(FusionError::InvalidInput(_))
+        ));
+
+        // [L5] Backward `now_ns` passed to `DriftQuotaTracker::remaining` clamps to `last_now_ns`.
+        let mut quota = DriftQuotaTracker::default();
+        assert!(quota.try_consume(DriftQuotaKind::PeriodicHygiene, 1_000 * SEC_NS)?);
+        assert!(quota.try_consume(DriftQuotaKind::FlipOrInjection, 1_000 * SEC_NS)?);
+        assert_eq!(
+            quota.remaining(DriftQuotaKind::PeriodicHygiene, 500 * SEC_NS),
+            quota.periodic_hygiene_cap() - 1
+        );
+        assert_eq!(
+            quota.remaining(DriftQuotaKind::FlipOrInjection, 500 * SEC_NS),
+            quota.reserved_flip_and_injection_cap() - 1
+        );
+        assert_eq!(
+            quota.remaining(DriftQuotaKind::FlipOrInjection, (1_000 + 3_600) * SEC_NS),
+            quota.reserved_flip_and_injection_cap()
+        );
         Ok(())
     }
 }

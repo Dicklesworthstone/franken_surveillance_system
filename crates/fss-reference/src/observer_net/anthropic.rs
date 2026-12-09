@@ -281,7 +281,7 @@ pub struct AnthropicObserver {
     clock_anchor: Instant,
     max_observed_unix_ns: TimestampNs,
     lease_deadline: Option<Instant>,
-    key_quarantined: bool,
+    quarantined_generation: Option<u64>,
     last_request_id: Option<String>,
 }
 
@@ -290,7 +290,8 @@ impl fmt::Debug for AnthropicObserver {
         f.debug_struct("AnthropicObserver")
             .field("config", &self.config)
             .field("pool", &self.pool)
-            .field("key_quarantined", &self.key_quarantined)
+            .field("key_quarantined", &self.key_quarantined())
+            .field("quarantined_generation", &self.quarantined_generation)
             .field("last_request_id", &self.last_request_id)
             .finish()
     }
@@ -328,7 +329,7 @@ impl AnthropicObserver {
             clock_anchor,
             max_observed_unix_ns,
             lease_deadline,
-            key_quarantined: false,
+            quarantined_generation: None,
             last_request_id: None,
         })
     }
@@ -420,7 +421,7 @@ impl AnthropicObserver {
             } => install_direct_secret_lease(
                 slot,
                 current_generation,
-                &mut self.key_quarantined,
+                &mut self.quarantined_generation,
                 &mut self.lease_deadline,
                 &mut self.pool,
                 lease,
@@ -466,7 +467,7 @@ impl AnthropicObserver {
     /// Returns `true` iff this driver's `x-api-key` credential handle is quarantined (`401`/`403`).
     #[must_use]
     pub const fn key_quarantined(&self) -> bool {
-        self.key_quarantined
+        self.quarantined_generation.is_some()
     }
 
     /// Returns the most recent sanitized `request-id` response header value, if any.
@@ -553,13 +554,17 @@ impl AnthropicObserver {
                 active_key.as_deref().map(String::as_str),
             );
             if classified.quarantine_observer_key {
-                let slot = match &mut self.config.auth_mode {
-                    AnthropicAuthMode::ApiKeyVaultLease { lease, .. } => Some(lease),
-                    AnthropicAuthMode::NoneLocalLan => None,
+                let (slot, current_gen) = match &mut self.config.auth_mode {
+                    AnthropicAuthMode::ApiKeyVaultLease {
+                        lease,
+                        current_generation,
+                    } => (Some(lease), *current_generation),
+                    AnthropicAuthMode::NoneLocalLan => (None, 0),
                 };
                 quarantine_direct_secret(
                     slot,
-                    &mut self.key_quarantined,
+                    current_gen,
+                    &mut self.quarantined_generation,
                     &mut self.lease_deadline,
                     &mut self.pool,
                 );
@@ -578,7 +583,7 @@ impl AnthropicObserver {
         now_instant: Instant,
         now_unix_ns: TimestampNs,
     ) -> Result<(Vec<SecretHeader>, Option<Zeroizing<String>>), ObserverTransportError> {
-        if self.key_quarantined {
+        if self.quarantined_generation.is_some() {
             return Err(ObserverTransportError::AuthRejected {
                 detail: format!(
                     "{ERR_OBSERVER_AUTH_001}: anthropic x-api-key handle is quarantined; rotate or replace lease before retrying"

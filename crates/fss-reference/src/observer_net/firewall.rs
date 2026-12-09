@@ -1243,8 +1243,9 @@ pub fn build_contact_sheet_2x2(
 ///   total `u16` mass via deterministic largest-remainder apportionment (hiding masked-region
 ///   attention mass from `1_000_000 - total_mass_ppm`!), preserves `letterbox_inverted` as
 ///   `hm.letterbox_inverted || is_identity_letterbox` since `cells_u16` is mutated in place, and
-///   recomputes **exact** `peak_x_ppm`, `peak_y_ppm` (`(0, 0)` when all cells are zero),
-///   `peak_mass_ppm`, and `total_mass_ppm` from the final `cells_u16` via [`cell_u16_to_ppm`].
+///   recomputes **exact** `peak_x_ppm`, `peak_y_ppm` (`(0, 0)` when all cells are zero) in the
+///   same coordinate frame indicated by `letterbox_inverted`, `peak_mass_ppm`, and
+///   `total_mass_ppm` from the final `cells_u16` via [`cell_u16_to_ppm`].
 /// - **Non-spatial answers (`Noul`, `Choice`, `Score`, `Number`, `Abstained`):** returned cloned
 ///   with a zeroed [`SpatialClampAudit`].
 ///
@@ -1411,6 +1412,7 @@ pub fn clamp_observer_spatial_outputs(
             let gh = usize::from(hm.height);
             let mut cells = hm.cells_u16.clone();
             let mut audit = SpatialClampAudit::default();
+            let out_letterbox_inverted = hm.letterbox_inverted || is_identity_letterbox;
             let mut unmasked: Vec<(usize, (u32, u32, u32, u32))> = Vec::with_capacity(cells.len());
 
             for cy in 0..gh {
@@ -1463,7 +1465,15 @@ pub fn clamp_observer_spatial_outputs(
                         audit.masked_cells_zeroed_count =
                             audit.masked_cells_zeroed_count.saturating_add(1);
                     } else {
-                        unmasked.push((idx, sc));
+                        // Keep `(peak_x_ppm, peak_y_ppm)` in the same coordinate frame as the
+                        // returned `cells_u16` and `letterbox_inverted` flag; mask probing above
+                        // always runs in source-sensor space on `sc_probe`.
+                        let peak_bounds = if out_letterbox_inverted {
+                            sc
+                        } else {
+                            (ex0, ey0, ex1, ey1)
+                        };
+                        unmasked.push((idx, peak_bounds));
                     }
                 }
             }
@@ -1514,9 +1524,9 @@ pub fn clamp_observer_spatial_outputs(
             let (peak_x_ppm, peak_y_ppm) = if peak_mass_ppm == 0 {
                 (0, 0)
             } else if let Some(pi) = peak_idx
-                && let Some(&(_, sc)) = unmasked.iter().find(|&&(i, _)| i == pi)
+                && let Some(&(_, pb)) = unmasked.iter().find(|&&(i, _)| i == pi)
             {
-                (sc.0 + (sc.2 - sc.0) / 2, sc.1 + (sc.3 - sc.1) / 2)
+                (pb.0 + (pb.2 - pb.0) / 2, pb.1 + (pb.3 - pb.1) / 2)
             } else {
                 (0, 0)
             };
@@ -1530,7 +1540,7 @@ pub fn clamp_observer_spatial_outputs(
                 mask_binding_digest,
                 // `cells_u16` stays in its existing grid layout when mutated in place; only mark
                 // `letterbox_inverted` true if the input already was or `letterbox` is identity.
-                letterbox_inverted: hm.letterbox_inverted || is_identity_letterbox,
+                letterbox_inverted: out_letterbox_inverted,
                 peak_x_ppm,
                 peak_y_ppm,
                 peak_mass_ppm,
@@ -1552,9 +1562,10 @@ pub fn clamp_observer_spatial_outputs(
 
 /// Scans a complete baseline/sequential JPEG byte slice and verifies it starts with `SOI`
 /// (`0xFFD8`), ends with `EOI` (`0xFFD9`) with zero trailing bytes, contains **zero** `APPn`
-/// (`0xFFE0..=0xFFEF`, including JFIF/EXIF/XMP/ICC/IPTC), `COM` (`0xFFFE`), opaque `JPGn`
-/// (`0xFFF0..=0xFFFD`), or reserved `RES` (`0xFF02..=0xFFBF`) markers, and uses strict single-`0xFF`
-/// byte-stuffing (`0xFF 0x00`, rejecting `0xFF 0xFF 0x00`) inside `SOS` entropy scans.
+/// (`0xFFE0..=0xFFEF`, including JFIF/EXIF/XMP/ICC/IPTC), `COM` (`0xFFFE`), reserved `JPG`
+/// (`0xFFC8`), opaque `JPGn` (`0xFFF0..=0xFFFD`), or reserved `RES` (`0xFF02..=0xFFBF`) markers,
+/// and uses strict single-`0xFF` byte-stuffing (`0xFF 0x00`, rejecting `0xFF 0xFF 0x00`) inside
+/// `SOS` entropy scans.
 ///
 /// # Errors
 /// Returns [`ObserverTransportError::ProtocolError`] if the JPEG is truncated, malformed, carries
@@ -1596,7 +1607,7 @@ pub fn assert_no_metadata_markers(jpeg: &[u8]) -> Result<(), ObserverTransportEr
                 detail: "encoded JPEG contains forbidden APPn or COM metadata marker".to_owned(),
             });
         }
-        if (0xF0..=0xFD).contains(&marker) || (0x02..=0xBF).contains(&marker) {
+        if marker == 0xC8 || (0xF0..=0xFD).contains(&marker) || (0x02..=0xBF).contains(&marker) {
             return Err(ObserverTransportError::ProtocolError {
                 detail: "encoded JPEG contains forbidden opaque JPGn or reserved RES marker"
                     .to_owned(),
@@ -3112,8 +3123,8 @@ mod tests {
             Err(ObserverTransportError::ProtocolError { .. })
         ));
 
-        // Planted negatives ([LOW-5]): opaque JPGn (0xF0..=0xFD) and reserved RES (0x02..=0xBF).
-        for forbidden_marker in [0xF0_u8, 0xFD, 0x02, 0xBF] {
+        // Planted negatives ([LOW-5], [L7]): reserved JPG (0xC8), opaque JPGn (0xF0..=0xFD), and reserved RES (0x02..=0xBF).
+        for forbidden_marker in [0xC8_u8, 0xF0, 0xFD, 0x02, 0xBF] {
             let mut spliced = Vec::with_capacity(orig.len() + 6);
             spliced.extend_from_slice(&[0xFF, 0xD8, 0xFF, forbidden_marker, 0x00, 0x04, b'x', b'y']);
             spliced.extend_from_slice(&orig[2..]);
@@ -3184,7 +3195,11 @@ mod tests {
         assert_eq!(first_hm.cells_u16[0], 0);
         assert_eq!(first_hm.cells_u16[4], 65_535);
         assert_eq!(first_hm.peak_x_ppm, 125_000);
-        assert_eq!(first_hm.peak_y_ppm, 250_000);
+        assert_eq!(first_hm.peak_y_ppm, 375_000);
+        assert_eq!(
+            tf.invert_point_ppm(first_hm.peak_x_ppm, first_hm.peak_y_ppm),
+            Some((125_000, 250_000))
+        );
         first_hm.validate()?;
 
         // Re-running with a mask covering source y=0..240_000 MUST still invert row cy=1
@@ -3212,6 +3227,35 @@ mod tests {
         assert_eq!(second_hm.peak_x_ppm, 0);
         assert_eq!(second_hm.peak_y_ppm, 0);
         second_hm.validate()?;
+
+        // 8x8 vertical letterbox (cy=2 spans egress y=250_000..375_000 -> midpoint 312_500,
+        // inverting once to source y=125_000 with no double inversion).
+        let mut cells_8x8 = vec![0_u16; 64];
+        cells_8x8[2 * 8 + 1] = 50_000;
+        let in_8x8 = make_exact_heatmap(8, 8, cells_8x8, digest)?;
+        assert!(!in_8x8.letterbox_inverted);
+        let (out_8x8, audit_8x8) = clamp_observer_spatial_outputs(
+            &ObserverAnswerValue::Heatmap2d(in_8x8),
+            &tf,
+            1000,
+            1000,
+            &[],
+            &[],
+            0,
+            false,
+            digest,
+        )?;
+        assert_eq!(audit_8x8.masked_cells_zeroed_count, 0);
+        let ObserverAnswerValue::Heatmap2d(hm_8x8) = out_8x8 else {
+            return Err("expected Heatmap2d".into());
+        };
+        assert!(!hm_8x8.letterbox_inverted);
+        assert_eq!(hm_8x8.peak_y_ppm, 312_500);
+        assert!(matches!(
+            tf.invert_point_ppm(hm_8x8.peak_x_ppm, hm_8x8.peak_y_ppm),
+            Some((_, 125_000))
+        ));
+        hm_8x8.validate()?;
         Ok(())
     }
 

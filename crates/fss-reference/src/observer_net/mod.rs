@@ -47,6 +47,10 @@ pub mod gemini;
 pub mod http_pool;
 /// Direct OpenAI-compatible, Ollama, `llama.cpp`, vLLM, and Responses API vision observer driver (`openai_compat.vision.v1`, `SSO-06`).
 pub mod openai_compat;
+/// Bidirectional Realtime WebSocket drivers (OpenAI Realtime, Gemini Live) with hard-off audio lock (`SSO-07`).
+pub mod realtime_ws;
+/// Pluggable `Span03WireCodec` trait and sealed production `RespanSpan03Driver` slot (`preview_wire_pending`, `SSO-08`).
+pub mod span03;
 /// Respan cloud and owner-hosted LAN System One stateless observer driver and synthetic probe (`SSO-06`).
 pub mod systemone;
 

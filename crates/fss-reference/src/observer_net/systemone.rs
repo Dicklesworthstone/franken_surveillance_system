@@ -65,9 +65,10 @@ use super::http_pool::{
     ERR_OBSERVER_UPSTREAM_AUTH_001, HttpHeader, HttpPoolConfig, HttpResponse, JsonVal,
     MAX_HTTP_IO_TIMEOUT_MS, ObserverHttpPool, SecretHeader, UNTRUSTED_SCENE_TEXT_PREAMBLE,
     parse_json_bounded, parse_json_decimal_to_milli, parse_json_probability_to_ppm,
-    parse_retry_after_secs, push_json_string, push_json_val, redact_error_snippet_with_secret,
-    sanitize_provider_log_id,
+    parse_retry_after_secs, push_json_string, push_json_val,
+    redact_error_snippet_with_secret_truncated, sanitize_provider_log_id,
 };
+use super::openai_compat::map_remote_contract_error;
 use super::{
     MAX_STRUCTURED_STATE_JSON_BYTES, ObserverBeatRequest, ObserverReasoningMode,
     ObserverTransportError, ProviderCapabilities, StatelessSemanticObserver,
@@ -81,6 +82,9 @@ pub const SYSTEMONE_LAN_DRIVER_ID: &str = "lan.systemone.v1";
 
 /// Realtime/daemon upper clamp on System One `reasoning.budget_ms` (`15 s`, never `600 s`).
 pub const DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS: u32 = 15_000;
+
+/// Hard upper bound on non-daemon System One `reasoning.budget_ms` (`600 s`).
+pub const MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS: u32 = 600_000;
 
 /// Default cold-start HTTP timeout for owner-hosted `lan.systemone.v1` sidecars (`30 s`).
 pub const DEFAULT_LAN_COLD_START_TIMEOUT_MS: u64 = 30_000;
@@ -739,10 +743,13 @@ impl SystemOneConfig {
     }
 
     /// Computes the clamped realtime `reasoning.budget_ms` (`<= 15_000 ms`) when reasoning budgets
-    /// are supported by [`Self::capabilities`].
+    /// are supported by [`Self::capabilities`] and [`Self::reasoning_mode`] is not
+    /// [`SystemOneReasoningMode::Off`].
     #[must_use]
     pub fn effective_reasoning_budget_ms(&self, req_budget_ms: Option<u32>) -> Option<u32> {
-        if !self.capabilities.supports_reasoning_budget_ms {
+        if !self.capabilities.supports_reasoning_budget_ms
+            || self.reasoning_mode == SystemOneReasoningMode::Off
+        {
             return None;
         }
         req_budget_ms
@@ -783,12 +790,12 @@ pub struct SystemOneErrorClassification {
     pub retryable: bool,
 }
 
-/// Extracts `(code, message)` from either OpenAI `GatewayError`
+/// Extracts `(code, message, pre_truncated)` from either OpenAI `GatewayError`
 /// (`{"error":{"message","code","type"}}`), FastAPI (`{"detail":"..."}` / array or object
 /// `detail`), or top-level `{"code","message"}` bodies.
-fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<String>) {
+fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<String>, bool) {
     if body.is_empty() {
-        return (None, Zeroizing::new("empty error body".to_owned()));
+        return (None, Zeroizing::new("empty error body".to_owned()), false);
     }
     let slice = &body[..body.len().min(MAX_ERROR_BODY_PARSE_BYTES)];
     if let Ok(json) = parse_json_bounded(slice, MAX_ERROR_BODY_PARSE_BYTES) {
@@ -800,7 +807,7 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
         // Shape 1: OpenAI / Respan GatewayError `{"error": { "message", "code", "type" }}`.
         if let Some(err_val) = json.get("error") {
             if let Some(msg) = err_val.as_str() {
-                return (top_code, Zeroizing::new(msg.to_owned()));
+                return (top_code, Zeroizing::new(msg.to_owned()), false);
             }
             let code = err_val
                 .get("code")
@@ -818,12 +825,12 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
                     .clone()
                     .unwrap_or_else(|| "gateway error response".to_owned()),
             };
-            return (code, Zeroizing::new(combined));
+            return (code, Zeroizing::new(combined), false);
         }
         // Shape 2: FastAPI `{"detail": "..."}` or `{"detail": [{"msg"|"message": "..."}, ...]}` or object.
         if let Some(detail_val) = json.get("detail") {
             if let Some(text) = detail_val.as_str() {
-                return (top_code, Zeroizing::new(text.to_owned()));
+                return (top_code, Zeroizing::new(text.to_owned()), false);
             }
             if let Some(items) = detail_val.as_array() {
                 let mut parts: Vec<String> = Vec::new();
@@ -847,7 +854,14 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
                     }
                 }
                 if !parts.is_empty() {
-                    return (item_code.or(top_code), Zeroizing::new(parts.join("; ")));
+                    return (
+                        item_code.or(top_code),
+                        Zeroizing::new(parts.join("; ")),
+                        false,
+                    );
+                }
+                if let Some(code) = item_code {
+                    return (Some(code.clone()), Zeroizing::new(code), false);
                 }
             }
             if detail_val.as_obj().is_some() {
@@ -862,7 +876,7 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
                     .or_else(|| detail_val.get("msg"))
                     .and_then(JsonVal::as_str)
                     .unwrap_or("request detail error");
-                return (code, Zeroizing::new(msg.to_owned()));
+                return (code, Zeroizing::new(msg.to_owned()), false);
             }
         }
         // Shape 3: flat top-level `{"code": "...", "message": "..."}` object.
@@ -876,13 +890,13 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
                 .map(str::to_owned)
                 .or_else(|| top_code.clone())
                 .unwrap_or_else(|| "error response".to_owned());
-            return (top_code, Zeroizing::new(combined));
+            return (top_code, Zeroizing::new(combined), false);
         }
     }
     // Trim leading whitespace and control/format characters BEFORE bounding the preview slice so
-    // leading padding cannot split an echoed secret across the truncation seam. Retain slightly
-    // more than `redact_error_snippet_with_secret`'s 16 KiB scan ceiling so upstream truncation
-    // always activates its trailing partial-secret prefix scrubber.
+    // leading padding cannot split an echoed secret across the truncation seam. Signal
+    // `pre_truncated` whenever `body` was sliced before redaction so trailing partial-secret
+    // prefixes are scrubbed even when the trimmed text fits within the 16 KiB scan window.
     let lossy = Zeroizing::new(String::from_utf8_lossy(slice).into_owned());
     let trimmed = lossy.trim_start_matches(|ch: char| {
         ch.is_control() || is_forbidden_control_or_format(ch) || ch.is_whitespace()
@@ -891,7 +905,8 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
     while end > 0 && !trimmed.is_char_boundary(end) {
         end -= 1;
     }
-    (None, Zeroizing::new(trimmed[..end].to_owned()))
+    let pre_truncated = body.len() > slice.len() || end < trimmed.len();
+    (None, Zeroizing::new(trimmed[..end].to_owned()), pre_truncated)
 }
 
 /// Classifies a non-`2xx` HTTP response from a System One endpoint across both FastAPI
@@ -916,9 +931,13 @@ fn classify_systemone_http_error_with_secret(
     is_respan_gateway: bool,
     active_secret: Option<&str>,
 ) -> SystemOneErrorClassification {
-    let (code, raw_msg) = extract_dual_shape_error_fields(body);
-    let safe_msg =
-        redact_error_snippet_with_secret(&raw_msg, MAX_ERROR_SNIPPET_BYTES, active_secret);
+    let (code, raw_msg, pre_truncated) = extract_dual_shape_error_fields(body);
+    let safe_msg = redact_error_snippet_with_secret_truncated(
+        &raw_msg,
+        MAX_ERROR_SNIPPET_BYTES,
+        active_secret,
+        pre_truncated,
+    );
     let msg = if safe_msg.is_empty() {
         "no detail provided".to_owned()
     } else {
@@ -1169,7 +1188,8 @@ pub struct SystemOneObserver {
     clock_anchor: Instant,
     max_observed_unix_ns: TimestampNs,
     lease_installed_deadline: Option<Instant>,
-    key_quarantined: bool,
+    quarantined_generation: Option<u64>,
+    max_reasoning_budget_ms: u32,
     last_log_id: Option<String>,
 }
 
@@ -1178,7 +1198,9 @@ impl fmt::Debug for SystemOneObserver {
         f.debug_struct("SystemOneObserver")
             .field("config", &self.config)
             .field("pool", &self.pool)
-            .field("key_quarantined", &self.key_quarantined)
+            .field("key_quarantined", &self.key_quarantined())
+            .field("quarantined_generation", &self.quarantined_generation)
+            .field("max_reasoning_budget_ms", &self.max_reasoning_budget_ms)
             .field("last_log_id", &self.last_log_id)
             .finish()
     }
@@ -1216,9 +1238,74 @@ impl SystemOneObserver {
             clock_anchor: now_instant,
             max_observed_unix_ns,
             lease_installed_deadline,
-            key_quarantined: false,
+            quarantined_generation: None,
+            max_reasoning_budget_ms: DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS,
             last_log_id: None,
         })
+    }
+
+    /// Overrides the fail-closed upper bound enforced on `reasoning.budget_ms` (defaulting to
+    /// [`DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS`], allowed range
+    /// `1..=MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS`).
+    ///
+    /// When the effective `reasoning.mode` is not `"off"`, any per-request `reasoning_budget_ms`
+    /// exceeding this ceiling fails closed locally with
+    /// [`ObserverTransportError::CapabilityUnsupported`] before sending an HTTP request.
+    ///
+    /// # Errors
+    /// Returns [`ObserverTransportError::InvalidInput`] if `max_ms == 0` or
+    /// `max_ms > MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS`.
+    pub fn with_max_reasoning_budget_ms(
+        mut self,
+        max_ms: u32,
+    ) -> Result<Self, ObserverTransportError> {
+        if max_ms == 0 || max_ms > MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS {
+            return Err(ObserverTransportError::InvalidInput {
+                detail: format!(
+                    "SystemOneObserver max_reasoning_budget_ms must be within 1..={MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS}"
+                ),
+            });
+        }
+        self.max_reasoning_budget_ms = max_ms;
+        Ok(self)
+    }
+
+    /// Returns the configured fail-closed ceiling on `reasoning.budget_ms`.
+    #[must_use]
+    pub const fn max_reasoning_budget_ms(&self) -> u32 {
+        self.max_reasoning_budget_ms
+    }
+
+    fn effective_reasoning_mode_str(&self, req_mode: Option<ObserverReasoningMode>) -> &'static str {
+        req_mode.map_or(
+            self.config.reasoning_mode.as_str(),
+            ObserverReasoningMode::as_str,
+        )
+    }
+
+    fn resolve_effective_reasoning_budget(
+        &self,
+        req: &ObserverBeatRequest,
+    ) -> Result<Option<u32>, ObserverTransportError> {
+        let effective_mode = self.effective_reasoning_mode_str(req.reasoning_mode);
+        if !self.config.capabilities.supports_reasoning_budget_ms || effective_mode == "off" {
+            return Ok(None);
+        }
+        if let Some(req_ms) = req.reasoning_budget_ms {
+            if req_ms > self.max_reasoning_budget_ms {
+                return Err(ObserverTransportError::CapabilityUnsupported {
+                    detail: format!(
+                        "{ERR_OBSERVER_CAPABILITY_001}: requested reasoning_budget_ms ({req_ms}) exceeds configured max_reasoning_budget_ms ({})",
+                        self.max_reasoning_budget_ms
+                    ),
+                });
+            }
+            return Ok(Some(req_ms));
+        }
+        Ok(self
+            .config
+            .default_reasoning_budget_ms
+            .map(|ms| ms.min(self.max_reasoning_budget_ms)))
     }
 
     /// Borrows the validated immutable observer configuration.
@@ -1309,19 +1396,30 @@ impl SystemOneObserver {
                 lease: slot,
                 current_generation,
             } => {
+                if lease.is_revoked() {
+                    return Err(ObserverTransportError::LeaseExpired {
+                        detail: "cannot install revoked SystemOne bearer secret lease".to_owned(),
+                    });
+                }
                 let incoming_gen = lease.leased_generation();
-                let generation_allowed = incoming_gen > *current_generation
-                    || (!self.key_quarantined
-                        && slot.is_none()
-                        && incoming_gen >= *current_generation);
-                if !generation_allowed {
+                let slot_vacant_for_current = slot.as_ref().is_none_or(|existing| {
+                    existing.is_revoked() && existing.leased_generation() < *current_generation
+                });
+                let clears_quarantine = self
+                    .quarantined_generation
+                    .is_none_or(|qg| incoming_gen > qg);
+                let strictly_newer = incoming_gen > *current_generation;
+                if !(strictly_newer
+                    || (clears_quarantine
+                        && slot_vacant_for_current
+                        && incoming_gen == *current_generation))
+                {
                     return Err(ObserverTransportError::LeaseExpired {
                         detail: "SystemOne bearer lease generation must strictly advance past active or quarantined generation"
                             .to_owned(),
                     });
                 }
                 lease.validate_at(incoming_gen, effective_now)?;
-                let strictly_newer = incoming_gen > *current_generation;
                 let deadline = compute_monotonic_lease_deadline(
                     now_instant,
                     effective_now,
@@ -1330,8 +1428,8 @@ impl SystemOneObserver {
                 *current_generation = incoming_gen;
                 *slot = Some(lease);
                 self.lease_installed_deadline = Some(deadline);
-                if strictly_newer {
-                    self.key_quarantined = false;
+                if clears_quarantine {
+                    self.quarantined_generation = None;
                 }
                 self.pool.clear_idle();
                 Ok(())
@@ -1375,12 +1473,22 @@ impl SystemOneObserver {
     }
 
     fn quarantine_active_credential(&mut self) {
-        self.key_quarantined = true;
-        if let SystemOneAuthMode::BearerVaultLease { lease, .. } = &mut self.config.auth_mode
-            && let Some(active) = lease.as_mut()
-        {
-            active.revoke();
-        }
+        let quarantined_gen = match &mut self.config.auth_mode {
+            SystemOneAuthMode::BearerVaultLease {
+                lease,
+                current_generation,
+            } => {
+                if let Some(active) = lease.as_mut() {
+                    active.revoke();
+                }
+                *current_generation
+            }
+            SystemOneAuthMode::NoneLocalLan => 0,
+        };
+        self.quarantined_generation = Some(
+            self.quarantined_generation
+                .map_or(quarantined_gen, |prev| prev.max(quarantined_gen)),
+        );
         self.lease_installed_deadline = None;
         self.pool.clear_idle();
     }
@@ -1408,7 +1516,7 @@ impl SystemOneObserver {
     /// or non-`activation_required` `401` on a non-Respan direct/LAN endpoint).
     #[must_use]
     pub const fn key_quarantined(&self) -> bool {
-        self.key_quarantined
+        self.quarantined_generation.is_some()
     }
 
     /// Returns the most recent sanitized `X-Respan-Log-Id` response header value, if any.
@@ -1537,11 +1645,9 @@ impl SystemOneObserver {
             });
         }
 
+        let effective_budget_ms = self.resolve_effective_reasoning_budget(req)?;
         let now_unix_ns = self.current_unix_ns();
         let (secret_headers, active_secret) = self.build_auth_headers(now_unix_ns)?;
-        let effective_budget_ms = self
-            .config
-            .effective_reasoning_budget_ms(req.reasoning_budget_ms);
 
         let started = Instant::now();
         let (headers, body_bytes) = self.build_request_wire(req, effective_budget_ms)?;
@@ -1623,7 +1729,7 @@ impl SystemOneObserver {
             supports_number_with_assets_observed: None,
             supports_reasoning_budget_observed: None,
             respan_log_id: None,
-            key_quarantined: self.key_quarantined,
+            key_quarantined: self.key_quarantined(),
             diagnostic: "offline capability summary (pass allow_live=true to run synthetic geometric probe)"
                 .to_owned(),
         };
@@ -1644,7 +1750,7 @@ impl SystemOneObserver {
         })?;
         let text_contract = build_probe_noul_contract("qc:probe-text:v1")?;
         let text_budget = if self.config.capabilities.supports_reasoning_budget_ms {
-            Some(250_u32)
+            Some(250_u32.min(self.max_reasoning_budget_ms))
         } else {
             None
         };
@@ -1656,6 +1762,9 @@ impl SystemOneObserver {
             text_budget,
             1,
         )?;
+        if text_budget.is_some() && self.config.reasoning_mode == SystemOneReasoningMode::Off {
+            text_req.reasoning_mode = Some(ObserverReasoningMode::Auto);
+        }
 
         match self.send_raw_probe(&text_req, text_budget, cancel, entropy) {
             Ok((model, alpn, log_id)) => {
@@ -1784,7 +1893,7 @@ impl SystemOneObserver {
             }
         }
 
-        report.key_quarantined = self.key_quarantined;
+        report.key_quarantined = self.key_quarantined();
         report.diagnostic = if skipped_image_probe_edge_bounds {
             "live probe completed (280x280 synthetic image probe skipped: outside declared image edge bounds)"
                 .to_owned()
@@ -1857,7 +1966,7 @@ impl SystemOneObserver {
         &self,
         now_unix_ns: TimestampNs,
     ) -> Result<(Vec<SecretHeader>, Option<Zeroizing<String>>), ObserverTransportError> {
-        if self.key_quarantined {
+        if self.quarantined_generation.is_some() {
             return Err(ObserverTransportError::AuthRejected {
                 detail: format!(
                     "{ERR_OBSERVER_AUTH_001}: observer credential handle is quarantined; rotate or replace lease before retrying"
@@ -1884,10 +1993,13 @@ impl SystemOneObserver {
                         detail: "no active SystemOne bearer vault lease is loaded".to_owned(),
                     });
                 };
-                if self
-                    .lease_installed_deadline
-                    .is_some_and(|deadline| Instant::now() >= deadline)
-                {
+                let Some(deadline) = self.lease_installed_deadline else {
+                    return Err(ObserverTransportError::LeaseExpired {
+                        detail: "SystemOne bearer secret lease missing monotonic deadline"
+                            .to_owned(),
+                    });
+                };
+                if Instant::now() >= deadline {
                     return Err(ObserverTransportError::LeaseExpired {
                         detail:
                             "SystemOne bearer secret lease monotonic wall-clock deadline expired"
@@ -2011,13 +2123,15 @@ impl SystemOneObserver {
         out.push('}');
 
         // Reasoning settings.
-        let reasoning_mode = req.reasoning_mode.map_or(
-            self.config.reasoning_mode.as_str(),
-            ObserverReasoningMode::as_str,
-        );
+        let reasoning_mode = self.effective_reasoning_mode_str(req.reasoning_mode);
+        let wire_budget_ms = if reasoning_mode == "off" {
+            None
+        } else {
+            effective_budget_ms
+        };
         out.push_str(r#","reasoning":{"mode":"#);
         push_json_string(&mut out, reasoning_mode);
-        if let Some(budget_ms) = effective_budget_ms {
+        if let Some(budget_ms) = wire_budget_ms {
             out.push_str(r#","budget_ms":"#);
             out.push_str(&budget_ms.to_string());
         }
@@ -2048,7 +2162,7 @@ impl SystemOneObserver {
 
         let mut lineage = self.config.lineage_template.clone();
         lineage.resolved_model = resolved_model;
-        lineage.validate()?;
+        lineage.validate().map_err(map_remote_contract_error)?;
 
         let answers = parse_and_validate_answers(req, &root)?;
         let all_abstained = answers
@@ -2109,7 +2223,13 @@ impl SystemOneObserver {
             output_tokens,
             reasoning_tokens,
             req.frames.len() as u64,
-        )?;
+        )
+        .map_err(|err| match err {
+            ObserverTransportError::InvalidInput { detail } => {
+                ObserverTransportError::ProtocolError { detail }
+            }
+            other => other,
+        })?;
 
         let observation_lag_ns =
             compute_observation_lag_ns(req.capture_monotonic_ns, answered_monotonic_ns).map_err(
@@ -2182,7 +2302,7 @@ impl SystemOneObserver {
             transcript_capsule_digest: None,
             plane_locks: ObserverPlaneLocks::all_locked(),
         };
-        receipt.validate()?;
+        receipt.validate().map_err(map_remote_contract_error)?;
         Ok(receipt)
     }
 }
@@ -2331,7 +2451,7 @@ fn extract_and_validate_resolved_model(
     }
     let mut candidate = template.clone();
     candidate.resolved_model = raw_model.to_owned();
-    candidate.validate()?;
+    candidate.validate().map_err(map_remote_contract_error)?;
     Ok(candidate.resolved_model)
 }
 
@@ -2390,7 +2510,7 @@ fn parse_and_validate_answers(
             question_id: q.question_id.clone(),
             value,
         };
-        bound.validate()?;
+        bound.validate().map_err(map_remote_contract_error)?;
         answers.push(bound);
     }
     Ok(answers)
@@ -2410,13 +2530,18 @@ fn parse_question_answer(
                     .to_owned(),
             });
         }
-        let reason_code = raw
-            .get("reason_code")
-            .and_then(JsonVal::as_str)
-            .unwrap_or("observer_abstained")
-            .to_owned();
+        let reason_code = match raw.get("reason_code") {
+            None | Some(JsonVal::Null) => "observer_abstained".to_owned(),
+            Some(JsonVal::Str(s)) => s.clone(),
+            Some(_) => {
+                return Err(ObserverTransportError::ProtocolError {
+                    detail: "SystemOne abstained answer 'reason_code' must be a JSON string or null"
+                        .to_owned(),
+                });
+            }
+        };
         let val = ObserverAnswerValue::Abstained { reason_code };
-        val.validate()?;
+        val.validate().map_err(map_remote_contract_error)?;
         return Ok(val);
     }
 
@@ -2626,7 +2751,7 @@ fn parse_question_answer(
                     });
                 }
             };
-            answer.validate().map_err(ObserverTransportError::from)?;
+            answer.validate().map_err(map_remote_contract_error)?;
             Ok(answer)
         }
         QuestionSpec::Box2d { max_boxes, .. } => {
@@ -2667,7 +2792,7 @@ fn parse_question_answer(
                 });
             }
             let ans = ObserverAnswerValue::Boxes2d { boxes };
-            ans.validate()?;
+            ans.validate().map_err(map_remote_contract_error)?;
             Ok(ans)
         }
         QuestionSpec::Heatmap2d { .. } => Err(ObserverTransportError::CapabilityUnsupported {
@@ -2705,7 +2830,7 @@ fn bound_number_raw_text(raw: &str) -> Result<String, ObserverTransportError> {
     Ok(raw.to_owned())
 }
 
-fn extract_box2d_raw_coords(obj: &JsonVal) -> Result<[&str; 4], ObserverTransportError> {
+pub(crate) fn extract_box2d_raw_coords(obj: &JsonVal) -> Result<[&str; 4], ObserverTransportError> {
     let left_raw = obj
         .get("left")
         .and_then(JsonVal::as_number_raw)
@@ -2735,7 +2860,7 @@ fn extract_box2d_raw_coords(obj: &JsonVal) -> Result<[&str; 4], ObserverTranspor
 
 /// Decides normalized `[0, 1]` (`false`) versus integer `0..=1000` permille (`true`) uniformly
 /// across an entire `boxes` array so coordinates in one answer never switch scales per box.
-fn determine_boxes_use_permille_1000(
+pub(crate) fn determine_boxes_use_permille_1000(
     all_raw_coords: &[[&str; 4]],
 ) -> Result<bool, ObserverTransportError> {
     let mut any_non_plain_int = false;
@@ -3199,7 +3324,7 @@ mod tests {
             source_media_pts_ns: Some(15_000),
             capture_monotonic_ns: TimestampNs(15_000),
             reasoning_mode: None,
-            reasoning_budget_ms: Some(50_000), // clamped to 15_000
+            reasoning_budget_ms: None, // inherits default_reasoning_budget_ms (99_999), clamped to 15_000
             session_id: "sess:jev-loopback-1".to_owned(),
             memory_epoch: 3,
             question_epoch: 1,
@@ -4438,6 +4563,245 @@ mod tests {
         assert_eq!(report.supports_images_observed, None);
         assert_eq!(report.supports_assets_observed, None);
         assert_eq!(report.supports_reasoning_budget_observed, Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn pass8_redaction_rotation_budget_and_contract_regressions() -> TestResult {
+        let canary = "secret_canary_value_99";
+        let body_1033 = format!("x{}{canary}", "\n".repeat(1010));
+        assert_eq!(body_1033.len(), 1033);
+        let c_1033 = classify_systemone_http_error_with_secret(
+            500,
+            body_1033.as_bytes(),
+            None,
+            true,
+            Some(canary),
+        );
+        assert!(!c_1033.error.to_string().contains("secret_canary"));
+
+        let body_65542 = format!("{}{canary}", " ".repeat(65_520));
+        assert_eq!(body_65542.len(), 65_542);
+        let c_65542 = classify_systemone_http_error_with_secret(
+            500,
+            body_65542.as_bytes(),
+            None,
+            true,
+            Some(canary),
+        );
+        assert!(!c_65542.error.to_string().contains("secret_canary"));
+
+        // FastAPI array detail containing only `code` surfaces that code.
+        let (arr_code, arr_msg, arr_trunc) =
+            extract_dual_shape_error_fields(br#"{"detail":[{"code":"activation_required"}]}"#);
+        assert_eq!(arr_code.as_deref(), Some("activation_required"));
+        assert_eq!(arr_msg.as_str(), "activation_required");
+        assert!(!arr_trunc);
+
+        // Two-step rotation: unquarantined and quarantined recovery plus replay rejection.
+        let policy =
+            ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
+        let endpoint = policy.validate_endpoint("http://127.0.0.1:18081/v1/systemone")?;
+        let t0 = TEST_TLS_NOW_UNIX_NS;
+        let exp = TimestampNs(t0.0 + 60_000_000_000);
+        let cfg = SystemOneConfig {
+            driver_id: SYSTEMONE_LAN_DRIVER_ID.to_owned(),
+            is_respan_gateway: false,
+            endpoint,
+            dns_policy: policy,
+            http_config: HttpPoolConfig::default(),
+            auth_mode: SystemOneAuthMode::BearerVaultLease {
+                lease: Some(SystemOneBearerLease::new(
+                    Zeroizing::new("TEST-SYS1-G1".to_owned()),
+                    1,
+                    t0,
+                    exp,
+                )?),
+                current_generation: 1,
+            },
+            lineage_template: sample_lineage(
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+                "span-02-local-v1",
+            ),
+            capabilities: ProviderCapabilities::lan_span02_sidecar(),
+            privacy_opt_out: RespanPrivacyOptOut::default(),
+            reasoning_mode: SystemOneReasoningMode::On,
+            default_reasoning_budget_ms: Some(99_999),
+            max_inflight_requests: 1,
+            cold_start_timeout_ms: DEFAULT_LAN_COLD_START_TIMEOUT_MS,
+            use_assets_mode: false,
+            supports_number_with_assets: false,
+            retention_policy_id: DEFAULT_LAN_RETENTION_POLICY_ID.to_owned(),
+            rate_card: RateCard::FreeLocal,
+            clock_unix_ns: t0,
+        };
+        let lease_g1 =
+            SystemOneBearerLease::new(Zeroizing::new("TEST-SYS1-G1".to_owned()), 1, t0, exp)?;
+        let lease_g2 =
+            SystemOneBearerLease::new(Zeroizing::new("TEST-SYS1-G2".to_owned()), 2, t0, exp)?;
+
+        // (a) Unquarantined gen-1 -> rotate(2) -> set_bearer_lease(gen-2) succeeds.
+        let mut unq = SystemOneObserver::new(cfg.clone())?;
+        unq.rotate_secret_generation(2);
+        unq.set_bearer_lease(lease_g2.clone())?;
+        assert!(!unq.key_quarantined());
+
+        // (b) Quarantined at gen-1 -> rotate(2) -> stays quarantined, rejects gen-1, accepts gen-2.
+        let mut qobs = SystemOneObserver::new(cfg.clone())?;
+        qobs.quarantine_active_credential();
+        qobs.rotate_secret_generation(2);
+        assert!(qobs.key_quarantined());
+        assert!(matches!(
+            qobs.set_bearer_lease(lease_g1),
+            Err(ObserverTransportError::LeaseExpired { .. })
+        ));
+        assert!(qobs.key_quarantined());
+        qobs.set_bearer_lease(lease_g2.clone())?;
+        assert!(!qobs.key_quarantined());
+
+        // Replay of gen-2 after clear_bearer_token() stays rejected.
+        qobs.clear_bearer_token();
+        assert!(matches!(
+            qobs.set_bearer_lease(lease_g2),
+            Err(ObserverTransportError::LeaseExpired { .. })
+        ));
+
+        // Missing monotonic lease deadline fails closed.
+        let mut no_deadline = SystemOneObserver::new(cfg.clone())?;
+        no_deadline.lease_installed_deadline = None;
+        assert!(matches!(
+            no_deadline.build_auth_headers(t0),
+            Err(ObserverTransportError::LeaseExpired { .. })
+        ));
+
+        // [B-H5] max_reasoning_budget_ms validation and fail-closed refusal before HTTP I/O.
+        assert!(matches!(
+            SystemOneObserver::new(cfg.clone())?.with_max_reasoning_budget_ms(0),
+            Err(ObserverTransportError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            SystemOneObserver::new(cfg.clone())?
+                .with_max_reasoning_budget_ms(MAX_SYSTEMONE_NON_DAEMON_BUDGET_MS + 1),
+            Err(ObserverTransportError::InvalidInput { .. })
+        ));
+        let mut budget_obs = SystemOneObserver::new(cfg.clone())?;
+        assert_eq!(
+            budget_obs.max_reasoning_budget_ms(),
+            DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS
+        );
+        let sensor = SensorId::parse(SYNTHETIC_PROBE_SENSOR_ID)?;
+        let mut over_req = build_probe_request(
+            sensor.clone(),
+            build_probe_noul_contract("qc:budget:v1")?,
+            Vec::new(),
+            Some(r#"{"k":1}"#.to_owned()),
+            Some(DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS + 1),
+            1,
+        )?;
+        assert!(matches!(
+            budget_obs.evaluate(&over_req, &|| false),
+            Err(ObserverTransportError::CapabilityUnsupported { .. })
+        ));
+        assert_eq!(budget_obs.total_connections_opened(), 0);
+
+        let raised_obs = SystemOneObserver::new(cfg.clone())?.with_max_reasoning_budget_ms(60_000)?;
+        assert_eq!(raised_obs.max_reasoning_budget_ms(), 60_000);
+        assert_eq!(
+            raised_obs.resolve_effective_reasoning_budget(&over_req)?,
+            Some(DEFAULT_SYSTEMONE_REALTIME_MAX_BUDGET_MS + 1)
+        );
+
+        // [A-M4] Effective mode "off" clears budget_ms on both resolution and wire JSON.
+        over_req.reasoning_mode = Some(ObserverReasoningMode::Off);
+        assert_eq!(budget_obs.resolve_effective_reasoning_budget(&over_req)?, None);
+        let (_, wire_off) = budget_obs.build_request_wire(&over_req, Some(500))?;
+        let wire_off_json = parse_json_bounded(&wire_off, 64 * 1024)?;
+        assert_eq!(
+            wire_off_json
+                .get("reasoning")
+                .and_then(|r| r.get("mode"))
+                .and_then(JsonVal::as_str),
+            Some("off")
+        );
+        assert!(
+            wire_off_json
+                .get("reasoning")
+                .and_then(|r| r.get("budget_ms"))
+                .is_none()
+        );
+        let mut off_cfg = cfg.clone();
+        off_cfg.reasoning_mode = SystemOneReasoningMode::Off;
+        assert_eq!(off_cfg.effective_reasoning_budget_ms(Some(500)), None);
+        let off_obs = SystemOneObserver::new(off_cfg)?;
+        let mut override_on = build_probe_request(
+            sensor,
+            build_probe_noul_contract("qc:budget-on:v1")?,
+            Vec::new(),
+            Some(r#"{"k":1}"#.to_owned()),
+            Some(750),
+            2,
+        )?;
+        override_on.reasoning_mode = Some(ObserverReasoningMode::On);
+        assert_eq!(
+            off_obs.resolve_effective_reasoning_budget(&override_on)?,
+            Some(750)
+        );
+
+        // [A-M4] probe_capabilities overrides config Off -> Auto when probing reasoning budget.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let addr = listener.local_addr()?;
+        let mut probe_off_cfg = cfg;
+        probe_off_cfg.endpoint = probe_off_cfg.dns_policy.validate_endpoint(&format!(
+            "http://127.0.0.1:{}/v1/systemone",
+            addr.port()
+        ))?;
+        probe_off_cfg.reasoning_mode = SystemOneReasoningMode::Off;
+        probe_off_cfg.capabilities.supports_images = false;
+        let mut probe_off_obs = SystemOneObserver::new(probe_off_cfg)?;
+        let captured_body: Result<Vec<u8>, String> = std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                serve_loopback_plain_requests(&listener, 1, 1, |_, _, _| {
+                    let body = r#"{"model":"span-02-local-v1","answers":{"q_probe_noul":{"yes":0.6,"no":0.4}}}"#;
+                    (
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .into_bytes(),
+                        true,
+                    )
+                })
+            });
+            let rep = probe_off_obs
+                .probe_capabilities(true, &|| false)
+                .map_err(|e| e.to_string())?;
+            assert_eq!(rep.supports_reasoning_budget_observed, Some(true));
+            let reqs = h.join().map_err(|_| "server panicked".to_owned())??;
+            Ok(reqs[0].body.clone())
+        });
+        let probe_json = parse_json_bounded(&captured_body.map_err(io::Error::other)?, 64 * 1024)?;
+        assert_eq!(
+            probe_json
+                .get("reasoning")
+                .and_then(|r| r.get("mode"))
+                .and_then(JsonVal::as_str),
+            Some("auto")
+        );
+        assert_eq!(
+            probe_json
+                .get("reasoning")
+                .and_then(|r| r.get("budget_ms"))
+                .and_then(JsonVal::as_u64),
+            Some(250)
+        );
+
+        // [A-L11] Non-string, non-null abstention reason_code fails closed with ProtocolError.
+        let noul_q = &build_probe_noul_contract("qc:abs-type:v1")?.questions[0];
+        let bad_reason = parse_json_bounded(br#"{"abstained":true,"reason_code":42}"#, 256)?;
+        assert!(matches!(
+            parse_question_answer(noul_q, &bad_reason),
+            Err(ObserverTransportError::ProtocolError { .. })
+        ));
         Ok(())
     }
 }

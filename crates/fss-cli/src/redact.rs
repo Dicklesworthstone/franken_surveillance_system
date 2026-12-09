@@ -107,11 +107,16 @@ pub fn redact_argument(input: &str) -> String {
     redact_argument_bounded(input, DEFAULT_BOUND_LEN)
 }
 
+fn is_sensitive_short_flag_byte(b: u8) -> bool {
+    matches!(b.to_ascii_lowercase(), b'p' | b'k' | b's' | b't')
+}
+
 fn is_attached_sensitive_short_flag_bytes(bytes: &[u8]) -> bool {
-    bytes.len() > 2
-        && bytes[0] == b'-'
-        && matches!(bytes[1].to_ascii_lowercase(), b'p' | b'k' | b's' | b't')
-        && bytes[2] != b'='
+    let prefix = bytes.split(|&b| b == b'=').next().unwrap_or(bytes);
+    prefix.len() > 2
+        && prefix[0] == b'-'
+        && prefix[1] != b'-'
+        && prefix[1..].iter().copied().any(is_sensitive_short_flag_byte)
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -120,9 +125,12 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn redact_argument_bounded(input: &str, max_len: usize) -> String {
     if is_attached_sensitive_short_flag_bytes(input.as_bytes()) {
-        let short = input.as_bytes()[1] as char;
-        let redacted = format!("-{short}[REDACTED]");
-        return sanitize_and_truncate(&redacted, max_len);
+        let first = input.as_bytes()[1];
+        if is_sensitive_short_flag_byte(first) {
+            let redacted = format!("-{}[REDACTED]", first as char);
+            return sanitize_and_truncate(&redacted, max_len);
+        }
+        return sanitize_and_truncate("[REDACTED]", max_len);
     }
     let sanitized = redact_sensitive_prefixes(input);
     if sanitized != input {
@@ -461,10 +469,14 @@ pub fn sanitize_and_truncate(input: &str, max_len: usize) -> String {
 #[must_use]
 pub fn safe_os_repr(bytes: &[u8], max_len: usize) -> String {
     let redacted_bytes = if is_attached_sensitive_short_flag_bytes(bytes) {
-        let mut out = Vec::with_capacity(2 + b"[REDACTED]".len());
-        out.extend_from_slice(&bytes[..2]);
-        out.extend_from_slice(b"[REDACTED]");
-        out
+        if is_sensitive_short_flag_byte(bytes[1]) {
+            let mut out = Vec::with_capacity(2 + b"[REDACTED]".len());
+            out.extend_from_slice(&bytes[..2]);
+            out.extend_from_slice(b"[REDACTED]");
+            out
+        } else {
+            b"[REDACTED]".to_vec()
+        }
     } else {
         let stage = redact_sensitive_bytes(bytes);
         if bytes.starts_with(b"-")
@@ -904,5 +916,37 @@ mod tests {
         let tight = redact_argument_bounded(uri_with_eq, 5);
         assert_eq!(tight, "[REDA...[truncated]");
         assert!(!tight.contains("CANARY_SECRET"), "{tight}");
+    }
+
+    #[test]
+    fn pass8_bundled_short_secret_flags_redacted_across_all_helpers() {
+        for raw in [
+            "-vkCANARY_SECRET",
+            "-vkCANARY=1",
+            "-vKCANARY_SECRET",
+            "-xpCANARY_SECRET",
+            "-xSCANARY_SECRET",
+            "-vtCANARY=pad",
+        ] {
+            assert_eq!(redact_argument(raw), "[REDACTED]", "redact_argument({raw})");
+            assert_eq!(
+                redact_value_or_digest(raw),
+                "[REDACTED]",
+                "redact_value_or_digest({raw})"
+            );
+            assert_eq!(
+                safe_os_repr(raw.as_bytes(), 64),
+                "[REDACTED]",
+                "safe_os_repr({raw})"
+            );
+            let wide: Vec<u16> = raw.encode_utf16().collect();
+            assert_eq!(safe_utf16_repr(&wide, 64), "[REDACTED]", "safe_utf16_repr({raw})");
+        }
+        assert_eq!(redact_argument_bounded("-vkCANARY_SECRET", 5), "[REDA...[truncated]");
+        assert_eq!(redact_argument("-kCANARY_SECRET"), "-k[REDACTED]");
+        assert_eq!(redact_argument("-KCANARY_SECRET"), "-K[REDACTED]");
+        assert_eq!(redact_argument("-p=secret"), "-p=[REDACTED]");
+        assert_eq!(redact_argument("-vv"), "-vv");
+        assert_eq!(safe_os_repr(b"-vv", 64), "-vv");
     }
 }

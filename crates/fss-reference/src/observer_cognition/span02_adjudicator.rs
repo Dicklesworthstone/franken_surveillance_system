@@ -1350,6 +1350,12 @@ impl Span02AdvisoryReport {
         if self.effective_budget_ms == 0 {
             return Err(AdjudicationError::InvalidBudgetZero);
         }
+        if self.effective_budget_ms > MAX_NON_DAEMON_BUDGET_MS {
+            return Err(AdjudicationError::BudgetExceedsDaemonMax {
+                requested_ms: self.effective_budget_ms,
+                max_ms: MAX_NON_DAEMON_BUDGET_MS,
+            });
+        }
         if !matches!(self.reasoning_mode_hint, "auto" | "on") {
             return Err(AdjudicationError::InvalidRequest {
                 detail: "Span02AdvisoryReport reasoning_mode_hint must be \"auto\" or \"on\"",
@@ -1390,6 +1396,30 @@ impl Span02AdvisoryReport {
         {
             return Err(AdjudicationError::InvalidReceipt {
                 detail: "Span02AdvisoryReport contains non-empty or non-zero probability for an abstained question",
+            });
+        }
+        if !self.is_question_abstained(QUESTION_ID_LEADING_HYPOTHESIS)
+            && (self.leading_hypothesis_ppm.len() < 2
+                || !self
+                    .leading_hypothesis_ppm
+                    .contains_key(INCONCLUSIVE_ABSTAIN_KEY)
+                || self
+                    .leading_hypothesis_ppm
+                    .keys()
+                    .any(|k| validate_opaque_token(k, MAX_OPAQUE_TOKEN_LEN).is_err()))
+        {
+            return Err(AdjudicationError::InvalidReceipt {
+                detail: "Span02AdvisoryReport non-abstained leading_hypothesis_ppm must contain at least 2 opaque tokens including inconclusive_abstain",
+            });
+        }
+        if !self.is_question_abstained(QUESTION_ID_RECOMMENDED_WAIT_BUCKET)
+            && (self.recommended_wait_bucket_ppm.len() != WAIT_BUCKET_KEYS.len()
+                || !WAIT_BUCKET_KEYS
+                    .iter()
+                    .all(|k| self.recommended_wait_bucket_ppm.contains_key(*k)))
+        {
+            return Err(AdjudicationError::InvalidReceipt {
+                detail: "Span02AdvisoryReport non-abstained recommended_wait_bucket_ppm must contain all WAIT_BUCKET_KEYS",
             });
         }
         if self.likely_benign_false_alarm_ppm > OBSERVER_PPM_SCALE
@@ -1705,12 +1735,18 @@ fn parse_adjudication_receipt(
             detail: "receipt frames_in_memory_epoch must be 0 for pixel-free adjudication",
         });
     }
+    if receipt.stateful_memory_active {
+        return Err(AdjudicationError::InvalidReceipt {
+            detail: "receipt stateful_memory_active must be false for stateless adjudication",
+        });
+    }
     if receipt.capture != req.capture
         || receipt.clock_basis != req.clock_basis
         || receipt.capture_monotonic_ns != req.capture_monotonic_ns
+        || receipt.source_media_pts_ns != req.source_media_pts_ns
     {
         return Err(AdjudicationError::InvalidReceipt {
-            detail: "receipt capture interval, clock_basis, or capture_monotonic_ns mismatches request",
+            detail: "receipt capture interval, clock_basis, capture_monotonic_ns, or source_media_pts_ns mismatches request",
         });
     }
     if receipt.answers.len() != 4 {
@@ -2217,6 +2253,12 @@ pub fn annotate_world_envelope_invariantly(
                     .try_text(reason)
                     .map_err(AdjudicationError::WorldEnvelopeInvalid)?;
             }
+            encoder.u32(report.output_tokens);
+            encoder.u32(report.reasoning_tokens_unbilled);
+            encoder.u64(report.estimated_cost_micro_usd);
+            encoder
+                .try_text(&report.resolved_model)
+                .map_err(AdjudicationError::WorldEnvelopeInvalid)?;
         }
         AdjudicationOutcome::Indeterminate {
             knowledge_state,
@@ -4226,6 +4268,154 @@ mod tests {
                 max_ms: MAX_NON_DAEMON_BUDGET_MS,
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pass8_report_validate_receipt_pts_stateful_and_digest_fields() -> TestResult {
+        fn wrong_source_media_pts(req: &ObserverBeatRequest) -> ObserverBeatReceipt {
+            let mut r = nominal_receipt(req);
+            r.source_media_pts_ns = Some(req.source_media_pts_ns.unwrap_or(0) + 1_000);
+            r
+        }
+        fn stateful_memory_enabled(req: &ObserverBeatRequest) -> ObserverBeatReceipt {
+            let mut r = nominal_receipt(req);
+            r.stateful_memory_active = true;
+            r
+        }
+
+        let state = sample_state();
+        let ctx = sample_context()?;
+        let adj = Span02Adjudicator::realtime_daemon();
+
+        // [M6] Reject mismatched source_media_pts_ns and stateful_memory_active = true.
+        for (builder, needle) in [
+            (
+                wrong_source_media_pts as fn(&ObserverBeatRequest) -> ObserverBeatReceipt,
+                "source_media_pts_ns",
+            ),
+            (stateful_memory_enabled, "stateful_memory_active"),
+        ] {
+            let mut obs = MockSpan02Observer::with_builder(builder);
+            match adj.adjudicate(&mut obs, &state, &ctx, &|| false) {
+                Err(AdjudicationError::InvalidReceipt { detail }) => {
+                    assert!(
+                        detail.contains(needle),
+                        "expected detail containing {needle:?}, got {detail:?}"
+                    );
+                }
+                other => {
+                    return Err(
+                        format!("expected InvalidReceipt for {needle}, got {other:?}").into(),
+                    );
+                }
+            }
+        }
+
+        let mut ok_obs = MockSpan02Observer::with_builder(nominal_receipt);
+        let base_outcome = adj.adjudicate(&mut ok_obs, &state, &ctx, &|| false)?;
+        let AdjudicationOutcome::Advisory(base_report) = base_outcome.clone() else {
+            return Err("expected Advisory baseline".into());
+        };
+
+        // [M3] Reject effective_budget_ms above MAX_NON_DAEMON_BUDGET_MS.
+        let mut over_budget = base_report.clone();
+        over_budget.effective_budget_ms = MAX_NON_DAEMON_BUDGET_MS + 1;
+        assert_eq!(
+            over_budget.validate(),
+            Err(AdjudicationError::BudgetExceedsDaemonMax {
+                requested_ms: MAX_NON_DAEMON_BUDGET_MS + 1,
+                max_ms: MAX_NON_DAEMON_BUDGET_MS,
+            })
+        );
+
+        // [M3] Enforce non-abstained population invariants for leading_hypothesis_ppm and
+        // recommended_wait_bucket_ppm.
+        let mut empty_hyp = base_report.clone();
+        empty_hyp.leading_hypothesis_ppm.clear();
+        assert!(matches!(
+            empty_hyp.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        let mut singleton_hyp = base_report.clone();
+        singleton_hyp.leading_hypothesis_ppm =
+            BTreeMap::from([(INCONCLUSIVE_ABSTAIN_KEY.to_owned(), 1_000_000)]);
+        assert!(matches!(
+            singleton_hyp.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        let mut missing_abstain_hyp = base_report.clone();
+        missing_abstain_hyp
+            .leading_hypothesis_ppm
+            .remove(INCONCLUSIVE_ABSTAIN_KEY);
+        assert!(matches!(
+            missing_abstain_hyp.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        let mut non_opaque_hyp = base_report.clone();
+        non_opaque_hyp
+            .leading_hypothesis_ppm
+            .insert("INVALID UPPER".to_owned(), 0);
+        assert!(matches!(
+            non_opaque_hyp.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        let mut empty_wait = base_report.clone();
+        empty_wait.recommended_wait_bucket_ppm.clear();
+        assert!(matches!(
+            empty_wait.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        let mut wrong_wait_key = base_report.clone();
+        wrong_wait_key.recommended_wait_bucket_ppm.remove("60s");
+        wrong_wait_key
+            .recommended_wait_bucket_ppm
+            .insert("90s".to_owned(), 10_000);
+        assert!(matches!(
+            wrong_wait_key.validate(),
+            Err(AdjudicationError::InvalidReceipt { .. })
+        ));
+
+        // [L1] invariant_proof_digest covers token usage, cost, and resolved_model.
+        let envelope = sample_world_envelope();
+        let urgent = BTreeSet::from(["obl:urgent:fall-check".to_owned()]);
+        let base_annotated =
+            annotate_world_envelope_invariantly(&envelope, Some(4_200), &urgent, &base_outcome)?;
+
+        let mut mutated_out_tokens = base_report.clone();
+        mutated_out_tokens.output_tokens = mutated_out_tokens.output_tokens.saturating_add(1);
+        let mut mutated_reasoning_tokens = base_report.clone();
+        mutated_reasoning_tokens.reasoning_tokens_unbilled = mutated_reasoning_tokens
+            .reasoning_tokens_unbilled
+            .saturating_add(1);
+        let mut mutated_cost = base_report.clone();
+        mutated_cost.estimated_cost_micro_usd =
+            mutated_cost.estimated_cost_micro_usd.saturating_add(1);
+        let mut mutated_model = base_report;
+        mutated_model.resolved_model.push_str("-alt");
+
+        for (label, mutated) in [
+            ("output_tokens", mutated_out_tokens),
+            ("reasoning_tokens_unbilled", mutated_reasoning_tokens),
+            ("estimated_cost_micro_usd", mutated_cost),
+            ("resolved_model", mutated_model),
+        ] {
+            let annotated = annotate_world_envelope_invariantly(
+                &envelope,
+                Some(4_200),
+                &urgent,
+                &AdjudicationOutcome::Advisory(mutated),
+            )?;
+            assert_ne!(
+                base_annotated.invariant_proof_digest, annotated.invariant_proof_digest,
+                "invariant_proof_digest must change when {label} changes"
+            );
+        }
         Ok(())
     }
 }

@@ -98,10 +98,11 @@ pub const MAX_OBSERVER_SECRET_BYTES: usize = 4 * 1024;
 /// Maximum permitted ASCII byte length for `--provider <id>`.
 pub const MAX_OBSERVER_PROVIDER_ID_LEN: usize = 64;
 
-/// Canonical normalized (`-` mapped to `_`, ASCII lowercase, `--` stripped) inline long secret
-/// flags forbidden on `fss observer` CLI argv. Matched strictly by exact equality before `'='` so
-/// file-path and identifier options (such as `--secret-file`, `--secret-id`, `--passphrase-file`,
-/// `--vault-passphrase-file`, and `--pin-spki`) remain accepted.
+/// Canonical normalized (`-` and `.` mapped to `_`, ASCII lowercase, all leading `-` bytes
+/// stripped when prefixed with `--`) inline long secret flags forbidden on `fss observer` CLI argv.
+/// Matched strictly by exact equality before `'='` so file-path and identifier options (such as
+/// `--secret-file`, `--secret-id`, `--passphrase-file`, `--vault-passphrase-file`, and
+/// `--pin-spki`) remain accepted.
 const FORBIDDEN_LONG_SECRET_FLAGS: &[&str] = &[
     "api_key",
     "apikey",
@@ -115,9 +116,15 @@ const FORBIDDEN_LONG_SECRET_FLAGS: &[&str] = &[
     "access_token",
     "refresh_token",
     "bearer_token",
+    "auth_token",
     "secret",
     "secret_key",
+    "secret_value",
+    "plaintext_secret",
     "client_secret",
+    "private_key",
+    "signing_key",
+    "local_key",
     "password",
     "passwd",
     "pwd",
@@ -125,6 +132,7 @@ const FORBIDDEN_LONG_SECRET_FLAGS: &[&str] = &[
     "pass",
     "bearer",
     "auth",
+    "basic_auth",
     "authorization",
     "credential",
     "credentials",
@@ -345,7 +353,7 @@ pub fn execute_observer_command(
 
     // Refuse inline secret flags fail-closed BEFORE action dispatch or any filesystem/network I/O,
     // with ZERO echo of any argument value.
-    if contains_forbidden_argv_secret_flag(args) {
+    if contains_forbidden_argv_secret_flag_for_verb(verb, args) {
         return err_out_with_schema(
             json,
             err_schema,
@@ -375,7 +383,7 @@ fn matches_normalized_long_flag(flag_name: &str, canonical_snake: &str) -> bool 
     flag_name.len() == canonical_snake.len()
         && flag_name.bytes().zip(canonical_snake.bytes()).all(|(a, b)| {
             let normalized = match a.to_ascii_lowercase() {
-                b'-' => b'_',
+                b'-' | b'.' => b'_',
                 other => other,
             };
             normalized == b
@@ -393,33 +401,66 @@ fn redact_unknown_option(option: &str) -> String {
     redact_argument(option)
 }
 
+fn is_forbidden_long_secret_flag_token(s: &str) -> bool {
+    if !s.starts_with("--") {
+        return false;
+    }
+    let long_rest = s.trim_start_matches('-');
+    let flag_name = long_rest.split_once('=').map_or(long_rest, |(k, _)| k);
+    FORBIDDEN_LONG_SECRET_FLAGS
+        .iter()
+        .any(|forbidden| matches_normalized_long_flag(flag_name, forbidden))
+}
+
+fn is_forbidden_secret_flag_token(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    // Catch standalone (`-k`), equals (`-k=...`), bundled (`-vk...`), and attached (`-kSECRET`)
+    // single-dash short forms containing `k`, `t`, `p`, or `s` (ASCII case-insensitive) before
+    // any `'='` delimiter.
+    if bytes.len() >= 2 && bytes[0] == b'-' && bytes[1] != b'-' {
+        let prefix = s.split_once('=').map_or(s, |(k, _)| k);
+        if prefix.as_bytes()[1..]
+            .iter()
+            .any(|b| matches!(b.to_ascii_lowercase(), b'k' | b't' | b'p' | b's'))
+        {
+            return true;
+        }
+    }
+    is_forbidden_long_secret_flag_token(s)
+}
+
 /// Returns `true` when `args` contains any forbidden inline short (including bundled/attached such
 /// as `-vkSECRET`) or normalized long secret CLI flag.
 pub(crate) fn contains_forbidden_argv_secret_flag(args: &[ArgToken]) -> bool {
-    for tok in args {
-        let s = tok.as_str();
-        let bytes = s.as_bytes();
-        // Catch standalone (`-k`), equals (`-k=...`), bundled (`-vk...`), and attached (`-kSECRET`)
-        // single-dash short forms containing `k`, `t`, `p`, or `s` (ASCII case-insensitive) before
-        // any `'='` delimiter.
-        if bytes.len() >= 2 && bytes[0] == b'-' && bytes[1] != b'-' {
-            let prefix = s.split_once('=').map_or(s, |(k, _)| k);
-            if prefix.as_bytes()[1..]
-                .iter()
-                .any(|b| matches!(b.to_ascii_lowercase(), b'k' | b't' | b'p' | b's'))
+    args.iter()
+        .any(|tok| is_forbidden_secret_flag_token(tok.as_str()))
+}
+
+/// Returns `true` when `args` for observer `verb` (`"key"` or `"probe"`) contains any forbidden
+/// inline short (including bundled/attached such as `-vkSECRET`) or normalized long secret CLI
+/// flag. When a token immediately follows a value-taking flag accepted by `verb`, only forbidden
+/// normalized long flags (`--...` / `---...`, with or without `=VAL`) are rejected so legitimate
+/// single-dash values such as `--root -tmp`, `--model -span-02`, or `--secret-file -key.pem` do
+/// not trigger false positives.
+pub(crate) fn contains_forbidden_argv_secret_flag_for_verb(verb: &str, args: &[ArgToken]) -> bool {
+    let value_taking_flags = value_taking_flags_for_verb(verb, args);
+    let mut i = 0_usize;
+    while i < args.len() {
+        let s = args[i].as_str();
+        if is_forbidden_secret_flag_token(s) {
+            return true;
+        }
+        if value_taking_flags.contains(&s) {
+            if args
+                .get(i.saturating_add(1))
+                .is_some_and(|next| is_forbidden_long_secret_flag_token(next.as_str()))
             {
                 return true;
             }
+            i = i.saturating_add(2);
+            continue;
         }
-        if let Some(long_rest) = s.strip_prefix("--") {
-            let flag_name = long_rest.split_once('=').map_or(long_rest, |(k, _)| k);
-            if FORBIDDEN_LONG_SECRET_FLAGS
-                .iter()
-                .any(|forbidden| matches_normalized_long_flag(flag_name, forbidden))
-            {
-                return true;
-            }
-        }
+        i += 1;
     }
     false
 }
@@ -1729,9 +1770,10 @@ fn execute_observer_probe(
     }
 
     let privacy_opt_out = RespanPrivacyOptOut::default();
+    let allow_provider_logging = privacy_opt_out.allow_provider_logging;
     let opt_out_requested = preset.is_respan_gateway
         && capabilities.supports_disable_log_header
-        && !privacy_opt_out.allow_provider_logging;
+        && !allow_provider_logging;
     let retention_class = match preset.driver_kind {
         ProbeDriverKind::SystemOneRespan | ProbeDriverKind::SystemOneLan => Some(
             privacy_opt_out
@@ -1790,7 +1832,7 @@ fn execute_observer_probe(
             vault_checked,
             secret_status,
             secret_handle,
-            privacy_opt_out_enabled: capabilities.supports_disable_log_header,
+            privacy_opt_out_enabled: opt_out_requested,
             retention_class,
             ignored_proxy_env_vars,
             live_probed: false,
@@ -1947,6 +1989,7 @@ fn execute_observer_probe(
             provider: opts.provider,
             tier: preset.tier,
             is_respan_gateway: preset.is_respan_gateway,
+            allow_provider_logging,
             endpoint,
             tls_trust_source,
             tls_trust_policy_digest,
@@ -1973,6 +2016,7 @@ struct ProbeViewContext {
     provider: String,
     tier: ObserverExecutionTier,
     is_respan_gateway: bool,
+    allow_provider_logging: bool,
     endpoint: ValidatedObserverEndpoint,
     tls_trust_source: &'static str,
     tls_trust_policy_digest: Option<String>,
@@ -2057,7 +2101,9 @@ fn build_live_probe_view(report: SystemOneProbeReport, ctx: ProbeViewContext) ->
         vault_checked: ctx.vault_checked,
         secret_status: ctx.secret_status,
         secret_handle: ctx.secret_handle,
-        privacy_opt_out_enabled: report.capabilities.supports_disable_log_header,
+        privacy_opt_out_enabled: ctx.is_respan_gateway
+            && report.capabilities.supports_disable_log_header
+            && !ctx.allow_provider_logging,
         retention_class: ctx.retention_class,
         ignored_proxy_env_vars: ctx.ignored_proxy_env_vars,
         live_probed: report.live_probed,
@@ -4498,5 +4544,97 @@ mod tests {
 
         // [#29] Probe usage line advertises `[--principal <principal-id>]`.
         assert!(observer_probe_help_text().contains("[--principal <principal-id>]"));
+    }
+
+    #[test]
+    fn pass8_verb_aware_secret_flag_filter_normalization_and_verb_slot_redaction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const CANARY_P8: &str = "CANARY_SECRET";
+
+        // [M4] Single-dash option values following verb-accepted value-taking flags must not false-
+        // positive, while `--` in value slot still leaves the next token scanned in flag position.
+        assert!(!contains_forbidden_argv_secret_flag_for_verb(
+            "probe",
+            &make_tokens(&[
+                "--root", "-tmp", "--provider", "respan", "--model", "-span-02", "--json",
+            ]),
+        ));
+        assert!(!contains_forbidden_argv_secret_flag_for_verb(
+            "key",
+            &make_tokens(&["import", "--secret-file", "-key.pem"]),
+        ));
+        assert!(contains_forbidden_argv_secret_flag_for_verb(
+            "probe",
+            &make_tokens(&["--root", "--", "-pCANARY_SECRET"]),
+        ));
+
+        let (missing_dash_out, missing_dash_exit) = run_probe(&[
+            "--root", "-tmp", "--provider", "respan", "--model", "-span-02", "--json",
+        ]);
+        assert_eq!(
+            missing_dash_exit,
+            ExitIdentity::RUNTIME_FAILURE,
+            "{missing_dash_out}"
+        );
+        assert!(
+            !missing_dash_out.contains("inline secrets"),
+            "unexpected inline-secret false positive: {missing_dash_out}"
+        );
+
+        let tmp = TempDirGuard::new("dash-model")?;
+        let root_s = tmp.path().to_str().ok_or("utf-8 temp root")?;
+        let (ok_out, ok_exit) = run_probe(&[
+            "--root", root_s, "--provider", "respan", "--model", "-span-02", "--json",
+        ]);
+        assert_eq!(ok_exit, ExitIdentity::SUCCESS, "{ok_out}");
+
+        // [M4] Long secret flags in flag slot or value slot, multi-dash prefixes, dot separators,
+        // and newly added long aliases are all rejected with ERR-SECRET-INVALID-INPUT-001 and zero
+        // echo.
+        for bad_args in [
+            vec!["--root", "/r", "--api-key=CANARY"],
+            vec!["--root", "--api-key=CANARY"],
+            vec!["--root", "--api-key", "CANARY"],
+            vec!["--root", "--", "-pCANARY"],
+            vec!["---api-key=CANARY"],
+            vec!["--api.key=CANARY"],
+            vec!["--auth-token=CANARY"],
+            vec!["--secret-value=CANARY"],
+            vec!["--plaintext-secret=CANARY"],
+            vec!["--private-key=CANARY"],
+            vec!["--signing-key=CANARY"],
+            vec!["--local-key=CANARY"],
+            vec!["--basic-auth=CANARY"],
+        ] {
+            let (out, exit) = run_probe(&bad_args);
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{bad_args:?}: {out}");
+            assert!(
+                out.contains(ERR_SECRET_INVALID_INPUT_001),
+                "{bad_args:?}: {out}"
+            );
+            assert!(!out.contains("CANARY"), "leaked canary for {bad_args:?}: {out}");
+        }
+
+        // [H2] Forbidden secret flags placed in the `observer` verb slot never echo secret bytes
+        // in Display, repair guidance, or Debug formatting.
+        for verb_slot in ["-vkCANARY_SECRET", "--api-key=CANARY_SECRET"] {
+            let parsed = crate::unified::parse_unified_tokens(&make_tokens(&["observer", verb_slot]));
+            let rendered_dbg = format!("{parsed:?}");
+            assert!(
+                !rendered_dbg.contains(CANARY_P8),
+                "parse_unified_tokens Debug leaked canary for {verb_slot}: {rendered_dbg}"
+            );
+            let Err(err) = parsed else {
+                return Err(format!("expected verb-slot rejection for {verb_slot}").into());
+            };
+            let rendered = format!("{err} | {}", err.repair_guidance());
+            assert!(rendered.contains("observer"), "{rendered}");
+            assert!(rendered.contains(ERR_SECRET_INVALID_INPUT_001), "{rendered}");
+            assert!(
+                !rendered.contains(CANARY_P8),
+                "parse_unified_tokens Display leaked canary for {verb_slot}: {rendered}"
+            );
+        }
+        Ok(())
     }
 }

@@ -10,6 +10,10 @@
 //! All data representations are pure Rust, zero-Serde (`DEP-AUD-023` / `ADR-0015`), and strictly
 //! free of floating-point arithmetic (`f32`/`f64`).
 
+/// Tier-0 pure-Rust local `.fmpk` detector wrapped as a deterministic `PROV-002` observer (`SSO-08`).
+pub mod local_fmpk;
+/// Deterministic RFC 8446 TLS 1.3 + RFC 6455 WebSocket `span-03` laboratory simulator (`SSO-08`).
+pub mod loopback;
 /// Pixel-free dual-tier `span-02` anytime `budget_ms` adjudicator and hard `INV-116`
 /// `WorldEnvelope` invariant guard (`SSO-11`).
 pub mod span02_adjudicator;

@@ -52,9 +52,11 @@ use super::http_pool::{
     HttpPoolConfig, HttpResponse, JsonVal, MAX_HTTP_IO_TIMEOUT_MS, ObserverHttpPool, SecretHeader,
     UNTRUSTED_SCENE_TEXT_PREAMBLE, parse_json_bounded, parse_json_decimal_to_milli,
     parse_json_probability_to_ppm, parse_retry_after_secs, push_json_string, push_json_val,
-    redact_error_snippet_with_secret, sanitize_provider_log_id,
+    redact_error_snippet_with_secret_truncated, sanitize_provider_log_id,
 };
-use super::systemone::estimated_cost_micro_usd;
+use super::systemone::{
+    determine_boxes_use_permille_1000, estimated_cost_micro_usd, extract_box2d_raw_coords,
+};
 use super::{
     MAX_STRUCTURED_STATE_JSON_BYTES, ObserverBeatRequest, ObserverTransportError,
     ProviderCapabilities, StatelessSemanticObserver,
@@ -487,7 +489,7 @@ pub struct OpenAiCompatObserver {
     clock_anchor: Instant,
     max_observed_unix_ns: TimestampNs,
     lease_deadline: Option<Instant>,
-    key_quarantined: bool,
+    quarantined_generation: Option<u64>,
     last_request_id: Option<String>,
 }
 
@@ -496,7 +498,8 @@ impl fmt::Debug for OpenAiCompatObserver {
         f.debug_struct("OpenAiCompatObserver")
             .field("config", &self.config)
             .field("pool", &self.pool)
-            .field("key_quarantined", &self.key_quarantined)
+            .field("key_quarantined", &self.key_quarantined())
+            .field("quarantined_generation", &self.quarantined_generation)
             .field("last_request_id", &self.last_request_id)
             .finish()
     }
@@ -535,7 +538,7 @@ impl OpenAiCompatObserver {
             clock_anchor,
             max_observed_unix_ns,
             lease_deadline,
-            key_quarantined: false,
+            quarantined_generation: None,
             last_request_id: None,
         })
     }
@@ -630,7 +633,7 @@ impl OpenAiCompatObserver {
             } => install_direct_secret_lease(
                 slot,
                 current_generation,
-                &mut self.key_quarantined,
+                &mut self.quarantined_generation,
                 &mut self.lease_deadline,
                 &mut self.pool,
                 lease,
@@ -676,7 +679,7 @@ impl OpenAiCompatObserver {
     /// Returns `true` iff this driver's direct credential handle is quarantined (`401` or `403`).
     #[must_use]
     pub const fn key_quarantined(&self) -> bool {
-        self.key_quarantined
+        self.quarantined_generation.is_some()
     }
 
     /// Returns the most recent sanitized `x-request-id` response header value, if any.
@@ -761,13 +764,17 @@ impl OpenAiCompatObserver {
                 false,
             );
             if classified.quarantine_observer_key {
-                let slot = match &mut self.config.auth_mode {
-                    OpenAiAuthMode::BearerVaultLease { lease, .. } => Some(lease),
-                    OpenAiAuthMode::NoneLocalLan => None,
+                let (slot, current_gen) = match &mut self.config.auth_mode {
+                    OpenAiAuthMode::BearerVaultLease {
+                        lease,
+                        current_generation,
+                    } => (Some(lease), *current_generation),
+                    OpenAiAuthMode::NoneLocalLan => (None, 0),
                 };
                 quarantine_direct_secret(
                     slot,
-                    &mut self.key_quarantined,
+                    current_gen,
+                    &mut self.quarantined_generation,
                     &mut self.lease_deadline,
                     &mut self.pool,
                 );
@@ -786,7 +793,7 @@ impl OpenAiCompatObserver {
         now_instant: Instant,
         now_unix_ns: TimestampNs,
     ) -> Result<(Vec<SecretHeader>, Option<Zeroizing<String>>), ObserverTransportError> {
-        if self.key_quarantined {
+        if self.quarantined_generation.is_some() {
             return Err(ObserverTransportError::AuthRejected {
                 detail: format!(
                     "{ERR_OBSERVER_AUTH_001}: observer credential handle is quarantined; rotate or replace lease before retrying"
@@ -1233,7 +1240,7 @@ fn push_structured_output_field(
 ) -> Result<(), ObserverTransportError> {
     match mode {
         StructuredOutputMode::JsonSchema => {
-            let schema = build_answers_json_schema(contract)?;
+            let schema = build_answers_json_schema_with_mode(contract, true)?;
             match variant {
                 OpenAiApiVariant::ResponsesApi => {
                     out.push_str(r#","text":{"format":{"type":"json_schema","name":"#);
@@ -1323,9 +1330,13 @@ pub fn classify_direct_http_error(
     active_secret: Option<&str>,
     treat_529_as_overloaded: bool,
 ) -> DirectErrorClassification {
-    let raw_msg = extract_provider_error_message(body);
-    let safe_msg =
-        redact_error_snippet_with_secret(&raw_msg, MAX_ERROR_SNIPPET_BYTES, active_secret);
+    let (raw_msg, pre_truncated) = extract_provider_error_message(body);
+    let safe_msg = redact_error_snippet_with_secret_truncated(
+        &raw_msg,
+        MAX_ERROR_SNIPPET_BYTES,
+        active_secret,
+        pre_truncated,
+    );
     let msg = if safe_msg.is_empty() {
         "no detail provided".to_owned()
     } else {
@@ -1412,50 +1423,52 @@ pub fn classify_direct_http_error(
     }
 }
 
-fn extract_provider_error_message(body: &[u8]) -> String {
+fn extract_provider_error_message(body: &[u8]) -> (Zeroizing<String>, bool) {
     if body.is_empty() {
-        return "empty error body".to_owned();
+        return (Zeroizing::new("empty error body".to_owned()), false);
     }
     let slice = &body[..body.len().min(MAX_ERROR_BODY_PARSE_BYTES)];
     if let Ok(json) = parse_json_bounded(slice, MAX_ERROR_BODY_PARSE_BYTES) {
         if let Some(err_val) = json.get("error") {
             if let Some(msg) = err_val.as_str() {
-                return msg.to_owned();
+                return (Zeroizing::new(msg.to_owned()), false);
             }
             let kind = err_val
                 .get("type")
                 .or_else(|| err_val.get("status"))
                 .and_then(JsonVal::as_str);
             let msg = err_val.get("message").and_then(JsonVal::as_str);
-            return match (kind, msg) {
+            let combined = match (kind, msg) {
                 (Some(k), Some(m)) if !k.is_empty() && !m.is_empty() => format!("{k}: {m}"),
                 (_, Some(m)) if !m.is_empty() => m.to_owned(),
                 (Some(k), _) if !k.is_empty() => k.to_owned(),
                 _ => "provider error response".to_owned(),
             };
+            return (Zeroizing::new(combined), false);
         }
         if let Some(detail_val) = json.get("detail") {
             if let Some(text) = detail_val.as_str() {
-                return text.to_owned();
+                return (Zeroizing::new(text.to_owned()), false);
             }
             if let Some(msg) = detail_val
                 .get("message")
                 .or_else(|| detail_val.get("msg"))
                 .and_then(JsonVal::as_str)
             {
-                return msg.to_owned();
+                return (Zeroizing::new(msg.to_owned()), false);
             }
         }
     }
-    let lossy = String::from_utf8_lossy(slice);
+    let lossy = Zeroizing::new(String::from_utf8_lossy(slice).into_owned());
     let trimmed = lossy.trim_start_matches(|ch: char| {
         ch.is_whitespace() || ch.is_control() || is_forbidden_control_or_format(ch)
     });
-    let mut end = trimmed.len().min(1024);
+    let mut end = trimmed.len().min(16_388);
     while end > 0 && !trimmed.is_char_boundary(end) {
         end -= 1;
     }
-    trimmed[..end].to_owned()
+    let pre_truncated = body.len() > slice.len() || end < trimmed.len();
+    (Zeroizing::new(trimmed[..end].to_owned()), pre_truncated)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1617,7 +1630,7 @@ pub(crate) fn mint_direct_secret_lease(
 pub(crate) fn install_direct_secret_lease(
     slot: &mut Option<DirectSecretLease>,
     current_generation: &mut u64,
-    key_quarantined: &mut bool,
+    quarantined_generation: &mut Option<u64>,
     lease_deadline: &mut Option<Instant>,
     pool: &mut ObserverHttpPool,
     lease: DirectSecretLease,
@@ -1629,26 +1642,27 @@ pub(crate) fn install_direct_secret_lease(
             detail: "cannot install revoked observer secret lease".to_owned(),
         });
     }
-    let new_gen = lease.leased_generation();
-    let strictly_newer = new_gen > *current_generation;
-    let slot_vacant_for_current = slot
-        .as_ref()
-        .is_none_or(|existing| existing.is_revoked() && existing.leased_generation() < *current_generation);
-    let allowed_initial =
-        !*key_quarantined && slot_vacant_for_current && new_gen >= *current_generation;
-    if !strictly_newer && !allowed_initial {
+    let incoming_gen = lease.leased_generation();
+    let slot_vacant_for_current = slot.as_ref().is_none_or(|existing| {
+        existing.is_revoked() && existing.leased_generation() < *current_generation
+    });
+    let clears_quarantine = quarantined_generation.is_none_or(|qg| incoming_gen > qg);
+    let strictly_newer = incoming_gen > *current_generation;
+    if !(strictly_newer
+        || (clears_quarantine && slot_vacant_for_current && incoming_gen == *current_generation))
+    {
         return Err(ObserverTransportError::LeaseExpired {
             detail: "observer secret lease generation must strictly advance current generation"
                 .to_owned(),
         });
     }
-    lease.validate_at(new_gen, effective_now)?;
+    lease.validate_at(incoming_gen, effective_now)?;
     let deadline = compute_lease_deadline(now_instant, effective_now, lease.expires_at_ns());
-    *current_generation = new_gen;
+    *current_generation = incoming_gen;
     *slot = Some(lease);
     *lease_deadline = Some(deadline);
-    if strictly_newer {
-        *key_quarantined = false;
+    if clears_quarantine {
+        *quarantined_generation = None;
     }
     pool.clear_idle();
     Ok(())
@@ -1675,11 +1689,14 @@ pub(crate) fn rotate_direct_secret_generation(
 
 pub(crate) fn quarantine_direct_secret(
     slot: Option<&mut Option<DirectSecretLease>>,
-    key_quarantined: &mut bool,
+    current_generation: u64,
+    quarantined_generation: &mut Option<u64>,
     lease_deadline: &mut Option<Instant>,
     pool: &mut ObserverHttpPool,
 ) {
-    *key_quarantined = true;
+    *quarantined_generation = Some(
+        quarantined_generation.map_or(current_generation, |prev| prev.max(current_generation)),
+    );
     if let Some(Some(active)) = slot {
         active.revoke();
     }
@@ -1701,7 +1718,7 @@ pub(crate) fn extract_safe_request_id(
     Some(id)
 }
 
-fn map_remote_contract_error(err: ObserverContractError) -> ObserverTransportError {
+pub(crate) fn map_remote_contract_error(err: ObserverContractError) -> ObserverTransportError {
     match err {
         ObserverContractError::UnpinnedModelAlias { .. } => {
             ObserverTransportError::StaleModelGeneration {
@@ -1924,9 +1941,23 @@ fn push_prompt_question_spec(
 }
 
 /// Builds a strict JSON Schema draft-2020-12 object for `{"answers": { ... }}` shared across
-/// OpenAI `json_schema`, Ollama `format`, vLLM `guided_json`, and Anthropic `tool_use.input_schema`.
+/// Ollama `format`, vLLM `guided_json`, Anthropic `tool_use.input_schema`, and realtime drivers.
 pub(crate) fn build_answers_json_schema(
     contract: &QuestionContract,
+) -> Result<String, ObserverTransportError> {
+    build_answers_json_schema_with_mode(contract, false)
+}
+
+/// Builds a JSON Schema draft-2020-12 object for `{"answers": { ... }}`.
+///
+/// When `openai_strict_subset` is `true` (used when `"strict": true` is emitted for OpenAI
+/// Structured Outputs), omits `minLength`, `maxLength`, `minimum`, `maximum`, `minItems`, and
+/// `maxItems` while keeping exact `type`, `enum`, `properties`, `required`,
+/// `additionalProperties: false`, and `anyOf`. All numeric, length, and item-count bounds remain
+/// enforced client-side by [`parse_answers_object`].
+pub(crate) fn build_answers_json_schema_with_mode(
+    contract: &QuestionContract,
+    openai_strict_subset: bool,
 ) -> Result<String, ObserverTransportError> {
     let mut out = String::new();
     out.push_str(r#"{"type":"object","additionalProperties":false,"required":["answers"],"properties":{"answers":{"type":"object","additionalProperties":false,"required":["#);
@@ -1943,7 +1974,7 @@ pub(crate) fn build_answers_json_schema(
         }
         push_json_string(&mut out, &q.question_id);
         out.push(':');
-        push_question_answer_json_schema(&mut out, q)?;
+        push_question_answer_json_schema(&mut out, q, openai_strict_subset)?;
     }
     out.push_str("}}}}");
     Ok(out)
@@ -1952,13 +1983,20 @@ pub(crate) fn build_answers_json_schema(
 fn push_question_answer_json_schema(
     out: &mut String,
     q: &BoundQuestion,
+    openai_strict_subset: bool,
 ) -> Result<(), ObserverTransportError> {
     let mut main = String::new();
     match &q.spec {
         QuestionSpec::Noul { .. } => {
-            main.push_str(
-                r#"{"type":"object","additionalProperties":false,"required":["type","yes","no"],"properties":{"type":{"type":"string","enum":["noul"]},"yes":{"type":"number","minimum":0,"maximum":1},"no":{"type":"number","minimum":0,"maximum":1}}}"#,
-            );
+            if openai_strict_subset {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","yes","no"],"properties":{"type":{"type":"string","enum":["noul"]},"yes":{"type":"number"},"no":{"type":"number"}}}"#,
+                );
+            } else {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","yes","no"],"properties":{"type":{"type":"string","enum":["noul"]},"yes":{"type":"number","minimum":0,"maximum":1},"no":{"type":"number","minimum":0,"maximum":1}}}"#,
+                );
+            }
         }
         QuestionSpec::Choice { criteria, .. } => {
             main.push_str(
@@ -1985,52 +2023,76 @@ fn push_question_answer_json_schema(
                     main.push(',');
                 }
                 push_json_string(&mut main, key);
-                main.push_str(r#":{"type":"number","minimum":0,"maximum":1}"#);
+                if openai_strict_subset {
+                    main.push_str(r#":{"type":"number"}"#);
+                } else {
+                    main.push_str(r#":{"type":"number","minimum":0,"maximum":1}"#);
+                }
             }
-            main.push_str(
-                r#"}},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
-            );
+            if openai_strict_subset {
+                main.push_str(r#"}},"confidence":{"type":["number","null"]}}}"#);
+            } else {
+                main.push_str(
+                    r#"}},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
+                );
+            }
         }
         QuestionSpec::Score { levels, .. } => {
-            let max_idx = levels.len().saturating_sub(1);
-            main.push_str(
-                r#"{"type":"object","additionalProperties":false,"required":["type","selected","probabilities","confidence"],"properties":{"type":{"type":"string","enum":["score"]},"selected":{"type":"integer","minimum":0,"maximum":"#,
-            );
-            main.push_str(&max_idx.to_string());
-            main.push_str(
-                r#"},"probabilities":{"type":"array","minItems":"#,
-            );
-            main.push_str(&levels.len().to_string());
-            main.push_str(r#","maxItems":"#);
-            main.push_str(&levels.len().to_string());
-            main.push_str(
-                r#","items":{"type":"number","minimum":0,"maximum":1}},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
-            );
+            if openai_strict_subset {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","selected","probabilities","confidence"],"properties":{"type":{"type":"string","enum":["score"]},"selected":{"type":"integer"},"probabilities":{"type":"array","items":{"type":"number"}},"confidence":{"type":["number","null"]}}}"#,
+                );
+            } else {
+                let max_idx = levels.len().saturating_sub(1);
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","selected","probabilities","confidence"],"properties":{"type":{"type":"string","enum":["score"]},"selected":{"type":"integer","minimum":0,"maximum":"#,
+                );
+                main.push_str(&max_idx.to_string());
+                main.push_str(r#"},"probabilities":{"type":"array","minItems":"#);
+                main.push_str(&levels.len().to_string());
+                main.push_str(r#","maxItems":"#);
+                main.push_str(&levels.len().to_string());
+                main.push_str(
+                    r#","items":{"type":"number","minimum":0,"maximum":1}},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
+                );
+            }
         }
         QuestionSpec::Number {
             min_milli,
             max_milli,
             ..
         } => {
-            main.push_str(
-                r#"{"type":"object","additionalProperties":false,"required":["type","value","raw_text","confidence"],"properties":{"type":{"type":"string","enum":["number"]},"value":{"type":["number","string","null"],"minimum":"#,
-            );
-            main.push_str(&format_milli_decimal(*min_milli));
-            main.push_str(r#","maximum":"#);
-            main.push_str(&format_milli_decimal(*max_milli));
-            main.push_str(
-                r#"},"raw_text":{"type":["string","null"],"maxLength":64},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
-            );
+            if openai_strict_subset {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","value","raw_text","confidence"],"properties":{"type":{"type":"string","enum":["number"]},"value":{"type":["number","string","null"]},"raw_text":{"type":["string","null"]},"confidence":{"type":["number","null"]}}}"#,
+                );
+            } else {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","value","raw_text","confidence"],"properties":{"type":{"type":"string","enum":["number"]},"value":{"type":["number","string","null"],"minimum":"#,
+                );
+                main.push_str(&format_milli_decimal(*min_milli));
+                main.push_str(r#","maximum":"#);
+                main.push_str(&format_milli_decimal(*max_milli));
+                main.push_str(
+                    r#"},"raw_text":{"type":["string","null"],"maxLength":64},"confidence":{"type":["number","null"],"minimum":0,"maximum":1}}}"#,
+                );
+            }
         }
         QuestionSpec::Box2d { max_boxes, .. } => {
-            let cap = usize::from(*max_boxes).min(MAX_BOXES_PER_ANSWER);
-            main.push_str(
-                r#"{"type":"object","additionalProperties":false,"required":["type","boxes"],"properties":{"type":{"type":"string","enum":["box"]},"boxes":{"type":"array","maxItems":"#,
-            );
-            main.push_str(&cap.to_string());
-            main.push_str(
-                r#","items":{"type":"object","additionalProperties":false,"required":["left","top","right","bottom","confidence","label"],"properties":{"left":{"type":"number","minimum":0,"maximum":1000},"top":{"type":"number","minimum":0,"maximum":1000},"right":{"type":"number","minimum":0,"maximum":1000},"bottom":{"type":"number","minimum":0,"maximum":1000},"confidence":{"type":["number","null"],"minimum":0,"maximum":1},"label":{"type":["string","null"],"maxLength":128}}}}}}"#,
-            );
+            if openai_strict_subset {
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","boxes"],"properties":{"type":{"type":"string","enum":["box"]},"boxes":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["left","top","right","bottom","confidence","label"],"properties":{"left":{"type":"number"},"top":{"type":"number"},"right":{"type":"number"},"bottom":{"type":"number"},"confidence":{"type":["number","null"]},"label":{"type":["string","null"]}}}}}}"#,
+                );
+            } else {
+                let cap = usize::from(*max_boxes).min(MAX_BOXES_PER_ANSWER);
+                main.push_str(
+                    r#"{"type":"object","additionalProperties":false,"required":["type","boxes"],"properties":{"type":{"type":"string","enum":["box"]},"boxes":{"type":"array","maxItems":"#,
+                );
+                main.push_str(&cap.to_string());
+                main.push_str(
+                    r#","items":{"type":"object","additionalProperties":false,"required":["left","top","right","bottom","confidence","label"],"properties":{"left":{"type":"number","minimum":0,"maximum":1000},"top":{"type":"number","minimum":0,"maximum":1000},"right":{"type":"number","minimum":0,"maximum":1000},"bottom":{"type":"number","minimum":0,"maximum":1000},"confidence":{"type":["number","null"],"minimum":0,"maximum":1},"label":{"type":["string","null"],"maxLength":128}}}}}}"#,
+                );
+            }
         }
         QuestionSpec::Heatmap2d { .. } => {
             return Err(ObserverTransportError::CapabilityUnsupported {
@@ -2044,9 +2106,15 @@ fn push_question_answer_json_schema(
     if q.allow_abstain {
         out.push_str(r#"{"anyOf":["#);
         out.push_str(&main);
-        out.push_str(
-            r#",{"type":"object","additionalProperties":false,"required":["abstained","reason_code"],"properties":{"abstained":{"type":"boolean","enum":[true]},"reason_code":{"type":"string","minLength":1,"maxLength":64}}}]}"#,
-        );
+        if openai_strict_subset {
+            out.push_str(
+                r#",{"type":"object","additionalProperties":false,"required":["abstained","reason_code"],"properties":{"abstained":{"type":"boolean","enum":[true]},"reason_code":{"type":"string"}}}]}"#,
+            );
+        } else {
+            out.push_str(
+                r#",{"type":"object","additionalProperties":false,"required":["abstained","reason_code"],"properties":{"abstained":{"type":"boolean","enum":[true]},"reason_code":{"type":"string","minLength":1,"maxLength":64}}}]}"#,
+            );
+        }
     } else {
         out.push_str(&main);
     }
@@ -2354,8 +2422,13 @@ fn parse_single_question_answer(
                         detail: "box answer exceeds max_boxes limit".to_owned(),
                     });
                 }
+                let mut raw_quads = Vec::with_capacity(arr.len());
                 for item in arr {
-                    boxes.push(parse_single_box2d(item)?);
+                    raw_quads.push(extract_box2d_raw_coords(item)?);
+                }
+                let use_permille_1000 = determine_boxes_use_permille_1000(&raw_quads)?;
+                for (item, quad) in arr.iter().zip(raw_quads.iter()) {
+                    boxes.push(parse_single_box2d(item, *quad, use_permille_1000)?);
                 }
             } else if raw.get("left").is_some()
                 && raw.get("top").is_some()
@@ -2367,7 +2440,10 @@ fn parse_single_question_answer(
                         detail: "box answer exceeds max_boxes limit".to_owned(),
                     });
                 }
-                boxes.push(parse_single_box2d(raw)?);
+                let quad = extract_box2d_raw_coords(raw)?;
+                let use_permille_1000 =
+                    determine_boxes_use_permille_1000(std::slice::from_ref(&quad))?;
+                boxes.push(parse_single_box2d(raw, quad, use_permille_1000)?);
             } else {
                 return Err(ObserverTransportError::ProtocolError {
                     detail: "box answer missing 'boxes' array or coordinate fields".to_owned(),
@@ -2422,26 +2498,13 @@ fn bound_raw_text(raw: &str) -> Result<String, ObserverTransportError> {
     Ok(raw.to_owned())
 }
 
-fn parse_single_box2d(obj: &JsonVal) -> Result<BoundingBox2dPpm, ObserverTransportError> {
-    let field_raw = |key: &str| -> Result<&str, ObserverTransportError> {
-        obj.get(key)
-            .and_then(JsonVal::as_number_raw)
-            .ok_or_else(|| ObserverTransportError::ProtocolError {
-                detail: format!("box missing numeric '{key}' coordinate"),
-            })
-    };
-    let coords = [
-        field_raw("left")?,
-        field_raw("top")?,
-        field_raw("right")?,
-        field_raw("bottom")?,
-    ];
-    let all_int = coords
-        .iter()
-        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    let permille = if all_int {
-        let mut any_gt_one = false;
-        for s in coords {
+fn parse_single_box2d(
+    obj: &JsonVal,
+    coords: [&str; 4],
+    permille: bool,
+) -> Result<BoundingBox2dPpm, ObserverTransportError> {
+    let convert = |s: &str| -> Result<u32, ObserverTransportError> {
+        if permille {
             let v = s
                 .parse::<u32>()
                 .map_err(|_| ObserverTransportError::ProtocolError {
@@ -2452,21 +2515,6 @@ fn parse_single_box2d(obj: &JsonVal) -> Result<BoundingBox2dPpm, ObserverTranspo
                     detail: "box integer coordinate exceeds 1000 permille bound".to_owned(),
                 });
             }
-            if v > 1 {
-                any_gt_one = true;
-            }
-        }
-        any_gt_one
-    } else {
-        false
-    };
-    let convert = |s: &str| -> Result<u32, ObserverTransportError> {
-        if permille {
-            let v = s
-                .parse::<u32>()
-                .map_err(|_| ObserverTransportError::ProtocolError {
-                    detail: "box integer coordinate overflow".to_owned(),
-                })?;
             Ok(v.saturating_mul(1_000).min(OBSERVER_PPM_SCALE))
         } else {
             parse_json_probability_to_ppm(s)
@@ -2721,6 +2769,18 @@ mod tests {
             }
             for (k, v) in entries {
                 if k != "properties" {
+                    assert!(
+                        !matches!(
+                            k.as_str(),
+                            "minLength"
+                                | "maxLength"
+                                | "minimum"
+                                | "maximum"
+                                | "minItems"
+                                | "maxItems"
+                        ),
+                        "OpenAI strict JSON schema must omit unsupported keyword '{k}'"
+                    );
                     assert_strict_schema_requires_all_properties(v);
                 }
             }
@@ -4020,6 +4080,153 @@ mod tests {
         assert_eq!(r1.provider_log_id.as_deref(), Some("req-first"));
         assert_eq!(r2.provider_log_id, None);
         assert_eq!(obs.last_request_id(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn pass8_redaction_two_step_rotation_box_scale_and_strict_schema_regressions() -> TestResult {
+        // [A-H1] Pre-truncation seam redaction at 1,033 bytes and 65,542 bytes.
+        let canary = "secret_canary_value_99";
+        let body_1033 = format!("x{}{canary}", "\n".repeat(1010));
+        assert_eq!(body_1033.len(), 1033);
+        let c_1033 = classify_direct_http_error(500, body_1033.as_bytes(), None, Some(canary), false);
+        assert!(!c_1033.error.to_string().contains("secret_canary"));
+
+        let body_65542 = format!("{}{canary}", " ".repeat(65_520));
+        assert_eq!(body_65542.len(), 65_542);
+        let c_65542 =
+            classify_direct_http_error(500, body_65542.as_bytes(), None, Some(canary), false);
+        assert!(!c_65542.error.to_string().contains("secret_canary"));
+
+        // [A-H2] + [A-M3] Two-step rotation works both unquarantined and after quarantine.
+        let policy =
+            ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
+        let endpoint = policy.validate_endpoint("http://127.0.0.1:18082/v1/chat/completions")?;
+        let base_ns = TimestampNs(1_760_000_000_000_000_000);
+        let exp = TimestampNs(base_ns.0 + 60_000_000_000);
+        let lease_g1 =
+            DirectSecretLease::new(Zeroizing::new("TEST-OAI-G1".to_owned()), 1, base_ns, exp)?;
+        let lease_g2 =
+            DirectSecretLease::new(Zeroizing::new("TEST-OAI-G2".to_owned()), 2, base_ns, exp)?;
+        let cfg = OpenAiCompatConfig {
+            endpoint,
+            dns_policy: policy,
+            http_config: HttpPoolConfig::default(),
+            auth_mode: OpenAiAuthMode::BearerVaultLease {
+                lease: Some(lease_g1.clone()),
+                current_generation: 1,
+            },
+            api_variant: OpenAiApiVariant::ChatCompletions,
+            structured_output_mode: StructuredOutputMode::JsonSchema,
+            supports_token_logprobs: false,
+            lineage_template: sample_lineage(
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+                "vllm",
+                "qwen2.5vl-7b-v1",
+            ),
+            capabilities: ProviderCapabilities::openai_compat_vision(),
+            max_output_tokens: 256,
+            max_inflight_requests: 1,
+            cold_start_timeout_ms: 10_000,
+            allow_provider_logging: false,
+            contractual_zdr: false,
+            retention_policy_id: DEFAULT_ZERO_PROVIDER_RETENTION_POLICY_ID.to_owned(),
+            rate_card: RateCard::FreeLocal,
+            clock_unix_ns: base_ns,
+        };
+
+        let mut unq = OpenAiCompatObserver::new(cfg.clone())?;
+        unq.rotate_secret_generation(2);
+        unq.set_bearer_lease(lease_g2.clone())?;
+        assert!(!unq.key_quarantined());
+
+        let mut qobs = OpenAiCompatObserver::new(cfg)?;
+        let (slot, cur_gen) = match &mut qobs.config.auth_mode {
+            OpenAiAuthMode::BearerVaultLease {
+                lease,
+                current_generation,
+            } => (Some(lease), *current_generation),
+            OpenAiAuthMode::NoneLocalLan => return Err("expected BearerVaultLease".into()),
+        };
+        quarantine_direct_secret(
+            slot,
+            cur_gen,
+            &mut qobs.quarantined_generation,
+            &mut qobs.lease_deadline,
+            &mut qobs.pool,
+        );
+        qobs.rotate_secret_generation(2);
+        assert!(qobs.key_quarantined());
+        assert!(matches!(
+            qobs.set_bearer_lease(lease_g1),
+            Err(ObserverTransportError::LeaseExpired { .. })
+        ));
+        assert!(qobs.key_quarantined());
+        qobs.set_bearer_lease(lease_g2.clone())?;
+        assert!(!qobs.key_quarantined());
+        qobs.clear_bearer_token();
+        assert!(matches!(
+            qobs.set_bearer_lease(lease_g2),
+            Err(ObserverTransportError::LeaseExpired { .. })
+        ));
+
+        // [A-M5] Array-wide Box2d coordinate scaling matches systemone.rs.
+        let mut full_contract = five_question_contract()?;
+        full_contract.questions[0].allow_abstain = true;
+        let box_q = &full_contract.questions[4];
+        let uniform_permille = parse_json_bounded(
+            br#"{"boxes":[{"left":0,"top":0,"right":1,"bottom":1},{"left":100,"top":200,"right":300,"bottom":400}]}"#,
+            512,
+        )?;
+        assert_eq!(
+            parse_single_question_answer(box_q, &uniform_permille)?,
+            ObserverAnswerValue::Boxes2d {
+                boxes: vec![
+                    BoundingBox2dPpm {
+                        left_ppm: 0,
+                        top_ppm: 0,
+                        right_ppm: 1_000,
+                        bottom_ppm: 1_000,
+                        confidence_ppm: None,
+                        label: None,
+                    },
+                    BoundingBox2dPpm {
+                        left_ppm: 100_000,
+                        top_ppm: 200_000,
+                        right_ppm: 300_000,
+                        bottom_ppm: 400_000,
+                        confidence_ppm: None,
+                        label: None,
+                    },
+                ],
+            }
+        );
+        let mixed_scale = parse_json_bounded(
+            br#"{"boxes":[{"left":0.1,"top":0.2,"right":0.5,"bottom":0.6},{"left":100,"top":200,"right":300,"bottom":400}]}"#,
+            512,
+        )?;
+        assert!(matches!(
+            parse_single_question_answer(box_q, &mixed_scale),
+            Err(ObserverTransportError::ProtocolError { .. })
+        ));
+
+        // [A-M7] OpenAI strict subset omits the 6 unsupported keywords while full mode retains them.
+        let strict_raw = build_answers_json_schema_with_mode(&full_contract, true)?;
+        let full_raw = build_answers_json_schema(&full_contract)?;
+        let strict_val = parse_json_bounded(strict_raw.as_bytes(), 64 * 1024)?;
+        assert_strict_schema_requires_all_properties(&strict_val);
+        let _full_val = parse_json_bounded(full_raw.as_bytes(), 64 * 1024)?;
+        for kw in [
+            "\"minLength\"",
+            "\"maxLength\"",
+            "\"minimum\"",
+            "\"maximum\"",
+            "\"minItems\"",
+            "\"maxItems\"",
+        ] {
+            assert!(!strict_raw.contains(kw), "strict schema unexpectedly contained {kw}");
+            assert!(full_raw.contains(kw), "full schema missing expected constraint {kw}");
+        }
         Ok(())
     }
 }

@@ -74,6 +74,19 @@ pub enum UnifiedParseOutcome {
     Command(UnifiedCommand),
 }
 
+fn observer_forbidden_secret_cli_error(domain: &str, index: usize) -> CliError {
+    CliError::MalformedValue {
+        option: "[redacted]".to_owned(),
+        value: "[redacted]".to_owned(),
+        reason: format!(
+            "inline secrets and passphrases are forbidden on CLI argv ({}); use owner-only mode-0600 --secret-file and --passphrase-file (or --vault-passphrase-file)",
+            fss_vault::ERR_SECRET_INVALID_INPUT_001
+        ),
+        command: Some(domain.to_owned()),
+        index,
+    }
+}
+
 /// Parses `tokens` whose leading token is a routed unified domain (`camera`, `media`, `infer`,
 /// `event`, `fuse`, `graph`, `hold`, `privacy`, `backup`, `vault`, `notify`, `archive`,
 /// `observer`).
@@ -107,6 +120,16 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
             if let Some(target_verb) = find_verb(domain.name, tokens[2].as_str()) {
                 return Ok(UnifiedParseOutcome::Help(render_verb_help(target_verb)));
             }
+            if domain.name == "observer"
+                && crate::observer_cmd::contains_forbidden_argv_secret_flag(core::slice::from_ref(
+                    &tokens[2],
+                ))
+            {
+                return Err(observer_forbidden_secret_cli_error(
+                    domain.name,
+                    tokens[2].index,
+                ));
+            }
             return Err(CliError::UnknownCommand {
                 command: tokens[2].raw.clone(),
                 context: Some(domain.name.to_owned()),
@@ -117,6 +140,16 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
     }
 
     let Some(verb) = find_verb(domain.name, second.as_str()) else {
+        if domain.name == "observer"
+            && crate::observer_cmd::contains_forbidden_argv_secret_flag(core::slice::from_ref(
+                second,
+            ))
+        {
+            return Err(observer_forbidden_secret_cli_error(
+                domain.name,
+                second.index,
+            ));
+        }
         if second.as_str().starts_with('-') {
             return Err(CliError::UnknownOption {
                 option: second.raw.clone(),
@@ -133,7 +166,7 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
 
     let tail = &tokens[2..];
     let show_help = if matches!(verb.backend, UnifiedBackend::InProcessObserver) {
-        !crate::observer_cmd::contains_forbidden_argv_secret_flag(tail)
+        !crate::observer_cmd::contains_forbidden_argv_secret_flag_for_verb(verb.verb, tail)
             && crate::observer_cmd::has_standalone_help_for_verb(verb.verb, tail)
     } else {
         help::has_standalone_help_flag(tail)

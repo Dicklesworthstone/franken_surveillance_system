@@ -1248,7 +1248,7 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
                     break idx;
                 }
                 Ok(None) => {
-                    if raw_buf.len() > remaining_head_budget {
+                    if raw_buf.len() >= remaining_head_budget {
                         return Err(WireReadError::Fatal(
                             ObserverTransportError::ProtocolError {
                                 detail: "HTTP response headers exceed max_header_bytes".to_owned(),
@@ -1834,7 +1834,12 @@ impl TransportStream {
             return false;
         }
         let mut probe = [0_u8; 1];
-        let peek_res = tcp.peek(&mut probe);
+        let peek_res = loop {
+            match tcp.peek(&mut probe) {
+                Err(ref err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                other => break other,
+            }
+        };
         let restored = tcp.set_nonblocking(false).is_ok();
         restored && matches!(peek_res, Err(ref err) if err.kind() == io::ErrorKind::WouldBlock)
     }
@@ -3315,6 +3320,19 @@ pub fn redact_error_snippet_with_secret(
     max_bytes: usize,
     active_secret: Option<&str>,
 ) -> String {
+    redact_error_snippet_with_secret_truncated(raw, max_bytes, active_secret, false)
+}
+
+/// Like [`redact_error_snippet_with_secret`], accepting `pre_truncated = true` when the caller
+/// already sliced `raw` from a larger upstream error body so trailing partial-secret prefixes at
+/// the caller's truncation seam are still scrubbed fail-closed.
+#[must_use]
+pub(crate) fn redact_error_snippet_with_secret_truncated(
+    raw: &str,
+    max_bytes: usize,
+    active_secret: Option<&str>,
+    pre_truncated: bool,
+) -> String {
     if max_bytes == 0 || raw.is_empty() {
         return String::new();
     }
@@ -3336,7 +3354,7 @@ pub fn redact_error_snippet_with_secret(
     while scan_end > 0 && !trimmed_start.is_char_boundary(scan_end) {
         scan_end -= 1;
     }
-    let was_truncated = scan_end < trimmed_start.len();
+    let was_truncated = pre_truncated || scan_end < trimmed_start.len();
     let mut cleaned = collapse_ws_and_controls(&trimmed_start[..scan_end]);
 
     if let Some(secret) = active_secret {
@@ -3361,7 +3379,7 @@ pub fn redact_error_snippet_with_secret(
         let tok = tokens[i];
         let lower = tok.to_ascii_lowercase();
         let lower_trimmed = lower.trim_end_matches([':', '=']);
-        let lower_bare = lower_trimmed.trim_start_matches(['"', '\'', '(', '[', '{']);
+        let lower_bare = lower_trimmed.trim_matches(['"', '\'', '(', ')', '[', ']', '{', '}']);
         if lower_bare == "bearer" && i + 1 < tokens.len() {
             out_tokens.push(tok.to_owned());
             out_tokens.push("[REDACTED]".to_owned());
@@ -3385,6 +3403,27 @@ pub fn redact_error_snippet_with_secret(
             } else {
                 out_tokens.push("[REDACTED]".to_owned());
                 i += 2;
+            }
+            continue;
+        }
+        if is_sensitive_kv_label(&lower)
+            && i + 2 < tokens.len()
+            && matches!(tokens[i + 1], ":" | "=")
+        {
+            out_tokens.push(tok.to_owned());
+            out_tokens.push(tokens[i + 1].to_owned());
+            let val_lower = tokens[i + 2].to_ascii_lowercase();
+            if matches!(
+                val_lower.trim_matches(['"', '\'']),
+                "bearer" | "basic" | "token"
+            ) && i + 3 < tokens.len()
+            {
+                out_tokens.push(tokens[i + 2].to_owned());
+                out_tokens.push("[REDACTED]".to_owned());
+                i += 4;
+            } else {
+                out_tokens.push("[REDACTED]".to_owned());
+                i += 3;
             }
             continue;
         }
@@ -3474,7 +3513,9 @@ fn scrub_secret_variant(cleaned: &mut Zeroizing<String>, secret: &str, was_trunc
 
 fn is_sensitive_kv_label(lower: &str) -> bool {
     matches!(
-        lower.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | '[' | '{' | ',' | ';')),
+        lower.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+        }),
         "authorization"
             | "api_key"
             | "apikey"
@@ -3499,7 +3540,7 @@ fn is_sensitive_kv_label(lower: &str) -> bool {
 }
 
 const fn is_kv_segment_delim(ch: char) -> bool {
-    matches!(ch, '?' | '&' | ';' | ',' | '{' | '}' | '#')
+    matches!(ch, '?' | '&' | ';' | ',' | '{' | '}' | '(' | ')' | '[' | ']' | '#')
 }
 
 fn scrub_single_kv_segment(seg: &str, is_final: bool) -> (String, bool, bool) {
@@ -4831,6 +4872,23 @@ mod tests {
         let nested_url = redact_error_snippet("https://ok://user:PASS999@evil.example/path", 200);
         assert!(!nested_url.contains("PASS999"));
         assert!(nested_url.contains("evil.example/path"));
+
+        // Pre-truncated trailing partial-secret seam and spaced/bracketed KV tokens.
+        let pre_trunc = redact_error_snippet_with_secret_truncated(
+            "secret_canary_va",
+            200,
+            Some("secret_canary_value_99"),
+            true,
+        );
+        assert!(!pre_trunc.contains("secret_canary"));
+        assert_eq!(pre_trunc, "[REDACTED]");
+        let spaced_kv = redact_error_snippet("api_key : MYTOK_SP1 authorization = Bearer MYTOK_SP2", 200);
+        assert!(!spaced_kv.contains("MYTOK_SP1"));
+        assert!(!spaced_kv.contains("MYTOK_SP2"));
+        let wrapped_bearer = redact_error_snippet("(bearer) MYTOK_BR1 (api_key=MYTOK_BR2) [token=MYTOK_BR3]", 200);
+        assert!(!wrapped_bearer.contains("MYTOK_BR1"));
+        assert!(!wrapped_bearer.contains("MYTOK_BR2"));
+        assert!(!wrapped_bearer.contains("MYTOK_BR3"));
 
         // Wide JSON object duplicate detection via BTreeSet.
         let mut wide = String::from("{");

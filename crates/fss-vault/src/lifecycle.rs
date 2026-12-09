@@ -33,7 +33,7 @@ use fss_core::{
 };
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use fss_runtime::grant::GrantError;
-use fss_runtime::lease::{LeaseError, LeaseRegistry, LeaseState};
+use fss_runtime::lease::{LeaseError, LeaseRegistry};
 use fss_runtime::observability::{
     AppendOnlyAuditLog, AuditActionKind, AuditAppendOutcome, AuditAppendRequest, AuditChainReceipt,
     AuditConsequence, AuditSinkFault, CorrelationContext, ObservabilityError,
@@ -1442,6 +1442,11 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         cx: &SecretAccessCx,
     ) -> Result<(), SecretLifecycleError> {
         if cx.now().0 < leased.issued_at.0 {
+            if let Err(rev_err @ SecretLifecycleError::Vault(SecretError::Revoked { .. })) =
+                self.verify_leased_secret_active(leased, cx)
+            {
+                return Err(rev_err);
+            }
             let code = if leased.handle().scope.adapter_family() == AdapterFamily::SemanticObserver
             {
                 ERR_OBSERVER_LEASE_EXPIRED_001
@@ -1458,19 +1463,8 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             .leases
             .check_fence(&leased.lease_resource, leased.fence, cx.now())
         {
-            let lease_revoked = matches!(
-                err,
-                LeaseError::NotActive {
-                    state: LeaseState::Revoked,
-                    ..
-                }
-            ) || self
-                .leases
-                .get(&leased.lease_id)
-                .is_some_and(|lease| lease.state == LeaseState::Revoked);
-            if lease_revoked
-                && let Err(rev_err @ SecretLifecycleError::Vault(SecretError::Revoked { .. })) =
-                    self.verify_leased_secret_active(leased, cx)
+            if let Err(rev_err @ SecretLifecycleError::Vault(SecretError::Revoked { .. })) =
+                self.verify_leased_secret_active(leased, cx)
             {
                 return Err(rev_err);
             }
@@ -2349,6 +2343,68 @@ mod tests {
                 crate::error::ERR_SECRET_REVOKED_001
             );
             assert_eq!(renew_rev_err.recovery_class(), RecoveryClass::NeverUnchanged);
+
+            // A lease that already expired at `t2 + 900s` (and transitioned via `use_leased_secret`)
+            // before `revoke_audited` — as well as pre-`issued_at` checks and earlier rotated
+            // handles — MUST still report `SecretError::Revoked` (`NeverUnchanged`) post-revocation.
+            let expired_post_rev_results = [
+                (
+                    "expired use_leased_secret at expiry",
+                    provider.use_leased_secret(&leased_v2, &authority, &tree, &v2_expiry_cx, |_| ()),
+                ),
+                (
+                    "expired use_leased_secret after revoke",
+                    provider.use_leased_secret(&leased_v2, &authority, &tree, &rev_cx, |_| ()),
+                ),
+                (
+                    "pre-issued_at use_leased_secret after revoke",
+                    provider.use_leased_secret(&leased_v2, &authority, &tree, &v2_early_cx, |_| ()),
+                ),
+                (
+                    "rotated gen-1 use_leased_secret after revoke",
+                    provider.use_leased_secret(&leased, &authority, &tree, &rev_cx, |_| ()),
+                ),
+                (
+                    "expired renew_lease after revoke",
+                    provider
+                        .renew_lease(
+                            &mut leased_v2,
+                            &authority,
+                            &tree,
+                            &v2_expiry_cx,
+                            MAX_SECRET_LEASE_TTL_NS,
+                            corr("req:obs-renew-expired-revoked")?,
+                        )
+                        .map(|_| ()),
+                ),
+                (
+                    "pre-issued_at renew_lease after revoke",
+                    provider
+                        .renew_lease(
+                            &mut leased_v2,
+                            &authority,
+                            &tree,
+                            &v2_early_cx,
+                            MAX_SECRET_LEASE_TTL_NS,
+                            corr("req:obs-renew-early-revoked")?,
+                        )
+                        .map(|_| ()),
+                ),
+            ];
+            for (label, outcome) in expired_post_rev_results {
+                let Err(err) = outcome else {
+                    return Err(format!("expected SecretError::Revoked for {label}").into());
+                };
+                assert!(
+                    matches!(
+                        &err,
+                        SecretLifecycleError::Vault(SecretError::Revoked { generation: 2, .. })
+                    ),
+                    "expected SecretError::Revoked for {label}, got {err:?}"
+                );
+                assert_eq!(err.error_id(), crate::error::ERR_SECRET_REVOKED_001);
+                assert_eq!(err.recovery_class(), RecoveryClass::NeverUnchanged);
+            }
             Ok(())
         })();
 

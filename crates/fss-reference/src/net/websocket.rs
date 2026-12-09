@@ -464,6 +464,13 @@ impl<S: Read + Write> WsTransport<S> {
         }
     }
 
+    fn has_pending_flush(&self) -> bool {
+        match self {
+            Self::Tls(tls) => tls.has_pending_flush(),
+            Self::PlaintextLoopback(_) => false,
+        }
+    }
+
     fn try_read(&mut self, out: &mut [u8]) -> Result<usize, WsError> {
         match self {
             Self::Tls(tls) => tls.try_read_application_data(out).map_err(WsError::Tls),
@@ -938,6 +945,18 @@ impl<S: Read + Write> PureRustWsClient<S> {
             .saturating_add(self.transport.pending_write_bytes())
     }
 
+    /// Returns `true` if encrypted TLS 1.3 ciphertext bytes have been written to the underlying
+    /// stream since the last successful [`Write::flush`] (always `false` for plaintext loopback
+    /// transports).
+    ///
+    /// On buffered TLS writers, callers draining non-blocking sends should continue driving
+    /// [`Self::flush`] until both [`Self::pending_write_bytes`] returns `0` and
+    /// `has_pending_flush()` returns `false`.
+    #[must_use]
+    pub fn has_pending_flush(&self) -> bool {
+        self.transport.has_pending_flush()
+    }
+
     /// Returns total unread wire/plaintext bytes already buffered locally (including any coalesced
     /// post-`101` bytes and buffered TLS 1.3 plaintext).
     #[must_use]
@@ -959,8 +978,9 @@ impl<S: Read + Write> PureRustWsClient<S> {
     /// non-blocking flush.
     ///
     /// `WouldBlock`/`TimedOut` during the flush is **non-fatal**; drive [`Self::flush`] until
-    /// [`Self::pending_write_bytes`] returns `0`. If the outbound staging buffer is already full,
-    /// returns `Err(WsError::Io(WouldBlock))` without setting `fatal` or queueing the frame.
+    /// [`Self::pending_write_bytes`] returns `0` and [`Self::has_pending_flush`] returns `false`.
+    /// If the outbound staging buffer is already full, returns `Err(WsError::Io(WouldBlock))`
+    /// without setting `fatal` or queueing the frame.
     ///
     /// # Errors
     /// Returns [`WsError`] if the connection is fatal, Close was already sent, the payload exceeds
@@ -974,7 +994,7 @@ impl<S: Read + Write> PureRustWsClient<S> {
     /// flush.
     ///
     /// `WouldBlock`/`TimedOut` during the flush is **non-fatal**; drive [`Self::flush`] until
-    /// [`Self::pending_write_bytes`] returns `0`.
+    /// [`Self::pending_write_bytes`] returns `0` and [`Self::has_pending_flush`] returns `false`.
     ///
     /// # Errors
     /// Returns [`WsError`] under the same conditions as [`Self::send_text`].
@@ -1916,10 +1936,11 @@ fn validate_path_and_query(path_and_query: &str) -> Result<(), WsError> {
             || decoded.as_slice() == b".."
             || decoded
                 .iter()
-                .any(|&b| b == b'/' || b == b'\\' || b < 0x20 || b == 0x7f)
+                .any(|&b| b == b'%' || b == b'/' || b == b'\\' || b < 0x20 || b == 0x7f)
+            || core::str::from_utf8(&decoded).is_err()
         {
             return Err(WsError::InvalidRequest(
-                "WebSocket path must not contain dot, separator, or control segments (raw or percent-encoded)",
+                "WebSocket path must not contain dot, separator, double-encoded, non-UTF-8, or control segments (raw or percent-encoded)",
             ));
         }
     }
@@ -1998,48 +2019,85 @@ fn build_upgrade_request(
     offered_subprotocols: &[&str],
     custom_headers: &[(&str, &str)],
 ) -> Result<Zeroizing<Vec<u8>>, WsError> {
+    const PREFIX: &[u8] = b"GET ";
+    const HOST_PREFIX: &[u8] = b" HTTP/1.1\r\nHost: ";
+    const UPGRADE_HEADERS: &[u8] =
+        b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ";
+    const VERSION_HEADER: &[u8] = b"\r\nSec-WebSocket-Version: 13\r\n";
+    const PROTO_PREFIX: &[u8] = b"Sec-WebSocket-Protocol: ";
+    const COMMA_SPACE: &[u8] = b", ";
+    const COLON_SPACE: &[u8] = b": ";
+    const CRLF: &[u8] = b"\r\n";
+
     let host_header = format_host_header(host, port, default_port);
-    let mut buf = Zeroizing::new(Vec::with_capacity(256));
-    buf.extend_from_slice(b"GET ");
-    buf.extend_from_slice(path_and_query.as_bytes());
-    buf.extend_from_slice(b" HTTP/1.1\r\nHost: ");
-    buf.extend_from_slice(host_header.as_bytes());
-    buf.extend_from_slice(b"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
-    buf.extend_from_slice(key_b64.as_bytes());
-    buf.extend_from_slice(b"\r\nSec-WebSocket-Version: 13\r\n");
+    let too_large = || WsError::InvalidRequest("HTTP upgrade request exceeds 32 KiB ceiling");
+    let mut total_len = 0_usize;
+    let mut add_len = |n: usize| -> Result<(), WsError> {
+        total_len = total_len.checked_add(n).ok_or_else(too_large)?;
+        if total_len > MAX_OUTBOUND_HANDSHAKE_BYTES {
+            return Err(too_large());
+        }
+        Ok(())
+    };
+    add_len(PREFIX.len())?;
+    add_len(path_and_query.len())?;
+    add_len(HOST_PREFIX.len())?;
+    add_len(host_header.len())?;
+    add_len(UPGRADE_HEADERS.len())?;
+    add_len(key_b64.len())?;
+    add_len(VERSION_HEADER.len())?;
     if !offered_subprotocols.is_empty() {
-        buf.extend_from_slice(b"Sec-WebSocket-Protocol: ");
+        add_len(PROTO_PREFIX.len())?;
         for (idx, proto) in offered_subprotocols.iter().enumerate() {
             if idx > 0 {
-                buf.extend_from_slice(b", ");
+                add_len(COMMA_SPACE.len())?;
             }
-            buf.extend_from_slice(proto.as_bytes());
+            add_len(proto.len())?;
         }
-        buf.extend_from_slice(b"\r\n");
+        add_len(CRLF.len())?;
     }
     for &(name, value) in custom_headers {
-        let needed = name
-            .len()
-            .saturating_add(2)
-            .saturating_add(value.len())
-            .saturating_add(2);
-        if buf.len().saturating_add(needed).saturating_add(2) > MAX_OUTBOUND_HANDSHAKE_BYTES {
-            return Err(WsError::InvalidRequest(
-                "HTTP upgrade request exceeds 32 KiB ceiling",
-            ));
-        }
-        buf.extend_from_slice(name.as_bytes());
-        buf.extend_from_slice(b": ");
-        buf.extend_from_slice(value.as_bytes());
-        buf.extend_from_slice(b"\r\n");
+        add_len(name.len())?;
+        add_len(COLON_SPACE.len())?;
+        add_len(value.len())?;
+        add_len(CRLF.len())?;
     }
-    if buf.len().saturating_add(2) > MAX_OUTBOUND_HANDSHAKE_BYTES {
+    add_len(CRLF.len())?;
+
+    // Single upfront allocation so secret headers (`Authorization`, `x-api-key`) are never copied
+    // and freed unzeroized during `Vec` growth.
+    let mut req = Zeroizing::new(Vec::with_capacity(total_len));
+    let initial_cap = req.capacity();
+    req.extend_from_slice(PREFIX);
+    req.extend_from_slice(path_and_query.as_bytes());
+    req.extend_from_slice(HOST_PREFIX);
+    req.extend_from_slice(host_header.as_bytes());
+    req.extend_from_slice(UPGRADE_HEADERS);
+    req.extend_from_slice(key_b64.as_bytes());
+    req.extend_from_slice(VERSION_HEADER);
+    if !offered_subprotocols.is_empty() {
+        req.extend_from_slice(PROTO_PREFIX);
+        for (idx, proto) in offered_subprotocols.iter().enumerate() {
+            if idx > 0 {
+                req.extend_from_slice(COMMA_SPACE);
+            }
+            req.extend_from_slice(proto.as_bytes());
+        }
+        req.extend_from_slice(CRLF);
+    }
+    for &(name, value) in custom_headers {
+        req.extend_from_slice(name.as_bytes());
+        req.extend_from_slice(COLON_SPACE);
+        req.extend_from_slice(value.as_bytes());
+        req.extend_from_slice(CRLF);
+    }
+    req.extend_from_slice(CRLF);
+    if req.capacity() != initial_cap || req.len() != total_len {
         return Err(WsError::InvalidRequest(
-            "HTTP upgrade request exceeds 32 KiB ceiling",
+            "HTTP upgrade request buffer size invariant violated",
         ));
     }
-    buf.extend_from_slice(b"\r\n");
-    Ok(buf)
+    Ok(req)
 }
 
 fn write_all_staged<S: Read + Write>(
@@ -2290,6 +2348,7 @@ mod tests {
         max_write_chunk: usize,
         block_writes: bool,
         write_zero: bool,
+        write_broken_pipe: bool,
         alternate_read_would_block: bool,
         next_read_would_block: bool,
         alternate_write_would_block: bool,
@@ -2306,6 +2365,7 @@ mod tests {
                 max_write_chunk: usize::MAX,
                 block_writes: false,
                 write_zero: false,
+                write_broken_pipe: false,
                 alternate_read_would_block: false,
                 next_read_would_block: false,
                 alternate_write_would_block: false,
@@ -2355,6 +2415,12 @@ mod tests {
         fn set_write_zero(&self, zero: bool) -> Result<(), String> {
             let mut st = self.dir.0.lock().map_err(|_| "lock poisoned".to_owned())?;
             st.write_zero = zero;
+            Ok(())
+        }
+
+        fn set_write_broken_pipe(&self, broken: bool) -> Result<(), String> {
+            let mut st = self.dir.0.lock().map_err(|_| "lock poisoned".to_owned())?;
+            st.write_broken_pipe = broken;
             Ok(())
         }
 
@@ -2489,6 +2555,12 @@ mod tests {
                 .map_err(|_| io::Error::other("pipe tx lock poisoned"))?;
             if st.write_zero {
                 return Ok(0);
+            }
+            if st.write_broken_pipe {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "injected write BrokenPipe",
+                ));
             }
             if st.block_writes {
                 return Err(io::Error::new(
@@ -3534,6 +3606,9 @@ mod tests {
             ("/v1/bad%", &[], &[]),
             ("/v1/%2", &[], &[]),
             ("/v1/%ZZ", &[], &[]),
+            ("/v1/%252e%252e/admin", &[], &[]),
+            ("/v1/%252fsecret", &[], &[]),
+            ("/v1/%c0%af", &[], &[]),
             ("/ws", &[("X-Test", "ok\r\nInjected: yes")], &[]),
             ("/ws", &[("X-Test", "ok\nInjected: yes")], &[]),
             ("/ws", &[("X-Test", "ok\0null")], &[]),
@@ -4261,6 +4336,121 @@ mod tests {
         assert!(c2s_cli.drain_raw()?.is_empty());
         assert_eq!(ws_cli.poll_message()?, None);
         assert!(!ws_cli.is_fatal());
+        assert!(!ws_cli.has_pending_flush());
+        Ok(())
+    }
+
+    #[test]
+    fn tls13_peer_close_with_broken_pipe_echo_drains_clean_eof() -> TestResult {
+        let pki = build_test_pki("close-bp.fss.local", 0x91);
+        let (cli_end, srv_end, c2s, s2c) = mem_pipe_pair();
+        let (mut ws, mut srv_tls) = std::thread::scope(
+            |scope| -> Result<
+                (PureRustWsClient<MemPipeEnd>, Tls13Stream<MemPipeEnd>),
+                Box<dyn std::error::Error>,
+            > {
+                let chain = vec![pki.leaf_der.clone()];
+                let sk = pki.leaf_sk.clone();
+                let h = scope.spawn(move || -> Result<Tls13Stream<MemPipeEnd>, String> {
+                    let mut ent = LabEntropy::from_seed([0x92; 32]);
+                    let mut srv = Tls13Stream::accept_server_with_alpn(
+                        srv_end,
+                        &chain,
+                        &sk,
+                        &mut ent,
+                        Some(b"http/1.1"),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let mut req = Vec::new();
+                    let mut tmp = [0_u8; 512];
+                    while find_header_terminator(&req).is_none() {
+                        let n = srv.read_application_data(&mut tmp).map_err(|e| e.to_string())?;
+                        req.extend_from_slice(&tmp[..n]);
+                    }
+                    let key = extract_ws_key(&req)?;
+                    let accept = compute_websocket_accept(&key);
+                    let resp = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    );
+                    srv.write_application_data(resp.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                    Ok(srv)
+                });
+                let client = PureRustWsClient::connect_tls_with_entropy(
+                    cli_end,
+                    "close-bp.fss.local",
+                    443,
+                    "/v1/realtime",
+                    &[],
+                    &[],
+                    &pki.trust,
+                    pki.now_unix_secs,
+                    WsLimits::default(),
+                    Box::new(LabEntropy::from_seed([0x93; 32])),
+                )?;
+                let srv = h.join().map_err(|_| "server thread panicked")??;
+                Ok((client, srv))
+            },
+        )?;
+
+        assert!(!ws.has_pending_flush());
+        srv_tls.write_application_data(&encode_server_frame(
+            true,
+            0,
+            OPCODE_CLOSE,
+            &1000_u16.to_be_bytes(),
+        ))?;
+        srv_tls.close_notify()?;
+
+        c2s.set_nonblocking_unpaced()?;
+        s2c.set_nonblocking_unpaced()?;
+        c2s.set_write_broken_pipe(true)?;
+
+        assert_eq!(
+            ws.poll_message()?,
+            Some(WsMessage::Close {
+                code: Some(1000),
+                reason: String::new(),
+            })
+        );
+        assert!(ws.close_received());
+        assert!(ws.close_sent());
+        assert!(!ws.is_fatal());
+        assert!(
+            ws.transport_ref()
+                .tls_stream()
+                .is_some_and(Tls13Stream::is_fatal)
+        );
+        assert_eq!(ws.poll_message()?, None);
+        assert!(!ws.is_fatal());
+        drop(srv_tls);
+
+        // Verify exact upfront allocation helper handles headers beyond 256 bytes and enforces cap.
+        let big_val = "v".repeat(1024);
+        let req = build_upgrade_request(
+            "close-bp.fss.local",
+            443,
+            443,
+            "/v1/realtime",
+            "dGhlIHNhbXBsZSBub25jZQ==",
+            &["realtime.v1", "fallback.v1"],
+            &[("Authorization", &big_val)],
+        )?;
+        assert!(req.starts_with(b"GET /v1/realtime HTTP/1.1\r\n"));
+        assert!(req.ends_with(b"\r\n\r\n"));
+        let oversized = "x".repeat(MAX_OUTBOUND_HANDSHAKE_BYTES);
+        assert!(matches!(
+            build_upgrade_request(
+                "close-bp.fss.local",
+                443,
+                443,
+                "/v1/realtime",
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                &[],
+                &[("X-Big", &oversized)],
+            ),
+            Err(WsError::InvalidRequest(_))
+        ));
         Ok(())
     }
 }

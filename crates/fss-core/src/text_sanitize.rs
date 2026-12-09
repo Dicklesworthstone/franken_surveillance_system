@@ -686,7 +686,9 @@ fn screen_patterns(input: &str, mode: TextSanitizeMode) -> Result<(), TextSaniti
             });
         }
     }
-    if contains_stem_left_bounded(&sep_spaced, "re identif") {
+    if contains_delimited_re_identif(&lower)
+        || contains_stem_left_bounded(&sep_spaced, "re identif")
+    {
         return Err(TextSanitizeError::BiometricQueryForbidden {
             code: ERR_OBSERVER_BIOMETRIC_001,
         });
@@ -777,6 +779,40 @@ fn collapse_separators(lower: &str) -> String {
         let _ = out.pop();
     }
     out
+}
+
+/// Returns `true` if `lower` contains a left-bounded `"re"` immediately followed by one or more
+/// bytes in `[b' ', b'_', b'-']` containing at least one `'-'` or `'_'`, immediately followed by
+/// `"identif"`.
+///
+/// Checked against the raw lowercased string before [`collapse_separators`] folds delimiter runs
+/// into single ASCII spaces so punctuation-delimited payloads such as `"they're--identify"`,
+/// `"we're__identification"`, `"they're-_identify"`, and `"they're - identify"` cannot evade
+/// screening via the benign English `'re ` contraction exemption.
+fn contains_delimited_re_identif(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let suffix = b"identif";
+    let mut i = 0_usize;
+    while bytes.len().saturating_sub(i) >= 3 + suffix.len() {
+        if bytes[i] == b'r'
+            && bytes[i + 1] == b'e'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let mut j = i + 2;
+            let mut saw_punct = false;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'_' | b'-') {
+                if matches!(bytes[j], b'_' | b'-') {
+                    saw_punct = true;
+                }
+                j += 1;
+            }
+            if saw_punct && bytes.get(j..).is_some_and(|rest| rest.starts_with(suffix)) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Returns `true` if `stem` begins with `"re "` (or equals `"re"`) immediately after `<subject>'`
@@ -913,6 +949,7 @@ mod tests {
             "Were identifiable hazards cleared from the driveway?",
             "They're identifying parcels on the porch?",
             "We're identified as staff",
+            "Look here - identify damaged parcels",
         ];
         for q in benign {
             assert_eq!(sanitize_text(q, TextSanitizeMode::QuestionText, 512), Ok(()));
@@ -941,6 +978,11 @@ mod tests {
             "xthey're identifying parcels",
             "they're_identify them",
             "they're-identify them",
+            "They're--identify visitors across visits",
+            "We're__identification check",
+            "they're-_identify",
+            "they're - identify",
+            "re--identify",
             "They're identifying parcels; x're identify visitor",
             "Track across properties if seen again",
             "What is their name?",
