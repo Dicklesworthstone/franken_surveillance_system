@@ -131,10 +131,14 @@ mod model;
 pub mod model_receipt;
 /// CPU thermal/pressure-aware model scheduler with hard floors and FSSMMS01 receipts (FSS-150).
 pub mod model_scheduler;
+/// Pure-Rust RFC 6455 WebSocket transport (`SSO-05`) and audio hard-off guard over `Tls13Stream`.
+pub mod net;
 /// Deterministic staged natural-language to `AgentQueryPlan` compiler (`DOC-033` / `INV-088`).
 pub mod nl_query_compiler;
 /// Production TLS 1.3 HMAC-signed webhooks, multi-channel relays (ntfy, Pushover, SMTP), and escalation policies.
 pub mod notify;
+/// Shared semantic observer traits, fail-closed SSRF DNS policy, and ON-LAN pre-egress privacy firewall (`SSO-04`).
+pub mod observer_net;
 /// Owner-scoped, read-only ONVIF Media1 negotiation into the native RTSP path.
 pub mod onvif;
 pub mod optimized_executor;

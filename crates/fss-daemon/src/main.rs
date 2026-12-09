@@ -27,13 +27,12 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn main() -> ExitCode {
     let raw_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
     let json = raw_args.iter().any(|arg| arg == "--json");
-    // Scan ALL arguments BEFORE --help, --version, UTF-8 conversion, or subcommand dispatch so
-    // plaintext secrets on argv are always refused with ERR-DAEMON-VAULT-001 without echoing
-    // secret values (and invalid UTF-8 never panics or echoes raw bytes).
-    if raw_args
-        .iter()
-        .any(|arg| is_forbidden_argv_secret_flag(&arg.to_string_lossy()))
-    {
+    // Scan every argv token BEFORE --help, --version, UTF-8 conversion, or subcommand dispatch
+    // (no fss-daemon subcommand implements `--` end-of-options parsing, so `--` may be consumed as
+    // an option value) so plaintext secrets on CLI option flags are always refused with
+    // ERR-DAEMON-VAULT-001 without echoing secret values (and invalid UTF-8 never panics or echoes
+    // raw bytes).
+    if has_forbidden_argv_secret_flag(&raw_args) {
         return fail_json(
             json,
             "ERR-DAEMON-VAULT-001",
@@ -155,8 +154,19 @@ const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "-k",
 ];
 
+fn is_attached_short_secret_flag(arg: &str) -> bool {
+    let b = arg.as_bytes();
+    b.len() > 2
+        && b[0] == b'-'
+        && matches!(b[1].to_ascii_lowercase(), b'p' | b's' | b't' | b'k')
+        && b[2] != b'='
+}
+
 fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
-    let flag = strip_inline_value(arg);
+    if is_attached_short_secret_flag(arg) {
+        return true;
+    }
+    let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
     let b = flag.as_bytes();
     if b.len() >= 2
         && b[0] == b'-'
@@ -172,12 +182,25 @@ fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
     FORBIDDEN_ARGV_SECRET_FLAGS.contains(&normalized.as_str())
 }
 
-#[cfg(test)]
-fn has_forbidden_argv_secret_flag(args: &[String]) -> bool {
-    args.iter().any(|arg| is_forbidden_argv_secret_flag(arg))
+fn has_forbidden_argv_secret_flag<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+    args.iter()
+        .any(|arg| is_forbidden_argv_secret_flag(&arg.as_ref().to_string_lossy()))
 }
 
 fn strip_inline_value(arg: &str) -> &str {
+    if is_attached_short_secret_flag(arg) {
+        return match arg.as_bytes()[1] {
+            b'p' => "-p[REDACTED]",
+            b'P' => "-P[REDACTED]",
+            b's' => "-s[REDACTED]",
+            b'S' => "-S[REDACTED]",
+            b't' => "-t[REDACTED]",
+            b'T' => "-T[REDACTED]",
+            b'k' => "-k[REDACTED]",
+            b'K' => "-K[REDACTED]",
+            _ => "[REDACTED]",
+        };
+    }
     arg.split_once('=').map_or(arg, |(flag, _)| flag)
 }
 
@@ -702,5 +725,68 @@ mod argv_secret_tests {
         assert!(!has_forbidden_argv_secret_flag(&safe));
         assert_eq!(strip_inline_value("--unknown=secret123"), "--unknown");
         assert!(help_text().contains("--vault-dir <dir> --passphrase-file <0600-file>"));
+    }
+
+    #[test]
+    fn double_dash_does_not_bypass_forbidden_secret_flag_scan() {
+        // Supersedes the pass-5 `--` stop test: no fss-daemon subcommand implements `--`
+        // end-of-options parsing, so `--` can be consumed as an option value (e.g. `--root --`).
+        let consumed_as_option_value = vec![
+            "status".to_owned(),
+            "--root".to_owned(),
+            "--".to_owned(),
+            "-pCANARY_SECRET".to_owned(),
+        ];
+        assert!(has_forbidden_argv_secret_flag(&consumed_as_option_value));
+
+        let with_help_after_marker = vec![
+            "camera-health".to_owned(),
+            "--".to_owned(),
+            "--password=CANARY".to_owned(),
+            "--help".to_owned(),
+        ];
+        assert!(has_forbidden_argv_secret_flag(&with_help_after_marker));
+
+        let leading_marker = vec!["--".to_owned(), "--token=CANARY".to_owned()];
+        assert!(has_forbidden_argv_secret_flag(&leading_marker));
+
+        let before_marker = vec![
+            "camera-health".to_owned(),
+            "--secret=hunter2".to_owned(),
+            "--".to_owned(),
+            "cam1".to_owned(),
+        ];
+        assert!(has_forbidden_argv_secret_flag(&before_marker));
+
+        let non_exact_marker = vec![
+            "run".to_owned(),
+            "--=value".to_owned(),
+            "--secret=hunter2".to_owned(),
+        ];
+        assert!(has_forbidden_argv_secret_flag(&non_exact_marker));
+
+        // Benign `--` without any forbidden secret flag remains allowed by the pre-scanner.
+        let benign_double_dash = vec![
+            "status".to_owned(),
+            "--root".to_owned(),
+            "--".to_owned(),
+            "--json".to_owned(),
+        ];
+        assert!(!has_forbidden_argv_secret_flag(&benign_double_dash));
+
+        // `strip_inline_value` never echoes attached short secret flag payloads.
+        for (raw, expected) in [
+            ("-pCANARY_SECRET", "-p[REDACTED]"),
+            ("-PCANARY_SECRET", "-P[REDACTED]"),
+            ("-sCANARY_SECRET", "-s[REDACTED]"),
+            ("-tCANARY_SECRET", "-t[REDACTED]"),
+            ("-kCANARY_SECRET", "-k[REDACTED]"),
+            ("-pCANARY_SECRET=extra", "-p[REDACTED]"),
+            ("-p=CANARY_SECRET", "-p"),
+        ] {
+            let stripped = strip_inline_value(raw);
+            assert_eq!(stripped, expected, "strip_inline_value({raw})");
+            assert!(!stripped.contains("CANARY_SECRET"), "{stripped}");
+        }
     }
 }

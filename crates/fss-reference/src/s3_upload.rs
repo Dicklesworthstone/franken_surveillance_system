@@ -28,7 +28,7 @@ mod xml;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use fss_core::{
     BudgetVector, CanonicalEncoder, ContentDigest, DigestAlgorithm, RuntimeGrant, TimestampNs,
@@ -358,16 +358,21 @@ fn parse_s3_plaintext_host_port(raw: &str) -> Option<&str> {
     if raw.contains('[') || raw.contains(']') {
         return None;
     }
-    if raw.parse::<Ipv6Addr>().is_ok() {
-        return Some(raw);
-    }
-    if let Some((host_part, port_part)) = raw.rsplit_once(':') {
+    let host_part = if let Some((host_part, port_part)) = raw.rsplit_once(':') {
         if host_part.is_empty() || host_part.contains(':') || !is_valid_s3_port_str(port_part) {
             return None;
         }
-        return Some(host_part);
+        host_part
+    } else {
+        raw
+    };
+    if host_part.parse::<Ipv4Addr>().is_ok()
+        || is_valid_s3_dns_hostname(&host_part.to_ascii_lowercase())
+    {
+        Some(host_part)
+    } else {
+        None
     }
-    Some(raw)
 }
 
 fn validate_s3_region(region: &str) -> bool {
@@ -1800,11 +1805,23 @@ mod pass2_object_lock_tests {
             "[::1]:0",
             "[::1]:09000",
             "[::1]:99999",
+            "::1",
+            "fe80::1",
+            "..:9000",
+            "-bad-:9000",
+            "..",
+            "-bad-",
         ] {
             assert_eq!(
                 S3Endpoint::new(peer, bad_plain, "us-east-1", "archive", "k", approval).err(),
                 Some(S3Error::Configuration),
                 "plaintext host `{bad_plain}` must be rejected"
+            );
+        }
+        for good_plain in ["localhost", "127.0.0.1", "127.0.0.1:9000", "[::1]:9000"] {
+            assert!(
+                S3Endpoint::new(peer, good_plain, "us-east-1", "archive", "k", approval).is_ok(),
+                "plaintext host `{good_plain}` must remain accepted"
             );
         }
 

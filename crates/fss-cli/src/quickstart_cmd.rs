@@ -1854,6 +1854,8 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::RUNTIME_FAILURE,
             ));
         }
+        let _vault_lock = crate::vault_cmd::acquire_vault_write_lock(&vault_dir, true)
+            .map_err(|err| err_out(args.json, err.code, &err.message, err.exit))?;
         let mut vault = LocalEncryptedVault::open(&vault_dir);
         let init_or_unlock = match fs::symlink_metadata(vault.vault_path()) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
@@ -1865,7 +1867,15 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ));
             }
             Ok(_) => vault.unlock(&passphrase),
-            Err(_) => vault.initialize(&passphrase),
+            Err(err) if err.kind() == ErrorKind::NotFound => vault.initialize(&passphrase),
+            Err(err) => {
+                return Err(err_out(
+                    args.json,
+                    "ERR-QUICKSTART-IO-001",
+                    &format!("failed inspecting <root>/vault file metadata: {err}"),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
         };
         if let Err(err) = init_or_unlock {
             vault.lock();

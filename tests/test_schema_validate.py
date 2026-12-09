@@ -943,10 +943,11 @@ class TestSchemaConstitution(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1509 distinct digest-only domains
-        # (1507 prior rows + 2 SSO-02 semantic observer contract/receipt domains:
-        # fss.observer.question_contract.v1, fss.observer.beat_receipt.v1).
-        self.assertEqual(result["digestDomainCount"], 1509)
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1511 distinct digest-only domains
+        # (1509 prior rows + 2 Wave-3 semantic observer domains:
+        # fss.observer.pre_egress_redaction.v1 [SSO-04],
+        # fss.observer.calibration_manifest.v1 [SSO-09]).
+        self.assertEqual(result["digestDomainCount"], 1511)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1570,10 +1571,11 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
         # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
         # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1509 distinct digest-only domains
-        # (1507 prior rows + 2 SSO-02 semantic observer contract/receipt domains:
-        # fss.observer.question_contract.v1, fss.observer.beat_receipt.v1).
-        self.assertEqual(result["digestDomainCount"], 1509)
+        # Harmonized union in registries/DIGEST_DOMAINS.md: 1511 distinct digest-only domains
+        # (1509 prior rows + 2 Wave-3 semantic observer domains:
+        # fss.observer.pre_egress_redaction.v1 [SSO-04],
+        # fss.observer.calibration_manifest.v1 [SSO-09]).
+        self.assertEqual(result["digestDomainCount"], 1511)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

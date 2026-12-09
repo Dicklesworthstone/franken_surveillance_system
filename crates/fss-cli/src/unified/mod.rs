@@ -148,17 +148,21 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
         }));
     }
 
-    let json = matches!(
-        verb.backend,
-        UnifiedBackend::InProcessCameras
-            | UnifiedBackend::InProcessGraph { .. }
-            | UnifiedBackend::InProcessHolds
-            | UnifiedBackend::InProcessPrivacyMasks
-            | UnifiedBackend::InProcessVault
-            | UnifiedBackend::InProcessNotify
-            | UnifiedBackend::InProcessPackArchive
-            | UnifiedBackend::InProcessFusionOrCompanion { .. }
-    ) || tail.iter().any(|t| t.as_str() == "--json");
+    let json = if matches!(verb.backend, UnifiedBackend::InProcessObserver) {
+        crate::observer_cmd::has_standalone_json(tail)
+    } else {
+        matches!(
+            verb.backend,
+            UnifiedBackend::InProcessCameras
+                | UnifiedBackend::InProcessGraph { .. }
+                | UnifiedBackend::InProcessHolds
+                | UnifiedBackend::InProcessPrivacyMasks
+                | UnifiedBackend::InProcessVault
+                | UnifiedBackend::InProcessNotify
+                | UnifiedBackend::InProcessPackArchive
+                | UnifiedBackend::InProcessFusionOrCompanion { .. }
+        ) || tail.iter().any(|t| t.as_str() == "--json")
+    };
 
     Ok(UnifiedParseOutcome::Command(UnifiedCommand {
         domain: domain.name,

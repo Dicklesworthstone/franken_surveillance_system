@@ -467,21 +467,12 @@ fn reject_symlinked_vault_dir(vault_dir: &Path) -> Result<(), VaultOpError> {
     Ok(())
 }
 
-struct VaultWriteLock {
+/// Advisory exclusive write lock guard for `<vault_dir>/vault.lock`.
+pub(crate) struct VaultWriteLock {
     _file: File,
 }
 
 fn ensure_vault_dir_0700(vault_dir: &Path) -> Result<(), VaultOpError> {
-    if let Some(parent) = vault_dir.parent().filter(|p| !p.as_os_str().is_empty())
-        && let Ok(pmeta) = fs::symlink_metadata(parent)
-        && (pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir())
-    {
-        return Err(VaultOpError {
-            code: ERR_SECRET_PERMISSION_DENIED_001,
-            message: "vault parent directory must be a regular non-symlink directory".to_owned(),
-            exit: ExitIdentity::RUNTIME_FAILURE,
-        });
-    }
     match fss_vault::fs_guard::ensure_secure_dir(vault_dir) {
         Ok(()) => Ok(()),
         Err(SecretError::StorageIo {
@@ -505,7 +496,7 @@ fn ensure_vault_dir_0700(vault_dir: &Path) -> Result<(), VaultOpError> {
 /// Acquires an exclusive cross-process advisory lock on `<vault_dir>/vault.lock` using
 /// `O_NOFOLLOW | O_NONBLOCK` and mode `0600` (creating `<vault_dir>` at mode `0700` when
 /// `create_dir` is `true`), serializing concurrent vault `init`/`store`/`rotate`/`revoke` writers.
-fn acquire_vault_write_lock(
+pub(crate) fn acquire_vault_write_lock(
     vault_dir: &Path,
     create_dir: bool,
 ) -> Result<VaultWriteLock, VaultOpError> {
@@ -1349,6 +1340,44 @@ mod secret_file_tests {
             assert_eq!(fetched.secret().as_slice(), expected);
         }
         vault.lock();
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn pass5_vault_dir_allows_symlinked_parent_but_refuses_symlinked_vault_dir()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "fss-vault-symparent-{}-{nanos}",
+            std::process::id()
+        ));
+        let real_parent = base.join("real-parent");
+        let link_parent = base.join("link-parent");
+        fs::create_dir_all(&real_parent)?;
+        symlink(&real_parent, &link_parent)?;
+
+        // Like macOS `/tmp/<name>` where `/tmp -> private/tmp`, creating `<link-parent>/vault`
+        // must succeed while keeping `vault` itself at mode 0700 and rejecting symlinked `vault`.
+        let child_vault = link_parent.join("vault");
+        {
+            let _lock = acquire_vault_write_lock(&child_vault, true)
+                .map_err(|err| format!("{}: {}", err.code, err.message))?;
+        }
+        let meta = fs::symlink_metadata(&child_vault)?;
+        assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(meta.permissions().mode() & 0o077, 0);
+
+        let sym_vault = base.join("sym-vault");
+        symlink(&child_vault, &sym_vault)?;
+        match acquire_vault_write_lock(&sym_vault, true) {
+            Err(err) => assert_eq!(err.code, ERR_SECRET_PERMISSION_DENIED_001),
+            Ok(_) => {
+                let _ = fs::remove_dir_all(&base);
+                return Err("symlinked vault_dir must be refused".into());
+            }
+        }
 
         let _ = fs::remove_dir_all(&base);
         Ok(())

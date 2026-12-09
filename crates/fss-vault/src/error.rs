@@ -108,6 +108,14 @@ pub enum SecretError {
         /// Non-secret cancellation reason.
         reason: String,
     },
+    /// Borrowed secret lease expired, preceded `issued_at`, exceeded TTL bounds, or was fenced.
+    LeaseInvalid {
+        /// Stable registered machine-readable error identifier (`ERR-SECRET-LEASE-INVALID-001` or
+        /// `ERR-OBSERVER-LEASE-EXPIRED-001`).
+        code: &'static str,
+        /// Non-secret explanation of why the lease is no longer valid.
+        reason: String,
+    },
     /// Underlying OS keychain, keyring, or entropy source is unavailable.
     BackendUnavailable {
         /// Backend name.
@@ -135,7 +143,8 @@ pub enum SecretError {
 }
 
 impl SecretError {
-    /// Returns the stable machine-readable error identifier (`ERR-SECRET-*`).
+    /// Returns the stable machine-readable error identifier (`ERR-SECRET-*` or
+    /// `ERR-OBSERVER-LEASE-EXPIRED-001`).
     #[must_use]
     pub const fn error_id(&self) -> &'static str {
         match self {
@@ -147,6 +156,7 @@ impl SecretError {
             Self::AuthFailed => ERR_SECRET_AUTH_FAILED_001,
             Self::Tampered { .. } => ERR_SECRET_TAMPERED_001,
             Self::Cancelled { .. } => ERR_SECRET_CANCELLED_001,
+            Self::LeaseInvalid { code, .. } => *code,
             Self::BackendUnavailable { .. } => ERR_SECRET_BACKEND_UNAVAILABLE_001,
             Self::InvalidInput { .. } => ERR_SECRET_INVALID_INPUT_001,
             Self::InsecurePermissions { .. } => ERR_SECRET_PERMISSION_DENIED_001,
@@ -164,6 +174,7 @@ impl SecretError {
             | Self::Revoked { .. }
             | Self::InvalidInput { .. }
             | Self::Cancelled { .. } => RecoveryClass::NeverUnchanged,
+            Self::LeaseInvalid { .. } => RecoveryClass::RefreshAndRetry,
             Self::VaultLocked
             | Self::AuthFailed
             | Self::Tampered { .. }
@@ -229,6 +240,9 @@ impl fmt::Display for SecretError {
             }
             Self::Cancelled { reason } => {
                 write!(f, "[{}] operation cancelled: {}", self.error_id(), reason)
+            }
+            Self::LeaseInvalid { code, reason } => {
+                write!(f, "[{code}] secret lease invalid: {reason}")
             }
             Self::BackendUnavailable { backend, detail } => write!(
                 f,

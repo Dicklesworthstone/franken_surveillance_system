@@ -33,7 +33,7 @@ use fss_core::{
 };
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use fss_runtime::grant::GrantError;
-use fss_runtime::lease::{LeaseError, LeaseRegistry};
+use fss_runtime::lease::{LeaseError, LeaseRegistry, LeaseState};
 use fss_runtime::observability::{
     AppendOnlyAuditLog, AuditActionKind, AuditAppendOutcome, AuditAppendRequest, AuditChainReceipt,
     AuditConsequence, AuditSinkFault, CorrelationContext, ObservabilityError,
@@ -575,8 +575,9 @@ impl LeasedSecret {
             } else {
                 ERR_SECRET_LEASE_INVALID_001
             };
-            return Err(SecretError::Cancelled {
-                reason: format!("{code}: secret lease expired, exceeded TTL bound, or superseded"),
+            return Err(SecretError::LeaseInvalid {
+                code,
+                reason: "secret lease expired, exceeded TTL bound, or superseded".to_owned(),
             });
         }
         Ok(())
@@ -974,21 +975,7 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 requested_scope_digest: cx.scope().scope_digest(),
             }));
         }
-        if cx.now().0 < leased.issued_at.0 {
-            let code = if leased.handle().scope.adapter_family() == AdapterFamily::SemanticObserver
-            {
-                ERR_OBSERVER_LEASE_EXPIRED_001
-            } else {
-                ERR_SECRET_LEASE_INVALID_001
-            };
-            return Err(SecretLifecycleError::Vault(SecretError::Cancelled {
-                reason: format!(
-                    "{code}: secret lease evaluated before issued_at (now precedes lease issue time)"
-                ),
-            }));
-        }
-        self.leases
-            .check_fence(&leased.lease_resource, leased.fence, cx.now())?;
+        self.verify_leased_fence(leased, cx)?;
         self.verify_leased_secret_active(leased, cx)?;
 
         Ok(f(leased.fetched.secret()))
@@ -1022,11 +1009,12 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 requested_scope_digest: cx.scope().scope_digest(),
             }));
         }
-        self.leases
-            .check_fence(&leased.lease_resource, leased.fence, cx.now())?;
+        self.verify_leased_fence(leased, cx)?;
         self.verify_leased_secret_active(leased, cx)?;
         self.preflight_audit(authority, tree, &correlation, cx.now())?;
-        self.leases.renew(&leased.lease_id, ttl_ns, cx.now())?;
+        if let Err(err) = self.leases.renew(&leased.lease_id, ttl_ns, cx.now()) {
+            return Err(map_lease_fence_error(leased, err));
+        }
         if let Some(updated) = self.leases.get(&leased.lease_id)
             && let Some(exp) = updated.expires_at
             && exp > leased.expires_at
@@ -1448,6 +1436,49 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         })
     }
 
+    fn verify_leased_fence(
+        &mut self,
+        leased: &LeasedSecret,
+        cx: &SecretAccessCx,
+    ) -> Result<(), SecretLifecycleError> {
+        if cx.now().0 < leased.issued_at.0 {
+            let code = if leased.handle().scope.adapter_family() == AdapterFamily::SemanticObserver
+            {
+                ERR_OBSERVER_LEASE_EXPIRED_001
+            } else {
+                ERR_SECRET_LEASE_INVALID_001
+            };
+            return Err(SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+                code,
+                reason: "secret lease evaluated before issued_at (now precedes lease issue time)"
+                    .to_owned(),
+            }));
+        }
+        if let Err(err) = self
+            .leases
+            .check_fence(&leased.lease_resource, leased.fence, cx.now())
+        {
+            let lease_revoked = matches!(
+                err,
+                LeaseError::NotActive {
+                    state: LeaseState::Revoked,
+                    ..
+                }
+            ) || self
+                .leases
+                .get(&leased.lease_id)
+                .is_some_and(|lease| lease.state == LeaseState::Revoked);
+            if lease_revoked
+                && let Err(rev_err @ SecretLifecycleError::Vault(SecretError::Revoked { .. })) =
+                    self.verify_leased_secret_active(leased, cx)
+            {
+                return Err(rev_err);
+            }
+            return Err(map_lease_fence_error(leased, err));
+        }
+        Ok(())
+    }
+
     fn verify_leased_secret_active(
         &self,
         leased: &LeasedSecret,
@@ -1758,6 +1789,17 @@ impl ZeroSecretFixture {
     }
 }
 
+fn map_lease_fence_error(leased: &LeasedSecret, err: LeaseError) -> SecretLifecycleError {
+    if leased.handle().scope.adapter_family() == AdapterFamily::SemanticObserver {
+        SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+            code: ERR_OBSERVER_LEASE_EXPIRED_001,
+            reason: err.to_string(),
+        })
+    } else {
+        SecretLifecycleError::Lease(err)
+    }
+}
+
 fn compute_op_fingerprint(
     op: SecretLifecycleOp,
     audit_handle_id: &str,
@@ -2060,14 +2102,21 @@ mod tests {
                     closure_invoked = true;
                 });
             assert!(!closure_invoked, "secret bytes must not be yielded before issued_at");
+            let Err(early_err) = early_err else {
+                return Err("expected refusal for now = issued_at - 1".into());
+            };
             assert!(
                 matches!(
                     &early_err,
-                    Err(SecretLifecycleError::Vault(SecretError::Cancelled { reason }))
-                        if reason.contains(ERR_OBSERVER_LEASE_EXPIRED_001)
+                    SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+                        code: ERR_OBSERVER_LEASE_EXPIRED_001,
+                        ..
+                    })
                 ),
-                "expected refusal for now = issued_at - 1, got {early_err:?}"
+                "expected LeaseInvalid for now = issued_at - 1, got {early_err:?}"
             );
+            assert_eq!(early_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(early_err.recovery_class(), RecoveryClass::RefreshAndRetry);
             // Evaluating at exact `issued_at` (`t0`) still succeeds.
             let matched = provider.use_leased_secret(&leased, &authority, &tree, &read_cx, |b| {
                 b == &key_v1
@@ -2083,15 +2132,21 @@ mod tests {
 
             // Strict 900s boundary expiry reports `ERR-OBSERVER-LEASE-EXPIRED-001`.
             assert!(!leased.is_lease_valid_at(1, false, expiry));
-            let expired_err = leased.check_lease_valid(1, false, expiry);
+            let Err(expired_err) = leased.check_lease_valid(1, false, expiry) else {
+                return Err("expected ERR-OBSERVER-LEASE-EXPIRED-001 at 900s boundary".into());
+            };
             assert!(
                 matches!(
                     &expired_err,
-                    Err(SecretError::Cancelled { reason })
-                        if reason.contains(ERR_OBSERVER_LEASE_EXPIRED_001)
+                    SecretError::LeaseInvalid {
+                        code: ERR_OBSERVER_LEASE_EXPIRED_001,
+                        ..
+                    }
                 ),
-                "expected ERR-OBSERVER-LEASE-EXPIRED-001 at 900s boundary, got {expired_err:?}"
+                "expected LeaseInvalid at 900s boundary, got {expired_err:?}"
             );
+            assert_eq!(expired_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(expired_err.recovery_class(), RecoveryClass::RefreshAndRetry);
 
             // Rotate bumps generation to 2 and immediately fences generation-1 lease.
             let t1 = TimestampNs(t0.0 + 1_000_000);
@@ -2113,14 +2168,187 @@ mod tests {
             )?;
             assert_eq!(rot_receipt.generation, 2);
             assert!(!leased.is_lease_valid_at(2, false, t1));
-            assert!(leased.check_lease_valid(2, false, t1).is_err());
+            let Err(superseded_err) = leased.check_lease_valid(2, false, t1) else {
+                return Err("expected superseded observer lease refusal".into());
+            };
+            assert_eq!(superseded_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(
+                superseded_err.recovery_class(),
+                RecoveryClass::RefreshAndRetry
+            );
+            let Err(fenced_err) =
+                provider.use_leased_secret(&leased, &authority, &tree, &rot_cx, |_| ())
+            else {
+                return Err("expected fenced observer lease refusal via use_leased_secret".into());
+            };
+            assert_eq!(fenced_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(fenced_err.recovery_class(), RecoveryClass::RefreshAndRetry);
 
-            // Revocation fails closed with `SecretError::Revoked`.
+            // Expired observer lease via `use_leased_secret` and `renew_lease` yields typed code,
+            // and `renew_lease` before `issued_at` fails closed with the same typed code.
+            let t2 = TimestampNs(t1.0 + 1_000_000);
+            let borrow_v2_cx = make_cx(scope_https.clone(), &[CAP_SECRET_READ_001], t2)?;
+            let (mut leased_v2, _) = provider.borrow_leased(
+                &authority,
+                &tree,
+                &borrow_v2_cx,
+                &secret_id,
+                Some(2),
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-borrow-2")?,
+            )?;
+            let v2_early_cx = make_cx(
+                scope_https.clone(),
+                &[CAP_SECRET_READ_001],
+                TimestampNs(t2.0 - 1),
+            )?;
+            let Err(v2_early_renew_err) = provider.renew_lease(
+                &mut leased_v2,
+                &authority,
+                &tree,
+                &v2_early_cx,
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-renew-early")?,
+            ) else {
+                return Err("expected renew_lease refusal for now = issued_at - 1".into());
+            };
+            assert!(matches!(
+                &v2_early_renew_err,
+                SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+                    code: ERR_OBSERVER_LEASE_EXPIRED_001,
+                    ..
+                })
+            ));
+            assert_eq!(v2_early_renew_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(
+                v2_early_renew_err.recovery_class(),
+                RecoveryClass::RefreshAndRetry
+            );
+            let v2_expiry_cx = make_cx(
+                scope_https.clone(),
+                &[CAP_SECRET_READ_001],
+                leased_v2.expires_at(),
+            )?;
+            let Err(v2_expired_err) =
+                provider.use_leased_secret(&leased_v2, &authority, &tree, &v2_expiry_cx, |_| ())
+            else {
+                return Err("expected expired observer lease refusal via use_leased_secret".into());
+            };
+            assert!(matches!(
+                &v2_expired_err,
+                SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+                    code: ERR_OBSERVER_LEASE_EXPIRED_001,
+                    ..
+                })
+            ));
+            assert_eq!(v2_expired_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(
+                v2_expired_err.recovery_class(),
+                RecoveryClass::RefreshAndRetry
+            );
+            let Err(v2_expired_renew_err) = provider.renew_lease(
+                &mut leased_v2,
+                &authority,
+                &tree,
+                &v2_expiry_cx,
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-renew-expired")?,
+            ) else {
+                return Err("expected expired observer lease refusal via renew_lease".into());
+            };
+            assert!(matches!(
+                &v2_expired_renew_err,
+                SecretLifecycleError::Vault(SecretError::LeaseInvalid {
+                    code: ERR_OBSERVER_LEASE_EXPIRED_001,
+                    ..
+                })
+            ));
+            assert_eq!(
+                v2_expired_renew_err.error_id(),
+                ERR_OBSERVER_LEASE_EXPIRED_001
+            );
+            assert_eq!(
+                v2_expired_renew_err.recovery_class(),
+                RecoveryClass::RefreshAndRetry
+            );
+
+            // Revocation fails closed with `SecretError::Revoked` (`NeverUnchanged`), never masked
+            // as `LeaseInvalid` (`RefreshAndRetry`) on `use_leased_secret` or `renew_lease`.
             assert!(!leased.is_lease_valid_at(1, true, t1));
             assert!(matches!(
                 leased.check_lease_valid(2, true, t1),
                 Err(SecretError::Revoked { .. })
             ));
+            let t3 = TimestampNs(leased_v2.expires_at().0 + 1_000_000);
+            let borrow_v3_cx = make_cx(scope_https.clone(), &[CAP_SECRET_READ_001], t3)?;
+            let (mut leased_v3, _) = provider.borrow_leased(
+                &authority,
+                &tree,
+                &borrow_v3_cx,
+                &secret_id,
+                Some(2),
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-borrow-3")?,
+            )?;
+            let t4 = TimestampNs(t3.0 + 1_000_000);
+            let rev_cx = make_cx(
+                scope_https.clone(),
+                &[
+                    CAP_SECRET_READ_001,
+                    CAP_SECRET_WRITE_001,
+                    CAP_SECRET_ROTATE_001,
+                ],
+                t4,
+            )?;
+            let rev_receipt = provider.revoke_audited(
+                &authority,
+                &tree,
+                &rev_cx,
+                &secret_id,
+                corr("req:obs-revoke-1")?,
+                None,
+            )?;
+            assert!(rev_receipt.revoked);
+            let Err(use_rev_err) =
+                provider.use_leased_secret(&leased_v3, &authority, &tree, &rev_cx, |_| ())
+            else {
+                return Err("expected SecretError::Revoked via use_leased_secret".into());
+            };
+            assert!(
+                matches!(
+                    &use_rev_err,
+                    SecretLifecycleError::Vault(SecretError::Revoked { generation: 2, .. })
+                ),
+                "expected SecretError::Revoked, got {use_rev_err:?}"
+            );
+            assert_eq!(
+                use_rev_err.error_id(),
+                crate::error::ERR_SECRET_REVOKED_001
+            );
+            assert_eq!(use_rev_err.recovery_class(), RecoveryClass::NeverUnchanged);
+
+            let Err(renew_rev_err) = provider.renew_lease(
+                &mut leased_v3,
+                &authority,
+                &tree,
+                &rev_cx,
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-renew-revoked")?,
+            ) else {
+                return Err("expected SecretError::Revoked via renew_lease".into());
+            };
+            assert!(
+                matches!(
+                    &renew_rev_err,
+                    SecretLifecycleError::Vault(SecretError::Revoked { generation: 2, .. })
+                ),
+                "expected SecretError::Revoked, got {renew_rev_err:?}"
+            );
+            assert_eq!(
+                renew_rev_err.error_id(),
+                crate::error::ERR_SECRET_REVOKED_001
+            );
+            assert_eq!(renew_rev_err.recovery_class(), RecoveryClass::NeverUnchanged);
             Ok(())
         })();
 

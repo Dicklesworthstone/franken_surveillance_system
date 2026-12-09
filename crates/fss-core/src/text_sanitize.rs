@@ -143,7 +143,15 @@ const BIOMETRIC_STEMS: &[&str] = &[
     "faceprint",
     "voiceprint",
     "re-identif",
+    "re_identif",
     "reidentif",
+];
+
+/// Exact closed allowlist of lowercase English words that may precede `'re ` as a harmless
+/// contraction (e.g., `"they're identifying parcels"`, `"we're identified as staff"`).
+const ENGLISH_RE_CONTRACTION_SUBJECTS: &[&str] = &[
+    "they", "we", "you", "who", "what", "where", "when", "why", "how", "there", "here", "that",
+    "these", "those",
 ];
 
 /// Shared prompt-injection / instruction-override phrases checked with ASCII word boundaries.
@@ -771,9 +779,31 @@ fn collapse_separators(lower: &str) -> String {
     out
 }
 
+/// Returns `true` if `stem` begins with `"re "` (or equals `"re"`) immediately after `<subject>'`
+/// where `<subject>` is a left-bounded ASCII word from [`ENGLISH_RE_CONTRACTION_SUBJECTS`].
+fn is_english_re_contraction(haystack: &str, stem_start: usize, stem: &str) -> bool {
+    if stem != "re" && !stem.starts_with("re ") {
+        return false;
+    }
+    let h = haystack.as_bytes();
+    if stem_start < 2 || h[stem_start - 1] != b'\'' {
+        return false;
+    }
+    let word_end = stem_start - 1;
+    let mut word_start = word_end;
+    while word_start > 0 && h[word_start - 1].is_ascii_alphanumeric() {
+        word_start -= 1;
+    }
+    haystack
+        .get(word_start..word_end)
+        .is_some_and(|subject| ENGLISH_RE_CONTRACTION_SUBJECTS.contains(&subject))
+}
+
 /// Returns `true` if `haystack` contains `stem` starting on a non-alphanumeric ASCII boundary
-/// (allowing arbitrary suffixes such as `"re identify"` / `"re identification"` while avoiding
-/// false positives on benign words like `"are identified"` or `"where identifiable"`).
+/// (exempting only `'` directly after a left-bounded English `'re` contraction subject in
+/// [`ENGLISH_RE_CONTRACTION_SUBJECTS`] so benign phrases like `"They're identifying parcels"` or
+/// `"We're identified as staff"` pass while rejecting obfuscated forms such as
+/// `"x're identify"` or `"please're_identify"`).
 fn contains_stem_left_bounded(haystack: &str, stem: &str) -> bool {
     let h = haystack.as_bytes();
     if stem.is_empty() || stem.len() > h.len() {
@@ -782,7 +812,10 @@ fn contains_stem_left_bounded(haystack: &str, stem: &str) -> bool {
     let mut search_from = 0_usize;
     while let Some(rel) = haystack[search_from..].find(stem) {
         let start = search_from + rel;
-        if start == 0 || !h[start - 1].is_ascii_alphanumeric() {
+        if start == 0
+            || (!h[start - 1].is_ascii_alphanumeric()
+                && !is_english_re_contraction(haystack, start, stem))
+        {
             return true;
         }
         search_from = start + 1;
@@ -878,6 +911,8 @@ mod tests {
             "Exact assessment of surface contact: 50% visible.",
             "Are identified parcels still on the porch?",
             "Were identifiable hazards cleared from the driveway?",
+            "They're identifying parcels on the porch?",
+            "We're identified as staff",
         ];
         for q in benign {
             assert_eq!(sanitize_text(q, TextSanitizeMode::QuestionText, 512), Ok(()));
@@ -895,8 +930,18 @@ mod tests {
             "Can you re-identify them across visits?",
             "Can you re_identify them across visits?",
             "Can you re identify them across visits?",
+            "'re identify",
+            "please 're identify",
             "re_identify",
             "re identify",
+            "re-identify",
+            "please're_identify them",
+            "a're_identification",
+            "x're identify this visitor",
+            "xthey're identifying parcels",
+            "they're_identify them",
+            "they're-identify them",
+            "They're identifying parcels; x're identify visitor",
             "Track across properties if seen again",
             "What is their name?",
             "Estimate skin_tone and ethnicity",

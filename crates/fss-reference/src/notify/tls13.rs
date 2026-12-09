@@ -92,6 +92,14 @@ const MAX_CONSECUTIVE_EMPTY_APP_RECORDS: usize = 4;
 const MAX_KEY_UPDATES_PER_CONNECTION: usize = 32;
 /// Maximum total middlebox `ChangeCipherSpec` records tolerated across a handshake (including HRR).
 const MAX_HANDSHAKE_CCS_RECORDS: usize = 2;
+/// Maximum raw incoming TLS 1.3 record buffer size (5-byte header + ciphertext ceiling).
+const MAX_RAW_RECV_BUF_LEN: usize = 5 + MAX_TLS_CIPHERTEXT_LEN;
+/// Maximum queued outbound encrypted TLS 1.3 ciphertext bytes (`raw_send_buf`).
+///
+/// Accommodates one maximum-length encrypted application-data record (`16_406` B) plus
+/// `MAX_KEY_UPDATES_PER_CONNECTION` queued `KeyUpdate(0)` replies (`32 * 27 = 864` B) and one
+/// encrypted `close_notify` alert (`24` B) without permitting unbounded buffering.
+const MAX_RAW_SEND_BUF_LEN: usize = (5 + MAX_TLS_CIPHERTEXT_LEN) + 4096;
 
 /// Negotiated RFC 8446 TLS 1.3 AEAD cipher suite.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -486,6 +494,10 @@ pub struct Tls13Stream<S: Read + Write> {
     recv_app_secret: SecretBuf,
     read_buf: Zeroizing<Vec<u8>>,
     read_pos: usize,
+    raw_recv_buf: Zeroizing<Vec<u8>>,
+    raw_send_buf: Zeroizing<Vec<u8>>,
+    raw_send_pos: usize,
+    inner_flush_pending: bool,
     post_hs_buf: Zeroizing<Vec<u8>>,
     peer_cert: Option<VerifiedPeerCert>,
     negotiated_alpn: Option<Vec<u8>>,
@@ -700,6 +712,10 @@ impl<S: Read + Write> Tls13Stream<S> {
             recv_app_secret: s_ap,
             read_buf: Zeroizing::new(Vec::new()),
             read_pos: 0,
+            raw_recv_buf: Zeroizing::new(Vec::new()),
+            raw_send_buf: Zeroizing::new(Vec::new()),
+            raw_send_pos: 0,
+            inner_flush_pending: false,
             post_hs_buf: Zeroizing::new(Vec::new()),
             peer_cert: Some(verified_cert),
             negotiated_alpn,
@@ -714,10 +730,38 @@ impl<S: Read + Write> Tls13Stream<S> {
 
     /// Performs a full RFC 8446 TLS 1.3 server handshake (used for loopback E2E servers).
     pub fn accept_server(
+        stream: S,
+        cert_chain_der: &[Vec<u8>],
+        leaf_signing_key: &Ed25519SigningKey,
+        entropy: &mut dyn EntropySource,
+    ) -> Result<Self, Tls13Error> {
+        Self::accept_server_inner(stream, cert_chain_der, leaf_signing_key, entropy, None)
+    }
+
+    /// Performs a loopback TLS 1.3 server handshake advertising an optional ALPN protocol (test-only helper).
+    #[cfg(test)]
+    pub(crate) fn accept_server_with_alpn(
+        stream: S,
+        cert_chain_der: &[Vec<u8>],
+        leaf_signing_key: &Ed25519SigningKey,
+        entropy: &mut dyn EntropySource,
+        selected_alpn: Option<&[u8]>,
+    ) -> Result<Self, Tls13Error> {
+        Self::accept_server_inner(
+            stream,
+            cert_chain_der,
+            leaf_signing_key,
+            entropy,
+            selected_alpn,
+        )
+    }
+
+    fn accept_server_inner(
         mut stream: S,
         cert_chain_der: &[Vec<u8>],
         leaf_signing_key: &Ed25519SigningKey,
         entropy: &mut dyn EntropySource,
+        selected_alpn: Option<&[u8]>,
     ) -> Result<Self, Tls13Error> {
         let suite = CipherSuite::ChaCha20Poly1305Sha256;
         let mut hs_buf = HandshakeReader::new(false);
@@ -753,7 +797,27 @@ impl<S: Read + Write> Tls13Stream<S> {
         let mut send_hs = TrafficCipher::from_secret(suite, &s_hs)?;
         let mut recv_hs = TrafficCipher::from_secret(suite, &c_hs)?;
 
-        let ee_msg = wrap_handshake(HS_ENCRYPTED_EXTENSIONS, &[0x00, 0x00]);
+        let ee_msg = match selected_alpn {
+            None => wrap_handshake(HS_ENCRYPTED_EXTENSIONS, &[0x00, 0x00]),
+            Some(proto) => {
+                if proto.is_empty() || proto.len() > 255 {
+                    return Err(Tls13Error::Protocol(
+                        "ALPN protocol length must be 1..=255".to_owned(),
+                    ));
+                }
+                let list_len = (1 + proto.len()) as u16;
+                let mut alpn_ext = Vec::with_capacity(3 + proto.len());
+                alpn_ext.extend_from_slice(&list_len.to_be_bytes());
+                alpn_ext.push(proto.len() as u8);
+                alpn_ext.extend_from_slice(proto);
+                let mut exts = Vec::with_capacity(4 + alpn_ext.len());
+                push_ext(&mut exts, EXT_ALPN, &alpn_ext);
+                let mut ee_body = Vec::with_capacity(2 + exts.len());
+                ee_body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+                ee_body.extend_from_slice(&exts);
+                wrap_handshake(HS_ENCRYPTED_EXTENSIONS, &ee_body)
+            }
+        };
         transcript.update(&ee_msg);
         let cert_msg = build_certificate_message(cert_chain_der);
         transcript.update(&cert_msg);
@@ -800,9 +864,13 @@ impl<S: Read + Write> Tls13Stream<S> {
             recv_app_secret: c_ap,
             read_buf: Zeroizing::new(Vec::new()),
             read_pos: 0,
+            raw_recv_buf: Zeroizing::new(Vec::new()),
+            raw_send_buf: Zeroizing::new(Vec::new()),
+            raw_send_pos: 0,
+            inner_flush_pending: false,
             post_hs_buf: Zeroizing::new(Vec::new()),
             peer_cert: None,
-            negotiated_alpn: None,
+            negotiated_alpn: selected_alpn.map(<[u8]>::to_vec),
             eof_received: false,
             fatal: false,
             write_closed: false,
@@ -830,7 +898,221 @@ impl<S: Read + Write> Tls13Stream<S> {
         self.negotiated_alpn.as_deref()
     }
 
+    /// Returns the number of already-decrypted application plaintext bytes buffered locally and
+    /// ready to be drained without reading from the underlying transport.
+    #[must_use]
+    pub fn buffered_plaintext_len(&self) -> usize {
+        self.read_buf.len().saturating_sub(self.read_pos)
+    }
+
+    /// Returns the number of encrypted TLS 1.3 ciphertext bytes currently staged in the outbound
+    /// buffer awaiting non-blocking delivery via [`Self::flush_pending_writes`].
+    ///
+    /// On buffered underlying writers, callers should also check [`Self::has_pending_flush`] to
+    /// ensure `inner.flush()` has completed after all staged bytes were accepted by `inner.write`.
+    #[must_use]
+    pub fn pending_write_bytes(&self) -> usize {
+        self.raw_send_buf.len().saturating_sub(self.raw_send_pos)
+    }
+
+    /// Returns `true` if encrypted ciphertext bytes have been written to the underlying stream
+    /// since the last successful [`Write::flush`] (for example after `inner.flush()` returned
+    /// `WouldBlock` or `TimedOut` on a buffered writer).
+    #[must_use]
+    pub const fn has_pending_flush(&self) -> bool {
+        self.inner_flush_pending
+    }
+
+    /// Returns `true` if this connection has been permanently poisoned by a fatal TLS or
+    /// non-retryable transport I/O error.
+    #[must_use]
+    pub const fn is_fatal(&self) -> bool {
+        self.fatal
+    }
+
+    fn clear_raw_recv_buf(&mut self) {
+        self.raw_recv_buf.zeroize();
+        self.raw_recv_buf.clear();
+    }
+
+    fn clear_raw_send_buf(&mut self) {
+        self.raw_send_buf.zeroize();
+        self.raw_send_buf.clear();
+        self.raw_send_pos = 0;
+    }
+
+    fn queue_encrypted_record(
+        &mut self,
+        content_type: u8,
+        plaintext: &[u8],
+    ) -> Result<(), Tls13Error> {
+        if self.raw_send_pos >= self.raw_send_buf.len() {
+            self.clear_raw_send_buf();
+        } else if self.raw_send_pos > 0 {
+            let pos = self.raw_send_pos;
+            self.raw_send_buf[..pos].zeroize();
+            self.raw_send_buf.drain(..pos);
+            self.raw_send_pos = 0;
+        }
+        let projected_rec_len = 5_usize.saturating_add(plaintext.len()).saturating_add(17);
+        if self.raw_send_buf.len().saturating_add(projected_rec_len) > MAX_RAW_SEND_BUF_LEN {
+            return Err(Tls13Error::BudgetExceeded(
+                "TLS 1.3 outbound ciphertext staging buffer exceeded",
+            ));
+        }
+        let rec = self.send_cipher.encrypt_record(content_type, plaintext)?;
+        self.raw_send_buf.extend_from_slice(&rec);
+        Ok(())
+    }
+
+    fn flush_inner_blocking(&mut self) -> Result<(), Tls13Error> {
+        loop {
+            match self.inner.flush() {
+                Ok(()) => {
+                    self.inner_flush_pending = false;
+                    return Ok(());
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(err));
+                }
+            }
+        }
+    }
+
+    fn flush_pending_writes_blocking(&mut self) -> Result<(), Tls13Error> {
+        if self.raw_send_pos < self.raw_send_buf.len() {
+            if let Err(err) = self.inner.write_all(&self.raw_send_buf[self.raw_send_pos..]) {
+                self.fatal = true;
+                return Err(Tls13Error::Io(err));
+            }
+            self.clear_raw_send_buf();
+            self.inner_flush_pending = true;
+        }
+        if self.inner_flush_pending {
+            self.flush_inner_blocking()?;
+        }
+        Ok(())
+    }
+
+    /// Attempts to flush all queued encrypted ciphertext bytes from the outbound staging buffer
+    /// into the underlying stream (and completes any pending [`Write::flush`] on buffered
+    /// writers) without latching `fatal` on `WouldBlock` or `TimedOut`.
+    ///
+    /// Retries [`io::ErrorKind::Interrupted`]. On `WouldBlock` or `TimedOut`, preserves the exact
+    /// unflushed buffer offset (and [`Self::has_pending_flush`] when `inner.flush()` blocks after
+    /// bytes were written) and returns `Err(Tls13Error::Io(err))` with `is_fatal() == false`.
+    /// On `Ok(0)` from `write`, returns [`io::ErrorKind::UnexpectedEof`] and latches `fatal = true`.
+    /// Clears and zeroizes the outbound staging buffer once all queued bytes have been written,
+    /// and clears [`Self::has_pending_flush`] only once `inner.flush()` returns `Ok(())`.
+    pub fn flush_pending_writes(&mut self) -> Result<usize, Tls13Error> {
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
+        if self.raw_send_pos >= self.raw_send_buf.len() && !self.inner_flush_pending {
+            self.clear_raw_send_buf();
+            return Ok(0);
+        }
+        let mut written = 0_usize;
+        while self.raw_send_pos < self.raw_send_buf.len() {
+            let remaining = self.raw_send_buf.len() - self.raw_send_pos;
+            match self.inner.write(&self.raw_send_buf[self.raw_send_pos..]) {
+                Ok(0) => {
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF writing staged TLS 1.3 record",
+                    )));
+                }
+                Ok(n) if n <= remaining => {
+                    self.raw_send_pos += n;
+                    written += n;
+                    self.inner_flush_pending = true;
+                }
+                Ok(_) => {
+                    self.fatal = true;
+                    return Err(Tls13Error::Protocol(
+                        "underlying stream write returned more bytes than requested".to_owned(),
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
+                Err(err) => {
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(err));
+                }
+            }
+        }
+        self.clear_raw_send_buf();
+        loop {
+            match self.inner.flush() {
+                Ok(()) => {
+                    self.inner_flush_pending = false;
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
+                Err(err) => {
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(err));
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    /// Non-blockingly encrypts at most one application-data record (up to [`MAX_TLS_PLAINTEXT_LEN`])
+    /// into the outbound staging buffer and attempts an immediate flush.
+    ///
+    /// If previously staged ciphertext (such as a partial record or a queued `KeyUpdate(0)` reply)
+    /// or an incomplete underlying [`Write::flush`] is still pending, this method flushes it first;
+    /// if `WouldBlock` or `TimedOut` prevents draining it, returns `Err(Tls13Error::Io(err))`
+    /// **without** setting `fatal`, encrypting new records, or advancing `send_cipher.seq`.
+    ///
+    /// Once the new chunk is encrypted and staged, `WouldBlock` or `TimedOut` during the immediate
+    /// flush leaves the encrypted record safely queued (or [`Self::has_pending_flush`] set) and
+    /// returns `Ok(chunk_len)` with `is_fatal() == false`. Callers **must** drive
+    /// [`Self::flush_pending_writes`] until [`Self::pending_write_bytes`] returns `0` and
+    /// [`Self::has_pending_flush`] returns `false`.
+    pub fn try_write_application_data(&mut self, plaintext: &[u8]) -> Result<usize, Tls13Error> {
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
+        if self.write_closed {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 write side closed after close_notify".to_owned(),
+            ));
+        }
+        if self.raw_send_pos < self.raw_send_buf.len() || self.inner_flush_pending {
+            self.flush_pending_writes()?;
+        }
+        if plaintext.is_empty() {
+            return Ok(0);
+        }
+        let chunk_len = plaintext.len().min(MAX_TLS_PLAINTEXT_LEN);
+        if let Err(err) =
+            self.queue_encrypted_record(CONTENT_APPLICATION_DATA, &plaintext[..chunk_len])
+        {
+            self.fatal = true;
+            return Err(err);
+        }
+        match self.flush_pending_writes() {
+            Ok(_) => Ok(chunk_len),
+            Err(Tls13Error::Io(ref err)) if is_retryable_io(err) => Ok(chunk_len),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Encrypts and writes all application bytes in RFC 8446 bounded fragments.
+    ///
+    /// Any ciphertext or underlying flush previously queued by non-blocking I/O (such as a
+    /// `KeyUpdate(0)` reply staged during [`Self::try_read_application_data`]) is flushed first to
+    /// preserve exact sequence order.
     pub fn write_application_data(&mut self, data: &[u8]) -> Result<(), Tls13Error> {
         if self.fatal {
             return Err(Tls13Error::Protocol(
@@ -841,6 +1123,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 write side closed after close_notify".to_owned(),
             ));
+        }
+        if self.raw_send_pos < self.raw_send_buf.len() || self.inner_flush_pending {
+            self.flush_pending_writes_blocking()?;
         }
         for chunk in data.chunks(MAX_TLS_PLAINTEXT_LEN) {
             let record = match self
@@ -857,19 +1142,154 @@ impl<S: Read + Write> Tls13Stream<S> {
                 self.fatal = true;
                 return Err(Tls13Error::Io(err));
             }
+            self.inner_flush_pending = true;
         }
-        if let Err(err) = self.inner.flush() {
-            self.fatal = true;
-            return Err(Tls13Error::Io(err));
+        if self.inner_flush_pending {
+            self.flush_inner_blocking()?;
         }
         Ok(())
+    }
+
+    /// Incrementally stages raw incoming TLS 1.3 record bytes in `self.raw_recv_buf` so
+    /// `WouldBlock`/`TimedOut` mid-header or mid-body never drops bytes or latches `self.fatal`.
+    fn try_read_staged_record(&mut self) -> Result<([u8; 5], Zeroizing<Vec<u8>>), Tls13Error> {
+        while self.raw_recv_buf.len() < 5 {
+            let need = 5 - self.raw_recv_buf.len();
+            let mut tmp = [0_u8; 5];
+            match self.inner.read(&mut tmp[..need]) {
+                Ok(0) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF reading TLS record header",
+                    )));
+                }
+                Ok(n) if n <= need => {
+                    self.raw_recv_buf.extend_from_slice(&tmp[..n]);
+                }
+                Ok(_) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Protocol(
+                        "underlying stream read returned more bytes than requested".to_owned(),
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
+                Err(err) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(err));
+                }
+            }
+        }
+
+        let header = [
+            self.raw_recv_buf[0],
+            self.raw_recv_buf[1],
+            self.raw_recv_buf[2],
+            self.raw_recv_buf[3],
+            self.raw_recv_buf[4],
+        ];
+        let payload_len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+        if payload_len == 0 || payload_len > MAX_TLS_CIPHERTEXT_LEN {
+            self.clear_raw_recv_buf();
+            self.fatal = true;
+            return Err(Tls13Error::Protocol(format!(
+                "invalid TLS record length {payload_len}"
+            )));
+        }
+        if header[0] != CONTENT_APPLICATION_DATA {
+            let outer = header[0];
+            self.clear_raw_recv_buf();
+            self.fatal = true;
+            return Err(Tls13Error::Protocol(format!(
+                "unexpected record type {outer}"
+            )));
+        }
+
+        let total_len = 5 + payload_len;
+        if total_len > MAX_RAW_RECV_BUF_LEN {
+            self.clear_raw_recv_buf();
+            self.fatal = true;
+            return Err(Tls13Error::BudgetExceeded(
+                "TLS 1.3 incoming record staging buffer exceeded",
+            ));
+        }
+        if self.raw_recv_buf.capacity() < total_len {
+            let additional = total_len - self.raw_recv_buf.len();
+            self.raw_recv_buf.reserve(additional);
+        }
+
+        let mut scratch = Zeroizing::new([0_u8; 4096]);
+        while self.raw_recv_buf.len() < total_len {
+            let remaining = total_len - self.raw_recv_buf.len();
+            let to_read = remaining.min(scratch.len());
+            match self.inner.read(&mut scratch[..to_read]) {
+                Ok(0) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF reading TLS record body",
+                    )));
+                }
+                Ok(n) if n <= to_read => {
+                    self.raw_recv_buf.extend_from_slice(&scratch[..n]);
+                }
+                Ok(_) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Protocol(
+                        "underlying stream read returned more bytes than requested".to_owned(),
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if is_retryable_io(&err) => return Err(Tls13Error::Io(err)),
+                Err(err) => {
+                    self.clear_raw_recv_buf();
+                    self.fatal = true;
+                    return Err(Tls13Error::Io(err));
+                }
+            }
+        }
+
+        let payload = Zeroizing::new(self.raw_recv_buf[5..total_len].to_vec());
+        self.clear_raw_recv_buf();
+        Ok((header, payload))
     }
 
     /// Reads decrypted application bytes into `buf`, returning `0` on clean `close_notify`.
     ///
     /// Handles bounded post-handshake `NewSessionTicket` (`0x04`) and RFC 8446 §4.6.3
-    /// `KeyUpdate` (`0x18`) records transparently.
+    /// `KeyUpdate` (`0x18`) records transparently. Partial TLS ciphertext read prior to
+    /// `WouldBlock`/`TimedOut` stays staged safely without losing bytes.
     pub fn read_application_data(&mut self, buf: &mut [u8]) -> Result<usize, Tls13Error> {
+        self.read_application_data_inner(buf, false)
+    }
+
+    /// Non-blockingly reads decrypted application bytes into `out`, returning `0` on clean
+    /// `close_notify`.
+    ///
+    /// Drains any buffered plaintext first without touching the underlying stream. Partial
+    /// incoming TLS record headers or bodies interrupted by `WouldBlock` or `TimedOut` remain
+    /// staged safely with `is_fatal() == false`.
+    ///
+    /// When a post-handshake `KeyUpdate(update_requested = 1)` arrives while the write side is
+    /// still open, the `KeyUpdate(0)` reply is encrypted under the pre-rotation send cipher and
+    /// queued into the outbound staging buffer **before** rotating `send_cipher` (performing zero
+    /// blocking `write_all` calls), followed by a best-effort non-blocking flush that ignores
+    /// `WouldBlock`/`TimedOut`.
+    pub fn try_read_application_data(&mut self, out: &mut [u8]) -> Result<usize, Tls13Error> {
+        self.read_application_data_inner(out, true)
+    }
+
+    fn read_application_data_inner(
+        &mut self,
+        buf: &mut [u8],
+        queue_key_update_reply: bool,
+    ) -> Result<usize, Tls13Error> {
         if self.fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
@@ -885,31 +1305,7 @@ impl<S: Read + Write> Tls13Stream<S> {
             self.read_buf.zeroize();
             self.read_buf.clear();
             self.read_pos = 0;
-            let (outer, header, payload) =
-                match read_raw_record_tracking(&mut self.inner, MAX_TLS_CIPHERTEXT_LEN) {
-                    Ok(rec) => rec,
-                    Err((err, partial_consumed)) => {
-                        let recoverable = !partial_consumed
-                            && matches!(
-                                &err,
-                                Tls13Error::Io(e)
-                                    if matches!(
-                                        e.kind(),
-                                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                                    )
-                            );
-                        if !recoverable {
-                            self.fatal = true;
-                        }
-                        return Err(err);
-                    }
-                };
-            if outer != CONTENT_APPLICATION_DATA {
-                self.fatal = true;
-                return Err(Tls13Error::Protocol(format!(
-                    "unexpected record type {outer}"
-                )));
-            }
+            let (header, payload) = self.try_read_staged_record()?;
             let (inner_type, plain) = match self.recv_cipher.decrypt_record(&header, &payload) {
                 Ok(dec) => dec,
                 Err(err) => {
@@ -966,7 +1362,7 @@ impl<S: Read + Write> Tls13Stream<S> {
                             "too many consecutive post-handshake records",
                         ));
                     }
-                    if let Err(err) = self.consume_post_handshake(&plain) {
+                    if let Err(err) = self.consume_post_handshake(&plain, queue_key_update_reply) {
                         self.fatal = true;
                         return Err(err);
                     }
@@ -982,10 +1378,19 @@ impl<S: Read + Write> Tls13Stream<S> {
         let take = (self.read_buf.len() - self.read_pos).min(buf.len());
         buf[..take].copy_from_slice(&self.read_buf[self.read_pos..self.read_pos + take]);
         self.read_pos += take;
+        if self.read_pos >= self.read_buf.len() {
+            self.read_buf.zeroize();
+            self.read_buf.clear();
+            self.read_pos = 0;
+        }
         Ok(take)
     }
 
-    fn consume_post_handshake(&mut self, bytes: &[u8]) -> Result<(), Tls13Error> {
+    fn consume_post_handshake(
+        &mut self,
+        bytes: &[u8],
+        queue_key_update_reply: bool,
+    ) -> Result<(), Tls13Error> {
         if bytes.is_empty() {
             return Err(Tls13Error::Protocol(
                 "empty post-handshake TLS record".to_owned(),
@@ -1060,16 +1465,38 @@ impl<S: Read + Write> Tls13Stream<S> {
                     // `KeyUpdate(update_requested)` as a fatal error.
                     if request_update == 1 && !self.write_closed {
                         let reply = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
-                        let rec = self
-                            .send_cipher
-                            .encrypt_record(CONTENT_HANDSHAKE, &reply)?;
-                        self.inner.write_all(&rec)?;
-                        self.inner.flush()?;
-                        let next_send =
-                            next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
-                        self.send_cipher =
-                            TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
-                        self.send_app_secret = next_send;
+                        if queue_key_update_reply {
+                            // Encrypt and stage KeyUpdate(0) under the pre-rotation send cipher
+                            // BEFORE rotating `self.send_cipher`, avoiding any blocking write.
+                            self.queue_encrypted_record(CONTENT_HANDSHAKE, &reply)?;
+                            let next_send =
+                                next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
+                            self.send_cipher =
+                                TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
+                            self.send_app_secret = next_send;
+                            match self.flush_pending_writes() {
+                                Ok(_) => {}
+                                Err(Tls13Error::Io(ref err)) if is_retryable_io(err) => {}
+                                Err(err) => return Err(err),
+                            }
+                        } else {
+                            if self.raw_send_pos < self.raw_send_buf.len()
+                                || self.inner_flush_pending
+                            {
+                                self.flush_pending_writes_blocking()?;
+                            }
+                            let rec = self
+                                .send_cipher
+                                .encrypt_record(CONTENT_HANDSHAKE, &reply)?;
+                            self.inner.write_all(&rec)?;
+                            self.inner_flush_pending = true;
+                            self.flush_inner_blocking()?;
+                            let next_send =
+                                next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
+                            self.send_cipher =
+                                TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
+                            self.send_app_secret = next_send;
+                        }
                     }
                 }
                 _ => {
@@ -1082,11 +1509,13 @@ impl<S: Read + Write> Tls13Stream<S> {
         Ok(())
     }
 
-    /// Sends an encrypted TLS 1.3 `close_notify` alert and flushes the stream.
+    /// Encrypts a TLS 1.3 `close_notify` alert into the outbound staging buffer if the write side
+    /// is still open, marks the write side closed, and performs a best-effort non-blocking flush.
     ///
-    /// Poisons the write side (`write_closed = true`) so subsequent calls to
-    /// [`Self::write_application_data`] fail closed; repeating `close_notify` is a no-op.
-    pub fn close_notify(&mut self) -> Result<(), Tls13Error> {
+    /// `WouldBlock` and `TimedOut` during the flush are non-fatal; the alert stays queued so
+    /// callers can finish delivery with [`Self::flush_pending_writes`]. Repeating this call after
+    /// the write side is closed is a no-op (returning `Ok(())` while non-fatal).
+    pub fn queue_close_notify(&mut self) -> Result<(), Tls13Error> {
         if self.fatal {
             return Err(Tls13Error::Protocol(
                 "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
@@ -1094,6 +1523,38 @@ impl<S: Read + Write> Tls13Stream<S> {
         }
         if self.write_closed {
             return Ok(());
+        }
+        if let Err(err) = self.queue_encrypted_record(CONTENT_ALERT, &[1_u8, 0_u8]) {
+            self.fatal = true;
+            return Err(err);
+        }
+        self.write_closed = true;
+        match self.flush_pending_writes() {
+            Ok(_) => Ok(()),
+            Err(Tls13Error::Io(ref err)) if is_retryable_io(err) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Sends an encrypted TLS 1.3 `close_notify` alert and flushes the stream.
+    ///
+    /// Poisons the write side (`write_closed = true`) so subsequent calls to
+    /// [`Self::write_application_data`] or [`Self::try_write_application_data`] fail closed;
+    /// repeating `close_notify` flushes any remaining staged bytes and is otherwise a no-op.
+    pub fn close_notify(&mut self) -> Result<(), Tls13Error> {
+        if self.fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
+        if self.write_closed {
+            if self.raw_send_pos < self.raw_send_buf.len() || self.inner_flush_pending {
+                self.flush_pending_writes_blocking()?;
+            }
+            return Ok(());
+        }
+        if self.raw_send_pos < self.raw_send_buf.len() || self.inner_flush_pending {
+            self.flush_pending_writes_blocking()?;
         }
         let rec = match self
             .send_cipher
@@ -1109,10 +1570,8 @@ impl<S: Read + Write> Tls13Stream<S> {
             self.fatal = true;
             return Err(Tls13Error::Io(err));
         }
-        if let Err(err) = self.inner.flush() {
-            self.fatal = true;
-            return Err(Tls13Error::Io(err));
-        }
+        self.inner_flush_pending = true;
+        self.flush_inner_blocking()?;
         self.write_closed = true;
         Ok(())
     }
@@ -1121,6 +1580,13 @@ impl<S: Read + Write> Tls13Stream<S> {
     #[must_use]
     pub const fn get_ref(&self) -> &S {
         &self.inner
+    }
+
+    /// Returns the current outbound AEAD record sequence number (test-only helper).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn send_cipher_seq_for_test(&self) -> u64 {
+        self.send_cipher.seq
     }
 
     /// Sends a synthetic encrypted post-handshake `NewSessionTicket` record (test-only helper).
@@ -1137,7 +1603,9 @@ impl<S: Read + Write> Tls13Stream<S> {
         let msg = wrap_handshake(HS_NEW_SESSION_TICKET, &body);
         let rec = self.send_cipher.encrypt_record(CONTENT_HANDSHAKE, &msg)?;
         self.inner.write_all(&rec)?;
+        self.inner_flush_pending = true;
         self.inner.flush()?;
+        self.inner_flush_pending = false;
         Ok(())
     }
 
@@ -1148,7 +1616,9 @@ impl<S: Read + Write> Tls13Stream<S> {
         let msg = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, request_update];
         let rec = self.send_cipher.encrypt_record(CONTENT_HANDSHAKE, &msg)?;
         self.inner.write_all(&rec)?;
+        self.inner_flush_pending = true;
         self.inner.flush()?;
+        self.inner_flush_pending = false;
         let next_send = next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
         self.send_cipher = TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
         self.send_app_secret = next_send;
@@ -1162,7 +1632,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             .send_cipher
             .encrypt_record(CONTENT_APPLICATION_DATA, &[])?;
         self.inner.write_all(&rec)?;
+        self.inner_flush_pending = true;
         self.inner.flush()?;
+        self.inner_flush_pending = false;
         Ok(())
     }
 
@@ -1173,7 +1645,9 @@ impl<S: Read + Write> Tls13Stream<S> {
             .send_cipher
             .encrypt_record(CONTENT_HANDSHAKE, payload)?;
         self.inner.write_all(&rec)?;
+        self.inner_flush_pending = true;
         self.inner.flush()?;
+        self.inner_flush_pending = false;
         Ok(())
     }
 }
@@ -1319,47 +1793,41 @@ fn write_plaintext_record<S: Write>(
     Ok(())
 }
 
-fn read_raw_record_tracking<S: Read>(
-    stream: &mut S,
-    max_len: usize,
-) -> Result<(u8, [u8; 5], Vec<u8>), (Tls13Error, bool)> {
-    let mut header = [0_u8; 5];
-    let mut hdr_read = 0_usize;
-    while hdr_read < 5 {
-        match stream.read(&mut header[hdr_read..]) {
-            Ok(0) => {
-                return Err((
-                    Tls13Error::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "unexpected EOF reading TLS record header",
-                    )),
-                    hdr_read > 0,
-                ));
-            }
-            Ok(n) => hdr_read += n,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err((Tls13Error::Io(err), hdr_read > 0)),
-        }
-    }
-    let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
-    if len == 0 || len > max_len {
-        return Err((
-            Tls13Error::Protocol(format!("invalid TLS record length {len}")),
-            true,
-        ));
-    }
-    let mut payload = vec![0_u8; len];
-    stream
-        .read_exact(&mut payload)
-        .map_err(|err| (Tls13Error::Io(err), true))?;
-    Ok((header[0], header, payload))
+fn is_retryable_io(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 fn read_raw_record<S: Read>(
     stream: &mut S,
     max_len: usize,
 ) -> Result<(u8, [u8; 5], Vec<u8>), Tls13Error> {
-    read_raw_record_tracking(stream, max_len).map_err(|(err, _)| err)
+    let mut header = [0_u8; 5];
+    let mut hdr_read = 0_usize;
+    while hdr_read < 5 {
+        match stream.read(&mut header[hdr_read..]) {
+            Ok(0) => {
+                return Err(Tls13Error::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF reading TLS record header",
+                )));
+            }
+            Ok(n) => hdr_read += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(Tls13Error::Io(err)),
+        }
+    }
+    let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+    if len == 0 || len > max_len {
+        return Err(Tls13Error::Protocol(format!(
+            "invalid TLS record length {len}"
+        )));
+    }
+    let mut payload = vec![0_u8; len];
+    stream.read_exact(&mut payload).map_err(Tls13Error::Io)?;
+    Ok((header[0], header, payload))
 }
 
 fn build_hkdf_label(label: &[u8], context: &[u8], length: usize) -> Zeroizing<Vec<u8>> {

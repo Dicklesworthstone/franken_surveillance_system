@@ -441,6 +441,28 @@ impl QuantizedHeatmap2d {
                 field: "heatmap.total_mass_ppm",
             });
         }
+        let mut expected_peak = 0_u32;
+        let mut expected_total = 0_u64;
+        for &cell in &self.cells_u16 {
+            let ppm = cell_u16_to_ppm(cell);
+            expected_peak = expected_peak.max(ppm);
+            expected_total = expected_total.saturating_add(u64::from(ppm));
+        }
+        if self.peak_mass_ppm != expected_peak {
+            return Err(ObserverContractError::InvalidProbabilityPpm {
+                field: "heatmap.peak_mass_ppm",
+            });
+        }
+        if self.total_mass_ppm != expected_total {
+            return Err(ObserverContractError::InvalidProbabilityPpm {
+                field: "heatmap.total_mass_ppm",
+            });
+        }
+        if expected_peak == 0 && (self.peak_x_ppm != 0 || self.peak_y_ppm != 0) {
+            return Err(ObserverContractError::InvalidGeometry {
+                detail: "all-zero QuantizedHeatmap2d requires peak_x_ppm == 0 and peak_y_ppm == 0",
+            });
+        }
         Ok(())
     }
 }
@@ -973,5 +995,107 @@ impl CanonicalDecode for BoundAnswer {
         };
         answer.validate().map_err(ContractError::from)?;
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod pass5_heatmap_tests {
+    use super::*;
+
+    fn zero_heatmap(peak_mass_ppm: u32, total_mass_ppm: u64) -> QuantizedHeatmap2d {
+        QuantizedHeatmap2d {
+            width: 4,
+            height: 4,
+            cells_u16: vec![0; 16],
+            mask_applied: true,
+            renormalized_over_unmasked: false,
+            mask_binding_digest: ContentDigest::sha256(b"mask:pass5"),
+            letterbox_inverted: true,
+            peak_x_ppm: 0,
+            peak_y_ppm: 0,
+            peak_mass_ppm,
+            total_mass_ppm,
+        }
+    }
+
+    #[test]
+    fn rejects_stale_peak_or_total_mass_on_validate_and_decode() -> Result<(), ContractError> {
+        let valid_zero = zero_heatmap(0, 0);
+        assert_eq!(valid_zero.validate(), Ok(()));
+        let valid_bytes = valid_zero.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&valid_bytes)?,
+            valid_zero
+        );
+
+        let stale_peak = zero_heatmap(1_000_000, 1_000_000);
+        assert_eq!(
+            stale_peak.validate(),
+            Err(ObserverContractError::InvalidProbabilityPpm {
+                field: "heatmap.peak_mass_ppm",
+            })
+        );
+        let stale_peak_bytes = stale_peak.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&stale_peak_bytes),
+            Err(ContractError::InvalidProbabilityInterval)
+        );
+
+        let stale_total = zero_heatmap(0, 1_000_000);
+        assert_eq!(
+            stale_total.validate(),
+            Err(ObserverContractError::InvalidProbabilityPpm {
+                field: "heatmap.total_mass_ppm",
+            })
+        );
+        let stale_total_bytes = stale_total.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&stale_total_bytes),
+            Err(ContractError::InvalidProbabilityInterval)
+        );
+
+        let mut stale_peak_x = zero_heatmap(0, 0);
+        stale_peak_x.peak_x_ppm = 900_000;
+        assert_eq!(
+            stale_peak_x.validate(),
+            Err(ObserverContractError::InvalidGeometry {
+                detail: "all-zero QuantizedHeatmap2d requires peak_x_ppm == 0 and peak_y_ppm == 0",
+            })
+        );
+        let stale_peak_x_bytes = stale_peak_x.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&stale_peak_x_bytes),
+            Err(ContractError::InvalidSpatialExtent)
+        );
+
+        let mut stale_peak_y = zero_heatmap(0, 0);
+        stale_peak_y.peak_y_ppm = 450_000;
+        assert_eq!(
+            stale_peak_y.validate(),
+            Err(ObserverContractError::InvalidGeometry {
+                detail: "all-zero QuantizedHeatmap2d requires peak_x_ppm == 0 and peak_y_ppm == 0",
+            })
+        );
+        let stale_peak_y_bytes = stale_peak_y.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&stale_peak_y_bytes),
+            Err(ContractError::InvalidSpatialExtent)
+        );
+
+        let mut non_zero = zero_heatmap(0, 0);
+        non_zero.cells_u16[0] = 65_535;
+        non_zero.cells_u16[1] = 32_768;
+        let expected_peak = cell_u16_to_ppm(65_535);
+        let expected_total = u64::from(expected_peak) + u64::from(cell_u16_to_ppm(32_768));
+        non_zero.peak_mass_ppm = expected_peak;
+        non_zero.total_mass_ppm = expected_total;
+        assert_eq!(non_zero.validate(), Ok(()));
+        let non_zero_bytes = non_zero.try_canonical_bytes()?;
+        assert_eq!(
+            QuantizedHeatmap2d::from_canonical_bytes(&non_zero_bytes)?,
+            non_zero
+        );
+
+        Ok(())
     }
 }

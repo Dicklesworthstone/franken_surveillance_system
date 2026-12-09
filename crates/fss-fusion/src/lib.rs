@@ -43,6 +43,7 @@ pub mod ablation;
 pub mod calibration;
 pub mod conformal;
 pub mod eprocess;
+pub mod observer_bridge;
 pub mod probability;
 pub mod unique_source;
 

@@ -124,7 +124,9 @@ const VALUE_TAKING_FLAGS: &[&str] = &[
     "--principal",
 ];
 
-fn has_standalone_json(args: &[ArgToken]) -> bool {
+/// Returns `true` when `args` contains a standalone `--json` flag rather than `--json` consumed
+/// as the value of a preceding value-taking observer option.
+pub(crate) fn has_standalone_json(args: &[ArgToken]) -> bool {
     let mut i = 0_usize;
     while i < args.len() {
         let s = args[i].as_str();
@@ -1651,5 +1653,21 @@ mod tests {
             json_out.trim_start().starts_with('{'),
             "expected JSON error when standalone `--json` follows value: {json_out}"
         );
+
+        let parsed_text = crate::unified::parse_unified_tokens(&toks(&[
+            "observer", "key", "import", "--root", "--json",
+        ]));
+        assert!(matches!(
+            parsed_text,
+            Ok(crate::unified::UnifiedParseOutcome::Command(ref cmd)) if !cmd.is_json()
+        ));
+
+        let parsed_json = crate::unified::parse_unified_tokens(&toks(&[
+            "observer", "key", "import", "--root", "--json", "--json",
+        ]));
+        assert!(matches!(
+            parsed_json,
+            Ok(crate::unified::UnifiedParseOutcome::Command(ref cmd)) if cmd.is_json()
+        ));
     }
 }

@@ -1021,6 +1021,11 @@ impl StandingAlertEngine {
             rt.circuit = CircuitState::HalfOpen {
                 probe_in_flight: false,
             };
+            for intent in &mut self.pending_intents {
+                if intent.rule_id == rule_id {
+                    intent.is_half_open_probe = false;
+                }
+            }
         }
     }
 
