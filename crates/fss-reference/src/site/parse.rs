@@ -91,49 +91,12 @@ const MAX_V2_RULE_ZONES: usize = 64;
 const MAX_V2_RULE_KINDS: usize = 16;
 const MAX_V2_WEBHOOK_URL_BYTES: usize = 1_024;
 const MAX_V2_PATH_BYTES: usize = 4096;
-const MAX_PERCENT_DECODE_PASSES: usize = 8;
 // Exact bounds matching `fss_daemon::standing_alerts` (`standing_alerts.rs:119-137, 425-471`).
 const MIN_V2_ALERT_COOLDOWN_NS: u64 = 1_000_000_000;
 const MAX_V2_ALERT_BURST_CAPACITY: u32 = 60;
 const MAX_V2_ALERT_RETRIES: u8 = 5;
 const MAX_V2_CIRCUIT_BREAKER_THRESHOLD: u32 = 50;
 const MAX_V2_ALERT_TIMEOUT_MS: u64 = 60_000;
-
-const FORBIDDEN_WEBHOOK_QUERY_KEYS: &[&str] = &[
-    "password",
-    "passwd",
-    "pass",
-    "pwd",
-    "secret",
-    "token",
-    "access_token",
-    "access-token",
-    "auth_token",
-    "auth-token",
-    "refresh_token",
-    "refresh-token",
-    "auth",
-    "authorization",
-    "apikey",
-    "api_key",
-    "api-key",
-    "bearer",
-    "session",
-    "session_id",
-    "session-id",
-    "local_key",
-    "local-key",
-    "username",
-    "user",
-    "key",
-    "passphrase",
-    "hmac_key",
-    "hmac-key",
-    "private_key",
-    "private-key",
-    "signing_key",
-    "signing-key",
-];
 
 const V2_TOPOLOGY_KEYS: &[&str] = &[
     "default_homography_time_gate_ns",
@@ -394,7 +357,7 @@ fn validate_v2_alert_rule(value: &Value) -> Result<String, SiteError> {
     if authority.is_empty() || authority.contains('@') {
         return Err(SiteError::InvalidField("alert_rules"));
     }
-    if has_forbidden_query_param(webhook_url) {
+    if fss_core::text_sanitize::reject_secret_in_endpoint(webhook_url).is_err() {
         return Err(SiteError::InvalidField("alert_rules"));
     }
     let secret_id = text(rf, "secret_id")?;
@@ -467,81 +430,6 @@ fn validate_v2_alert_rule(value: &Value) -> Result<String, SiteError> {
     let _ = optional_boolean(rf, "include_feedback_link")?;
     let _ = digest(rf, "approval_digest")?;
     Ok(rule_id.to_owned())
-}
-
-fn has_forbidden_query_param(url: &str) -> bool {
-    let Some((_, query)) = url.split_once('?') else {
-        return false;
-    };
-    let check_key = |raw_key: &str| -> bool {
-        let mut current = raw_key.trim().to_ascii_lowercase();
-        if FORBIDDEN_WEBHOOK_QUERY_KEYS.contains(&current.as_str()) {
-            return true;
-        }
-        for _ in 0..MAX_PERCENT_DECODE_PASSES {
-            let next = percent_decode_once(&current).trim().to_ascii_lowercase();
-            if next == current {
-                break;
-            }
-            if FORBIDDEN_WEBHOOK_QUERY_KEYS.contains(&next.as_str()) {
-                return true;
-            }
-            current = next;
-        }
-        false
-    };
-    for pair in query.split(['&', ';']) {
-        if let Some((key, _)) = pair.split_once('=') {
-            if check_key(key) {
-                return true;
-            }
-        } else if pair.contains('%') {
-            let mut decoded = pair.to_owned();
-            for _ in 0..MAX_PERCENT_DECODE_PASSES {
-                let next = percent_decode_once(&decoded);
-                if next == decoded {
-                    break;
-                }
-                decoded = next;
-                for sub in decoded.split(['&', ';']) {
-                    if let Some((key, _)) = sub.split_once('=')
-                        && check_key(key)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn percent_decode_once(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0_usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// Decode a complete bounded JSON array of probe receipts; duplicate sources are refused.
@@ -964,6 +852,11 @@ mod v2_validation_tests {
             "https://hooks.example.test/a?%74oken=secret",
             "https://hooks.example.test/a?%2525252525252574oken=secret",
             "https://hooks.example.test/a?token%3Dsecret",
+            "https://hooks.example.test/a?channel=home%26token=x",
+            "https://hooks.example.test/a?channel=home%3Bpassword=x",
+            "https://hooks.example.test/a??api_key=x",
+            "https://hooks.example.test/a?+api_key=x",
+            "https://hooks.example.test/a?%252525252525252525=x",
         ] {
             let r = v2_rule("rule:q", bad_url, "");
             assert_eq!(

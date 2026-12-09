@@ -30,7 +30,7 @@ use fss_reference::retained_source::native::native_sensor_component;
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
 use fss_reference::rtsp::avc_client::authenticated::DigestAvcPoll;
 use fss_reference::rtsp::avc_client::{AvcClientError, AvcClientPoll};
-use fss_reference::rtsp::client::{ClientConfig, ClientError};
+use fss_reference::rtsp::client::{ClientConfig, ClientError, ClientProgress};
 use fss_reference::rtsp::live_avc::automatic::{AutomaticAvcConnection, AutomaticAvcStep};
 use fss_reference::rtsp::live_avc::{LiveAvcConfig, LiveAvcError, LiveAvcStep, SocketReadiness};
 use fss_reference::rtsp::tcp::{
@@ -473,7 +473,14 @@ impl NetworkAdapterDriver {
                                 || matches!(
                                     &event,
                                     DigestAvcPoll::Client { event, .. }
-                                        if matches!(event.as_ref(), AvcClientPoll::Control(_))
+                                        if matches!(
+                                            event.as_ref(),
+                                            AvcClientPoll::Control(
+                                                ClientProgress::Interim
+                                                    | ClientProgress::Accepted(_)
+                                                    | ClientProgress::ReplayAccepted(_)
+                                            )
+                                        )
                                 );
                         if is_control_response
                             && !state.handshake_rtt_recorded

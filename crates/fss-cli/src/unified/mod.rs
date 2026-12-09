@@ -75,7 +75,8 @@ pub enum UnifiedParseOutcome {
 }
 
 /// Parses `tokens` whose leading token is a routed unified domain (`camera`, `media`, `infer`,
-/// `event`, `fuse`, `graph`, `hold`, `privacy`, `backup`).
+/// `event`, `fuse`, `graph`, `hold`, `privacy`, `backup`, `vault`, `notify`, `archive`,
+/// `observer`).
 pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, CliError> {
     let domain_tok = tokens.first().ok_or_else(|| CliError::MissingValue {
         option: "domain".to_owned(),
@@ -212,6 +213,9 @@ pub fn execute_unified_with_control(
         }
         UnifiedBackend::InProcessPackArchive => {
             crate::pack_archive_cmd::execute_pack_archive_command(cmd.verb, &cmd.args, control)
+        }
+        UnifiedBackend::InProcessObserver => {
+            crate::observer_cmd::execute_observer_command(cmd.verb, &cmd.args, control)
         }
         UnifiedBackend::InProcessFusionOrCompanion {
             binary,

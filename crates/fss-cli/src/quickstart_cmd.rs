@@ -193,7 +193,17 @@ SECURITY:\n  \
   credentials fail-closed. Import secrets via mode-0600 files or `fss vault set`."
 }
 
+fn is_attached_short_secret_flag(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() > 2
+        && bytes[0] == b'-'
+        && matches!(bytes[1].to_ascii_lowercase(), b'p' | b'k' | b's' | b't')
+}
+
 fn is_forbidden_secret_flag(raw: &str) -> bool {
+    if is_attached_short_secret_flag(raw) {
+        return true;
+    }
     let flag = raw.split_once('=').map_or(raw, |(k, _)| k);
     FORBIDDEN_SECRET_FLAGS
         .iter()
@@ -341,11 +351,13 @@ pub(crate) fn parse_quickstart_args_structured(
     let rest = tokens.get(1..).unwrap_or(&[]);
     let json = has_standalone_json(rest);
     for tok in rest {
-        if is_forbidden_secret_flag(tok.as_str()) {
-            let flag = tok
-                .as_str()
-                .split_once('=')
-                .map_or(tok.as_str(), |(k, _)| k);
+        let raw = tok.as_str();
+        if is_forbidden_secret_flag(raw) {
+            let flag = if is_attached_short_secret_flag(raw) {
+                raw.get(..2).unwrap_or("-?")
+            } else {
+                raw.split_once('=').map_or(raw, |(k, _)| k)
+            };
             return Err(QuickstartParseError::new(
                 "ERR-QUICKSTART-SECRET-001",
                 "plaintext secrets are forbidden on CLI argv; use mode-0600 `--*-secret-file` or `fss vault set`",
@@ -1050,22 +1062,48 @@ fn detect_default_model_in(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
         {
-            let parent_path = if base_dir.as_os_str().is_empty() {
-                rel_parent.to_path_buf()
+            let mut acc = if base_dir.as_os_str().is_empty() {
+                PathBuf::new()
             } else {
-                base_dir.join(rel_parent)
+                base_dir.to_path_buf()
             };
-            if let Ok(pmeta) = fs::symlink_metadata(&parent_path)
-                && pmeta.file_type().is_symlink()
-            {
-                return Err(err_out(
-                    json,
-                    "ERR-QUICKSTART-MODEL-001",
-                    &format!(
-                        "auto-detected {rel} parent directory is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)"
-                    ),
-                    ExitIdentity::RUNTIME_FAILURE,
-                ));
+            let mut ancestor_missing = false;
+            for comp in rel_parent.components() {
+                acc.push(comp);
+                match fs::symlink_metadata(&acc) {
+                    Ok(pmeta) if pmeta.file_type().is_symlink() => {
+                        return Err(err_out(
+                            json,
+                            "ERR-QUICKSTART-MODEL-001",
+                            &format!(
+                                "auto-detected {rel} parent directory is a symlink; refusing fail-closed (pass --model <regular-file> or --no-model)"
+                            ),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        ));
+                    }
+                    Ok(pmeta) if !pmeta.file_type().is_dir() => {
+                        ancestor_missing = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        ancestor_missing = true;
+                        break;
+                    }
+                    Err(_) => {
+                        return Err(err_out(
+                            json,
+                            "ERR-QUICKSTART-MODEL-001",
+                            &format!(
+                                "cannot inspect auto-detected {rel} parent directory; refusing fail-closed (pass --model <regular-file> or --no-model)"
+                            ),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        ));
+                    }
+                }
+            }
+            if ancestor_missing {
+                continue;
             }
         }
         match fs::symlink_metadata(&candidate) {
@@ -1491,15 +1529,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::MALFORMED_VALUE,
             )
         })?;
-        let scoped_host = if parsed_hook.host.contains(':') && !parsed_hook.host.starts_with('[') {
-            format!("[{}]", parsed_hook.host)
-        } else {
-            parsed_hook.host.clone()
-        };
-        canonical_webhook_scope = Some(format!(
-            "https://{scoped_host}:{}{}",
-            parsed_hook.port, parsed_hook.path
-        ));
+        canonical_webhook_scope = Some(parsed_hook.canonical_endpoint_scope());
         rule.approval_digest = rule.commitment_digest();
         Some(rule)
     } else {
@@ -2748,6 +2778,76 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pass4_detect_default_model_rejects_symlinked_models_grandparent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "fss-qs-symlink-gp-{}-{nanos}",
+            std::process::id()
+        ));
+        let real_models = dir.join("real-models");
+        let shipped_dir = real_models.join("yolox-nano");
+        fs::create_dir_all(&shipped_dir)?;
+        fs::write(shipped_dir.join("yolox_nano.fmpk"), b"shipped-model")?;
+
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(&workspace)?;
+        std::os::unix::fs::symlink(&real_models, workspace.join("models"))?;
+
+        match detect_default_model_in(&workspace, true) {
+            Err((msg, exit)) => {
+                assert_eq!(exit, ExitIdentity::RUNTIME_FAILURE);
+                assert!(msg.contains("ERR-QUICKSTART-MODEL-001"), "{msg}");
+            }
+            Ok(_) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err("symlinked ./models grandparent must be refused fail-closed".into());
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn pass4_attached_short_secret_flags_rejected_without_echo()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for raw in [
+            "-pCANARY_QS_SECRET",
+            "-kCANARY_QS_SECRET",
+            "-sCANARY_QS_SECRET",
+            "-tCANARY_QS_SECRET",
+            "-PCANARY_QS_SECRET",
+            "-K=CANARY_QS_SECRET",
+            "-s=CANARY_QS_SECRET",
+            "-t=CANARY_QS_SECRET",
+        ] {
+            assert!(is_forbidden_secret_flag(raw), "expected forbidden: {raw}");
+            let Err(err) = parse_quickstart_args_structured(&toks(&[
+                "quickstart",
+                "rtsp://cam.local/live",
+                raw,
+            ])) else {
+                return Err(format!("expected parse rejection for {raw}").into());
+            };
+            assert_eq!(err.code, "ERR-QUICKSTART-SECRET-001");
+            assert_eq!(err.exit, ExitIdentity::MALFORMED_VALUE);
+            assert!(!err.message.contains("CANARY_QS_SECRET"), "{err:?}");
+            if let Some(ref opt) = err.option {
+                assert!(!opt.contains("CANARY_QS_SECRET"), "{err:?}");
+                assert_eq!(opt.len(), 2, "{err:?}");
+            }
+        }
+        assert!(!is_forbidden_secret_flag("-h"));
+        assert!(!is_forbidden_secret_flag("-V"));
+        assert!(!is_forbidden_secret_flag("--system-roots"));
         Ok(())
     }
 }

@@ -3642,4 +3642,83 @@ mod webpki_tls13 {
         }));
         Ok(())
     }
+
+    #[test]
+    fn canonical_endpoint_scope_brackets_ipv6_consistently_across_webhook_and_relays() -> TestResult
+    {
+        use fss_core::ContentDigest;
+        use fss_vault::SecretId;
+
+        use super::super::DisclosureProfile;
+        use super::super::relays::{NtfyTarget, PushoverTarget};
+        use super::super::webhook::{HttpsWebhookTarget, ValidatedHttpsUrl};
+        use super::super::x509::TlsTrustPolicy;
+
+        let trust = TlsTrustPolicy::from_pinned_leaf_spki(ContentDigest::sha256(b"spki-ipv6"));
+        let parsed = ValidatedHttpsUrl::parse_production("https://[2001:db8::1]:8443/hook")?;
+        assert_eq!(
+            parsed.canonical_endpoint_scope(),
+            "https://[2001:db8::1]:8443/hook"
+        );
+
+        let wh = HttpsWebhookTarget::new(
+            "wh-v6",
+            "https://[2001:db8::1]:8443/hook",
+            SecretId::parse("secret:webhook:v6")?,
+            trust.clone(),
+            DisclosureProfile::ReferencesV1,
+            None,
+            None,
+        )?;
+        assert_eq!(
+            wh.secret_scope.endpoint_scope(),
+            "https://[2001:db8::1]:8443/hook"
+        );
+
+        let ntfy = NtfyTarget::new(
+            "ntfy-v6",
+            "https://[2001:db8::1]:8443/base",
+            "alerts",
+            SecretId::parse("secret:relay:ntfy-v6")?,
+            trust.clone(),
+            DisclosureProfile::ReferencesV1,
+            None,
+            None,
+            4,
+            Vec::new(),
+        )?;
+        assert_eq!(
+            ntfy.secret_scope.endpoint_scope(),
+            "https://[2001:db8::1]:8443/base/alerts"
+        );
+
+        let pushover = PushoverTarget::new(
+            "po-v6",
+            "https://[2001:db8::1]:8443/1/messages.json",
+            SecretId::parse("secret:relay:po-app-v6")?,
+            SecretId::parse("secret:relay:po-user-v6")?,
+            trust,
+            DisclosureProfile::ReferencesV1,
+            None,
+            None,
+            0,
+        )?;
+        assert_eq!(
+            pushover.secret_scope.endpoint_scope(),
+            "https://[2001:db8::1]:8443/1/messages.json"
+        );
+
+        // Hostname and IPv4 canonical scopes remain byte-identical.
+        assert_eq!(
+            ValidatedHttpsUrl::parse_production("https://hooks.fss.test/alert")?
+                .canonical_endpoint_scope(),
+            "https://hooks.fss.test:443/alert"
+        );
+        assert_eq!(
+            ValidatedHttpsUrl::parse_production("https://192.0.2.10:8443/hook")?
+                .canonical_endpoint_scope(),
+            "https://192.0.2.10:8443/hook"
+        );
+        Ok(())
+    }
 }

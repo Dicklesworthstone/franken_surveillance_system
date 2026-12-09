@@ -35,8 +35,8 @@ fn ergonomics_linter_passes_with_zero_findings() {
         "expected 0 ergonomics findings, got: {:?}",
         report.findings
     );
-    assert_eq!(report.checked_domains, 14);
-    assert!(report.checked_verbs >= 52);
+    assert_eq!(report.checked_domains, 15);
+    assert!(report.checked_verbs >= 53);
     let json = report.to_json();
     assert!(parse_json(&json).is_ok());
     assert!(json.contains("\"clean\":true"));
@@ -101,6 +101,7 @@ fn all_fourteen_domains_and_key_verbs_are_registered() {
         ("backup", &["plan", "create", "inspect", "restore"]),
         ("migrate", &["v1-to-v2"]),
         ("vault", &["init", "set", "list", "revoke", "doctor"]),
+        ("observer", &["key"]),
         ("notify", &["preview", "dispatch"]),
         (
             "archive",

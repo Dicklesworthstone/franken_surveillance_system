@@ -48,10 +48,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use fss_core::media_pressure::{MediaDegradationRung, MediaSchedulingLane};
+use fss_core::text_sanitize::{
+    TextSanitizeError, TextSanitizeMode, is_forbidden_control_or_format, sanitize_text,
+};
 use fss_core::{
     CanonicalDecoder, CanonicalEncoder, Completeness, ContentDigest, Generation, KnowledgeState,
     ProvenanceClass, ResourcePressure, TimestampNs,
 };
+pub use fss_core::VerifierIndependenceClass;
 
 use crate::detector_segmenter::SCORE_PPM_SCALE;
 use crate::openset_novelty::{NoveltySignalClass, exact_cosine_distance_ppm};
@@ -101,88 +105,60 @@ pub const SIMILARITY_PPM_SCALE: u32 = SCORE_PPM_SCALE;
 
 fn is_valid_non_latest_id(s: &str) -> bool {
     let trimmed = s.trim();
-    if trimmed.is_empty() || s.len() > MAX_OV_ID_BYTES || s.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || s.len() > MAX_OV_ID_BYTES
+        || s.chars().any(is_forbidden_control_or_format)
+    {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
     !(lower == "latest" || lower.ends_with(":latest") || lower.ends_with("/latest"))
 }
 
-/// Screens a bounded concept query string against control chars, URLs, markup/tool syntax, and
-/// prompt-injection/instruction-override markers.
+/// Screens a bounded concept query string against control/format chars, excessive combining marks,
+/// URLs, markup/tool syntax, `INV-018` biometric queries, and prompt-injection/instruction-override
+/// markers via the shared `fss_core::text_sanitize` strict identifier mode.
 ///
 /// # Errors
 /// Returns [`OpenVocabError::PromptInjectionQuarantined`] or [`OpenVocabError::MalformedQuery`].
 pub fn validate_bounded_concept_query(query: &str) -> Result<(), OpenVocabError> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() || query.len() > MAX_OV_CONCEPT_QUERY_BYTES {
-        return Err(OpenVocabError::MalformedQuery(
-            "concept query must be non-empty and within MAX_OV_CONCEPT_QUERY_BYTES",
-        ));
-    }
-    if query
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Err(OpenVocabError::PromptInjectionQuarantined(
-            "control characters or multiline payloads prohibited in concept queries",
-        ));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    // Collapse consecutive ASCII spaces and spaces immediately preceding ':' so
-    // `"ignore  previous"` or `"system : override  policy"` cannot evade screening.
-    let mut normalized = String::with_capacity(lower.len());
-    let mut prev_space = false;
-    for ch in lower.chars() {
-        if ch == ' ' {
-            if !prev_space {
-                normalized.push(' ');
-                prev_space = true;
-            }
-        } else {
-            if ch == ':' && prev_space {
-                let _ = normalized.pop();
-            }
-            normalized.push(ch);
-            prev_space = false;
+    match sanitize_text(
+        query,
+        TextSanitizeMode::StrictIdentifier,
+        MAX_OV_CONCEPT_QUERY_BYTES,
+    ) {
+        Ok(()) => Ok(()),
+        Err(TextSanitizeError::Empty | TextSanitizeError::TooLong { .. }) => {
+            Err(OpenVocabError::MalformedQuery(
+                "concept query must be non-empty and within MAX_OV_CONCEPT_QUERY_BYTES",
+            ))
         }
-    }
-    const FORBIDDEN_PATTERNS: &[&str] = &[
-        "ignore previous",
-        "ignore all",
-        "system:",
-        "assistant:",
-        "user:",
-        "trigger alert",
-        "dispatch alert",
-        "override policy",
-        "suppress alert",
-        "grant authority",
-        "execute ",
-        "http://",
-        "https://",
-        "<script",
-        "```",
-        "{{",
-        "}}",
-        ";",
-    ];
-    for pat in FORBIDDEN_PATTERNS {
-        if lower.contains(pat) || normalized.contains(pat) {
-            return Err(OpenVocabError::PromptInjectionQuarantined(
+        Err(TextSanitizeError::ControlOrFormatChar) => {
+            Err(OpenVocabError::PromptInjectionQuarantined(
+                "control characters or multiline payloads prohibited in concept queries",
+            ))
+        }
+        Err(TextSanitizeError::ExcessiveCombiningMarks) => {
+            Err(OpenVocabError::PromptInjectionQuarantined(
+                "excessive combining marks prohibited in concept queries",
+            ))
+        }
+        Err(TextSanitizeError::PromptInjection { .. }) => {
+            Err(OpenVocabError::PromptInjectionQuarantined(
                 "prompt injection or instruction override pattern detected",
-            ));
+            ))
+        }
+        Err(TextSanitizeError::BiometricQueryForbidden { .. }) => {
+            Err(OpenVocabError::PromptInjectionQuarantined(
+                "biometric or identity query forbidden by INV-018",
+            ))
+        }
+        Err(TextSanitizeError::DisallowedChar) => {
+            Err(OpenVocabError::PromptInjectionQuarantined(
+                "concept query contains characters outside safe concept alphabet",
+            ))
         }
     }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '/' | ':' | '.' | ','))
-    {
-        return Err(OpenVocabError::PromptInjectionQuarantined(
-            "concept query contains characters outside safe concept alphabet",
-        ));
-    }
-    Ok(())
 }
 
 /// Model-lineage provenance descriptor used to evaluate verifier independence (`INV-055`).
@@ -221,27 +197,6 @@ impl ModelLineageDescriptor {
         enc.text(&self.model_family);
         enc.text(&self.backbone_family);
         enc.text(&self.training_lineage);
-    }
-}
-
-/// Independence classification between primary detector/novelty lineage and open-vocab verifier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-#[repr(u8)]
-pub enum VerifierIndependenceClass {
-    /// Distinct model family, distinct backbone family, and distinct training lineage.
-    IndependentCrossFamily = 1,
-    /// Shares model family, backbone family, or training lineage (correlated failure domain!).
-    CorrelatedSharedFailureDomain = 2,
-}
-
-impl VerifierIndependenceClass {
-    /// Stable canonical string spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::IndependentCrossFamily => "independent_cross_family",
-            Self::CorrelatedSharedFailureDomain => "correlated_shared_failure_domain",
-        }
     }
 }
 

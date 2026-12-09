@@ -338,7 +338,9 @@ impl IpcServer {
             Ok(inode) => inode,
             Err(err) => {
                 drop(listener);
-                if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
+                if should_unlink_after_harden_failure(&err)
+                    && let Ok(meta) = std::fs::symlink_metadata(&socket_path)
+                {
                     let ft = meta.file_type();
                     if !ft.is_symlink() && ft.is_socket() && meta.uid() == owner_uid {
                         let _ = std::fs::remove_file(&socket_path);
@@ -559,6 +561,10 @@ impl Drop for ConnectionSlotGuard {
     }
 }
 
+fn should_unlink_after_harden_failure(err: &IpcError) -> bool {
+    !matches!(err, IpcError::InsecurePath { .. })
+}
+
 fn try_acquire_connection_slot(shared: &SharedServerState) -> bool {
     let limit = shared.config.max_connections;
     let mut current = shared.active_connections.load(Ordering::Acquire);
@@ -574,4 +580,30 @@ fn try_acquire_connection_slot(shared: &SharedServerState) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insecure_path_harden_failure_never_unlinks_replacement_socket() {
+        assert!(!should_unlink_after_harden_failure(
+            &IpcError::InsecurePath {
+                path: PathBuf::from("/tmp/daemon.sock"),
+                reason: "bound socket identity changed during chmod".to_owned(),
+            }
+        ));
+        assert!(should_unlink_after_harden_failure(
+            &IpcError::InsecurePermissions {
+                path: PathBuf::from("/tmp/daemon.sock"),
+                mode: 0o660,
+                reason: "bound socket permissions must be strictly 0600".to_owned(),
+            }
+        ));
+        assert!(should_unlink_after_harden_failure(&IpcError::io(
+            "chmod_socket",
+            io::Error::other("synthetic chmod failure"),
+        )));
+    }
 }

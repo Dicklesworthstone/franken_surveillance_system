@@ -619,7 +619,7 @@ fn automated_cli_ergonomics_linter_is_clean() {
         "CLI ergonomics linter reported findings: {:?}",
         report.findings
     );
-    assert_eq!(report.checked_domains, 14);
-    assert!(report.checked_verbs >= 52);
+    assert_eq!(report.checked_domains, 15);
+    assert!(report.checked_verbs >= 53);
     assert!(report.checked_fss1_commands >= 20);
 }

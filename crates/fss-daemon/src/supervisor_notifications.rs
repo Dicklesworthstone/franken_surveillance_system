@@ -40,6 +40,50 @@ use crate::telemetry::escape_json;
 #[cfg(test)]
 mod tests;
 
+/// Base exponential backoff delay after a transient standing-alert vault unlock failure (`2s`).
+const VAULT_UNLOCK_BACKOFF_BASE_NS: i128 = 2_000_000_000;
+/// Maximum exponential backoff delay between transient standing-alert vault unlock retries (`60s`).
+const VAULT_UNLOCK_BACKOFF_MAX_NS: i128 = 60_000_000_000;
+
+/// Bounded exponential retry backoff and error-ID deduplication state for transient standing-alert
+/// vault unlock failures so PBKDF2 is not re-run on every supervision tick.
+#[derive(Debug, Default)]
+struct VaultUnlockBackoff {
+    vault_retry_after_ns: Option<TimestampNs>,
+    vault_consecutive_failures: u32,
+    last_vault_error_id: Option<String>,
+}
+
+impl VaultUnlockBackoff {
+    fn is_backing_off(&self, now_ns: TimestampNs) -> bool {
+        self.vault_retry_after_ns
+            .is_some_and(|retry_after| now_ns.0 < retry_after.0)
+    }
+
+    fn record_success(&mut self) {
+        self.vault_retry_after_ns = None;
+        self.vault_consecutive_failures = 0;
+        self.last_vault_error_id = None;
+    }
+
+    /// Records a transient unlock failure, updates the bounded `2s..=60s` exponential backoff
+    /// schedule, and returns `true` iff `error_id` changed since the last emitted delta.
+    fn record_failure(&mut self, now_ns: TimestampNs, error_id: &str) -> bool {
+        let shift = self.vault_consecutive_failures.min(5);
+        let multiplier = 1_i128 << shift;
+        let delay_ns = VAULT_UNLOCK_BACKOFF_BASE_NS
+            .saturating_mul(multiplier)
+            .min(VAULT_UNLOCK_BACKOFF_MAX_NS);
+        self.vault_consecutive_failures = self.vault_consecutive_failures.saturating_add(1);
+        self.vault_retry_after_ns = Some(TimestampNs(now_ns.0.saturating_add(delay_ns)));
+        let should_emit = self.last_vault_error_id.as_deref() != Some(error_id);
+        if should_emit {
+            self.last_vault_error_id = Some(error_id.to_owned());
+        }
+        should_emit
+    }
+}
+
 /// Progress of a bounded event-ID sweep. This cursor is deliberately process-local: after
 /// restart the canonical inventory is revisited and durable candidate commitments deduplicate.
 #[derive(Debug, Default)]
@@ -234,6 +278,7 @@ impl DaemonSupervisor {
 
         let never_cancelled = AtomicBool::new(false);
         let mut entropy = OsEntropy::new();
+        let mut vault_backoff = VaultUnlockBackoff::default();
         let run_result = loop {
             if self.is_shutdown_requested() || max_ticks.is_some_and(|lim| self.tick_count >= lim) {
                 break Ok(());
@@ -276,40 +321,51 @@ impl DaemonSupervisor {
                 if let Some(ref mut effect_journal) = journal {
                     match (vault_dir, passphrase_file) {
                         (Some(vdir), Some(pfile)) => {
-                            match read_standing_passphrase_0600(pfile).and_then(|pass| {
-                                let mut opened = LocalEncryptedVault::open(vdir);
-                                opened.unlock(&pass)?;
-                                Ok(opened)
-                            }) {
-                                Ok(mut unlocked_vault) => {
-                                    let _ = self.dispatch_standing_alerts_step(
-                                        &mut dispatcher,
-                                        effect_journal,
-                                        Some(&unlocked_vault),
-                                        &SystemDnsResolver,
-                                        &mut entropy,
-                                        TimestampNs(now_ns),
-                                        &is_cancelled,
-                                        |_| None,
-                                    );
-                                    unlocked_vault.lock();
-                                }
-                                Err(err) => {
-                                    // Defer dispatch rather than calling with `vault: None`, which
-                                    // would permanently drop queued alerts on transient unlock errors.
-                                    if let Ok(head) = self.storage.head_snapshot() {
-                                        let msg = format!(
-                                            "standing_alert_vault_unlock_failed error_id={} action=deferred pending={}",
-                                            err.error_id(),
-                                            self.standing_alerts.pending_count(),
+                            let ts_now = TimestampNs(now_ns);
+                            if !vault_backoff.is_backing_off(ts_now) {
+                                match read_standing_passphrase_0600(pfile).and_then(|pass| {
+                                    let mut opened = LocalEncryptedVault::open(vdir);
+                                    opened.unlock(&pass)?;
+                                    Ok(opened)
+                                }) {
+                                    Ok(mut unlocked_vault) => {
+                                        vault_backoff.record_success();
+                                        let _ = self.dispatch_standing_alerts_step(
+                                            &mut dispatcher,
+                                            effect_journal,
+                                            Some(&unlocked_vault),
+                                            &SystemDnsResolver,
+                                            &mut entropy,
+                                            ts_now,
+                                            &is_cancelled,
+                                            |_| None,
                                         );
-                                        self.broadcast_delta(
-                                            head.commit_sequence,
-                                            ContentDigest::sha256(msg.as_bytes()),
-                                            MeaningfulDeltaClass::MaterialState,
-                                            DeltaPriority::High,
-                                            msg,
-                                        );
+                                        unlocked_vault.lock();
+                                    }
+                                    Err(err) => {
+                                        // Defer dispatch rather than calling with `vault: None`,
+                                        // which would permanently drop queued alerts on transient
+                                        // unlock errors. Back off exponentially (2s..=60s) to avoid
+                                        // repeating PBKDF2 on every tick, and deduplicate repeated
+                                        // identical failure deltas.
+                                        let error_id = err.error_id();
+                                        if vault_backoff.record_failure(ts_now, error_id)
+                                            && let Ok(head) = self.storage.head_snapshot()
+                                        {
+                                            let msg = format!(
+                                                "standing_alert_vault_unlock_failed error_id={} action=deferred pending={} retries={}",
+                                                error_id,
+                                                self.standing_alerts.pending_count(),
+                                                dispatcher.pending_retry_count(),
+                                            );
+                                            self.broadcast_delta(
+                                                head.commit_sequence,
+                                                ContentDigest::sha256(msg.as_bytes()),
+                                                MeaningfulDeltaClass::MaterialState,
+                                                DeltaPriority::High,
+                                                msg,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -691,9 +747,10 @@ impl ZeroizingBuf {
 #[cfg(unix)]
 impl Drop for ZeroizingBuf {
     fn drop(&mut self) {
-        self.0.fill(0);
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-        self.0.clear();
+        let taken = std::mem::take(&mut self.0);
+        if !taken.is_empty() {
+            let _ = SecretBytes::new(taken);
+        }
     }
 }
 
@@ -788,5 +845,45 @@ fn read_standing_passphrase_0600(path: &Path) -> Result<SecretBytes, DaemonError
             buf.0.truncate(new_len);
         }
         Ok(SecretBytes::new(buf.into_vec())?)
+    }
+}
+
+#[cfg(test)]
+mod vault_backoff_tests {
+    use super::*;
+
+    #[test]
+    fn vault_unlock_backoff_doubles_to_cap_dedups_and_resets_on_success() {
+        let mut backoff = VaultUnlockBackoff::default();
+        let t0 = 1_000_000_000_000_i128;
+        assert!(!backoff.is_backing_off(TimestampNs(t0)));
+
+        let expected_delays_s = [2_i128, 4, 8, 16, 32, 60, 60];
+        let mut now = t0;
+        for (idx, &delay_s) in expected_delays_s.iter().enumerate() {
+            let emit = backoff.record_failure(TimestampNs(now), "ERR-SECRET-AUTH-FAILED-001");
+            assert_eq!(emit, idx == 0, "idx={idx}");
+            let expected_until = now + delay_s * 1_000_000_000;
+            assert_eq!(backoff.vault_retry_after_ns, Some(TimestampNs(expected_until)));
+            assert!(backoff.is_backing_off(TimestampNs(expected_until - 1)));
+            assert!(!backoff.is_backing_off(TimestampNs(expected_until)));
+            now = expected_until;
+        }
+
+        // Changing error_id emits once more while remaining capped at 60s.
+        assert!(backoff.record_failure(TimestampNs(now), "ERR-SECRET-STORAGE-IO-001"));
+        assert!(!backoff.record_failure(TimestampNs(now + 60_000_000_000), "ERR-SECRET-STORAGE-IO-001"));
+
+        // Successful unlock clears backoff schedule, failure counter, and error-ID dedup memory.
+        backoff.record_success();
+        assert!(!backoff.is_backing_off(TimestampNs(now)));
+        assert_eq!(backoff.vault_consecutive_failures, 0);
+        assert_eq!(backoff.vault_retry_after_ns, None);
+        assert_eq!(backoff.last_vault_error_id, None);
+        assert!(backoff.record_failure(TimestampNs(now), "ERR-SECRET-STORAGE-IO-001"));
+        assert_eq!(
+            backoff.vault_retry_after_ns,
+            Some(TimestampNs(now + VAULT_UNLOCK_BACKOFF_BASE_NS))
+        );
     }
 }

@@ -1877,7 +1877,7 @@ pub fn load_tls_trust_policy_inputs(
                 ));
             }
         }
-        let file = open.open(ca_path).map_err(|err| {
+        let mut file = open.open(ca_path).map_err(|err| {
             (
                 "ERR-CLI-MALFORMED-VALUE-001",
                 format!("cannot open `--ca-pem`: {err}"),
@@ -1898,17 +1898,8 @@ pub fn load_tls_trust_policy_inputs(
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
-        struct ZeroizingBytes(Vec<u8>);
-        impl Drop for ZeroizingBytes {
-            fn drop(&mut self) {
-                self.0.fill(0);
-                std::hint::black_box(self.0.as_slice());
-                std::sync::atomic::compiler_fence(Ordering::SeqCst);
-            }
-        }
-        let mut raw = ZeroizingBytes(Vec::new());
-        file.take(MAX_CA_PEM_BYTES + 1)
-            .read_to_end(&mut raw.0)
+        let max_ca_bytes = usize::try_from(MAX_CA_PEM_BYTES).unwrap_or(256 * 1024);
+        let (raw, total) = crate::vault_cmd::read_bounded_into_zeroizing(&mut file, max_ca_bytes)
             .map_err(|err| {
                 (
                     "ERR-CLI-MALFORMED-VALUE-001",
@@ -1916,14 +1907,14 @@ pub fn load_tls_trust_policy_inputs(
                     ExitIdentity::MALFORMED_VALUE,
                 )
             })?;
-        if raw.0.is_empty() || raw.0.len() as u64 > MAX_CA_PEM_BYTES {
+        if total == 0 || total > max_ca_bytes {
             return Err((
                 "ERR-CLI-MALFORMED-VALUE-001",
                 "`--ca-pem` must contain 1..=262144 bytes".to_owned(),
                 ExitIdentity::MALFORMED_VALUE,
             ));
         }
-        let pem = std::str::from_utf8(&raw.0).map_err(|_| {
+        let pem = std::str::from_utf8(&raw.as_slice()[..total]).map_err(|_| {
             (
                 "ERR-CLI-MALFORMED-VALUE-001",
                 "`--ca-pem` must be valid UTF-8 PEM text".to_owned(),

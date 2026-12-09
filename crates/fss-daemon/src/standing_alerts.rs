@@ -663,7 +663,7 @@ pub struct StandingAlertIntent {
     /// Logical timestamp when this intent was admitted.
     pub admitted_at_ns: i128,
     /// Whether this intent owns the single in-flight half-open circuit-breaker probe slot.
-    pub is_half_open_probe: bool,
+    pub(crate) is_half_open_probe: bool,
 }
 
 impl StandingAlertIntent {
@@ -1460,6 +1460,7 @@ impl StandingAlertEngine {
             .runtime
             .entry(rule_id.to_owned())
             .or_insert_with(|| RuleRuntimeState::new(burst, now_ns));
+        let was_half_open = matches!(rt.circuit, CircuitState::HalfOpen { .. });
         match outcome {
             StandingDeliveryOutcome::Delivered => {
                 rt.circuit = CircuitState::Closed {
@@ -1509,6 +1510,24 @@ impl StandingAlertEngine {
                 CircuitState::Open { .. } => {}
             },
         }
+        let left_half_open = was_half_open && !matches!(rt.circuit, CircuitState::HalfOpen { .. });
+        if left_half_open {
+            for intent in &mut self.pending_intents {
+                if intent.rule_id == rule_id {
+                    intent.is_half_open_probe = false;
+                }
+            }
+        }
+    }
+
+    /// Returns `true` iff `rule_id`'s circuit breaker currently holds an in-flight `HalfOpen` probe.
+    fn has_active_half_open_probe(&self, rule_id: &str) -> bool {
+        matches!(
+            self.runtime.get(rule_id).map(|r| r.circuit),
+            Some(CircuitState::HalfOpen {
+                probe_in_flight: true
+            })
+        )
     }
 
     /// Returns `true` if the named rule's circuit breaker is currently open (or already running a
@@ -1985,7 +2004,9 @@ impl StandingAlertDispatcher {
                     intent.event_id.as_str(),
                     intent.event_revision,
                 )
-                && (intent.is_half_open_probe || !engine.is_circuit_open(&intent.rule_id, now_ns))
+                && ((intent.is_half_open_probe
+                    && engine.has_active_half_open_probe(&intent.rule_id))
+                    || !engine.is_circuit_open(&intent.rule_id, now_ns))
         });
         if has_pending {
             return true;
@@ -2058,11 +2079,15 @@ impl StandingAlertDispatcher {
         // half-open gating atomically so multiple retries cannot burst past an expired Open breaker.
         let mut not_yet_due = VecDeque::with_capacity(self.retry_queue.len());
         let mut due_work: Vec<DueStandingWork> = Vec::with_capacity(remaining_budget);
+        let mut claimed_probes: BTreeSet<String> = BTreeSet::new();
         while let Some(entry) = self.retry_queue.pop_front() {
             if remaining_budget > 0
                 && entry.next_attempt_ns <= now_ns.0
                 && let Some(owns_probe) = engine.try_claim_slot(&entry.base_intent.rule_id, now_ns.0)
             {
+                if owns_probe {
+                    claimed_probes.insert(entry.base_intent.rule_id.clone());
+                }
                 remaining_budget -= 1;
                 due_work.push(DueStandingWork {
                     base_intent: entry.base_intent,
@@ -2088,7 +2113,7 @@ impl StandingAlertDispatcher {
                 break;
             };
             if !engine.is_intent_still_authorized(&intent) {
-                if intent.is_half_open_probe {
+                if intent.is_half_open_probe && !claimed_probes.contains(&intent.rule_id) {
                     engine.release_half_open_probe(&intent.rule_id);
                 }
                 report.skipped_revoked = report.skipped_revoked.saturating_add(1);
@@ -2099,22 +2124,29 @@ impl StandingAlertDispatcher {
                 intent.event_id.as_str(),
                 intent.event_revision,
             ) {
-                if intent.is_half_open_probe {
+                if intent.is_half_open_probe && !claimed_probes.contains(&intent.rule_id) {
                     engine.release_half_open_probe(&intent.rule_id);
                 }
                 report.indeterminate = report.indeterminate.saturating_add(1);
                 continue;
             }
-            let owns_probe = if intent.is_half_open_probe {
+            let owns_probe = if intent.is_half_open_probe
+                && engine.has_active_half_open_probe(&intent.rule_id)
+                && claimed_probes.insert(intent.rule_id.clone())
+            {
                 true
-            } else if let Some(claimed_probe) = engine.try_claim_slot(&intent.rule_id, now_ns.0) {
-                if claimed_probe {
-                    intent.is_half_open_probe = true;
-                }
-                claimed_probe
             } else {
-                deferred_pending.push(intent);
-                continue;
+                intent.is_half_open_probe = false;
+                if let Some(claimed_probe) = engine.try_claim_slot(&intent.rule_id, now_ns.0) {
+                    if claimed_probe {
+                        intent.is_half_open_probe = true;
+                        claimed_probes.insert(intent.rule_id.clone());
+                    }
+                    claimed_probe
+                } else {
+                    deferred_pending.push(intent);
+                    continue;
+                }
             };
             let visual = if intent.visual_approval.is_some() {
                 visual_provider(&intent)
@@ -2403,7 +2435,7 @@ pub fn build_standing_secret_cx(
     now: TimestampNs,
 ) -> Result<SecretAccessCx, NotifyError> {
     let url = ValidatedHttpsUrl::parse_production(&intent.webhook_url)?;
-    let endpoint_scope = format!("https://{}:{}{}", url.host, url.port, url.path);
+    let endpoint_scope = url.canonical_endpoint_scope();
     let scope = SecretScope::new(AdapterFamily::AlertWebhook, &intent.target_id, &endpoint_scope)
         .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid AlertWebhook scope"))?;
     let budgets = BudgetVector::builder()

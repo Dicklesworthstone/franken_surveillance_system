@@ -106,6 +106,18 @@ impl ValidatedHttpsUrl {
             format!("{h}:{}", self.port)
         }
     }
+
+    /// Returns the canonical `https://<host>:<port><path>` vault endpoint scope string,
+    /// bracketing IPv6 literal hosts (`[addr]`) so CLI provisioning and daemon/notify runtime
+    /// lookups always compute identical `SecretScope` digests.
+    #[must_use]
+    pub fn canonical_endpoint_scope(&self) -> String {
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("https://[{}]:{}{}", self.host, self.port, self.path)
+        } else {
+            format!("https://{}:{}{}", self.host, self.port, self.path)
+        }
+    }
 }
 
 fn parse_authority(authority: &str) -> Result<(&str, u16), NotifyError> {
@@ -308,7 +320,7 @@ impl HttpsWebhookTarget {
         }
         let url = ValidatedHttpsUrl::parse_production(https_url)?;
         disclosure_profile.validate_approvals(metadata_approval, visual_approval)?;
-        let endpoint_scope = format!("https://{}:{}{}", url.host, url.port, url.path);
+        let endpoint_scope = url.canonical_endpoint_scope();
         let secret_scope =
             SecretScope::new(AdapterFamily::AlertWebhook, &target_id, &endpoint_scope).map_err(
                 |_| NotifyError::pre_send(ERR_NOTIFY_VAULT_001, "invalid AlertWebhook SecretScope"),

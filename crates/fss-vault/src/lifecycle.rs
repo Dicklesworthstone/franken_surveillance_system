@@ -69,6 +69,9 @@ pub const ERR_SECRET_IDEMPOTENCY_CONFLICT_001: &str = "ERR-SECRET-IDEMPOTENCY-CO
 pub const ERR_SECRET_PRESSURE_SHED_001: &str = "ERR-SECRET-PRESSURE-SHED-001";
 /// Presented secret generation is stale or superseded.
 pub const ERR_SECRET_STALE_GENERATION_001: &str = "ERR-SECRET-STALE-GENERATION-001";
+/// Semantic observer credential borrow lease expired, exceeded `MAX_SECRET_LEASE_TTL_NS` (`900s`),
+/// or was fenced by secret rotation or revocation (`ADR-0017`, `SSO-03`).
+pub const ERR_OBSERVER_LEASE_EXPIRED_001: &str = "ERR-OBSERVER-LEASE-EXPIRED-001";
 
 /// Returns the prerequisite runtime [`RuntimeGrant`] required to authorize secret operations
 /// for the given [`AdapterFamily`].
@@ -79,11 +82,40 @@ pub const fn required_runtime_grant(family: AdapterFamily) -> RuntimeGrant {
         | AdapterFamily::Tutk
         | AdapterFamily::Onvif
         | AdapterFamily::UniFiProtect => RuntimeGrant::AdapterAuth,
+        AdapterFamily::SemanticObserver => RuntimeGrant::OBSERVER_AUTH_GRANT,
         AdapterFamily::AlertWebhook | AdapterFamily::AlertRelay => RuntimeGrant::AlertCommit,
         AdapterFamily::ArchiveS3 => RuntimeGrant::ObjectPublish,
         AdapterFamily::StorageKek => RuntimeGrant::RepairCommit,
         AdapterFamily::OperatorSession => RuntimeGrant::ObserveStatus,
     }
+}
+
+/// Evaluates the strict deterministic fence for a borrowed secret lease (`ADR-0017`, `SSO-03`).
+///
+/// Returns `true` only when:
+/// - `revoked` is `false`;
+/// - `leased_generation >= 1` and equals `current_generation` (rotation immediately fences prior leases);
+/// - `expires_at_ns > issued_at_ns` with `(expires_at_ns - issued_at_ns) <= MAX_SECRET_LEASE_TTL_NS` (`900s`);
+/// - `issued_at_ns <= now_ns < expires_at_ns` (strict half-open expiry window).
+#[must_use]
+pub const fn is_secret_lease_valid(
+    leased_generation: u64,
+    issued_at_ns: TimestampNs,
+    expires_at_ns: TimestampNs,
+    current_generation: u64,
+    revoked: bool,
+    now_ns: TimestampNs,
+) -> bool {
+    if revoked || leased_generation == 0 || leased_generation != current_generation {
+        return false;
+    }
+    let Some(ttl_ns) = expires_at_ns.0.checked_sub(issued_at_ns.0) else {
+        return false;
+    };
+    if ttl_ns <= 0 || ttl_ns > MAX_SECRET_LEASE_TTL_NS as i128 {
+        return false;
+    }
+    now_ns.0 >= issued_at_ns.0 && now_ns.0 < expires_at_ns.0
 }
 
 /// Derives a deterministic, non-secret audit handle (`vault-handle:sha256:<hex16>`)
@@ -449,6 +481,7 @@ pub struct LeasedSecret {
     lease_resource: String,
     holder_region: RegionId,
     fence: u64,
+    issued_at: TimestampNs,
     expires_at: TimestampNs,
     borrowed_generation: u64,
     fetched: FetchedSecret,
@@ -479,6 +512,12 @@ impl LeasedSecret {
         self.fence
     }
 
+    /// Timestamp at which the active borrow (or most recent expiry-extending renewal) was issued.
+    #[must_use]
+    pub const fn issued_at(&self) -> TimestampNs {
+        self.issued_at
+    }
+
     /// Finite expiration timestamp for this borrow.
     #[must_use]
     pub const fn expires_at(&self) -> TimestampNs {
@@ -496,6 +535,52 @@ impl LeasedSecret {
     pub const fn borrowed_generation(&self) -> u64 {
         self.borrowed_generation
     }
+
+    /// Returns `true` when this borrowed lease passes [`is_secret_lease_valid`] against
+    /// `(current_generation, revoked, now_ns)`.
+    #[must_use]
+    pub const fn is_lease_valid_at(
+        &self,
+        current_generation: u64,
+        revoked: bool,
+        now_ns: TimestampNs,
+    ) -> bool {
+        is_secret_lease_valid(
+            self.borrowed_generation,
+            self.issued_at,
+            self.expires_at,
+            current_generation,
+            revoked,
+            now_ns,
+        )
+    }
+
+    /// Validates this borrowed lease against `(current_generation, revoked, now_ns)` and fails
+    /// closed with a typed, redaction-safe [`SecretError`] when revoked, superseded, or expired.
+    pub fn check_lease_valid(
+        &self,
+        current_generation: u64,
+        revoked: bool,
+        now_ns: TimestampNs,
+    ) -> Result<(), SecretError> {
+        if revoked {
+            return Err(SecretError::Revoked {
+                secret_id: self.secret_id.as_str().to_string(),
+                generation: current_generation,
+            });
+        }
+        if !self.is_lease_valid_at(current_generation, revoked, now_ns) {
+            let code = if self.handle().scope.adapter_family() == AdapterFamily::SemanticObserver {
+                ERR_OBSERVER_LEASE_EXPIRED_001
+            } else {
+                ERR_SECRET_LEASE_INVALID_001
+            };
+            return Err(SecretError::Cancelled {
+                reason: format!("{code}: secret lease expired, exceeded TTL bound, or superseded"),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for LeasedSecret {
@@ -505,6 +590,7 @@ impl fmt::Debug for LeasedSecret {
             .field("lease_id", &self.lease_id)
             .field("holder_region", &self.holder_region)
             .field("fence", &self.fence)
+            .field("issued_at", &self.issued_at)
             .field("expires_at", &self.expires_at)
             .field("borrowed_generation", &self.borrowed_generation)
             .field("secret", &REDACTED_SECRET_DISPLAY)
@@ -853,6 +939,7 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             lease_resource,
             holder_region: authority.region().clone(),
             fence: lease.fence,
+            issued_at: cx.now(),
             expires_at,
             borrowed_generation: fetched.handle().generation,
             fetched,
@@ -885,6 +972,19 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 secret_id: leased.secret_id.as_str().to_string(),
                 expected_scope_digest: leased.handle().scope.scope_digest(),
                 requested_scope_digest: cx.scope().scope_digest(),
+            }));
+        }
+        if cx.now().0 < leased.issued_at.0 {
+            let code = if leased.handle().scope.adapter_family() == AdapterFamily::SemanticObserver
+            {
+                ERR_OBSERVER_LEASE_EXPIRED_001
+            } else {
+                ERR_SECRET_LEASE_INVALID_001
+            };
+            return Err(SecretLifecycleError::Vault(SecretError::Cancelled {
+                reason: format!(
+                    "{code}: secret lease evaluated before issued_at (now precedes lease issue time)"
+                ),
             }));
         }
         self.leases
@@ -929,7 +1029,9 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         self.leases.renew(&leased.lease_id, ttl_ns, cx.now())?;
         if let Some(updated) = self.leases.get(&leased.lease_id)
             && let Some(exp) = updated.expires_at
+            && exp > leased.expires_at
         {
+            leased.issued_at = cx.now();
             leased.expires_at = exp;
         }
         let (audit_seq, audit_digest) = self.commit_audit(
@@ -1724,6 +1826,306 @@ mod tests {
             required_runtime_grant(AdapterFamily::OperatorSession),
             RuntimeGrant::ObserveStatus
         );
+        assert_eq!(
+            required_runtime_grant(AdapterFamily::SemanticObserver),
+            RuntimeGrant::OBSERVER_AUTH_GRANT
+        );
+        assert_eq!(
+            required_runtime_grant(AdapterFamily::SemanticObserver),
+            RuntimeGrant::AdapterAuth
+        );
+    }
+
+    #[test]
+    fn secret_lease_fence_enforces_900s_ttl_half_open_expiry_rotation_and_revocation() {
+        let issued = TimestampNs(10_000_000_000);
+        let max_ttl = i128::from(MAX_SECRET_LEASE_TTL_NS);
+        assert_eq!(MAX_SECRET_LEASE_TTL_NS, 900 * 1_000_000_000);
+        let expires = TimestampNs(issued.0 + max_ttl);
+
+        // Strict half-open `[issued, expires)` with exact 900s TTL.
+        assert!(is_secret_lease_valid(1, issued, expires, 1, false, issued));
+        assert!(is_secret_lease_valid(
+            1,
+            issued,
+            expires,
+            1,
+            false,
+            TimestampNs(expires.0 - 1)
+        ));
+        assert!(!is_secret_lease_valid(
+            1,
+            issued,
+            expires,
+            1,
+            false,
+            TimestampNs(issued.0 - 1)
+        ));
+        assert!(!is_secret_lease_valid(
+            1, issued, expires, 1, false, expires
+        ));
+
+        // TTL strictly exceeding 900s, zero TTL, inverted window, or overflow rejected.
+        assert!(!is_secret_lease_valid(
+            1,
+            issued,
+            TimestampNs(issued.0 + max_ttl + 1),
+            1,
+            false,
+            issued
+        ));
+        assert!(!is_secret_lease_valid(1, issued, issued, 1, false, issued));
+        assert!(!is_secret_lease_valid(
+            1,
+            issued,
+            TimestampNs(issued.0 - 1),
+            1,
+            false,
+            issued
+        ));
+        assert!(!is_secret_lease_valid(
+            1,
+            TimestampNs(i128::MIN),
+            TimestampNs(i128::MAX),
+            1,
+            false,
+            TimestampNs(0)
+        ));
+
+        // Rotation generation bump, zero generation, and revocation immediately fence lease.
+        assert!(!is_secret_lease_valid(1, issued, expires, 2, false, issued));
+        assert!(!is_secret_lease_valid(2, issued, expires, 1, false, issued));
+        assert!(!is_secret_lease_valid(0, issued, expires, 0, false, issued));
+        assert!(!is_secret_lease_valid(1, issued, expires, 1, true, issued));
+    }
+
+    #[test]
+    fn semantic_observer_vault_refuses_cross_family_and_cross_scheme_and_fences_leases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use fss_core::{ClockBasis, ContextAuthority};
+
+        use crate::crypto::{KdfParams, LabEntropy};
+        use crate::local_vault::LocalEncryptedVault;
+        use crate::scope::{
+            CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
+            canonicalize_observer_endpoint_scope,
+        };
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "fss-vault-observer-scope-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let pass = SecretBytes::from_slice(b"TEST-CANARY-VAULT-PASS-0000")?;
+            let key_v1 = SecretBytes::from_slice(b"TEST-CANARY-OBSERVER-KEY-0001")?;
+            let key_v2 = SecretBytes::from_slice(b"TEST-CANARY-OBSERVER-KEY-0002")?;
+
+            let https_scope_str =
+                canonicalize_observer_endpoint_scope("https://gateway.respan.ai/api/v1/systemone")?;
+            let wss_scope_str =
+                canonicalize_observer_endpoint_scope("wss://gateway.respan.ai/api/v1/systemone")?;
+
+            let scope_https = SecretScope::new(
+                AdapterFamily::SemanticObserver,
+                "observer:respan",
+                https_scope_str.as_str(),
+            )?;
+            let scope_wss = SecretScope::new(
+                AdapterFamily::SemanticObserver,
+                "observer:respan",
+                wss_scope_str.as_str(),
+            )?;
+            let secret_id = SecretId::parse("secret:observer:respan")?;
+
+            let make_cx = |scope: SecretScope, caps: &[&str], now: TimestampNs| {
+                let budget = BudgetVector::builder().bytes(4096).build()?;
+                let auth = ContextAuthority::new_root(RootAuthoritySpec {
+                    trace_id: "trace:observer:test".to_string(),
+                    operation_id: OperationId::parse("op:observer:test")?,
+                    principal: "principal:observer-test".to_string(),
+                    capabilities: caps.iter().map(|c| (*c).to_string()).collect(),
+                    deadline: None,
+                    priority: 1,
+                    budgets: budget,
+                    privacy_scope: "privacy:site".to_string(),
+                    retention_scope: "retention:audit".to_string(),
+                    anchor_universe: scope.scope_digest(),
+                    generation: 1,
+                })?;
+                Ok::<SecretAccessCx, Box<dyn std::error::Error>>(SecretAccessCx::new(
+                    auth, scope, now,
+                )?)
+            };
+
+            let t0 = TimestampNs(1_000_000_000);
+            let mut vault = LocalEncryptedVault::open_with_entropy(
+                dir.join("vault"),
+                KdfParams::for_testing(1)?,
+                LabEntropy::from_seed([0x42_u8; 32]),
+            );
+            vault.initialize(&pass)?;
+
+            let write_cx = make_cx(scope_https.clone(), &[CAP_SECRET_WRITE_001], t0)?;
+            let stored = vault.store(&write_cx, &secret_id, key_v1.clone())?;
+            assert_eq!(stored.generation, 1);
+
+            // Cross-family fetch refusals (same target and canonical endpoint).
+            for foreign_family in [
+                AdapterFamily::Rtsp,
+                AdapterFamily::AlertWebhook,
+                AdapterFamily::ArchiveS3,
+                AdapterFamily::StorageKek,
+            ] {
+                let foreign_scope = SecretScope::new(
+                    foreign_family,
+                    "observer:respan",
+                    https_scope_str.as_str(),
+                )?;
+                let foreign_cx = make_cx(foreign_scope, &[CAP_SECRET_READ_001], t0)?;
+                let err = vault.fetch(&foreign_cx, &secret_id);
+                assert!(
+                    matches!(err, Err(SecretError::ScopeMismatch { .. })),
+                    "expected ScopeMismatch for foreign family {foreign_family}"
+                );
+            }
+
+            // Cross-scheme fetch refusal (`wss://` vs stored `https://`).
+            let wss_cx = make_cx(scope_wss, &[CAP_SECRET_READ_001], t0)?;
+            assert!(matches!(
+                vault.fetch(&wss_cx, &secret_id),
+                Err(SecretError::ScopeMismatch { .. })
+            ));
+
+            // Exact scope fetch succeeds.
+            let read_cx = make_cx(scope_https.clone(), &[CAP_SECRET_READ_001], t0)?;
+            let fetched = vault.fetch(&read_cx, &secret_id)?;
+            assert_eq!(fetched.secret(), &key_v1);
+
+            // Audited borrow + LeasedSecret fence check under Option A `OBSERVER_AUTH_GRANT`.
+            let budget = BudgetVector::builder().bytes(4096).build()?;
+            let region = RegionId::new("region:observer-unit")?;
+            let (authority, tree) = AuthorityCx::root(
+                RootAuthoritySpec {
+                    trace_id: "trace:observer:audit".to_string(),
+                    operation_id: OperationId::parse("op:observer:audit")?,
+                    principal: "principal:observer-test".to_string(),
+                    capabilities: vec![RuntimeGrant::OBSERVER_AUTH_GRANT.as_str().to_string()],
+                    deadline: None,
+                    priority: 1,
+                    budgets: budget,
+                    privacy_scope: "privacy:site".to_string(),
+                    retention_scope: "retention:audit".to_string(),
+                    anchor_universe: scope_https.scope_digest(),
+                    generation: 1,
+                },
+                region.clone(),
+                RegionKind::Process,
+                budget,
+                t0,
+            )?;
+            let mut provider = AuditedSecretProvider::open(vault, "audit:observer-unit", 64)?;
+            let corr = |req: &str| {
+                CorrelationContext::new(req, region.clone(), ClockBasis::UtcDisciplined, 1_000)
+            };
+
+            let (leased, _receipt) = provider.borrow_leased(
+                &authority,
+                &tree,
+                &read_cx,
+                &secret_id,
+                Some(1),
+                MAX_SECRET_LEASE_TTL_NS,
+                corr("req:obs-borrow-1")?,
+            )?;
+            let expiry = TimestampNs(t0.0 + i128::from(MAX_SECRET_LEASE_TTL_NS));
+            assert_eq!(leased.issued_at(), t0);
+            assert_eq!(leased.expires_at(), expiry);
+
+            // Clock regression (`now = issued_at - 1`) fails closed BEFORE invoking `f`.
+            let early_cx = make_cx(
+                scope_https.clone(),
+                &[CAP_SECRET_READ_001],
+                TimestampNs(t0.0 - 1),
+            )?;
+            let mut closure_invoked = false;
+            let early_err =
+                provider.use_leased_secret(&leased, &authority, &tree, &early_cx, |_| {
+                    closure_invoked = true;
+                });
+            assert!(!closure_invoked, "secret bytes must not be yielded before issued_at");
+            assert!(
+                matches!(
+                    &early_err,
+                    Err(SecretLifecycleError::Vault(SecretError::Cancelled { reason }))
+                        if reason.contains(ERR_OBSERVER_LEASE_EXPIRED_001)
+                ),
+                "expected refusal for now = issued_at - 1, got {early_err:?}"
+            );
+            // Evaluating at exact `issued_at` (`t0`) still succeeds.
+            let matched = provider.use_leased_secret(&leased, &authority, &tree, &read_cx, |b| {
+                b == &key_v1
+            })?;
+            assert!(matched);
+
+            assert!(leased.is_lease_valid_at(1, false, TimestampNs(expiry.0 - 1)));
+            assert!(
+                leased
+                    .check_lease_valid(1, false, TimestampNs(expiry.0 - 1))
+                    .is_ok()
+            );
+
+            // Strict 900s boundary expiry reports `ERR-OBSERVER-LEASE-EXPIRED-001`.
+            assert!(!leased.is_lease_valid_at(1, false, expiry));
+            let expired_err = leased.check_lease_valid(1, false, expiry);
+            assert!(
+                matches!(
+                    &expired_err,
+                    Err(SecretError::Cancelled { reason })
+                        if reason.contains(ERR_OBSERVER_LEASE_EXPIRED_001)
+                ),
+                "expected ERR-OBSERVER-LEASE-EXPIRED-001 at 900s boundary, got {expired_err:?}"
+            );
+
+            // Rotate bumps generation to 2 and immediately fences generation-1 lease.
+            let t1 = TimestampNs(t0.0 + 1_000_000);
+            let rot_cx = make_cx(
+                scope_https.clone(),
+                &[CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001],
+                t1,
+            )?;
+            let rot_receipt = provider.rotate_audited(
+                &authority,
+                &tree,
+                &rot_cx,
+                &secret_id,
+                Some(1),
+                key_v2,
+                corr("req:obs-rotate-1")?,
+                None,
+                ResourcePressure::Nominal,
+            )?;
+            assert_eq!(rot_receipt.generation, 2);
+            assert!(!leased.is_lease_valid_at(2, false, t1));
+            assert!(leased.check_lease_valid(2, false, t1).is_err());
+
+            // Revocation fails closed with `SecretError::Revoked`.
+            assert!(!leased.is_lease_valid_at(1, true, t1));
+            assert!(matches!(
+                leased.check_lease_valid(2, true, t1),
+                Err(SecretError::Revoked { .. })
+            ));
+            Ok(())
+        })();
+
+        let _ = fs::remove_dir_all(&dir);
+        result
     }
 
     #[test]

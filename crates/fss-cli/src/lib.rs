@@ -88,6 +88,8 @@ pub mod native_clock;
 pub mod negative_evidence_cmd;
 /// `fss notify <preview|dispatch>`: pure-Rust TLS 1.3 webhook & multi-channel relay CLI.
 pub mod notify_cmd;
+/// `fss observer key <import|rotate|revoke>`: zero-argv-secret semantic observer credential CLI (`ADR-0017`, `SSO-03`).
+pub mod observer_cmd;
 /// Pure native ONVIF handoff selection and unchanged outer capture approval.
 pub mod onvif_plan;
 /// Exact retained ONVIF analysis through the canonical read-only query operation.

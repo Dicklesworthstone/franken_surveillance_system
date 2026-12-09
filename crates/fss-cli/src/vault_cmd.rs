@@ -21,10 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fss_core::{BudgetVector, ContextAuthority, OperationId, RootAuthoritySpec, TimestampNs};
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
-    ERR_SECRET_INVALID_INPUT_001, ERR_SECRET_PERMISSION_DENIED_001, LocalEncryptedVault,
-    MAX_SECRET_BYTES, SecretAccessCx, SecretBytes, SecretHandle, SecretId, SecretScope,
-    SecretStore, VAULT_DIR_MODE, VAULT_FILE_MODE, VAULT_FILENAME, VAULT_FORMAT_VERSION,
-    VAULT_HEADER_LEN, VAULT_MAGIC,
+    ERR_SECRET_INVALID_INPUT_001, ERR_SECRET_PERMISSION_DENIED_001, ERR_SECRET_STORAGE_IO_001,
+    LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes, SecretError, SecretHandle,
+    SecretId, SecretScope, SecretStore, VAULT_DIR_MODE, VAULT_FILE_MODE, VAULT_FILENAME,
+    VAULT_FORMAT_VERSION, VAULT_HEADER_LEN, VAULT_MAGIC,
 };
 
 use crate::agent_json::{array, object, string};
@@ -34,16 +34,74 @@ use crate::token::ArgToken;
 /// Canonical JSON response schema for `fss vault` operations.
 pub const VAULT_CLI_RESPONSE_SCHEMA: &str = "fss.vault_response.v1";
 
+/// Structured non-secret error returned by shared `vault_cmd` helpers.
+pub(crate) struct VaultOpError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) exit: ExitIdentity,
+}
+
+impl VaultOpError {
+    pub(crate) fn into_json(self) -> (String, ExitIdentity) {
+        err_json(self.code, &self.message, self.exit)
+    }
+}
+
+/// Parameters for storing or rotating a secret via [`store_or_rotate_secret`].
+pub(crate) struct VaultWriteRequest<'a> {
+    pub(crate) vault_dir: &'a Path,
+    pub(crate) passphrase: &'a SecretBytes,
+    pub(crate) secret_id: &'a SecretId,
+    pub(crate) scope: SecretScope,
+    pub(crate) secret_bytes: SecretBytes,
+    pub(crate) rotate: bool,
+    pub(crate) auto_init: bool,
+    pub(crate) principal: &'a str,
+    pub(crate) op_id: &'a str,
+}
+
+/// Parameters for revoking a secret via [`revoke_secret`].
+pub(crate) struct VaultRevokeRequest<'a> {
+    pub(crate) vault_dir: &'a Path,
+    pub(crate) passphrase: &'a SecretBytes,
+    pub(crate) secret_id: &'a SecretId,
+    pub(crate) scope: SecretScope,
+    pub(crate) principal: &'a str,
+    pub(crate) op_id: &'a str,
+    pub(crate) caps: &'a [&'a str],
+}
+
+const VAULT_LOCK_FILENAME: &str = "vault.lock";
+
 const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "--secret",
     "--password",
     "--passphrase",
+    "--pass",
     "--token",
     "--api-key",
     "--apikey",
+    "--hmac-key",
+    "--bearer",
+    "--auth",
+    "--authorization",
     "--key",
     "--value",
 ];
+
+fn is_forbidden_argv_secret_flag(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0] == b'-'
+        && matches!(bytes[1].to_ascii_lowercase(), b'k' | b't' | b'p' | b's')
+    {
+        return true;
+    }
+    let flag_name = raw.split_once('=').map_or(raw, |(k, _)| k);
+    FORBIDDEN_ARGV_SECRET_FLAGS
+        .iter()
+        .any(|forbidden| forbidden.eq_ignore_ascii_case(flag_name))
+}
 
 /// Executes an in-process `fss vault <verb>` command (`init`, `set`, `list`, `revoke`, `doctor`).
 #[must_use]
@@ -60,9 +118,7 @@ pub fn execute_vault_command(
         );
     }
     for tok in args {
-        let s = tok.as_str();
-        let flag_name = s.split_once('=').map_or(s, |(k, _)| k);
-        if FORBIDDEN_ARGV_SECRET_FLAGS.contains(&flag_name) {
+        if is_forbidden_argv_secret_flag(tok.as_str()) {
             return err_json(
                 ERR_SECRET_INVALID_INPUT_001,
                 "plaintext secrets and passphrases are forbidden on CLI argv; use --secret-file/--passphrase-file (0600) or --secret-stdin/--passphrase-stdin",
@@ -78,7 +134,10 @@ pub fn execute_vault_command(
         "doctor" => exec_doctor(args),
         other => err_json(
             "ERR-CLI-UNKNOWN-COMMAND-001",
-            &format!("unknown vault verb `{other}` (expected init, set, list, revoke, doctor)"),
+            &format!(
+                "unknown vault verb `{}` (expected init, set, list, revoke, doctor)",
+                crate::redact::redact_argument(other)
+            ),
             ExitIdentity::UNKNOWN_COMMAND,
         ),
     }
@@ -162,7 +221,10 @@ fn parse_vault_opts(verb: &str, tokens: &[ArgToken]) -> Result<VaultOpts, (Strin
             other => {
                 return Err(err_json(
                     "ERR-CLI-UNKNOWN-OPTION-001",
-                    &format!("unknown option `{other}` for `fss vault {verb}`"),
+                    &format!(
+                        "unknown option `{}` for `fss vault {verb}`",
+                        crate::redact::redact_argument(other)
+                    ),
                     ExitIdentity::UNKNOWN_OPTION,
                 ));
             }
@@ -210,6 +272,10 @@ fn exec_init(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(p) => p,
         Err(e) => return e,
     };
+    let _lock = match acquire_vault_write_lock(&opts.vault_dir, true) {
+        Ok(lock) => lock,
+        Err(err) => return err.into_json(),
+    };
     let mut vault = LocalEncryptedVault::open(&opts.vault_dir);
     if let Err(err) = vault.initialize(&passphrase) {
         return err_json(
@@ -255,31 +321,18 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let cap = if opts.rotate {
-        CAP_SECRET_ROTATE_001
-    } else {
-        CAP_SECRET_WRITE_001
-    };
-    let cx = match build_secret_cx(&opts.principal, "op:vault:set", &[cap], scope) {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let mut vault = LocalEncryptedVault::open(&opts.vault_dir);
-    if let Err(err) = vault.unlock(&passphrase) {
-        return err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        );
-    }
-    let res = if opts.rotate {
-        vault.rotate(&cx, &secret_id, secret_bytes)
-    } else {
-        vault.store(&cx, &secret_id, secret_bytes)
-    };
-    vault.lock();
-    match res {
-        Ok(handle) => (
+    match store_or_rotate_secret(VaultWriteRequest {
+        vault_dir: &opts.vault_dir,
+        passphrase: &passphrase,
+        secret_id: &secret_id,
+        scope,
+        secret_bytes,
+        rotate: opts.rotate,
+        auto_init: false,
+        principal: &opts.principal,
+        op_id: "op:vault:set",
+    }) {
+        Ok((handle, _)) => (
             object(&[
                 ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
                 ("action", string(if opts.rotate { "rotate" } else { "set" })),
@@ -288,12 +341,247 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
             ]),
             ExitIdentity::SUCCESS,
         ),
-        Err(err) => err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        ),
+        Err(err) => err.into_json(),
     }
+}
+
+/// Stores a new secret (`rotate = false`, `CAP-SECRET-WRITE-001`) or rotates an existing secret
+/// (`rotate = true`, `CAP-SECRET-ROTATE-001`) inside `<vault_dir>/vault.fssv`.
+///
+/// When `auto_init` is `true` and `vault.fssv` does not yet exist, initializes an owner-only
+/// `0700`/`0600` encrypted vault first and returns `(handle, true)`. Always locks the vault
+/// before returning.
+pub(crate) fn store_or_rotate_secret(
+    req: VaultWriteRequest<'_>,
+) -> Result<(SecretHandle, bool), VaultOpError> {
+    reject_symlinked_vault_dir(req.vault_dir)?;
+    let cap = if req.rotate {
+        CAP_SECRET_ROTATE_001
+    } else {
+        CAP_SECRET_WRITE_001
+    };
+    let cx = build_secret_cx_checked(req.principal, req.op_id, &[cap], req.scope)?;
+    let _lock = acquire_vault_write_lock(req.vault_dir, req.auto_init)?;
+    let mut vault = LocalEncryptedVault::open(req.vault_dir);
+    let vault_initialized = match fs::symlink_metadata(vault.vault_path()) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err(VaultOpError {
+                code: ERR_SECRET_PERMISSION_DENIED_001,
+                message: "vault file must be a regular non-symlink file".to_owned(),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            });
+        }
+        Ok(_) => {
+            if let Err(err) = vault.unlock(req.passphrase) {
+                vault.lock();
+                return Err(VaultOpError {
+                    code: err.error_id(),
+                    message: err.to_string(),
+                    exit: ExitIdentity::RUNTIME_FAILURE,
+                });
+            }
+            false
+        }
+        Err(err) if req.auto_init && err.kind() == io::ErrorKind::NotFound => {
+            if let Err(init_err) = vault.initialize(req.passphrase) {
+                vault.lock();
+                return Err(VaultOpError {
+                    code: init_err.error_id(),
+                    message: init_err.to_string(),
+                    exit: ExitIdentity::RUNTIME_FAILURE,
+                });
+            }
+            true
+        }
+        Err(_) => {
+            if let Err(err) = vault.unlock(req.passphrase) {
+                vault.lock();
+                return Err(VaultOpError {
+                    code: err.error_id(),
+                    message: err.to_string(),
+                    exit: ExitIdentity::RUNTIME_FAILURE,
+                });
+            }
+            false
+        }
+    };
+    let res = if req.rotate {
+        vault.rotate(&cx, req.secret_id, req.secret_bytes)
+    } else {
+        vault.store(&cx, req.secret_id, req.secret_bytes)
+    };
+    vault.lock();
+    match res {
+        Ok(handle) => Ok((handle, vault_initialized)),
+        Err(err) => Err(VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        }),
+    }
+}
+
+/// Permanently revokes and tombstones an existing scoped secret inside `<vault_dir>/vault.fssv`.
+/// Always locks the vault before returning.
+pub(crate) fn revoke_secret(req: VaultRevokeRequest<'_>) -> Result<SecretHandle, VaultOpError> {
+    reject_symlinked_vault_dir(req.vault_dir)?;
+    let cx = build_secret_cx_checked(req.principal, req.op_id, req.caps, req.scope)?;
+    let _lock = acquire_vault_write_lock(req.vault_dir, false)?;
+    let mut vault = LocalEncryptedVault::open(req.vault_dir);
+    if let Ok(meta) = fs::symlink_metadata(vault.vault_path())
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "vault file must be a regular non-symlink file".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    if let Err(err) = vault.unlock(req.passphrase) {
+        vault.lock();
+        return Err(VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let res = vault.revoke(&cx, req.secret_id);
+    vault.lock();
+    res.map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })
+}
+
+fn reject_symlinked_vault_dir(vault_dir: &Path) -> Result<(), VaultOpError> {
+    if let Ok(meta) = fs::symlink_metadata(vault_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "vault directory must be a regular non-symlink directory".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    Ok(())
+}
+
+struct VaultWriteLock {
+    _file: File,
+}
+
+fn ensure_vault_dir_0700(vault_dir: &Path) -> Result<(), VaultOpError> {
+    if let Some(parent) = vault_dir.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Ok(pmeta) = fs::symlink_metadata(parent)
+        && (pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir())
+    {
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "vault parent directory must be a regular non-symlink directory".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    match fss_vault::fs_guard::ensure_secure_dir(vault_dir) {
+        Ok(()) => Ok(()),
+        Err(SecretError::StorageIo {
+            operation: "create_vault_dir",
+            ref kind,
+        }) if kind == "AlreadyExists" => {
+            fss_vault::fs_guard::validate_secure_dir(vault_dir).map_err(|err| VaultOpError {
+                code: err.error_id(),
+                message: err.to_string(),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            })
+        }
+        Err(err) => Err(VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        }),
+    }
+}
+
+/// Acquires an exclusive cross-process advisory lock on `<vault_dir>/vault.lock` using
+/// `O_NOFOLLOW | O_NONBLOCK` and mode `0600` (creating `<vault_dir>` at mode `0700` when
+/// `create_dir` is `true`), serializing concurrent vault `init`/`store`/`rotate`/`revoke` writers.
+fn acquire_vault_write_lock(
+    vault_dir: &Path,
+    create_dir: bool,
+) -> Result<VaultWriteLock, VaultOpError> {
+    reject_symlinked_vault_dir(vault_dir)?;
+    if create_dir {
+        ensure_vault_dir_0700(vault_dir)?;
+    } else {
+        fss_vault::fs_guard::validate_secure_dir(vault_dir).map_err(|err| VaultOpError {
+            code: err.error_id(),
+            message: err.to_string(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        })?;
+    }
+    let lock_path = vault_dir.join(VAULT_LOCK_FILENAME);
+    if let Ok(pre_meta) = fs::symlink_metadata(&lock_path)
+        && (pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file())
+    {
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "vault lock file must be a regular non-symlink file".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts
+            .mode(VAULT_FILE_MODE)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    let file = open_opts.open(&lock_path).map_err(|err| {
+        #[cfg(unix)]
+        let is_symlink_loop = err.raw_os_error() == Some(nix::libc::ELOOP);
+        #[cfg(not(unix))]
+        let is_symlink_loop = false;
+        VaultOpError {
+            code: if is_symlink_loop {
+                ERR_SECRET_PERMISSION_DENIED_001
+            } else {
+                ERR_SECRET_STORAGE_IO_001
+            },
+            message: format!("cannot open vault lock file: {err}"),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        }
+    })?;
+    let fd_meta = file.metadata().map_err(|err| VaultOpError {
+        code: ERR_SECRET_STORAGE_IO_001,
+        message: format!("cannot fstat vault lock file: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "vault lock file must be a regular non-symlink file".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (fd_meta.mode() & 0o077) != 0 {
+            return Err(VaultOpError {
+                code: ERR_SECRET_PERMISSION_DENIED_001,
+                message: "vault lock file must have owner-only 0600 permissions".to_owned(),
+                exit: ExitIdentity::RUNTIME_FAILURE,
+            });
+        }
+    }
+    file.lock().map_err(|err| VaultOpError {
+        code: ERR_SECRET_STORAGE_IO_001,
+        message: format!("cannot acquire exclusive vault lock: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    Ok(VaultWriteLock { _file: file })
 }
 
 fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
@@ -366,26 +654,15 @@ fn exec_revoke(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(p) => p,
         Err(e) => return e,
     };
-    let cx = match build_secret_cx(
-        &opts.principal,
-        "op:vault:revoke",
-        &[CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001],
+    match revoke_secret(VaultRevokeRequest {
+        vault_dir: &opts.vault_dir,
+        passphrase: &passphrase,
+        secret_id: &secret_id,
         scope,
-    ) {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let mut vault = LocalEncryptedVault::open(&opts.vault_dir);
-    if let Err(err) = vault.unlock(&passphrase) {
-        return err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        );
-    }
-    let res = vault.revoke(&cx, &secret_id);
-    vault.lock();
-    match res {
+        principal: &opts.principal,
+        op_id: "op:vault:revoke",
+        caps: &[CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001],
+    }) {
         Ok(handle) => (
             object(&[
                 ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
@@ -396,11 +673,7 @@ fn exec_revoke(args: &[ArgToken]) -> (String, ExitIdentity) {
             ]),
             ExitIdentity::SUCCESS,
         ),
-        Err(err) => err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        ),
+        Err(err) => err.into_json(),
     }
 }
 
@@ -512,7 +785,7 @@ fn parse_required_scope(opts: &VaultOpts) -> Result<SecretScope, (String, ExitId
     let fam_raw = opts.family.as_deref().ok_or_else(|| {
         err_json(
             ERR_SECRET_INVALID_INPUT_001,
-            "`--family <rtsp|tutk|onvif|unifi_protect|alert_webhook|alert_relay|storage_kek|archive_s3|operator_session>` is required",
+            "`--family <rtsp|tutk|onvif|unifi_protect|alert_webhook|alert_relay|storage_kek|archive_s3|operator_session|semantic_observer>` is required",
             ExitIdentity::MISSING_VALUE,
         )
     })?;
@@ -537,7 +810,21 @@ fn parse_required_scope(opts: &VaultOpts) -> Result<SecretScope, (String, ExitId
             ExitIdentity::MISSING_VALUE,
         )
     })?;
-    SecretScope::new(family, target, endpoint).map_err(|err| {
+    let canonical_endpoint;
+    let endpoint_bound = if family == AdapterFamily::SemanticObserver {
+        canonical_endpoint =
+            fss_vault::canonicalize_observer_endpoint_scope(endpoint).map_err(|err| {
+                err_json(
+                    err.error_id(),
+                    &err.to_string(),
+                    ExitIdentity::MALFORMED_VALUE,
+                )
+            })?;
+        canonical_endpoint.as_str()
+    } else {
+        endpoint
+    };
+    SecretScope::new(family, target, endpoint_bound).map_err(|err| {
         err_json(
             err.error_id(),
             &err.to_string(),
@@ -581,6 +868,10 @@ pub(crate) struct ZeroizingReadBuf(Vec<u8>);
 impl ZeroizingReadBuf {
     pub(crate) fn zeroed(cap: usize) -> Self {
         Self(vec![0_u8; cap])
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
     }
 
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
@@ -643,107 +934,117 @@ pub(crate) fn trim_single_trailing_newline(buf: &mut ZeroizingReadBuf, len: usiz
     len
 }
 
-/// Reads secret or passphrase bytes from a regular non-symlink `0600` file into [`SecretBytes`].
+/// Reads secret or passphrase bytes from a regular non-symlink `0600` file into [`SecretBytes`],
+/// enforcing an explicit byte ceiling `max_secret_bytes.min(MAX_SECRET_BYTES)`.
 #[cfg(unix)]
-pub(crate) fn read_secret_file_0600(
+pub(crate) fn read_secret_file_0600_checked(
     path: &Path,
     raw_bytes: bool,
-) -> Result<SecretBytes, (String, ExitIdentity)> {
+    max_secret_bytes: usize,
+) -> Result<SecretBytes, VaultOpError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    let effective_max = max_secret_bytes.min(MAX_SECRET_BYTES);
     let max_read = if raw_bytes {
-        MAX_SECRET_BYTES
+        effective_max
     } else {
-        MAX_SECRET_BYTES.saturating_add(2)
+        effective_max.saturating_add(2)
     };
-    let meta = fs::symlink_metadata(path).map_err(|err| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            &format!("cannot stat secret file: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    let meta = fs::symlink_metadata(path).map_err(|err| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: format!("cannot stat secret file: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(err_json(
-            ERR_SECRET_PERMISSION_DENIED_001,
-            "secret/passphrase file must be a regular non-symlink file",
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "secret/passphrase file must be a regular non-symlink file".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
     }
     if (meta.mode() & 0o7177) != 0 {
-        return Err(err_json(
-            ERR_SECRET_PERMISSION_DENIED_001,
-            "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)",
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
     }
     if meta.len() > max_read as u64 {
-        return Err(err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            "secret file exceeds maximum allowed secret size",
-            ExitIdentity::MALFORMED_VALUE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: format!(
+                "secret file exceeds maximum allowed secret size of {effective_max} bytes"
+            ),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
     }
     let mut open_opts = fs::OpenOptions::new();
     open_opts
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
-    let mut file = open_opts.open(path).map_err(|err| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            &format!("cannot open secret file: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    let mut file = open_opts.open(path).map_err(|err| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: format!("cannot open secret file: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
-    let opened = file.metadata().map_err(|err| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            &format!("cannot fstat secret file: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    let opened = file.metadata().map_err(|err| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: format!("cannot fstat secret file: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
     if !opened.file_type().is_file() || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
-        return Err(err_json(
-            ERR_SECRET_PERMISSION_DENIED_001,
-            "secret/passphrase file identity changed or is not a regular file during open",
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "secret/passphrase file identity changed or is not a regular file during open"
+                .to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
     }
     if (opened.mode() & 0o7177) != 0 {
-        return Err(err_json(
-            ERR_SECRET_PERMISSION_DENIED_001,
-            "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)",
-            ExitIdentity::RUNTIME_FAILURE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_PERMISSION_DENIED_001,
+            message: "secret/passphrase file must have owner-only 0600 permissions without execute or special bits (chmod 0600)".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        });
     }
     if opened.len() > max_read as u64 {
-        return Err(err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            "secret file exceeds maximum allowed secret size",
-            ExitIdentity::MALFORMED_VALUE,
-        ));
+        return Err(VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: format!(
+                "secret file exceeds maximum allowed secret size of {effective_max} bytes"
+            ),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
     }
-    let (buf, total) = read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            &format!("cannot read secret file: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    let (buf, total) = read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: format!("cannot read secret file: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
-    finalize_secret_buf(buf, total, raw_bytes)
+    finalize_secret_buf_checked(buf, total, raw_bytes, effective_max)
 }
 
 /// Fails closed on non-Unix targets where POSIX `0600`/`O_NOFOLLOW` enforcement is unavailable.
 #[cfg(not(unix))]
-pub(crate) fn read_secret_file_0600(
+pub(crate) fn read_secret_file_0600_checked(
     _path: &Path,
     _raw_bytes: bool,
+    _max_secret_bytes: usize,
+) -> Result<SecretBytes, VaultOpError> {
+    Err(VaultOpError {
+        code: ERR_SECRET_PERMISSION_DENIED_001,
+        message: "secret/passphrase file permission enforcement requires a Unix target (fail-closed)"
+            .to_owned(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })
+}
+
+/// Reads secret or passphrase bytes from a regular non-symlink `0600` file into [`SecretBytes`].
+pub(crate) fn read_secret_file_0600(
+    path: &Path,
+    raw_bytes: bool,
 ) -> Result<SecretBytes, (String, ExitIdentity)> {
-    Err(err_json(
-        ERR_SECRET_PERMISSION_DENIED_001,
-        "secret/passphrase file permission enforcement requires a Unix target (fail-closed)",
-        ExitIdentity::RUNTIME_FAILURE,
-    ))
+    read_secret_file_0600_checked(path, raw_bytes, MAX_SECRET_BYTES).map_err(VaultOpError::into_json)
 }
 
 fn read_secret_stdin(raw_bytes: bool) -> Result<SecretBytes, (String, ExitIdentity)> {
@@ -760,48 +1061,55 @@ fn read_secret_stdin(raw_bytes: bool) -> Result<SecretBytes, (String, ExitIdenti
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    finalize_secret_buf(buf, total, raw_bytes)
+    finalize_secret_buf_checked(buf, total, raw_bytes, MAX_SECRET_BYTES)
+        .map_err(VaultOpError::into_json)
 }
 
-fn finalize_secret_buf(
+fn finalize_secret_buf_checked(
     mut buf: ZeroizingReadBuf,
     total: usize,
     raw_bytes: bool,
-) -> Result<SecretBytes, (String, ExitIdentity)> {
+    effective_max: usize,
+) -> Result<SecretBytes, VaultOpError> {
     let len = if raw_bytes {
         total
     } else {
         trim_single_trailing_newline(&mut buf, total)
     };
-    SecretBytes::new(buf.into_vec_truncated(len)).map_err(|err| {
-        err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::MALFORMED_VALUE,
-        )
+    if len > effective_max {
+        drop(buf);
+        return Err(VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: format!("secret length {len} exceeds maximum of {effective_max} bytes"),
+            exit: ExitIdentity::MALFORMED_VALUE,
+        });
+    }
+    SecretBytes::new(buf.into_vec_truncated(len)).map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::MALFORMED_VALUE,
     })
 }
 
-pub(crate) fn build_secret_cx(
+fn build_secret_cx_checked(
     principal: &str,
     op_id_str: &str,
     caps: &[&str],
     scope: SecretScope,
-) -> Result<SecretAccessCx, (String, ExitIdentity)> {
-    let op_id = OperationId::parse(op_id_str).map_err(|_| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            "invalid operation id for secret context",
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+) -> Result<SecretAccessCx, VaultOpError> {
+    let op_id = OperationId::parse(op_id_str).map_err(|_| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: "invalid operation id for secret context".to_owned(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
-    let budgets = BudgetVector::builder().bytes(65_536).build().map_err(|_| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            "failed building secret access budget",
-            ExitIdentity::RUNTIME_FAILURE,
-        )
-    })?;
+    let budgets = BudgetVector::builder()
+        .bytes(65_536)
+        .build()
+        .map_err(|_| VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: "failed building secret access budget".to_owned(),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        })?;
     let auth = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: format!("trace:cli:{op_id_str}"),
         operation_id: op_id,
@@ -815,23 +1123,28 @@ pub(crate) fn build_secret_cx(
         anchor_universe: scope.scope_digest(),
         generation: 1,
     })
-    .map_err(|err| {
-        err_json(
-            ERR_SECRET_INVALID_INPUT_001,
-            &format!("failed building ContextAuthority: {err}"),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    .map_err(|err| VaultOpError {
+        code: ERR_SECRET_INVALID_INPUT_001,
+        message: format!("failed building ContextAuthority: {err}"),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })?;
-    SecretAccessCx::new(auth, scope, current_timestamp_ns()).map_err(|err| {
-        err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
+    SecretAccessCx::new(auth, scope, current_timestamp_ns()).map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
     })
 }
 
-fn render_handle_json(h: &SecretHandle) -> String {
+pub(crate) fn build_secret_cx(
+    principal: &str,
+    op_id_str: &str,
+    caps: &[&str],
+    scope: SecretScope,
+) -> Result<SecretAccessCx, (String, ExitIdentity)> {
+    build_secret_cx_checked(principal, op_id_str, caps, scope).map_err(VaultOpError::into_json)
+}
+
+pub(crate) fn render_handle_json(h: &SecretHandle) -> String {
     object(&[
         ("secret_id", string(h.secret_id.as_str())),
         ("adapter_family", string(h.scope.adapter_family().as_str())),
@@ -921,5 +1234,187 @@ mod secret_file_tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn pass4_vault_lock_rejects_symlink_and_serializes_concurrent_auto_init()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "fss-vault-lock-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&base)?;
+
+        // Symlinked vault.lock must be refused fail-closed.
+        let sym_dir = base.join("sym-vault");
+        fs::create_dir(&sym_dir)?;
+        fs::set_permissions(&sym_dir, fs::Permissions::from_mode(VAULT_DIR_MODE))?;
+        let decoy = base.join("decoy.lock");
+        fs::write(&decoy, b"")?;
+        fs::set_permissions(&decoy, fs::Permissions::from_mode(VAULT_FILE_MODE))?;
+        symlink(&decoy, sym_dir.join(VAULT_LOCK_FILENAME))?;
+        match acquire_vault_write_lock(&sym_dir, false) {
+            Err(err) => assert_eq!(err.code, ERR_SECRET_PERMISSION_DENIED_001),
+            Ok(_) => {
+                let _ = fs::remove_dir_all(&base);
+                return Err("symlinked vault.lock must be refused".into());
+            }
+        }
+
+        // Concurrent `auto_init` writes on a fresh vault_dir must serialize cleanly and keep both
+        // secrets without overwriting the first writer's KEK or snapshot.
+        let race_dir = base.join("race-vault");
+        let (r1, r2) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                let pass = SecretBytes::from_slice(b"test-vault-passphrase-concurrent-01")
+                    .map_err(|e| e.to_string())?;
+                let id = SecretId::parse("secret:observer:one").map_err(|e| e.to_string())?;
+                let scope = SecretScope::new(
+                    AdapterFamily::SemanticObserver,
+                    "observer:one",
+                    "https://api.example.invalid:443/v1",
+                )
+                .map_err(|e| e.to_string())?;
+                let secret =
+                    SecretBytes::from_slice(b"canary-val-one").map_err(|e| e.to_string())?;
+                store_or_rotate_secret(VaultWriteRequest {
+                    vault_dir: &race_dir,
+                    passphrase: &pass,
+                    secret_id: &id,
+                    scope,
+                    secret_bytes: secret,
+                    rotate: false,
+                    auto_init: true,
+                    principal: "principal:test",
+                    op_id: "op:vault:test:1",
+                })
+                .map_err(|e| e.message)
+            });
+            let h2 = s.spawn(|| {
+                let pass = SecretBytes::from_slice(b"test-vault-passphrase-concurrent-01")
+                    .map_err(|e| e.to_string())?;
+                let id = SecretId::parse("secret:observer:two").map_err(|e| e.to_string())?;
+                let scope = SecretScope::new(
+                    AdapterFamily::SemanticObserver,
+                    "observer:two",
+                    "https://api.example.invalid:443/v1",
+                )
+                .map_err(|e| e.to_string())?;
+                let secret =
+                    SecretBytes::from_slice(b"canary-val-two").map_err(|e| e.to_string())?;
+                store_or_rotate_secret(VaultWriteRequest {
+                    vault_dir: &race_dir,
+                    passphrase: &pass,
+                    secret_id: &id,
+                    scope,
+                    secret_bytes: secret,
+                    rotate: false,
+                    auto_init: true,
+                    principal: "principal:test",
+                    op_id: "op:vault:test:2",
+                })
+                .map_err(|e| e.message)
+            });
+            (
+                h1.join().map_err(|_| "thread 1 panicked".to_owned()),
+                h2.join().map_err(|_| "thread 2 panicked".to_owned()),
+            )
+        });
+        let (_, init1) = r1??;
+        let (_, init2) = r2??;
+        assert_ne!(init1, init2, "exactly one writer must initialize vault.fssv");
+
+        let pass = SecretBytes::from_slice(b"test-vault-passphrase-concurrent-01")?;
+        let mut vault = LocalEncryptedVault::open(&race_dir);
+        vault.unlock(&pass)?;
+        for (id_raw, target, expected) in [
+            ("secret:observer:one", "observer:one", b"canary-val-one".as_slice()),
+            ("secret:observer:two", "observer:two", b"canary-val-two".as_slice()),
+        ] {
+            let id = SecretId::parse(id_raw)?;
+            let scope = SecretScope::new(
+                AdapterFamily::SemanticObserver,
+                target,
+                "https://api.example.invalid:443/v1",
+            )?;
+            let cx = build_secret_cx_checked(
+                "principal:test",
+                "op:vault:test:read",
+                &[CAP_SECRET_READ_001],
+                scope,
+            )
+            .map_err(|e| e.message)?;
+            let fetched = vault.fetch(&cx, &id)?;
+            assert_eq!(fetched.secret().as_slice(), expected);
+        }
+        vault.lock();
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod argv_redaction_tests {
+    use super::*;
+
+    fn toks(xs: &[&str]) -> Vec<ArgToken> {
+        xs.iter()
+            .enumerate()
+            .map(|(index, raw)| ArgToken {
+                raw: (*raw).to_owned(),
+                index,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pass4_vault_argv_never_echoes_secret_flags_or_unknown_tokens() {
+        let control = crate::RequestControl::uncancelled();
+        for forbidden in [
+            "-kTEST_CANARY_999",
+            "-KTEST_CANARY_999",
+            "-pTEST_CANARY_999",
+            "-sTEST_CANARY_999",
+            "-tTEST_CANARY_999",
+            "-k=TEST_CANARY_999",
+            "--pass=TEST_CANARY_999",
+            "--PASS=TEST_CANARY_999",
+            "--bearer=TEST_CANARY_999",
+            "--auth=TEST_CANARY_999",
+            "--authorization=TEST_CANARY_999",
+            "--hmac-key=TEST_CANARY_999",
+        ] {
+            let (out, exit) = execute_vault_command(
+                "set",
+                &toks(&["--vault-dir", "/tmp/v", forbidden]),
+                &control,
+            );
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{forbidden}: {out}");
+            assert!(!out.contains("TEST_CANARY_999"), "{forbidden}: {out}");
+        }
+
+        for standalone in ["-k", "-t", "-p", "-s", "-K", "--BEARER", "--AUTH", "--PASS"] {
+            let (out, exit) = execute_vault_command(
+                "set",
+                &toks(&["--vault-dir", "/tmp/v", standalone, "TEST_CANARY_999"]),
+                &control,
+            );
+            assert_eq!(exit, ExitIdentity::MALFORMED_VALUE, "{standalone}: {out}");
+            assert!(!out.contains("TEST_CANARY_999"), "{standalone}: {out}");
+        }
+
+        let (verb_out, verb_exit) = execute_vault_command("-kTEST_CANARY_999", &[], &control);
+        assert_eq!(verb_exit, ExitIdentity::UNKNOWN_COMMAND);
+        assert!(!verb_out.contains("TEST_CANARY_999"), "{verb_out}");
+
+        let (opt_out, opt_exit) = execute_vault_command(
+            "set",
+            &toks(&["--vault-dir", "/tmp/v", "--x-rtsp://u:TEST_CANARY_999@host"]),
+            &control,
+        );
+        assert_eq!(opt_exit, ExitIdentity::UNKNOWN_OPTION);
+        assert!(!opt_out.contains("TEST_CANARY_999"), "{opt_out}");
     }
 }

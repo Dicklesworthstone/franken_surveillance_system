@@ -123,7 +123,7 @@ impl NtfyTarget {
             port: base.port,
             path: full_path,
         };
-        let endpoint_scope = format!("https://{}:{}{}", url.host, url.port, url.path);
+        let endpoint_scope = url.canonical_endpoint_scope();
         let secret_scope = SecretScope::new(AdapterFamily::AlertRelay, &target_id, &endpoint_scope)
             .map_err(|_| {
                 NotifyError::pre_send(
@@ -354,7 +354,7 @@ impl PushoverTarget {
         }
         disclosure_profile.validate_approvals(metadata_approval, visual_approval)?;
         let url = ValidatedHttpsUrl::parse_production(endpoint_https_url)?;
-        let endpoint_scope = format!("https://{}:{}{}", url.host, url.port, url.path);
+        let endpoint_scope = url.canonical_endpoint_scope();
         let secret_scope = SecretScope::new(AdapterFamily::AlertRelay, &target_id, &endpoint_scope)
             .map_err(|_| {
                 NotifyError::pre_send(

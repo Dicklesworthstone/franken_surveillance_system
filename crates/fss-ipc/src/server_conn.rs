@@ -29,6 +29,27 @@ use crate::transport::{
 const READER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PER_CONNECTION_QUEUE_DEPTH: usize = 8;
 const CONNECTION_READ_BUF_BYTES: usize = 8192;
+const MAX_NONBLOCKING_EINTR_RETRIES: usize = 4;
+
+fn write_nonblocking_best_effort(stream: &mut impl Write, frame: &[u8]) {
+    let mut written = 0_usize;
+    let mut eintr_retries = 0_usize;
+    while written < frame.len() {
+        match stream.write(&frame[written..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                written = written.saturating_add(n);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                eintr_retries += 1;
+                if eintr_retries > MAX_NONBLOCKING_EINTR_RETRIES {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
 
 struct DispatchedWork {
     request: IpcRequest,
@@ -42,7 +63,7 @@ struct AuthenticatedSession {
 }
 
 pub(crate) fn reject_connection_limit(mut stream: UnixStream, limit: usize) {
-    // Strictly non-blocking single-write rejection so a stalled peer cannot block the accept loop.
+    // Strictly non-blocking bounded rejection write so a stalled peer cannot block the accept loop.
     if stream.set_nonblocking(true).is_err() {
         return;
     }
@@ -56,13 +77,13 @@ pub(crate) fn reject_connection_limit(mut stream: UnixStream, limit: usize) {
             && let Ok(frame) =
                 encode_frame_to_vec(FrameFlags::HANDSHAKE, &payload, MAX_RESPONSE_FRAME_BYTES)
         {
-            let _ = stream.write(&frame);
+            write_nonblocking_best_effort(&mut stream, &frame);
         }
     }
 }
 
 pub(crate) fn reject_peer_uid(mut stream: UnixStream) {
-    // Strictly non-blocking single-write rejection so an unauthorized peer cannot stall the
+    // Strictly non-blocking bounded rejection write so an unauthorized peer cannot stall the
     // accept loop, with a generic wire reason that never leaks owner or peer UIDs.
     if stream.set_nonblocking(true).is_err() {
         return;
@@ -77,7 +98,7 @@ pub(crate) fn reject_peer_uid(mut stream: UnixStream) {
             && let Ok(frame) =
                 encode_frame_to_vec(FrameFlags::HANDSHAKE, &payload, MAX_RESPONSE_FRAME_BYTES)
         {
-            let _ = stream.write(&frame);
+            write_nonblocking_best_effort(&mut stream, &frame);
         }
     }
 }
@@ -652,5 +673,89 @@ pub(crate) fn make_refused(
             retryable,
         },
         Err(_) => IpcResponse::Cancelled { request_id },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::io::{self, ErrorKind, Write};
+
+    use super::write_nonblocking_best_effort;
+
+    struct ScriptedWriter {
+        steps: VecDeque<io::Result<usize>>,
+        written: Vec<u8>,
+        calls: usize,
+    }
+
+    impl ScriptedWriter {
+        fn new(steps: Vec<io::Result<usize>>) -> Self {
+            Self {
+                steps: steps.into(),
+                written: Vec::new(),
+                calls: 0,
+            }
+        }
+    }
+
+    impl Write for ScriptedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            match self.steps.pop_front().unwrap_or(Ok(0)) {
+                Ok(n) => {
+                    let take = n.min(buf.len());
+                    self.written.extend_from_slice(&buf[..take]);
+                    Ok(take)
+                }
+                Err(err) => Err(err),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nonblocking_rejection_write_handles_partials_bounded_eintr_and_stops() {
+        // Completes across partial writes and up to 4 EINTR interruptions.
+        let mut ok_writer = ScriptedWriter::new(vec![
+            Ok(2),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Ok(3),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Ok(4),
+        ]);
+        write_nonblocking_best_effort(&mut ok_writer, b"123456789");
+        assert_eq!(ok_writer.written, b"123456789");
+        assert_eq!(ok_writer.calls, 7);
+
+        // Stops cleanly on the 5th EINTR (4 retries max).
+        let mut eintr_cap = ScriptedWriter::new(vec![
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Err(io::Error::from(ErrorKind::Interrupted)),
+            Ok(9),
+        ]);
+        write_nonblocking_best_effort(&mut eintr_cap, b"123456789");
+        assert!(eintr_cap.written.is_empty());
+        assert_eq!(eintr_cap.calls, 5);
+
+        // Stops immediately on Ok(0), WouldBlock, and BrokenPipe.
+        for terminal in [
+            Ok(0),
+            Err(io::Error::from(ErrorKind::WouldBlock)),
+            Err(io::Error::from(ErrorKind::BrokenPipe)),
+        ] {
+            let mut w = ScriptedWriter::new(vec![Ok(2), terminal, Ok(7)]);
+            write_nonblocking_best_effort(&mut w, b"123456789");
+            assert_eq!(w.written, b"12");
+            assert_eq!(w.calls, 2);
+        }
     }
 }

@@ -61,9 +61,10 @@ const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 27] = [
 ];
 
 /// Known standalone sensitive flags whose following argument token carries a sensitive value.
-pub const SENSITIVE_STANDALONE_FLAGS: [&str; 14] = [
+pub const SENSITIVE_STANDALONE_FLAGS: [&str; 16] = [
     "--password",
     "--passphrase",
+    "--pass",
     "-p",
     "--token",
     "-t",
@@ -72,6 +73,7 @@ pub const SENSITIVE_STANDALONE_FLAGS: [&str; 14] = [
     "--key",
     "-k",
     "--api-key",
+    "--apikey",
     "--hmac-key",
     "--auth",
     "--bearer",
@@ -105,7 +107,19 @@ pub fn redact_argument(input: &str) -> String {
     redact_argument_bounded(input, DEFAULT_BOUND_LEN)
 }
 
+fn is_attached_sensitive_short_flag_bytes(bytes: &[u8]) -> bool {
+    bytes.len() > 2
+        && bytes[0] == b'-'
+        && matches!(bytes[1].to_ascii_lowercase(), b'p' | b'k' | b's' | b't')
+        && bytes[2] != b'='
+}
+
 fn redact_argument_bounded(input: &str, max_len: usize) -> String {
+    if is_attached_sensitive_short_flag_bytes(input.as_bytes()) {
+        let short = input.as_bytes()[1] as char;
+        let redacted = format!("-{short}[REDACTED]");
+        return sanitize_and_truncate(&redacted, max_len);
+    }
     let sanitized = redact_sensitive_prefixes(input);
     if sanitized != input {
         return sanitize_and_truncate(&sanitized, max_len);
@@ -310,6 +324,11 @@ const FSS_COMMANDS: &[&str] = &[
     "vault",
     "notify",
     "archive",
+    "observer",
+    "key",
+    "import",
+    "rotate",
+    "revoke",
     "quickstart",
     "open",
     "resume",
@@ -359,10 +378,14 @@ pub fn is_safe_to_echo(token: &str) -> bool {
 /// stripped) with NO host/path echo, length, or preimage-derived digest (F2).
 #[must_use]
 pub fn redact_value_or_digest(input: &str) -> String {
+    if is_attached_sensitive_short_flag_bytes(input.as_bytes()) {
+        return "[REDACTED]".to_owned();
+    }
     let sanitized = redact_sensitive_prefixes(input);
     if sanitized != input {
         if (input.starts_with("--") || input.starts_with('-'))
             && let Some((opt_name, _)) = input.split_once('=')
+            && !is_attached_sensitive_short_flag_bytes(opt_name.as_bytes())
             && redact_sensitive_prefixes(opt_name) == opt_name
         {
             let redacted_opt = format!("{opt_name}=[REDACTED]");
@@ -419,27 +442,34 @@ pub fn sanitize_and_truncate(input: &str, max_len: usize) -> String {
 /// Redacts sensitive prefixes anywhere in the byte slice before formatting.
 #[must_use]
 pub fn safe_os_repr(bytes: &[u8], max_len: usize) -> String {
-    let stage = redact_sensitive_bytes(bytes);
-    let redacted_bytes = if stage == bytes
-        && bytes.starts_with(b"-")
-        && let Some(eq_pos) = bytes.iter().position(|&b| b == b'=')
-    {
-        let opt_name = &bytes[..eq_pos];
-        let val = &bytes[eq_pos + 1..];
-        let is_public = core::str::from_utf8(opt_name)
-            .ok()
-            .zip(core::str::from_utf8(val).ok())
-            .is_some_and(|(o, v)| is_registered_public_option_with_value(o, v));
-        if is_public {
-            stage
-        } else {
-            let mut out = Vec::with_capacity(eq_pos + 1 + b"[redacted]".len());
-            out.extend_from_slice(opt_name);
-            out.extend_from_slice(b"=[redacted]");
-            out
-        }
+    let redacted_bytes = if is_attached_sensitive_short_flag_bytes(bytes) {
+        let mut out = Vec::with_capacity(2 + b"[REDACTED]".len());
+        out.extend_from_slice(&bytes[..2]);
+        out.extend_from_slice(b"[REDACTED]");
+        out
     } else {
-        stage
+        let stage = redact_sensitive_bytes(bytes);
+        if stage == bytes
+            && bytes.starts_with(b"-")
+            && let Some(eq_pos) = bytes.iter().position(|&b| b == b'=')
+        {
+            let opt_name = &bytes[..eq_pos];
+            let val = &bytes[eq_pos + 1..];
+            let is_public = core::str::from_utf8(opt_name)
+                .ok()
+                .zip(core::str::from_utf8(val).ok())
+                .is_some_and(|(o, v)| is_registered_public_option_with_value(o, v));
+            if is_public {
+                stage
+            } else {
+                let mut out = Vec::with_capacity(eq_pos + 1 + b"[redacted]".len());
+                out.extend_from_slice(opt_name);
+                out.extend_from_slice(b"=[redacted]");
+                out
+            }
+        } else {
+            stage
+        }
     };
     let bytes = &redacted_bytes[..];
 
@@ -705,5 +735,79 @@ mod tests {
             redact_value_or_digest("--rtsp://u:p@10.0.0.1=val"),
             "[REDACTED]"
         );
+    }
+
+    #[test]
+    fn observer_commands_are_safe_to_echo_and_attached_short_secret_flags_redact() {
+        for safe_cmd in ["observer", "key", "import", "rotate", "revoke"] {
+            assert!(is_safe_to_echo(safe_cmd), "expected `{safe_cmd}` safe");
+            assert_eq!(redact_value_or_digest(safe_cmd), safe_cmd);
+        }
+        assert_eq!(
+            redact_argument("--api-key=TEST-CANARY-OBSERVER-KEY-0000"),
+            "--api-key=[REDACTED]"
+        );
+        assert_eq!(
+            redact_argument("--key=TEST-CANARY-OBSERVER-KEY-0000"),
+            "--key=[REDACTED]"
+        );
+        assert_eq!(
+            redact_argument("--token=TEST-CANARY-OBSERVER-KEY-0000"),
+            "--token=[REDACTED]"
+        );
+        for (raw, expected) in [
+            ("-kTEST-CANARY-OBSERVER-KEY-0000", "-k[REDACTED]"),
+            ("-tTEST-CANARY-OBSERVER-KEY-0000", "-t[REDACTED]"),
+            ("-pTEST-CANARY-OBSERVER-KEY-0000", "-p[REDACTED]"),
+            ("-sTEST-CANARY-OBSERVER-KEY-0000", "-s[REDACTED]"),
+        ] {
+            let redacted = redact_argument(raw);
+            assert_eq!(redacted, expected);
+            assert!(!redacted.contains("TEST-CANARY"));
+            assert_eq!(redact_value_or_digest(raw), "[REDACTED]");
+        }
+        let raw_os = safe_os_repr(b"-kTEST-CANARY-OBSERVER-KEY-0000\xff", 64);
+        assert_eq!(raw_os, "-k[REDACTED]");
+        assert!(!raw_os.contains("TEST-CANARY"));
+    }
+
+    #[test]
+    fn pass4_attached_short_flags_precede_embedded_sensitive_prefixes_and_standalone_flags() {
+        let arg = redact_argument("-kCANARY_SECRET-key=1");
+        assert_eq!(arg, "-k[REDACTED]");
+        assert!(!arg.contains("CANARY"));
+
+        let val1 = redact_value_or_digest("-kCANARY_SECRET-key=1");
+        assert_eq!(val1, "[REDACTED]");
+        assert!(!val1.contains("CANARY"));
+
+        let val2 = redact_value_or_digest("-pCANARY=token=x");
+        assert_eq!(val2, "[REDACTED]");
+        assert!(!val2.contains("CANARY"));
+
+        let raw_os = safe_os_repr(b"-kCANARY_SECRET-p=1\xff", 64);
+        assert_eq!(raw_os, "-k[REDACTED]");
+        assert!(!raw_os.contains("CANARY"));
+
+        for (raw, expected) in [
+            ("-p=secret", "-p=[REDACTED]"),
+            ("-k=secret", "-k=[REDACTED]"),
+            ("-s=secret", "-s=[REDACTED]"),
+            ("-t=secret", "-t=[REDACTED]"),
+        ] {
+            assert_eq!(redact_argument(raw), expected);
+            assert_eq!(redact_value_or_digest(raw), expected);
+            assert_eq!(safe_os_repr(raw.as_bytes(), 64), expected);
+        }
+
+        for benign in ["-1", "-2", "-h", "-V"] {
+            assert_eq!(redact_argument(benign), benign);
+            assert_eq!(safe_os_repr(benign.as_bytes(), 64), benign);
+        }
+
+        assert!(is_sensitive_standalone_flag("--apikey"));
+        assert!(is_sensitive_standalone_flag("--APIKEY"));
+        assert!(is_sensitive_standalone_flag("--pass"));
+        assert!(is_sensitive_standalone_flag("--PASS"));
     }
 }

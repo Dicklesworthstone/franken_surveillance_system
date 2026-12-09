@@ -137,6 +137,12 @@ pub enum RuntimeGrant {
 }
 
 impl RuntimeGrant {
+    /// Semantic observer credential-resolution grant under `ADR-0017` Option A
+    /// (`gen:fss1:capabilities-v4`, reusing `CAP-ADAPTER-AUTH-001`; credentials remain isolated
+    /// inside `fss-vault` via `AdapterFamily::SemanticObserver` tag `10`).
+    /// A future `gen:fss1:capabilities-v5` migration may promote this to a dedicated capability ID.
+    pub const OBSERVER_AUTH_GRANT: Self = Self::AdapterAuth;
+
     /// Returns the canonical stable string identifier.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -1025,5 +1031,19 @@ mod tests {
         ] {
             assert_eq!(cognition_grant.plane(), Plane::Cognition);
         }
+    }
+
+    #[test]
+    fn observer_auth_grant_option_a_preserves_bijectivity() {
+        assert_eq!(RuntimeGrant::OBSERVER_AUTH_GRANT, RuntimeGrant::AdapterAuth);
+        assert_eq!(
+            RuntimeGrant::OBSERVER_AUTH_GRANT.as_str(),
+            "CAP-ADAPTER-AUTH-001"
+        );
+        assert_eq!(
+            RuntimeGrant::from_id(RuntimeGrant::OBSERVER_AUTH_GRANT.as_str()),
+            Ok(RuntimeGrant::OBSERVER_AUTH_GRANT)
+        );
+        assert_eq!(RuntimeGrant::OBSERVER_AUTH_GRANT.plane(), Plane::Authority);
     }
 }

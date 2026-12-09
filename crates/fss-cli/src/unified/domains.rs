@@ -68,6 +68,8 @@ pub enum UnifiedBackend {
     InProcessNotify,
     /// In-process AEAD sealed packfile encryption, S3/R2/B2 archival, and crypto-erasure CLI (`crate::pack_archive_cmd`).
     InProcessPackArchive,
+    /// In-process semantic observer credential CLI (`crate::observer_cmd`, `ADR-0017`).
+    InProcessObserver,
     /// Read-only in-process `fss-fusion` when `--root` is provided without `--query`/`--sequence`,
     /// otherwise delegates to the companion `fss-fuse` binary.
     InProcessFusionOrCompanion {
@@ -1193,7 +1195,7 @@ const VAULT_VERBS: &[VerbSpec] = &[
             flag(
                 "--family",
                 Some("<adapter-family>"),
-                "Exact adapter family (rtsp, tutk, alert_webhook, alert_relay, storage_kek, archive_s3, ...)",
+                "Exact adapter family (rtsp, tutk, alert_webhook, alert_relay, storage_kek, archive_s3, semantic_observer, ...)",
                 true,
             ),
             F_JSON,
@@ -1702,7 +1704,61 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
     },
 ];
 
-/// Complete static catalog of all 14 unified operational domains.
+const OBSERVER_VERBS: &[VerbSpec] = &[VerbSpec {
+    domain: "observer",
+    verb: "key",
+    summary: "Import, rotate, or revoke a scope-bound semantic observer API key via mode-0600 files (zero argv secrets)",
+    usage: "fss observer key <import|rotate|revoke> --root <deployment-dir> --provider <id> --endpoint <url> [--secret-file <0600-file>] (--passphrase-file <0600-file> | --vault-passphrase-file <0600-file>) [--secret-id <id>] [--principal <principal-id>] [--json] [--help]",
+    backend: UnifiedBackend::InProcessObserver,
+    mutating: true,
+    normalizes_preview: false,
+    accepts_root: true,
+    accepts_archive: false,
+    flags: &[
+        F_ROOT,
+        flag(
+            "--provider",
+            Some("<id>"),
+            "Lowercase semantic observer provider identifier ([a-z0-9][a-z0-9._-]*, 1..=64)",
+            true,
+        ),
+        flag(
+            "--endpoint",
+            Some("<url>"),
+            "Observer endpoint URL (https/wss, or loopback-only http/ws; canonicalized without secrets/queries)",
+            true,
+        ),
+        flag(
+            "--secret-file",
+            Some("<0600-file>"),
+            "Owner-only mode-0600 regular file supplying observer API key (<= 4 KiB; import/rotate)",
+            false,
+        ),
+        flag(
+            "--passphrase-file",
+            Some("<0600-file>"),
+            "Owner-only mode-0600 file supplying <root>/vault passphrase (synonym: --vault-passphrase-file)",
+            false,
+        ),
+        flag(
+            "--vault-passphrase-file",
+            Some("<0600-file>"),
+            "Explicit synonym for --passphrase-file (mutually exclusive with --passphrase-file)",
+            false,
+        ),
+        flag(
+            "--secret-id",
+            Some("<id>"),
+            "Optional canonical vault secret ID (defaults to secret:observer:<provider>)",
+            false,
+        ),
+        F_PRINCIPAL,
+        F_JSON,
+        F_HELP,
+    ],
+}];
+
+/// Complete static catalog of all 15 unified operational domains.
 pub const UNIFIED_DOMAINS: &[DomainSpec] = &[
     DomainSpec {
         name: "site",
@@ -1774,6 +1830,11 @@ pub const UNIFIED_DOMAINS: &[DomainSpec] = &[
         summary: "ChaCha20-Poly1305 AEAD pack encryption, S3/R2/B2 cold archival, restore, and crypto-erasure",
         verbs: ARCHIVE_VERBS,
     },
+    DomainSpec {
+        name: "observer",
+        summary: "Optional semantic observer credential isolation and key lifecycle management (ADR-0017)",
+        verbs: OBSERVER_VERBS,
+    },
 ];
 
 /// Looks up a domain specification by its canonical name.
@@ -1791,7 +1852,7 @@ pub fn find_verb(domain: &str, verb: &str) -> Option<&'static VerbSpec> {
         .find(|entry| entry.verb == verb)
 }
 
-/// Returns `true` when `name` is one of the 12 routed unified operational domains handled via
+/// Returns `true` when `name` is one of the 13 routed unified operational domains handled via
 /// `FssCommand::Unified` (excluding `site` and `migrate`, which keep their dedicated `FssCommand`
 /// variants for full backward compatibility).
 #[must_use]
@@ -1810,5 +1871,6 @@ pub fn is_routed_unified_domain(name: &str) -> bool {
             | "vault"
             | "notify"
             | "archive"
+            | "observer"
     )
 }

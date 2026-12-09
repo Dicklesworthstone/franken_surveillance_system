@@ -1944,3 +1944,142 @@ fn pass3_high3_reopened_terminal_journal_ops_do_not_trip_breaker_or_schedule_ret
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+#[test]
+fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    use fss_reference::notify::webhook::ValidatedHttpsUrl;
+    use fss_vault::LabEntropy;
+
+    let pin = ContentDigest::sha256(b"pass4-probe-pin");
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.pin_spki = Some(pin);
+    rule.cooldown_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.burst_capacity = 8;
+    rule.refill_period_ns = 60_000_000_000;
+    rule.max_retries = 0;
+    rule.circuit_breaker_threshold = 1;
+    rule.circuit_breaker_cooldown_ns = 30_000_000_000;
+    rule.approval_digest = rule.commitment_digest();
+
+    let t0 = 1_760_200_000_000_000_000_i128;
+    let tmp = std::env::temp_dir().join(format!("fss-p4-probe-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let vault = build_pass3_vault(
+        &tmp,
+        &rule.target_id,
+        "https://hooks.example.test:443/fss",
+        &rule.secret_id,
+        TimestampNs(t0),
+    )?;
+    let mut journal = StandingAlertDispatcher::open_journal(&tmp)?;
+    let mut dispatcher = StandingAlertDispatcher::new("principal:p4");
+    let mut entropy = LabEntropy::from_seed([0x84; 32]);
+    let never_cancelled = || false;
+    let root = ContentDigest::sha256(b"p4-probe-root");
+
+    // 1. Transition Closed -> Open -> HalfOpen via probe admission, then transition back to Open
+    //    via record_outcome: queued pending intent's `is_half_open_probe` must be cleared and NOT
+    //    dispatched while Open.
+    let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
+    engine.record_outcome(
+        &rule.rule_id,
+        "evt:p4:trip",
+        1,
+        StandingDeliveryOutcome::FailedBeforeSend,
+        t0,
+    );
+    let t_half = t0 + 30_000_000_000;
+    let ev_probe = sample_event(
+        "evt:p4:probe1",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let d1 = engine.evaluate_and_enqueue(&ev_probe, root, ev_probe.revision_digest(), t_half);
+    assert!(matches!(d1.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(engine.has_active_half_open_probe(&rule.rule_id));
+
+    // Another outcome re-opens the breaker while `evt:p4:probe1` is still queued.
+    engine.record_outcome(
+        &rule.rule_id,
+        "evt:p4:external",
+        1,
+        StandingDeliveryOutcome::FailedBeforeSend,
+        t_half + 1_000_000_000,
+    );
+    assert!(engine.is_circuit_open(&rule.rule_id, t_half + 2_000_000_000));
+    assert!(!dispatcher.has_due_work(&engine, t_half + 2_000_000_000));
+    let mut stale = engine.pop_pending().ok_or("expected queued probe1")?;
+    assert!(
+        !stale.is_half_open_probe,
+        "record_outcome transitioning out of HalfOpen must clear pending is_half_open_probe"
+    );
+
+    // 2. Even if an intent still carries a stale `is_half_open_probe = true` while Open,
+    //    `has_due_work` and `dispatch_batch` must refuse to bypass the Open breaker.
+    stale.is_half_open_probe = true;
+    assert!(engine.requeue_pending_front(stale));
+    assert!(!dispatcher.has_due_work(&engine, t_half + 2_000_000_000));
+    let rep_open = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t_half + 2_000_000_000),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_open.attempted, 0, "{rep_open:?}");
+    let after_open = engine.pop_pending().ok_or("expected deferred probe1")?;
+    assert!(!after_open.is_half_open_probe);
+
+    // 3. Even if two pending intents both carry `is_half_open_probe = true` while the breaker is
+    //    `HalfOpen { probe_in_flight: true }`, at most ONE probe executes in the batch.
+    let t_half2 = t_half + 32_000_000_000;
+    let ev_a = sample_event(
+        "evt:p4:dup-a",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let d_a = engine.evaluate_and_enqueue(&ev_a, root, ev_a.revision_digest(), t_half2);
+    assert!(matches!(d_a.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(engine.has_active_half_open_probe(&rule.rule_id));
+    let mut dup_second = after_open;
+    dup_second.is_half_open_probe = true;
+    assert!(engine.requeue_pending_front(dup_second));
+    assert_eq!(engine.pending_count(), 2);
+    assert!(dispatcher.has_due_work(&engine, t_half2));
+
+    let rep_single = dispatcher.dispatch_batch(
+        &mut engine,
+        &mut journal,
+        Some(&vault),
+        &FailingDnsResolver,
+        &mut entropy,
+        TimestampNs(t_half2),
+        &never_cancelled,
+        |_| None,
+    );
+    assert_eq!(rep_single.attempted, 1, "{rep_single:?}");
+    assert_eq!(engine.pending_count(), 1);
+    let leftover = engine.pop_pending().ok_or("expected second intent deferred")?;
+    assert!(!leftover.is_half_open_probe);
+
+    // 4. IPv6 webhook `build_standing_secret_cx` matches `ValidatedHttpsUrl::canonical_endpoint_scope`.
+    let mut ipv6_intent = leftover;
+    ipv6_intent.webhook_url = "https://[2001:DB8::1]:8443/alerts/hook".to_owned();
+    let expected_scope =
+        ValidatedHttpsUrl::parse_production(&ipv6_intent.webhook_url)?.canonical_endpoint_scope();
+    assert_eq!(expected_scope, "https://[2001:db8::1]:8443/alerts/hook");
+    let secret_cx = build_standing_secret_cx("principal:p4", &ipv6_intent, TimestampNs(t_half2))?;
+    assert_eq!(secret_cx.scope().endpoint_scope(), expected_scope);
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}

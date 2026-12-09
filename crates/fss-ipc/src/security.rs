@@ -267,10 +267,16 @@ pub fn validate_or_create_run_dir(run_dir: &Path) -> Result<u32, IpcError> {
             }
             fs::set_permissions(run_dir, Permissions::from_mode(OWNER_ONLY_DIR_MODE))
                 .map_err(|perm_err| IpcError::io("chmod_run_dir", perm_err))?;
-            let meta = fs::symlink_metadata(run_dir)
+            let post_meta = fs::symlink_metadata(run_dir)
                 .map_err(|stat_err| IpcError::io("stat_run_dir", stat_err))?;
-            let uid = verify_run_dir_metadata(run_dir, &meta)?;
-            (meta, uid)
+            if (post_meta.dev(), post_meta.ino()) != (pre_meta.dev(), pre_meta.ino()) {
+                return Err(IpcError::InsecurePath {
+                    path: run_dir.to_path_buf(),
+                    reason: "runtime directory identity changed during chmod".to_owned(),
+                });
+            }
+            let uid = verify_run_dir_metadata(run_dir, &post_meta)?;
+            (post_meta, uid)
         }
         Err(err) => return Err(IpcError::io("stat_run_dir", err)),
     };

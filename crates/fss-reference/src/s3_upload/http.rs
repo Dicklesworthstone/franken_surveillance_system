@@ -120,6 +120,21 @@ fn candidate_connect_timeout(remaining: Duration, remaining_candidates: usize) -
     (remaining / slices).max(Duration::from_nanos(1))
 }
 
+fn classify_connect_exhaustion(
+    now: TimestampNs,
+    connect_deadline: TimestampNs,
+    wall_now: Instant,
+    wall_deadline: Instant,
+    saw_timeout: bool,
+    saw_other_io: bool,
+) -> S3Error {
+    if now >= connect_deadline || wall_now >= wall_deadline || (saw_timeout && !saw_other_io) {
+        S3Error::Deadline
+    } else {
+        S3Error::Io
+    }
+}
+
 fn connect_s3_stream<B: Boundary>(
     endpoint: &S3Endpoint,
     limits: S3Limits,
@@ -174,6 +189,8 @@ fn connect_s3_stream<B: Boundary>(
                 resolved
             };
             let mut connected = None;
+            let mut saw_timeout = false;
+            let mut saw_other_io = false;
             for (idx, addr) in candidates.iter().enumerate() {
                 let now = gate.boundary()?;
                 let clock_rem = connect_deadline.0.saturating_sub(now.0);
@@ -191,21 +208,29 @@ fn connect_s3_stream<B: Boundary>(
                 )
                 .min(wall_rem);
                 let step_timeout = candidate_connect_timeout(total_rem, candidates.len() - idx);
-                if let Ok(sock) = TcpStream::connect_timeout(addr, step_timeout) {
-                    connected = Some(sock);
-                    break;
+                match TcpStream::connect_timeout(addr, step_timeout) {
+                    Ok(sock) => {
+                        connected = Some(sock);
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                        saw_timeout = true;
+                    }
+                    Err(_) => {
+                        saw_other_io = true;
+                    }
                 }
             }
             let Some(tcp) = connected else {
                 let now = gate.boundary()?;
-                if now >= connect_deadline
-                    || wall_deadline
-                        .checked_duration_since(Instant::now())
-                        .is_none_or(|d| d.is_zero())
-                {
-                    return Err(S3Error::Deadline);
-                }
-                return Err(S3Error::Io);
+                return Err(classify_connect_exhaustion(
+                    now,
+                    connect_deadline,
+                    Instant::now(),
+                    wall_deadline,
+                    saw_timeout,
+                    saw_other_io,
+                ));
             };
             let now = gate.boundary()?;
             let hs_clock_rem = connect_deadline.0.saturating_sub(now.0);
@@ -716,6 +741,33 @@ mod tests {
         assert_eq!(
             candidate_connect_timeout(Duration::from_nanos(1), 4),
             Duration::from_nanos(1)
+        );
+
+        // Exhausted candidate connects classify all-TimedOut as Deadline even while handshake
+        // headroom remains before wall/logical deadlines.
+        let wall_now = Instant::now();
+        let wall_future = wall_now + Duration::from_secs(5);
+        let t_now = TimestampNs(1_000);
+        let t_future = TimestampNs(5_000);
+        assert_eq!(
+            classify_connect_exhaustion(t_now, t_future, wall_now, wall_future, true, false),
+            S3Error::Deadline
+        );
+        assert_eq!(
+            classify_connect_exhaustion(t_now, t_future, wall_now, wall_future, true, true),
+            S3Error::Io
+        );
+        assert_eq!(
+            classify_connect_exhaustion(t_now, t_future, wall_now, wall_future, false, true),
+            S3Error::Io
+        );
+        assert_eq!(
+            classify_connect_exhaustion(t_future, t_future, wall_now, wall_future, false, true),
+            S3Error::Deadline
+        );
+        assert_eq!(
+            classify_connect_exhaustion(t_now, t_future, wall_future, wall_future, false, true),
+            S3Error::Deadline
         );
     }
 

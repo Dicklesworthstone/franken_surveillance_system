@@ -73,40 +73,6 @@ pub const MAX_SITE_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum allowed byte length of a camera Digest authentication realm.
 pub const MAX_AUTH_REALM_BYTES: usize = 256;
 
-const FORBIDDEN_QUERY_KEYS: &[&str] = &[
-    "password",
-    "passwd",
-    "pass",
-    "pwd",
-    "secret",
-    "token",
-    "access_token",
-    "access-token",
-    "auth_token",
-    "auth-token",
-    "refresh_token",
-    "refresh-token",
-    "auth",
-    "authorization",
-    "apikey",
-    "api_key",
-    "api-key",
-    "bearer",
-    "session",
-    "session_id",
-    "session-id",
-    "local_key",
-    "local-key",
-    "username",
-    "user",
-    "key",
-    "passphrase",
-    "hmac_key",
-    "hmac-key",
-    "private_key",
-    "private-key",
-];
-
 /// Supported heterogeneous camera adapter families supervised by `fss-daemon`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CameraAdapterKind {
@@ -788,80 +754,34 @@ impl SiteManifest {
 
 /// Checks an endpoint URL/descriptor and rejects any embedded plaintext credential fail-closed.
 pub fn reject_secret_in_endpoint(endpoint: &str, location: &str) -> Result<(), DaemonError> {
-    if endpoint.is_empty() || endpoint.len() > 1024 || endpoint.chars().any(char::is_control) {
-        return Err(DaemonError::InvalidManifest {
-            detail: format!("{location} must be 1..=1024 printable bytes"),
-        });
-    }
-    if endpoint.contains('#') {
-        return Err(DaemonError::InvalidManifest {
-            detail: format!("{location} must not contain a `#fragment`"),
-        });
-    }
-    if let Some((_, rest)) = endpoint.split_once("://") {
-        let authority = rest.split(['/', '?']).next().unwrap_or("");
-        if authority.contains('@') {
-            return Err(DaemonError::SecretInManifest {
-                location: location.to_owned(),
-                detail: "inline URL userinfo/password (`user:pass@host`) is forbidden; reference an fss-vault `secret_id` instead".to_owned(),
-            });
-        }
-    }
-    if let Some((_, query)) = endpoint.split_once('?') {
-        for pair in query.split(['&', ';']) {
-            let mut current = pair.to_owned();
-            for pass in 0..=8 {
-                if let Some((key, _)) = current.split_once('=') {
-                    let candidate = key.trim().to_ascii_lowercase();
-                    if FORBIDDEN_QUERY_KEYS.contains(&candidate.as_str()) {
-                        return Err(DaemonError::SecretInManifest {
-                            location: location.to_owned(),
-                            detail: format!(
-                                "credential-bearing query parameter `{candidate}` is forbidden in endpoint URLs; use `secret_id`"
-                            ),
-                        });
-                    }
-                }
-                if pass == 8 {
-                    break;
-                }
-                let next = percent_decode_once(&current);
-                if next == current {
-                    break;
-                }
-                current = next;
+    fss_core::text_sanitize::reject_secret_in_endpoint(endpoint).map_err(|reason| match reason {
+        fss_core::text_sanitize::EndpointSecretReason::InvalidLengthOrControl => {
+            DaemonError::InvalidManifest {
+                detail: format!(
+                    "{location} must be 1..=1024 printable bytes without encoded control chars or excessive percent-encoding"
+                ),
             }
         }
-    }
-    Ok(())
-}
-
-fn percent_decode_once(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0_usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
+        fss_core::text_sanitize::EndpointSecretReason::FragmentForbidden => {
+            DaemonError::InvalidManifest {
+                detail: format!("{location} must not contain a `#fragment`"),
+            }
         }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+        fss_core::text_sanitize::EndpointSecretReason::InlineUserinfo => {
+            DaemonError::SecretInManifest {
+                location: location.to_owned(),
+                detail: "inline URL userinfo/password (`user:pass@host`) is forbidden; reference an fss-vault `secret_id` instead".to_owned(),
+            }
+        }
+        fss_core::text_sanitize::EndpointSecretReason::CredentialQueryParam(candidate) => {
+            DaemonError::SecretInManifest {
+                location: location.to_owned(),
+                detail: format!(
+                    "credential-bearing query parameter `{candidate}` is forbidden in endpoint URLs; use `secret_id`"
+                ),
+            }
+        }
+    })
 }
 
 /// Projects validated `fss.site_camera_manifest.v1` / unified `fss.site_manifest.v2` `sources`

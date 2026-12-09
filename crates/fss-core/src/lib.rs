@@ -73,6 +73,8 @@ pub mod release_build_receipt;
 pub mod release_qualification_receipt;
 pub mod release_stage_verification;
 pub mod secret_vault;
+/// Pure-Rust zero-Serde domain contracts for semantic observers (`SSO-02`).
+pub mod semantic_observer;
 pub mod sensor_capsule;
 /// Deterministic `SLO-AGENT-ACCRETION-001` held-out memory/procedure accretion qualification & `GATE-115` verifier (`fss-x4a.30.78`).
 pub mod slo_agent_accretion_001;
@@ -94,6 +96,8 @@ pub mod source_manifest;
 pub mod telemetry;
 pub mod temporal_verifier;
 pub mod test_event;
+/// Shared pure-Rust lexical sanitizer, numeric taint check, and endpoint URL secret gate (`SSO-02`, `INV-018`).
+pub mod text_sanitize;
 mod time;
 pub mod transfer_manifest;
 pub mod transfer_receipt;
@@ -404,6 +408,28 @@ pub use source_manifest::{
     MAX_SOURCE_MANIFEST_VERSION_BYTES, MAX_SOURCE_MANIFEST_WIRE_BYTES,
     SOURCE_MANIFEST_FORMAT_VERSION, SOURCE_MANIFEST_WIRE_MAGIC, SourceManifestError,
     SourceManifestFileV1, SourceManifestV1,
+};
+pub use semantic_observer::{
+    BoundAnswer, BoundQuestion, BoundingBox2dPpm, CALIBRATION_KEY_LEN, CALIBRATION_KEY_PREFIX,
+    ERR_NET_STALE_GENERATION_001, ERR_OBSERVER_LEASE_EXPIRED_001, HeightProjectionModel,
+    HypothesisTargetProjection, LetterboxTransform, MAX_BOXES_PER_ANSWER, MAX_CHOICE_OPTIONS,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_DIM, MAX_NUMBER_RAW_TEXT_BYTES,
+    MAX_OBSERVER_LINEAGE_FIELD_BYTES, MAX_QUESTIONS_PER_CONTRACT, MAX_SCORE_LEVELS,
+    MAX_SHORT_WINDOW_SECS, MAX_TEXT_FIELD_BYTES, MIN_CHOICE_OPTIONS, MIN_HEATMAP_DIM,
+    MIN_SCORE_LEVELS, MIN_SHORT_WINDOW_SECS, OBSERVER_BEAT_RECEIPT_DOMAIN, OBSERVER_PPM_SCALE,
+    OBSERVER_QUESTION_CONTRACT_DOMAIN, ObserverAnswerValue, ObserverBeatReceipt,
+    ObserverContractError, ObserverExecutionTier, ObserverLineage, ObserverMonetaryBudget,
+    ObserverPlaneLocks, ObserverResetReason, ProviderRetentionClass, QuantizedHeatmap2d,
+    QuestionContract, QuestionSpec, RateCard, SpatialClampAudit, TemporalSupportClass,
+    VerifierIndependenceClass, cell_u16_to_ppm, compute_observation_lag_ns, float_prob_to_ppm,
+    is_unpinned_model_alias, is_valid_calibration_key,
+};
+pub use text_sanitize::{
+    ERR_OBSERVER_BIOMETRIC_001, ERR_OBSERVER_INJECTION_001, EndpointSecretReason,
+    MAX_CONSECUTIVE_COMBINING_MARKS, MAX_ENDPOINT_PERCENT_DECODE_PASSES, MAX_ENDPOINT_URL_BYTES,
+    MAX_NUMERIC_ASCII_BYTES, TextSanitizeError, TextSanitizeMode, is_combining_mark,
+    is_forbidden_control_or_format, is_strict_numeric_ascii, reject_secret_in_endpoint,
+    sanitize_text, screen_multi_field,
 };
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,

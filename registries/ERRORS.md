@@ -913,3 +913,10 @@ and no continuation or affordances. Its anchor describes that completed observat
 rendering cancellation never reopens storage to manufacture a fresher anchor.
 Cancellation is cooperative at bounded read boundaries and cannot preempt an
 in-progress operating-system call or pure bounded projection phase.
+
+## Semantic observer contracts and vault leases
+| ID | Meaning | Retry policy |
+|---|---|---|
+| `ERR-OBSERVER-BIOMETRIC-001` | Semantic observer question contract or text field contains a forbidden `INV-018` biometric, person-identity, facial-recognition, demographic, or cross-property re-identification query | Remove the forbidden biometric/identity phrasing and resubmit an operator-approved physical-safety question contract; do not retry unchanged. |
+| `ERR-OBSERVER-INJECTION-001` | Semantic observer question contract or concept query contains an instruction-override pattern, control character, zero-width character, BiDi override/isolate, Unicode `Cf` format character, or excessive combining marks (including across adjacent split fields) | Remove the injected or stealth-formatted characters from all contract text fields and re-approve before retrying; do not retry unchanged. |
+| `ERR-OBSERVER-LEASE-EXPIRED-001` | Scoped `fss-vault` observer secret lease exceeded `MAX_SECRET_LEASE_TTL_NS` (900 s), mismatched its rotated generation, or was revoked before request admission | Tear down the superseded observer session, increment `memory_epoch` (`SecretRotatedOrRevoked`), acquire a fresh authorized vault lease, and retry only under the new session. |
