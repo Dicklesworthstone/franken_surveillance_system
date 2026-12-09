@@ -33,6 +33,8 @@ pub mod error;
 pub mod handshake;
 /// Bounded inert notification review pages from the owning daemon.
 pub mod notification_outbox;
+/// Bounded semantic observer status and egress-audit IPC payload types.
+pub mod observer;
 /// Canonical serde-free request, control, and response messages.
 pub mod protocol;
 /// Owner-only runtime directory/socket security validation and stale-socket recovery.
@@ -72,6 +74,7 @@ pub use notification_outbox::{
     MAX_NOTIFICATION_OUTBOX_TOTAL_ENTRIES, MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES,
     NotificationOutboxPage, NotificationReviewEntry, NotificationReviewObservation,
 };
+pub use observer::*;
 pub use protocol::{
     BoundedControlOp, ControlOperationState, DeltaEventSummary, IPC_DELTA_SUMMARY_DIGEST_DOMAIN,
     IPC_REQUEST_DIGEST_DOMAIN, IPC_RESPONSE_DIGEST_DOMAIN, IpcRequest, IpcResponse,

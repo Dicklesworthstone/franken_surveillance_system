@@ -613,6 +613,7 @@ dependencies = [
  "fss-runtime",
  "fss-tensor",
  "fss-vault",
+ "zeroize",
 ]
 
 [[package]]

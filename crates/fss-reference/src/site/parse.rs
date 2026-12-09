@@ -51,12 +51,16 @@ const V2_MANIFEST_KEYS: &[&str] = &[
     "detector_calibration",
     "topology",
     "alert_rules",
+    "semantic_observers",
+    "observer_budget",
+    "watch_contracts",
 ];
 
 /// Forbidden plaintext secret-bearing JSON keys rejected recursively at any nesting depth.
 const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "secret",
     "secret_value",
+    "client_secret",
     "plaintext_secret",
     "password",
     "passwd",
@@ -87,6 +91,8 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
 
 const MAX_SECRET_SCAN_DEPTH: usize = 64;
 const MAX_V2_ALERT_RULES: usize = 32;
+const MAX_V2_SEMANTIC_OBSERVERS: usize = 64;
+const MAX_V2_WATCH_CONTRACTS: usize = 64;
 const MAX_V2_RULE_ZONES: usize = 64;
 const MAX_V2_RULE_KINDS: usize = 16;
 const MAX_V2_WEBHOOK_URL_BYTES: usize = 1_024;
@@ -171,8 +177,11 @@ fn reject_forbidden_secret_keys_recursive(value: &Value, depth: usize) -> Result
     match value {
         Value::Object(map) => {
             for (key, child) in map {
-                let lower = key.to_ascii_lowercase();
-                if FORBIDDEN_SECRET_KEYS.contains(&lower.as_str()) {
+                let normalized: String = key
+                    .chars()
+                    .map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() })
+                    .collect();
+                if FORBIDDEN_SECRET_KEYS.contains(&normalized.as_str()) {
                     return Err(SiteError::UnknownField);
                 }
                 reject_forbidden_secret_keys_recursive(child, depth + 1)?;
@@ -296,6 +305,37 @@ fn validate_v2_daemon_fields(fields: &Fields) -> Result<(), SiteError> {
                 return Err(SiteError::InvalidField("alert_rules"));
             }
         }
+    }
+    for (arr_key, max_items) in [
+        ("semantic_observers", MAX_V2_SEMANTIC_OBSERVERS),
+        ("watch_contracts", MAX_V2_WATCH_CONTRACTS),
+    ] {
+        if let Some(val) = fields.get(arr_key)
+            && !matches!(val, Value::Null)
+        {
+            let items = val.array().ok_or(SiteError::InvalidField(arr_key))?;
+            if items.len() > max_items {
+                return Err(SiteError::Limit);
+            }
+            for item in items {
+                let obj = item.object().ok_or(SiteError::InvalidField(arr_key))?;
+                if arr_key == "semantic_observers"
+                    && let Some(endpoint) = obj.get("endpoint").and_then(Value::text)
+                    && let Some((_, rest)) = endpoint.split_once("://")
+                    && rest
+                        .split(['/', '?', '#'])
+                        .next()
+                        .is_some_and(|authority| authority.contains('@'))
+                {
+                    return Err(SiteError::InvalidField("semantic_observers.endpoint"));
+                }
+            }
+        }
+    }
+    if let Some(budget) = fields.get("observer_budget")
+        && !matches!(budget, Value::Null | Value::Object(_))
+    {
+        return Err(SiteError::InvalidField("observer_budget"));
     }
     Ok(())
 }
@@ -909,5 +949,93 @@ mod v2_validation_tests {
                 "expected refusal for {bad_extra}"
             );
         }
+    }
+
+    #[test]
+    fn v2_observer_fields_validate_shape_bounds_and_secret_rejection() {
+        let baseline = parse_manifest(v2_manifest("").as_bytes());
+        assert!(baseline.is_ok());
+
+        let with_observer = parse_manifest(
+            v2_manifest(
+                "\"semantic_observers\":[{\"sensor_id\":\"cam-1\"}],\"observer_budget\":{\"max_egress_kbps\":512},\"watch_contracts\":[{\"contract_id\":\"watch-1\"}]",
+            )
+            .as_bytes(),
+        );
+        assert!(with_observer == baseline);
+
+        // Explicit null matches neighboring optional v2 daemon keys (`topology`, `alert_rules`).
+        let with_nulls = parse_manifest(
+            v2_manifest(
+                "\"semantic_observers\":null,\"observer_budget\":null,\"watch_contracts\":null",
+            )
+            .as_bytes(),
+        );
+        assert!(with_nulls == baseline);
+
+        // Wrong top-level JSON shapes and non-object array entries are rejected.
+        for (extra, field) in [
+            ("\"observer_budget\":[]", "observer_budget"),
+            ("\"observer_budget\":\"bad\"", "observer_budget"),
+            ("\"semantic_observers\":{}", "semantic_observers"),
+            (
+                "\"semantic_observers\":[\"not-an-object\"]",
+                "semantic_observers",
+            ),
+            ("\"watch_contracts\":{}", "watch_contracts"),
+            ("\"watch_contracts\":[42]", "watch_contracts"),
+        ] {
+            assert_eq!(
+                parse_manifest(v2_manifest(extra).as_bytes()).err(),
+                Some(SiteError::InvalidField(field)),
+                "expected InvalidField({field}) for {extra}"
+            );
+        }
+
+        // Array lengths above the 64-entry ceiling are rejected with `SiteError::Limit`.
+        let too_many_objects = std::iter::repeat_n("{}", 65)
+            .collect::<Vec<_>>()
+            .join(",");
+        for key in ["semantic_observers", "watch_contracts"] {
+            assert_eq!(
+                parse_manifest(v2_manifest(&format!("\"{key}\":[{too_many_objects}]")).as_bytes())
+                    .err(),
+                Some(SiteError::Limit),
+                "expected Limit for {key}"
+            );
+        }
+
+        // Embedded plaintext secret keys remain blocked recursively inside observer sections.
+        for secret_extra in [
+            "\"semantic_observers\":[{\"api_key\":\"sk-forbidden\"}]",
+            "\"semantic_observers\":[{\"api-key\":\"sk-forbidden\"}]",
+            "\"semantic_observers\":[{\"client-secret\":\"cs-forbidden\"}]",
+            "\"observer_budget\":{\"token\":\"tok-forbidden\"}",
+            "\"watch_contracts\":[{\"nested\":{\"password\":\"pw-forbidden\"}}]",
+        ] {
+            assert_eq!(
+                parse_manifest(v2_manifest(secret_extra).as_bytes()).err(),
+                Some(SiteError::UnknownField),
+                "expected recursive secret rejection for {secret_extra}"
+            );
+        }
+
+        // Inline userinfo credentials in semantic observer endpoint authority are rejected.
+        assert_eq!(
+            parse_manifest(
+                v2_manifest(
+                    "\"semantic_observers\":[{\"endpoint\":\"https://user:pass@host.example/v1\"}]",
+                )
+                .as_bytes(),
+            )
+            .err(),
+            Some(SiteError::InvalidField("semantic_observers.endpoint"))
+        );
+
+        // Unknown top-level keys still fail closed.
+        assert_eq!(
+            parse_manifest(v2_manifest("\"unknown_top_level_key\":true").as_bytes()).err(),
+            Some(SiteError::UnknownField)
+        );
     }
 }

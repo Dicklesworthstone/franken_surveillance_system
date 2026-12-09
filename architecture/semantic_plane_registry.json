@@ -1178,6 +1178,8 @@
     "crates/fss-daemon/src/notification_outbox/snapshot.rs": "authority",
     "crates/fss-daemon/src/notification_outbox/tests.rs": "support",
     "crates/fss-daemon/src/observation_freshness.rs": "support",
+    "crates/fss-daemon/src/observer_manifest.rs": "authority",
+    "crates/fss-daemon/src/observer_supervisor.rs": "authority",
     "crates/fss-daemon/src/perception.rs": "cognition",
     "crates/fss-daemon/src/perception/calibration_fixture.rs": "support",
     "crates/fss-daemon/src/perception/calibration_tests.rs": "support",

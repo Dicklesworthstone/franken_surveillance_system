@@ -22,6 +22,7 @@ use fss_runtime::effect_journal::EffectJournalPin;
 
 use crate::control_outcome::ControlOutcomeReceipt;
 use crate::notification_outbox::{NotificationOutboxPage, decode_event_id, validate_query};
+use crate::observer::{ObserverStatusSnapshot, validate_reset_request, validate_sensor_id};
 use crate::transport::MAX_REQUEST_PAYLOAD_BYTES;
 
 /// Canonical digest domain for [`IpcRequest`].
@@ -79,6 +80,24 @@ pub enum IpcRequest {
         after_event_id: Option<EventId>,
         /// Exact retained journal generation; a mismatch requires a fresh first page.
         expected_head: Option<EffectJournalPin>,
+    },
+    /// Query live semantic observer telemetry, budget rung, and optional bounded egress audit rows.
+    QueryObserverStatus {
+        /// Client-assigned correlation identifier.
+        request_id: u64,
+        /// Include bounded recent egress audit records in the response snapshot.
+        include_audit: bool,
+        /// Optional inclusive lower Unix-nanosecond filter for returned egress audit rows.
+        since_unix_ns: Option<i128>,
+    },
+    /// Request teardown and epoch reset for one sensor's semantic observer session.
+    ResetObserverSession {
+        /// Client-assigned correlation identifier.
+        request_id: u64,
+        /// Stable configured sensor identifier to reset.
+        sensor_id: String,
+        /// Non-empty, non-secret operator or runtime reset reason.
+        reason: String,
     },
     /// Query live supervisor telemetry and ledger head state.
     QueryLiveStatus {
@@ -141,6 +160,8 @@ impl IpcRequest {
             | Self::PreviewManifestReload { request_id }
             | Self::QueryLiveStatus { request_id, .. }
             | Self::QueryNotificationOutbox { request_id, .. }
+            | Self::QueryObserverStatus { request_id, .. }
+            | Self::ResetObserverSession { request_id, .. }
             | Self::SubscribeDeltas { request_id, .. }
             | Self::SubmitBoundedControl { request_id, .. }
             | Self::SubmitIdempotentControl { request_id, .. } => *request_id,
@@ -158,6 +179,8 @@ impl IpcRequest {
             Self::PreviewManifestReload { .. } => "preview_manifest_reload",
             Self::QueryLiveStatus { .. } => "query_live_status",
             Self::QueryNotificationOutbox { .. } => "query_notification_outbox",
+            Self::QueryObserverStatus { .. } => "query_observer_status",
+            Self::ResetObserverSession { .. } => "reset_observer_session",
             Self::SubscribeDeltas { .. } => "subscribe_deltas",
             Self::SubmitBoundedControl { .. } => "submit_bounded_control",
             Self::SubmitIdempotentControl { .. } => "submit_idempotent_control",
@@ -232,6 +255,29 @@ impl CanonicalEncode for IpcRequest {
                     encoder.digest(pin.root);
                 }
             }
+            Self::QueryObserverStatus {
+                request_id,
+                include_audit,
+                since_unix_ns,
+            } => {
+                encoder.tag(11);
+                encoder.u64(*request_id);
+                encoder.bool(*include_audit);
+                encoder.bool(since_unix_ns.is_some());
+                if let Some(ts) = since_unix_ns {
+                    encoder.i128(*ts);
+                }
+            }
+            Self::ResetObserverSession {
+                request_id,
+                sensor_id,
+                reason,
+            } => {
+                encoder.tag(12);
+                encoder.u64(*request_id);
+                encoder.text(sensor_id);
+                encoder.text(reason);
+            }
             Self::QueryLiveStatus {
                 request_id,
                 include_cameras,
@@ -305,6 +351,12 @@ impl CanonicalEncode for IpcRequest {
         {
             return Err(ContractError::InvalidDigest);
         }
+        if let Self::ResetObserverSession {
+            sensor_id, reason, ..
+        } = self
+        {
+            validate_reset_request(sensor_id, reason)?;
+        }
         let mut encoder = CanonicalEncoder::new();
         self.encode_canonical(&mut encoder);
         encoder.finish_checked()
@@ -377,6 +429,32 @@ impl CanonicalDecode for IpcRequest {
                     max_entries,
                     after_event_id,
                     expected_head,
+                })
+            }
+            11 => {
+                let request_id = decoder.u64()?;
+                let include_audit = decoder.bool()?;
+                let since_unix_ns = if decoder.bool()? {
+                    Some(decoder.i128()?)
+                } else {
+                    None
+                };
+                Ok(Self::QueryObserverStatus {
+                    request_id,
+                    include_audit,
+                    since_unix_ns,
+                })
+            }
+            12 => {
+                let request_id = decoder.u64()?;
+                let sensor_id = decoder.text()?;
+                validate_sensor_id(sensor_id)?;
+                let reason = decoder.text()?;
+                validate_reset_request(sensor_id, reason)?;
+                Ok(Self::ResetObserverSession {
+                    request_id,
+                    sensor_id: sensor_id.to_owned(),
+                    reason: reason.to_owned(),
                 })
             }
             2 => Ok(Self::QueryLiveStatus {
@@ -485,6 +563,19 @@ pub enum IpcResponse {
         /// Bounded retained observations and canonical recovery progress.
         page: NotificationOutboxPage,
     },
+    /// Returns live semantic observer telemetry and optional bounded egress audit rows.
+    ObserverStatus(ObserverStatusSnapshot),
+    /// Confirms teardown and epoch advancement for a sensor's semantic observer session.
+    ObserverResetAccepted {
+        /// Correlated client request identifier.
+        request_id: u64,
+        /// Reset sensor identifier.
+        sensor_id: String,
+        /// Updated monotonic privacy-mask epoch.
+        new_mask_epoch: u64,
+        /// Updated monotonic semantic observer memory epoch.
+        new_memory_epoch: u64,
+    },
     /// Returns live daemon telemetry for `QueryLiveStatus`.
     LiveStatus(LiveDaemonStatus),
     /// Emits one committed delta event inside a `SubscribeDeltas` stream.
@@ -573,8 +664,10 @@ impl IpcResponse {
             | Self::RetentionForecast { request_id, .. }
             | Self::ManifestReloadPreview { request_id, .. }
             | Self::NotificationOutbox { request_id, .. }
+            | Self::ObserverResetAccepted { request_id, .. }
             | Self::Refused { request_id, .. } => *request_id,
             Self::LiveStatus(status) => status.request_id,
+            Self::ObserverStatus(status) => status.request_id,
         }
     }
 
@@ -632,6 +725,22 @@ impl CanonicalEncode for IpcResponse {
                 encoder.tag(13);
                 encoder.u64(*request_id);
                 page.encode_canonical(encoder);
+            }
+            Self::ObserverStatus(status) => {
+                encoder.tag(14);
+                status.encode_canonical(encoder);
+            }
+            Self::ObserverResetAccepted {
+                request_id,
+                sensor_id,
+                new_mask_epoch,
+                new_memory_epoch,
+            } => {
+                encoder.tag(15);
+                encoder.u64(*request_id);
+                encoder.text(sensor_id);
+                encoder.u64(*new_mask_epoch);
+                encoder.u64(*new_memory_epoch);
             }
             Self::LiveStatus(status) => {
                 encoder.tag(2);
@@ -710,14 +819,22 @@ impl CanonicalEncode for IpcResponse {
     }
 
     fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
-        if let Self::ControlReplayedWithOutcome {
-            operation_id,
-            progress,
-            outcome,
-            ..
-        } = self
-        {
-            validate_outcome_replay(operation_id, *progress, outcome)?;
+        match self {
+            Self::ControlReplayedWithOutcome {
+                operation_id,
+                progress,
+                outcome,
+                ..
+            } => {
+                validate_outcome_replay(operation_id, *progress, outcome)?;
+            }
+            Self::ObserverStatus(status) => {
+                status.validate()?;
+            }
+            Self::ObserverResetAccepted { sensor_id, .. } => {
+                validate_sensor_id(sensor_id)?;
+            }
+            _ => {}
         }
         let mut encoder = CanonicalEncoder::new();
         self.encode_canonical(&mut encoder);
@@ -752,6 +869,20 @@ impl CanonicalDecode for IpcResponse {
                 request_id: decoder.u64()?,
                 page: NotificationOutboxPage::decode_canonical(decoder)?,
             }),
+            14 => Ok(Self::ObserverStatus(
+                ObserverStatusSnapshot::decode_canonical(decoder)?,
+            )),
+            15 => {
+                let request_id = decoder.u64()?;
+                let sensor_id = decoder.text()?;
+                validate_sensor_id(sensor_id)?;
+                Ok(Self::ObserverResetAccepted {
+                    request_id,
+                    sensor_id: sensor_id.to_owned(),
+                    new_mask_epoch: decoder.u64()?,
+                    new_memory_epoch: decoder.u64()?,
+                })
+            }
             2 => Ok(Self::LiveStatus(LiveDaemonStatus::decode_canonical(
                 decoder,
             )?)),

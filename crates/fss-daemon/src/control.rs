@@ -19,8 +19,8 @@ use fss_ipc::{
     ActiveScrubStatus, BoundedControlOp, CameraLiveStatus, CameraRetentionForecast,
     ControlOperationState, ControlOutcomeReceipt, DaemonIpcHandler, DeltaEventSummary,
     DeltaStreamSink, ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001, IpcResponse, IpcServer,
-    IpcServerConfig, LiveDaemonStatus, RequestContext, RingWatermarkStatus, StreamEndReason,
-    parse_error_id,
+    IpcServerConfig, LiveDaemonStatus, MAX_IPC_OBSERVER_AUDIT_RECORDS, MAX_IPC_OBSERVER_CAMERAS,
+    ObserverStatusSnapshot, RequestContext, RingWatermarkStatus, StreamEndReason, parse_error_id,
 };
 
 pub use crate::control_client::{
@@ -60,6 +60,7 @@ pub const DAEMON_RUNTIME_META_FILENAME: &str = "daemon.meta.json";
 pub use fss_ipc::DAEMON_STOP_TARGET;
 
 pub(crate) const CAP_OBSERVE_STATUS: &str = "CAP-OBSERVE-STATUS-001";
+const CAP_CAMERA_CONTROL: &str = "CAP-AGENT-CAMERA-CONTROL-001";
 
 const MAX_DELTA_BUS_EVENTS: usize = 4_096;
 // Accepted work remains FIFO until the supervisor drains it; pressure never evicts a command.
@@ -216,6 +217,8 @@ pub struct ControlPlaneShared {
     shutdown_requested: AtomicBool,
     status_snapshot: RwLock<PublishedStatus>,
     notification_snapshot: RwLock<notification_view::PublishedNotificationOutbox>,
+    observer_status: RwLock<ObserverStatusSnapshot>,
+    observer_reset_handle: RwLock<Option<crate::observer_supervisor::ObserverResetHandle>>,
     manifest_reload_source: RwLock<Option<ManifestReloadSource>>,
     delta_log: Mutex<BufferedDeltaLog>,
     delta_notify: Condvar,
@@ -294,6 +297,8 @@ impl ControlPlaneShared {
             notification_snapshot: RwLock::new(
                 notification_view::PublishedNotificationOutbox::default(),
             ),
+            observer_status: RwLock::new(ObserverStatusSnapshot::default()),
+            observer_reset_handle: RwLock::new(None),
             manifest_reload_source: RwLock::new(None),
             delta_log: Mutex::new(BufferedDeltaLog::new(initial_seq)),
             delta_notify: Condvar::new(),
@@ -336,6 +341,23 @@ impl ControlPlaneShared {
         if let Ok(mut guard) = self.status_snapshot.write() {
             guard.live = snapshot;
         }
+    }
+
+    pub(crate) fn set_observer_status(&self, snapshot: ObserverStatusSnapshot) {
+        if let Ok(mut guard) = self.observer_status.write() {
+            *guard = snapshot;
+        }
+    }
+
+    pub(crate) fn set_observer_reset_handle(
+        &self,
+        handle: Option<crate::observer_supervisor::ObserverResetHandle>,
+    ) {
+        let mut guard = match self.observer_reset_handle.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = handle;
     }
 
     /// Pushes one committed delta summary to the live fan-out bus and wakes all subscribers.
@@ -704,6 +726,135 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
     ) -> IpcResponse {
         self.notification_outbox_response(ctx, max_entries, after_event_id, expected_head)
+    }
+
+    fn query_observer_status(
+        &self,
+        ctx: &RequestContext,
+        include_audit: bool,
+        since_unix_ns: Option<i128>,
+    ) -> IpcResponse {
+        if ctx.is_cancelled() {
+            return IpcResponse::Cancelled {
+                request_id: ctx.request_id,
+            };
+        }
+        if !ctx
+            .granted_capabilities
+            .iter()
+            .any(|cap| cap == CAP_OBSERVE_STATUS)
+        {
+            return make_refused(
+                ctx.request_id,
+                fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "observer status requires CAP-OBSERVE-STATUS-001",
+                false,
+            );
+        }
+        let Ok(guard) = self.shared.observer_status.read() else {
+            return make_refused(
+                ctx.request_id,
+                ERR_IPC_WIRE_CORRUPT_001,
+                "observer status unavailable",
+                true,
+            );
+        };
+        let mut snap = guard.clone();
+        snap.request_id = ctx.request_id;
+        snap.biometric_queries_sent = 0;
+        snap.cameras.truncate(MAX_IPC_OBSERVER_CAMERAS);
+        if !include_audit {
+            snap.egress_audit_records.clear();
+        } else {
+            if let Some(since) = since_unix_ns {
+                snap.egress_audit_records
+                    .retain(|rec| rec.timestamp_ns >= since);
+            }
+            if snap.egress_audit_records.len() > MAX_IPC_OBSERVER_AUDIT_RECORDS {
+                let excess = snap.egress_audit_records.len() - MAX_IPC_OBSERVER_AUDIT_RECORDS;
+                snap.egress_audit_records.drain(..excess);
+            }
+        }
+        IpcResponse::ObserverStatus(snap)
+    }
+
+    fn reset_observer_session(
+        &self,
+        ctx: &RequestContext,
+        sensor_id: &str,
+        reason: &str,
+    ) -> IpcResponse {
+        if ctx.is_cancelled() {
+            return IpcResponse::Cancelled {
+                request_id: ctx.request_id,
+            };
+        }
+        if !ctx
+            .granted_capabilities
+            .iter()
+            .any(|cap| cap == CAP_CAMERA_CONTROL)
+        {
+            return make_refused(
+                ctx.request_id,
+                fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "observer session reset requires CAP-AGENT-CAMERA-CONTROL-001",
+                false,
+            );
+        }
+        if self.shared.is_shutdown_requested() {
+            return make_refused(
+                ctx.request_id,
+                ERR_IPC_SERVER_SHUTDOWN_001,
+                "daemon is draining for shutdown",
+                true,
+            );
+        }
+        if fss_ipc::validate_reset_request(sensor_id, reason).is_err() {
+            return make_refused(
+                ctx.request_id,
+                ERR_IPC_WIRE_CORRUPT_001,
+                "invalid observer session reset request",
+                false,
+            );
+        }
+        let handle = {
+            let Ok(guard) = self.shared.observer_reset_handle.read() else {
+                return make_refused(
+                    ctx.request_id,
+                    crate::error::ERR_DAEMON_SHUTDOWN_001,
+                    "observer reset handle is unavailable",
+                    false,
+                );
+            };
+            guard.clone()
+        };
+        let parsed_reason = fss_core::semantic_observer::ObserverResetReason::parse(reason)
+            .unwrap_or(fss_core::semantic_observer::ObserverResetReason::OperatorPrivacyPause);
+        let Some((new_memory_epoch, new_mask_epoch)) =
+            handle.and_then(|h| h.trigger_camera_reset(sensor_id, parsed_reason))
+        else {
+            return make_refused(
+                ctx.request_id,
+                ERR_DAEMON_UNKNOWN_CAMERA_001,
+                "unknown observer camera",
+                false,
+            );
+        };
+        if let Ok(mut status) = self.shared.observer_status.write()
+            && let Some(cam) = status
+                .cameras
+                .iter_mut()
+                .find(|cam| cam.sensor_id == sensor_id)
+        {
+            cam.mask_epoch = cam.mask_epoch.max(new_mask_epoch);
+            cam.memory_epoch = cam.memory_epoch.max(new_memory_epoch);
+        }
+        IpcResponse::ObserverResetAccepted {
+            request_id: ctx.request_id,
+            sensor_id: sensor_id.to_owned(),
+            new_mask_epoch,
+            new_memory_epoch,
+        }
     }
 
     fn head_commit_sequence(&self) -> u64 {

@@ -28,6 +28,7 @@ use crate::control::{ControlPlaneServer, ControlPlaneShared};
 use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
 use crate::notification_outbox::DurableNotificationOutbox;
+use crate::observer_supervisor::ObserverSessionManager;
 use crate::perception::PerceptionEngine;
 use crate::regions::DaemonRegionTree;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor};
@@ -78,6 +79,7 @@ pub struct DaemonSupervisor {
     pub(crate) notification_outbox_open_error: Option<EffectPersistenceError>,
     pub(crate) notification_scan: NotificationScanState,
     pub(crate) standing_alerts: crate::standing_alerts::StandingAlertEngine,
+    pub(crate) observer_manager: ObserverSessionManager,
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) perception_event_history_refusal: Option<&'static str>,
@@ -140,6 +142,12 @@ impl DaemonSupervisor {
             first_generation,
         )?;
         let perception = PerceptionEngine::new(&config.manifest, config.perception_config)?;
+        let observer_manager = ObserverSessionManager::start_default(
+            Some(regions.observer_region_id().clone()),
+            root_dir.clone(),
+            config.manifest.semantic_observer.clone(),
+            now_ns,
+        )?;
 
         let mut resolved_vault_creds = resolve_camera_credentials_from_vault(
             &config.manifest,
@@ -271,6 +279,8 @@ impl DaemonSupervisor {
             control_journal,
         );
         shared.configure_manifest_reload(config.manifest_path.clone(), config.manifest.digest())?;
+        shared.set_observer_status(observer_manager.status_snapshot(0, true, None));
+        shared.set_observer_reset_handle(Some(observer_manager.reset_handle()));
         let control = if config.enable_ipc {
             shared.publish_camera_assessments(
                 initial_status,
@@ -304,6 +314,7 @@ impl DaemonSupervisor {
             notification_outbox_open_error,
             notification_scan: NotificationScanState::default(),
             standing_alerts,
+            observer_manager,
             perception,
             perception_privacy_refusal: None,
             perception_event_history_refusal: None,
@@ -330,6 +341,12 @@ impl DaemonSupervisor {
         !self.pending_scrub_operations.is_empty() || !self.active_scrub_operations.is_empty()
     }
 
+    pub(crate) fn publish_observer_status_view(&self) {
+        if let Some(shared) = &self.control_shared {
+            shared.set_observer_status(self.observer_manager.status_snapshot(0, true, None));
+        }
+    }
+
     /// Executes one deterministic supervision tick across control commands, all cameras,
     /// storage group-commit, perception cascade + live corroboration, retention compaction,
     /// incremental scrubbing, and telemetry publication.
@@ -343,6 +360,7 @@ impl DaemonSupervisor {
             // fails. Readers must see that state even when normal publication is skipped.
             self.publish_notification_outbox_view();
         }
+        self.publish_observer_status_view();
         if result.is_err() && self.has_requested_scrub() {
             self.request_shutdown();
         }
@@ -361,6 +379,8 @@ impl DaemonSupervisor {
         for slot in self.sensors.values_mut() {
             let blocked = self.storage.is_camera_quota_pinned(&slot.entry.sensor_id);
             if blocked && !slot.retention_blocked {
+                self.observer_manager
+                    .on_coverage_gap_or_hold(slot.entry.sensor_id.as_str(), now_ns);
                 self.perception.invalidate_sensor(&slot.entry)?;
             }
             slot.retention_blocked = blocked;
@@ -373,6 +393,8 @@ impl DaemonSupervisor {
             .saturating_add(fanout_frames_committed);
         let (tick_corroborated, tick_shared_held, decisions) =
             self.run_perception_step(&perception_batch)?;
+        let _ = self.observer_manager.try_step_nonblocking(now_ns);
+        let _ = self.observer_manager.drain_events_nonblocking();
 
         let coverage_gaps_emitted = cmd_gaps.saturating_add(poll.coverage_gaps_emitted);
         self.corroborated_events = self.corroborated_events.saturating_add(tick_corroborated);
@@ -590,6 +612,16 @@ impl DaemonSupervisor {
             first_error.get_or_insert(err);
         }
         self.perception.request_cancellation();
+        let observer_root = self.observer_manager.deployment_root().to_path_buf();
+        let previous_observer = std::mem::replace(
+            &mut self.observer_manager,
+            ObserverSessionManager::disabled(observer_root),
+        );
+        if let Some(shared) = &self.control_shared {
+            shared.set_observer_reset_handle(None);
+        }
+        self.publish_observer_status_view();
+        previous_observer.shutdown();
 
         if let Some(server) = self.control.take()
             && let Err(err) = server.shutdown()
@@ -760,6 +792,34 @@ impl DaemonSupervisor {
     #[must_use]
     pub const fn perception(&self) -> &PerceptionEngine {
         &self.perception
+    }
+
+    /// Returns the latest secret-free semantic observer status and optional bounded egress audit
+    /// snapshot.
+    #[must_use]
+    pub fn observer_status_snapshot(
+        &self,
+        request_id: u64,
+        include_audit: bool,
+        since_unix_ns: Option<i128>,
+    ) -> fss_ipc::ObserverStatusSnapshot {
+        self.observer_manager
+            .status_snapshot(request_id, include_audit, since_unix_ns)
+    }
+
+    /// Synchronously advances the mask-epoch abort barrier and queues a non-droppable reset for
+    /// one tracked sensor, returning `Some((new_memory_epoch, new_mask_epoch))` when tracked.
+    pub fn trigger_observer_reset(
+        &mut self,
+        sensor_id: &str,
+        reason: fss_core::semantic_observer::ObserverResetReason,
+        now_ns: i128,
+    ) -> Option<(u64, u64)> {
+        let epochs = self
+            .observer_manager
+            .trigger_camera_reset(sensor_id, reason, now_ns);
+        self.publish_observer_status_view();
+        epochs
     }
 
     /// Returns recent structured JSONL telemetry lines (strictly non-secret).

@@ -530,6 +530,57 @@ fn execute_one(
             };
             send_response(writer, FrameFlags::RESPONSE, &response)
         }
+        IpcRequest::QueryObserverStatus {
+            include_audit,
+            since_unix_ns,
+            ..
+        } => {
+            let response = if !ctx
+                .granted_capabilities
+                .iter()
+                .any(|cap| cap == "CAP-OBSERVE-STATUS-001")
+            {
+                make_refused(
+                    ctx.request_id,
+                    ERR_IPC_CAPABILITY_DENIED_001,
+                    "observer status requires CAP-OBSERVE-STATUS-001",
+                    false,
+                )
+            } else {
+                shared
+                    .handler
+                    .query_observer_status(ctx, include_audit, since_unix_ns)
+            };
+            send_response(writer, FrameFlags::RESPONSE, &response)
+        }
+        IpcRequest::ResetObserverSession {
+            sensor_id, reason, ..
+        } => {
+            let response = if !ctx
+                .granted_capabilities
+                .iter()
+                .any(|cap| cap == crate::observer::CAP_AGENT_CAMERA_CONTROL)
+            {
+                make_refused(
+                    req_id,
+                    ERR_IPC_CAPABILITY_DENIED_001,
+                    "observer session reset requires CAP-AGENT-CAMERA-CONTROL-001",
+                    false,
+                )
+            } else if crate::observer::validate_reset_request(&sensor_id, &reason).is_err() {
+                make_refused(
+                    req_id,
+                    ERR_IPC_WIRE_CORRUPT_001,
+                    "invalid observer session reset request",
+                    false,
+                )
+            } else {
+                shared
+                    .handler
+                    .reset_observer_session(ctx, &sensor_id, &reason)
+            };
+            send_response(writer, FrameFlags::RESPONSE, &response)
+        }
         IpcRequest::QueryCameraHealth { camera_id, .. } => {
             let resp = shared.handler.query_camera_health(ctx, &camera_id);
             send_response(writer, FrameFlags::RESPONSE, &resp)

@@ -519,10 +519,14 @@ impl DaemonSupervisor {
         }
 
         let mut updated_cameras = 0_usize;
+        let mut osd_changed_sensors = Vec::new();
         for new_entry in &reloaded.cameras {
             if let Some(slot) = self.sensors.get_mut(&new_entry.sensor_id) {
                 if slot.entry == *new_entry {
                     continue;
+                }
+                if slot.entry.osd_ignore_rects != new_entry.osd_ignore_rects {
+                    osd_changed_sensors.push(new_entry.sensor_id.clone());
                 }
                 let reconnect_changed = slot.entry.reconnect_min_ms != new_entry.reconnect_min_ms
                     || slot.entry.reconnect_max_ms != new_entry.reconnect_max_ms;
@@ -549,6 +553,15 @@ impl DaemonSupervisor {
         self.standing_alerts
             .reload_rules(reloaded.alert_rules.clone());
         self.manifest = reloaded;
+        self.observer_manager
+            .on_manifest_reloaded(self.manifest.semantic_observer.as_ref(), self.last_now_ns);
+        for sensor_id in osd_changed_sensors {
+            let _ = self.observer_manager.trigger_camera_reset(
+                sensor_id.as_str(),
+                fss_core::semantic_observer::ObserverResetReason::OsdMaskChanged,
+                self.last_now_ns,
+            );
+        }
         if let Some(shared) = &self.control_shared {
             shared.publish_active_manifest_digest(digest)?;
         }
@@ -1021,6 +1034,24 @@ impl DaemonSupervisor {
                 }
             }
 
+            let observer_gap_or_hold = disconnect_ev.is_some()
+                || coverage_events.iter().any(|event| {
+                    matches!(
+                        event,
+                        CameraCoverageEvent::SourceGap { .. } | CameraCoverageEvent::Shed { .. }
+                    ) || matches!(
+                        event,
+                        CameraCoverageEvent::Health { transition, .. } if transition.held
+                    )
+                });
+            if let Some((generation, _, _)) = reconnect_ev.as_ref() {
+                self.observer_manager
+                    .on_stream_reconnected(sid.as_str(), *generation, now_ns);
+            }
+            if observer_gap_or_hold {
+                self.observer_manager
+                    .on_coverage_gap_or_hold(sid.as_str(), now_ns);
+            }
             if invalidate_perception && let Some(slot) = self.sensors.get(sid) {
                 self.perception.invalidate_sensor(&slot.entry)?;
             }

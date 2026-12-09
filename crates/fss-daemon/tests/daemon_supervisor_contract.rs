@@ -304,7 +304,6 @@ fn colliding_camera_names_record_independently_and_reopen_without_losing_sources
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.region_proof.active_tasks, 0);
     assert_eq!(shutdown.region_proof.leaked_obligations, 0);
-    drop(supervisor);
 
     let mut cfg = DaemonStartConfig::new(manifest.clone());
     cfg.started_at_ns = t0 + 2_000_000_000;

@@ -101,7 +101,7 @@ fn all_fourteen_domains_and_key_verbs_are_registered() {
         ("backup", &["plan", "create", "inspect", "restore"]),
         ("migrate", &["v1-to-v2"]),
         ("vault", &["init", "set", "list", "revoke", "doctor"]),
-        ("observer", &["key", "probe"]),
+        ("observer", &["key", "probe", "status", "reset", "audit-egress"]),
         ("notify", &["preview", "dispatch"]),
         (
             "archive",

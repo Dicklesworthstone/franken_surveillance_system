@@ -10,6 +10,7 @@ use fss_core::{CanonicalDecode, CanonicalEncode, ContentDigest, ContractBasis, P
 
 pub use crate::deployment::{DeploymentChannel, DeploymentClient};
 use crate::error::IpcError;
+use crate::observer::{ObserverStatusSnapshot, validate_reset_request};
 use crate::protocol::{
     BoundedControlOp, HandshakeAccepted, HandshakeRequest, HandshakeResponse, IpcRequest,
     IpcResponse, StreamEndReason,
@@ -298,6 +299,105 @@ impl IpcClient {
         })
     }
 
+    /// Queries live semantic observer telemetry and optional bounded egress audit records.
+    pub fn query_observer_status(
+        &mut self,
+        request_id: u64,
+        include_audit: bool,
+        since_unix_ns: Option<i128>,
+    ) -> Result<ObserverStatusSnapshot, IpcError> {
+        match self.request(&IpcRequest::QueryObserverStatus {
+            request_id,
+            include_audit,
+            since_unix_ns,
+        })? {
+            IpcResponse::ObserverStatus(snapshot) => {
+                snapshot.validate()?;
+                if !include_audit && !snapshot.egress_audit_records.is_empty() {
+                    return Err(IpcError::InvalidFrame {
+                        reason: format!(
+                            "unexpected egress audit records for QueryObserverStatus with include_audit=false: req_id={}",
+                            snapshot.request_id
+                        ),
+                    });
+                }
+                if let Some(since) = since_unix_ns
+                    && snapshot
+                        .egress_audit_records
+                        .iter()
+                        .any(|r| r.timestamp_ns < since)
+                {
+                    return Err(IpcError::InvalidFrame {
+                        reason: format!(
+                            "egress audit record predates since_unix_ns={since} for QueryObserverStatus: req_id={}",
+                            snapshot.request_id
+                        ),
+                    });
+                }
+                Ok(snapshot)
+            }
+            IpcResponse::Refused {
+                request_id,
+                error_id,
+                reason,
+                retryable,
+            } => Err(IpcError::Refused {
+                request_id,
+                error_id,
+                reason,
+                retryable,
+            }),
+            IpcResponse::Cancelled { request_id } => Err(IpcError::Cancelled { request_id }),
+            other => Err(IpcError::InvalidFrame {
+                reason: format!(
+                    "unexpected IPC response for QueryObserverStatus: req_id={}",
+                    other.request_id()
+                ),
+            }),
+        }
+    }
+
+    /// Requests teardown and epoch reset for one sensor's semantic observer session, returning
+    /// `(new_mask_epoch, new_memory_epoch)` on acceptance.
+    pub fn reset_observer_session(
+        &mut self,
+        request_id: u64,
+        sensor_id: &str,
+        reason: &str,
+    ) -> Result<(u64, u64), IpcError> {
+        validate_reset_request(sensor_id, reason)?;
+        match self.request(&IpcRequest::ResetObserverSession {
+            request_id,
+            sensor_id: sensor_id.to_owned(),
+            reason: reason.to_owned(),
+        })? {
+            IpcResponse::ObserverResetAccepted {
+                sensor_id: accepted_sensor_id,
+                new_mask_epoch,
+                new_memory_epoch,
+                ..
+            } if accepted_sensor_id == sensor_id => Ok((new_mask_epoch, new_memory_epoch)),
+            IpcResponse::Refused {
+                request_id,
+                error_id,
+                reason,
+                retryable,
+            } => Err(IpcError::Refused {
+                request_id,
+                error_id,
+                reason,
+                retryable,
+            }),
+            IpcResponse::Cancelled { request_id } => Err(IpcError::Cancelled { request_id }),
+            other => Err(IpcError::InvalidFrame {
+                reason: format!(
+                    "unexpected IPC response for ResetObserverSession: req_id={}",
+                    other.request_id()
+                ),
+            }),
+        }
+    }
+
     /// Previews the exact configured manifest candidate and active-generation precondition.
     pub fn preview_manifest_reload(&mut self, request_id: u64) -> Result<IpcResponse, IpcError> {
         self.request(&IpcRequest::PreviewManifestReload { request_id })
@@ -536,6 +636,8 @@ fn response_outcome_label(response: &IpcResponse) -> &str {
         | IpcResponse::RetentionForecast { .. }
         | IpcResponse::ManifestReloadPreview { .. }
         | IpcResponse::NotificationOutbox { .. }
+        | IpcResponse::ObserverStatus(_)
+        | IpcResponse::ObserverResetAccepted { .. }
         | IpcResponse::LiveStatus(_)
         | IpcResponse::DeltaEvent { .. }
         | IpcResponse::ControlAccepted { .. } => "ok",

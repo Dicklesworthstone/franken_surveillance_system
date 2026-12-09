@@ -80,6 +80,9 @@ pub struct DaemonRegionTree {
     perception_assoc_cx: AuthorityCx,
     perception_task_id: Option<TaskId>,
     perception_obligation_id: Option<ObligationId>,
+    observer_cx: AuthorityCx,
+    observer_task_id: Option<TaskId>,
+    observer_obligation_id: Option<ObligationId>,
     control_plane_cx: AuthorityCx,
     control_task_id: Option<TaskId>,
     control_obligation_id: Option<ObligationId>,
@@ -228,10 +231,40 @@ impl DaemonRegionTree {
             "region:perception:corroboration",
             RegionKind::Association,
             "op:daemon:perception:corroboration",
-            perc_caps,
+            perc_caps.clone(),
             perc_child_budget,
             &ctx,
         )?;
+        let observer_budget = make_budget(1_u64 << 40, 50_000, 1_u64 << 32, 10_000)?;
+        let observer_cx = scope_child(
+            &mut perception_event_cx,
+            &mut tree,
+            "region:perception:observer",
+            RegionKind::ModelCall,
+            "op:daemon:perception:observer",
+            perc_caps,
+            observer_budget,
+            &ctx,
+        )?;
+        let (observer_task_id, observer_obligation_id) = if manifest
+            .semantic_observer
+            .as_ref()
+            .is_some_and(crate::observer_manifest::ObserverSiteConfig::has_any_remote_camera)
+        {
+            let (task_id, ob_id) = register_task_and_obligation(
+                &observer_cx,
+                &observer_cx,
+                &mut tree,
+                "task:perception:observer",
+                "ob:perception:observer-drain",
+                "op:daemon:perception:observer",
+                "abort in-flight semantic observer sockets, flush budget and audit state, and close cleanly",
+                now,
+            )?;
+            (Some(task_id), Some(ob_id))
+        } else {
+            (None, None)
+        };
         let (perception_task_id, perception_obligation_id) = register_task_and_obligation(
             &perception_model_cx,
             &perception_event_cx,
@@ -283,6 +316,9 @@ impl DaemonRegionTree {
             perception_assoc_cx,
             perception_task_id: Some(perception_task_id),
             perception_obligation_id: Some(perception_obligation_id),
+            observer_cx,
+            observer_task_id,
+            observer_obligation_id,
             control_plane_cx,
             control_task_id: Some(control_task_id),
             control_obligation_id: Some(control_obligation_id),
@@ -495,6 +531,12 @@ impl DaemonRegionTree {
         &self.storage_ledger_cx
     }
 
+    /// Returns the canonical `ModelCall` region ID owning optional semantic observer workers.
+    #[must_use]
+    pub fn observer_region_id(&self) -> &RegionId {
+        self.observer_cx.region()
+    }
+
     /// Returns the active region ID for `sensor_id`, if currently active.
     #[must_use]
     pub fn sensor_region_id(&self, sensor_id: &SensorId) -> Option<&RegionId> {
@@ -561,6 +603,16 @@ impl DaemonRegionTree {
             None,
             TaskOutcome::Success,
             None,
+            ObligationTerminal::Completed,
+            now,
+        )?;
+        close_scoped_child(
+            &mut self.perception_event_cx,
+            &mut self.observer_cx,
+            &mut self.tree,
+            self.observer_task_id.take(),
+            TaskOutcome::Cancelled,
+            self.observer_obligation_id.take(),
             ObligationTerminal::Completed,
             now,
         )?;

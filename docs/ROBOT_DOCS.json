@@ -2152,6 +2152,11 @@
       "id": "ERR-OBSERVER-BIOMETRIC-001"
     },
     {
+      "description": "Semantic observer session, daily, monthly, per-camera, or high-loss-reserve monetary budget (or site egress shaper quota) is exhausted; observation is downgraded or clamped to `LocalOnly` with zero off-LAN frames",
+      "guidance": "Wait for the budget window rollover or adjust configured caps (cap increases require daemon restart); never escalate tier automatically.",
+      "id": "ERR-OBSERVER-BUDGET-EXCEEDED-001"
+    },
+    {
       "description": "Semantic observer endpoint or driver refused an unsupported request shape, modality, model option, or FastAPI HTTP `400` capability mismatch (for example images sent to text-only `span-02` or live probe on an unsupported driver)",
       "guidance": "Run `fss observer probe` and align `QuestionContract` / `ProviderCapabilities` to the concrete model (`0` automatic retries unchanged).",
       "id": "ERR-OBSERVER-CAPABILITY-001"

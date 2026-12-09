@@ -901,6 +901,17 @@ impl<S: Read + Write, C: Span03WireCodec> RespanSpan03Session<S, C> {
         self.pending_frames.back()
     }
 
+    /// Clones the underlying TCP socket handle, if backed by TCP and still open, so a
+    /// supervisor mask-epoch barrier can invoke `TcpStream::shutdown(Shutdown::Both)` to
+    /// unblock in-flight I/O during immediate privacy teardown.
+    #[must_use]
+    pub fn clone_abort_socket(&self) -> Option<TcpStream> {
+        if self.closed || self.fatal || self.ws.is_none() {
+            return None;
+        }
+        self.timeout_socket.as_ref().and_then(|s| s.try_clone().ok())
+    }
+
     fn require_open(&self) -> Result<(), ObserverTransportError> {
         if self.closed {
             return Err(ObserverTransportError::Io {

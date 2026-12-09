@@ -116,6 +116,8 @@ impl DaemonSupervisor {
             if let Some(health) = &mut slot.health {
                 health.reset();
             }
+            self.observer_manager
+                .on_coverage_gap_or_hold(sid.as_str(), now.0);
             self.perception.invalidate_sensor(&slot.entry)?;
             slot.active_gaps = slot.active_gaps.saturating_add(1);
             let zone = slot.entry.primary_zone.clone();

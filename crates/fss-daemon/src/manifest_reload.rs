@@ -122,6 +122,13 @@ pub(super) fn restart_required_field(
         }
     }
 
+    if let Some(field) = crate::observer_manifest::restart_required_observer_field(
+        current.semantic_observer.as_ref(),
+        candidate.semantic_observer.as_ref(),
+    ) {
+        return Some(field);
+    }
+
     // Allowlist the fields with an implemented hot owner. Future manifest fields fail closed
     // until their activation semantics are deliberately added here and in the supervisor.
     let mut permitted = current.clone();
@@ -130,6 +137,7 @@ pub(super) fn restart_required_field(
     permitted.detector_calibration = candidate.detector_calibration.clone();
     permitted.topology = candidate.topology.clone();
     permitted.alert_rules = candidate.alert_rules.clone();
+    permitted.semantic_observer = candidate.semantic_observer.clone();
     permitted.cameras.clear();
     for camera in &candidate.cameras {
         let Some(previous) = current_cameras.get(&camera.sensor_id) else {

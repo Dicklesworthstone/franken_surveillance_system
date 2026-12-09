@@ -24,6 +24,21 @@ impl DaemonSupervisor {
         forced_probe: bool,
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         if frames.is_empty() {
+            if self.observer_manager.has_background_worker() {
+                let sensors: Vec<SensorId> = self.sensors.keys().cloned().collect();
+                let budget = PackReadBudget::new(MAX_PRIVACY_READ_BYTES);
+                match self.storage.resolve_privacy_bindings(
+                    &sensors,
+                    &budget,
+                    self.regions.storage_pack_cx(),
+                    self.regions.region_tree(),
+                ) {
+                    Ok(bindings) => self
+                        .observer_manager
+                        .on_privacy_bindings_resolved(&bindings, self.last_now_ns),
+                    Err(_) => self.notify_observer_privacy_refusal(&sensors),
+                }
+            }
             return Ok(None);
         }
         let sensors: Vec<_> = self.sensors.keys().cloned().collect();
@@ -35,6 +50,8 @@ impl DaemonSupervisor {
                 self.regions.storage_pack_cx(),
                 self.regions.region_tree(),
             )?;
+            self.observer_manager
+                .on_privacy_bindings_resolved(&bindings, self.last_now_ns);
             self.perception.synchronize_privacy(&bindings)?;
             // A mask may have changed since a health-cleared frame entered the ring.
             // Recheck its interpretation against this very inference snapshot, also for
@@ -187,6 +204,11 @@ impl DaemonSupervisor {
         self.finish_perception_attempt(result)
     }
 
+    fn notify_observer_privacy_refusal(&mut self, sensors: &[SensorId]) {
+        self.observer_manager
+            .on_privacy_refusal(sensors, self.last_now_ns);
+    }
+
     fn finish_perception_attempt(
         &mut self,
         result: Result<Option<PerceptionTickOutcome>, DaemonError>,
@@ -203,6 +225,8 @@ impl DaemonSupervisor {
             Err(error) => {
                 // No later event may reuse observations whose proof custody or publication
                 // failed, including non-privacy I/O and cancellation errors.
+                let sensor_ids: Vec<SensorId> = self.sensors.keys().cloned().collect();
+                self.notify_observer_privacy_refusal(&sensor_ids);
                 self.perception.invalidate_privacy()?;
                 Err(error)
             }
@@ -213,6 +237,8 @@ impl DaemonSupervisor {
     fn refuse_event_history_perception(&mut self) -> Result<(), DaemonError> {
         // Unpublished successors cannot seed another continuation. Source custody and
         // native transport ownership are independent of this bounded cognition refusal.
+        let sensor_ids: Vec<SensorId> = self.sensors.keys().cloned().collect();
+        self.notify_observer_privacy_refusal(&sensor_ids);
         self.perception.invalidate_privacy()?;
         let sensors: Vec<_> = self
             .sensors
@@ -251,6 +277,8 @@ impl DaemonSupervisor {
     }
 
     fn refuse_privacy_perception(&mut self, error: &PrivacyMaskError) -> Result<(), DaemonError> {
+        let sensor_ids: Vec<SensorId> = self.sensors.keys().cloned().collect();
+        self.notify_observer_privacy_refusal(&sensor_ids);
         self.perception.invalidate_privacy()?;
         let error_id = error.stable_id();
         // Reassert analytic coverage on every refused epoch: a healthy unmasked camera

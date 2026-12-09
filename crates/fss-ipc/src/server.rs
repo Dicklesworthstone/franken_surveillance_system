@@ -177,6 +177,38 @@ pub trait DaemonIpcHandler: Send + Sync + 'static {
         )
     }
 
+    /// Returns live semantic observer telemetry and optional bounded egress audit rows;
+    /// unsupported handlers fail closed.
+    fn query_observer_status(
+        &self,
+        ctx: &RequestContext,
+        _include_audit: bool,
+        _since_unix_ns: Option<i128>,
+    ) -> IpcResponse {
+        crate::server_conn::make_refused(
+            ctx.request_id,
+            crate::ERR_IPC_CAPABILITY_DENIED_001,
+            "semantic observer status is unavailable",
+            false,
+        )
+    }
+
+    /// Tears down and resets one sensor's semantic observer session, advancing mask and memory
+    /// epochs; unsupported handlers fail closed.
+    fn reset_observer_session(
+        &self,
+        ctx: &RequestContext,
+        _sensor_id: &str,
+        _reason: &str,
+    ) -> IpcResponse {
+        crate::server_conn::make_refused(
+            ctx.request_id,
+            crate::ERR_IPC_CAPABILITY_DENIED_001,
+            "semantic observer session reset is unavailable",
+            false,
+        )
+    }
+
     /// Returns the last camera assessment or a refusal when unavailable.
     fn query_camera_health(&self, ctx: &RequestContext, _camera_id: &str) -> IpcResponse {
         crate::server_conn::make_refused(

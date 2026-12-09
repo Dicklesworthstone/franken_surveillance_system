@@ -13,7 +13,6 @@
 //! - Cameras reference opaque `secret_id` handles stored in `fss-vault` instead.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -246,6 +245,8 @@ pub struct SiteManifest {
     pub topology: SiteTopologyManifest,
     /// Optional operator-approved standing bounded live alert rules (`RC-06`).
     pub alert_rules: Vec<StandingAlertRule>,
+    /// Optional streaming semantic observer providers, monetary budget caps, and watch contracts.
+    pub semantic_observer: Option<crate::observer_manifest::ObserverSiteConfig>,
 }
 
 impl SiteManifest {
@@ -253,32 +254,27 @@ impl SiteManifest {
     /// bounded by [`MAX_SITE_MANIFEST_BYTES`].
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, DaemonError> {
         let path = path.as_ref();
-        let meta =
-            fs::symlink_metadata(path).map_err(|err| DaemonError::io("stat_site_manifest", err))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(DaemonError::InvalidManifest {
-                detail: "site manifest must be a regular non-symlink file".to_owned(),
-            });
-        }
-        if meta.len() > MAX_SITE_MANIFEST_BYTES {
-            return Err(DaemonError::InvalidManifest {
-                detail: format!(
-                    "site manifest size {} exceeds bound {MAX_SITE_MANIFEST_BYTES}",
-                    meta.len()
-                ),
-            });
-        }
-        let file = File::open(path).map_err(|err| DaemonError::io("open_site_manifest", err))?;
+        let file = crate::standing_alerts::open_regular_nofollow(path)
+            .map_err(|err| DaemonError::io("open_site_manifest", err))?;
         let opened_meta = file
             .metadata()
             .map_err(|err| DaemonError::io("stat_site_manifest", err))?;
-        if !opened_meta.file_type().is_file() {
+        if opened_meta.file_type().is_symlink() || !opened_meta.is_file() {
             return Err(DaemonError::InvalidManifest {
                 detail: "site manifest must be a regular non-symlink file".to_owned(),
             });
         }
+        if opened_meta.len() > MAX_SITE_MANIFEST_BYTES {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "site manifest size {} exceeds bound {MAX_SITE_MANIFEST_BYTES}",
+                    opened_meta.len()
+                ),
+            });
+        }
         let mut bytes = Vec::new();
-        file.take(MAX_SITE_MANIFEST_BYTES.saturating_add(1))
+        (&file)
+            .take(MAX_SITE_MANIFEST_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|err| DaemonError::io("read_site_manifest", err))?;
         if (bytes.len() as u64) > MAX_SITE_MANIFEST_BYTES {
@@ -289,7 +285,19 @@ impl SiteManifest {
         let text = String::from_utf8(bytes).map_err(|_| DaemonError::InvalidManifest {
             detail: "site manifest must be valid UTF-8".to_owned(),
         })?;
-        Self::parse_json(&text)
+        let manifest = Self::parse_json(&text)?;
+        if manifest
+            .semantic_observer
+            .as_ref()
+            .is_some_and(crate::observer_manifest::ObserverSiteConfig::has_any_remote_camera)
+        {
+            crate::observer_manifest::check_manifest_metadata(&opened_meta)?;
+            let post_read_meta = file
+                .metadata()
+                .map_err(|err| DaemonError::io("stat_site_manifest", err))?;
+            crate::observer_manifest::check_manifest_metadata(&post_read_meta)?;
+        }
+        Ok(manifest)
     }
 
     /// Parses and validates a [`SiteManifest`] from raw JSON text without Serde.
@@ -426,6 +434,9 @@ impl SiteManifest {
             }
         };
 
+        let semantic_observer =
+            crate::observer_manifest::parse_observer_site_config_from_object(root)?;
+
         let manifest = Self {
             site_id,
             deployment_root,
@@ -443,6 +454,7 @@ impl SiteManifest {
             cameras,
             topology,
             alert_rules,
+            semantic_observer,
         };
         manifest.validate()?;
         Ok(manifest)
@@ -588,6 +600,9 @@ impl SiteManifest {
         if let Some(calibration) = &self.detector_calibration {
             calibration.validate_manifest(self)?;
         }
+        if let Some(observer) = &self.semantic_observer {
+            observer.validate()?;
+        }
         Ok(())
     }
 
@@ -657,6 +672,10 @@ impl SiteManifest {
         if let Some(calibration) = &self.detector_calibration {
             enc.text("detector_calibration");
             enc.digest(calibration.digest());
+        }
+        if let Some(observer) = &self.semantic_observer {
+            enc.text("semantic_observer");
+            observer.encode_canonical(&mut enc);
         }
         ContentDigest::sha256(&enc.finish())
     }
@@ -1001,6 +1020,254 @@ mod unified_manifest_tests {
             SiteManifest::parse_json(with_secret),
             Err(DaemonError::SecretInManifest { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_observer_preserves_calibration_basis_and_gates_reload_widening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mask_digest = ContentDigest::sha256(b"observer-extra-mask-1").to_text();
+        let observer_fields = format!(
+            r#",
+            "semantic_observers": [{{
+                "provider_id": "obs:primary-cloud",
+                "driver_id": "respan.span03.ws.v1",
+                "endpoint": "wss://observer.example.internal/v1/stream",
+                "model": "gemini-2.5-flash-001",
+                "tier": "external_cloud_api",
+                "secret_ref": "secret:observer:primary",
+                "allow_provider_logging": false
+            }}],
+            "observer_budget": {{
+                "session_cap_micro_usd": 500000,
+                "daily_cap_micro_usd": 2000000,
+                "monthly_cap_micro_usd": 10000000,
+                "max_egress_kbps": 1500
+            }},
+            "watch_contracts": [{{
+                "contract_id": "watch:front-door",
+                "sensor_id": "sensor:front-door",
+                "mode": "motion_triggered_burst",
+                "provider_chain": ["obs:primary-cloud"],
+                "extra_mask_digests": ["{mask_digest}"]
+            }}]"#
+        );
+        let null_fields = r#",
+            "semantic_observers": null,
+            "observer_budget": null,
+            "watch_contracts": null"#;
+
+        let make_v1 = |extra: &str| {
+            format!(
+                r#"{{
+                    "schema": "fss.site_manifest.v1",
+                    "site_id": "site:home-main",
+                    "deployment_root": "/var/lib/fss/home",
+                    "cameras": [{{
+                        "sensor_id": "sensor:front-door",
+                        "adapter": "synthetic",
+                        "endpoint": "synthetic://front-door",
+                        "zone_id": "entry",
+                        "dimensions": [32, 32],
+                        "failure_domains": ["power:front-door"]
+                    }}]{extra}
+                }}"#
+            )
+        };
+        let make_v2 = |extra: &str| {
+            format!(
+                r#"{{
+                    "schema": "fss.site_manifest.v2",
+                    "site_id": "site:home-main",
+                    "generation": 1,
+                    "network_route": "lan",
+                    "deployment_root": "/var/lib/fss/home",
+                    "sources": [{{
+                        "source_id": "source:front-door",
+                        "generation": 1,
+                        "kind": "rtsp",
+                        "peer": "192.168.1.50:554",
+                        "authority": "192.168.1.50:554",
+                        "presentation": "/h264Preview_01_main",
+                        "control_root": "/h264Preview_01_main",
+                        "stream_role": "main",
+                        "authentication": null,
+                        "retention_class": "ordinary",
+                        "rights_verdict_ref": "fldt:rights:home-owner",
+                        "zones": [],
+                        "payment_masks": [],
+                        "max_connections": 1,
+                        "owner_authorized": true,
+                        "plaintext": true,
+                        "retain_originals": true
+                    }}]{extra}
+                }}"#
+            )
+        };
+
+        let v1_base = SiteManifest::parse_json(&make_v1(""))?;
+        let v1_null = SiteManifest::parse_json(&make_v1(null_fields))?;
+        let v1_obs = SiteManifest::parse_json(&make_v1(&observer_fields))?;
+        assert!(v1_base.semantic_observer.is_none());
+        assert!(v1_null.semantic_observer.is_none());
+        assert!(v1_obs.semantic_observer.is_some());
+        assert_eq!(v1_base.digest(), v1_null.digest());
+        assert_eq!(
+            v1_base.calibration_basis_digest(),
+            v1_null.calibration_basis_digest()
+        );
+        assert_eq!(
+            v1_base.calibration_basis_digest(),
+            v1_obs.calibration_basis_digest()
+        );
+        assert_ne!(v1_base.digest(), v1_obs.digest());
+
+        let v2_base = SiteManifest::parse_json(&make_v2(""))?;
+        let v2_null = SiteManifest::parse_json(&make_v2(null_fields))?;
+        let v2_obs = SiteManifest::parse_json(&make_v2(&observer_fields))?;
+        assert!(v2_base.semantic_observer.is_none());
+        assert!(v2_null.semantic_observer.is_none());
+        assert!(v2_obs.semantic_observer.is_some());
+        assert_eq!(v2_base.digest(), v2_null.digest());
+        assert_eq!(
+            v2_base.calibration_basis_digest(),
+            v2_null.calibration_basis_digest()
+        );
+        assert_eq!(
+            v2_base.calibration_basis_digest(),
+            v2_obs.calibration_basis_digest()
+        );
+        assert_ne!(v2_base.digest(), v2_obs.digest());
+
+        let mut revoked = v1_obs.clone();
+        revoked
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .watch_contracts[0]
+            .revoked = true;
+        assert_eq!(
+            crate::manifest_reload::restart_required_field(&v1_obs, &revoked),
+            None
+        );
+
+        let mut lower_cap = v1_obs.clone();
+        lower_cap
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .budget
+            .daily_cap_micro_usd = 1_000_000;
+        assert_eq!(
+            crate::manifest_reload::restart_required_field(&v1_obs, &lower_cap),
+            None
+        );
+
+        let mut changed_endpoint = v1_obs.clone();
+        changed_endpoint
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .providers[0]
+            .endpoint = "wss://other.example.internal/v1/stream".to_owned();
+        assert!(
+            crate::manifest_reload::restart_required_field(&v1_obs, &changed_endpoint).is_some()
+        );
+
+        let mut enabled_logging = v1_obs.clone();
+        enabled_logging
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .providers[0]
+            .allow_provider_logging = true;
+        assert!(
+            crate::manifest_reload::restart_required_field(&v1_obs, &enabled_logging).is_some()
+        );
+
+        let mut raised_cap = v1_obs.clone();
+        raised_cap
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .budget
+            .daily_cap_micro_usd = 3_000_000;
+        assert!(crate::manifest_reload::restart_required_field(&v1_obs, &raised_cap).is_some());
+
+        let mut removed_mask = v1_obs.clone();
+        removed_mask
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .watch_contracts[0]
+            .extra_mask_digests
+            .clear();
+        assert!(crate::manifest_reload::restart_required_field(&v1_obs, &removed_mask).is_some());
+
+        let mut high_loss_on = v1_obs.clone();
+        high_loss_on
+            .semantic_observer
+            .as_mut()
+            .ok_or("missing observer config")?
+            .watch_contracts[0]
+            .high_loss = true;
+        assert_eq!(
+            crate::manifest_reload::restart_required_field(&v1_obs, &high_loss_on),
+            Some("watch_contracts.high_loss")
+        );
+        assert_eq!(
+            crate::manifest_reload::restart_required_field(&high_loss_on, &v1_obs),
+            Some("watch_contracts.high_loss")
+        );
+
+        let respan_valid = observer_fields.replace(
+            r#""allow_provider_logging": false"#,
+            r#""allow_provider_logging": false, "is_respan_gateway": true"#,
+        );
+        assert!(SiteManifest::parse_json(&make_v1(&respan_valid)).is_ok());
+        let respan_lan = respan_valid.replace(
+            r#""tier": "external_cloud_api""#,
+            r#""tier": "owner_hosted_lan_sidecar""#,
+        );
+        assert!(SiteManifest::parse_json(&make_v1(&respan_lan)).is_err());
+        let respan_https = respan_valid.replace(
+            "wss://observer.example.internal/v1/stream",
+            "https://observer.example.internal/v1/systemone",
+        );
+        assert!(SiteManifest::parse_json(&make_v1(&respan_https)).is_ok());
+        let respan_http = respan_valid.replace(
+            "wss://observer.example.internal/v1/stream",
+            "http://observer.example.internal/v1/systemone",
+        );
+        assert!(SiteManifest::parse_json(&make_v1(&respan_http)).is_err());
+        let respan_ws = respan_valid.replace(
+            "wss://observer.example.internal/v1/stream",
+            "ws://observer.example.internal/v1/stream",
+        );
+        assert!(SiteManifest::parse_json(&make_v1(&respan_ws)).is_err());
+        let bad_secret_ref =
+            observer_fields.replace("secret:observer:primary", "vault:observer:primary");
+        assert!(SiteManifest::parse_json(&make_v1(&bad_secret_ref)).is_err());
+
+        let mut local_with_cloud_fallback = v1_obs
+            .semantic_observer
+            .clone()
+            .ok_or("missing observer config")?;
+        let mut local_provider = local_with_cloud_fallback.providers[0].clone();
+        local_provider.provider_id = "obs:local-fmpk".to_owned();
+        local_provider.endpoint = "local://fmpk".to_owned();
+        local_provider.tier = fss_core::semantic_observer::ObserverExecutionTier::LocalPureRustFmpk;
+        local_provider.secret_ref = None;
+        local_provider.is_respan_gateway = false;
+        local_with_cloud_fallback
+            .providers
+            .insert(0, local_provider);
+        local_with_cloud_fallback.watch_contracts[0].provider_chain =
+            vec!["obs:local-fmpk".to_owned(), "obs:primary-cloud".to_owned()];
+        local_with_cloud_fallback.watch_contracts[0].allow_tier_escalation_to_cloud = false;
+        assert!(!local_with_cloud_fallback.has_any_remote_camera());
+        local_with_cloud_fallback.watch_contracts[0].allow_tier_escalation_to_cloud = true;
+        assert!(local_with_cloud_fallback.has_any_remote_camera());
         Ok(())
     }
 }
