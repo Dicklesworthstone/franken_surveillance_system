@@ -11,6 +11,9 @@
 //! [`AlertPolicyBasis::OperatorStandingSingleSensorRule`] receive alerts with mandatory
 //! `"corroboration":"none_single_sensor"` metadata and the `[UNCORROBORATED · 1 camera] ` prefix;
 //! their canonical event state is never upgraded to `Corroborated`.
+//! Newly committed live events enter through
+//! [`StandingAlertEngine::evaluate_retained_and_enqueue`], which replays their retained fusion
+//! proof before considering any standing rule. Event labels alone do not establish independence.
 //!
 //! # At-Most-Once Effect Invariant
 //! Every dispatched intent binds a deterministic `OperationId` and `IdempotencyKey` committed to
@@ -30,6 +33,7 @@ use fss_core::{
     RootAuthoritySpec, TimestampNs, validate_id,
 };
 use fss_reference::DurableEffectJournal;
+use fss_reference::ingest::live_corroborate::{LiveDecisionArtifacts, verify_live_explanation};
 use fss_reference::notify::escalation::{
     NotificationChannelTarget, compute_notification_request_digest, dispatch_prepared_notification,
     prepare_notification_effect,
@@ -185,13 +189,16 @@ impl AlertPolicyBasis {
         }
     }
 
-    /// Canonical wire `"corroboration"` field value inspecting verified supporting failure domains.
+    /// Canonical wire `"corroboration"` field value inspecting verified supporting cluster IDs.
+    ///
+    /// The caller must first verify that each supporting `failure_domain` is the normalized
+    /// identity of a complete independent cluster. Arbitrary domain labels are not that proof.
     #[must_use]
     pub fn corroboration_label_for_event(self, event: &EventHypothesis) -> &'static str {
         if matches!(
             event.state,
             EventState::Corroborated | EventState::Adjudicated
-        ) && has_two_independent_supporting_domains(event)
+        ) && has_two_normalized_supporting_clusters(event)
         {
             "multi_sensor"
         } else if self == Self::OperatorStandingSingleSensorRule {
@@ -202,7 +209,10 @@ impl AlertPolicyBasis {
     }
 }
 
-fn has_two_independent_supporting_domains(event: &EventHypothesis) -> bool {
+// Compatibility projection for callers that already verified the full fusion inputs. A scalar
+// EventEvidence domain is a normalized cluster identity, not a list of sensor/model/provider
+// dependencies. The daemon's live admission path must use verified_retained_support instead.
+fn has_two_normalized_supporting_clusters(event: &EventHypothesis) -> bool {
     let mut domains = BTreeSet::new();
     for ev in &event.evidence {
         if ev.supports && ev.relation.as_str() == "supports" && !ev.failure_domain.is_empty() {
@@ -219,6 +229,40 @@ fn is_valid_non_zero_sha256(digest: ContentDigest) -> bool {
     digest.algorithm() == DigestAlgorithm::Sha256
         && digest.bytes() != [0_u8; 32]
         && !digest.is_laboratory()
+}
+
+fn verified_retained_support(
+    event: &EventHypothesis,
+    event_root: ContentDigest,
+    event_revision_digest: ContentDigest,
+    retained_proof: Option<&LiveDecisionArtifacts>,
+) -> Result<bool, SuppressionReason> {
+    if !is_valid_non_zero_sha256(event_root)
+        || !is_valid_non_zero_sha256(event_revision_digest)
+        || event.verify().is_err()
+        || event_revision_digest != event.revision_digest()
+    {
+        return Err(SuppressionReason::InvalidRetainedEvidence);
+    }
+    let proof = retained_proof.ok_or(SuppressionReason::InvalidRetainedEvidence)?;
+    // This verifies the exact event revision, support-edge identities and source capsules,
+    // complete topology domains, clocks, calibration tables, and replayed fusion outcome.
+    let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())
+        .map_err(|_| SuppressionReason::InvalidRetainedEvidence)?;
+    let [left, right] = verified.fusion_query.evidence.as_slice() else {
+        return Err(SuppressionReason::InvalidRetainedEvidence);
+    };
+    let [left_source, right_source] = verified.observations.as_slice() else {
+        return Err(SuppressionReason::InvalidRetainedEvidence);
+    };
+    // Check the full domain sets, including transitive topology cluster identities, rather
+    // than counting distinct strings on event edges. A reused source cannot corroborate itself.
+    Ok(verified.fusion_outcome.supporting_clusters >= 2
+        && verified.fusion_outcome.supporting_clusters
+            >= verified.fusion_query.policy.min_independent_support
+        && left.sensor != right.sensor
+        && left_source.source_capsule_digest != right_source.source_capsule_digest
+        && left.failure_domains.is_disjoint(&right.failure_domains))
 }
 
 /// Operator-signed standing bounded alert rule stored in `site.json` (`alert_rules`).
@@ -719,6 +763,8 @@ pub enum SuppressionReason {
     Revoked,
     /// Rule `approval_digest` does not match its exact canonical commitment.
     ApprovalMismatch,
+    /// Live event lacks an intact retained fusion proof bound to its exact committed revision.
+    InvalidRetainedEvidence,
     /// Event is not `Corroborated` and rule requires `CorroboratedTwoSensor`.
     RequiresCorroboration,
     /// Event lifecycle state is terminal/rejected/indeterminate/resolved.
@@ -1064,8 +1110,48 @@ impl StandingAlertEngine {
         self.pending_intents.drain(..).collect()
     }
 
-    /// Evaluates one committed canonical event against all configured standing rules, enqueueing
-    /// admitted intents into the bounded pending queue without evicting unsent intents.
+    /// Evaluates a newly committed live event only after replaying its retained fusion proof.
+    ///
+    /// The caller supplies the authority root returned by the successful storage commit. The
+    /// revision digest must exactly match `event`, and the proof must bind its complete support
+    /// identities and failure domains. Missing, substituted, or invalid evidence fails closed
+    /// for every rule, including opt-in single-sensor rules, without consuming admission state.
+    /// Historical proof replay does not establish current custody or permission to dispatch.
+    pub fn evaluate_retained_and_enqueue(
+        &mut self,
+        event: &EventHypothesis,
+        event_root: ContentDigest,
+        event_revision_digest: ContentDigest,
+        retained_proof: Option<&LiveDecisionArtifacts>,
+        now_ns: i128,
+    ) -> Vec<StandingAlertDecision> {
+        match verified_retained_support(event, event_root, event_revision_digest, retained_proof) {
+            Ok(two_domains) => self.enqueue_verified_support(
+                event,
+                event_root,
+                event_revision_digest,
+                now_ns,
+                two_domains,
+            ),
+            Err(reason) => {
+                let mut decisions = Vec::with_capacity(self.rules.len());
+                for rule in &self.rules {
+                    self.total_suppressed = self.total_suppressed.saturating_add(1);
+                    decisions.push(StandingAlertDecision::Suppressed {
+                        rule_id: rule.rule_id.clone(),
+                        reason,
+                    });
+                }
+                decisions
+            }
+        }
+    }
+
+    /// Evaluates an already verified canonical event against all configured standing rules.
+    ///
+    /// Compatibility API: callers must verify the complete evidence closure and establish that
+    /// supporting `failure_domain` values are normalized independent cluster IDs before calling.
+    /// New live daemon events must use [`Self::evaluate_retained_and_enqueue`].
     ///
     /// When `pending_intents.len() >= MAX_PENDING_STANDING_ALERTS`, new matches are rejected with
     /// [`SuppressionReason::QueueFull`] without mutating token buckets, cooldowns, or dedup sets.
@@ -1076,7 +1162,23 @@ impl StandingAlertEngine {
         event_revision_digest: ContentDigest,
         now_ns: i128,
     ) -> Vec<StandingAlertDecision> {
-        let two_domains = has_two_independent_supporting_domains(event);
+        self.enqueue_verified_support(
+            event,
+            event_root,
+            event_revision_digest,
+            now_ns,
+            has_two_normalized_supporting_clusters(event),
+        )
+    }
+
+    fn enqueue_verified_support(
+        &mut self,
+        event: &EventHypothesis,
+        event_root: ContentDigest,
+        event_revision_digest: ContentDigest,
+        now_ns: i128,
+        two_domains: bool,
+    ) -> Vec<StandingAlertDecision> {
         let mut decisions = Vec::with_capacity(self.rules.len());
         let rules_snapshot = self.rules.clone();
         for rule in &rules_snapshot {
@@ -1158,7 +1260,11 @@ impl StandingAlertEngine {
         decisions
     }
 
-    /// Evaluates one committed canonical event against every standing rule.
+    /// Evaluates one already verified canonical event against every standing rule.
+    ///
+    /// As with [`Self::evaluate_and_enqueue`], the caller must verify the full evidence closure
+    /// and normalized independent cluster IDs. This low-level compatibility API does not replay
+    /// proof; live daemon admission must use [`Self::evaluate_retained_and_enqueue`].
     pub fn evaluate(
         &mut self,
         event: &EventHypothesis,
@@ -1166,7 +1272,7 @@ impl StandingAlertEngine {
         event_revision_digest: ContentDigest,
         now_ns: i128,
     ) -> Vec<StandingAlertDecision> {
-        let two_domains = has_two_independent_supporting_domains(event);
+        let two_domains = has_two_normalized_supporting_clusters(event);
         let mut decisions = Vec::with_capacity(self.rules.len());
         let rules_snapshot = self.rules.clone();
         for rule in &rules_snapshot {

@@ -7,6 +7,12 @@ use fss_core::{
     CaptureInterval, DecisionPath, EventEvidence, EvidenceClass, EvidenceEdgeRelation,
     ProbabilityInterval,
 };
+use fss_fusion::ScoreCalibration;
+use fss_reference::ingest::live_corroborate::{
+    BoundedCaptureInterval, CameraTopologyEntry, ClockBasis, LiveCorroborationConfig,
+    LiveCorroborationDecision, LiveCorroborationEngine, LiveObservation, SharedZoneOverlap,
+    SiteTopologyRegistry,
+};
 
 use super::*;
 
@@ -95,6 +101,348 @@ fn sample_event_with_zones_and_domains(
         model_receipts: Vec::new(),
         decision_path,
     })
+}
+
+fn retained_alert_decision(
+    domain_sets: &[&[&str]],
+    source_tag: &str,
+    reuse_source: bool,
+) -> Result<LiveCorroborationDecision, Box<dyn std::error::Error>> {
+    let mut topology = SiteTopologyRegistry::new("site:standing-proof");
+    for (index, domains) in domain_sets.iter().enumerate() {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: format!("sensor:alert-{index}"),
+            failure_domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+            homography: None,
+            zones: BTreeSet::from(["zone:front".to_owned()]),
+        });
+    }
+    topology.add_shared_zone(SharedZoneOverlap {
+        zone_id: "zone:front".to_owned(),
+        cameras: BTreeSet::from(["sensor:alert-0".to_owned(), "sensor:alert-1".to_owned()]),
+        max_separation_ns: 1_000,
+    });
+    let mut config = LiveCorroborationConfig::default_config()?;
+    config.fusion = config.fusion.with_calibration(
+        "person",
+        ScoreCalibration::from_counts("cal:standing-proof", &[0, 500_000], &[(1, 999), (999, 1)])?,
+    );
+    let mut engine = LiveCorroborationEngine::new(topology, config)?;
+    let observation = |index| -> Result<LiveObservation, Box<dyn std::error::Error>> {
+        let source_index = if reuse_source { 0 } else { index };
+        Ok(LiveObservation {
+            sensor_id: format!("sensor:alert-{index}"),
+            stream_id: "stream:main".to_owned(),
+            zone_id: "zone:front".to_owned(),
+            track_id: 1,
+            foot_px: None,
+            class_label: "person".to_owned(),
+            score_ppm: 950_000,
+            bounded_capture: BoundedCaptureInterval::new(100, 110, ClockBasis::AuthenticatedNtp)?,
+            source_capsule_digest: ContentDigest::sha256(
+                format!("source:{source_tag}:{source_index}").as_bytes(),
+            ),
+            model_receipt_digest: ContentDigest::sha256(
+                format!("model:{source_tag}:{index}").as_bytes(),
+            ),
+            cascade_receipt_digest: ContentDigest::sha256(
+                format!("cascade:{source_tag}:{index}").as_bytes(),
+            ),
+        })
+    };
+    assert!(engine.ingest_observation(observation(0)?)?.is_empty());
+    let decisions = engine.ingest_observation(observation(1)?)?;
+    let [decision] = decisions.as_slice() else {
+        return Err("expected one retained live alert decision".into());
+    };
+    Ok(decision.clone())
+}
+
+fn assert_retained_suppression(decisions: &[StandingAlertDecision], expected: SuppressionReason) {
+    assert!(matches!(
+        decisions,
+        [StandingAlertDecision::Suppressed { reason, .. }] if *reason == expected
+    ));
+}
+
+#[test]
+fn retained_alert_replays_independent_proof_before_enqueuing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let decision = retained_alert_decision(&[&["power:a"], &["power:b"]], "independent", false)?;
+    let event = decision.outcome.event().ok_or("event missing")?;
+    let proof = decision.retained_proof().ok_or("proof missing")?;
+    let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
+    assert_eq!(verified.fusion_outcome.supporting_clusters, 2);
+    assert_eq!(event.state, EventState::Corroborated);
+    let mut engine = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    let root = ContentDigest::sha256(b"committed-alert-authority");
+    let decisions = engine.evaluate_retained_and_enqueue(
+        event,
+        root,
+        event.revision_digest(),
+        Some(proof),
+        1_000,
+    );
+    let [StandingAlertDecision::Dispatch(intent)] = decisions.as_slice() else {
+        return Err("independent retained proof did not admit an alert".into());
+    };
+    assert_eq!(intent.corroboration, "multi_sensor");
+    assert_eq!(intent.event_revision_digest, event.revision_digest());
+    assert_eq!(engine.pending_count(), 1);
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            event,
+            root,
+            event.revision_digest(),
+            Some(proof),
+            1_000,
+        ),
+        SuppressionReason::AlreadyDispatched,
+    );
+    assert_eq!(engine.pending_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn retained_alert_missing_proof_cannot_fall_back_to_single_sensor_policy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let decision = retained_alert_decision(&[&["power:a"], &["power:b"]], "missing", false)?;
+    let event = decision.outcome.event().ok_or("event missing")?;
+    let root = ContentDigest::sha256(b"committed-alert-authority");
+    for basis in [
+        AlertPolicyBasis::CorroboratedTwoSensor,
+        AlertPolicyBasis::OperatorStandingSingleSensorRule,
+    ] {
+        let mut engine = StandingAlertEngine::new(vec![sample_rule(basis)?]);
+        assert_retained_suppression(
+            &engine.evaluate_retained_and_enqueue(event, root, event.revision_digest(), None, 1_000),
+            SuppressionReason::InvalidRetainedEvidence,
+        );
+        assert_eq!(engine.pending_count(), 0);
+        assert!(engine.runtime.is_empty());
+        assert!(engine.cooldowns.is_empty());
+        assert!(engine.dispatched_set.is_empty());
+        // The refused attempt did not spend the event identity or any rate/cooldown budget.
+        assert!(matches!(
+            engine
+                .evaluate_retained_and_enqueue(
+                    event,
+                    root,
+                    event.revision_digest(),
+                    decision.retained_proof(),
+                    1_000,
+                )
+                .as_slice(),
+            [StandingAlertDecision::Dispatch(_)]
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_alert_refuses_substituted_receipts_and_stale_revision_bindings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let decision = retained_alert_decision(&[&["power:a"], &["power:b"]], "original", false)?;
+    let other = retained_alert_decision(&[&["power:a"], &["power:b"]], "substitution", false)?;
+    let event = decision.outcome.event().ok_or("event missing")?;
+    let root = ContentDigest::sha256(b"committed-alert-authority");
+    let mut engine = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            event,
+            root,
+            event.revision_digest(),
+            other.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            event,
+            root,
+            ContentDigest::sha256(b"wrong-revision"),
+            decision.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    let mut later = event.clone();
+    later.revision += 1;
+    later.supersedes = Some(event.revision_digest());
+    later.verify()?;
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            &later,
+            root,
+            later.revision_digest(),
+            decision.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    let zero = ContentDigest::parse(&format!("sha256:{}", "0".repeat(64)))?;
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            event,
+            zero,
+            event.revision_digest(),
+            decision.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    assert_eq!(engine.total_admitted(), 0);
+    assert_eq!(engine.pending_count(), 0);
+    assert!(engine.runtime.is_empty());
+    assert!(engine.cooldowns.is_empty());
+    assert!(engine.dispatched_set.is_empty());
+    assert!(matches!(
+        engine
+            .evaluate_retained_and_enqueue(
+                event,
+                root,
+                event.revision_digest(),
+                decision.retained_proof(),
+                1_000,
+            )
+            .as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
+    Ok(())
+}
+
+#[test]
+fn retained_alert_holds_shared_model_provider_and_transitive_failure_domains()
+-> Result<(), Box<dyn std::error::Error>> {
+    let cases: &[&[&[&str]]] = &[
+        &[&["power:a", "model:shared"], &["power:b", "model:shared"]],
+        &[&["power:a", "provider:shared"], &["power:b", "provider:shared"]],
+        // The observed cameras have disjoint raw domains but an unobserved bridge camera
+        // joins their complete common-cause components in the retained topology.
+        &[&["power:a"], &["provider:b"], &["power:a", "provider:b"]],
+    ];
+    for domains in cases {
+        let decision = retained_alert_decision(domains, "shared", false)?;
+        let event = decision.outcome.event().ok_or("event missing")?;
+        let proof = decision.retained_proof().ok_or("proof missing")?;
+        let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
+        assert_eq!(verified.fusion_outcome.supporting_clusters, 1);
+        assert_eq!(event.state, EventState::Indeterminate);
+        for basis in [
+            AlertPolicyBasis::CorroboratedTwoSensor,
+            AlertPolicyBasis::OperatorStandingSingleSensorRule,
+        ] {
+            let mut engine = StandingAlertEngine::new(vec![sample_rule(basis)?]);
+            assert_retained_suppression(
+                &engine.evaluate_retained_and_enqueue(
+                    event,
+                    ContentDigest::sha256(b"root"),
+                    event.revision_digest(),
+                    Some(proof),
+                    1_000,
+                ),
+                SuppressionReason::TerminalOrRejectedState,
+            );
+            assert_eq!(engine.pending_count(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_alert_refuses_forged_cluster_labels_and_substituted_support_sources()
+-> Result<(), Box<dyn std::error::Error>> {
+    let shared = retained_alert_decision(
+        &[&["power:a", "model:shared"], &["power:b", "model:shared"]],
+        "forged",
+        false,
+    )?;
+    let mut forged = shared.outcome.event().ok_or("event missing")?.clone();
+    forged.state = EventState::Corroborated;
+    for (index, edge) in forged
+        .evidence
+        .iter_mut()
+        .filter(|edge| edge.counts_as_support())
+        .enumerate()
+    {
+        edge.failure_domain = format!("claimed-independent:{index}");
+    }
+    // This passes the legacy scalar-domain contract; only the retained proof reveals the lie.
+    forged.verify()?;
+    assert!(has_two_normalized_supporting_clusters(&forged));
+    let root = ContentDigest::sha256(b"committed-alert-authority");
+    let mut engine = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            &forged,
+            root,
+            forged.revision_digest(),
+            shared.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    let independent = retained_alert_decision(&[&["power:a"], &["power:b"]], "sources", false)?;
+    for replacement in 0..3 {
+        let mut event = independent.outcome.event().ok_or("event missing")?.clone();
+        let edge = event
+            .evidence
+            .iter_mut()
+            .find(|edge| edge.counts_as_support())
+            .ok_or("support missing")?;
+        let substituted = ContentDigest::sha256(b"unrelated-support");
+        match replacement {
+            0 => edge.digest = substituted,
+            1 => edge.capsule_digest = Some(substituted),
+            _ => edge.identity_digest = Some(substituted),
+        }
+        event.verify()?;
+        assert_retained_suppression(
+            &engine.evaluate_retained_and_enqueue(
+                &event,
+                root,
+                event.revision_digest(),
+                independent.retained_proof(),
+                1_000,
+            ),
+            SuppressionReason::InvalidRetainedEvidence,
+        );
+    }
+    assert_eq!(engine.pending_count(), 0);
+    assert_eq!(engine.total_admitted(), 0);
+    Ok(())
+}
+
+#[test]
+fn retained_alert_cannot_use_one_source_capsule_as_two_sensors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let decision = retained_alert_decision(&[&["power:a"], &["power:b"]], "same-source", true)?;
+    let event = decision.outcome.event().ok_or("event missing")?;
+    let proof = decision.retained_proof().ok_or("proof missing")?;
+    let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
+    assert_eq!(verified.fusion_outcome.supporting_clusters, 1);
+    let mut engine = StandingAlertEngine::new(vec![sample_rule(
+        AlertPolicyBasis::CorroboratedTwoSensor,
+    )?]);
+    assert_retained_suppression(
+        &engine.evaluate_retained_and_enqueue(
+            event,
+            ContentDigest::sha256(b"root"),
+            event.revision_digest(),
+            Some(proof),
+            1_000,
+        ),
+        SuppressionReason::TerminalOrRejectedState,
+    );
+    assert_eq!(engine.pending_count(), 0);
+    Ok(())
 }
 
 fn read_http_request_over_tls(

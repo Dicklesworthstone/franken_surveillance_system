@@ -1529,7 +1529,7 @@ impl DaemonSupervisor {
                 if !first_announcement {
                     continue;
                 }
-                self.evaluate_standing_alerts_for_commit(event, &receipt);
+                self.evaluate_standing_alerts_for_commit(event, &receipt, decision.retained_proof());
                 let (priority, summary) = match &decision.outcome {
                     CorroborationOutcome::Corroborated {
                         supporting_clusters,

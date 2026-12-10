@@ -14,6 +14,7 @@ use fss_core::{
     CanonicalEncoder, ContentDigest, DeltaPriority, EventHypothesis, EventId, EventKind,
     MeaningfulDeltaClass, TimestampNs,
 };
+use fss_reference::ingest::live_corroborate::LiveDecisionArtifacts;
 use fss_reference::ingest::model_pool::StageDecision;
 use fss_reference::notify::{DnsResolver, H3VisualAttachment, SystemDnsResolver};
 use fss_reference::{
@@ -577,12 +578,14 @@ impl DaemonSupervisor {
         &mut self,
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
+        retained_proof: Option<&LiveDecisionArtifacts>,
     ) {
         if !self.standing_alerts.rules().is_empty() {
-            let _ = self.standing_alerts.evaluate_and_enqueue(
+            let _ = self.standing_alerts.evaluate_retained_and_enqueue(
                 event,
                 receipt.authority_root,
                 event.revision_digest(),
+                retained_proof,
                 self.last_now_ns,
             );
         }
