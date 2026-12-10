@@ -420,7 +420,7 @@ ef7160ce52ef7310a8ce5bbd9bc504b6d84825201759e9c3e7fa8c74562b6029  crates/fss-cli
 cb4e76d39528ad1084c7157b0c9bb79ffc1598f57b67d1b3c07aa8bc953082b9  crates/fss-cli/src/bin/fss-file/jpeg_stream.rs
 5b7d5a15ff9396dc1874fd5d47183fd2123fdbed25adca18b540822deda51cf6  crates/fss-cli/src/bin/fss-file/jpeg_stream/encoder.rs
 d5d12d6aa1202cbf3f8148fd546b185ee8c9a70102ea92266aebe9f63d031ee3  crates/fss-cli/src/bin/fss-file/localization_replay.rs
-8bd86c781d433672bbebf71dff16ae9ea3656379e969624fec2245eca0b4ed70  crates/fss-cli/src/bin/fss-file/localize.rs
+7bfb82715dd59b22c8e845bf6a0556d9efa2a499350834f39756bac060c14078  crates/fss-cli/src/bin/fss-file/localize.rs
 0b3a9bb526a89e4ad10a455935d60b48f1d80876daf8eb36541009e5bbcea945  crates/fss-cli/src/bin/fss-file/localize/native.rs
 fe608b1ec0efd038d63cbcb5a046a83e71e27d14f814e7dfde9a2a2dfa4d1fb1  crates/fss-cli/src/bin/fss-file/matroska.rs
 fb72479b18c807ab73127d3478546c705a2ca12ca8e268a1924fcd3d93d81215  crates/fss-cli/src/bin/fss-file/matroska/tests.rs

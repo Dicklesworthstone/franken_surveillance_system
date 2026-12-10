@@ -727,22 +727,22 @@ mod tests {
         Ok(args)
     }
 
-    fn native_arguments(raw: bool) -> Vec<OsString> {
-        let mut args = if raw { raw_arguments() } else { arguments() };
+    fn native_arguments(raw: bool) -> Test<Vec<OsString>> {
+        let mut args = if raw { raw_arguments()? } else { arguments() };
         args[0] = "localize-native".into();
         let at = args
             .iter()
             .position(|arg| arg == "--segment")
-            .expect("frame selection");
+            .ok_or("frame selection")?;
         args[at] = "--frame-index".into();
-        remove(&mut args, "--interpretation");
-        args
+        remove(&mut args, "--interpretation")?;
+        Ok(args)
     }
 
     #[test]
-    fn native_preview_requires_exact_source_selection_and_keeps_geometry_controls() {
+    fn native_preview_requires_exact_source_selection_and_keeps_geometry_controls() -> Test {
         for raw in [false, true] {
-            let args = native_arguments(raw);
+            let args = native_arguments(raw)?;
             let options = super::super::parse(&args)
                 .expect("native preview")
                 .expect("action");
@@ -763,20 +763,21 @@ mod tests {
             "--twin-sha256",
             "--report-out",
         ] {
-            let mut args = native_arguments(false);
-            remove(&mut args, required);
+            let mut args = native_arguments(false)?;
+            remove(&mut args, required)?;
             assert!(super::super::parse(&args).is_err(), "missing {required}");
         }
-        let mut args = native_arguments(false);
-        replace(&mut args, "--import-id", ZERO);
+        let mut args = native_arguments(false)?;
+        replace(&mut args, "--import-id", ZERO)?;
         assert!(super::super::parse(&args).is_err(), "zero source identity");
-        replace(&mut args, "--import-id", PIN);
-        replace(&mut args, "--frame-index", "-1");
+        replace(&mut args, "--import-id", PIN)?;
+        replace(&mut args, "--frame-index", "-1")?;
         assert!(super::super::parse(&args).is_err(), "negative frame index");
+        Ok(())
     }
 
     #[test]
-    fn native_preview_rejects_file_ranges_publication_and_unapplied_options() {
+    fn native_preview_rejects_file_ranges_publication_and_unapplied_options() -> Test {
         for (key, value) in [
             ("--segment", "2"),
             ("--range-start", "0"),
@@ -788,7 +789,7 @@ mod tests {
             ("--chunk-bytes", "4096"),
             ("--max-segment-bytes", "4096"),
         ] {
-            let mut args = native_arguments(false);
+            let mut args = native_arguments(false)?;
             append(&mut args, key, value);
             assert!(
                 super::super::parse(&args).is_err(),
@@ -801,11 +802,12 @@ mod tests {
             super::super::parse(&legacy).is_err(),
             "file commands cannot ignore native selectors"
         );
+        Ok(())
     }
 
     #[test]
-    fn native_preview_uses_canonical_cumulative_source_read_allowances() {
-        let mut args = native_arguments(false);
+    fn native_preview_uses_canonical_cumulative_source_read_allowances() -> Test {
+        let mut args = native_arguments(false)?;
         append(&mut args, "--max-read-bytes", "1048576");
         append(&mut args, "--max-read-objects", "1024");
         let options = super::super::parse(&args)
@@ -820,12 +822,13 @@ mod tests {
             ("--max-read-objects", "4000001"),
         ] {
             let mut invalid_args = args.clone();
-            replace(&mut invalid_args, key, invalid);
+            replace(&mut invalid_args, key, invalid)?;
             assert!(
                 super::super::parse(&invalid_args).is_err(),
                 "{key}={invalid}"
             );
         }
+        Ok(())
     }
 
     #[test]
@@ -892,7 +895,7 @@ mod tests {
             args[index + 1] = path.as_os_str().to_owned();
         };
         for (report, receipt, expected) in cases {
-            let mut args = native_arguments(false);
+            let mut args = native_arguments(false)?;
             set_path(&mut args, "--root", &root);
             set_path(&mut args, "--report-out", &report);
             args.push("--receipt-out".into());
