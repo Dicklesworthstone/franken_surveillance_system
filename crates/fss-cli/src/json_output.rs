@@ -73,7 +73,9 @@ mod tests {
     fn object_escapes_hostile_field_names_as_valid_json() {
         let rendered = object(&[("bad\"key\\with\nctrl", string("ok"))]);
         assert_eq!(rendered, "{\"bad\\\"key\\\\with\\nctrl\":\"ok\"}");
-        let parsed = crate::json_input::parse(&rendered);
+        // Name the parser by its fss-core home: test crates outside fss-cli include this file
+        // by path and have no crate-root `json_input` module.
+        let parsed = fss_core::json_input::parse(&rendered);
         assert!(parsed.is_ok());
     }
 }
