@@ -685,6 +685,9 @@ pub struct ZoneCoverage {
 impl ZoneCoverage {
     // Both lists are serialized in source segment order. Merge their spans without expanding
     // a long missing run; a witness can never share a position with an explicit coverage gap.
+    // A presentation-continuity boundary marks the cut between two adjacent segments that
+    // already carry their own verdicts, so it overlaps its neighbours by design and is not
+    // part of the partition. `CoverageRecord::validate` checks its exact shape separately.
     fn validate_partition(&self, first: u64, last: u64) -> Result<(), ContractError> {
         if self.witnesses.len() > MAX_COVERAGE_INTERVALS
             || self.uncovered.len() > MAX_COVERAGE_INTERVALS
@@ -692,7 +695,11 @@ impl ZoneCoverage {
             return Err(ContractError::BudgetExhausted);
         }
         let mut witnesses = self.witnesses.iter().peekable();
-        let mut gaps = self.uncovered.iter().peekable();
+        let mut gaps = self
+            .uncovered
+            .iter()
+            .filter(|gap| gap.reason != UncoveredReason::PresentationContinuityUnproven)
+            .peekable();
         // u128 lets the exclusive end represent even the last possible u64 segment.
         let mut next = u128::from(first);
         while witnesses.peek().is_some() || gaps.peek().is_some() {
