@@ -9,9 +9,10 @@ use fss_core::{
 };
 use fss_pack::{PACK_KIND_METADATA, PackObjectInput};
 use fss_projection_store::{
-    CombinerError, CommitCombiner, CommitCombinerConfig, CommitSink, FAMILY_COVERAGE_WITNESS,
-    FAMILY_EVENT_REVISION, FAMILY_PRIVACY_MASK_POLICY, GraphEdgeDeltaPayload,
-    LedgerPackProjectionSink, PrivacyMaskPayload, ProjectionRecordPayload, ProjectionStore,
+    CanonicalBatchSource, CombinerError, CommitCombiner, CommitCombinerConfig, CommitSink,
+    FAMILY_COVERAGE_WITNESS, FAMILY_EVENT_REVISION, FAMILY_PRIVACY_MASK_POLICY,
+    GraphEdgeDeltaPayload, LedgerPackProjectionSink, PrivacyMaskPayload, ProjectionRecordPayload,
+    ProjectionStore,
 };
 
 use super::{TempDir, TestResult, open_sink};
