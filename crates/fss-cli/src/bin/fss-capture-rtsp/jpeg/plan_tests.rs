@@ -33,6 +33,12 @@ fn arguments(sender: &str) -> Vec<OsString> {
         "yes",
         "--retain-originals",
         "yes",
+        "--privacy-root",
+        "/owner/private/jpeg-privacy",
+        "--privacy-site",
+        "site:jpeg-plan",
+        "--privacy-policy",
+        "none",
     ]
     .into_iter()
     .map(OsString::from)
@@ -114,6 +120,10 @@ fn automatic_selection_cannot_reuse_a_pinned_sender_approval_including_zero() ->
     pairs.reverse();
     reordered = pairs.into_iter().flatten().collect();
     assert_eq!(Options::parse(&reordered)?.digest()?, automatic.digest()?);
+    // An automatic-sender plan approved without a privacy deployment is still refused.
+    automatic.privacy = None;
+    automatic.approval = Some(automatic.digest()?);
+    assert_eq!(automatic.admit(), Err(PRIVACY_REQUIRED));
     Ok(())
 }
 
