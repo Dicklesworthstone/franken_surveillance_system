@@ -15,6 +15,7 @@ use fss_publication::{
     ROOT_REACHABILITY_DELTA_PREFIX, ROOT_REACHABILITY_FAMILY, SlotName, root_reachability_batch_id,
     root_reachability_object_id, root_record_bytes,
 };
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// This allowlist admits declared capsule metadata, not an adapter's original-source proof.
@@ -71,6 +72,27 @@ fn history_error(error: DeploymentReadError) -> FootageQueryError {
     } else {
         FootageQueryError::Read(error.into())
     }
+}
+
+fn read_with_admission<T>(
+    check: &mut dyn FnMut(&'static str) -> bool,
+    stage: &'static str,
+    read: impl FnOnce(&dyn Fn() -> bool) -> Result<T, DeploymentReadError>,
+) -> Result<T, FootageQueryError> {
+    let check = RefCell::new(check);
+    let denied = Cell::new(false);
+    let result = read(&|| {
+        if !denied.get() {
+            denied.set(!check.borrow_mut()(stage));
+        }
+        denied.get()
+    });
+    // The native reader invalidates its budget on refusal. Preserve the
+    // caller's cancellation even when an inner read wraps that refusal.
+    if denied.get() {
+        return Err(FootageQueryError::Cancelled);
+    }
+    result.map_err(history_error)
 }
 
 /// This authority owns no writer, lock, recovery handle, media decoder or source-file path.
@@ -621,13 +643,16 @@ pub(super) fn query(
     limits.validate()?;
     checkpoint(check, "footage:start")?;
     let budget = MetadataReadBudget::new(limits.max_metadata_bytes, limits.max_metadata_objects);
-    let history =
-        DeploymentHistory::read_metadata(root, &limits.snapshot, &budget).map_err(history_error)?;
+    let history = read_with_admission(check, "footage:history_read", |cancelled| {
+        DeploymentHistory::read_metadata_cancellable(root, &limits.snapshot, &budget, cancelled)
+    })?;
     if history.has_uncommitted_tail() {
         return invalid();
     }
     checkpoint(check, "footage:snapshot")?;
-    let snapshot = history.snapshot_at(history.head()).map_err(history_error)?;
+    let snapshot = read_with_admission(check, "footage:snapshot_read", |cancelled| {
+        history.snapshot_at_cancellable(history.head(), cancelled)
+    })?;
     budget
         .ensure_valid()
         .map_err(|_| FootageQueryError::InvalidRecord)?;

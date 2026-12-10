@@ -1,16 +1,19 @@
 #![forbid(unsafe_code)]
 //! One actual native capture/replay operation, with an explicit owner at every effect.
 
+use std::cell::Cell;
 use std::io::Write;
 
 use fss_codec_mjpeg::DecodeBudget;
-use fss_core::{ContentDigest, DigestAlgorithm};
+use fss_core::{ContentDigest, DigestAlgorithm, SensorId};
 use fss_geometry::WorkBudget;
 use fss_packet::jpeg::{JpegReceiveCancellation, JpegReceivePoll};
+use fss_reference::ingest::privacy_mask::binding_digest;
+use fss_reference::ingest::privacy_mask::jpeg_authority::{HeldJpegMask, JpegMaskReader};
 use fss_reference::rtsp::datagram_reconstruction::jpeg::JpegFrameProvenance;
 use fss_reference::rtsp::jpeg_client::pictures::decode_luma_frame;
 
-use super::plan::Options;
+use super::plan::{Options, PRIVACY_REQUIRED};
 use fss_cli::json_output::{array, object, string};
 
 #[path = "operation/capture.rs"]
@@ -34,6 +37,7 @@ pub(crate) enum Effect {
     Clock,
     StorageRead,
     StorageWrite,
+    PrivacyRead,
     Network,
     Secret,
     Output,
@@ -54,6 +58,16 @@ pub(crate) fn run(options: &Options, owner: &dyn Owner, out: &mut dyn Write) -> 
         options.admit()?;
         // A broken output sink cannot create a source store or contact a camera.
         report.emit(owner, out, "started", options.preview()?)?;
+        let selection = options.privacy.as_ref().ok_or(PRIVACY_REQUIRED)?;
+        let privacy = JpegMaskReader::new(
+            &selection.root,
+            &selection.site,
+            SensorId::parse(&options.sensor).map_err(|_| STATE)?,
+            binding_digest(selection.policy),
+        );
+        // Check the approved binding before opening source custody or the camera. Subsequent
+        // pictures reacquire it so a writer can publish a replacement between validations.
+        drop(hold_mask(&privacy, owner)?);
         if options.replay.is_some() {
             replay::run(
                 options,
@@ -62,6 +76,7 @@ pub(crate) fn run(options: &Options, owner: &dyn Owner, out: &mut dyn Write) -> 
                 &mut report,
                 &mut source_work,
                 &mut decode_work,
+                &privacy,
             )
         } else {
             capture::run(
@@ -71,6 +86,7 @@ pub(crate) fn run(options: &Options, owner: &dyn Owner, out: &mut dyn Write) -> 
                 &mut report,
                 &mut source_work,
                 &mut decode_work,
+                &privacy,
             )
         }
     })();
@@ -81,6 +97,22 @@ pub(crate) fn run(options: &Options, owner: &dyn Owner, out: &mut dyn Write) -> 
 
 fn digest(bytes: [u8; 32]) -> String {
     string(&ContentDigest::new(DigestAlgorithm::Sha256, bytes).to_text())
+}
+
+fn hold_mask(
+    privacy: &JpegMaskReader<'_>,
+    owner: &dyn Owner,
+) -> Result<HeldJpegMask, &'static str> {
+    let refused = Cell::new(None);
+    privacy
+        .hold(&|| match owner.checkpoint(Effect::PrivacyRead) {
+            Ok(_) => true,
+            Err(error) => {
+                refused.set(Some(error));
+                false
+            }
+        })
+        .map_err(|error| refused.get().unwrap_or_else(|| error.stable_id()))
 }
 
 fn retired(report: &mut Report, retirement: &JpegReceiveCancellation) {
@@ -101,6 +133,8 @@ fn media(
     out: &mut dyn Write,
     report: &mut Report,
     budget: &mut DecodeBudget<'_>,
+    work: &mut WorkBudget<'_>,
+    privacy: &JpegMaskReader<'_>,
 ) -> Result<(), &'static str> {
     match event {
         JpegReceivePoll::Packet {
@@ -147,6 +181,8 @@ fn media(
             {
                 return Err(STATE);
             }
+            let mask = hold_mask(privacy, owner)?;
+            let binding = mask.binding();
             let picture = match decode_luma_frame(*frame, encoded.bytes(), options.decode, budget) {
                 Ok(picture) => picture,
                 Err(failure) => {
@@ -183,8 +219,21 @@ fn media(
             };
             // No late/cancelled result crosses the output boundary.
             owner.checkpoint(Effect::Clock)?;
-            let receipt = picture.pixels().receipt();
-            let frame = picture.reconstruction();
+            let (frame, pixels) = picture.into_parts();
+            let dimensions = pixels.dimensions();
+            let receipt = if let Some(policy) = binding.policy() {
+                let pixel_count = pixels.pixels().len() as u64;
+                // Redaction can revisit the same pixels in each rectangle. Charge that upper
+                // bound plus the luma copy and digest before invoking the shared mask operation.
+                work.charge(pixel_count.saturating_mul(policy.regions().len() as u64 + 4))
+                    .map_err(|_| WORK)?;
+                binding
+                    .mask_luma(pixels)
+                    .map_err(|error| error.stable_id())?
+                    .receipt()
+            } else {
+                pixels.receipt()
+            };
             let lineage = provenance.map(|p| {
                 object(&[
                     ("digest", string(&p.digest().to_text())),
@@ -216,6 +265,7 @@ fn media(
                     ),
                 ])
             });
+            owner.checkpoint(Effect::PrivacyRead)?;
             report.emit(
                 owner,
                 out,
@@ -224,15 +274,26 @@ fn media(
                     ("picture", (report.pictures + 1).to_string()),
                     ("encoded_digest", digest(receipt.encoded_sha256)),
                     ("luma_digest", digest(receipt.luma_sha256)),
+                    ("privacy_binding", string(&binding.digest().to_text())),
+                    (
+                        "privacy_policy",
+                        binding
+                            .policy_digest()
+                            .map_or_else(|| "null".into(), |p| string(&p.to_text())),
+                    ),
+                    (
+                        "privacy_generation",
+                        binding
+                            .generation()
+                            .map_or_else(|| "null".into(), |g| g.to_string()),
+                    ),
+                    ("privacy_ledger_root", string(&mask.ledger_root().to_text())),
                     ("decoder", digest(receipt.decoder)),
                     (
                         "interpretation",
                         string("RFC2435-full-range-YCbCr-native-luma"),
                     ),
-                    (
-                        "dimensions",
-                        array(&picture.pixels().dimensions().map(|n| n.to_string())),
-                    ),
+                    ("dimensions", array(&dimensions.map(|n| n.to_string()))),
                     (
                         "sequence_interval",
                         array(&frame.sequence_interval().map(|n| n.to_string())),
@@ -254,6 +315,7 @@ fn media(
                     ),
                 ]),
             )?;
+            drop(mask);
             report.pictures += 1;
         }
         JpegReceivePoll::Gap { discarded, .. } => {

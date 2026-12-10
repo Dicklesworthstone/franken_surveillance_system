@@ -1078,6 +1078,7 @@ fn orient_succeeds_after_retaining_many_coverage_witnesses_across_five_sensors()
         )?;
         let record = CoverageRecord {
             presentation_timing_checked: false,
+            presentation_confirmation_checked: false,
             source: CoverageSource::Watch,
             import_identity: ContentDigest::sha256(format!("import:{sensor}").as_bytes()),
             import_root: ContentDigest::sha256(format!("root:{sensor}").as_bytes()),

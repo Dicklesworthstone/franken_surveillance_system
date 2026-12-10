@@ -659,18 +659,116 @@ fn final_verification_spends_the_original_allowance_without_refilling() -> TestR
         max_metadata_bytes: measured.metadata_bytes_read as usize - 1,
         ..FootageQueryLimits::default()
     };
-    assert!(matches!(
-        query_footage(&root, &request, &limits, &mut |_| true),
-        Err(FootageQueryError::OverBudget)
-    ));
+    let result = query_footage(&root, &request, &limits, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
     let limits = FootageQueryLimits {
         max_metadata_objects: measured.metadata_objects_read as usize - 1,
         ..FootageQueryLimits::default()
     };
-    assert!(matches!(
-        query_footage(&root, &request, &limits, &mut |_| true),
-        Err(FootageQueryError::OverBudget)
-    ));
+    let result = query_footage(&root, &request, &limits, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+fn retain_test_coverage(root: &Path) -> TestResult<usize> {
+    use crate::ingest::source_coverage::{
+        SourceCoverageInput, build_source_coverage, retain_source_coverage,
+    };
+
+    let context = cx(root)?;
+    let mut deployment = ReferenceDeployment::open(root, SITE, &context)?;
+    let coverage = build_source_coverage(&SourceCoverageInput {
+        basis: deployment.current_anchor().clone(),
+        interval: fss_core::CaptureInterval::new(TimestampNs(1), TimestampNs(2))?,
+        negative_predicate: "no_test_entry",
+        authorized_domain: ["test-domain".to_owned()].into(),
+        sources: Vec::new(),
+    })?;
+    retain_source_coverage(
+        &mut deployment,
+        &coverage,
+        coverage.approval_digest(),
+        &context,
+    )?;
+    Ok(coverage.to_bytes().len())
+}
+
+#[test]
+fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
+    use crate::agent_orient::{DeploymentHistory, MetadataReadBudget};
+
+    let (root, _) = fixture("snapshot-allowance")?;
+    let record_bytes = retain_test_coverage(&root)?;
+    let request = request()?;
+    let before = bytes(&root)?;
+    assert_eq!(query(&root, &request)?.snapshot.source_coverage.len(), 1);
+    let defaults = FootageQueryLimits::default();
+    let opening = MetadataReadBudget::default();
+    DeploymentHistory::read_metadata(&root, &defaults.snapshot, &opening)?;
+    let exact = usize::try_from(opening.consumed().0)? + record_bytes;
+    let short = FootageQueryLimits {
+        max_metadata_bytes: exact - 1,
+        ..defaults
+    };
+    let result = query_footage(&root, &request, &short, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
+    let hard_bound = FootageQueryLimits {
+        snapshot: crate::agent_orient::OrientLimits {
+            max_object_bytes: record_bytes - 1,
+            ..defaults.snapshot
+        },
+        ..defaults
+    };
+    let result = query_footage(&root, &request, &hard_bound, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::Read(StatusError::Corrupt))),
+        "{result:?}"
+    );
+    assert_eq!(bytes(&root)?, before);
+    Ok(())
+}
+
+#[test]
+fn initial_history_and_snapshot_reads_honor_cancellation() -> TestResult {
+    let (root, _) = fixture("initial-cancel")?;
+    retain_test_coverage(&root)?;
+    let request = request()?;
+    let limits = FootageQueryLimits::default();
+    let before = bytes(&root)?;
+    let first = query(&root, &request)?;
+    assert_eq!(first.snapshot.source_coverage.len(), 1);
+    for (cancelled_at, read_number) in [("footage:history_read", 3), ("footage:snapshot_read", 1)] {
+        let mut calls = 0;
+        let mut stages = Vec::new();
+        let result = query_footage(&root, &request, &limits, &mut |stage| {
+            stages.push(stage);
+            if stage != cancelled_at {
+                return true;
+            }
+            calls += 1;
+            calls != read_number
+        });
+        assert!(
+            matches!(result, Err(FootageQueryError::Cancelled)),
+            "{cancelled_at}: {result:?}"
+        );
+        assert_eq!(calls, read_number);
+        assert_eq!(stages.last(), Some(&cancelled_at));
+        assert_eq!(bytes(&root)?, before);
+    }
+    let repeated = query(&root, &request)?;
+    assert_eq!(repeated.decision_digest, first.decision_digest);
+    assert_eq!(repeated.metadata_bytes_read, first.metadata_bytes_read);
+    assert_eq!(repeated.metadata_objects_read, first.metadata_objects_read);
     Ok(())
 }
 
@@ -728,7 +826,14 @@ fn committed_deletion_during_final_replay_cannot_release_the_old_page() -> TestR
 fn last_admission_cannot_hide_changed_metadata_publication_or_tombstone() -> TestResult {
     for kind in ["metadata", "publication", "tombstone"] {
         let (root, _) = fixture(&format!("late-{kind}"))?;
-        let row = query(&root, &request()?)?.rows.remove(0);
+        let request = request()?;
+        let measured = query(&root, &request)?;
+        let limits = FootageQueryLimits {
+            max_metadata_bytes: measured.metadata_bytes_read as usize,
+            max_metadata_objects: measured.metadata_objects_read as usize,
+            ..FootageQueryLimits::default()
+        };
+        let row = &measured.rows[0];
         let identity = row.import_identity.to_text();
         let (_, identity) = identity.split_once(':').ok_or("import identity")?;
         let path = match kind {
@@ -757,26 +862,25 @@ fn last_admission_cannot_hide_changed_metadata_publication_or_tombstone() -> Tes
         );
         let mut changed = false;
         let mut failure = None;
-        let result = query_footage(
-            &root,
-            &request()?,
-            &FootageQueryLimits::default(),
-            &mut |stage| {
-                if stage == "footage:complete" && !changed {
-                    failure = fs::write(&path, replacement).err();
-                    changed = true;
-                }
-                true
-            },
-        );
+        let result = query_footage(&root, &request, &limits, &mut |stage| {
+            if stage == "footage:complete" && !changed {
+                failure = fs::write(&path, replacement).err();
+                changed = true;
+            }
+            true
+        });
         if let Some(error) = failure {
             return Err(error.into());
         }
         assert!(changed, "{kind} mutation was exercised");
-        assert!(
-            result.is_err(),
-            "{kind} changed after the earlier verification"
-        );
+        if kind == "tombstone" {
+            assert!(result.is_err(), "late tombstone must refuse the page");
+        } else {
+            assert!(
+                matches!(result, Err(FootageQueryError::InvalidRecord)),
+                "{kind} changed after the earlier verification: {result:?}"
+            );
+        }
         assert_eq!(bytes(&root)?, expected, "query must not repair {kind}");
     }
     Ok(())

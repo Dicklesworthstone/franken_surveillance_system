@@ -14,6 +14,7 @@ pub(super) fn run(
     report: &mut Report,
     work: &mut WorkBudget<'_>,
     decode: &mut DecodeBudget<'_>,
+    privacy: &JpegMaskReader<'_>,
 ) -> Result<(), &'static str> {
     let selection = options.replay.ok_or(STATE)?;
     let publisher = storage::open(options, owner)?;
@@ -136,7 +137,7 @@ pub(super) fn run(
                 }
                 JpegReplayStep::Media {
                     event, provenance, ..
-                } => media(event, provenance, options, owner, out, report, decode)?,
+                } => media(event, provenance, options, owner, out, report, decode, work, privacy)?,
                 JpegReplayStep::ClockAdvanced { .. } => {}
                 JpegReplayStep::PrefixExhausted {
                     retired: retirement,
@@ -158,7 +159,7 @@ pub(super) fn run(
                     ..
                 } => {
                     retired(report, &retirement);
-                    media(event, None, options, owner, out, report, decode)?;
+                    media(event, None, options, owner, out, report, decode, work, privacy)?;
                     return Err(SOURCE);
                 }
                 JpegReplayStep::Ended => return Err(STATE),

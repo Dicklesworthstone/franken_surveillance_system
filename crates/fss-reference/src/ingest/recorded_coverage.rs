@@ -11,8 +11,8 @@
 //! * an image zone lies inside the decoded frame; a ground zone with geometric visibility is at
 //!   or above its visibility threshold (see below);
 //! * the background model is past its warm-up ([`BACKGROUND_WARMUP_FRAMES`]) and the tracker could
-//!   still confirm a track before the run ended (the last `confirmation_hits - 1` frames are
-//!   confirmation latency);
+//!   still confirm a track before the run ended or a declared source gap began (the last
+//!   `confirmation_hits - 1` frames of a run are confirmation latency);
 //! * no zone entry was emitted (an entry frame is recorded as its own interval, naming the
 //!   candidate and the event it would publish);
 //! * capture time is an operator assumption bound to the import (`operator_assumption`) and no
@@ -158,6 +158,7 @@ const RECORD_VERSION_CALIBRATION_GUARD: u32 = 6;
 /// Version 7 embeds bounded visual health receipts with optional pose fields.
 const RECORD_VERSION_SENSOR_HEALTH: u32 = 7;
 const RECORD_VERSION_CONTAINER_PRESENTATION: u32 = 8;
+const RECORD_VERSION_PRESENTATION_CONFIRMATION: u32 = 9;
 /// Pose-uncertainty digest domain (bound into the corroborate camera analysis identity).
 pub const POSE_UNCERTAINTY_DOMAIN: &str = "fss.coverage_pose_uncertainty.v1";
 /// Canonical record domain.
@@ -731,6 +732,9 @@ pub struct CoverageRecord {
     /// The producer checked container sample continuity before constructing its negative domains.
     /// Versions 1 through 7 do not attest to this check.
     pub presentation_timing_checked: bool,
+    /// Confirmation for a movie witness was bounded by the same continuous presentation run.
+    /// Version 8 checked adjacency but could use later frames to confirm across an uncertain cut.
+    pub presentation_confirmation_checked: bool,
     /// Producing pipeline.
     pub source: CoverageSource,
     /// Exact import.
@@ -1075,23 +1079,33 @@ fn refused(extras: &CoverageExtras, segment: usize) -> Option<&DecodeRefusal> {
         .find(|run| run.first_segment <= segment && segment <= run.last_segment)
 }
 
-/// Index one past the last frame of the analysis epoch containing frame `position`: tracking
-/// restarts at every frame whose segment is in `restarts`.
-fn epoch_end(frames: &[CoverageFrame], restarts: &[usize], position: usize) -> usize {
-    frames
-        .iter()
-        .enumerate()
-        .skip(position + 1)
-        .find(|(_, frame)| restarts.contains(&frame.segment))
-        .map_or(frames.len(), |(index, _)| index)
-}
-
 /// [`build_coverage`] with geometric visibility and tolerant-decode gaps. With default extras
 /// the record is byte-identical to [`build_coverage`].
 pub fn build_coverage_with(
     input: &CoverageInput<'_>,
     extras: &CoverageExtras,
 ) -> Result<CoverageRecord, ContractError> {
+    let (record, fenced) = build_coverage_once(input, extras)?;
+    if !fenced {
+        return Ok(record);
+    }
+
+    // Preserve existing approvals when the declared restart already fenced the gap.
+    // A changed result needs a new retention identity, including in its health receipt.
+    let mut key = CanonicalEncoder::new();
+    key.text("fss.recorded_coverage.source_gap_confirmation.v1");
+    key.digest(input.analysis_digest);
+    let corrected = CoverageInput {
+        analysis_digest: ContentDigest::sha256(&key.finish()),
+        ..input.clone()
+    };
+    build_coverage_once(&corrected, extras).map(|(record, _)| record)
+}
+
+fn build_coverage_once(
+    input: &CoverageInput<'_>,
+    extras: &CoverageExtras,
+) -> Result<(CoverageRecord, bool), ContractError> {
     if (!extras.visibility.is_empty() && extras.visibility.len() != input.zones.len())
         || (!extras.pose_robustness.is_empty() && extras.pose_robustness.len() != input.zones.len())
         || extras
@@ -1125,7 +1139,7 @@ pub fn build_coverage_with(
         }
         // A corrected record must not reuse the retention slot of a historical bridged record.
         let mut key = CanonicalEncoder::new();
-        key.text("fss.recorded_coverage.presentation_breaks.v1");
+        key.text("fss.recorded_coverage.presentation_breaks.v2");
         key.digest(input.analysis_digest);
         key.u64(extras.presentation_breaks.len() as u64);
         for &segment in &extras.presentation_breaks {
@@ -1195,6 +1209,7 @@ pub fn build_coverage_with(
         .map(|(index, _)| index);
     let latency = (input.confirmation_hits.max(1) - 1) as usize;
     let count = input.frames.len();
+    let mut source_gap_changed_coverage = false;
     let mut zones = Vec::with_capacity(input.zones.len());
     for (zone_index, zone) in input.zones.iter().enumerate() {
         let scope = format!("{}{}", input.source.scope_prefix(), zone.zone_id);
@@ -1226,6 +1241,9 @@ pub fn build_coverage_with(
         let mut units = Vec::with_capacity(count + 2);
         let mut expected = input.first_segment;
         let mut previous: Option<CoverageFrame> = None;
+        let mut epoch_start = 0;
+        let screened = extras.sensor_health.as_ref();
+        let reset_warmup = screened.is_some() || !extras.presentation_breaks.is_empty();
         for (position, frame) in input.frames.iter().enumerate() {
             if frame.segment < expected {
                 return Err(ContractError::NonCanonicalOrdering);
@@ -1250,27 +1268,30 @@ pub fn build_coverage_with(
                     capture,
                 });
             }
-            expected = frame.segment + 1;
+            expected = frame
+                .segment
+                .checked_add(1)
+                .ok_or(ContractError::InvalidIdentifier)?;
             previous = Some(*frame);
             let entry = zone.entries.iter().find(|e| e.segment == frame.segment);
-            let screened = extras.sensor_health.as_ref();
-            let epoch_start = if screened.is_some() || !extras.presentation_breaks.is_empty() {
-                input.frames[..=position]
-                    .iter()
-                    .rposition(|frame| extras.restarts.contains(&frame.segment))
-                    .unwrap_or(0)
-            } else {
-                0
+            if reset_warmup && extras.restarts.contains(&frame.segment) {
+                epoch_start = position;
+            }
+            let confirmation_end = position.saturating_add(latency);
+            let crosses_presentation_cut = || {
+                if !extras.presentation_timing_checked || latency == 0 {
+                    return false;
+                }
+                let end_segment = input.frames[confirmation_end].segment;
+                let next_break = extras
+                    .presentation_breaks
+                    .partition_point(|&segment| segment <= frame.segment);
+                end_segment.checked_sub(frame.segment) != Some(latency)
+                    || extras
+                        .presentation_breaks
+                        .get(next_break)
+                        .is_some_and(|&segment| segment <= end_segment)
             };
-            let health_end = screened.map_or(count, |summary| {
-                input
-                    .frames
-                    .iter()
-                    .enumerate()
-                    .skip(position + 1)
-                    .find(|(_, frame)| summary.excludes_coverage(frame.segment))
-                    .map_or(count, |(index, _)| index)
-            });
             let reason = if screened.is_some_and(|summary| summary.affects(frame.segment)) {
                 Some(UncoveredReason::SensorHealthDegraded)
             } else if screened.is_some_and(|summary| summary.excludes_coverage(frame.segment)) {
@@ -1300,11 +1321,21 @@ pub fn build_coverage_with(
                 Some(UncoveredReason::PoseSensitive)
             } else if position - epoch_start < BACKGROUND_WARMUP_FRAMES {
                 Some(UncoveredReason::BackgroundWarmup)
-            } else if position + latency >= count
-                || position + latency >= health_end
-                || (!extras.restarts.is_empty()
-                    && position + latency >= epoch_end(input.frames, &extras.restarts, position))
+            } else if confirmation_end >= count
+                || crosses_presentation_cut()
+                || input.frames[position + 1..=confirmation_end]
+                    .iter()
+                    .any(|next| {
+                        extras.restarts.contains(&next.segment)
+                            || screened
+                                .is_some_and(|summary| summary.excludes_coverage(next.segment))
+                    })
             {
+                Some(UncoveredReason::ConfirmationLatency)
+            } else if first_gap.is_some_and(|gap| input.frames[confirmation_end].segment >= gap) {
+                // The current frame has known capture time, but its track would need a
+                // confirmation at or beyond the first gap.
+                source_gap_changed_coverage = true;
                 Some(UncoveredReason::ConfirmationLatency)
             } else {
                 None
@@ -1380,6 +1411,7 @@ pub fn build_coverage_with(
     }
     let record = CoverageRecord {
         presentation_timing_checked: extras.presentation_timing_checked,
+        presentation_confirmation_checked: extras.presentation_timing_checked,
         source: input.source,
         import_identity: input.import_identity,
         import_root: input.import_root,
@@ -1399,10 +1431,28 @@ pub fn build_coverage_with(
         sensor_health,
     };
     record.validate()?;
-    Ok(record)
+    Ok((record, source_gap_changed_coverage))
 }
 
 impl CoverageRecord {
+    /// Whether a historical movie receipt could have relied on confirmation beyond a cut.
+    #[must_use]
+    pub fn legacy_movie_confirmation_unproven(&self) -> bool {
+        self.presentation_timing_checked
+            && !self.presentation_confirmation_checked
+            && self.zones.iter().any(|zone| {
+                !zone.witnesses.is_empty()
+                    && zone.uncovered.iter().any(|gap| {
+                        matches!(
+                            gap.reason,
+                            UncoveredReason::PresentationContinuityUnproven
+                                | UncoveredReason::SegmentNotDecoded
+                                | UncoveredReason::DecodeRefused { .. }
+                        )
+                    })
+            })
+    }
+
     /// Anchor-independent analysis identity: equal analyses of equal retained source share it.
     #[must_use]
     pub fn identity(&self) -> ContentDigest {
@@ -1437,7 +1487,9 @@ impl CoverageRecord {
             || self.zones.iter().any(|zone| zone.visibility.is_some());
         let masked_samples = self.masked_samples();
         e.bytes(RECORD_MAGIC);
-        if self.presentation_timing_checked {
+        if self.presentation_confirmation_checked {
+            e.u32(RECORD_VERSION_PRESENTATION_CONFIRMATION);
+        } else if self.presentation_timing_checked {
             e.u32(RECORD_VERSION_CONTAINER_PRESENTATION);
         }
         e.u32(if self.sensor_health.is_some() {
@@ -1570,7 +1622,9 @@ impl CoverageRecord {
             return Err(ContractError::InvalidIdentifier);
         }
         let header = d.u32()?;
-        let presentation_timing_checked = header == RECORD_VERSION_CONTAINER_PRESENTATION;
+        let presentation_confirmation_checked = header == RECORD_VERSION_PRESENTATION_CONFIRMATION;
+        let presentation_timing_checked =
+            header == RECORD_VERSION_CONTAINER_PRESENTATION || presentation_confirmation_checked;
         let version = if presentation_timing_checked {
             d.u32()?
         } else {
@@ -1744,6 +1798,7 @@ impl CoverageRecord {
         d.ensure_finished()?;
         let record = Self {
             presentation_timing_checked,
+            presentation_confirmation_checked,
             source,
             import_identity,
             import_root,
@@ -1771,6 +1826,7 @@ impl CoverageRecord {
     /// anchor; certain bounds inside the outer hull; and a known capture time.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.sensor_id.is_empty()
+            || (self.presentation_confirmation_checked && !self.presentation_timing_checked)
             || (self.presentation_timing_checked && self.capture_time_label != OPERATOR_TIME_LABEL)
             || self.first_segment > self.last_segment
             || self.zones.len() > MAX_COVERAGE_ZONES

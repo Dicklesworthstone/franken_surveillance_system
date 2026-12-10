@@ -397,7 +397,8 @@ including cold use after the original capture archive is offline.
 
 For JPEG cameras, [`fss-capture-rtsp jpeg`](docs/rtsp_jpeg_capture_cli.md) retains
 original selected RTP and RTCP through the same root-last store, validates complete
-images with the native luma decoder, and stops under explicit independent bounds.
+images with the native luma decoder under the sensor's current retained privacy
+binding, and stops under explicit independent bounds.
 `jpeg replay` reopens an exact saved prefix without network or credentials and binds
 reconstructed images to their actual original packets, including cached quantizer
 definitions. Capture time stays unknown, and prefix exhaustion never invents media EOF.

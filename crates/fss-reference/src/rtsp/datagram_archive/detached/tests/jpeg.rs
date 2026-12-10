@@ -11,10 +11,11 @@ use fss_codec_mjpeg::{DecodeBudget, DecodeLimits};
 use fss_packet::jpeg::{JpegError, JpegFrame, JpegLimits, JpegReceivePoll};
 use fss_packet::{ReorderDisposition, ReorderLimits};
 
-const JPEG: &[u8] =
-    include_bytes!("../../../../../fss-codec-mjpeg/tests/fixtures/rtp_jpeg/422_32x24_q50_rst0.jpg");
+const JPEG: &[u8] = include_bytes!(
+    "../../../../../../fss-codec-mjpeg/tests/fixtures/rtp_jpeg/422_32x24_q50_rst0.jpg"
+);
 const ORACLE: &[u8] = include_bytes!(
-    "../../../../../fss-codec-mjpeg/tests/fixtures/rtp_jpeg/422_32x24_q50_rst0.ffmpeg.luma"
+    "../../../../../../fss-codec-mjpeg/tests/fixtures/rtp_jpeg/422_32x24_q50_rst0.ffmpeg.luma"
 );
 
 fn scan() -> Test<&'static [u8]> {

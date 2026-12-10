@@ -81,6 +81,7 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
     )?;
     assert!(!uninterrupted.presentation_timing_checked);
     assert!(checked.presentation_timing_checked);
+    assert!(checked.presentation_confirmation_checked);
     assert_ne!(checked.identity(), uninterrupted.identity());
     assert_eq!(checked.zones, uninterrupted.zones);
     assert_eq!(
@@ -98,8 +99,9 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
     assert_ne!(cut.identity(), uninterrupted.identity());
     let zone = &cut.zones[0];
     assert_eq!(zone.witnesses.len(), 2);
-    assert_eq!(zone.witnesses[0].last_segment, 11);
+    assert_eq!(zone.witnesses[0].last_segment, 9);
     assert_eq!(zone.witnesses[1].first_segment, 12);
+    assert!(reasons(zone).contains(&("confirmation_latency", 10, 11)));
     let boundary = zone
         .uncovered
         .iter()
@@ -114,6 +116,16 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
         cut,
         CoverageRecord::from_bytes(&cut.to_bytes(), cut.digest())?
     );
+    let mut legacy = cut.clone();
+    legacy.presentation_confirmation_checked = false;
+    let legacy_bytes = legacy.to_bytes();
+    let legacy = CoverageRecord::from_bytes(&legacy_bytes, legacy.digest())?;
+    assert_eq!(legacy_bytes, legacy.to_bytes());
+    assert!(legacy.legacy_movie_confirmation_unproven());
+    assert!(!cut.legacy_movie_confirmation_unproven());
+    let mut continuous_legacy = checked;
+    continuous_legacy.presentation_confirmation_checked = false;
+    assert!(!continuous_legacy.legacy_movie_confirmation_unproven());
     for bad in [vec![0], vec![24], vec![12, 12], vec![12, 9]] {
         assert!(
             build_coverage_with(
@@ -135,6 +147,33 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
         .ok_or("missing presentation boundary")?
         .capture = None;
     assert!(unbound.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn timed_movie_does_not_confirm_across_an_undecoded_segment() -> TestResult {
+    let decoded = frames((0..24).filter(|&index| index != 12))?;
+    let gaps = vec![false; 24];
+    let legacy = input(
+        &decoded,
+        &gaps,
+        OPERATOR_TIME_LABEL,
+        vec![zone(Vec::new(), true)],
+    );
+    let checked = build_coverage_with(
+        &legacy,
+        &CoverageExtras {
+            presentation_timing_checked: true,
+            ..CoverageExtras::default()
+        },
+    )?;
+    let zone = &checked.zones[0];
+    assert!(reasons(zone).contains(&("confirmation_latency", 10, 11)));
+    assert!(reasons(zone).contains(&("segment_not_decoded", 12, 12)));
+    assert_eq!(zone.witnesses[0].last_segment, 9);
+    assert_eq!(zone.witnesses[1].first_segment, 13);
+    let outside_movie = build_coverage(&legacy)?;
+    assert_eq!(outside_movie.zones[0].witnesses[0].last_segment, 11);
     Ok(())
 }
 
@@ -213,12 +252,13 @@ fn a_source_gap_makes_later_capture_time_unreliable() -> TestResult {
     let frames = frames(0..16)?;
     let mut gaps = vec![false; 16];
     gaps[8] = true;
-    let record = build_coverage(&input(
+    let request = input(
         &frames,
         &gaps,
         OPERATOR_TIME_LABEL,
         vec![zone(Vec::new(), true)],
-    ))?;
+    );
+    let record = build_coverage(&request)?;
     let door = &record.zones[0];
     assert_eq!(door.witnesses.len(), 1);
     assert_eq!(
@@ -226,10 +266,40 @@ fn a_source_gap_makes_later_capture_time_unreliable() -> TestResult {
             door.witnesses[0].first_segment,
             door.witnesses[0].last_segment
         ),
-        (4, 7)
+        (4, 5)
     );
     assert_eq!(
         reasons(door),
+        vec![
+            ("background_warmup", 0, 3),
+            ("confirmation_latency", 6, 7),
+            ("capture_time_unreliable_after_gap", 8, 15)
+        ]
+    );
+    let restart = build_coverage_with(
+        &request,
+        &CoverageExtras {
+            restarts: vec![8],
+            ..CoverageExtras::default()
+        },
+    )?;
+    assert_eq!(restart.analysis_digest, request.analysis_digest);
+    assert_eq!(restart.zones, record.zones);
+    assert_ne!(restart.identity(), record.identity());
+    assert_ne!(approval_digest(&[&restart]), approval_digest(&[&record]));
+    assert_eq!(
+        record,
+        CoverageRecord::from_bytes(&record.to_bytes(), record.digest())?
+    );
+
+    let immediate = build_coverage(&CoverageInput {
+        confirmation_hits: 1,
+        ..request.clone()
+    })?;
+    assert_eq!(immediate.analysis_digest, request.analysis_digest);
+    assert_eq!(immediate.zones[0].witnesses[0].last_segment, 7);
+    assert_eq!(
+        reasons(&immediate.zones[0]),
         vec![
             ("background_warmup", 0, 3),
             ("capture_time_unreliable_after_gap", 8, 15)

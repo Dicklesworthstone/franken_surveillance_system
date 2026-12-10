@@ -15,6 +15,9 @@ use fss_core::{
     RegionState, RegionTree, RootAuthoritySpec, RuntimeGrant, TaskId, TaskOutcome, TaskReceipt,
     TimestampNs,
 };
+use fss_reference::ingest::privacy_mask::jpeg_authority::{
+    MAX_JPEG_PRIVACY_BYTES, MAX_JPEG_PRIVACY_READS,
+};
 use fss_runtime::authority::AuthorityCx;
 use fss_runtime::execution::{ExecutionError, TaskCompletion, TaskCx, TaskSpec, run_owned};
 use fss_runtime::obligation::{ObligationTerminal, new_obligation};
@@ -49,6 +52,7 @@ fn failure(error: &ExecutionError) -> &'static str {
 /// Labels bind the complete approved root, route, limits and optional credential file.
 struct Resources {
     storage: String,
+    privacy: String,
     network: String,
     secret: String,
 }
@@ -113,6 +117,7 @@ impl Owner for NativeOwner<'_, '_> {
         let (grants, resource, storage): (&[RuntimeGrant], &str, bool) = match effect {
             Effect::Clock => (&[], "", false),
             Effect::StorageRead => (&[RuntimeGrant::ReadMedia], &self.resources.storage, true),
+            Effect::PrivacyRead => (&[RuntimeGrant::ReadMedia], &self.resources.privacy, true),
             // Existing-root recovery acquires locks and may settle metadata. Replay
             // has these exact storage grants but cannot acquire network or secrets.
             Effect::StorageWrite => (&STORAGE_GRANTS, &self.resources.storage, true),
@@ -200,6 +205,7 @@ fn allowances(options: &Options) -> Result<(BudgetVector, BudgetVector), &'stati
         options.transport.max_request_bytes as u64,
         options.report_bytes as u64,
         authentication,
+        MAX_JPEG_PRIVACY_BYTES as u64,
         65_536,
     ])?;
     let operations = sum(&[
@@ -210,6 +216,7 @@ fn allowances(options: &Options) -> Result<(BudgetVector, BudgetVector), &'stati
         // Even one-byte short writes plus bounded Interrupted retries cannot
         // renew the output allowance or exhaust a hidden unmetered call loop.
         multiply(options.report_bytes as u64, 12)?,
+        multiply(MAX_JPEG_PRIVACY_READS as u64, 32)?,
         128,
     ])?;
     let allowance = BudgetVector::builder()
@@ -253,6 +260,7 @@ impl Runtime {
         let replay = options.replay.is_some();
         let resources = Resources {
             storage: format!("rtsp-jpeg-custody:{}", approval.to_text()),
+            privacy: format!("rtsp-jpeg-privacy:{}", approval.to_text()),
             network: format!("rtsp-jpeg-route:{}", approval.to_text()),
             secret: format!("rtsp-jpeg-credential:{}", approval.to_text()),
         };
@@ -289,7 +297,11 @@ impl Runtime {
         .map_err(|_| AUTHORITY)?;
         let mut grants = process.grants().clone();
         for grant in STORAGE_GRANTS {
-            grants = grants.with_scope(grant, BTreeSet::from([resources.storage.clone()]));
+            let mut scopes = BTreeSet::from([resources.storage.clone()]);
+            if grant == RuntimeGrant::ReadMedia {
+                scopes.insert(resources.privacy.clone());
+            }
+            grants = grants.with_scope(grant, scopes);
         }
         if !replay {
             grants = grants.with_scope(
@@ -723,6 +735,12 @@ mod tests {
             "yes",
             "--retain-originals",
             "yes",
+            "--privacy-root",
+            "/tmp/fss-jpeg-runtime-privacy-no-io",
+            "--privacy-site",
+            "site:jpeg-runtime",
+            "--privacy-policy",
+            "none",
         ];
         if replay {
             arguments.insert(0, "replay");

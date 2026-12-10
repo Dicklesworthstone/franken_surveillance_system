@@ -26,6 +26,7 @@ use fss_reference::coverage_graph::{
     coverage_observations, coverage_observations_during, coverage_single_points_during,
 };
 use fss_reference::coverage_timeline::coverage_timeline;
+use fss_reference::deletion::{CommitOutcome, commit_deletion, plan_deletion};
 use fss_reference::ingest::calibration_adoption::{
     CalibrationSubject, RetainedAdoption, adopt, preview_adoption, retained_adoptions,
 };
@@ -40,7 +41,10 @@ use fss_reference::ingest::recorded_coverage::{
     CoverageZoneInput, GenerationCurrency, PoseProvenance, approval_digest, build_coverage_with,
     retain_coverage,
 };
-use fss_reference::ingest::recorded_decode::retained_source_capsule;
+use fss_reference::ingest::recorded_decode::{ComponentInterpretation, retained_source_capsule};
+use fss_reference::ingest::recorded_watch::{
+    WatchDetectorConfig, WatchLimits, WatchPlan, WatchReport, WatchTrackerConfig, WatchZone,
+};
 use fss_reference::ingest::{FileFormatHint, RetainedFileImport, RetainedReadLimits};
 use support::{Fixture, TestResult};
 
@@ -539,5 +543,163 @@ fn historical_movie_witness_is_inspectable_but_cannot_certify_coverage() -> Test
             .observers
             .is_empty()
     );
+    Ok(())
+}
+
+fn movie_watch(fixture: &mut Fixture) -> TestResult<WatchPlan> {
+    let import = fixture.ingest(
+        EAST,
+        include_bytes!("../../fss-cli/tests/fixtures/quiet-gap.mkv"),
+        FileFormatHint::MkvAvc,
+        Some(1_000_000_000),
+    )?;
+    Ok(WatchPlan {
+        import_identity: import,
+        interpretation: ComponentInterpretation::YCbCr,
+        first_segment: 0,
+        segment_count: 48,
+        zones: vec![WatchZone {
+            zone_id: "door".to_owned(),
+            x: 64,
+            y: 0,
+            width: 32,
+            height: 32,
+        }],
+        detector: WatchDetectorConfig::default(),
+        tracker: WatchTrackerConfig::default(),
+    })
+}
+
+#[test]
+fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windows() -> TestResult {
+    let mut fixture = Fixture::new("legacy-timed-movie-coverage")?;
+    let plan = movie_watch(&mut fixture)?;
+    let report = WatchReport::analyze(
+        &fixture.deployment,
+        &plan,
+        &WatchLimits::default(),
+        &fixture.cx,
+    )?;
+    // Construct a v8 receipt with the same intervals. Even these intervals require a v9
+    // reanalysis before use, because v8 cannot distinguish a confirmed run from a timed cut.
+    let mut legacy = report.coverage().clone();
+    legacy.presentation_confirmation_checked = false;
+    legacy.analysis_digest = ContentDigest::sha256(b"historical-v8-test-identity");
+    let before_gap = legacy.zones[0].witnesses[0].covered;
+    let legacy_digest = legacy.digest();
+    let old_approval = approval_digest(&[&legacy]);
+    retain_coverage(
+        &mut fixture.deployment,
+        &[&legacy],
+        old_approval,
+        &fixture.cx,
+    )?;
+    let old = read(&fixture)?;
+    assert_eq!(old.coverage[0].payload_digest, legacy_digest);
+    assert_eq!(old.coverage[0].record.to_bytes(), legacy.to_bytes());
+    assert!(old.coverage[0].movie_timing_unverified);
+    assert!(
+        coverage_single_points_during(&old, before_gap)?
+            .answer
+            .zones[0]
+            .observers
+            .is_empty()
+    );
+
+    let report = WatchReport::analyze(
+        &fixture.deployment,
+        &plan,
+        &WatchLimits::default(),
+        &fixture.cx,
+    )?;
+    let corrected = report.coverage();
+    assert!(corrected.presentation_confirmation_checked);
+    assert!(
+        retain_coverage(
+            &mut fixture.deployment,
+            &[corrected],
+            old_approval,
+            &fixture.cx
+        )
+        .is_err()
+    );
+    retain_coverage(
+        &mut fixture.deployment,
+        &[corrected],
+        approval_digest(&[corrected]),
+        &fixture.cx,
+    )?;
+    let current = read(&fixture)?;
+    assert_eq!(
+        coverage_single_points_during(&current, before_gap)?
+            .answer
+            .zones[0]
+            .observers,
+        [EAST]
+    );
+    let gap = fss_core::CaptureInterval::new(
+        fss_core::TimestampNs(4_000_000_000),
+        fss_core::TimestampNs(6_000_000_000),
+    )?;
+    assert!(
+        coverage_single_points_during(&current, gap)?.answer.zones[0]
+            .observers
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn checked_movie_coverage_withholds_deleted_source_at_current_and_earlier_prefixes() -> TestResult {
+    let mut fixture = Fixture::new("deleted-movie-coverage")?;
+    let plan = movie_watch(&mut fixture)?;
+    let report = WatchReport::analyze(
+        &fixture.deployment,
+        &plan,
+        &WatchLimits::default(),
+        &fixture.cx,
+    )?;
+    let record = report.coverage();
+    assert!(record.presentation_confirmation_checked);
+    let window = record.zones[0].witnesses[0].covered;
+    retain_coverage(
+        &mut fixture.deployment,
+        &[record],
+        approval_digest(&[record]),
+        &fixture.cx,
+    )?;
+    let before = read(&fixture)?;
+    assert_eq!(
+        coverage_single_points_during(&before, window)?.answer.zones[0].observers,
+        [EAST]
+    );
+
+    let deletion = plan_deletion(&fixture.deployment, plan.import_identity, &fixture.cx)?;
+    assert!(deletion.blockers.is_empty(), "{:?}", deletion.blockers);
+    let principal = "principal:cascade";
+    let committed = commit_deletion(
+        &mut fixture.deployment,
+        deletion.digest()?,
+        deletion.approval_digest(principal)?,
+        principal,
+        &fixture.cx,
+    )?;
+    assert_eq!(committed.outcome, CommitOutcome::Completed);
+
+    let history = DeploymentHistory::read_metadata_bounded(
+        fixture.deployment.root(),
+        &OrientLimits::default(),
+    )?;
+    for position in [history.head(), before.position] {
+        let snapshot = history.snapshot_at(position)?;
+        assert!(
+            coverage_single_points_during(&snapshot, window)?
+                .answer
+                .zones
+                .iter()
+                .all(|zone| !zone.observers.iter().any(|observer| observer == EAST)),
+            "deleted source still certifies coverage at {position:?}"
+        );
+    }
     Ok(())
 }

@@ -312,6 +312,18 @@ fn cold_health_projection_and_follow_keep_old_suspicion_after_no_findings() -> T
 
     let pulse = orient_deployment(&current, &request(AgentView::Pulse)?, &limits)?;
     pulse.publication.verify()?;
+    for record in [&suspect, &clean] {
+        let handle = format!("fss://proof/{}", record.digest());
+        assert!(
+            pulse
+                .publication
+                .compression_receipt
+                .expansion_handles
+                .iter()
+                .any(|entry| entry.handle == handle
+                    && entry.purpose.contains("fss-event health read"))
+        );
+    }
     assert!(
         pulse.publication.context_pack.token_count <= u64::from(AgentView::Pulse.maximum_tokens())
     );

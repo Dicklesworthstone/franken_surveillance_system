@@ -5678,7 +5678,7 @@ fn recover_video_graph(
 mod tests {
     use super::{Error, fragment_sequence_matches, record};
     use crate::unifi_direct::evidence::encode_record;
-    use fss_core::{CanonicalDecoder, CanonicalEncoder};
+    use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest};
     use fss_packet::extended_flv::{
         Limits,
         stream::{Framer, Next, SearchMode},
@@ -5738,11 +5738,20 @@ mod tests {
         let mut encoder = CanonicalEncoder::new();
         encode_record(&mut encoder, &source);
         let mut bytes = encoder.finish_checked()?;
-        let parsed = record(&mut CanonicalDecoder::new(&bytes), 1024)?;
+        let mut decoder = CanonicalDecoder::new(&bytes);
+        let parsed = record(&mut decoder, 1024)?;
+        assert!(decoder.is_empty());
         assert_eq!(parsed.offset, source.offset());
         assert_eq!(parsed.length, source.bytes().len());
+        assert_eq!(parsed.digest, ContentDigest::sha256(source.bytes()));
         assert_eq!(parsed.tag, Some((16, 8, 40)));
-        *bytes.last_mut().ok_or("empty encoded record")? = u8::MAX;
+        let encoded_policy = bytes.last_mut().ok_or("empty encoded record")?;
+        assert_eq!(
+            *encoded_policy,
+            SearchMode::StructuredTrailer16AvFlag.evidence_id()
+        );
+        assert_eq!(SearchMode::from_evidence_id(u8::MAX), None);
+        *encoded_policy = u8::MAX;
         assert!(matches!(
             record(&mut CanonicalDecoder::new(&bytes), 1024),
             Err(Error::Mismatch)

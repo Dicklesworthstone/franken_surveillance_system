@@ -7,7 +7,7 @@
 //! source-custody, capture-time, pixel validity or physical-coverage certification.
 
 /// Complete first-party luma/RGB validation preserving reconstruction provenance.
-#[path = "jpeg_client/pictures.rs"]
+#[path = "../ingest/rtsp_jpeg_picture.rs"]
 pub mod pictures;
 
 use std::fmt;

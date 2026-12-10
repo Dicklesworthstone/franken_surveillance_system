@@ -110,7 +110,7 @@ pub struct RetainedCoverage {
     /// Verified owner withdrawal of this record's exact calibration basis at the requested
     /// committed prefix. Historical record bytes and provenance remain unchanged.
     pub calibration_invalidation: Option<ContentDigest>,
-    /// This legacy interval lacks a movie timing check or cannot establish a non-movie origin.
+    /// This legacy interval lacks a movie timing or confirmation check, or has uncertain origin.
     pub movie_timing_unverified: bool,
 }
 
@@ -144,6 +144,9 @@ impl<'a> LegacyImportTiming<'a> {
         use crate::ingest::retained::{
             MAX_RETAINED_PAYLOAD_BYTES, RetainedReadLimits, completion_digests,
         };
+        if record.legacy_movie_confirmation_unproven() {
+            return Ok(true);
+        }
         if record.presentation_timing_checked
             || record.zones.iter().all(|zone| zone.witnesses.is_empty())
         {
@@ -645,7 +648,7 @@ pub(super) fn assess(
         let mut calibration_invalidations = BTreeSet::new();
         for index in &current {
             if records[*index].movie_timing_unverified {
-                gaps.push(format!("{label}: coverage record {} lacks verified movie presentation timing. Reanalyse the retained source before using this interval.", records[*index].payload_digest));
+                gaps.push(format!("{label}: coverage record {} lacks verified movie presentation timing or confirmation across a cut. Reanalyse the retained source before using this interval.", records[*index].payload_digest));
             }
             if let Some(invalidation) = records[*index].calibration_invalidation {
                 calibration_invalidations.insert(invalidation);

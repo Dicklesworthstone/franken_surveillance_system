@@ -3,6 +3,8 @@
 //!
 //! The supplied digest identifies the derived interchange JPEG, not original source datagrams.
 //! Source custody remains independent; every refused decode returns the intact reconstruction.
+//! Production consumers resolve and apply the sensor's retained privacy mask before reporting
+//! decoded content. The pure decoder can also be exercised against authorized lab fixtures.
 
 use fss_codec_mjpeg::color::{DecodedRgb, RgbDecodeLimits};
 use fss_codec_mjpeg::{

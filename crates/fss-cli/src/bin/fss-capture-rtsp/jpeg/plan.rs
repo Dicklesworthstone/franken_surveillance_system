@@ -13,6 +13,10 @@ use fss_object::SpoolLimits;
 use fss_packet::jpeg::{JpegLimits, JpegReceiver};
 use fss_packet::{ReorderLimits, StreamKey};
 use fss_publication::LocalPublicationLimits;
+use fss_reference::ingest::privacy_mask::binding_digest;
+use fss_reference::ingest::privacy_mask::jpeg_authority::{
+    MAX_JPEG_PRIVACY_BYTES, MAX_JPEG_PRIVACY_READS,
+};
 use fss_reference::rtsp::authentication::DigestPolicy;
 use fss_reference::rtsp::client::{ClientCodec, ClientConfig, RtspClientSession};
 use fss_reference::rtsp::datagram_archive::{
@@ -24,16 +28,21 @@ use fss_reference::rtsp::tcp::{SsrcPolicy, TcpBinding, TcpLimits, TcpSecurityPol
 use super::authentication::AuthPlan;
 
 pub(crate) const SCHEMA: &str = "fss.rtsp_jpeg_capture_cli.v1";
-pub(crate) const POLICY: &str = "jpeg:exact-native-route:original-datagrams-before-pixels:full-pinned-prefix:native-storage-recovery:unknown-capture-clock:no-reconnect:v1";
+pub(crate) const POLICY: &str = "jpeg:exact-native-route:original-datagrams-before-pixels:full-pinned-prefix:native-storage-recovery:current-privacy-binding:unknown-capture-clock:no-reconnect:v2";
 const SSRC_SELECTION_POLICY: &str =
     "fss.rtsp_ssrc_selection.v1:setup-or-valid-selected-rtp:learn-once:no-rebind";
+pub(crate) const PRIVACY_REQUIRED: &str = "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001";
 pub(crate) const HELP: &str = "fss-capture-rtsp jpeg [replay] --root ABSOLUTE_SOURCE_DIRECTORY\n\
   --peer IP:PORT --authority HOST[:PORT] --presentation /PATH --control-root /PATH\n\
   --sensor-id ID --stream-id ID --generation N --ingress N --ssrc N|auto\n\
   --anchor sha256:HEX --receive-clock sha256:HEX --retention-evidence sha256:HEX\n\
   --owner-authorized yes --plaintext yes --retain-originals yes\n\
+  --privacy-root ABSOLUTE_DEPLOYMENT --privacy-site SITE --privacy-policy SHA256_OR_NONE\n\
   [--stop-after-pictures 1] [--payload-type 26] [--approve sha256:HEX]\n\n\
-Without approval, print a pure complete plan without filesystem, secret, clock or network I/O.\n\
+Without approval, print a pure plan without filesystem, secret, clock or network I/O.\n\
+Execution requires the deployment retaining the sensor's privacy policy. Use the policy digest\n\
+from privacy-mask declare, or explicitly select none when that sensor has no retained policy.\n\
+Review and approve the plan again after any change to this binding.\n\
 Capture requires a NEW source directory and performs one explicitly approved connection.\n\
 --ssrc auto binds once to SETUP's sender or the first valid selected RTP packet.\n\
 The planned source scope remains unresolved. Original prebinding datagrams wait within\n\
@@ -76,6 +85,13 @@ pub(crate) struct ReplaySelection {
 }
 
 #[derive(Debug)]
+pub(crate) struct PrivacySelection {
+    pub(crate) root: PathBuf,
+    pub(crate) site: String,
+    pub(crate) policy: Option<ContentDigest>,
+}
+
+#[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) root: PathBuf,
     pub(crate) principal: String,
@@ -97,6 +113,7 @@ pub(crate) struct Options {
     pub(crate) source_work: u64,
     pub(crate) decode_work: u64,
     pub(crate) report_bytes: usize,
+    pub(crate) privacy: Option<PrivacySelection>,
     pub(crate) authentication: Option<AuthPlan>,
     pub(crate) replay: Option<ReplaySelection>,
     pub(crate) approval: Option<ContentDigest>,
@@ -171,6 +188,9 @@ impl Options {
             "--owner-authorized",
             "--plaintext",
             "--retain-originals",
+            "--privacy-root",
+            "--privacy-site",
+            "--privacy-policy",
             "--stop-after-pictures",
             "--payload-type",
             "--approve",
@@ -375,6 +395,33 @@ impl Options {
         DatagramArchive::new(resolved_scope(&scope, key)?, archive)
             .map_err(|_| "source archive configuration refused")?;
         let root = path(required("--root")?)?;
+        let privacy = match (
+            values.get("--privacy-root"),
+            values.get("--privacy-site"),
+            values.get("--privacy-policy"),
+        ) {
+            (None, None, None) => None,
+            (Some(privacy_root), Some(site), Some(policy)) => {
+                let privacy_root = path(privacy_root)?;
+                if root.starts_with(&privacy_root) || privacy_root.starts_with(&root) {
+                    return Err("JPEG source and privacy deployment must use separate roots");
+                }
+                if site.len() > 256 {
+                    return Err("privacy site identity length bound");
+                }
+                let policy = if *policy == "none" {
+                    None
+                } else {
+                    Some(digest(policy)?)
+                };
+                Some(PrivacySelection {
+                    root: privacy_root,
+                    site: (*site).to_owned(),
+                    policy,
+                })
+            }
+            _ => return Err("privacy root, site and expected policy are required together"),
+        };
         let authentication = AuthPlan::parse(&values, path)?;
         if let Some(auth) = &authentication
             && (root.starts_with(&auth.credential_file) || auth.credential_file.starts_with(&root))
@@ -456,6 +503,7 @@ impl Options {
                 16 * 1024,
                 64 * 1024 * 1024,
             )? as usize,
+            privacy,
             authentication,
             replay,
             approval: values.get("--approve").map(|s| digest(s)).transpose()?,
@@ -502,11 +550,13 @@ impl Options {
         // Canonical encoding binds every exposed effective setting. A future setting
         // must enter this contract before it can influence an approved execution.
         let mut e = CanonicalEncoder::new();
+        // Version 2 of both domains binds the current privacy selection; version-1
+        // approvals, issued before that binding, cannot authorize execution.
         let auto_ssrc = self.scope.binding.ssrc_policy() == SsrcPolicy::LearnOnce;
         e.text(if auto_ssrc {
-            "fss.rtsp_jpeg_capture_plan.auto_ssrc.v1"
+            "fss.rtsp_jpeg_capture_plan.auto_ssrc.v2"
         } else {
-            "fss.rtsp_jpeg_capture_plan.v1"
+            "fss.rtsp_jpeg_capture_plan.v2"
         });
         e.text(POLICY);
         if auto_ssrc {
@@ -530,6 +580,16 @@ impl Options {
                 .digest()
                 .map_err(|_| "scope refused")?,
         );
+        if let Some(privacy) = &self.privacy {
+            e.tag(1);
+            e.text(privacy.root.to_str().ok_or("UTF-8 privacy root required")?);
+            e.text(&privacy.site);
+            e.digest(binding_digest(privacy.policy));
+            e.u64(MAX_JPEG_PRIVACY_BYTES as u64);
+            e.u64(MAX_JPEG_PRIVACY_READS as u64);
+        } else {
+            e.tag(0);
+        }
         for n in [
             self.protocol.media_index as u64,
             self.protocol.response_timeout_ns,
@@ -610,11 +670,32 @@ impl Options {
         if self.approval != Some(self.digest()?) {
             return Err("ERR-CAPTURE-RTSP-APPROVAL-001");
         }
+        if self.privacy.is_none() {
+            return Err(PRIVACY_REQUIRED);
+        }
         Ok(())
     }
     pub(crate) fn preview(&self) -> Result<String, &'static str> {
         let key = self.scope.binding.key();
         let auto_ssrc = self.scope.binding.ssrc_policy() == SsrcPolicy::LearnOnce;
+        let privacy = self.privacy.as_ref().map(|selection| {
+            object(&[
+                ("root", string(&selection.root.to_string_lossy())),
+                ("site", string(&selection.site)),
+                (
+                    "expected_binding",
+                    string(&binding_digest(selection.policy).to_text()),
+                ),
+                (
+                    "expected_policy",
+                    selection
+                        .policy
+                        .map_or_else(|| "null".into(), |digest| string(&digest.to_text())),
+                ),
+                ("max_read_bytes", MAX_JPEG_PRIVACY_BYTES.to_string()),
+                ("max_payload_reads", MAX_JPEG_PRIVACY_READS.to_string()),
+            ])
+        });
         Ok(object(&[
             ("schema", string(SCHEMA)),
             ("phase", string("planned")),
@@ -635,6 +716,7 @@ impl Options {
             ("principal", string(&self.principal)),
             ("anchor", string(&self.anchor.to_text())),
             ("sensor", string(&self.sensor)),
+            ("privacy", privacy.unwrap_or_else(|| "null".into())),
             ("stream", string(&self.stream)),
             (
                 "scope",

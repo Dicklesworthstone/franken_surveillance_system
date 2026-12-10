@@ -69,6 +69,9 @@ still requires and binds `--pins-root` and shows it as `reserved_pins_root` for
 JPEG sites, so the complete destination declaration is reviewable, including for
 an all-JPEG site. Actual JPEG capture's prefix receipts must still be retained
 independently as documented in [the native JPEG guide](rtsp_jpeg_capture_cli.md).
+The generated JPEG command is a pure preview. Add `--privacy-root`,
+`--privacy-site`, and `--privacy-policy` for that sensor, then review and approve
+the resulting native plan before execution.
 
 `--principal principal:local-operator` is the default audit label. An alternative
 principal must be explicit; a label does not authenticate its author. `--epoch`
