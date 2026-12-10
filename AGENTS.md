@@ -156,6 +156,23 @@ minimal, documented, reproducible against lab fixtures, and isolated from produc
 
 `scripts/qualify.sh` is the semantic qualification entrypoint. DSR executes it from clean snapshots on controlled native hosts with exact sibling closure. GitHub workflows are portable supplementary specifications only. No agent may weaken a lane because hosted capacity is unavailable.
 
+## Branches and worktrees
+
+- `main` is the only canonical branch. Commit on `main`, push it to `origin/main`, and keep
+  `master` (local and `origin/master`) pointing at the same commit:
+  `git push origin main && git push origin main:master`.
+- Never create or work on another branch (`review/*`, `backup/*`, feature branches, or a local
+  `master` that diverges from `main`).
+- Never use git worktrees, for any reason: no `git worktree add`, no worktree isolation for
+  agents or subagents, no worktree-based review checkouts. Work in this checkout only.
+- For an isolated build or test copy, export files with `git archive <ref> | tar -x -C <dir>`.
+  An export is not a branch or a worktree.
+- Other agents may have uncommitted work in this tree. Stage by explicit path, never
+  `git add -A`.
+- Why: on 2026-12-10, 23 stale worktrees and 11 unmerged `review/*` branches were found. They
+  held verified fixes that `main` lacked, while `.beads/` already recorded those fixes as closed.
+  The fixes were merged into `main` and the worktrees were removed.
+
 ## Definition of done
 
 A requirement is done only when its contract, success/failure semantics, migrations, deterministic

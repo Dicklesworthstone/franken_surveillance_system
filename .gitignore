@@ -36,3 +36,8 @@ proofs/tla/states/
 
 # lab cracking corpora (regenerable, hundreds of MB)
 evidence/excerpts/**/digits8.txt
+
+# local agent-coordination database and its quarantined corrupt copies (never project data)
+/storage.sqlite3
+/storage.sqlite3-*
+/storage.sqlite3.corrupt-*
