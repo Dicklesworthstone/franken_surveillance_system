@@ -76,8 +76,8 @@ use fss_reference::observer_net::{
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, ERR_SECRET_INVALID_INPUT_001,
     ERR_SECRET_NOT_FOUND_001, ERR_SECRET_PERMISSION_DENIED_001, ERR_SECRET_REVOKED_001,
-    ERR_SECRET_STORAGE_IO_001, LocalEncryptedVault, MAX_SECRET_BYTES, MAX_SECRET_LEASE_TTL_NS,
-    SecretAccessCx, SecretHandle, SecretId, SecretScope, SecretStore, VAULT_FILENAME,
+    ERR_SECRET_STORAGE_IO_001, MAX_SECRET_BYTES, MAX_SECRET_LEASE_TTL_NS, SecretAccessCx,
+    SecretHandle, SecretId, SecretScope, SecretStore, VAULT_FILENAME, VaultBackendPolicy,
     canonicalize_observer_endpoint_scope,
 };
 
@@ -1511,15 +1511,12 @@ fn inspect_vault_secret_handle(
         });
     }
     let cx = build_probe_secret_cx(principal, scope)?;
-    let mut vault = LocalEncryptedVault::open(vault_dir);
-    if let Err(err) = vault.unlock(&passphrase) {
-        vault.lock();
-        return Err(VaultOpError {
-            code: err.error_id(),
-            message: err.to_string(),
-            exit: ExitIdentity::RUNTIME_FAILURE,
-        });
-    }
+    let mut vault = crate::vault_cmd::open_managed_vault(
+        vault_dir,
+        VaultBackendPolicy::LocalEncrypted,
+        Some(&passphrase),
+        false,
+    )?;
     let handles_res = vault.list_handles(&cx);
     vault.lock();
     drop(passphrase);
@@ -1568,15 +1565,12 @@ fn load_vault_bearer_lease(
         });
     }
     let cx = build_probe_secret_cx(req.principal, req.scope)?;
-    let mut vault = LocalEncryptedVault::open(req.vault_dir);
-    if let Err(err) = vault.unlock(&passphrase) {
-        vault.lock();
-        return Err(VaultOpError {
-            code: err.error_id(),
-            message: err.to_string(),
-            exit: ExitIdentity::RUNTIME_FAILURE,
-        });
-    }
+    let mut vault = crate::vault_cmd::open_managed_vault(
+        req.vault_dir,
+        VaultBackendPolicy::LocalEncrypted,
+        Some(&passphrase),
+        false,
+    )?;
     let fetched_res = vault.fetch(&cx, req.secret_id);
     vault.lock();
     drop(passphrase);
@@ -4885,7 +4879,7 @@ mod tests {
         let raw_vault = fs::read(root.join("vault").join(fss_vault::VAULT_FILENAME))?;
         let raw_lossy = String::from_utf8_lossy(&raw_vault);
         assert_no_canaries(&raw_lossy, "encrypted vault.fssv bytes");
-        let mut vault = LocalEncryptedVault::open(root.join("vault"));
+        let mut vault = fss_vault::LocalEncryptedVault::open(root.join("vault"));
         let pass_sb = SecretBytes::from_slice(CANARY_PASS.as_bytes())?;
         vault.unlock(&pass_sb)?;
         let sid = SecretId::parse("secret:observer:respan-jev")?;

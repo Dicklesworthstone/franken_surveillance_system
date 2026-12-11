@@ -22,12 +22,13 @@ use fss_daemon::standing_alerts::{
     DEFAULT_CIRCUIT_BREAKER_COOLDOWN_NS, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
     SINGLE_SENSOR_ALERT_PREFIX, StandingAlertRule,
 };
-use fss_daemon::{SITE_MANIFEST_V2_SCHEMA, SiteManifest, escape_json};
+use fss_daemon::{SITE_MANIFEST_V2_SCHEMA, SiteManifest, StorageEngine, escape_json};
 use fss_reference::notify::webhook::ValidatedHttpsUrl;
 use fss_reference::notify::x509::MAX_PEM_BUNDLE_BYTES;
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
-    LocalEncryptedVault, MAX_SECRET_BYTES, SecretBytes, SecretId, SecretScope, SecretStore,
+    MAX_SECRET_BYTES, SecretBytes, SecretId, SecretScope, SecretStore, VAULT_FILENAME,
+    VaultBackendPolicy,
 };
 
 use crate::error::ExitIdentity;
@@ -1248,7 +1249,7 @@ fn write_file_atomic_nofollow(path: &Path, bytes: &[u8], force: bool) -> Result<
 }
 
 fn store_or_rotate_vault_secret(
-    vault: &mut LocalEncryptedVault,
+    vault: &mut dyn SecretStore,
     secret_id: &SecretId,
     scope: SecretScope,
     secret_bytes: SecretBytes,
@@ -1840,6 +1841,70 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         ));
     }
 
+    // Fail closed BEFORE touching `<root>/vault` or storage if `!args.force` and any
+    // deployment artifact already exists under `<root>`, or if `--force` targets an
+    // existing deployment with a mismatched `site_lineage` (`RC-16` / `RC-T02`).
+    if !args.force {
+        for existing_name in ["site.json", "LAYOUT", "ledger", "objects"] {
+            let existing_path = abs_root.join(existing_name);
+            if fs::symlink_metadata(&existing_path).is_ok() {
+                return Err(err_out(
+                    args.json,
+                    "ERR-QUICKSTART-EXISTS-001",
+                    &format!(
+                        "refusing to overwrite existing deployment artifact {} without --force",
+                        existing_path.display()
+                    ),
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+        }
+    } else {
+        let existing_layout = abs_root.join("LAYOUT");
+        if let Ok(meta) = fs::symlink_metadata(&existing_layout) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(err_out(
+                    args.json,
+                    "ERR-QUICKSTART-IO-001",
+                    "refusing to overwrite symlinked or non-regular <root>/LAYOUT",
+                    ExitIdentity::RUNTIME_FAILURE,
+                ));
+            }
+            let text = fs::read_to_string(&existing_layout).map_err(|err| {
+                err_out(
+                    args.json,
+                    "ERR-QUICKSTART-IO-001",
+                    &format!("failed reading existing {}: {err}", existing_layout.display()),
+                    ExitIdentity::RUNTIME_FAILURE,
+                )
+            })?;
+            let parsed_layout =
+                fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&text)
+                    .map_err(|err| {
+                        err_out(
+                            args.json,
+                            "ERR-QUICKSTART-IO-001",
+                            &format!(
+                                "existing {} is not a valid canonical v2 layout: {err}",
+                                existing_layout.display()
+                            ),
+                            ExitIdentity::RUNTIME_FAILURE,
+                        )
+                    })?;
+            if parsed_layout.site_lineage != validated_daemon.site_id {
+                return Err(err_out(
+                    args.json,
+                    "ERR-CLI-MALFORMED-VALUE-001",
+                    &format!(
+                        "existing LAYOUT site_lineage `{}` does not match requested --site `{}`",
+                        parsed_layout.site_lineage, validated_daemon.site_id
+                    ),
+                    ExitIdentity::MALFORMED_VALUE,
+                ));
+            }
+        }
+    }
+
     // Store optional mode-0600 secrets into `<root>/vault` (zeroized automatically on drop).
     let mut stored_secret_ids: Vec<String> = Vec::new();
     if let Some(passphrase) = vault_passphrase {
@@ -1856,8 +1921,8 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         }
         let _vault_lock = crate::vault_cmd::acquire_vault_write_lock(&vault_dir, true)
             .map_err(|err| err_out(args.json, err.code, &err.message, err.exit))?;
-        let mut vault = LocalEncryptedVault::open(&vault_dir);
-        let init_or_unlock = match fs::symlink_metadata(vault.vault_path()) {
+        let vault_path = vault_dir.join(VAULT_FILENAME);
+        match fs::symlink_metadata(&vault_path) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
                 return Err(err_out(
                     args.json,
@@ -1866,8 +1931,8 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                     ExitIdentity::RUNTIME_FAILURE,
                 ));
             }
-            Ok(_) => vault.unlock(&passphrase),
-            Err(err) if err.kind() == ErrorKind::NotFound => vault.initialize(&passphrase),
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => {
                 return Err(err_out(
                     args.json,
@@ -1876,16 +1941,21 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                     ExitIdentity::RUNTIME_FAILURE,
                 ));
             }
-        };
-        if let Err(err) = init_or_unlock {
-            vault.lock();
-            return Err(err_out(
-                args.json,
-                err.error_id(),
-                &format!("failed opening <root>/vault: {err}"),
-                ExitIdentity::RUNTIME_FAILURE,
-            ));
         }
+        let mut vault = crate::vault_cmd::open_managed_vault(
+            &vault_dir,
+            VaultBackendPolicy::LocalEncrypted,
+            Some(&passphrase),
+            true,
+        )
+        .map_err(|err| {
+            err_out(
+                args.json,
+                err.code,
+                &format!("failed opening <root>/vault: {}", err.message),
+                err.exit,
+            )
+        })?;
         if let (Some(bytes), Some(rule), Some(endpoint_scope)) = (
             notify_secret_bytes,
             alert_rule.as_ref(),
@@ -1947,6 +2017,21 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         }
         vault.lock();
     }
+
+    // Atomically initialize canonical v2 deployment storage (`objects/`, `ledger/`,
+    // `projections/mvcc/`, `effects/`, and root-last v2 `LAYOUT`) so `fss doctor --root`,
+    // `fss session open --root`, and `fss session orient --root` work immediately after
+    // `fss quickstart` without returning `ERR-DOCTOR-NOT-A-DEPLOYMENT-001` (`RC-16`).
+    let initialized_storage = StorageEngine::open(&validated_daemon, Some(&abs_root)).map_err(|err| {
+        err_out(
+            args.json,
+            err.error_id(),
+            &format!("failed initializing v2 deployment layout under {}: {err}", abs_root.display()),
+            ExitIdentity::RUNTIME_FAILURE,
+        )
+    })?;
+    drop(initialized_storage);
+    let layout_path = args.root.join("LAYOUT");
 
     let manifest_path = args.root.join("site.json");
     let abs_manifest_path = abs_root.join("site.json");
@@ -2064,6 +2149,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
              \"manifest_path\":\"{}\",\"manifest_digest\":\"{}\",\
              \"onboarding_manifest_digest\":{onboarding_digest_json},\
              \"daemon_manifest_digest\":\"{}\",\"site_id\":\"{}\",\
+             \"deployment_layout_initialized\":true,\"layout_path\":\"{}\",\
              \"unified_site_and_daemon_valid\":{uses_onboarding_sources},\
              \"detector_model\":{model_json},\"standing_alert_rule\":{rule_json},\
              \"vault_secrets_stored\":{stored_json},\
@@ -2072,6 +2158,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             primary_manifest_digest.to_text(),
             daemon_manifest_digest.to_text(),
             escape_json(&args.site_id),
+            escape_json(&layout_path.to_string_lossy()),
         ));
     }
 
@@ -2084,6 +2171,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             onboarding_manifest_digest.map_or_else(|| "none (cameras mode)".to_owned(), |d| d.to_text())
         ),
         format!("  site_id:            {}", args.site_id),
+        format!("  layout:             {} (canonical v2)", layout_path.display()),
     ];
     if let Some((ref p, digest, bytes)) = pinned_model {
         lines.push(format!(
@@ -2132,12 +2220,20 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
     lines.push(String::new());
     lines.push("Next steps:".to_owned());
     lines.push(format!(
-        "  1. Validate: fss site validate --manifest {} --json",
+        "  1. Doctor:   fss doctor --root {} --json",
+        args.root.display()
+    ));
+    lines.push(format!(
+        "  2. Validate: fss site validate --manifest {} --json",
         manifest_path.display()
     ));
     lines.push(format!(
-        "  2. Run:      fss site run --manifest {} --root {}",
+        "  3. Run:      fss site run --manifest {} --root {}",
         manifest_path.display(),
+        args.root.display()
+    ));
+    lines.push(format!(
+        "  4. Session:  fss session open --root {} --mission \"Monitor site\" --objective \"Inspect status\" --json",
         args.root.display()
     ));
     if let Some(ref scope_endpoint) = canonical_webhook_scope
@@ -2601,7 +2697,7 @@ mod tests {
         assert!(manifest_raw.contains("https://ntfy.sh/home-alert-topic"));
         assert!(manifest_raw.contains("\"use_system_roots\": true"));
 
-        let mut vault = LocalEncryptedVault::open(root.join("vault"));
+        let mut vault = fss_vault::LocalEncryptedVault::open(root.join("vault"));
         vault.unlock(&SecretBytes::from_slice(
             b"vault-passphrase-for-quickstart-test",
         )?)?;
@@ -2858,6 +2954,134 @@ mod tests {
         assert!(!is_forbidden_secret_flag("-h"));
         assert!(!is_forbidden_secret_flag("-V"));
         assert!(!is_forbidden_secret_flag("--system-roots"));
+        Ok(())
+    }
+
+    #[test]
+    fn rc16_quickstart_initializes_v2_layout_so_doctor_and_session_open_succeed_immediately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = fresh_dir("rc16-layout")?;
+        let root = dir.join("home-deploy");
+        let root_s = root.to_string_lossy().into_owned();
+
+        let args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--root",
+            &root_s,
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (out, exit) = execute_quickstart(&args);
+        assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
+        assert!(out.contains("\"deployment_layout_initialized\":true"), "{out}");
+
+        // Canonical v2 LAYOUT and v2 storage directories must exist immediately.
+        let layout_path = root.join("LAYOUT");
+        assert!(layout_path.is_file(), "canonical v2 LAYOUT missing");
+        let layout_text = fs::read_to_string(&layout_path)?;
+        let parsed_layout = fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&layout_text)?;
+        assert_eq!(parsed_layout.site_lineage, "site:home");
+
+        // `fss doctor --root <dir> --json` must NOT return `not_a_deployment`!
+        let doc_cmd = crate::fss_cmd::parse_fss_args(
+            ["doctor", "--root", &root_s, "--json"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        )
+        .map_err(|e| format!("parse doctor args: {e:?}"))?;
+        let (doc_out, doc_exit) = crate::fss_cmd::execute_fss_with_exit(doc_cmd);
+        assert!(
+            !doc_out.contains("not_a_deployment")
+                && !doc_out.contains("ERR-DOCTOR-NOT-A-DEPLOYMENT-001"),
+            "doctor failed on quickstart root (exit={doc_exit:?}): {doc_out}"
+        );
+        assert_eq!(doc_exit, ExitIdentity::SUCCESS, "{doc_out}");
+
+        // `fss session open --root <dir> --mission ... --objective ... --json` must succeed immediately!
+        let sess_cmd = crate::fss_cmd::parse_fss_args(
+            [
+                "session",
+                "open",
+                "--root",
+                &root_s,
+                "--mission",
+                "Monitor front entry",
+                "--objective",
+                "Inspect initial deployment status",
+                "--json",
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+        )
+        .map_err(|e| format!("parse session open args: {e:?}"))?;
+        let (sess_out, sess_exit) = crate::fss_cmd::execute_fss_with_exit(sess_cmd);
+        assert_eq!(sess_exit, ExitIdentity::SUCCESS, "{sess_out}");
+        assert!(
+            !sess_out.contains("ERR-DOCTOR-NOT-A-DEPLOYMENT-001"),
+            "{sess_out}"
+        );
+
+        // `fss orient --root <dir> --json` must also succeed immediately on the fresh root!
+        let orient_cmd = crate::fss_cmd::parse_fss_args(
+            ["orient", "--root", &root_s, "--json"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        )
+        .map_err(|e| format!("parse orient args: {e:?}"))?;
+        let (orient_out, orient_exit) = crate::fss_cmd::execute_fss_with_exit(orient_cmd);
+        assert_eq!(orient_exit, ExitIdentity::SUCCESS, "{orient_out}");
+        assert!(
+            !orient_out.contains("ERR-DOCTOR-NOT-A-DEPLOYMENT-001"),
+            "{orient_out}"
+        );
+
+        // Re-running WITHOUT `--force` must fail closed with `ERR-QUICKSTART-EXISTS-001`
+        // and leave existing `site.json` and `LAYOUT` completely byte-identical.
+        let orig_site_bytes = fs::read(root.join("site.json"))?;
+        let orig_layout_bytes = fs::read(&layout_path)?;
+        let rerun_no_force = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream2",
+            "--root",
+            &root_s,
+            "--site",
+            "site:home",
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (nf_out, nf_exit) = execute_quickstart(&rerun_no_force);
+        assert_ne!(nf_exit, ExitIdentity::SUCCESS, "{nf_out}");
+        assert!(
+            nf_out.contains("ERR-QUICKSTART-EXISTS-001"),
+            "expected ERR-QUICKSTART-EXISTS-001, got: {nf_out}"
+        );
+        assert_eq!(fs::read(root.join("site.json"))?, orig_site_bytes);
+        assert_eq!(fs::read(&layout_path)?, orig_layout_bytes);
+
+        // Re-running with `--force` and a mismatched `--site` lineage must fail closed before
+        // corrupting the existing deployment root!
+        let bad_lineage = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://192.168.1.50:554/stream1",
+            "--root",
+            &root_s,
+            "--site",
+            "site:other-home",
+            "--no-model",
+            "--force",
+            "--json",
+        ]))
+        .map_err(|(m, _)| m)?;
+        let (lin_out, lin_exit) = execute_quickstart(&bad_lineage);
+        assert_ne!(lin_exit, ExitIdentity::SUCCESS, "{lin_out}");
+        assert!(lin_out.contains("site_lineage"), "{lin_out}");
+        assert_eq!(fs::read(root.join("site.json"))?, orig_site_bytes);
+        assert_eq!(fs::read(&layout_path)?, orig_layout_bytes);
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

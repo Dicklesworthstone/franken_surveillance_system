@@ -49,7 +49,7 @@ mod transport;
 const HELP: &str = "fss-mcp --root EXISTING_DEPLOYMENT [--principal PRINCIPAL_ID] [--archive-root EXISTING_ARCHIVE]\n\
         [--allow-replay-source-verification] [--allow-qsr-source-verification]\n\
         [--allow-tracks-source-verification] [--allow-visual-hydration]\n\
-        [--grant-capability CAPABILITY_ID]\n\
+        [--grant-capability CAPABILITY_ID] [--inline-schemas]\n\
 MCP 2025-06-18 over newline-delimited JSON-RPC on stdin/stdout.\n\
 The operator fixes root, optional archive root and principal; clients cannot override them.\n\
 Catalog queries and archive recorder replay require the optional archive binding.\n\
@@ -93,6 +93,7 @@ struct Options {
     allow_tracks_source_verification: bool,
     allow_visual_hydration: bool,
     granted_capabilities: Vec<String>,
+    inline_schemas: bool,
 }
 
 fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, &'static str> {
@@ -115,6 +116,7 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
     let mut allow_tracks_source_verification = false;
     let mut allow_visual_hydration = false;
     let mut granted_capabilities: Vec<String> = Vec::new();
+    let mut inline_schemas = false;
     let mut flag = Some(first);
     while let Some(current) = flag {
         if current == "--allow-replay-source-verification" {
@@ -146,6 +148,14 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
                 return Err("duplicate visual hydration grant");
             }
             allow_visual_hydration = true;
+            flag = args.next();
+            continue;
+        }
+        if current == "--inline-schemas" {
+            if inline_schemas {
+                return Err("duplicate inline schemas flag");
+            }
+            inline_schemas = true;
             flag = args.next();
             continue;
         }
@@ -208,6 +218,7 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, 
         allow_tracks_source_verification,
         allow_visual_hydration,
         granted_capabilities,
+        inline_schemas,
     }))
 }
 
@@ -221,6 +232,7 @@ fn main() -> ExitCode {
         allow_tracks_source_verification,
         allow_visual_hydration,
         granted_capabilities,
+        inline_schemas,
     } = match options(std::env::args_os().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -264,6 +276,9 @@ fn main() -> ExitCode {
     }
     if !granted_capabilities.is_empty() {
         server = server.with_granted_capabilities(granted_capabilities);
+    }
+    if inline_schemas {
+        server = server.with_inline_schemas();
     }
     #[cfg(unix)]
     let result = transport::serve_stdio(&mut server);
@@ -336,7 +351,19 @@ mod tests {
                 allow_tracks_source_verification: false,
                 allow_visual_hydration: false,
                 granted_capabilities: Vec::new(),
+                inline_schemas: false,
             }))
+        );
+        assert!(
+            options(["--root", "/owner/deployment", "--inline-schemas"].map(OsString::from))
+                .is_ok_and(|value| value.is_some_and(|v| v.inline_schemas))
+        );
+        assert!(
+            options(
+                ["--root", "/owner/deployment", "--inline-schemas", "--inline-schemas"]
+                    .map(OsString::from)
+            )
+            .is_err()
         );
         assert!(
             options(["--root", "/owner/deployment"].map(OsString::from))

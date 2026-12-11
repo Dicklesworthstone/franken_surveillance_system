@@ -20,6 +20,7 @@ pub(super) enum Value {
 }
 
 impl Value {
+    #[allow(dead_code)] // Used by fss-mcp binary; file is also included by CLI hydration tests.
     pub(super) fn object(&self) -> Option<&BTreeMap<String, Self>> {
         match self {
             Self::Object(value) => Some(value),

@@ -1161,10 +1161,24 @@ fn fss_180_prohibit_shell_sql_vendor_codec_model_drone_mcp_escape_hatches() -> T
         );
     }
 
-    // 3. Exhaustive forbidden JSON-RPC methods -> 100% refused with -32601!
+    // 3. Static schema-hydration resources (`RC-13`) expose ONLY the 14 compiled-in
+    //    `fss://schemas/tools/<tool>.json` URIs and fail closed on arbitrary/filesystem URIs;
+    //    all remaining forbidden JSON-RPC methods -> 100% refused with -32601!
+    let res_list = mcp.send_and_read(r#"{"jsonrpc":"2.0","id":198,"method":"resources/list"}"#)?;
+    assert_eq!(
+        field(&res_list, &["result", "resources"])?.array().map(<[_]>::len),
+        Some(14),
+        "resources/list must expose strictly the 14 compiled-in tool schema resources"
+    );
+    let bad_res = mcp.send_and_read(
+        r#"{"jsonrpc":"2.0","id":199,"method":"resources/read","params":{"uri":"file:///etc/passwd"}}"#,
+    )?;
+    assert_eq!(
+        field(&bad_res, &["error", "code"])?.integer(),
+        Some(-32602),
+        "non-schema filesystem URI must be refused fail-closed with -32602"
+    );
     for (idx, method) in [
-        "resources/list",
-        "resources/read",
         "prompts/list",
         "prompts/get",
         "sampling/createMessage",

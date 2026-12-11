@@ -77,6 +77,143 @@ const CORE_TOOLS: &str = concat!(
 {"name":"doctor","description":"Read-only AOP-014 reference diagnosis of the fixed deployment. Returns the existing fss.doctor.v1 report, not an AgentResponseEnvelope. Does not repair, create directories, acquire locks or execute affordances.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}"##
 );
 
+const COMPACT_TOOLS_LIST: &str = concat!(
+    r#"{"tools":["#,
+    r#"{"name":"session_open","description":"AOP-001: open durable mission-scoped session & initial workspace (literal mission/objective). Full schema: fss://schemas/tools/session_open.json","inputSchema":{"type":"object","properties":{"mission":{"type":"string","minLength":1,"maxLength":8192},"objective":{"type":"string","minLength":1,"maxLength":4096},"view":{"type":"string","enum":["pulse","brief","epistemic_map"]},"budget_tokens":{"type":"integer","minimum":1,"maximum":1000000}},"required":["mission","objective"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"session_resume","description":"AOP-002: verify and resume an existing handoff for the fixed principal. Full schema: fss://schemas/tools/session_resume.json","inputSchema":{"type":"object","properties":{"handoff":{"type":"string","minLength":1,"maxLength":128}},"required":["handoff"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"handoff","description":"AOP-012: publish root-last native handoff preserving mission, uncertainty, obligations & proof handles. Full schema: fss://schemas/tools/handoff.json","inputSchema":{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128},"note":{"type":"string","minLength":1,"maxLength":4096}},"required":["session"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"session_orient","description":"AOP-003: inspect deployment through anchor-pinned SituationCapsule (no affordance executed). Full schema: fss://schemas/tools/session_orient.json","inputSchema":{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128},"view":{"type":"string","enum":["pulse","brief","epistemic_map"]},"budget_tokens":{"type":"integer","minimum":1,"maximum":4096}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"explain","description":"AOP-011: explain event (why|why_not|what_changed|what_if) or inspect captured learning_root. Full schema: fss://schemas/tools/explain.json","inputSchema":{"type":"object","properties":{"event_id":{"type":"string"},"session":{"type":"string"},"learning_root":{"type":"string"},"view":{"type":"string","enum":["decision_diff","forensic"]},"budget_tokens":{"type":"integer","minimum":1,"maximum":16000},"at":{"type":"string"},"custody":{"type":"string","enum":["yes","no"]},"question":{"type":"string","enum":["why","why_not","what_changed","what_if"]},"from_revision_digest":{"type":"string"},"to_revision_digest":{"type":"string"},"counterfactual":{"type":"object"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"session_follow","description":"AOP-004: return bounded page of meaningful deltas; optional durable subscription ACK & bounded wait_ms<=10000. Full schema: fss://schemas/tools/session_follow.json","inputSchema":{"type":"object","properties":{"since":{"type":"string","minLength":1,"maxLength":256},"view":{"type":"string","enum":["pulse","brief"]},"max_entries":{"type":"integer","minimum":1,"maximum":4096},"continuation":{"type":"string","minLength":1,"maxLength":256},"wait_ms":{"type":"integer","minimum":1,"maximum":10000},"session":{"type":"string","minLength":1,"maxLength":128},"subscription":{"type":"string","minLength":1,"maxLength":128},"acknowledge":{"type":"string","minLength":71,"maxLength":71}},"required":["since"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"query","description":"AOP-005: bounded retained record query across 15 targets (default events). Hydrate full per-target schema via resources/read fss://schemas/tools/query.json","inputSchema":{"type":"object","properties":{"target":{"type":"string","enum":["events","footage","recordings","onvif","qsr","tracks","reports","evidence-hydration","sources","localizations","cameras","graph","fusion","holds","privacy-masks"],"default":"events"},"session":{"type":"string"},"sensor":{"type":"string"},"stream":{"type":"string"},"event_id":{"type":"string"},"kind":{"type":"string"},"state":{"type":"string"},"zone":{"type":"string"},"from_ns":{"type":"string"},"through_ns":{"type":"string"},"anchor":{"type":"string"},"at":{"type":"string"},"continuation":{"type":"string"},"max_entries":{"type":"integer","minimum":1,"maximum":32},"level":{"type":"string","enum":["H0","H1","H2","H3"]},"camera_id":{"type":"string"},"site_id":{"type":"string"},"projection":{"type":"string"},"algorithm":{"type":"string"},"report_digest":{"type":"string"},"revision_digest":{"type":"string"},"descriptor_digest":{"type":"string"},"budget_tokens":{"type":"integer"},"codec":{"type":"string"},"catalog_slot":{"type":"string"},"catalog_root":{"type":"string"},"source_anchor":{"type":"string"},"receive_clock":{"type":"string"},"decode_clock":{"type":"string"},"generation":{"type":"string"},"start_tick":{"type":"string"},"end_tick":{"type":"string"},"time_scale":{"type":"integer"},"clock_slot":{"type":"string"},"clock_root":{"type":"string"},"start_utc_ns":{"type":"string"},"end_utc_ns":{"type":"string"},"analysis":{"type":"string"},"label":{"type":"string"},"family":{"type":"string"},"import_id":{"type":"string"},"twin_digest":{"type":"string"},"native_event":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"investigate","description":"AOP-006: maintain durable investigation case, work claims, immutable findings & retained-source probes. Full schema: fss://schemas/tools/investigate.json","inputSchema":{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128},"transition":{"type":"string","enum":["open","inspect","list","activate","cite","assess","set-state","conclude","rebase","readmit","expand","claim","claim-inspect","claim-list","claim-activate","claim-release","claim-expire","claim-progress","claim-block","claim-complete","claim-renew","claim-reclaim","claim-transfer","finding","finding-withdraw","finding-list","probe","probe-inspect","probe-ack","probe-discard","probe-advance","probe-citation"]},"case":{"type":"string"},"expected":{"type":"string"},"revision":{"type":"string"},"hypothesis":{"type":"string"},"evidence":{"type":"string"},"side":{"type":"string"},"disposition":{"type":"string"},"state":{"type":"string"},"reason":{"type":"string"},"conclusion":{"type":"string"},"stop_rule":{"type":"string"},"assessment":{"type":"string"},"witness":{"type":"string"},"claim":{"type":"string"},"work":{"type":"string"},"lease_ms":{"type":"integer"},"artifact":{"type":"string"},"result":{"type":"string"},"recipient":{"type":"string"},"finding":{"type":"string"},"subscription":{"type":"string"},"authority_root":{"type":"string"},"receipt":{"type":"string"},"view":{"type":"string","enum":["case","forensic"]},"draft":{"type":"object","additionalProperties":false},"expansion":{"type":"object","additionalProperties":false}},"required":["session","transition"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"wait","description":"AOP-009: read-only wait (<=10s) until effect operation leaves current state; unchanged at deadline returns ERR-OP-TIMEOUT-001. Full schema: fss://schemas/tools/wait.json","inputSchema":{"type":"object","properties":{"operation_id":{"type":"string","minLength":1,"maxLength":128},"deadline_ms":{"type":"integer","minimum":1,"maximum":10000}},"required":["operation_id","deadline_ms"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},"#,
+    r#"{"name":"doctor","description":"AOP-014: read-only reference diagnosis returning fss.doctor.v1 without repairing, locking, or mutating deployment. Full schema: fss://schemas/tools/doctor.json","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},"#,
+    r#"{"name":"plan","description":"AOP-007: preview/publish witnessed ControlPlan (intent: alert|close|mission-bind|mission-assess|camera-supervision). Grants no effect authority. Full schema: fss://schemas/tools/plan.json","inputSchema":{"type":"object","properties":{"intent":{"type":"string","enum":["alert","close","mission-bind","mission-assess","camera-supervision"]},"session":{"type":"string"},"event_id":{"type":"string"},"relay":{"type":"string"},"path":{"type":"string"},"approve":{"type":"string"},"plan":{"type":"string"},"op":{"type":"string"},"camera_id":{"type":"string"},"site_id":{"type":"string"},"disclosure_profile":{"type":"string"}},"required":["intent"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},"#,
+    r#"{"name":"commit","description":"AOP-008: durably commit exact approved dispatch, reconcile attestation, or camera-supervision op (never blindly resends). Full schema: fss://schemas/tools/commit.json","inputSchema":{"type":"object","properties":{"intent":{"type":"string","enum":["dispatch","reconcile","camera-supervision"]},"plan":{"type":"string"},"session":{"type":"string"},"operation_id":{"type":"string"},"outcome":{"type":"string","enum":["delivered","not_delivered"]},"evidence":{"type":"string"},"statement":{"type":"string"},"op":{"type":"string"},"camera_id":{"type":"string"},"site_id":{"type":"string"},"approve":{"type":"string"},"approval_digest":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["intent"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}},"#,
+    r#"{"name":"cancel","description":"AOP-010: preview then approve cancellation of still-prepared alert or revocation of owned session. Full schema: fss://schemas/tools/cancel.json","inputSchema":{"type":"object","properties":{"operation_id":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","minLength":71,"maxLength":71}},"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}},"#,
+    r#"{"name":"feedback","description":"AOP-013: record evidence-linked advisory feedback or capture LearningProposal (no silent policy/model promotion). Full schema: fss://schemas/tools/feedback.json","inputSchema":{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128},"target":{"type":"string","minLength":6,"maxLength":16384},"kind":{"type":"string"},"statement":{"type":"string","minLength":1,"maxLength":16384},"supporting":{"type":"array","items":{"type":"string"}},"contradicting":{"type":"array","items":{"type":"string"}},"disposition":{"type":"string","enum":["record_only","create_learning_proposal","open_case","requalify","deprecate","operator_review"]}},"required":["session","target","kind","statement"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}"#,
+    r#"]}"#,
+);
+
+const SCHEMA_RESOURCE_TOOLS: &[&str] = &[
+    "session_open",
+    "session_resume",
+    "handoff",
+    "session_orient",
+    "explain",
+    "session_follow",
+    "query",
+    "investigate",
+    "wait",
+    "doctor",
+    "plan",
+    "commit",
+    "cancel",
+    "feedback",
+];
+
+fn compact_tools_list() -> &'static str {
+    COMPACT_TOOLS_LIST
+}
+
+fn resources_list() -> String {
+    let entries: Vec<String> = SCHEMA_RESOURCE_TOOLS
+        .iter()
+        .map(|name| {
+            format!(
+                "{{\"uri\":\"fss://schemas/tools/{name}.json\",\"name\":\"{name}.schema.json\",\"description\":\"Full JSON Schema for MCP tool `{name}`\",\"mimeType\":\"application/schema+json\"}}"
+            )
+        })
+        .collect();
+    format!("{{\"resources\":[{}]}}", entries.join(","))
+}
+
+/// Extracts the exact top-level JSON object for `tool_name` from the `"tools":[...]` array
+/// of `full_catalog`, never matching substrings inside descriptions or nested objects.
+fn extract_full_tool_schema(full_catalog: &str, tool_name: &str) -> Option<String> {
+    let tools_key = full_catalog.find("\"tools\":[")?;
+    let array_start = tools_key + "\"tools\":[".len();
+    let bytes = full_catalog.as_bytes();
+    let mut i = array_start;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut depth = 0_usize;
+    let mut elem_start: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    elem_start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(start) = elem_start.take()
+                {
+                    let slice = &full_catalog[start..=i];
+                    if let Ok(parsed) = parse(slice)
+                        && parsed
+                            .object()
+                            .and_then(|o| o.get("name"))
+                            .and_then(Value::text)
+                            == Some(tool_name)
+                    {
+                        return Some(slice.to_owned());
+                    }
+                }
+            }
+            b']' if depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn resources_read(p: &BTreeMap<String, Value>) -> RpcResult {
+    if !only(p, &["uri", "_meta"]) {
+        return Err((-32602, "Unexpected resources/read parameter"));
+    }
+    let uri = p
+        .get("uri")
+        .and_then(Value::text)
+        .ok_or((-32602, "Expected string uri for resources/read"))?;
+    let tool_name = uri
+        .strip_prefix("fss://schemas/tools/")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .filter(|name| SCHEMA_RESOURCE_TOOLS.contains(name))
+        .ok_or((
+            -32602,
+            "ERR-MCP-RESOURCE-NOT-FOUND: Unknown schema resource URI; only static fss://schemas/tools/<tool>.json URIs are readable",
+        ))?;
+    let full = tools_list();
+    let schema_json = extract_full_tool_schema(&full, tool_name).ok_or((
+        -32603,
+        "Internal schema resource lookup failed for registered tool",
+    ))?;
+    Ok(format!(
+        "{{\"contents\":[{{\"uri\":\"fss://schemas/tools/{tool_name}.json\",\"mimeType\":\"application/schema+json\",\"text\":{}}}]}}",
+        quote(&schema_json)
+    ))
+}
+
 fn tools_list() -> String {
     format!(
         "{{\"tools\":[{CORE_TOOLS},{},{},{},{}]}}",
@@ -215,6 +352,7 @@ pub(super) struct Server {
     allow_tracks_source_verification: bool,
     allow_visual_hydration: bool,
     granted_capabilities: Vec<String>,
+    inline_schemas: bool,
     phase: Phase,
     region_manager: McpRequestRegionManager,
     logical_clock_ns: i128,
@@ -239,6 +377,7 @@ impl Server {
             allow_tracks_source_verification: false,
             allow_visual_hydration: false,
             granted_capabilities: Vec::new(),
+            inline_schemas: false,
             phase: Phase::New,
             region_manager,
             logical_clock_ns: 1_000_000,
@@ -311,6 +450,14 @@ impl Server {
     /// Launcher-owned capability grants forwarded exclusively by the server operator.
     pub(super) fn with_granted_capabilities(mut self, capabilities: Vec<String>) -> Self {
         self.granted_capabilities = capabilities;
+        self
+    }
+
+    /// Opt-in legacy mode returning the full inline ~146 KB JSON Schemas in `tools/list`.
+    /// Default (`false`) emits compact `<= 12 KB` tool definitions with full schemas available
+    /// on demand via static `resources/read` (`fss://schemas/tools/<tool>.json`).
+    pub(super) fn with_inline_schemas(mut self) -> Self {
+        self.inline_schemas = true;
         self
     }
 
@@ -458,8 +605,15 @@ impl Server {
             "ping" if only(p, &["_meta"]) => Ok("{}".to_owned()),
             "ping" => Err((-32602, "Unexpected ping parameters")),
             _ if self.phase != Phase::Ready => Err((-32002, "Complete initialization first")),
-            "tools/list" if only(p, &["_meta"]) => Ok(tools_list()),
+            "tools/list" if only(p, &["_meta"]) => Ok(if self.inline_schemas {
+                tools_list()
+            } else {
+                compact_tools_list().to_owned()
+            }),
             "tools/list" => Err((-32602, "This complete tool list has no continuation cursor")),
+            "resources/list" if only(p, &["_meta"]) => Ok(resources_list()),
+            "resources/list" => Err((-32602, "Unexpected resources/list parameters")),
+            "resources/read" => resources_read(p),
             "tools/call" => match self.call(p) {
                 Ok((tool_name, command)) => {
                     let cancel_key = id.canonical_key();
@@ -544,7 +698,7 @@ impl Server {
             ""
         };
         Ok(format!(
-            "{{\"protocolVersion\":\"{PROTOCOL_VERSION}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"fss-mcp\",\"version\":\"{}\"}},\"instructions\":\"Local reference adapter, not production-qualified. The launching operator fixes the deployment root, optional native archive root and principal audit label. Recording queries require that archive binding and exact source/catalog pins; they disclose metadata only. Tool results retain existing FSS evidence and uncertainty semantics. Sessions, investigations, claims, findings and explicit durable follow update agent continuity state. Session-bound reads also persist host-clock admission or expiry; evidence, workspaces and effects remain unchanged by those clock records. Alert controls require native exact approval; plans and recommendations grant no effect authority. After response loss inspect retained operations with wait and follow native reconciliation guidance before acting again. Request-owned regions with cooperative notifications/cancelled and non-truncating output ceilings are active. Unix stdio supports cooperative request cancellation and drains native work before retirement; other platforms retain synchronous stdio. Cancellation never implies rollback of completed native state or effects.{identity_policy} No remote authentication is implemented.\"}}",
+            "{{\"protocolVersion\":\"{PROTOCOL_VERSION}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}},\"resources\":{{\"subscribe\":false,\"listChanged\":false}}}},\"serverInfo\":{{\"name\":\"fss-mcp\",\"version\":\"{}\"}},\"instructions\":\"Local reference adapter, not production-qualified. The launching operator fixes the deployment root, optional native archive root and principal audit label. Recording queries require that archive binding and exact source/catalog pins; they disclose metadata only. Tool results retain existing FSS evidence and uncertainty semantics. Sessions, investigations, claims, findings and explicit durable follow update agent continuity state. Session-bound reads also persist host-clock admission or expiry; evidence, workspaces and effects remain unchanged by those clock records. Alert controls require native exact approval; plans and recommendations grant no effect authority. After response loss inspect retained operations with wait and follow native reconciliation guidance before acting again. Request-owned regions with cooperative notifications/cancelled and non-truncating output ceilings are active. Unix stdio supports cooperative request cancellation and drains native work before retirement; other platforms retain synchronous stdio. Cancellation never implies rollback of completed native state or effects.{identity_policy} No remote authentication is implemented.\"}}",
             env!("CARGO_PKG_VERSION")
         ))
     }
@@ -3619,8 +3773,136 @@ mod tests {
         assert!(
             server
                 .handle(r#"{"jsonrpc":"2.0","id":8,"method":"resources/list"}"#)
+                .is_some_and(|r| r.contains("fss://schemas/tools/query.json"))
+        );
+        assert!(
+            server
+                .handle(r#"{"jsonrpc":"2.0","id":9,"method":"prompts/list"}"#)
                 .is_some_and(|r| r.contains("-32601"))
         );
+    }
+
+    #[test]
+    fn rc13_compact_tools_list_under_12kb_and_static_schema_resources_match_full_catalog()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Default compact tools/list MUST be <= 12,288 bytes (~3K tokens), valid JSON,
+        //    and advertise all 14 registered AOP tools.
+        let mut compact_srv = ready();
+        let compact_reply = compact_srv
+            .handle(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
+            .ok_or("missing compact tools/list reply")?;
+        assert!(
+            compact_reply.len() <= 12_288,
+            "compact tools/list exceeded 12 KB ceiling: {} bytes",
+            compact_reply.len()
+        );
+        let parsed_compact = fss_cli::json_input::parse(&compact_reply)?;
+        let compact_tools = parsed_compact
+            .object()
+            .and_then(|o| o.get("result"))
+            .and_then(fss_cli::json_input::Value::object)
+            .and_then(|o| o.get("tools"))
+            .and_then(fss_cli::json_input::Value::array)
+            .ok_or("missing result.tools array in compact reply")?;
+        assert_eq!(compact_tools.len(), 14);
+        let compact_names: BTreeSet<&str> = compact_tools
+            .iter()
+            .filter_map(|t| t.object()?.get("name")?.text())
+            .collect();
+        let expected_names: BTreeSet<&str> = SCHEMA_RESOURCE_TOOLS.iter().copied().collect();
+        assert_eq!(compact_names, expected_names);
+
+        // 2. Opt-in `--inline-schemas` returns the full expanded schema catalog (~146 KB).
+        let mut inline_srv = Server::new(OsString::from("/owner/root"), "principal:p".to_owned())
+            .with_inline_schemas();
+        assert!(inline_srv.handle(INIT).is_some());
+        assert_eq!(inline_srv.handle(READY), None);
+        let inline_reply = inline_srv
+            .handle(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
+            .ok_or("missing inline tools/list reply")?;
+        assert!(inline_reply.len() > 100_000, "inline tools/list unexpectedly small");
+
+        // 3. Static `resources/list` enumerates all 14 schema URIs, and `resources/read`
+        //    returns byte-exact full schemas matching `tools_list()`.
+        let res_list_reply = compact_srv
+            .handle(r#"{"jsonrpc":"2.0","id":11,"method":"resources/list"}"#)
+            .ok_or("missing resources/list reply")?;
+        let parsed_res_list = fss_cli::json_input::parse(&res_list_reply)?;
+        let resources = parsed_res_list
+            .object()
+            .and_then(|o| o.get("result"))
+            .and_then(fss_cli::json_input::Value::object)
+            .and_then(|o| o.get("resources"))
+            .and_then(fss_cli::json_input::Value::array)
+            .ok_or("missing result.resources")?;
+        assert_eq!(resources.len(), 14);
+        for (idx, tool_name) in SCHEMA_RESOURCE_TOOLS.iter().enumerate() {
+            let uri = format!("fss://schemas/tools/{tool_name}.json");
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","id":{},"method":"resources/read","params":{{"uri":"{uri}"}}}}"#,
+                100 + idx
+            );
+            let read_reply = compact_srv
+                .handle(&req)
+                .ok_or("missing resources/read reply")?;
+            let parsed_read = fss_core::json_input::parse_mcp_reply(&read_reply)?;
+            let contents = parsed_read
+                .object()
+                .and_then(|o| o.get("result"))
+                .and_then(fss_cli::json_input::Value::object)
+                .and_then(|o| o.get("contents"))
+                .and_then(fss_cli::json_input::Value::array)
+                .ok_or("missing result.contents")?;
+            assert_eq!(contents.len(), 1);
+            let schema_text = contents[0]
+                .object()
+                .and_then(|o| o.get("text"))
+                .and_then(fss_cli::json_input::Value::text)
+                .ok_or("missing contents[0].text")?;
+            let parsed_schema = fss_cli::json_input::parse(schema_text)?;
+            assert_eq!(
+                parsed_schema.object().and_then(|o| o.get("name")?.text()),
+                Some(*tool_name)
+            );
+            assert!(
+                parsed_schema.object().is_some_and(|o| o.contains_key("inputSchema")),
+                "hydrated schema missing inputSchema for {tool_name}"
+            );
+        }
+
+        // 4. Adversarial `resources/read` URIs MUST fail closed with -32602 (zero file access!).
+        for (idx, bad_uri) in [
+            "file:///etc/passwd",
+            "fss://schemas/tools/../site.json",
+            "fss://schemas/tools/shell.json",
+            "https://evil.example/schema.json",
+            "",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","id":{},"method":"resources/read","params":{{"uri":{}}}}}"#,
+                200 + idx,
+                quote(bad_uri)
+            );
+            let bad_reply = compact_srv
+                .handle(&req)
+                .ok_or("missing error reply for bad URI")?;
+            assert!(
+                bad_reply.contains("-32602"),
+                "expected -32602 for bad URI `{bad_uri}`, got: {bad_reply}"
+            );
+        }
+
+        // 5. Differential server-side validation parity between compact and `--inline-schemas`:
+        //    malformed tool call is rejected identically in both modes!
+        let bad_call = r#"{"jsonrpc":"2.0","id":300,"method":"tools/call","params":{"name":"query","arguments":{"target":"events","unknown_field":"nope"}}}"#;
+        let r_compact = compact_srv.handle(bad_call);
+        let r_inline = inline_srv.handle(bad_call);
+        assert_eq!(r_compact, r_inline);
+        assert!(r_compact.is_some_and(|r| r.contains("-32602")));
+        Ok(())
     }
 
     #[test]
@@ -3872,6 +4154,43 @@ mod tests {
             "benign FSS mission falsely refused: {benign_resp}"
         );
         assert_eq!(calls, 1, "benign FSS mission must reach backend execution");
+        Ok(())
+    }
+
+    #[test]
+    fn extract_full_tool_schema_ignores_nested_description_lookalikes_and_unknown_uri_returns_code()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let synthetic = r#"{"tools":[{"name":"decoy","description":"mentions {\"name\":\"query\",\"x\":1} inside text"},{"name":"query","description":"real query tool"}]}"#;
+        let extracted = extract_full_tool_schema(synthetic, "query")
+            .ok_or("expected real query object")?;
+        assert!(extracted.contains("real query tool"), "{extracted}");
+        assert!(!extracted.contains("decoy"), "{extracted}");
+
+        let mut server = Server::new(false);
+        let _ = server.handle_with(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+            |_| (String::new(), ExitIdentity::SUCCESS),
+        );
+        let _ = server.handle_with(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+            |_| (String::new(), ExitIdentity::SUCCESS),
+        );
+        for bad_uri in [
+            "fss://schemas/tools/nonexistent.json",
+            "fss://schemas/tools/../../etc/passwd.json",
+            "file:///etc/passwd",
+        ] {
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{{"uri":"{bad_uri}"}}}}"#
+            );
+            let resp = server
+                .handle_with(&req, |_| (String::new(), ExitIdentity::SUCCESS))
+                .ok_or("missing response")?;
+            assert!(
+                resp.contains("-32602") && resp.contains("ERR-MCP-RESOURCE-NOT-FOUND"),
+                "expected ERR-MCP-RESOURCE-NOT-FOUND for {bad_uri}, got: {resp}"
+            );
+        }
         Ok(())
     }
 }

@@ -203,7 +203,10 @@ pub enum ControlPostcondition {
         decisions: u64,
     },
     /// Original request produced no admitted perception result.
-    ProbeUnavailable { reason: ProbeUnavailableReason },
+    ProbeUnavailable {
+        /// Structured reason explaining why the probe produced no admitted result.
+        reason: ProbeUnavailableReason,
+    },
     /// Original owner's verified bounded scrub observation, not proof that every pack
     /// was checked or repaired. The report digest identifies the native finding set.
     ScrubPassObserved {

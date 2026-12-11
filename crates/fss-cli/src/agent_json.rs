@@ -556,13 +556,40 @@ fn proof_handle(value: &ContentDigest) -> String {
     format!("fss://proof/{value}")
 }
 
-/// Affordances of one class kind whose compatible worlds include `world_id`.
+/// Returns `true` when `needle` appears in `haystack` bounded on both sides by
+/// non-identifier characters, preventing prefix false positives such as `"claim:1"`
+/// matching `"claim:10"`.
+fn contains_exact_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_ident_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.');
+    let bytes = haystack.as_bytes();
+    let mut offset = 0_usize;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+        while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+            offset += 1;
+        }
+    }
+    false
+}
+
+/// Probe affordances whose supported or unsafe worlds include `world_id`.
 fn discriminators(affordances: &[ActionAffordance], world_id: &str) -> Vec<String> {
     affordances
         .iter()
         .filter(|candidate| {
             candidate.class == AffordanceClass::Probe
-                && candidate.supported_worlds.contains(world_id)
+                && (candidate.supported_worlds.contains(world_id)
+                    || candidate.unsafe_worlds.contains(world_id))
         })
         .map(|candidate| candidate.affordance_id.clone())
         .collect()
@@ -658,10 +685,41 @@ pub fn world_envelope(
         .iter()
         .map(|world| residual_world(world, affordances))
         .collect();
+    let collapse_affordances: BTreeSet<&str> = affordances
+        .iter()
+        .filter(|candidate| candidate.class == AffordanceClass::Probe)
+        .map(|candidate| candidate.affordance_id.as_str())
+        .collect();
     let dimensions: Vec<String> = cells
         .iter()
         .filter(|cell| is_boundary(cell.knowledge_state()))
         .map(|cell| {
+            let claim_id = cell.claim_id();
+            let matching_worlds: BTreeSet<&str> = value
+                .alternatives
+                .iter()
+                .chain(value.adversarial_residuals.iter())
+                .filter(|world| world.claim_ids.contains(claim_id))
+                .map(|world| world.world_id.as_str())
+                .collect();
+            let dim_discriminators: BTreeSet<&str> = affordances
+                .iter()
+                .filter(|candidate| {
+                    candidate.class == AffordanceClass::Probe
+                        && (candidate
+                            .supported_worlds
+                            .iter()
+                            .chain(candidate.unsafe_worlds.iter())
+                            .any(|w| matching_worlds.contains(w.as_str()))
+                            || candidate.target == claim_id
+                            || contains_exact_token(&candidate.rationale, claim_id)
+                            || candidate
+                                .branch_predicate
+                                .as_deref()
+                                .is_some_and(|bp| contains_exact_token(bp, claim_id)))
+                })
+                .map(|candidate| candidate.affordance_id.as_str())
+                .collect();
             object(&[
                 (
                     "dimensionId",
@@ -685,12 +743,16 @@ pub fn world_envelope(
                     "evidenceHandles",
                     strings(cell.evidence_digests().iter().map(proof_handle)),
                 ),
-                ("discriminatorAffordanceIds", strings(Vec::<String>::new())),
+                (
+                    "discriminatorAffordanceIds",
+                    strings(dim_discriminators.into_iter().map(str::to_owned)),
+                ),
             ])
         })
         .collect();
     let envelope_digest = value.envelope_digest().ok();
     let retained = value.alternatives.len() + value.adversarial_residuals.len();
+    let dominated = selection.candidate_world_count.saturating_sub(retained);
     let protected_residuals = value
         .adversarial_residuals
         .iter()
@@ -711,7 +773,10 @@ pub fn world_envelope(
         ("adversarialResiduals", array(&residuals)),
         ("commonInvariants", set(&value.common_invariants)),
         ("unresolvedDimensions", array(&dimensions)),
-        ("collapseAffordanceIds", strings(Vec::<String>::new())),
+        (
+            "collapseAffordanceIds",
+            strings(collapse_affordances.into_iter().map(str::to_owned)),
+        ),
         (
             "coverageBoundaryHandles",
             set(&value.coverage_boundary_handles),
@@ -724,7 +789,7 @@ pub fn world_envelope(
                     selection.candidate_world_count.to_string(),
                 ),
                 ("retainedWorldCount", retained.to_string()),
-                ("dominatedWorldCount", "0".to_owned()),
+                ("dominatedWorldCount", dominated.to_string()),
                 ("protectedResidualCount", protected_residuals.to_string()),
                 ("stopReason", string(selection.stop_reason)),
                 (
@@ -1647,6 +1712,218 @@ mod tests {
         assert_eq!(parsed_capsule, capsule);
         assert_eq!(parsed_cap_basis, basis);
         assert_eq!(parsed_inv, invalidated);
+        Ok(())
+    }
+
+    #[test]
+    fn rc13_world_envelope_computes_real_collapse_discriminators_and_dominated_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let anchor = LedgerAnchor::genesis("site:rc13-test");
+        let alt_world = PossibleWorld {
+            world_id: "world:benign-delivery".to_owned(),
+            description: "Delivery courier at porch".to_owned(),
+            claim_ids: BTreeSet::from(["claim:entry:identity".to_owned()]),
+            evidence: vec![ContentDigest::sha256(b"ev-1")],
+            consequence_severity: 1,
+            protected: false,
+        };
+        let residual_world = PossibleWorld {
+            world_id: "world:protected-intrusion".to_owned(),
+            description: "Unverified intrusion behind occlusion".to_owned(),
+            claim_ids: BTreeSet::from(["claim:entry:identity".to_owned()]),
+            evidence: vec![ContentDigest::sha256(b"ev-2")],
+            consequence_severity: 5,
+            protected: true,
+        };
+        let envelope = WorldEnvelope {
+            envelope_id: "env:rc13:1".to_owned(),
+            objective_id: "obj:rc13:1".to_owned(),
+            anchor,
+            nominal_claim_ids: BTreeSet::from(["claim:entry:identity".to_owned()]),
+            certified_core_claim_ids: BTreeSet::new(),
+            alternatives: vec![alt_world],
+            adversarial_residuals: vec![residual_world],
+            common_invariants: BTreeSet::new(),
+            coverage_boundary_handles: BTreeSet::new(),
+        };
+        let zero_budget = BudgetVector::builder().build()?;
+        let probe_a = ActionAffordance {
+            affordance_id: "aff:probe-rear-cam".to_owned(),
+            operation: "query".to_owned(),
+            target: "claim:entry:identity".to_owned(),
+            rationale: "Disambiguate porch identity".to_owned(),
+            class: AffordanceClass::Probe,
+            supported_worlds: BTreeSet::from([
+                "world:benign-delivery".to_owned(),
+                "world:protected-intrusion".to_owned(),
+            ]),
+            unsafe_worlds: BTreeSet::new(),
+            required_capabilities: BTreeSet::new(),
+            cost: zero_budget.clone(),
+            reversible: true,
+            branch_predicate: None,
+        };
+        let probe_b = ActionAffordance {
+            affordance_id: "aff:probe-audio-energy".to_owned(),
+            operation: "investigate".to_owned(),
+            target: "zone:side-gate".to_owned(),
+            rationale: "Check side-gate correlation".to_owned(),
+            class: AffordanceClass::Probe,
+            supported_worlds: BTreeSet::from(["world:other".to_owned()]),
+            unsafe_worlds: BTreeSet::new(),
+            required_capabilities: BTreeSet::new(),
+            cost: zero_budget.clone(),
+            reversible: true,
+            branch_predicate: None,
+        };
+        let wait_action = ActionAffordance {
+            affordance_id: "aff:wait".to_owned(),
+            operation: "wait".to_owned(),
+            target: "site:rc13-test".to_owned(),
+            rationale: "Wait".to_owned(),
+            class: AffordanceClass::Wait,
+            supported_worlds: BTreeSet::from(["world:benign-delivery".to_owned()]),
+            unsafe_worlds: BTreeSet::new(),
+            required_capabilities: BTreeSet::new(),
+            cost: zero_budget,
+            reversible: true,
+            branch_predicate: None,
+        };
+        let unknown_cell = KnowledgeCell::new(fss_core::KnowledgeCellParams {
+            claim_id: "claim:entry:identity".to_owned(),
+            statement: "Person identity near entry is unresolved".to_owned(),
+            knowledge_state: KnowledgeState::Unknown,
+            provenance: fss_core::ProvenanceClass::Derived,
+            hypothesis: None,
+            evidence: vec![ContentDigest::sha256(b"ev-1")],
+            contradictions: Vec::new(),
+            valid_until: None,
+            state_basis: None,
+        })?;
+        let rendered = world_envelope(
+            &envelope,
+            &[probe_b, wait_action, probe_a],
+            &[unknown_cell],
+            &WorldSelection {
+                candidate_world_count: 5,
+                stop_reason: "protected_residuals_preserved",
+            },
+        );
+        let parsed = fss_core::json_input::parse(&rendered)?;
+        let obj = parsed.object().ok_or("expected world_envelope JSON object")?;
+        let collapse: Vec<&str> = obj
+            .get("collapseAffordanceIds")
+            .and_then(fss_core::json_input::Value::array)
+            .ok_or("missing collapseAffordanceIds")?
+            .iter()
+            .filter_map(fss_core::json_input::Value::text)
+            .collect();
+        assert_eq!(collapse, vec!["aff:probe-audio-energy", "aff:probe-rear-cam"]);
+
+        let witness = obj
+            .get("selectionWitness")
+            .and_then(fss_core::json_input::Value::object)
+            .ok_or("missing selectionWitness")?;
+        assert_eq!(witness.get("candidateWorldCount").and_then(fss_core::json_input::Value::integer), Some(5));
+        assert_eq!(witness.get("retainedWorldCount").and_then(fss_core::json_input::Value::integer), Some(2));
+        assert_eq!(witness.get("dominatedWorldCount").and_then(fss_core::json_input::Value::integer), Some(3));
+        assert_eq!(witness.get("protectedResidualCount").and_then(fss_core::json_input::Value::integer), Some(1));
+
+        let dims = obj
+            .get("unresolvedDimensions")
+            .and_then(fss_core::json_input::Value::array)
+            .ok_or("missing unresolvedDimensions")?;
+        assert_eq!(dims.len(), 1);
+        let dim_discs: Vec<&str> = dims[0]
+            .object()
+            .and_then(|d| d.get("discriminatorAffordanceIds"))
+            .and_then(fss_core::json_input::Value::array)
+            .ok_or("missing discriminatorAffordanceIds")?
+            .iter()
+            .filter_map(fss_core::json_input::Value::text)
+            .collect();
+        assert_eq!(dim_discs, vec!["aff:probe-rear-cam"]);
+
+        // Token-boundary regression: "claim:1" must NOT false-match a probe mentioning "claim:10",
+        // while a probe referencing a protected residual world via `unsafe_worlds` IS captured.
+        let claim_1 = KnowledgeCell::new(fss_core::KnowledgeCellParams {
+            claim_id: "claim:1".to_owned(),
+            statement: "Check claim:1".to_owned(),
+            knowledge_state: KnowledgeState::Unknown,
+            provenance: fss_core::ProvenanceClass::Derived,
+            hypothesis: None,
+            evidence: vec![ContentDigest::sha256(b"ev-claim-1")],
+            contradictions: Vec::new(),
+            valid_until: None,
+            state_basis: None,
+        })?;
+        let false_prefix_probe = ActionAffordance {
+            affordance_id: "aff:probe-claim-10-only".to_owned(),
+            operation: "query".to_owned(),
+            target: "claim:10".to_owned(),
+            rationale: "Inspect claim:10 only".to_owned(),
+            class: AffordanceClass::Probe,
+            supported_worlds: BTreeSet::from(["world:unrelated".to_owned()]),
+            unsafe_worlds: BTreeSet::new(),
+            required_capabilities: BTreeSet::new(),
+            cost: BudgetVector::builder().build()?,
+            reversible: true,
+            branch_predicate: Some("claim:10 == true".to_owned()),
+        };
+        let unsafe_world_probe = ActionAffordance {
+            affordance_id: "aff:probe-residual-unsafe".to_owned(),
+            operation: "query".to_owned(),
+            target: "zone:porch".to_owned(),
+            rationale: "Disambiguate residual".to_owned(),
+            class: AffordanceClass::Probe,
+            supported_worlds: BTreeSet::new(),
+            unsafe_worlds: BTreeSet::from(["world:protected-intrusion".to_owned()]),
+            required_capabilities: BTreeSet::new(),
+            cost: BudgetVector::builder().build()?,
+            reversible: true,
+            branch_predicate: None,
+        };
+        let env2 = WorldEnvelope {
+            envelope_id: "env:rc13:2".to_owned(),
+            objective_id: "obj:rc13:2".to_owned(),
+            anchor: envelope.anchor,
+            nominal_claim_ids: BTreeSet::from(["claim:1".to_owned()]),
+            certified_core_claim_ids: BTreeSet::new(),
+            alternatives: Vec::new(),
+            adversarial_residuals: vec![PossibleWorld {
+                world_id: "world:protected-intrusion".to_owned(),
+                description: "Protected intrusion".to_owned(),
+                claim_ids: BTreeSet::from(["claim:1".to_owned()]),
+                evidence: vec![ContentDigest::sha256(b"ev-claim-1")],
+                consequence_severity: 5,
+            }],
+            common_invariants: BTreeSet::new(),
+            coverage_boundary_handles: BTreeSet::new(),
+        };
+        let rendered2 = world_envelope(
+            &env2,
+            &[false_prefix_probe, unsafe_world_probe],
+            &[claim_1],
+            &WorldSelection {
+                candidate_world_count: 1,
+                stop_reason: "complete",
+            },
+        );
+        let parsed2 = fss_core::json_input::parse(&rendered2)?;
+        let dims2 = parsed2
+            .object()
+            .and_then(|o| o.get("unresolvedDimensions"))
+            .and_then(fss_core::json_input::Value::array)
+            .ok_or("missing unresolvedDimensions")?;
+        let discs2: Vec<&str> = dims2[0]
+            .object()
+            .and_then(|d| d.get("discriminatorAffordanceIds"))
+            .and_then(fss_core::json_input::Value::array)
+            .ok_or("missing discriminatorAffordanceIds")?
+            .iter()
+            .filter_map(fss_core::json_input::Value::text)
+            .collect();
+        assert_eq!(discs2, vec!["aff:probe-residual-unsafe"]);
         Ok(())
     }
 }
