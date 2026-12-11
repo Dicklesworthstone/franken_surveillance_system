@@ -952,7 +952,7 @@ class TestSchemaConstitution(unittest.TestCase):
         # fss.recorded_coverage.source_gap_confirmation.v1 (source-gap retention identity),
         # fss.rtsp_jpeg_capture_plan.v2 and fss.rtsp_jpeg_capture_plan.auto_ssrc.v2
         # (privacy-bound JPEG plans), and the retired fss.rtsp_jpeg_capture_plan.auto_ssrc.v1).
-        self.assertEqual(result["digestDomainCount"], 1516)
+        self.assertEqual(result["digestDomainCount"], 1518)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1585,7 +1585,7 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # fss.recorded_coverage.source_gap_confirmation.v1 (source-gap retention identity),
         # fss.rtsp_jpeg_capture_plan.v2 and fss.rtsp_jpeg_capture_plan.auto_ssrc.v2
         # (privacy-bound JPEG plans), and the retired fss.rtsp_jpeg_capture_plan.auto_ssrc.v1).
-        self.assertEqual(result["digestDomainCount"], 1516)
+        self.assertEqual(result["digestDomainCount"], 1518)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

@@ -12,7 +12,7 @@
 //!    `leaked_obligations == 0`, full Merkle ledger verification, and socket cleanup.
 //! 6. Plaintext credential refusal in `site.json` (`ERR-DAEMON-SECRET-IN-MANIFEST-001`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -171,6 +171,29 @@ fn wire_synthetic_drivers(manifest: &SiteManifest) -> (DriverMap, ControlMap) {
         controls.insert(cam.sensor_id.as_str().to_owned(), ctrl);
     }
     (drivers, controls)
+}
+
+fn assert_distinct_camera_sources(event: &fss_core::EventHypothesis, sensors: [&str; 2]) {
+    let support: Vec<_> = event
+        .evidence
+        .iter()
+        .filter(|edge| edge.counts_as_support())
+        .collect();
+    assert_eq!(support.len(), 2, "expected one support edge per camera");
+    assert_eq!(
+        support
+            .iter()
+            .map(|edge| edge.identity_digest)
+            .collect::<BTreeSet<_>>(),
+        sensors
+            .map(|sensor| Some(ContentDigest::sha256(sensor.as_bytes())))
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "support must bind the expected source cameras"
+    );
+    let capsules: BTreeSet<_> = support.iter().map(|edge| edge.capsule_digest).collect();
+    assert!(!capsules.contains(&None), "support must retain source identity");
+    assert_eq!(capsules.len(), 2, "camera labels must not alias one source capsule");
 }
 
 #[test]
@@ -377,6 +400,13 @@ fn multi_camera_supervision_corroboration_shared_domain_and_sub_500ms_ipc() -> T
         .get("sensor:unifi-g4-177")
         .ok_or("missing unifi-g4-177")?;
 
+    // Equal generation, sequence and pixels otherwise produce identical FSSA source bytes.
+    // Give each simulated camera distinct encoded padding while preserving identical motion
+    // pixels and detector hints, so this test isolates topology rather than source-feed aliasing.
+    ctrl_39.set_default_extra_payload_bytes(1);
+    ctrl_51.set_default_extra_payload_bytes(2);
+    ctrl_177.set_default_extra_payload_bytes(3);
+
     // Warm up Stage-1 background model with 2 quiescent ticks.
     let _ = supervisor.step_tick(t_base + 100_000_000)?;
     let _ = supervisor.step_tick(t_base + 200_000_000)?;
@@ -421,7 +451,12 @@ fn multi_camera_supervision_corroboration_shared_domain_and_sub_500ms_ipc() -> T
         ..
     } = &shared_decision.outcome
     {
+        assert_distinct_camera_sources(event, ["sensor:wyze-39", "sensor:wyze-51"]);
         assert!(shared_domains.contains("wifi:home-2g"));
+        assert!(
+            shared_domains.iter().all(|domain| !domain.starts_with("source:")),
+            "the shared pair must be held by its WiFi dependency, not duplicated source bytes"
+        );
         assert_eq!(event.state, EventState::Indeterminate);
         assert_eq!(*policy_action, ReferencePolicyAction::Hold);
     }
@@ -509,6 +544,7 @@ fn multi_camera_supervision_corroboration_shared_domain_and_sub_500ms_ipc() -> T
         ..
     } = &corr_decision.outcome
     {
+        assert_distinct_camera_sources(event, ["sensor:wyze-51", "sensor:unifi-g4-177"]);
         assert!(*supporting_clusters >= 2);
         assert_eq!(event.state, EventState::Corroborated);
         assert_eq!(*policy_action, ReferencePolicyAction::PrepareAlert);
