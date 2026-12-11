@@ -134,7 +134,7 @@ impl LiveFusionConfig {
 /// Evaluates a matched pair of cross-camera observations through `fss-fusion` and seals a
 /// canonical [`LiveCorroborationDecision`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_matched_pair(
+pub(super) fn evaluate_matched_pair(
     sequence: u64,
     topology: &SiteTopologyRegistry,
     topology_digest: ContentDigest,

@@ -14,7 +14,7 @@
 //!   [`ScrubStatus::NeverScrubbed`] or [`ScrubStatus::VerifiedStale`], mapping conservatively to
 //!   `(DoctorVerdict::AttentionRequired, false)` — never falsely `"healthy"`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -22,7 +22,7 @@ use std::time::Instant;
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CaptureInterval, ContentDigest, CoverageContinuity,
     CoverageWitness, EffectState, EventHypothesis, EventId, EventState, EvidenceDelta,
-    EvidenceDeltaBatch, LedgerAnchor, ObjectId, Obligation, ObligationId, OperationReceipt,
+    LedgerAnchor, ObjectId, Obligation, ObligationId, OperationReceipt,
     SensorId, SensorTamperStatus, StreamId, TimestampNs,
 };
 use fss_ledger::{DurableLedgerStatus, MerkleEpochLedger, inspect_durable};
@@ -61,9 +61,7 @@ use crate::ingest::source_coverage::SourceCoverageRecord;
 use crate::migration::{
     DeploymentLayoutV2, MigrationEquivalenceReceipt, MigrationError, VerifiedMigrationBasis,
 };
-use crate::reference_deployment::{
-    DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout, FAMILY_DELETION_RECORD,
-};
+use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 
 /// Default relative directory under a deployment root storing rebuildable derived MVCC state.
 pub const PROJECTION_SUBDIR: &str = "projections/mvcc";

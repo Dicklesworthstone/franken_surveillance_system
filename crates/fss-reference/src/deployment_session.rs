@@ -979,46 +979,153 @@ fn ensure_agent_writable(root: &Path) -> Result<PathBuf, DeploymentSessionError>
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(io_failure("deployment recovery marker", &error)),
     }
-    let layout = read_bounded(&root.join("LAYOUT"), 4096)
+    let layout_bytes = read_bounded(&root.join("LAYOUT"), 4096)
         .map_err(|error| io_failure("deployment layout", &error))?
         .ok_or_else(|| {
             DeploymentSessionError::StoreInvalid("deployment layout is missing".into())
         })?;
-    let layout =
-        crate::DeploymentLayout::parse_canonical_text(std::str::from_utf8(&layout).map_err(
-            |_| DeploymentSessionError::StoreInvalid("deployment layout encoding".into()),
-        )?)
+    let layout_text = std::str::from_utf8(&layout_bytes)
+        .map_err(|_| DeploymentSessionError::StoreInvalid("deployment layout encoding".into()))?;
+    let fence_id = fss_core::ObjectId::parse(crate::deployment_backup::RESTORE_FENCE_OBJECT_ID)?;
+
+    if let Ok(layout) = crate::DeploymentLayout::parse_canonical_text(layout_text) {
+        let ledger = fss_ledger::inspect_durable_with_io(
+            &fss_ledger::HostJournalReadIo,
+            root.join("ledger/journal.fssj"),
+            &layout.site_lineage,
+            fss_ledger::DurableLedgerLimits {
+                max_journal_bytes: 64 * 1024 * 1024,
+            },
+        )
+        .map_err(|_| {
+            DeploymentSessionError::StoreInvalid("deployment authority is invalid".into())
+        })?;
+        if ledger.status != fss_ledger::DurableLedgerStatus::Present || !ledger.is_clean() {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "deployment authority requires recovery".into(),
+            ));
+        }
+        if let Some(head) = ledger.snapshot.objects.get(&fence_id) {
+            if head.family != crate::deployment_backup::FAMILY_RESTORE_FENCE
+                || head.plane != fss_core::Plane::Authority
+            {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "deployment recovery fence namespace is invalid".into(),
+                ));
+            }
+            let bytes =
+                fss_publication::read_verified(root.join("objects"), head.payload_digest, 4096)
+                    .map_err(|_| {
+                        DeploymentSessionError::StoreInvalid(
+                            "deployment recovery fence custody is invalid".into(),
+                        )
+                    })?;
+            let fence =
+                crate::deployment_backup::RestoreFence::from_bytes(&bytes, head.payload_digest)
+                    .map_err(|_| {
+                        DeploymentSessionError::StoreInvalid(
+                            "deployment recovery fence policy is invalid".into(),
+                        )
+                    })?;
+            if fence.agent_state_read_only() {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "restored agent state is historical read-only; use fss-backup agent-inspect"
+                        .into(),
+                ));
+            }
+        }
+        return Ok(root);
+    }
+
+    let layout_v2 = crate::migration::DeploymentLayoutV2::parse_canonical_text(layout_text)
         .map_err(|_| DeploymentSessionError::StoreInvalid("deployment layout is invalid".into()))?;
-    let ledger = fss_ledger::inspect_durable_with_io(
-        &fss_ledger::HostJournalReadIo,
-        root.join("ledger/journal.fssj"),
-        &layout.site_lineage,
-        fss_ledger::DurableLedgerLimits {
-            max_journal_bytes: 64 * 1024 * 1024,
-        },
-    )
-    .map_err(|_| DeploymentSessionError::StoreInvalid("deployment authority is invalid".into()))?;
-    if ledger.status != fss_ledger::DurableLedgerStatus::Present || !ledger.is_clean() {
+    match fs::symlink_metadata(root.join(crate::migration::MIGRATE_INCOMPLETE_FILENAME)) {
+        Ok(_) => {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "deployment migration is incomplete".to_owned(),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_failure("deployment migration marker", &error)),
+    }
+    let objects_dir = root.join(&layout_v2.objects_relpath);
+    let ledger_dir = root.join(&layout_v2.ledger_relpath);
+    for dir in [
+        objects_dir.as_path(),
+        objects_dir.join("packs").as_path(),
+        ledger_dir.as_path(),
+        ledger_dir.join("epochs").as_path(),
+    ] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            _ => {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "v2 deployment authority directories are missing or invalid".into(),
+                ));
+            }
+        }
+    }
+    let inspected = fss_ledger::inspect_epochs_readonly(&ledger_dir, &layout_v2.site_lineage)
+        .map_err(|_| {
+            DeploymentSessionError::StoreInvalid("deployment authority is invalid".into())
+        })?;
+    if inspected.incomplete_tail {
         return Err(DeploymentSessionError::StoreInvalid(
             "deployment authority requires recovery".into(),
         ));
     }
-    let fence = fss_core::ObjectId::parse(crate::deployment_backup::RESTORE_FENCE_OBJECT_ID)?;
-    if let Some(head) = ledger.snapshot.objects.get(&fence) {
-        if head.family != crate::deployment_backup::FAMILY_RESTORE_FENCE
-            || head.plane != fss_core::Plane::Authority
+    let mut latest_fence: Option<(&str, fss_core::Plane, fss_core::ContentDigest)> = None;
+    for batch in &inspected.batches {
+        for delta in &batch.deltas {
+            if delta.object_id == fence_id {
+                latest_fence = Some((delta.family.as_str(), delta.plane, delta.payload_digest));
+            }
+        }
+    }
+    if let Some((family, plane, payload_digest)) = latest_fence {
+        if family != crate::deployment_backup::FAMILY_RESTORE_FENCE
+            || plane != fss_core::Plane::Authority
         {
             return Err(DeploymentSessionError::StoreInvalid(
                 "deployment recovery fence namespace is invalid".into(),
             ));
         }
-        let bytes = fss_publication::read_verified(root.join("objects"), head.payload_digest, 4096)
-            .map_err(|_| {
-                DeploymentSessionError::StoreInvalid(
-                    "deployment recovery fence custody is invalid".into(),
-                )
-            })?;
-        let fence = crate::deployment_backup::RestoreFence::from_bytes(&bytes, head.payload_digest)
+        let bytes = match fss_publication::read_verified(&objects_dir, payload_digest, 4096) {
+            Ok(b) => b,
+            Err(_) => {
+                let pack_store = fss_pack::PackStore::open(&root, fss_pack::PackConfig::default())
+                    .map_err(|_| {
+                        DeploymentSessionError::StoreInvalid(
+                            "deployment recovery fence custody is invalid".into(),
+                        )
+                    })?;
+                let reader = pack_store.reader();
+                let location = reader
+                    .lookup(&payload_digest)
+                    .ok()
+                    .flatten()
+                    .filter(|loc| loc.len <= 4096)
+                    .ok_or_else(|| {
+                        DeploymentSessionError::StoreInvalid(
+                            "deployment recovery fence custody is invalid".into(),
+                        )
+                    })?;
+                let rec_len = location.record_len().map_err(|_| {
+                    DeploymentSessionError::StoreInvalid(
+                        "deployment recovery fence custody is invalid".into(),
+                    )
+                })?;
+                let budget = fss_pack::PackReadBudget::new(rec_len);
+                reader
+                    .read_verified_with_budget(&payload_digest, &budget)
+                    .map_err(|_| {
+                        DeploymentSessionError::StoreInvalid(
+                            "deployment recovery fence custody is invalid".into(),
+                        )
+                    })?
+            }
+        };
+        let fence = crate::deployment_backup::RestoreFence::from_bytes(&bytes, payload_digest)
             .map_err(|_| {
                 DeploymentSessionError::StoreInvalid(
                     "deployment recovery fence policy is invalid".into(),

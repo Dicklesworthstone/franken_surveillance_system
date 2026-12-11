@@ -479,9 +479,12 @@ fn semantic_history(
             })?
             .is_empty();
     }
+    // Scale publication root scanning past the legacy 128-root ceiling (RC-17).
     let mut limits = publication_limits();
-    limits.max_roots = 128;
-    limits.max_scan_entries = 4096;
+    limits.max_roots = fss_publication::MAX_LOCAL_ROOTS;
+    limits.max_scan_entries = limits
+        .max_scan_entries
+        .max(fss_publication::MAX_LOCAL_ROOTS);
     let inspection = fss_publication::inspect(root.join(PUBLICATIONS_RELPATH), limits)
         .map_err(|error| FollowSessionError::Session(error.into()))?;
     if !inspection.is_clean() {

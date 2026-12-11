@@ -14,13 +14,45 @@ use super::super::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveDecisionOutcomeProof {
     /// Independent corroboration, linked to the fusion and event identities.
-    Corroborated { supporting_clusters: u32, fusion_digest: ContentDigest, event_digest: ContentDigest, alert_eligible: bool },
+    Corroborated {
+        /// Count of independent failure-domain clusters supporting the event.
+        supporting_clusters: u32,
+        /// Digest of the sealed fusion calculation.
+        fusion_digest: ContentDigest,
+        /// Digest of the committed event revision.
+        event_digest: ContentDigest,
+        /// Whether policy permitted alert eligibility for this corroborated decision.
+        alert_eligible: bool,
+    },
     /// Common causes held the event.
-    SharedFailureDomainHeld { supporting_clusters: u32, shared_domains: Vec<String>, fusion_digest: ContentDigest, event_digest: ContentDigest },
+    SharedFailureDomainHeld {
+        /// Count of independent failure-domain clusters observed.
+        supporting_clusters: u32,
+        /// Shared failure-domain identifiers that prevented corroboration.
+        shared_domains: Vec<String>,
+        /// Digest of the sealed fusion calculation.
+        fusion_digest: ContentDigest,
+        /// Digest of the held event revision.
+        event_digest: ContentDigest,
+    },
     /// Temporal uncertainty prevented an event.
-    ClockUncertaintyAbstained { uncertainty_ns: u128, max_allowed_ns: u64, sensor_ids: Vec<String> },
+    ClockUncertaintyAbstained {
+        /// Observed inter-sensor clock uncertainty bound in nanoseconds.
+        uncertainty_ns: u128,
+        /// Maximum permitted clock uncertainty threshold in nanoseconds.
+        max_allowed_ns: u64,
+        /// Participating sensor identifiers in canonical order.
+        sensor_ids: Vec<String>,
+    },
     /// Fusion held the event.
-    InsufficientEvidenceHeld { supporting_clusters: u32, fusion_digest: ContentDigest, event_digest: ContentDigest },
+    InsufficientEvidenceHeld {
+        /// Count of supporting clusters observed.
+        supporting_clusters: u32,
+        /// Digest of the sealed fusion calculation.
+        fusion_digest: ContentDigest,
+        /// Digest of the held event revision.
+        event_digest: ContentDigest,
+    },
 }
 
 /// Typed original live-decision digest preimage, usable without the in-memory engine.
