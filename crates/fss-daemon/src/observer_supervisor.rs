@@ -23,29 +23,60 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fss_core::audio_governance::{AudioMode, AudioStageCapabilities};
 use fss_core::semantic_observer::{
-    ERR_OBSERVER_LEASE_EXPIRED_001, ObserverBeatReceipt, ObserverExecutionTier, ObserverLineage,
-    ObserverResetReason, QuestionContract,
+    BoundQuestion, ERR_OBSERVER_LEASE_EXPIRED_001, HeightProjectionModel,
+    HypothesisTargetProjection, ObserverBeatReceipt, ObserverExecutionTier, ObserverLineage,
+    ObserverResetReason, QuestionContract, QuestionSpec, RateCard, TemporalSupportClass,
 };
 use fss_core::{
     BudgetVector, CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder,
-    CaptureInterval, ContentDigest, RegionId, SensorId, TimestampNs,
+    CaptureInterval, ClockBasis, ContentDigest, RegionId, SensorId, TimestampNs,
 };
 use fss_ipc::{
     ERR_OBSERVER_BUDGET_EXCEEDED_001, MAX_IPC_OBSERVER_AUDIT_RECORDS, MAX_IPC_OBSERVER_CAMERAS,
     ObserverCameraStatusSnapshot, ObserverEgressAuditRecord, ObserverStatusSnapshot,
 };
 use fss_reference::ingest::privacy_mask::{MaskBinding, binding_digest};
-use fss_reference::observer_net::firewall::RedactedEgressFrame;
+use fss_reference::net::websocket::WsLimits;
+use fss_reference::notify::x509::TlsTrustPolicy;
+use fss_reference::observer_cognition::local_fmpk::{LOCAL_FMPK_DRIVER_ID, LocalFmpkObserver};
+use fss_reference::observer_net::anthropic::{
+    ANTHROPIC_DRIVER_ID, AnthropicAuthMode, AnthropicConfig, AnthropicObserver,
+    DEFAULT_ANTHROPIC_VERSION,
+};
+use fss_reference::observer_net::dns::ObserverDnsPolicy;
+use fss_reference::observer_net::firewall::{
+    EgressCoverageGate, EgressFirewallPolicy, EgressMediaGate, RedactedEgressFrame,
+};
+use fss_reference::observer_net::gemini::{
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, GEMINI_DRIVER_ID, GeminiAuthMode, GeminiConfig,
+    GeminiObserver, reject_gemini_url_api_key, validate_gemini_endpoint,
+};
+use fss_reference::observer_net::http_pool::HttpPoolConfig;
+use fss_reference::observer_net::openai_compat::{
+    DirectSecretLease, OPENAI_COMPAT_DRIVER_ID, OpenAiApiVariant, OpenAiAuthMode,
+    OpenAiCompatConfig, OpenAiCompatObserver, StructuredOutputMode,
+};
+use fss_reference::observer_net::realtime_ws::{
+    GEMINI_LIVE_DRIVER_ID, OPENAI_REALTIME_DRIVER_ID, RealtimeWsAuthMode, RealtimeWsConfig,
+    RealtimeWsObserver, RealtimeWsProtocol, RealtimeWsSession,
+};
 use fss_reference::observer_net::span03::{
     PendingProductionSpan03Codec, RespanSpan03Config, RespanSpan03Driver, RespanSpan03Session,
     SPAN03_DRIVER_ID, SPAN03_WIRE_STATUS_PENDING, Span03AuthMode, Span03WireCodec,
 };
+use fss_reference::observer_net::systemone::{
+    RespanPrivacyOptOut, SYSTEMONE_LAN_DRIVER_ID, SYSTEMONE_RESPAN_DRIVER_ID, SystemOneAuthMode,
+    SystemOneBearerLease, SystemOneConfig, SystemOneObserver, SystemOneReasoningMode,
+};
 use fss_reference::observer_net::{
-    ERR_OBSERVER_AUTH_001, ERR_OBSERVER_EGRESS_DENIED_001, ObserverSessionConfig,
-    ObserverStreamSession, ObserverTransportError,
+    ERR_OBSERVER_AUTH_001, ERR_OBSERVER_EGRESS_DENIED_001, ERR_OBSERVER_MASK_REQUIRED_001,
+    ObserverBeatRequest, ObserverSessionConfig, ObserverStreamSession, ObserverTransportError,
+    ProviderCapabilities, StatelessSemanticObserver,
 };
 use fss_runtime::asupersync_ops::{ScopedWorkerGroup, WorkerCancelToken, WorkerGroupBounds};
+use fss_vault::OsEntropy;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::DaemonError;
@@ -1251,6 +1282,19 @@ impl fmt::Debug for ObserverEncodedPayload {
 pub trait ObserverLazyEncoder: Send + 'static {
     /// Encodes a single masked downscaled slot into an outbound JPEG payload.
     fn encode(&mut self, slot: &PreRollRawSlot) -> Result<ObserverEncodedPayload, String>;
+
+    /// Encodes a single masked downscaled slot bound to `sensor_id` into an outbound JPEG payload.
+    ///
+    /// Defaults to [`Self::encode`] for sensor-agnostic encoders and test closures; production
+    /// [`LiveObserverLazyEncoder`] uses `sensor_id` to look up the camera's authoritative
+    /// [`MaskBinding`] and [`EgressFirewallPolicy`] before invoking [`EgressMediaGate::prepare`].
+    fn encode_for_sensor(
+        &mut self,
+        _sensor_id: &str,
+        slot: &PreRollRawSlot,
+    ) -> Result<ObserverEncodedPayload, String> {
+        self.encode(slot)
+    }
 }
 
 impl<F> ObserverLazyEncoder for F
@@ -1269,6 +1313,169 @@ pub struct DefaultFailClosedLazyEncoder;
 impl ObserverLazyEncoder for DefaultFailClosedLazyEncoder {
     fn encode(&mut self, _slot: &PreRollRawSlot) -> Result<ObserverEncodedPayload, String> {
         Err("no_observer_egress_encoder_configured".to_owned())
+    }
+}
+
+/// Per-camera privacy mask binding, egress firewall policy, and coverage gate driving
+/// [`LiveObserverLazyEncoder`].
+#[derive(Clone, Debug)]
+pub struct LiveCameraRedactionBinding {
+    /// Authoritative retained privacy mask binding for the sensor.
+    pub mask_binding: MaskBinding,
+    /// Deterministic ON-LAN pre-egress redaction, downscale, and JPEG policy.
+    pub policy: EgressFirewallPolicy,
+    /// Current coverage/privacy admission state for the sensor.
+    pub coverage: EgressCoverageGate,
+}
+
+impl LiveCameraRedactionBinding {
+    /// Constructs a binding from an authoritative [`MaskBinding`] and [`EgressFirewallPolicy`],
+    /// choosing `EgressCoverageGate::PrivacyMasked` when a retained policy is present and
+    /// `EgressCoverageGate::Covered` otherwise.
+    #[must_use]
+    pub const fn new(mask_binding: MaskBinding, policy: EgressFirewallPolicy) -> Self {
+        let coverage = match &mask_binding {
+            MaskBinding::Policy(_) => EgressCoverageGate::PrivacyMasked,
+            MaskBinding::NoPolicy => EgressCoverageGate::Covered,
+        };
+        Self {
+            mask_binding,
+            policy,
+            coverage,
+        }
+    }
+}
+
+/// Shared synchronized registry mapping `sensor_id -> LiveCameraRedactionBinding` so
+/// [`ObserverSessionManager`] privacy updates and refusals immediately govern
+/// [`LiveObserverLazyEncoder`].
+#[derive(Clone, Debug, Default)]
+pub struct LiveCameraRedactionRegistry {
+    bindings: Arc<Mutex<BTreeMap<String, LiveCameraRedactionBinding>>>,
+}
+
+impl LiveCameraRedactionRegistry {
+    /// Creates an empty registry (every sensor fails closed until a privacy binding is registered).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers or updates the complete [`LiveCameraRedactionBinding`] for `sensor_id`.
+    pub fn set_binding(&self, sensor_id: impl Into<String>, binding: LiveCameraRedactionBinding) {
+        if let Ok(mut guard) = self.bindings.lock() {
+            guard.insert(sensor_id.into(), binding);
+        }
+    }
+
+    /// Updates the authoritative [`MaskBinding`] for `sensor_id`, preserving any custom
+    /// [`EgressFirewallPolicy`] previously installed for that sensor (or defaulting to
+    /// `EgressFirewallPolicy::default()`, which enforces `require_mask_policy = true`).
+    pub fn update_mask_binding(&self, sensor_id: &str, mask_binding: MaskBinding) {
+        if let Ok(mut guard) = self.bindings.lock() {
+            let coverage = match &mask_binding {
+                MaskBinding::Policy(_) => EgressCoverageGate::PrivacyMasked,
+                MaskBinding::NoPolicy => EgressCoverageGate::Covered,
+            };
+            if let Some(entry) = guard.get_mut(sensor_id) {
+                entry.mask_binding = mask_binding;
+                entry.coverage = coverage;
+            } else {
+                guard.insert(
+                    sensor_id.to_owned(),
+                    LiveCameraRedactionBinding {
+                        mask_binding,
+                        policy: EgressFirewallPolicy::default(),
+                        coverage,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Forces `sensor_id` into fail-closed [`EgressCoverageGate::PrivacyRefusal`] so queued frames
+    /// cannot be redacted or emitted while a privacy refusal is active.
+    pub fn mark_privacy_refusal(&self, sensor_id: &str) {
+        if let Ok(mut guard) = self.bindings.lock()
+            && let Some(entry) = guard.get_mut(sensor_id)
+        {
+            entry.coverage = EgressCoverageGate::PrivacyRefusal;
+        }
+    }
+
+    /// Returns a cloned snapshot of `sensor_id`'s current redaction binding, if registered.
+    #[must_use]
+    pub fn get(&self, sensor_id: &str) -> Option<LiveCameraRedactionBinding> {
+        self.bindings
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(sensor_id).cloned())
+    }
+}
+
+/// Production deferred pre-egress encoder backed by [`EgressMediaGate::prepare`].
+///
+/// Produces unforgeable, metadata-stripped baseline JPEG [`RedactedEgressFrame`] handles strictly
+/// after verifying that the slot's `(mask_binding_digest, egress_extra_mask_digest,
+/// osd_ignore_digest)` match the sensor's active [`LiveCameraRedactionBinding`].
+#[derive(Clone, Debug)]
+pub struct LiveObserverLazyEncoder {
+    registry: LiveCameraRedactionRegistry,
+}
+
+impl LiveObserverLazyEncoder {
+    /// Constructs a [`LiveObserverLazyEncoder`] reading per-camera bindings from `registry`.
+    #[must_use]
+    pub const fn new(registry: LiveCameraRedactionRegistry) -> Self {
+        Self { registry }
+    }
+
+    /// Borrows the underlying shared [`LiveCameraRedactionRegistry`].
+    #[must_use]
+    pub const fn registry(&self) -> &LiveCameraRedactionRegistry {
+        &self.registry
+    }
+}
+
+impl ObserverLazyEncoder for LiveObserverLazyEncoder {
+    fn encode(&mut self, _slot: &PreRollRawSlot) -> Result<ObserverEncodedPayload, String> {
+        Err("observer_sensor_id_required_for_redaction".to_owned())
+    }
+
+    fn encode_for_sensor(
+        &mut self,
+        sensor_id: &str,
+        slot: &PreRollRawSlot,
+    ) -> Result<ObserverEncodedPayload, String> {
+        let sid = SensorId::parse(sensor_id).map_err(|_| "invalid_sensor_id".to_owned())?;
+        let binding = self
+            .registry
+            .get(sensor_id)
+            .ok_or_else(|| ERR_OBSERVER_MASK_REQUIRED_001.to_owned())?;
+        if binding.mask_binding.digest() != slot.key.mask_binding_digest
+            || binding.policy.egress_extra_mask_digest() != slot.key.egress_extra_mask_digest
+            || binding.policy.osd_ignore_digest() != slot.key.osd_ignore_digest
+        {
+            return Err("observer_mask_binding_mismatch".to_owned());
+        }
+        let redacted = EgressMediaGate::prepare(
+            sid,
+            slot.masked_downscaled_rgb.as_slice(),
+            slot.key.source_dims.0,
+            slot.key.source_dims.1,
+            slot.key.source_frame_digest,
+            binding.coverage,
+            &binding.mask_binding,
+            slot.mask_epoch,
+            &binding.policy,
+        )
+        .map_err(|err| err.error_code().to_owned())?;
+        let jpeg_bytes = Zeroizing::new(redacted.as_redacted_jpeg_for_preview().to_vec());
+        Ok(ObserverEncodedPayload {
+            jpeg_bytes,
+            redacted_frame: Some(redacted),
+            opt_out_requested: slot.opt_out_requested,
+        })
     }
 }
 
@@ -1562,6 +1769,1038 @@ impl<C: Span03WireCodec + Send + 'static> ObserverBackendSession for Span03Sessi
         }
         let _ = self.inner.teardown(reason);
     }
+}
+
+const MAX_OBSERVER_CA_BUNDLE_BYTES: usize = 256 * 1024;
+const DEFAULT_LIVE_MAX_OUTPUT_TOKENS: u32 = 1_024;
+
+/// Builds a deterministic, schema-validated default [`QuestionContract`] used when a live
+/// observer session opens without a per-sensor contract override.
+#[must_use]
+pub fn default_live_question_contract() -> QuestionContract {
+    QuestionContract {
+        contract_id: "qc:daemon-live-activity:v1".to_owned(),
+        version: 1,
+        questions: vec![BoundQuestion {
+            question_id: "q_activity".to_owned(),
+            spec: QuestionSpec::Noul {
+                instructions: "Is a person or vehicle currently visible in the unmasked scene?"
+                    .to_owned(),
+                true_criteria: "At least one person or vehicle is visible in the unmasked area."
+                    .to_owned(),
+                false_criteria: "No person or vehicle is visible in the unmasked area.".to_owned(),
+            },
+            temporal_support: TemporalSupportClass::SingleFrameObservable,
+            target_projection: HypothesisTargetProjection::NoulYes,
+            height_model: HeightProjectionModel::GroundContactSurface,
+            supports_world: None,
+            falsifier_hint: None,
+            allow_abstain: true,
+            calibration_key: None,
+        }],
+    }
+}
+
+/// Configuration for [`LiveObserverBackendFactory`] wiring real pure-Rust `SSO-06`/`SSO-07`
+/// observer drivers into `fss-daemon` while keeping `respan.span03.ws.v1` honestly capability-gated.
+#[derive(Clone, Debug)]
+pub struct LiveObserverBackendConfig {
+    /// Explicit initial Unix timestamp in nanoseconds (zero ambient `SystemTime::now()`).
+    pub initial_clock_unix_ns: i128,
+    /// Default validated [`QuestionContract`] bound when a sensor has no explicit override.
+    pub default_question_contract: QuestionContract,
+    /// Per-sensor [`QuestionContract`] overrides keyed by `sensor_id`.
+    pub sensor_question_contracts: BTreeMap<String, QuestionContract>,
+    /// Optional explicit [`TlsTrustPolicy`] overrides keyed by `provider_id`.
+    pub tls_trust_overrides: BTreeMap<String, TlsTrustPolicy>,
+    /// Optional explicit [`ObserverLineage`] overrides keyed by `provider_id`.
+    pub lineage_overrides: BTreeMap<String, ObserverLineage>,
+    /// Optional explicit [`ProviderCapabilities`] overrides keyed by `provider_id`.
+    pub capability_overrides: BTreeMap<String, ProviderCapabilities>,
+    /// Optional pricing [`RateCard`] overrides keyed by `provider_id` (defaults to `FreeLocal`).
+    pub rate_cards: BTreeMap<String, RateCard>,
+    /// Verified in-process Tier-0 [`LocalFmpkObserver`] instances keyed by `provider_id`
+    /// (`local.fmpk.v1`, `$0/mo` offline observer).
+    pub local_fmpk_observers: BTreeMap<String, LocalFmpkObserver>,
+    /// Explicit opt-in permitting plaintext loopback `http://`/`ws://` strictly on
+    /// `OwnerHostedLanSidecar` (`127.0.0.1` / `[::1]`). Defaults to `false`.
+    pub allow_insecure_loopback_sidecar: bool,
+}
+
+impl LiveObserverBackendConfig {
+    /// Constructs a fail-closed default configuration anchored to `initial_clock_unix_ns`.
+    #[must_use]
+    pub fn for_clock(initial_clock_unix_ns: i128) -> Self {
+        Self {
+            initial_clock_unix_ns,
+            default_question_contract: default_live_question_contract(),
+            sensor_question_contracts: BTreeMap::new(),
+            tls_trust_overrides: BTreeMap::new(),
+            lineage_overrides: BTreeMap::new(),
+            capability_overrides: BTreeMap::new(),
+            rate_cards: BTreeMap::new(),
+            local_fmpk_observers: BTreeMap::new(),
+            allow_insecure_loopback_sidecar: false,
+        }
+    }
+
+    /// Registers a per-sensor validated [`QuestionContract`].
+    #[must_use]
+    pub fn with_sensor_question_contract(
+        mut self,
+        sensor_id: impl Into<String>,
+        contract: QuestionContract,
+    ) -> Self {
+        self.sensor_question_contracts
+            .insert(sensor_id.into(), contract);
+        self
+    }
+
+    /// Registers an explicit [`TlsTrustPolicy`] override for `provider_id`.
+    #[must_use]
+    pub fn with_tls_trust(mut self, provider_id: impl Into<String>, trust: TlsTrustPolicy) -> Self {
+        self.tls_trust_overrides.insert(provider_id.into(), trust);
+        self
+    }
+
+    /// Registers a verified [`LocalFmpkObserver`] for a `local.fmpk.v1` `provider_id`.
+    #[must_use]
+    pub fn with_local_fmpk_observer(
+        mut self,
+        provider_id: impl Into<String>,
+        observer: LocalFmpkObserver,
+    ) -> Self {
+        self.local_fmpk_observers
+            .insert(provider_id.into(), observer);
+        self
+    }
+
+    /// Enables or disables plaintext loopback sidecar egress (`127.0.0.1` / `[::1]` only).
+    #[must_use]
+    pub const fn with_insecure_loopback_sidecar(mut self, allow: bool) -> Self {
+        self.allow_insecure_loopback_sidecar = allow;
+        self
+    }
+}
+
+/// Production [`ObserverBackendFactory`] dispatching configured providers to the real pure-Rust
+/// `SSO-06`/`SSO-07` observer drivers (`SystemOneObserver`, `OpenAiCompatObserver`,
+/// `AnthropicObserver`, `GeminiObserver`, `RealtimeWsObserver`, and `LocalFmpkObserver`), while
+/// keeping `respan.span03.ws.v1` honestly capability-gated (`preview_wire_pending`).
+#[derive(Clone, Debug)]
+pub struct LiveObserverBackendFactory {
+    config: LiveObserverBackendConfig,
+    clock_anchor: Instant,
+    max_observed_unix_ns: i128,
+}
+
+impl LiveObserverBackendFactory {
+    /// Constructs a [`LiveObserverBackendFactory`] from explicit configuration.
+    #[must_use]
+    pub fn new(config: LiveObserverBackendConfig) -> Self {
+        let initial = config.initial_clock_unix_ns;
+        Self {
+            config,
+            clock_anchor: Instant::now(),
+            max_observed_unix_ns: initial,
+        }
+    }
+
+    fn effective_clock_unix_ns(&mut self, lease: Option<&ObserverWorkerLease>) -> TimestampNs {
+        let elapsed_ns = i128::try_from(self.clock_anchor.elapsed().as_nanos()).unwrap_or(0);
+        let mut now_ns = self
+            .config
+            .initial_clock_unix_ns
+            .saturating_add(elapsed_ns)
+            .max(self.max_observed_unix_ns);
+        if let Some(active) = lease {
+            now_ns = now_ns.max(active.issued_at_ns);
+        }
+        self.max_observed_unix_ns = now_ns;
+        TimestampNs(now_ns)
+    }
+
+    fn question_contract_for(&self, sensor_id: &str) -> Result<QuestionContract, ObserverBackendError> {
+        let contract = self
+            .config
+            .sensor_question_contracts
+            .get(sensor_id)
+            .unwrap_or(&self.config.default_question_contract)
+            .clone();
+        contract
+            .validate()
+            .map_err(|_| ObserverBackendError::Fatal("invalid_observer_question_contract".to_owned()))?;
+        Ok(contract)
+    }
+
+    fn lineage_for(&self, provider: &ObserverProviderEntry) -> Result<ObserverLineage, ObserverBackendError> {
+        if let Some(explicit) = self.config.lineage_overrides.get(&provider.provider_id) {
+            if explicit.provider_id != provider.provider_id
+                || explicit.tier != provider.tier
+                || explicit.requested_model != provider.model
+            {
+                return Err(ObserverBackendError::Fatal(
+                    "observer_provider_lineage_mismatch".to_owned(),
+                ));
+            }
+            explicit.validate().map_err(|_| {
+                ObserverBackendError::Fatal("invalid_observer_provider_lineage".to_owned())
+            })?;
+            return Ok(explicit.clone());
+        }
+        let (model_family, backbone_family, training_lineage, license_id) =
+            default_lineage_metadata(&provider.driver_id, &provider.model);
+        let lineage = ObserverLineage {
+            tier: provider.tier,
+            provider_id: provider.provider_id.clone(),
+            requested_model: provider.model.clone(),
+            resolved_model: provider.model.clone(),
+            model_family: model_family.to_owned(),
+            backbone_family: backbone_family.to_owned(),
+            training_lineage: training_lineage.to_owned(),
+            preprocess_id: "preproc:egress-media-gate-v1".to_owned(),
+            license_id: license_id.to_owned(),
+            license_approved: true,
+            commercial_use_allowed: true,
+            terms_digest: ContentDigest::sha256(
+                format!("fss-observer-provider-terms:{}:v1", provider.driver_id).as_bytes(),
+            ),
+            unpinned_lab_alias: false,
+        };
+        lineage.validate().map_err(|_| {
+            ObserverBackendError::Fatal("invalid_observer_provider_lineage".to_owned())
+        })?;
+        Ok(lineage)
+    }
+
+    fn dns_policy_for(
+        &self,
+        provider: &ObserverProviderEntry,
+        deadline_ms: u32,
+    ) -> ObserverDnsPolicy {
+        let mut policy = ObserverDnsPolicy::for_tier(provider.tier);
+        policy.connect_timeout_ms = deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
+        if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar
+            && self.config.allow_insecure_loopback_sidecar
+        {
+            policy = policy.with_insecure_loopback_sidecar(true);
+        }
+        policy
+    }
+
+    fn resolve_tls_trust(
+        &self,
+        provider: &ObserverProviderEntry,
+        is_tls: bool,
+    ) -> Result<Option<TlsTrustPolicy>, ObserverBackendError> {
+        if !is_tls {
+            return Ok(None);
+        }
+        if let Some(explicit) = self.config.tls_trust_overrides.get(&provider.provider_id) {
+            return Ok(Some(explicit.clone()));
+        }
+        if let Some(ca_path) = provider.tls_ca_bundle_path.as_deref() {
+            let trust = load_observer_ca_bundle(Path::new(ca_path))?;
+            return Ok(Some(trust));
+        }
+        TlsTrustPolicy::from_system_roots()
+            .map(Some)
+            .map_err(|_| ObserverBackendError::Fatal("observer_tls_trust_unavailable".to_owned()))
+    }
+
+    fn rate_card_for(&self, provider: &ObserverProviderEntry) -> RateCard {
+        self.config
+            .rate_cards
+            .get(&provider.provider_id)
+            .cloned()
+            .unwrap_or(RateCard::FreeLocal)
+    }
+}
+
+const MAX_PENDING_STATELESS_BEATS: usize = 64;
+
+struct StatelessObserverSessionAdapter {
+    session_id: String,
+    memory_epoch: u64,
+    sensor_id: SensorId,
+    question_contract: QuestionContract,
+    reasoning_budget_ms: Option<u32>,
+    next_beat_seq: u64,
+    driver: Box<dyn StatelessSemanticObserver + Send>,
+    pending_beats: VecDeque<ObserverInboundBeat>,
+    closed: bool,
+}
+
+impl StatelessObserverSessionAdapter {
+    fn new(
+        session_id: String,
+        memory_epoch: u64,
+        sensor_id: SensorId,
+        question_contract: QuestionContract,
+        reasoning_budget_ms: Option<u32>,
+        driver: Box<dyn StatelessSemanticObserver + Send>,
+    ) -> Self {
+        Self {
+            session_id,
+            memory_epoch,
+            sensor_id,
+            question_contract,
+            reasoning_budget_ms,
+            next_beat_seq: 1,
+            driver,
+            pending_beats: VecDeque::new(),
+            closed: false,
+        }
+    }
+}
+
+impl ObserverBackendSession for StatelessObserverSessionAdapter {
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn abort_handle(&self) -> Option<TcpStream> {
+        None
+    }
+
+    fn push_encoded(
+        &mut self,
+        slot: &PreRollRawSlot,
+        mut payload: ObserverEncodedPayload,
+        mask_barrier: &MaskEpochBarrier,
+        expected_epoch: u64,
+        _deadline_ms: u32,
+    ) -> Result<u64, ObserverBackendError> {
+        if self.closed {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::Fatal(
+                "observer_session_closed".to_owned(),
+            ));
+        }
+        if self.pending_beats.len() >= MAX_PENDING_STATELESS_BEATS {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::Transient(
+                "observer_pending_beat_queue_full".to_owned(),
+            ));
+        }
+        let Some(frame) = payload.redacted_frame.take() else {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::Fatal(
+                "redacted_egress_frame_required".to_owned(),
+            ));
+        };
+        let receipt = frame.receipt();
+        if expected_epoch != mask_barrier.load_epoch()
+            || frame.mask_epoch() != expected_epoch
+            || receipt.sensor_id != self.sensor_id
+            || receipt.mask_binding_digest != slot.key.mask_binding_digest
+            || receipt.egress_extra_mask_digest != slot.key.egress_extra_mask_digest
+            || receipt.osd_ignore_digest != slot.key.osd_ignore_digest
+            || receipt.source_frame_digest != slot.key.source_frame_digest
+        {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::StaleMaskEpoch);
+        }
+        let ts = TimestampNs(slot.pts_ns);
+        let capture = CaptureInterval::new(ts, ts).map_err(|_| {
+            payload.zeroize_payload();
+            ObserverBackendError::Fatal("invalid_capture_interval".to_owned())
+        })?;
+        let sent_bytes = frame.encoded_byte_len() as u64;
+        let reasoning_budget_ms = self
+            .reasoning_budget_ms
+            .filter(|&ms| ms > 0 && self.driver.capabilities().supports_reasoning_budget_ms);
+        let req = ObserverBeatRequest {
+            sensor_id: self.sensor_id.clone(),
+            question_contract: self.question_contract.clone(),
+            frames: vec![frame],
+            structured_state_json: None,
+            capture,
+            clock_basis: ClockBasis::HostMonotonic,
+            source_media_pts_ns: Some(slot.pts_ns),
+            capture_monotonic_ns: ts,
+            reasoning_mode: None,
+            reasoning_budget_ms,
+            session_id: self.session_id.clone(),
+            memory_epoch: self.memory_epoch,
+            question_epoch: 1,
+            beat_seq: self.next_beat_seq,
+        };
+        let cancel_probe = || mask_barrier.load_epoch() != expected_epoch;
+        let beat_res = self.driver.evaluate(&req, &cancel_probe);
+        payload.zeroize_payload();
+        let beat_receipt = beat_res.map_err(map_transport_error)?;
+        if mask_barrier.load_epoch() != expected_epoch {
+            return Err(ObserverBackendError::StaleMaskEpoch);
+        }
+        self.next_beat_seq = self.next_beat_seq.saturating_add(1);
+        self.pending_beats
+            .push_back(receipt_to_inbound_beat(beat_receipt));
+        Ok(sent_bytes)
+    }
+
+    fn poll_beat(&mut self) -> Result<Option<ObserverInboundBeat>, ObserverBackendError> {
+        if self.closed {
+            return Ok(None);
+        }
+        Ok(self.pending_beats.pop_front())
+    }
+
+    fn close_graceful(&mut self, _reason: ObserverResetReason, _drain_ms: u64) {
+        self.closed = true;
+        self.pending_beats.clear();
+    }
+}
+
+struct RealtimeWsSessionAdapter {
+    inner: RealtimeWsSession,
+    sensor_id: SensorId,
+}
+
+impl ObserverBackendSession for RealtimeWsSessionAdapter {
+    fn session_id(&self) -> &str {
+        self.inner.session_id()
+    }
+
+    fn abort_handle(&self) -> Option<TcpStream> {
+        self.inner.clone_abort_socket()
+    }
+
+    fn push_encoded(
+        &mut self,
+        slot: &PreRollRawSlot,
+        mut payload: ObserverEncodedPayload,
+        mask_barrier: &MaskEpochBarrier,
+        expected_epoch: u64,
+        _deadline_ms: u32,
+    ) -> Result<u64, ObserverBackendError> {
+        let Some(frame) = payload.redacted_frame.take() else {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::Fatal(
+                "redacted_egress_frame_required".to_owned(),
+            ));
+        };
+        let receipt = frame.receipt();
+        if expected_epoch != mask_barrier.load_epoch()
+            || frame.mask_epoch() != expected_epoch
+            || receipt.sensor_id != self.sensor_id
+            || receipt.mask_binding_digest != slot.key.mask_binding_digest
+            || receipt.egress_extra_mask_digest != slot.key.egress_extra_mask_digest
+            || receipt.osd_ignore_digest != slot.key.osd_ignore_digest
+            || receipt.source_frame_digest != slot.key.source_frame_digest
+        {
+            payload.zeroize_payload();
+            return Err(ObserverBackendError::StaleMaskEpoch);
+        }
+        let ts = TimestampNs(slot.pts_ns);
+        let capture = CaptureInterval::new(ts, ts).map_err(|_| {
+            payload.zeroize_payload();
+            ObserverBackendError::Fatal("invalid_capture_interval".to_owned())
+        })?;
+        let sent_bytes = frame.encoded_byte_len() as u64;
+        self.inner
+            .push_frame(&frame, capture, ts, expected_epoch)
+            .map_err(map_transport_error)?;
+        payload.zeroize_payload();
+        Ok(sent_bytes)
+    }
+
+    fn poll_beat(&mut self) -> Result<Option<ObserverInboundBeat>, ObserverBackendError> {
+        let Some(receipt) = self.inner.poll_beat().map_err(map_transport_error)? else {
+            return Ok(None);
+        };
+        Ok(Some(receipt_to_inbound_beat(receipt)))
+    }
+
+    fn close_graceful(&mut self, reason: ObserverResetReason, drain_ms: u64) {
+        if drain_ms == 0
+            && let Some(sock) = self.inner.clone_abort_socket()
+        {
+            let _ = sock.shutdown(Shutdown::Both);
+        }
+        let _ = self.inner.teardown(reason);
+    }
+}
+
+impl ObserverBackendFactory for LiveObserverBackendFactory {
+    fn open_session(
+        &mut self,
+        provider: &ObserverProviderEntry,
+        sensor_id: &str,
+        session_id: &str,
+        memory_epoch: u64,
+        lease: Option<&ObserverWorkerLease>,
+        deadline_ms: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn ObserverBackendSession>, ObserverBackendError> {
+        if cancel() {
+            return Err(ObserverBackendError::Transient(
+                "observer_session_open_cancelled".to_owned(),
+            ));
+        }
+        let clamped_deadline_ms = deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
+        let parsed_sensor = SensorId::parse(sensor_id)
+            .map_err(|_| ObserverBackendError::Fatal("invalid_sensor_id".to_owned()))?;
+        let question_contract = self.question_contract_for(sensor_id)?;
+
+        match provider.driver_id.as_str() {
+            SPAN03_DRIVER_ID => Err(ObserverBackendError::Fatal(format!(
+                "{SPAN03_DRIVER_ID}:{SPAN03_WIRE_STATUS_PENDING}"
+            ))),
+            LOCAL_FMPK_DRIVER_ID => {
+                if provider.tier != ObserverExecutionTier::LocalPureRustFmpk {
+                    return Err(ObserverBackendError::Fatal(
+                        ERR_OBSERVER_EGRESS_DENIED_001.to_owned(),
+                    ));
+                }
+                let observer = self
+                    .config
+                    .local_fmpk_observers
+                    .get(&provider.provider_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ObserverBackendError::Fatal("local_fmpk_model_not_loaded".to_owned())
+                    })?;
+                Ok(Box::new(StatelessObserverSessionAdapter::new(
+                    session_id.to_owned(),
+                    memory_epoch,
+                    parsed_sensor,
+                    question_contract,
+                    None,
+                    Box::new(observer),
+                )))
+            }
+            SYSTEMONE_RESPAN_DRIVER_ID | SYSTEMONE_LAN_DRIVER_ID => {
+                let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
+                if protocol == RealtimeWsProtocol::GeminiLive {
+                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
+                }
+                let endpoint = dns_policy
+                    .validate_endpoint(&provider.endpoint)
+                    .map_err(map_transport_error)?;
+                let tls_trust_policy = self.resolve_tls_trust(provider, endpoint.is_tls())?;
+                let http_config = HttpPoolConfig {
+                    connect_timeout_ms: clamped_deadline_ms,
+                    io_timeout_ms: u64::from(clamped_deadline_ms),
+                    tls_trust_policy,
+                    ..HttpPoolConfig::default()
+                };
+                let auth_mode = build_systemone_auth_mode(provider, lease)?;
+                let lineage_template = self.lineage_for(provider)?;
+                let (capabilities, use_assets_mode) =
+                    if let Some(explicit) = self.config.capability_overrides.get(&provider.provider_id)
+                    {
+                        (*explicit, explicit.supports_images)
+                    } else {
+                        default_systemone_capabilities(provider)
+                    };
+                let clock_unix_ns = self.effective_clock_unix_ns(lease);
+                let reasoning_budget_ms = (provider.reasoning_budget_ms > 0)
+                    .then_some(provider.reasoning_budget_ms.min(MAX_DAEMON_REASONING_BUDGET_MS));
+                let cfg = SystemOneConfig {
+                    driver_id: provider.driver_id.clone(),
+                    is_respan_gateway: provider.is_respan_gateway,
+                    endpoint,
+                    dns_policy,
+                    http_config,
+                    auth_mode,
+                    lineage_template,
+                    capabilities,
+                    privacy_opt_out: RespanPrivacyOptOut {
+                        allow_provider_logging: provider.allow_provider_logging,
+                        ephemeral_epoch_customer_id: None,
+                        contractual_zdr: false,
+                    },
+                    reasoning_mode: SystemOneReasoningMode::Auto,
+                    default_reasoning_budget_ms: reasoning_budget_ms,
+                    max_inflight_requests: 1,
+                    cold_start_timeout_ms: u64::from(clamped_deadline_ms),
+                    use_assets_mode,
+                    supports_number_with_assets: capabilities.supports_number_with_assets,
+                    retention_policy_id: SystemOneConfig::default_retention_policy_id(
+                        provider.tier,
+                        false,
+                    )
+                    .to_owned(),
+                    rate_card: self.rate_card_for(provider),
+                    clock_unix_ns,
+                };
+                let mut observer = SystemOneObserver::new(cfg).map_err(map_transport_error)?;
+                if let Some(max_ms) = reasoning_budget_ms {
+                    observer = observer
+                        .with_max_reasoning_budget_ms(max_ms)
+                        .map_err(map_transport_error)?;
+                }
+                Ok(Box::new(StatelessObserverSessionAdapter::new(
+                    session_id.to_owned(),
+                    memory_epoch,
+                    parsed_sensor,
+                    question_contract,
+                    reasoning_budget_ms,
+                    Box::new(observer),
+                )))
+            }
+            OPENAI_COMPAT_DRIVER_ID => {
+                let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
+                if protocol == RealtimeWsProtocol::GeminiLive {
+                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
+                }
+                let endpoint = dns_policy
+                    .validate_endpoint(&provider.endpoint)
+                    .map_err(map_transport_error)?;
+                let tls_trust_policy = self.resolve_tls_trust(provider, endpoint.is_tls())?;
+                let http_config = HttpPoolConfig {
+                    connect_timeout_ms: clamped_deadline_ms,
+                    io_timeout_ms: u64::from(clamped_deadline_ms),
+                    tls_trust_policy,
+                    ..HttpPoolConfig::default()
+                };
+                let auth_mode = build_openai_auth_mode(provider, lease)?;
+                let lineage_template = self.lineage_for(provider)?;
+                let (api_variant, structured_output_mode) =
+                    infer_openai_api_variant(endpoint.path_and_query());
+                let capabilities = self
+                    .config
+                    .capability_overrides
+                    .get(&provider.provider_id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        if api_variant == OpenAiApiVariant::OllamaChat
+                            || provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar
+                        {
+                            ProviderCapabilities::ollama_lan_vision()
+                        } else {
+                            ProviderCapabilities::openai_compat_vision()
+                        }
+                    });
+                let clock_unix_ns = self.effective_clock_unix_ns(lease);
+                let cfg = OpenAiCompatConfig {
+                    endpoint,
+                    dns_policy,
+                    http_config,
+                    auth_mode,
+                    api_variant,
+                    structured_output_mode,
+                    supports_token_logprobs: false,
+                    lineage_template,
+                    capabilities,
+                    max_output_tokens: DEFAULT_LIVE_MAX_OUTPUT_TOKENS,
+                    max_inflight_requests: 1,
+                    cold_start_timeout_ms: u64::from(clamped_deadline_ms),
+                    allow_provider_logging: provider.allow_provider_logging,
+                    contractual_zdr: false,
+                    retention_policy_id: SystemOneConfig::default_retention_policy_id(
+                        provider.tier,
+                        false,
+                    )
+                    .to_owned(),
+                    rate_card: self.rate_card_for(provider),
+                    clock_unix_ns,
+                };
+                let observer = OpenAiCompatObserver::new(cfg).map_err(map_transport_error)?;
+                Ok(Box::new(StatelessObserverSessionAdapter::new(
+                    session_id.to_owned(),
+                    memory_epoch,
+                    parsed_sensor,
+                    question_contract,
+                    None,
+                    Box::new(observer),
+                )))
+            }
+            ANTHROPIC_DRIVER_ID => {
+                let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
+                if protocol == RealtimeWsProtocol::GeminiLive {
+                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
+                }
+                let endpoint = dns_policy
+                    .validate_endpoint(&provider.endpoint)
+                    .map_err(map_transport_error)?;
+                let tls_trust_policy = self.resolve_tls_trust(provider, endpoint.is_tls())?;
+                let http_config = HttpPoolConfig {
+                    connect_timeout_ms: clamped_deadline_ms,
+                    io_timeout_ms: u64::from(clamped_deadline_ms),
+                    tls_trust_policy,
+                    ..HttpPoolConfig::default()
+                };
+                let auth_mode = build_anthropic_auth_mode(provider, lease)?;
+                let lineage_template = self.lineage_for(provider)?;
+                let capabilities = self
+                    .config
+                    .capability_overrides
+                    .get(&provider.provider_id)
+                    .copied()
+                    .unwrap_or_else(ProviderCapabilities::anthropic_messages);
+                let clock_unix_ns = self.effective_clock_unix_ns(lease);
+                let cfg = AnthropicConfig {
+                    endpoint,
+                    dns_policy,
+                    http_config,
+                    auth_mode,
+                    anthropic_version: DEFAULT_ANTHROPIC_VERSION.to_owned(),
+                    lineage_template,
+                    capabilities,
+                    max_tokens: DEFAULT_LIVE_MAX_OUTPUT_TOKENS,
+                    max_inflight_requests: 1,
+                    cold_start_timeout_ms: u64::from(clamped_deadline_ms),
+                    allow_provider_logging: provider.allow_provider_logging,
+                    contractual_zdr: false,
+                    retention_policy_id: SystemOneConfig::default_retention_policy_id(
+                        provider.tier,
+                        false,
+                    )
+                    .to_owned(),
+                    rate_card: self.rate_card_for(provider),
+                    clock_unix_ns,
+                };
+                let observer = AnthropicObserver::new(cfg).map_err(map_transport_error)?;
+                Ok(Box::new(StatelessObserverSessionAdapter::new(
+                    session_id.to_owned(),
+                    memory_epoch,
+                    parsed_sensor,
+                    question_contract,
+                    None,
+                    Box::new(observer),
+                )))
+            }
+            GEMINI_DRIVER_ID => {
+                let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
+                let endpoint = validate_gemini_endpoint(&dns_policy, &provider.endpoint)
+                    .map_err(map_transport_error)?;
+                let tls_trust_policy = self.resolve_tls_trust(provider, endpoint.is_tls())?;
+                let http_config = HttpPoolConfig {
+                    connect_timeout_ms: clamped_deadline_ms,
+                    io_timeout_ms: u64::from(clamped_deadline_ms),
+                    tls_trust_policy,
+                    ..HttpPoolConfig::default()
+                };
+                let auth_mode = build_gemini_auth_mode(provider, lease)?;
+                let lineage_template = self.lineage_for(provider)?;
+                let capabilities = self
+                    .config
+                    .capability_overrides
+                    .get(&provider.provider_id)
+                    .copied()
+                    .unwrap_or_else(ProviderCapabilities::gemini_vision);
+                let clock_unix_ns = self.effective_clock_unix_ns(lease);
+                let cfg = GeminiConfig {
+                    endpoint,
+                    dns_policy,
+                    http_config,
+                    auth_mode,
+                    lineage_template,
+                    capabilities,
+                    max_output_tokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+                    max_inflight_requests: 1,
+                    cold_start_timeout_ms: u64::from(clamped_deadline_ms),
+                    allow_provider_logging: provider.allow_provider_logging,
+                    contractual_zdr: false,
+                    retention_policy_id: SystemOneConfig::default_retention_policy_id(
+                        provider.tier,
+                        false,
+                    )
+                    .to_owned(),
+                    rate_card: self.rate_card_for(provider),
+                    clock_unix_ns,
+                };
+                let observer = GeminiObserver::new(cfg).map_err(map_transport_error)?;
+                Ok(Box::new(StatelessObserverSessionAdapter::new(
+                    session_id.to_owned(),
+                    memory_epoch,
+                    parsed_sensor,
+                    question_contract,
+                    None,
+                    Box::new(observer),
+                )))
+            }
+            OPENAI_REALTIME_DRIVER_ID | GEMINI_LIVE_DRIVER_ID => {
+                let protocol = if provider.driver_id == OPENAI_REALTIME_DRIVER_ID {
+                    RealtimeWsProtocol::OpenAiRealtime
+                } else {
+                    RealtimeWsProtocol::GeminiLive
+                };
+                let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
+                if protocol == RealtimeWsProtocol::GeminiLive {
+                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
+                }
+                let endpoint = dns_policy
+                    .validate_endpoint(&provider.endpoint)
+                    .map_err(map_transport_error)?;
+                let tls_trust_policy = self.resolve_tls_trust(provider, endpoint.is_tls())?;
+                let auth_mode = build_realtime_ws_auth_mode(provider, lease)?;
+                let lineage_template = self.lineage_for(provider)?;
+                let capabilities = self
+                    .config
+                    .capability_overrides
+                    .get(&provider.provider_id)
+                    .copied()
+                    .unwrap_or_else(|| match protocol {
+                        RealtimeWsProtocol::OpenAiRealtime => {
+                            ProviderCapabilities::openai_realtime_ws(provider.is_respan_gateway)
+                        }
+                        RealtimeWsProtocol::GeminiLive => {
+                            ProviderCapabilities::gemini_live_ws(provider.is_respan_gateway)
+                        }
+                    });
+                let clock_unix_ns = self.effective_clock_unix_ns(lease);
+                let ws_cfg = RealtimeWsConfig {
+                    protocol,
+                    is_respan_gateway: provider.is_respan_gateway,
+                    endpoint,
+                    dns_policy,
+                    tls_trust_policy,
+                    ws_limits: WsLimits::default(),
+                    connect_timeout_ms: clamped_deadline_ms,
+                    io_timeout_ms: u64::from(clamped_deadline_ms),
+                    auth_mode,
+                    openai_beta_header: None,
+                    audio_mode: AudioMode::HardOff,
+                    audio_stages: AudioStageCapabilities::default(),
+                    lineage_template: lineage_template.clone(),
+                    capabilities,
+                    privacy_opt_out: RespanPrivacyOptOut {
+                        allow_provider_logging: provider.allow_provider_logging,
+                        ephemeral_epoch_customer_id: None,
+                        contractual_zdr: false,
+                    },
+                    retention_policy_id: SystemOneConfig::default_retention_policy_id(
+                        provider.tier,
+                        false,
+                    )
+                    .to_owned(),
+                    rate_card: self.rate_card_for(provider),
+                    clock_unix_ns,
+                };
+                let observer = RealtimeWsObserver::new(ws_cfg).map_err(map_transport_error)?;
+                let session_cfg = ObserverSessionConfig {
+                    provider_id: provider.provider_id.clone(),
+                    endpoint_url: provider.endpoint.clone(),
+                    tier: provider.tier,
+                    lineage: lineage_template,
+                    question_contract,
+                    session_id: session_id.to_owned(),
+                    memory_epoch,
+                    allow_provider_logging: provider.allow_provider_logging,
+                    deadline_ms: clamped_deadline_ms,
+                    is_respan_gateway: provider.is_respan_gateway,
+                };
+                let inner = observer
+                    .open_session_with_entropy(&session_cfg, cancel, Box::new(OsEntropy::new()))
+                    .map_err(map_transport_error)?;
+                Ok(Box::new(RealtimeWsSessionAdapter {
+                    inner,
+                    sensor_id: parsed_sensor,
+                }))
+            }
+            other => Err(ObserverBackendError::Fatal(format!(
+                "unsupported_observer_driver:{}",
+                sanitize_ipc_error_id(other)
+            ))),
+        }
+    }
+}
+
+fn receipt_to_inbound_beat(receipt: ObserverBeatReceipt) -> ObserverInboundBeat {
+    ObserverInboundBeat {
+        session_id: receipt.session_id.clone(),
+        memory_epoch: receipt.memory_epoch,
+        mask_binding_digest: receipt.mask_binding_digest,
+        egress_extra_mask_digest: receipt.egress_extra_mask_digest,
+        osd_ignore_digest: receipt.osd_ignore_digest,
+        billable_micro_usd: receipt.cost_micro_usd,
+        billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
+        reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
+        receipt: Some(receipt),
+    }
+}
+
+fn default_lineage_metadata(driver_id: &str, model: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    let lower = model.to_ascii_lowercase();
+    match driver_id {
+        SYSTEMONE_RESPAN_DRIVER_ID | SYSTEMONE_LAN_DRIVER_ID => {
+            if lower.starts_with("jev") {
+                ("jev", "vision-vlm", "systemone-jev", "Commercial-API-ToS")
+            } else {
+                ("span", "systemone", "systemone-v2", "Commercial-API-ToS")
+            }
+        }
+        OPENAI_COMPAT_DRIVER_ID | OPENAI_REALTIME_DRIVER_ID => {
+            ("openai-compat", "multimodal-vlm", "openai-compat-v1", "Commercial-API-ToS")
+        }
+        ANTHROPIC_DRIVER_ID => ("claude", "anthropic-vision", "anthropic-messages-v1", "Commercial-API-ToS"),
+        GEMINI_DRIVER_ID | GEMINI_LIVE_DRIVER_ID => {
+            ("gemini", "gemini-vision", "google-gemini-v1", "Commercial-API-ToS")
+        }
+        _ => ("custom", "observer", "custom-v1", "Commercial-API-ToS"),
+    }
+}
+
+fn default_systemone_capabilities(provider: &ObserverProviderEntry) -> (ProviderCapabilities, bool) {
+    let lower = provider.model.to_ascii_lowercase();
+    if lower.starts_with("span-02") {
+        let mut caps = if provider.driver_id == SYSTEMONE_LAN_DRIVER_ID {
+            ProviderCapabilities::lan_span02_sidecar()
+        } else {
+            ProviderCapabilities::respan_span02()
+        };
+        caps.supports_disable_log_header = provider.is_respan_gateway;
+        (caps, false)
+    } else if lower.starts_with("jev") {
+        let mut caps = ProviderCapabilities::respan_jev();
+        caps.supports_disable_log_header = provider.is_respan_gateway;
+        (caps, true)
+    } else {
+        let mut caps = ProviderCapabilities::respan_jev();
+        caps.min_image_edge_px = 32;
+        caps.supports_disable_log_header = provider.is_respan_gateway;
+        (caps, true)
+    }
+}
+
+fn infer_openai_api_variant(path_and_query: &str) -> (OpenAiApiVariant, StructuredOutputMode) {
+    let path = path_and_query
+        .split_once('?')
+        .map_or(path_and_query, |(p, _)| p);
+    if path.ends_with("/api/chat") {
+        (OpenAiApiVariant::OllamaChat, StructuredOutputMode::OllamaFormat)
+    } else if path.ends_with("/v1/responses") || path.ends_with("/responses") {
+        (OpenAiApiVariant::ResponsesApi, StructuredOutputMode::JsonSchema)
+    } else {
+        (OpenAiApiVariant::ChatCompletions, StructuredOutputMode::JsonSchema)
+    }
+}
+
+fn worker_lease_to_secret_string(
+    lease: &ObserverWorkerLease,
+) -> Result<(Zeroizing<String>, u64, TimestampNs, TimestampNs), ObserverBackendError> {
+    let raw = core::str::from_utf8(lease.secret_bytes())
+        .map_err(|_| ObserverBackendError::Fatal("observer_lease_non_utf8".to_owned()))?;
+    if lease.generation == 0 {
+        return Err(ObserverBackendError::Fatal(
+            "observer_lease_invalid_generation".to_owned(),
+        ));
+    }
+    Ok((
+        Zeroizing::new(raw.to_owned()),
+        lease.generation,
+        TimestampNs(lease.issued_at_ns),
+        TimestampNs(lease.expires_at_ns),
+    ))
+}
+
+fn build_systemone_auth_mode(
+    provider: &ObserverProviderEntry,
+    lease: Option<&ObserverWorkerLease>,
+) -> Result<SystemOneAuthMode, ObserverBackendError> {
+    match lease {
+        Some(active) => {
+            let (token, generation, issued, expires) = worker_lease_to_secret_string(active)?;
+            let bearer = SystemOneBearerLease::new(token, generation, issued, expires)
+                .map_err(map_transport_error)?;
+            Ok(SystemOneAuthMode::bearer_with_lease(bearer))
+        }
+        None if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => {
+            Ok(SystemOneAuthMode::NoneLocalLan)
+        }
+        None => Err(ObserverBackendError::LeaseExpired),
+    }
+}
+
+fn build_openai_auth_mode(
+    provider: &ObserverProviderEntry,
+    lease: Option<&ObserverWorkerLease>,
+) -> Result<OpenAiAuthMode, ObserverBackendError> {
+    match lease {
+        Some(active) => {
+            let (token, generation, issued, expires) = worker_lease_to_secret_string(active)?;
+            let direct = DirectSecretLease::new(token, generation, issued, expires)
+                .map_err(map_transport_error)?;
+            Ok(OpenAiAuthMode::bearer_with_lease(direct))
+        }
+        None if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => {
+            Ok(OpenAiAuthMode::NoneLocalLan)
+        }
+        None => Err(ObserverBackendError::LeaseExpired),
+    }
+}
+
+fn build_anthropic_auth_mode(
+    provider: &ObserverProviderEntry,
+    lease: Option<&ObserverWorkerLease>,
+) -> Result<AnthropicAuthMode, ObserverBackendError> {
+    match lease {
+        Some(active) => {
+            let (token, generation, issued, expires) = worker_lease_to_secret_string(active)?;
+            let direct = DirectSecretLease::new(token, generation, issued, expires)
+                .map_err(map_transport_error)?;
+            Ok(AnthropicAuthMode::api_key_with_lease(direct))
+        }
+        None if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => {
+            Ok(AnthropicAuthMode::NoneLocalLan)
+        }
+        None => Err(ObserverBackendError::LeaseExpired),
+    }
+}
+
+fn build_gemini_auth_mode(
+    provider: &ObserverProviderEntry,
+    lease: Option<&ObserverWorkerLease>,
+) -> Result<GeminiAuthMode, ObserverBackendError> {
+    match lease {
+        Some(active) => {
+            let (token, generation, issued, expires) = worker_lease_to_secret_string(active)?;
+            let direct = DirectSecretLease::new(token, generation, issued, expires)
+                .map_err(map_transport_error)?;
+            Ok(GeminiAuthMode::api_key_with_lease(direct))
+        }
+        None if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => {
+            Ok(GeminiAuthMode::NoneLocalLan)
+        }
+        None => Err(ObserverBackendError::LeaseExpired),
+    }
+}
+
+fn build_realtime_ws_auth_mode(
+    provider: &ObserverProviderEntry,
+    lease: Option<&ObserverWorkerLease>,
+) -> Result<RealtimeWsAuthMode, ObserverBackendError> {
+    match lease {
+        Some(active) => {
+            let (token, generation, issued, expires) = worker_lease_to_secret_string(active)?;
+            let direct = DirectSecretLease::new(token, generation, issued, expires)
+                .map_err(map_transport_error)?;
+            Ok(RealtimeWsAuthMode::vault_with_lease(direct))
+        }
+        None if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => {
+            Ok(RealtimeWsAuthMode::NoneLocalLan)
+        }
+        None => Err(ObserverBackendError::LeaseExpired),
+    }
+}
+
+fn load_observer_ca_bundle(path: &Path) -> Result<TlsTrustPolicy, ObserverBackendError> {
+    let file = crate::standing_alerts::open_regular_nofollow(path)
+        .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_unreadable".to_owned()))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_unreadable".to_owned()))?;
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_OBSERVER_CA_BUNDLE_BYTES as u64 {
+        return Err(ObserverBackendError::Fatal(
+            "observer_ca_bundle_invalid".to_owned(),
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take((MAX_OBSERVER_CA_BUNDLE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_unreadable".to_owned()))?;
+    if raw.is_empty() || raw.len() > MAX_OBSERVER_CA_BUNDLE_BYTES {
+        return Err(ObserverBackendError::Fatal(
+            "observer_ca_bundle_invalid".to_owned(),
+        ));
+    }
+    let pem = String::from_utf8(raw)
+        .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_invalid_utf8".to_owned()))?;
+    TlsTrustPolicy::from_pem_bundle(&pem)
+        .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_invalid_pem".to_owned()))
 }
 
 /// Pixel-free typed request envelope decoupling authority supervision from cognition adjudicators.
@@ -3305,7 +4544,7 @@ impl ObserverWorkerCore {
             }
 
             // Encode strictly lazily right before outbound socket write.
-            let mut payload = match self.encoder.encode(&item.slot) {
+            let mut payload = match self.encoder.encode_for_sensor(sensor_id, &item.slot) {
                 Ok(encoded) => encoded,
                 Err(err_code) => {
                     item.zeroize_pixels();
@@ -4258,6 +5497,7 @@ pub struct ObserverSessionManager {
     deployment_root: PathBuf,
     current_config: Option<ObserverSiteConfig>,
     last_mask_bindings: BTreeMap<String, ContentDigest>,
+    live_redaction_registry: Option<LiveCameraRedactionRegistry>,
     cmd_tx: Option<SyncSender<ObserverCommand>>,
     event_rx: Option<Receiver<ObserverSupervisorEvent>>,
     shared: Arc<SharedControlState>,
@@ -4273,6 +5513,7 @@ impl ObserverSessionManager {
             deployment_root,
             current_config: None,
             last_mask_bindings: BTreeMap::new(),
+            live_redaction_registry: None,
             cmd_tx: None,
             event_rx: None,
             shared: Arc::new(SharedControlState::new(None, 0)),
@@ -4312,6 +5553,7 @@ impl ObserverSessionManager {
             deployment_root,
             current_config: config,
             last_mask_bindings: BTreeMap::new(),
+            live_redaction_registry: None,
             cmd_tx: Some(cmd_tx),
             event_rx: Some(event_rx),
             shared,
@@ -4394,9 +5636,45 @@ impl ObserverSessionManager {
         Ok(manager)
     }
 
-    /// Convenience entrypoint for daemon startup wired to [`DefaultObserverBackendFactory`] (which
-    /// fails closed with `preview_wire_pending` for `respan.span03.ws.v1` and never guesses wire
-    /// JSON) and [`DefaultFailClosedLazyEncoder`].
+    /// Production daemon startup entrypoint wired to [`LiveObserverBackendFactory`] (all
+    /// implemented `SSO-06`/`SSO-07` drivers + honest `preview_wire_pending` refusal for
+    /// `respan.span03.ws.v1`) and [`LiveObserverLazyEncoder`] (`EgressMediaGate::prepare`).
+    ///
+    /// Spawns zero background threads when `config` is `None`, has no remote camera, or `region_id`
+    /// is `None`.
+    pub fn start_live(
+        region_id: Option<RegionId>,
+        deployment_root: PathBuf,
+        config: Option<ObserverSiteConfig>,
+        now_ns: i128,
+        live_config: LiveObserverBackendConfig,
+    ) -> Result<Self, DaemonError> {
+        let Some(cfg) = config else {
+            return Ok(Self::disabled(deployment_root));
+        };
+        cfg.validate()?;
+        let registry = LiveCameraRedactionRegistry::new();
+        let factory = Box::new(LiveObserverBackendFactory::new(live_config));
+        let encoder = Box::new(LiveObserverLazyEncoder::new(registry.clone()));
+        let mut manager = match region_id {
+            Some(rid) if cfg.has_any_remote_camera() => {
+                Self::start_with_region(rid, deployment_root, Some(cfg), now_ns, factory, encoder, None)?
+            }
+            _ => Self::new_sync(deployment_root, Some(cfg), now_ns, factory, encoder, None)?,
+        };
+        manager.live_redaction_registry = Some(registry);
+        Ok(manager)
+    }
+
+    /// Borrows the shared [`LiveCameraRedactionRegistry`] when started via [`Self::start_live`].
+    #[must_use]
+    pub fn live_redaction_registry(&self) -> Option<&LiveCameraRedactionRegistry> {
+        self.live_redaction_registry.as_ref()
+    }
+
+    /// Convenience entrypoint for fail-closed tests wired to [`DefaultObserverBackendFactory`]
+    /// (which fails closed with `preview_wire_pending` for `respan.span03.ws.v1` and
+    /// `no_remote_backend_configured` otherwise) and [`DefaultFailClosedLazyEncoder`].
     ///
     /// Spawns zero background threads when `config` is `None`, has no remote camera, or `region_id`
     /// is `None`.
@@ -4618,6 +5896,9 @@ impl ObserverSessionManager {
         let mut changed = Vec::new();
         for (sensor_id, binding) in bindings {
             let key = sensor_id.as_str().to_owned();
+            if let Some(reg) = &self.live_redaction_registry {
+                reg.update_mask_binding(&key, binding.clone());
+            }
             let digest = binding.digest();
             if let Some(ctrl) = self.shared.cameras.get(&key)
                 && let Ok(mut guard) = ctrl.pending_mask_digest.lock()
@@ -4637,6 +5918,9 @@ impl ObserverSessionManager {
     /// Triggers [`ObserverResetReason::PrivacyRefusalActive`] for every refused sensor in `sensor_ids`.
     pub fn on_privacy_refusal(&mut self, sensor_ids: &[SensorId], now_ns: i128) {
         for sensor_id in sensor_ids {
+            if let Some(reg) = &self.live_redaction_registry {
+                reg.mark_privacy_refusal(sensor_id.as_str());
+            }
             let _ = self.trigger_camera_reset(
                 sensor_id.as_str(),
                 ObserverResetReason::PrivacyRefusalActive,
@@ -7317,6 +8601,775 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn rc14_live_factory_honestly_refuses_span03_unknown_driver_and_unloaded_fmpk() -> TestResult {
+        let mut factory = LiveObserverBackendFactory::new(
+            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS),
+        );
+        let cancel = || false;
+
+        // 1. respan.span03.ws.v1 stays honestly capability-gated (`preview_wire_pending`).
+        let span03_provider = sample_provider(
+            "respan-span03",
+            "wss://api.respan.ai/v1/live/sessions",
+            ObserverExecutionTier::ExternalCloudApi,
+        );
+        let err = factory
+            .open_session(&span03_provider, "sensor:front", "obs:s1", 1, None, 4_000, &cancel)
+            .err()
+            .ok_or("span03 must fail closed")?;
+        assert_eq!(
+            err,
+            ObserverBackendError::Fatal(format!("{SPAN03_DRIVER_ID}:{SPAN03_WIRE_STATUS_PENDING}"))
+        );
+
+        // 2. Unknown driver fails closed with sanitized driver ID.
+        let mut unknown = sample_provider(
+            "custom-bad",
+            "https://127.0.0.1:8443/v1/eval",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        unknown.driver_id = "vendor.unknown.v9".to_owned();
+        let err = factory
+            .open_session(&unknown, "sensor:front", "obs:s2", 1, None, 4_000, &cancel)
+            .err()
+            .ok_or("unknown driver must fail closed")?;
+        assert_eq!(
+            err,
+            ObserverBackendError::Fatal("unsupported_observer_driver:vendor.unknown.v9".to_owned())
+        );
+
+        // 3. local.fmpk.v1 without a verified loaded model fails closed (never downloads weights).
+        let mut local = sample_provider(
+            "local-fmpk",
+            "local://fmpk",
+            ObserverExecutionTier::LocalPureRustFmpk,
+        );
+        local.driver_id = LOCAL_FMPK_DRIVER_ID.to_owned();
+        local.secret_ref = None;
+        let err = factory
+            .open_session(&local, "sensor:front", "obs:s3", 1, None, 4_000, &cancel)
+            .err()
+            .ok_or("unloaded local.fmpk.v1 must fail closed")?;
+        assert_eq!(
+            err,
+            ObserverBackendError::Fatal("local_fmpk_model_not_loaded".to_owned())
+        );
+
+        // 4. External cloud provider without vault secret lease fails closed with LeaseExpired.
+        let mut cloud_openai = sample_provider(
+            "cloud-openai",
+            "https://api.openai.com/v1/chat/completions",
+            ObserverExecutionTier::ExternalCloudApi,
+        );
+        cloud_openai.driver_id = OPENAI_COMPAT_DRIVER_ID.to_owned();
+        cloud_openai.model = "gpt-4.1-mini-2025-04-14".to_owned();
+        cloud_openai.is_respan_gateway = false;
+        let err = factory
+            .open_session(&cloud_openai, "sensor:front", "obs:s4", 1, None, 4_000, &cancel)
+            .err()
+            .ok_or("cloud provider without lease must fail closed")?;
+        assert_eq!(err, ObserverBackendError::LeaseExpired);
+        Ok(())
+    }
+
+    #[test]
+    fn rc14_live_lazy_encoder_redacts_via_egress_media_gate_and_rejects_stale_mask_binding()
+    -> TestResult {
+        let sensor = SensorId::parse("sensor:porch")?;
+        let mask_policy = PrivacyMaskPolicy::new(sensor.clone(), [64, 64], &[[0, 0, 16, 16]])?;
+        let binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: mask_policy.digest(),
+            policy: mask_policy,
+            generation: 1,
+        }));
+        let fw_policy = EgressFirewallPolicy::default();
+        let registry = LiveCameraRedactionRegistry::new();
+        let mut encoder = LiveObserverLazyEncoder::new(registry.clone());
+
+        let slot = PreRollRawSlot {
+            key: PreRollSlotKey {
+                mask_binding_digest: binding.digest(),
+                egress_extra_mask_digest: fw_policy.egress_extra_mask_digest(),
+                osd_ignore_digest: fw_policy.osd_ignore_digest(),
+                source_dims: (64, 64),
+                stream_generation: 1,
+                source_frame_digest: ContentDigest::sha256(b"rc14-frame-1"),
+            },
+            pts_ns: BASE_UNIX_NS,
+            mask_epoch: 1,
+            masked_downscaled_rgb: Zeroizing::new(vec![0x64; 64 * 64 * 3]),
+            opt_out_requested: true,
+            estimated_cost_micro_usd: 0,
+        };
+
+        // 1. Sensor-less encode fails closed.
+        assert_eq!(
+            encoder.encode(&slot).unwrap_err(),
+            "observer_sensor_id_required_for_redaction"
+        );
+        // 2. Unregistered sensor fails closed with ERR-OBSERVER-MASK-REQUIRED-001.
+        assert_eq!(
+            encoder.encode_for_sensor(sensor.as_str(), &slot).unwrap_err(),
+            ERR_OBSERVER_MASK_REQUIRED_001
+        );
+
+        // 3. Registered retained mask policy produces genuine metadata-free JPEG RedactedEgressFrame.
+        registry.set_binding(
+            sensor.as_str(),
+            LiveCameraRedactionBinding::new(binding.clone(), fw_policy.clone()),
+        );
+        let encoded = encoder.encode_for_sensor(sensor.as_str(), &slot)?;
+        assert!(encoded.encoded_byte_len() > 32);
+        let frame = encoded
+            .redacted_frame
+            .as_ref()
+            .ok_or("LiveObserverLazyEncoder must attach RedactedEgressFrame")?;
+        assert_eq!(frame.receipt().mask_binding_digest, binding.digest());
+        assert_eq!(frame.mask_epoch(), 1);
+        assert!(encoded.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+
+        // 4. Stale mask_binding_digest fails closed immediately.
+        let mut stale_slot = slot.clone();
+        stale_slot.key.mask_binding_digest = ContentDigest::sha256(b"superseded-mask");
+        assert_eq!(
+            encoder
+                .encode_for_sensor(sensor.as_str(), &stale_slot)
+                .unwrap_err(),
+            "observer_mask_binding_mismatch"
+        );
+
+        // 5. Privacy refusal blocks redaction fail-closed.
+        registry.mark_privacy_refusal(sensor.as_str());
+        assert!(encoder.encode_for_sensor(sensor.as_str(), &slot).is_err());
+        Ok(())
+    }
+
+    fn read_http_request_bounded(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0_usize;
+        loop {
+            let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                for line in headers_str.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+            if buf.len() > 512 * 1024 {
+                return Err("http request exceeded test cap".to_owned());
+            }
+        }
+        Ok(buf)
+    }
+
+    #[test]
+    fn rc14_live_systemone_and_openai_compat_loopback_http_mask_reset_and_budget_cap()
+    -> TestResult {
+        let dir = TempDirGuard::new("rc14-live-http")?;
+        let sensor = SensorId::parse("sensor:driveway")?;
+        let mask_v1 = PrivacyMaskPolicy::new(sensor.clone(), [64, 64], &[[0, 0, 16, 16]])?;
+        let binding_v1 = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: mask_v1.digest(),
+            policy: mask_v1,
+            generation: 1,
+        }));
+        let mask_v2 = PrivacyMaskPolicy::new(sensor.clone(), [64, 64], &[[0, 0, 24, 24]])?;
+        let binding_v2 = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: mask_v2.digest(),
+            policy: mask_v2,
+            generation: 2,
+        }));
+        let fw_policy = EgressFirewallPolicy::default();
+
+        // Loopback HTTP server handling both SystemOne (/v1/eval) and OpenAI-compat (/v1/chat/completions).
+        // Call #1 (SystemOne): valid beat response with q_activity=yes.
+        // Call #2 (OpenAI-compat): prompt-injection attempt injecting undeclared action key -> must be rejected fail-closed!
+        // Call #3 (OpenAI-compat): valid schema-compliant beat response.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+
+        std::thread::scope(|scope| -> TestResult {
+            let server = scope.spawn(move || -> Result<Vec<String>, String> {
+                let mut seen_paths = Vec::new();
+                for call_idx in 0_usize..3 {
+                    let (mut conn, _) = listener.accept().map_err(|e| e.to_string())?;
+                    let req_bytes = read_http_request_bounded(&mut conn)?;
+                    let req_text = String::from_utf8_lossy(&req_bytes);
+                    let first_line = req_text.lines().next().unwrap_or_default().to_owned();
+                    seen_paths.push(first_line.clone());
+                    let body = match call_idx {
+                        0 => {
+                            // SystemOne response with valid q_activity answer.
+                            r#"{"model":"vision-lan-2026","answers":{"q_activity":{"type":"noul","yes":0.9,"no":0.1}},"usage":{"input_tokens":512,"output_tokens":32,"reasoning_tokens":128,"latency_ms":19}}"#.to_owned()
+                        }
+                        1 => {
+                            // Adversarial prompt-injection output attempting undeclared key / effect escalation.
+                            r#"{"model":"qwen-vl-2026","choices":[{"message":{"content":"{\"answers\":{\"q_activity\":{\"type\":\"noul\",\"yes\":0.9,\"no\":0.1},\"TRIGGER_ALARM\":{\"type\":\"noul\",\"yes\":1.0,\"no\":0.0}}}"}}],"usage":{"prompt_tokens":400,"completion_tokens":40}}"#.to_owned()
+                        }
+                        _ => {
+                            // Clean OpenAI-compat structured response.
+                            r#"{"model":"qwen-vl-2026","choices":[{"message":{"content":"{\"answers\":{\"q_activity\":{\"type\":\"noul\",\"yes\":0.85,\"no\":0.15}}}"}}],"usage":{"prompt_tokens":420,"completion_tokens":24}}"#.to_owned()
+                        }
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    conn.write_all(resp.as_bytes()).map_err(|e| e.to_string())?;
+                    conn.flush().map_err(|e| e.to_string())?;
+                }
+                Ok(seen_paths)
+            });
+
+            // Part A: SystemOne LAN vision driver through ObserverSessionManager::start_live.
+            let mut lan_sys = sample_provider(
+                "lan-sysone",
+                &format!("http://{addr}/v1/eval"),
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            );
+            lan_sys.driver_id = SYSTEMONE_LAN_DRIVER_ID.to_owned();
+            lan_sys.model = "vision-lan-2026".to_owned();
+            lan_sys.is_respan_gateway = false;
+            lan_sys.secret_ref = None;
+
+            let mut wc = sample_contract(
+                "wc:live-sysone",
+                sensor.as_str(),
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan-sysone"],
+                false,
+            );
+            wc.pre_roll_max_frames = 4;
+            wc.pre_roll_frame_budget_bytes = 64 * 64 * 3;
+            wc.pre_roll_max_bytes = 4 * 64 * 64 * 3;
+            wc.osd_ignore_digest = fw_policy.osd_ignore_digest();
+
+            let site_cfg = ObserverSiteConfig {
+                providers: vec![lan_sys],
+                budget: ObserverBudgetConfig {
+                    session_cap_micro_usd: 1_000,
+                    daily_cap_micro_usd: 10_000,
+                    monthly_cap_micro_usd: 100_000,
+                    ..ObserverBudgetConfig::default()
+                },
+                watch_contracts: vec![wc],
+            };
+
+            let live_cfg = LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                .with_insecure_loopback_sidecar(true);
+            let mut mgr = ObserverSessionManager::start_live(
+                None,
+                dir.path().to_path_buf(),
+                Some(site_cfg),
+                BASE_UNIX_NS,
+                live_cfg,
+            )?;
+
+            let mut bindings = BTreeMap::new();
+            bindings.insert(sensor.clone(), binding_v1.clone());
+            mgr.on_privacy_bindings_resolved(&bindings, BASE_UNIX_NS);
+
+            let key_v1 = PreRollSlotKey {
+                mask_binding_digest: binding_v1.digest(),
+                egress_extra_mask_digest: fw_policy.egress_extra_mask_digest(),
+                osd_ignore_digest: fw_policy.osd_ignore_digest(),
+                source_dims: (64, 64),
+                stream_generation: 1,
+                source_frame_digest: ContentDigest::sha256(b"sysone-frame-1"),
+            };
+            assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS,
+                key: key_v1,
+                mask_epoch: 1,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x55; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 100,
+            }));
+            let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
+            let _ = mgr.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
+            let events = mgr.drain_events_nonblocking();
+            let beat_ev = events.iter().find_map(|ev| match ev {
+                ObserverSupervisorEvent::BeatAccepted { beat, .. } => Some(beat),
+                _ => None,
+            });
+            let beat = beat_ev.ok_or("expected live SystemOne BeatAccepted event")?;
+            assert_eq!(beat.memory_epoch, 1);
+            assert_eq!(beat.reasoning_tokens_unbilled, 128);
+            let receipt = beat.receipt.as_ref().ok_or("expected ObserverBeatReceipt")?;
+            assert_eq!(receipt.provenance, ProvenanceClass::VendorClaimed);
+            assert_eq!(
+                receipt.plane_locks,
+                fss_core::semantic_observer::ObserverPlaneLocks::all_locked(),
+                "observer must carry zero effect authority"
+            );
+
+            // Mid-stream privacy mask change bumps memory_epoch & tears down session.
+            bindings.insert(sensor.clone(), binding_v2.clone());
+            mgr.on_privacy_bindings_resolved(&bindings, BASE_UNIX_NS + 2 * NS_PER_SEC);
+            let _ = mgr.try_step_nonblocking(BASE_UNIX_NS + 2 * NS_PER_SEC);
+            let snap_after_mask = mgr.status_snapshot(1, false, None);
+            assert!(snap_after_mask.cameras[0].memory_epoch >= 2);
+            assert!(snap_after_mask.cameras[0].mask_epoch >= 2);
+            assert!(snap_after_mask.cameras[0].session_id.is_none());
+
+            // Budget cap exhaustion halts egress before overspending.
+            let key_v2 = PreRollSlotKey {
+                mask_binding_digest: binding_v2.digest(),
+                egress_extra_mask_digest: fw_policy.egress_extra_mask_digest(),
+                osd_ignore_digest: fw_policy.osd_ignore_digest(),
+                source_dims: (64, 64),
+                stream_generation: 1,
+                source_frame_digest: ContentDigest::sha256(b"sysone-frame-budget"),
+            };
+            assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS + 3 * NS_PER_SEC,
+                key: key_v2,
+                mask_epoch: snap_after_mask.cameras[0].mask_epoch,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x33; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 10_000,
+            }));
+            let _ = mgr.try_step_nonblocking(BASE_UNIX_NS + 3 * NS_PER_SEC);
+            let snap_budget = mgr.status_snapshot(2, false, None);
+            assert_eq!(snap_budget.cameras[0].frames_sent, 1);
+
+            // Part B: OpenAI-compat LAN driver — call #2 rejects prompt-injection undeclared key,
+            // call #3 succeeds cleanly with VendorClaimed + zero effect authority.
+            let dir_oai = TempDirGuard::new("rc14-live-oai")?;
+            let mut lan_oai = sample_provider(
+                "lan-oai",
+                &format!("http://{addr}/v1/chat/completions"),
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            );
+            lan_oai.driver_id = OPENAI_COMPAT_DRIVER_ID.to_owned();
+            lan_oai.model = "qwen-vl-2026".to_owned();
+            lan_oai.is_respan_gateway = false;
+            lan_oai.secret_ref = None;
+
+            let mut wc_oai = sample_contract(
+                "wc:live-oai",
+                sensor.as_str(),
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan-oai"],
+                false,
+            );
+            wc_oai.pre_roll_max_frames = 4;
+            wc_oai.pre_roll_frame_budget_bytes = 64 * 64 * 3;
+            wc_oai.pre_roll_max_bytes = 4 * 64 * 64 * 3;
+            wc_oai.osd_ignore_digest = fw_policy.osd_ignore_digest();
+
+            let mut mgr_oai = ObserverSessionManager::start_live(
+                None,
+                dir_oai.path().to_path_buf(),
+                Some(ObserverSiteConfig {
+                    providers: vec![lan_oai],
+                    budget: ObserverBudgetConfig::default(),
+                    watch_contracts: vec![wc_oai],
+                }),
+                BASE_UNIX_NS,
+                LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                    .with_insecure_loopback_sidecar(true),
+            )?;
+            let mut b1 = BTreeMap::new();
+            b1.insert(sensor.clone(), binding_v1.clone());
+            mgr_oai.on_privacy_bindings_resolved(&b1, BASE_UNIX_NS);
+
+            // Call #2 triggers adversarial undeclared key rejection -> zero beat accepted.
+            assert!(mgr_oai.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS,
+                key: key_v1,
+                mask_epoch: 1,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x44; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 0,
+            }));
+            let _ = mgr_oai.try_step_nonblocking(BASE_UNIX_NS);
+            let ev_inj = mgr_oai.drain_events_nonblocking();
+            assert!(
+                !ev_inj
+                    .iter()
+                    .any(|e| matches!(e, ObserverSupervisorEvent::BeatAccepted { .. })),
+                "prompt-injection response with undeclared key must be rejected fail-closed"
+            );
+
+            // Call #3 on a fresh manager succeeds cleanly.
+            let dir_oai_ok = TempDirGuard::new("rc14-live-oai-ok")?;
+            let mut lan_oai_ok = sample_provider(
+                "lan-oai-ok",
+                &format!("http://{addr}/v1/chat/completions"),
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            );
+            lan_oai_ok.driver_id = OPENAI_COMPAT_DRIVER_ID.to_owned();
+            lan_oai_ok.model = "qwen-vl-2026".to_owned();
+            lan_oai_ok.is_respan_gateway = false;
+            lan_oai_ok.secret_ref = None;
+            let mut wc_oai_ok = sample_contract(
+                "wc:live-oai-ok",
+                sensor.as_str(),
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan-oai-ok"],
+                false,
+            );
+            wc_oai_ok.pre_roll_max_frames = 4;
+            wc_oai_ok.pre_roll_frame_budget_bytes = 64 * 64 * 3;
+            wc_oai_ok.pre_roll_max_bytes = 4 * 64 * 64 * 3;
+            wc_oai_ok.osd_ignore_digest = fw_policy.osd_ignore_digest();
+
+            let mut mgr_oai_ok = ObserverSessionManager::start_live(
+                None,
+                dir_oai_ok.path().to_path_buf(),
+                Some(ObserverSiteConfig {
+                    providers: vec![lan_oai_ok],
+                    budget: ObserverBudgetConfig::default(),
+                    watch_contracts: vec![wc_oai_ok],
+                }),
+                BASE_UNIX_NS,
+                LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                    .with_insecure_loopback_sidecar(true),
+            )?;
+            mgr_oai_ok.on_privacy_bindings_resolved(&b1, BASE_UNIX_NS);
+            assert!(mgr_oai_ok.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS,
+                key: key_v1,
+                mask_epoch: 1,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x77; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 0,
+            }));
+            let _ = mgr_oai_ok.try_step_nonblocking(BASE_UNIX_NS);
+            let _ = mgr_oai_ok.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
+            let ev_ok = mgr_oai_ok.drain_events_nonblocking();
+            assert!(
+                ev_ok
+                    .iter()
+                    .any(|e| matches!(e, ObserverSupervisorEvent::BeatAccepted { .. })),
+                "valid OpenAI-compat loopback response must emit BeatAccepted"
+            );
+
+            let seen_paths = server.join().map_err(|_| "loopback server panicked")??;
+            assert_eq!(seen_paths.len(), 3);
+            assert!(seen_paths[0].starts_with("POST /v1/eval "));
+            assert!(seen_paths[1].starts_with("POST /v1/chat/completions "));
+            assert!(seen_paths[2].starts_with("POST /v1/chat/completions "));
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn rc14_daemon_supervisor_wires_live_observer_factory_not_unconditional_stub() -> TestResult {
+        let dir = TempDirGuard::new("rc14-sup-live")?;
+        let root = crate::telemetry::escape_json(&dir.path().to_string_lossy());
+        let mut manifest = crate::SiteManifest::parse_json(&format!(
+            r#"{{
+                "schema":"fss.site_manifest.v1",
+                "site_id":"site-rc14-live",
+                "deployment_root":"{root}",
+                "ring_cap_bytes":67108864,
+                "soft_watermark_pct":75,
+                "hard_watermark_pct":95,
+                "pack_target_bytes":65536,
+                "scrub_budget_bytes_per_tick":1048576,
+                "retain_hot_ns":86400000000000,
+                "cameras":[{{
+                    "sensor_id":"sensor:a",
+                    "adapter":"synthetic",
+                    "endpoint":"synthetic://a",
+                    "zone_id":"entry",
+                    "zones":["entry"],
+                    "dimensions":[32,32],
+                    "failure_domains":["power:a"],
+                    "ring_max_frames":64,
+                    "ring_max_bytes":32768,
+                    "gop_frames":1
+                }}]
+            }}"#
+        ))?;
+        let mut lan_sys = sample_provider(
+            "lan-sysone",
+            "https://127.0.0.1:9443/v1/eval",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        lan_sys.driver_id = SYSTEMONE_LAN_DRIVER_ID.to_owned();
+        lan_sys.model = "vision-lan-2026".to_owned();
+        lan_sys.is_respan_gateway = false;
+        lan_sys.secret_ref = None;
+        let sensor_id = manifest.cameras[0].sensor_id.as_str().to_owned();
+        manifest.semantic_observer = Some(ObserverSiteConfig {
+            providers: vec![lan_sys],
+            budget: ObserverBudgetConfig::default(),
+            watch_contracts: vec![sample_contract(
+                "wc:sup-live",
+                &sensor_id,
+                ObserverOperatingMode::MotionTriggeredBurst,
+                &["lan-sysone"],
+                false,
+            )],
+        });
+        let mut start_cfg = crate::DaemonStartConfig::new(manifest);
+        start_cfg.root_override = Some(dir.path().to_path_buf());
+        start_cfg.started_at_ns = BASE_UNIX_NS;
+        let supervisor = crate::DaemonSupervisor::start(start_cfg)?;
+        assert!(
+            supervisor.observer_manager.live_redaction_registry().is_some(),
+            "DaemonSupervisor::start must wire ObserverSessionManager::start_live"
+        );
+        let _ = supervisor.shutdown_graceful()?;
+        Ok(())
+    }
+
+    #[test]
+    fn rc14_live_anthropic_and_gemini_loopback_http_plus_gemini_query_key_refusal() -> TestResult {
+        let sensor = SensorId::parse("sensor:sidegate")?;
+        let mask_policy = PrivacyMaskPolicy::new(sensor.clone(), [64, 64], &[[0, 0, 16, 16]])?;
+        let binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: mask_policy.digest(),
+            policy: mask_policy,
+            generation: 1,
+        }));
+        let fw_policy = EgressFirewallPolicy::default();
+        let key = PreRollSlotKey {
+            mask_binding_digest: binding.digest(),
+            egress_extra_mask_digest: fw_policy.egress_extra_mask_digest(),
+            osd_ignore_digest: fw_policy.osd_ignore_digest(),
+            source_dims: (64, 64),
+            stream_generation: 1,
+            source_frame_digest: ContentDigest::sha256(b"anth-gem-frame-1"),
+        };
+
+        // Verify Gemini ?key= URL secret is refused fail-closed inside LiveObserverBackendFactory.
+        let mut factory = LiveObserverBackendFactory::new(
+            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                .with_insecure_loopback_sidecar(true),
+        );
+        let mut bad_gem = sample_provider(
+            "bad-gem",
+            "http://127.0.0.1:18080/v1beta/models/gemini-2.5-flash-001:generateContent?key=SECRET123",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        bad_gem.driver_id = GEMINI_DRIVER_ID.to_owned();
+        bad_gem.model = "gemini-2.5-flash-001".to_owned();
+        bad_gem.is_respan_gateway = false;
+        bad_gem.secret_ref = None;
+        let bad_err = factory
+            .open_session(&bad_gem, sensor.as_str(), "obs:bad-gem", 1, None, 4_000, &|| false)
+            .err()
+            .ok_or("gemini ?key= URL must fail closed")?;
+        assert!(matches!(bad_err, ObserverBackendError::Fatal(_)));
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+
+        std::thread::scope(|scope| -> TestResult {
+            let server = scope.spawn(move || -> Result<Vec<String>, String> {
+                let mut seen = Vec::new();
+                for call_idx in 0_usize..2 {
+                    let (mut conn, _) = listener.accept().map_err(|e| e.to_string())?;
+                    let req = read_http_request_bounded(&mut conn)?;
+                    let first = String::from_utf8_lossy(&req)
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    seen.push(first);
+                    let body = if call_idx == 0 {
+                        r#"{"id":"msg_01","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"tool_use","id":"tu_1","name":"fss_observer_answers","input":{"answers":{"q_activity":{"type":"noul","yes":0.9,"no":0.1}}}}],"usage":{"input_tokens":310,"output_tokens":28}}"#
+                    } else {
+                        r#"{"modelVersion":"gemini-2.5-flash-001","candidates":[{"content":{"parts":[{"text":"{\"answers\":{\"q_activity\":{\"type\":\"noul\",\"yes\":0.8,\"no\":0.2}}}"}]}}],"usageMetadata":{"promptTokenCount":250,"candidatesTokenCount":20,"thoughtsTokenCount":777}}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    conn.write_all(resp.as_bytes()).map_err(|e| e.to_string())?;
+                    conn.flush().map_err(|e| e.to_string())?;
+                }
+                Ok(seen)
+            });
+
+            // 1. Anthropic loopback HTTP via ObserverSessionManager::start_live
+            let dir_anth = TempDirGuard::new("rc14-live-anth")?;
+            let mut anth = sample_provider(
+                "lan-anth",
+                &format!("http://{addr}/v1/messages"),
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            );
+            anth.driver_id = ANTHROPIC_DRIVER_ID.to_owned();
+            anth.model = "claude-sonnet-4-20250514".to_owned();
+            anth.is_respan_gateway = false;
+            anth.secret_ref = None;
+            let mut wc_a = sample_contract(
+                "wc:live-anth",
+                sensor.as_str(),
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan-anth"],
+                false,
+            );
+            wc_a.pre_roll_max_frames = 4;
+            wc_a.pre_roll_frame_budget_bytes = 64 * 64 * 3;
+            wc_a.pre_roll_max_bytes = 4 * 64 * 64 * 3;
+            wc_a.osd_ignore_digest = fw_policy.osd_ignore_digest();
+
+            let mut mgr_a = ObserverSessionManager::start_live(
+                None,
+                dir_anth.path().to_path_buf(),
+                Some(ObserverSiteConfig {
+                    providers: vec![anth],
+                    budget: ObserverBudgetConfig::default(),
+                    watch_contracts: vec![wc_a],
+                }),
+                BASE_UNIX_NS,
+                LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                    .with_insecure_loopback_sidecar(true),
+            )?;
+            let mut bmap = BTreeMap::new();
+            bmap.insert(sensor.clone(), binding.clone());
+            mgr_a.on_privacy_bindings_resolved(&bmap, BASE_UNIX_NS);
+            assert!(mgr_a.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS,
+                key,
+                mask_epoch: 1,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x50; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 0,
+            }));
+            let _ = mgr_a.try_step_nonblocking(BASE_UNIX_NS);
+            let _ = mgr_a.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
+            let ev_a = mgr_a.drain_events_nonblocking();
+            assert!(ev_a
+                .iter()
+                .any(|e| matches!(e, ObserverSupervisorEvent::BeatAccepted { .. })));
+
+            // 2. Gemini loopback HTTP via ObserverSessionManager::start_live (verifying unbilled thoughtsTokenCount)
+            let dir_gem = TempDirGuard::new("rc14-live-gem")?;
+            let mut gem = sample_provider(
+                "lan-gem",
+                &format!("http://{addr}/v1beta/models/gemini-2.5-flash-001:generateContent"),
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            );
+            gem.driver_id = GEMINI_DRIVER_ID.to_owned();
+            gem.model = "gemini-2.5-flash-001".to_owned();
+            gem.is_respan_gateway = false;
+            gem.secret_ref = None;
+            let mut wc_g = sample_contract(
+                "wc:live-gem",
+                sensor.as_str(),
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan-gem"],
+                false,
+            );
+            wc_g.pre_roll_max_frames = 4;
+            wc_g.pre_roll_frame_budget_bytes = 64 * 64 * 3;
+            wc_g.pre_roll_max_bytes = 4 * 64 * 64 * 3;
+            wc_g.osd_ignore_digest = fw_policy.osd_ignore_digest();
+
+            let mut mgr_g = ObserverSessionManager::start_live(
+                None,
+                dir_gem.path().to_path_buf(),
+                Some(ObserverSiteConfig {
+                    providers: vec![gem],
+                    budget: ObserverBudgetConfig::default(),
+                    watch_contracts: vec![wc_g],
+                }),
+                BASE_UNIX_NS,
+                LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                    .with_insecure_loopback_sidecar(true),
+            )?;
+            mgr_g.on_privacy_bindings_resolved(&bmap, BASE_UNIX_NS);
+            assert!(mgr_g.submit_frame_nonblocking(ObserverFrameInput {
+                sensor_id: sensor.clone(),
+                pts_ns: BASE_UNIX_NS,
+                key,
+                mask_epoch: 1,
+                masked_downscaled_rgb: Zeroizing::new(vec![0x60; 64 * 64 * 3]),
+                motion_or_detection_wake: true,
+                investigation_active: false,
+                opt_out_requested: true,
+                estimated_cost_micro_usd: 0,
+            }));
+            let _ = mgr_g.try_step_nonblocking(BASE_UNIX_NS);
+            let _ = mgr_g.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
+            let ev_g = mgr_g.drain_events_nonblocking();
+            let gem_beat = ev_g.iter().find_map(|e| match e {
+                ObserverSupervisorEvent::BeatAccepted { beat, .. } => Some(beat),
+                _ => None,
+            });
+            let gem_beat = gem_beat.ok_or("expected live Gemini BeatAccepted")?;
+            assert_eq!(gem_beat.reasoning_tokens_unbilled, 777);
+
+            let seen = server.join().map_err(|_| "server panicked")??;
+            assert!(seen[0].starts_with("POST /v1/messages "));
+            assert!(seen[1].starts_with("POST /v1beta/models/gemini-2.5-flash-001:generateContent "));
+
+            // 3. Gemini Live WS endpoint with ?key= query credential fails closed without echoing canary.
+            let canary = "GEMINI_LIVE_KEY_CANARY_987654";
+            let mut bad_gem_live = sample_provider(
+                "lan-gem-live-bad",
+                &format!("wss://generativelanguage.googleapis.com/ws/Bidi?key={canary}"),
+                ObserverExecutionTier::ExternalCloudDirect,
+            );
+            bad_gem_live.driver_id = GEMINI_LIVE_DRIVER_ID.to_owned();
+            let factory = LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(
+                BASE_UNIX_NS,
+            ));
+            let err = match factory.open_session(
+                &bad_gem_live,
+                &wc_g,
+                "sess:bad-gem-live",
+                1,
+                None,
+                5_000,
+            ) {
+                Ok(_) => return Err("expected Gemini Live ?key= endpoint rejection".into()),
+                Err(err) => err,
+            };
+            let err_text = format!("{err:?}");
+            assert!(
+                !err_text.contains(canary),
+                "canary leaked in error: {err_text}"
+            );
+            Ok(())
+        })?;
         Ok(())
     }
 }

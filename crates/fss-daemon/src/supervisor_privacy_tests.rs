@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::{ContentDigest, SensorId};
 use fss_pack::{PACK_KIND_METADATA, PackObjectInput, PackReadBudget};
-use fss_projection_store::{CoverageStatus, ProjectionStore, SensorLivenessStatus};
+use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_reference::ingest::privacy_mask::{MASK_FILL_LUMA, PrivacyMaskPolicy};
 
 use crate::storage::privacy::MAX_PRIVACY_READ_BYTES;

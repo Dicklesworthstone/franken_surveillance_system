@@ -19,17 +19,23 @@ use fss_pack::ERR_STORAGE_QUOTA_PINNED_001;
 use fss_projection_store::SensorLivenessStatus;
 use fss_runtime::effect_journal::EffectPersistenceError;
 use fss_vault::{
-    CAP_SECRET_READ_001, LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes,
-    SecretError, SecretScope, SecretStore,
+    AdapterFamily, CAP_SECRET_READ_001, HostOsKekCustodian, KdfParams, MAX_SECRET_BYTES, OsEntropy,
+    SecretAccessCx, SecretBytes, SecretError, SecretId, SecretScope, SecretStore,
+    VaultBackendPolicy, VaultManager, canonicalize_observer_endpoint_scope,
 };
+use zeroize::Zeroizing;
 
 use crate::control::journal::{ControlHistoryReport, ControlProgress, DurableControlJournal};
 use crate::control::{ControlPlaneServer, ControlPlaneShared};
 use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
 use crate::notification_outbox::DurableNotificationOutbox;
-use crate::observer_supervisor::ObserverSessionManager;
-use crate::perception::PerceptionEngine;
+use crate::observer_supervisor::{
+    LiveObserverBackendConfig, MAX_OBSERVER_LEASE_TTL_NS, ObserverSessionManager,
+};
+use crate::perception::{
+    LiveCoverageTopologySnapshot, LiveCoverageTopologyTracker, PerceptionEngine,
+};
 use crate::regions::DaemonRegionTree;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor};
 use crate::sensor::{
@@ -81,6 +87,7 @@ pub struct DaemonSupervisor {
     pub(crate) standing_alerts: crate::standing_alerts::StandingAlertEngine,
     pub(crate) observer_manager: ObserverSessionManager,
     pub(crate) perception: PerceptionEngine,
+    pub(crate) coverage_topology: LiveCoverageTopologyTracker,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) perception_event_history_refusal: Option<&'static str>,
     pub(crate) pending_coverage_recovery: BTreeSet<SensorId>,
@@ -142,11 +149,20 @@ impl DaemonSupervisor {
             first_generation,
         )?;
         let perception = PerceptionEngine::new(&config.manifest, config.perception_config)?;
-        let observer_manager = ObserverSessionManager::start_default(
+        let mut observer_manager = ObserverSessionManager::start_live(
             Some(regions.observer_region_id().clone()),
             root_dir.clone(),
             config.manifest.semantic_observer.clone(),
             now_ns,
+            LiveObserverBackendConfig::for_clock(now_ns),
+        )?;
+        stage_observer_provider_leases_from_vault(
+            &mut observer_manager,
+            config.manifest.semantic_observer.as_ref(),
+            &config.principal,
+            config.vault_dir.as_deref(),
+            config.vault_passphrase_file.as_deref(),
+            now,
         )?;
 
         let mut resolved_vault_creds = resolve_camera_credentials_from_vault(
@@ -301,6 +317,7 @@ impl DaemonSupervisor {
 
         let standing_alerts =
             crate::standing_alerts::StandingAlertEngine::new(config.manifest.alert_rules.clone());
+        let coverage_topology = LiveCoverageTopologyTracker::new(config.manifest.site_id.clone());
         let mut supervisor = Self {
             manifest: config.manifest,
             manifest_path: config.manifest_path,
@@ -316,6 +333,7 @@ impl DaemonSupervisor {
             standing_alerts,
             observer_manager,
             perception,
+            coverage_topology,
             perception_privacy_refusal: None,
             perception_event_history_refusal: None,
             pending_coverage_recovery: BTreeSet::new(),
@@ -334,7 +352,40 @@ impl DaemonSupervisor {
         // from source custody; it does not authorize a send or stop camera acquisition.
         let _ = supervisor.catch_up_notification_outbox();
         supervisor.publish_notification_outbox_view();
+        supervisor.refresh_live_coverage_topology();
         Ok(supervisor)
+    }
+
+    /// Returns the latest live DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` property coverage
+    /// topology snapshot (single points of failure and unobservable blind-spot zones).
+    #[must_use]
+    pub const fn live_coverage_topology(&self) -> Option<&LiveCoverageTopologySnapshot> {
+        self.coverage_topology.latest()
+    }
+
+    pub(crate) fn refresh_live_coverage_topology(&mut self) {
+        let privacy_ok = self.perception_privacy_refusal.is_none();
+        let observations: Vec<(String, String, bool)> = self
+            .sensors
+            .values()
+            .map(|slot| {
+                let health_held = slot
+                    .health
+                    .as_ref()
+                    .is_some_and(|h| h.status().state == crate::health::SensorHealthState::Held);
+                let active = slot.state == SensorState::Streaming
+                    && !slot.ingest_paused
+                    && !slot.retention_blocked
+                    && !health_held
+                    && privacy_ok;
+                (
+                    slot.entry.sensor_id.as_str().to_owned(),
+                    slot.entry.primary_zone.clone(),
+                    active,
+                )
+            })
+            .collect();
+        let _ = self.coverage_topology.reconcile_live_sensors(&observations);
     }
 
     pub(crate) fn has_requested_scrub(&self) -> bool {
@@ -395,6 +446,7 @@ impl DaemonSupervisor {
             self.run_perception_step(&perception_batch)?;
         let _ = self.observer_manager.try_step_nonblocking(now_ns);
         let _ = self.observer_manager.drain_events_nonblocking();
+        self.refresh_live_coverage_topology();
 
         let coverage_gaps_emitted = cmd_gaps.saturating_add(poll.coverage_gaps_emitted);
         self.corroborated_events = self.corroborated_events.saturating_add(tick_corroborated);
@@ -942,8 +994,17 @@ fn resolve_camera_credentials_from_vault(
     };
 
     let passphrase = read_vault_passphrase_file_0600(passphrase_file)?;
-    let mut vault = LocalEncryptedVault::open(vault_dir);
-    vault.unlock(&passphrase)?;
+    let custodian = HostOsKekCustodian::new("com.fss.vault")?;
+    let mut vault = VaultManager::open_with_policy(
+        vault_dir,
+        "daemon-vault",
+        VaultBackendPolicy::LocalEncrypted,
+        &custodian,
+        Some(&passphrase),
+        false,
+        KdfParams::default(),
+        OsEntropy::new(),
+    )?;
 
     let mut resolved = BTreeMap::new();
     for entry in &manifest.cameras {
@@ -971,7 +1032,7 @@ fn resolve_camera_credentials_from_vault(
 }
 
 fn resolve_one_camera_secret(
-    vault: &LocalEncryptedVault,
+    vault: &dyn SecretStore,
     entry: &CameraManifestEntry,
     secret_id: &fss_vault::SecretId,
     principal: &str,
@@ -1061,4 +1122,96 @@ fn read_vault_passphrase_file_0600(path: &Path) -> Result<SecretBytes, DaemonErr
         buf.fill(0);
     }
     Ok(SecretBytes::new(buf)?)
+}
+
+fn stage_observer_provider_leases_from_vault(
+    observer_manager: &mut ObserverSessionManager,
+    observer_cfg: Option<&crate::observer_manifest::ObserverSiteConfig>,
+    principal: &str,
+    vault_dir: Option<&Path>,
+    vault_passphrase_file: Option<&Path>,
+    now: TimestampNs,
+) -> Result<(), DaemonError> {
+    let Some(cfg) = observer_cfg else {
+        return Ok(());
+    };
+    let providers_needing_secrets: Vec<_> = cfg
+        .providers
+        .iter()
+        .filter(|p| !p.revoked && p.secret_ref.is_some())
+        .collect();
+    if providers_needing_secrets.is_empty() {
+        return Ok(());
+    }
+    let (Some(vdir), Some(pass_file)) = (vault_dir, vault_passphrase_file) else {
+        return Ok(());
+    };
+    let passphrase = read_vault_passphrase_file_0600(pass_file)?;
+    let custodian = HostOsKekCustodian::new("com.fss.vault")?;
+    let mut vault = VaultManager::open_with_policy(
+        vdir,
+        "daemon-vault",
+        VaultBackendPolicy::LocalEncrypted,
+        &custodian,
+        Some(&passphrase),
+        false,
+        KdfParams::default(),
+        OsEntropy::new(),
+    )?;
+    for provider in providers_needing_secrets {
+        let Some(raw_ref) = provider.secret_ref.as_deref() else {
+            continue;
+        };
+        let Ok(secret_id) = SecretId::parse(raw_ref.to_owned()) else {
+            continue;
+        };
+        let Ok(canonical_scope) = canonicalize_observer_endpoint_scope(&provider.endpoint) else {
+            continue;
+        };
+        let Ok(scope) = SecretScope::new(
+            AdapterFamily::SemanticObserver,
+            format!("observer:{}", provider.provider_id),
+            canonical_scope,
+        ) else {
+            continue;
+        };
+        let op_id = OperationId::parse(format!(
+            "op:daemon:observer-vault:{}",
+            provider.provider_id.replace(':', "-")
+        ))
+        .or_else(|_| OperationId::parse("op:daemon:observer-vault:read"))?;
+        let budgets = BudgetVector::builder()
+            .bytes(65_536)
+            .build()
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("failed constructing observer vault read budget: {err}"),
+            })?;
+        let auth = ContextAuthority::new_root(RootAuthoritySpec {
+            trace_id: format!("trace:daemon:observer-vault:{}", provider.provider_id),
+            operation_id: op_id,
+            principal: principal.to_owned(),
+            capabilities: vec![CAP_SECRET_READ_001.to_owned()],
+            deadline: None,
+            priority: 1,
+            budgets,
+            privacy_scope: "privacy:daemon-observer-credentials".to_owned(),
+            retention_scope: "retention:ephemeral".to_owned(),
+            anchor_universe: scope.scope_digest(),
+            generation: 1,
+        })?;
+        let cx = SecretAccessCx::new(auth, scope, now)?;
+        if let Ok(leased) = vault.fetch(&cx, &secret_id) {
+            let (handle, secret_bytes) = leased.into_parts();
+            let raw = Zeroizing::new(secret_bytes.as_slice().to_vec());
+            let _ = observer_manager.install_vault_lease(
+                &provider.provider_id,
+                raw,
+                handle.generation.max(1),
+                now.0,
+                MAX_OBSERVER_LEASE_TTL_NS,
+            );
+        }
+    }
+    vault.lock();
+    Ok(())
 }
