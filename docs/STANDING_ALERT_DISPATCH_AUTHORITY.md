@@ -14,7 +14,9 @@ An unrelated recording commit may advance the deployment head without invalidati
 
 The opt-in single-sensor route keeps its existing witnessed/uncorroborated label and explicit standing-rule authority. It does not manufacture a corroborated event or numeric confidence.
 
-Before enqueue, storage publishes the buffered source GOP when needed and constructs a private source descriptor binding the witness, sensor, stream and generation, frame sequence, receive time, encoded source digest, retained root, media/import metadata, and privacy binding.
+Before source preparation, a nonmutating eligibility check uses the same admission predicates as the actual evaluator. Detections blocked by filtering, cooldown, rate limits, deduplication, queue capacity, or circuit state skip source-proof I/O and GOP publication. The check reserves no tokens or probe slots, and suppression telemetry remains recorded.
+
+For potentially eligible witnesses, storage publishes the buffered source GOP when needed and constructs a private source descriptor binding the witness, sensor, stream and generation, frame sequence, receive time, encoded source digest, retained root, media/import metadata, and privacy binding.
 
 Retries reread that exact root and frame. They verify the current canonical import, live physical custody record, deletion/tombstone state, verified media bytes, and unchanged privacy policy digest/generation. Discovery has explicit scan, matching-root, metadata, and source-byte bounds; retry lookup does not repeat deployment-wide root discovery.
 
@@ -32,7 +34,7 @@ The production supervisor uses the guarded entry point. The lower-level dispatch
 
 ## Qualification scope
 
-The included storage regressions cover source deletion or corruption, privacy drift, unrelated head advancement, superseded event revisions, exact single-sensor witness binding, buffered source publication, missing current projections, and restore fences. Dispatcher retry and cancellation behavior also require the effect-boundary regression suite. These source changes do not establish throughput or field-accuracy results. The reused native proof has bounded but nonzero history and source-read cost, and the network attempt remains bounded by the existing configured timeout.
+The included storage regressions cover source deletion or corruption, privacy drift, unrelated head advancement, superseded event revisions, exact single-sensor witness binding, buffered source publication, missing current projections, and restore fences. Seven additional dispatcher/admission regressions exercise real vault, journal, and DNS-failure retries; verify no effect work after authority refusal; check fresh visual resolution, revocation, cancellation and half-open ownership; and test latest-revision admission and preflight state preservation. These tests are included as source; execution results must be checked separately. These source changes do not establish throughput or field-accuracy results. The reused native proof has bounded but nonzero history and source-read cost, and the network attempt remains bounded by the existing configured timeout.
 
 Run the repository-owned daemon contracts on the pinned toolchain:
 

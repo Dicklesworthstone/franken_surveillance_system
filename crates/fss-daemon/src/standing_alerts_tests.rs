@@ -2431,3 +2431,679 @@ fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+
+mod dispatch_authority {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use fss_vault::{
+        FetchedSecret, LabEntropy, LocalEncryptedVault, SecretBackendKind, SecretBytes,
+        SecretError, SecretHandle,
+    };
+
+    use super::*;
+    use crate::storage::notification_authority::tests::NativeAlertFixture;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    const START_NS: i128 = 1_760_500_000_000_000_000;
+
+    struct CountingVault {
+        inner: LocalEncryptedVault<LabEntropy>,
+        fetches: AtomicUsize,
+    }
+
+    impl SecretStore for CountingVault {
+        fn backend_kind(&self) -> SecretBackendKind {
+            self.inner.backend_kind()
+        }
+
+        fn store(
+            &mut self,
+            cx: &SecretAccessCx,
+            id: &SecretId,
+            value: SecretBytes,
+        ) -> Result<SecretHandle, SecretError> {
+            self.inner.store(cx, id, value)
+        }
+
+        fn fetch(
+            &self,
+            cx: &SecretAccessCx,
+            id: &SecretId,
+        ) -> Result<FetchedSecret, SecretError> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            self.inner.fetch(cx, id)
+        }
+
+        fn rotate(
+            &mut self,
+            cx: &SecretAccessCx,
+            id: &SecretId,
+            value: SecretBytes,
+        ) -> Result<SecretHandle, SecretError> {
+            self.inner.rotate(cx, id, value)
+        }
+
+        fn revoke(
+            &mut self,
+            cx: &SecretAccessCx,
+            id: &SecretId,
+        ) -> Result<SecretHandle, SecretError> {
+            self.inner.revoke(cx, id)
+        }
+
+        fn list_handles(&self, cx: &SecretAccessCx) -> Result<Vec<SecretHandle>, SecretError> {
+            self.inner.list_handles(cx)
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingFailingDns {
+        calls: AtomicUsize,
+    }
+
+    impl DnsResolver for CountingFailingDns {
+        fn resolve(
+            &self,
+            hostname: &str,
+            port: u16,
+            now: TimestampNs,
+        ) -> Result<fss_reference::notify::DnsResolutionReceipt, NotifyError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            FailingDnsResolver.resolve(hostname, port, now)
+        }
+    }
+
+    struct GuardedDispatchFixture {
+        rule: StandingAlertRule,
+        engine: StandingAlertEngine,
+        intent: StandingAlertIntent,
+        dispatcher: StandingAlertDispatcher,
+        vault: CountingVault,
+        dns: CountingFailingDns,
+        entropy: LabEntropy,
+        journal: DurableEffectJournal,
+        visual_attempts: Vec<OperationId>,
+        visuals: VecDeque<H3VisualAttachment>,
+        authority_active: AtomicBool,
+        authority_calls: usize,
+        // Drop open journal/vault owners before the native fixture removes its directory.
+        native: NativeAlertFixture,
+    }
+
+    impl GuardedDispatchFixture {
+        fn new(circuit_threshold: u32) -> TestResult<Self> {
+            let native = NativeAlertFixture::new()?;
+            let mut rule = sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?;
+            rule.zones = BTreeSet::from(["yard".to_owned()]);
+            rule.pin_spki = Some(ContentDigest::sha256(b"guarded-standing-alert-pin"));
+            rule.visual_approval = Some(ContentDigest::sha256(b"guarded-visual-approval"));
+            rule.circuit_breaker_threshold = circuit_threshold;
+            rule.approval_digest = rule.commitment_digest();
+            rule.validate_structure("guarded_dispatch_test")?;
+            let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
+            // This fixture owns a real committed native event, source GOPs and event pins.
+            // Retained-proof admission has separate tests; these exercise its later effect.
+            let decisions = engine.evaluate_and_enqueue(
+                &native.event,
+                native.storage.head_snapshot()?.state_root,
+                native.event.revision_digest(),
+                START_NS,
+            );
+            let [StandingAlertDecision::Dispatch(intent)] = decisions.as_slice() else {
+                return Err("native event did not enqueue one standing alert".into());
+            };
+            let intent = intent.as_ref().clone();
+            let vault = CountingVault {
+                inner: build_pass3_vault(
+                    native.root(),
+                    &rule.target_id,
+                    "https://hooks.example.test:443/fss",
+                    &rule.secret_id,
+                    TimestampNs(START_NS),
+                )?,
+                fetches: AtomicUsize::new(0),
+            };
+            let journal = StandingAlertDispatcher::open_journal(native.root())?;
+            Ok(Self {
+                rule,
+                engine,
+                intent,
+                dispatcher: StandingAlertDispatcher::new("principal:p3")
+                    .with_retry_delays(1_000, 10_000),
+                vault,
+                dns: CountingFailingDns::default(),
+                entropy: LabEntropy::from_seed([0x94; 32]),
+                journal,
+                visual_attempts: Vec::new(),
+                visuals: VecDeque::new(),
+                authority_active: AtomicBool::new(false),
+                authority_calls: 0,
+                native,
+            })
+        }
+
+        fn step(&mut self, now_ns: i128) -> StandingAlertDispatchReport {
+            self.step_with_authority(now_ns, &|| false, |native, intent, action| {
+                native.storage.with_standing_alert_authority(
+                    intent,
+                    native.regions.storage_ledger_cx(),
+                    native.regions.region_tree(),
+                    action,
+                )
+            })
+        }
+
+        fn step_with_authority(
+            &mut self,
+            now_ns: i128,
+            is_cancelled: &(dyn Fn() -> bool + Sync),
+            mut authority: impl FnMut(
+                &NativeAlertFixture,
+                &StandingAlertIntent,
+                &mut dyn FnMut() -> StandingAlertAttempt,
+            ) -> Result<StandingAlertAttempt, DaemonError>,
+        ) -> StandingAlertDispatchReport {
+            let native = &self.native;
+            let active = &self.authority_active;
+            let authority_calls = &mut self.authority_calls;
+            let visual_attempts = &mut self.visual_attempts;
+            let visuals = &mut self.visuals;
+            self.dispatcher.dispatch_batch_with_authority(
+                &mut self.engine,
+                &mut self.journal,
+                Some(&self.vault),
+                &self.dns,
+                &mut self.entropy,
+                TimestampNs(now_ns),
+                is_cancelled,
+                |intent| {
+                    assert!(
+                        active.load(Ordering::SeqCst),
+                        "visual access escaped the authority owner"
+                    );
+                    visual_attempts.push(intent.operation_id.clone());
+                    visuals.pop_front()
+                },
+                |intent, action| {
+                    *authority_calls += 1;
+                    assert!(!active.swap(true, Ordering::SeqCst));
+                    let result = authority(native, intent, action);
+                    active.store(false, Ordering::SeqCst);
+                    result
+                },
+            )
+        }
+
+        fn counts(&self) -> (usize, usize, usize) {
+            (
+                self.visual_attempts.len(),
+                self.dns.calls.load(Ordering::SeqCst),
+                self.vault.fetches.load(Ordering::SeqCst),
+            )
+        }
+
+        fn journal_bytes(&self) -> TestResult<Vec<u8>> {
+            Ok(fs::read(
+                self.native.root().join("effects/standing_alerts.fssj"),
+            )?)
+        }
+
+        fn next_retry(&self) -> TestResult<&ScheduledStandingRetry> {
+            Ok(self.dispatcher.retry_queue.front().ok_or("missing retry")?)
+        }
+
+        fn circuit(&self) -> TestResult<CircuitState> {
+            Ok(self.engine.runtime.get(&self.rule.rule_id)
+                .ok_or("missing rule runtime")?.circuit)
+        }
+
+        fn assert_first_pre_send_failure(&self, report: StandingAlertDispatchReport) -> TestResult {
+            assert_eq!(report.attempted, 1, "{report:?}");
+            assert_eq!(report.failed_before_send, 1, "{report:?}");
+            assert_eq!(report.retry_scheduled, 1, "{report:?}");
+            assert_eq!(report.skipped_authority, 0, "{report:?}");
+            assert_eq!(self.dispatcher.pending_retry_count(), 1);
+            assert_eq!(self.dns.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(self.visual_attempts, [self.intent.operation_id.clone()]);
+            assert_eq!(
+                self.journal.operation(&self.intent.operation_id)
+                    .ok_or("missing failed operation")?.state.as_str(),
+                "failed"
+            );
+            assert_eq!(self.next_retry()?.attempt, 1);
+            assert_eq!(self.next_retry()?.last_operation_id, self.intent.operation_id);
+            Ok(())
+        }
+    }
+
+    fn assert_terminal_authority_refusal(report: StandingAlertDispatchReport) {
+        assert_eq!(report.attempted, 0, "{report:?}");
+        assert_eq!(report.skipped_authority, 1, "{report:?}");
+        assert_eq!(report.failed_before_send, 0, "{report:?}");
+        assert_eq!(report.retry_scheduled, 0, "{report:?}");
+        assert_eq!(report.indeterminate, 0, "{report:?}");
+        assert_eq!(report.deferred_remaining, 0, "{report:?}");
+    }
+
+    #[test]
+    fn fresh_refusal_precedes_visual_secret_journal_and_dns() -> TestResult {
+        let mut f = GuardedDispatchFixture::new(8)?;
+        f.native.reject_event()?;
+        let journal_before = f.journal_bytes()?;
+        assert_terminal_authority_refusal(f.step(START_NS));
+        assert_eq!(f.authority_calls, 1);
+        assert_eq!(f.counts(), (0, 0, 0));
+        assert_eq!(f.journal_bytes()?, journal_before);
+        assert!(f.journal.operation(&f.intent.operation_id).is_none());
+        assert_eq!(f.engine.pending_count(), 0);
+        assert_eq!(f.dispatcher.pending_retry_count(), 0);
+        assert_eq!(f.circuit()?, CircuitState::Closed { consecutive_failures: 0 });
+        assert_eq!(f.engine.indeterminate_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn queued_retry_rechecks_current_event_privacy_source_and_tombstones() -> TestResult {
+        for invalidation in ["event", "privacy", "root", "deleted", "corrupt"] {
+            let mut f = GuardedDispatchFixture::new(8)?;
+            let first = f.step(START_NS);
+            f.assert_first_pre_send_failure(first)?;
+            let due_at = f.next_retry()?.next_attempt_ns;
+            let (retry_operation, _) = derive_standing_retry_ids(&f.intent, 1)
+                .map_err(|_| "cannot derive retry identity")?;
+            let counts_before = f.counts();
+            let journal_before = f.journal_bytes()?;
+            let circuit_before = f.circuit()?;
+            match invalidation {
+                "event" => f.native.reject_event()?,
+                "privacy" => f.native.change_privacy()?,
+                "root" => f.native.lose_source_root()?,
+                "deleted" => f.native.delete_source()?,
+                "corrupt" => f.native.corrupt_source()?,
+                _ => return Err("unknown invalidation".into()),
+            }
+            let report = f.step(due_at);
+            assert_terminal_authority_refusal(report);
+            assert_eq!(f.authority_calls, 2, "{invalidation}");
+            assert_eq!(f.counts(), counts_before, "{invalidation}");
+            assert_eq!(f.journal_bytes()?, journal_before, "{invalidation}");
+            assert!(f.journal.operation(&retry_operation).is_none(), "{invalidation}");
+            assert_eq!(f.circuit()?, circuit_before, "{invalidation}");
+            assert_eq!(f.engine.pending_count(), 0, "{invalidation}");
+            assert_eq!(f.dispatcher.pending_retry_count(), 0, "{invalidation}");
+            assert_eq!(f.engine.indeterminate_count(), 0, "{invalidation}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_authority_survives_head_progress_and_refreshes_retry_visuals() -> TestResult {
+        use fss_codec_jpeg_encode::{
+            EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg,
+        };
+
+        let mut f = GuardedDispatchFixture::new(8)?;
+        let import = f.native.proof()?.source_digests()[0];
+        let frame = f.native.frames.first().ok_or("missing native frame")?;
+        let source = frame.source_digest;
+        let sensor = frame.sensor_id.to_string();
+        for value in [80_u8, 160_u8] {
+            let mut rgb = vec![value; 32 * 32 * 3];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let pixel = (y * 32 + x) * 3;
+                    rgb[pixel..pixel + 3].fill(0);
+                }
+            }
+            let limits = EncodeLimits {
+                maximum_dimension: 64,
+                maximum_pixels: 4_096,
+                maximum_output_bytes: 65_536,
+            };
+            let mut budget = EncodeBudget::new(limits.work_bound(PixelFormat::Rgb));
+            let encoded = encode_jpeg(
+                32, 32, &rgb, ContentDigest::sha256(&rgb).bytes(),
+                EncodeConfig { quality: 85, format: PixelFormat::Rgb },
+                &limits, &mut budget,
+            )?;
+            f.visuals.push_back(H3VisualAttachment::build_redacted(
+                import, source, &sensor,
+                ContentDigest::sha256(b"guarded-test-redaction:0,0,16,16"),
+                32, 32, encoded.into_bytes(),
+            )?);
+        }
+        let first = f.step(START_NS);
+        f.assert_first_pre_send_failure(first)?;
+        assert_eq!(f.visuals.len(), 1);
+        let due_at = f.next_retry()?.next_attempt_ns;
+        let (retry_operation, _) = derive_standing_retry_ids(&f.intent, 1)
+            .map_err(|_| "cannot derive retry identity")?;
+        f.native.advance_head()?;
+        assert_ne!(
+            f.native.storage.head_snapshot()?.state_root,
+            f.intent.event_root,
+            "the retry must tolerate unrelated canonical progress"
+        );
+        let report = f.step(due_at);
+        assert_eq!(report.attempted, 1, "{report:?}");
+        assert_eq!(report.failed_before_send, 1, "{report:?}");
+        assert_eq!(report.retry_scheduled, 1, "{report:?}");
+        assert_eq!(report.skipped_authority, 0, "{report:?}");
+        assert_eq!(f.visual_attempts, [f.intent.operation_id.clone(), retry_operation.clone()]);
+        assert!(f.visuals.is_empty(), "the retry must resolve a fresh visual");
+        assert_eq!(f.dns.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            f.journal.operation(&retry_operation)
+                .ok_or("missing retried operation")?.state.as_str(),
+            "failed"
+        );
+        assert_eq!(f.next_retry()?.attempt, 2);
+
+        // A still-valid event does not override a subsequently revoked standing rule.
+        let next_due = f.next_retry()?.next_attempt_ns;
+        let mut revoked = f.rule.clone();
+        revoked.revoked = true;
+        f.engine.reload_rules(vec![revoked]);
+        let journal_before = f.journal_bytes()?;
+        let counts_before = f.counts();
+        let authority_calls_before = f.authority_calls;
+        let report = f.step(next_due);
+        assert_eq!(report.skipped_revoked, 1, "{report:?}");
+        assert_eq!(report.attempted, 0, "{report:?}");
+        assert_eq!(report.skipped_authority, 0, "{report:?}");
+        assert_eq!(f.dispatcher.pending_retry_count(), 0);
+        assert_eq!(f.authority_calls, authority_calls_before);
+        assert_eq!(f.counts(), counts_before);
+        assert_eq!(f.journal_bytes()?, journal_before);
+        Ok(())
+    }
+
+    #[test]
+    fn authority_refusal_releases_a_due_half_open_retry_without_network_penalty() -> TestResult {
+        let mut f = GuardedDispatchFixture::new(1)?;
+        let first = f.step(START_NS);
+        f.assert_first_pre_send_failure(first)?;
+        let due_at = START_NS + i128::from(f.rule.circuit_breaker_cooldown_ns);
+        assert!(f.engine.is_circuit_open(&f.rule.rule_id, START_NS + 1));
+        f.native.change_privacy()?;
+        let journal_before = f.journal_bytes()?;
+        let counts_before = f.counts();
+        assert_terminal_authority_refusal(f.step(due_at));
+        assert_eq!(f.circuit()?, CircuitState::HalfOpen { probe_in_flight: false });
+        assert!(!f.engine.has_active_half_open_probe(&f.rule.rule_id));
+        assert_eq!(f.dispatcher.pending_retry_count(), 0);
+        assert_eq!(f.counts(), counts_before);
+        assert_eq!(f.journal_bytes()?, journal_before);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_during_authority_preserves_fresh_and_retry_attempts() -> TestResult {
+        for was_retry in [false, true] {
+            let mut f = GuardedDispatchFixture::new(8)?;
+            if was_retry {
+                let first = f.step(START_NS);
+                f.assert_first_pre_send_failure(first)?;
+            }
+            let prior_retry = f.dispatcher.retry_queue.front().cloned();
+            let due_at = prior_retry.as_ref().map_or(START_NS, |entry| entry.next_attempt_ns);
+            let counts_before = f.counts();
+            let journal_before = f.journal_bytes()?;
+            let circuit_before = f.circuit()?;
+            let cancelled = AtomicBool::new(false);
+            let probe = || cancelled.load(Ordering::SeqCst);
+            let report = f.step_with_authority(due_at, &probe, |_, _, _| {
+                cancelled.store(true, Ordering::SeqCst);
+                Err(DaemonError::InvalidConfig {
+                    detail: "cancelled during standing authority verification".to_owned(),
+                })
+            });
+            assert_eq!(report.attempted, 0, "{report:?}");
+            assert_eq!(report.skipped_authority, 0, "{report:?}");
+            assert_eq!(report.failed_before_send, 0, "{report:?}");
+            assert_eq!(report.retry_scheduled, 0, "{report:?}");
+            assert_eq!(report.indeterminate, 0, "{report:?}");
+            assert_eq!(report.deferred_remaining, 1, "{report:?}");
+            assert_eq!(f.counts(), counts_before);
+            assert_eq!(f.journal_bytes()?, journal_before);
+            assert_eq!(f.circuit()?, circuit_before);
+            if let Some(before) = prior_retry {
+                let after = f.next_retry()?;
+                assert_eq!(after.attempt, before.attempt);
+                assert_eq!(after.last_operation_id, before.last_operation_id);
+                assert_eq!(after.base_intent, before.base_intent);
+                assert_eq!(f.engine.pending_count(), 0);
+            } else {
+                assert_eq!(f.engine.pending_intents.front(), Some(&f.intent));
+                assert_eq!(f.dispatcher.pending_retry_count(), 0);
+            }
+            // Only a later real pre-send attempt may spend the next retry ordinal.
+            cancelled.store(false, Ordering::SeqCst);
+            let resumed = f.step_with_authority(due_at, &probe, |native, intent, action| {
+                native.storage.with_standing_alert_authority(
+                    intent,
+                    native.regions.storage_ledger_cx(),
+                    native.regions.region_tree(),
+                    action,
+                )
+            });
+            assert_eq!(resumed.attempted, 1, "{resumed:?}");
+            assert_eq!(resumed.failed_before_send, 1, "{resumed:?}");
+            assert_eq!(resumed.retry_scheduled, 1, "{resumed:?}");
+            assert_eq!(f.next_retry()?.attempt, if was_retry { 2 } else { 1 });
+            assert_eq!(f.engine.indeterminate_count(), 0);
+        }
+        Ok(())
+    }
+}
+
+
+#[test]
+fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_budget()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut topology = SiteTopologyRegistry::new("site:standing-revision-order");
+    for index in 0..2 {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: format!("sensor:revision-{index}"),
+            failure_domains: BTreeSet::from([format!("power:revision-{index}")]),
+            homography: None,
+            zones: BTreeSet::from(["zone:front".to_owned()]),
+        });
+    }
+    topology.add_shared_zone(SharedZoneOverlap {
+        zone_id: "zone:front".to_owned(),
+        cameras: BTreeSet::from([
+            "sensor:revision-0".to_owned(),
+            "sensor:revision-1".to_owned(),
+        ]),
+        max_separation_ns: 1_000,
+    });
+    let mut config = LiveCorroborationConfig::default_config()?;
+    config.fusion = config.fusion.with_calibration(
+        "person",
+        ScoreCalibration::from_counts("cal:standing-revision", &[0, 500_000], &[(1, 999), (999, 1)])?,
+    );
+    let mut live = LiveCorroborationEngine::new(topology, config)?;
+    let observation =
+        |sensor: u8, ordinal: u8| -> Result<LiveObservation, Box<dyn std::error::Error>> {
+            let start = 100 + i128::from(ordinal) * 20;
+            Ok(LiveObservation {
+                sensor_id: format!("sensor:revision-{sensor}"),
+                stream_id: format!("stream:revision-{sensor}:g1"),
+                zone_id: "zone:front".to_owned(),
+                track_id: 1,
+                foot_px: None,
+                class_label: "person".to_owned(),
+                score_ppm: 950_000,
+                bounded_capture: BoundedCaptureInterval::new(
+                    start, start + 10, ClockBasis::AuthenticatedNtp,
+                )?,
+                source_capsule_digest: ContentDigest::sha256(
+                    format!("revision-source:{sensor}:{ordinal}").as_bytes(),
+                ),
+                model_receipt_digest: ContentDigest::sha256(
+                    format!("revision-model:{sensor}:{ordinal}").as_bytes(),
+                ),
+                cascade_receipt_digest: ContentDigest::sha256(
+                    format!("revision-cascade:{sensor}:{ordinal}").as_bytes(),
+                ),
+            })
+        };
+    let scope_a = ContentDigest::sha256(b"revision-camera-a-generation1-model1");
+    let scope_b = ContentDigest::sha256(b"revision-camera-b-generation1-model1");
+    assert!(live.ingest_tracked_observation(observation(0, 0)?, scope_a)?.is_empty());
+    let first = live.ingest_tracked_observation(observation(1, 0)?, scope_b)?;
+    let [first] = first.as_slice() else {
+        return Err("expected first tracked incident revision".into());
+    };
+    let second = live.ingest_tracked_observation(observation(0, 1)?, scope_a)?;
+    let [second] = second.as_slice() else {
+        return Err("expected one tracked incident successor".into());
+    };
+    let old_event = first.outcome.event().ok_or("missing first event")?;
+    let current_event = second.outcome.event().ok_or("missing successor event")?;
+    assert_eq!(current_event.event_id, old_event.event_id);
+    assert_eq!(old_event.revision, 1);
+    assert_eq!(current_event.revision, 2);
+    assert_eq!(current_event.supersedes, Some(old_event.revision_digest()));
+    assert_eq!(current_event.state, EventState::Corroborated);
+    EventHypothesis::verify_chain(&[old_event.clone(), current_event.clone()])?;
+
+    let mut rule = sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?;
+    rule.burst_capacity = 1;
+    rule.approval_digest = rule.commitment_digest();
+    let rule_id = rule.rule_id.clone();
+    let mut alerts = StandingAlertEngine::new(vec![rule]);
+    let published_head = ContentDigest::sha256(b"whole-epoch-current-head");
+    assert_retained_suppression(
+        &alerts.evaluate_retained_and_enqueue(
+            old_event,
+            published_head,
+            current_event.revision_digest(),
+            first.retained_proof(),
+            1_000,
+        ),
+        SuppressionReason::InvalidRetainedEvidence,
+    );
+    assert!(alerts.runtime.is_empty());
+    assert!(alerts.cooldowns.is_empty());
+    assert!(alerts.dispatched_set.is_empty());
+    assert_eq!(alerts.pending_count(), 0);
+    assert_eq!(alerts.total_admitted(), 0);
+
+    let decisions = alerts.evaluate_retained_and_enqueue(
+        current_event,
+        published_head,
+        current_event.revision_digest(),
+        second.retained_proof(),
+        1_000,
+    );
+    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert_eq!(alerts.total_admitted(), 1);
+    assert_eq!(alerts.pending_count(), 1);
+    assert_eq!(
+        alerts.pending_intents.front().ok_or("latest event was not queued")?.event_revision,
+        2
+    );
+    assert_eq!(alerts.runtime.get(&rule_id).ok_or("missing runtime")?.tokens, 0);
+    assert_eq!(alerts.cooldowns.len(), 1);
+    assert_eq!(alerts.dispatched_set.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn single_sensor_preflight_uses_admission_predicates_without_spending_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.kinds = BTreeSet::from(["perimeter_breach".to_owned()]);
+    rule.burst_capacity = 1;
+    rule.cooldown_ns = MIN_ALERT_COOLDOWN_NS;
+    rule.refill_period_ns = 60_000_000_000;
+    rule.approval_digest = rule.commitment_digest();
+    let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
+    let first = EventId::parse("evt:single:preflight:first")?;
+    let next = EventId::parse("evt:single:preflight:next")?;
+    let later = EventId::parse("evt:single:preflight:later")?;
+    let zones = vec!["zone:front".to_owned()];
+    let now = 1_000_i128;
+    let before = format!("{engine:?}");
+    for _ in 0..3 {
+        assert!(engine.could_admit_single_sensor_witness(
+            &first, EventKind::PerimeterBreach, &zones, now,
+        ));
+    }
+    assert!(!engine.could_admit_single_sensor_witness(
+        &first, EventKind::UnknownPresence, &zones, now,
+    ));
+    assert!(!engine.could_admit_single_sensor_witness(
+        &first, EventKind::PerimeterBreach, &["zone:elsewhere".to_owned()], now,
+    ));
+    assert_eq!(format!("{engine:?}"), before);
+
+    let root = ContentDigest::sha256(b"preflight-source-authority");
+    let witness = ContentDigest::sha256(b"preflight-witness");
+    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
+        &first, EventKind::PerimeterBreach, &zones, root, witness, now,
+    );
+    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    let before = format!("{engine:?}");
+    assert!(!engine.could_admit_single_sensor_witness(
+        &next, EventKind::PerimeterBreach, &zones, now + 1,
+    ));
+    // Past cooldown but before refill: an empty bucket still withholds source preparation.
+    assert!(!engine.could_admit_single_sensor_witness(
+        &next,
+        EventKind::PerimeterBreach,
+        &zones,
+        now + i128::from(rule.cooldown_ns),
+    ));
+    let refill_at = now + i128::from(rule.refill_period_ns);
+    assert!(!engine.could_admit_single_sensor_witness(
+        &first, EventKind::PerimeterBreach, &zones, refill_at,
+    ));
+    assert!(engine.could_admit_single_sensor_witness(
+        &next, EventKind::PerimeterBreach, &zones, refill_at,
+    ));
+    assert_eq!(format!("{engine:?}"), before, "preflight must not apply projected refill");
+    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
+        &next, EventKind::PerimeterBreach, &zones, root, witness, refill_at,
+    );
+    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+
+    let ready_at = refill_at + i128::from(rule.refill_period_ns);
+    let pending = engine.pending_intents.front().ok_or("missing pending witness")?.clone();
+    engine.pending_intents.resize(MAX_PENDING_STANDING_ALERTS, pending);
+    let before = format!("{engine:?}");
+    assert!(!engine.could_admit_single_sensor_witness(
+        &later, EventKind::PerimeterBreach, &zones, ready_at,
+    ));
+    assert_eq!(format!("{engine:?}"), before);
+    engine.pending_intents.clear();
+    for circuit in [
+        CircuitState::Open { reopen_at_ns: ready_at + 1 },
+        CircuitState::HalfOpen { probe_in_flight: true },
+    ] {
+        engine.runtime.get_mut(&rule.rule_id).ok_or("missing runtime")?.circuit = circuit;
+        let before = format!("{engine:?}");
+        assert!(!engine.could_admit_single_sensor_witness(
+            &later, EventKind::PerimeterBreach, &zones, ready_at,
+        ));
+        assert_eq!(format!("{engine:?}"), before);
+    }
+    engine.runtime.get_mut(&rule.rule_id).ok_or("missing runtime")?.circuit =
+        CircuitState::Open { reopen_at_ns: ready_at - 1 };
+    let before = format!("{engine:?}");
+    assert!(engine.could_admit_single_sensor_witness(
+        &later, EventKind::PerimeterBreach, &zones, ready_at,
+    ));
+    assert_eq!(format!("{engine:?}"), before, "preflight must not claim the half-open probe");
+    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
+        &later, EventKind::PerimeterBreach, &zones, root, witness, ready_at,
+    );
+    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(engine.has_active_half_open_probe(&rule.rule_id));
+    assert_eq!(engine.total_admitted(), 3);
+    assert_eq!(engine.pending_count(), 1);
+    Ok(())
+}

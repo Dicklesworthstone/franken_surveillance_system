@@ -567,6 +567,12 @@ impl DaemonSupervisor {
             let Ok(event_id) = EventId::parse(format!("evt:single:{id_short}")) else {
                 continue;
             };
+            if !self.standing_alerts.could_admit_single_sensor_witness(
+                &event_id, kind, std::slice::from_ref(&zone_id), self.last_now_ns,
+            ) {
+                self.standing_alerts.record_single_sensor_preflight_suppression();
+                continue;
+            }
             let privacy = outcome.privacy_receipts.iter().find(|receipt| {
                 receipt.sensor_id == frame.sensor_id && receipt.frame_sequence == frame.sequence
             });

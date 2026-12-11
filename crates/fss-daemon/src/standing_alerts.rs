@@ -868,6 +868,13 @@ impl RuleRuntimeState {
     }
 }
 
+struct StandingAdmissionCandidate {
+    dedup_key: (String, String, u64),
+    cooldown_key: (String, String, String),
+    runtime: RuleRuntimeState,
+    entering_half_open: bool,
+}
+
 /// Stateful, bounded standing-alert evaluator owned by [`crate::DaemonSupervisor`].
 #[derive(Clone, Debug, Default)]
 pub struct StandingAlertEngine {
@@ -1232,6 +1239,35 @@ impl StandingAlertEngine {
         decisions
     }
 
+    /// Cheap conservative preflight before retaining a single-sensor source. A false result
+    /// proves every opt-in rule is already ineligible; true still requires current source
+    /// authority and the ordinary evaluator. No counters, tokens, queue, dedup, cooldown or
+    /// circuit state are changed, including when a token refill or half-open probe is due.
+    #[must_use]
+    pub(crate) fn could_admit_single_sensor_witness(
+        &self,
+        event_id: &EventId,
+        kind: EventKind,
+        zone_ids: &[String],
+        now_ns: i128,
+    ) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule
+                && self.check_admission(
+                    rule, event_id, 1, EventState::Witnessed, kind, zone_ids, false, now_ns, true,
+                ).is_ok()
+        })
+    }
+
+    /// Preserves suppression telemetry after the immutable preflight refused every opt-in rule.
+    /// This does not reserve any admission state or create an intent from an unverified source.
+    pub(crate) fn record_single_sensor_preflight_suppression(&mut self) {
+        let suppressed = self.rules.iter()
+            .filter(|rule| rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule)
+            .count() as u64;
+        self.total_suppressed = self.total_suppressed.saturating_add(suppressed);
+    }
+
     /// Evaluates an opt-in single-sensor witness (`EventState::Witnessed`, revision `1`,
     /// single failure domain) directly in the authority plane without fabricating synthetic
     /// cognition-plane probability intervals or decision paths (`RC-06`).
@@ -1325,9 +1361,11 @@ impl StandingAlertEngine {
         decisions
     }
 
+    /// Shared read-only admission checks. Only one bounded per-rule runtime is copied;
+    /// refill and half-open eligibility remain provisional until verified admission commits.
     #[allow(clippy::too_many_arguments)]
-    fn evaluate_one_fields(
-        &mut self,
+    fn check_admission(
+        &self,
         rule: &StandingAlertRule,
         event_id: &EventId,
         event_revision: u64,
@@ -1335,11 +1373,9 @@ impl StandingAlertEngine {
         event_kind: EventKind,
         zone_ids: &[String],
         has_two_supporting_domains: bool,
-        event_root: ContentDigest,
-        event_revision_digest: ContentDigest,
         now_ns: i128,
         check_queue_cap: bool,
-    ) -> Result<StandingAlertIntent, SuppressionReason> {
+    ) -> Result<StandingAdmissionCandidate, SuppressionReason> {
         let commitment = rule.commitment_digest();
         if self.revocation_overflow || rule.revoked || self.revoked_commitments.contains(&commitment)
         {
@@ -1400,10 +1436,6 @@ impl StandingAlertEngine {
             return Err(SuppressionReason::QueueFull);
         }
 
-        let primary_zone = zone_ids
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "default".to_owned());
         let canonical_zone_key = canonical_zones_cooldown_key(zone_ids);
         let cooldown_key = (
             rule.rule_id.clone(),
@@ -1436,6 +1468,51 @@ impl StandingAlertEngine {
         if candidate_rt.tokens == 0 {
             return Err(SuppressionReason::RateLimited);
         }
+
+        Ok(StandingAdmissionCandidate {
+            dedup_key,
+            cooldown_key,
+            runtime: candidate_rt,
+            entering_half_open,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_one_fields(
+        &mut self,
+        rule: &StandingAlertRule,
+        event_id: &EventId,
+        event_revision: u64,
+        event_state: EventState,
+        event_kind: EventKind,
+        zone_ids: &[String],
+        has_two_supporting_domains: bool,
+        event_root: ContentDigest,
+        event_revision_digest: ContentDigest,
+        now_ns: i128,
+        check_queue_cap: bool,
+    ) -> Result<StandingAlertIntent, SuppressionReason> {
+        let StandingAdmissionCandidate {
+            dedup_key,
+            cooldown_key,
+            runtime: mut candidate_rt,
+            entering_half_open,
+        } = self.check_admission(
+            rule,
+            event_id,
+            event_revision,
+            event_state,
+            event_kind,
+            zone_ids,
+            has_two_supporting_domains,
+            now_ns,
+            check_queue_cap,
+        )?;
+        let kind_str = event_kind.as_str();
+        let primary_zone = zone_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "default".to_owned());
 
         // Derive deterministic IDs BEFORE mutating tokens, cooldowns, circuit, or dedup state.
         let (operation_id, idempotency_key) = derive_standing_ids(

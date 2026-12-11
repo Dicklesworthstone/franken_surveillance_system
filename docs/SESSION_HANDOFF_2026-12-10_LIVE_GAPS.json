@@ -9,7 +9,8 @@
     "remaining_changes": "Included with this handoff; see containing commit history.",
     "review_expiry_commit": "7e986e6f9b49cdbd4ab43be7262ba61907ba120d",
     "continuous_sampling_commit": "2b01e64d6234fabf9c9b35f3541225fd161a8028",
-    "live_regression_oracles_commit": "7cb756adbe3386be3610685e312ef26bc6f34612"
+    "live_regression_oracles_commit": "7cb756adbe3386be3610685e312ef26bc6f34612",
+    "standing_alert_authority_commit": "422ad0905712429895f56ea6111c6feb5ba3a527"
   },
   "authority": {
     "authorized": "Implement and commit meaningful changes directly to main; mirror master per AGENTS.md.",
@@ -67,9 +68,29 @@
         "Exact single-sensor witness/source binding",
         "Missing or corrupted source and tombstoned media refuse",
         "Current canonical privacy including policy generation must match",
-        "Missing current projection and restore fences refuse"
+        "Missing current projection and restore fences refuse",
+        "Real failed effect journal and retry revalidated after source/event/privacy/deletion invalidation",
+        "Visual attachments resolved again after unrelated head progress",
+        "Revocation and half-open ownership",
+        "Cancellation preserves queued intent, operation identity, and retry ordinal",
+        "Tracked two-revision admission rejects stale proof without spending budgets"
       ],
       "remaining": "Pinned-toolchain regression results and native qualification are outstanding at publication. Proof and source reads are bounded but require end-to-end performance measurement; the broader alert-watch bead remains open."
+    },
+    {
+      "id": "single-sensor-admission-preflight",
+      "status": "implemented_source_reviewed_pending_ci",
+      "problem": "Every visible detection could flush its buffered GOP and reread canonical source/privacy history even when all single-sensor rules were already suppressed.",
+      "change": "One shared immutable admission predicate implementation now rejects definitely ineligible witnesses before source preparation. Actual admission still rechecks and mutates state only after verified custody; suppression counters remain accurate.",
+      "regression_cases": [
+        "Filters and cooldown",
+        "Duplicate witness and exhausted rate bucket",
+        "Projected refill leaves engine unchanged",
+        "Queue capacity",
+        "Open circuit and in-flight probe",
+        "Expired circuit preflight does not claim probe"
+      ],
+      "remaining": "No hardware throughput measurement or pinned Rust execution is claimed at publication."
     }
   ],
   "validation": {
@@ -79,7 +100,8 @@
       "changed-file manifest hash checks",
       "Three repository digest-registry Python regression tests",
       "Scoped digest/schema registry parser checks",
-      "Supplementary CI: all 32 review_media_contract tests passed, including the renewal regression and new corruption/restoration cases"
+      "Supplementary CI: all 32 review_media_contract tests passed, including the renewal regression and new corruption/restoration cases",
+      "After workspace recovery: git diff --check on exact published and follow-up sources; direct Git blob/content integrity checks"
     ],
     "source_review": "Independent exact-blob review of alert admission, expiry retry safety, sampling/privacy/calibration composition, and dispatch-time storage, cancellation, event-revision and privacy authority. No local Rust execution available.",
     "not_executed": [
@@ -88,8 +110,8 @@
       "Native qualification",
       "Hardware or throughput measurements"
     ],
-    "reason": "The editing environment initially lacked the Rust toolchain and later went offline. Subsequent source preparation and commits use the GitHub connector; remote test evidence is recorded separately.",
-    "supplementary_ci": "Alert commit 99ff31d: daemon library suite 466 passed, zero failed, including all six retained_alert tests (run 48661331983, job 149562728632); its broad workflow later canceled. Expiry commit 7e986e6: recording lifecycle run 48686674188/job 149651132434 succeeded, including all 32 review_media_contract tests and the former failing renewal lifecycle plus three new negative cases. Sampling commit 2b01e64: dashboard qualification caught two stale exact registry-count assertions (1516 versus 1518); this commit corrects those expectations. No complete native qualification claim. Regression correction commit 7cb756a is published; its reference Rust workflow was pending behind the earlier long-running check when this handoff was prepared. Dispatch-authority changes await execution; source review is not a test pass.",
+    "reason": "The environment has no Rust toolchain. It temporarily went offline; GitHub publication continued, and the restored workspace was synchronized to exact published sources. Repository-wide validation also requires a fully materialized checkout.",
+    "supplementary_ci": "Alert commit 99ff31d: daemon library suite 466 passed, zero failed, including all six retained_alert tests (run 48661331983, job 149562728632); its broad workflow later canceled. Expiry commit 7e986e6: recording lifecycle run 48686674188/job 149651132434 succeeded, including all 32 review_media_contract tests and the former failing renewal lifecycle plus three new negative cases. Sampling commit 2b01e64: dashboard qualification caught two stale exact registry-count assertions (1516 versus 1518); this commit corrects those expectations. No complete native qualification claim. Regression correction commit 7cb756a is published; its reference Rust workflow was pending behind the earlier long-running check when this handoff was prepared. Dispatch-authority changes await execution; source review is not a test pass. Authority commit 422ad09: reference run 48690915912 remains pending in the hosted queue; no execution result for new authority tests was available at this publication.",
     "baseline_negative_evidence": {
       "run": 48623970922,
       "job": 149429519568,
@@ -99,12 +121,13 @@
         "runtime admission tests expecting an old Asupersync version",
         "event dwell fusion admission failure"
       ]
-    }
+    },
+    "local_inventory_limit": "Three scoped digest-registry Python tests passed. Two repository-wide schema constitution checks cannot pass in this partial checkout (only 3 schema files and no architecture documents are materialized); its parser reports the expected 1518 digest domains. This is not a complete schema-suite pass."
   },
   "budgets_and_planes": {
     "sampling": "Existing bounded cognition scheduler, workers, cancellation, and explicit gap reporting remain authoritative; continuous mode adds per-decoded-frame foreground work.",
     "review_retry": "Read-only verification under the existing bounded review inventory; payloads are read only for matching current owners.",
-    "alerts": "Invalid retained proof and superseded revisions are suppressed before mutable admission state. Dispatch revalidates current native custody/privacy under the storage gate. Single-source discovery is bounded; retries use exact root lookup. A configured bounded network timeout remains in force while the gate is held."
+    "alerts": "Invalid retained proof and superseded revisions are suppressed before mutable admission state. Dispatch revalidates current native custody/privacy under the storage gate. Single-source discovery is bounded; retries use exact root lookup. A configured bounded network timeout remains in force while the gate is held. Shared immutable preflight avoids source-proof and GOP I/O when all opt-in rules are already suppressed; it reserves no admission state."
   },
   "invalidations": [
     "Concurrent edits to affected source or schemas require re-review",
@@ -123,7 +146,8 @@
     "continuous_sampling": "2b01e64d6234fabf9c9b35f3541225fd161a8028",
     "publication_method": "GitHub connector fast-forward direct to main, mirrored to master; no pull request.",
     "live_regression_oracles": "7cb756adbe3386be3610685e312ef26bc6f34612",
-    "standing_alert_current_authority": "Included in the commit containing this handoff."
+    "standing_alert_current_authority": "422ad0905712429895f56ea6111c6feb5ba3a527",
+    "single_sensor_preflight_and_dispatch_regressions": "Included in the commit containing this handoff."
   },
   "compatibility_declarations": {
     "status": "registered_and_scoped_checks_passed",
