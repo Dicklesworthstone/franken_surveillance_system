@@ -63,11 +63,13 @@ pub use lifecycle::{
     set_audit_sink_fault,
 };
 pub use local_vault::{LocalEncryptedVault, VAULT_FILENAME};
-pub use manager::VaultManager;
+pub use manager::{HostOsKekCustodian, VaultBackendPolicy, VaultManager};
 pub use os_backend::{LinuxKeyringBackend, MacOsKeychainBackend};
 pub use os_transport::{
-    CommandInvocation, CommandOutput, KeychainTransport, KeyringTransport, OS_ENVELOPE_MAGIC,
-    OS_ENVELOPE_VERSION, OsKekCustodian, SecretToolKeyringTransport, SecurityCliKeychainTransport,
+    CommandInvocation, CommandOutput, DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS, KeychainTransport,
+    KeyringTransport, LinuxDbusSecretServiceTransport, OS_ENVELOPE_MAGIC, OS_ENVELOPE_VERSION,
+    OsBackendProbeStatus, OsKekCustodian, OsVaultProbeReport, OsVaultTransportKind,
+    SecurityCliKeychainTransport, probe_host_os_vault,
 };
 pub use scope::{
     AdapterFamily, MAX_ENDPOINT_SCOPE_LEN, MAX_SCOPE_TARGET_LEN, SecretBackendKind, SecretHandle,

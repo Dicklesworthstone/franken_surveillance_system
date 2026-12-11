@@ -10,8 +10,10 @@ use crate::crypto::{AEAD_KEY_LEN, EntropySource, OsEntropy};
 use crate::error::SecretError;
 pub use crate::manager::VaultManager;
 pub use crate::os_transport::{
-    CommandInvocation, CommandOutput, KeychainTransport, KeyringTransport, OS_ENVELOPE_MAGIC,
-    OS_ENVELOPE_VERSION, OsKekCustodian, SecretToolKeyringTransport, SecurityCliKeychainTransport,
+    CommandInvocation, CommandOutput, DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS, KeychainTransport,
+    KeyringTransport, LinuxDbusSecretServiceTransport, OS_ENVELOPE_MAGIC, OS_ENVELOPE_VERSION,
+    OsBackendProbeStatus, OsKekCustodian, OsVaultProbeReport, OsVaultTransportKind,
+    SecurityCliKeychainTransport, probe_host_os_vault,
 };
 use crate::os_transport::{
     bytes_to_kek, decode_hex_zeroizing, encode_hex_zeroizing, open_os_envelope, seal_os_envelope,
@@ -241,9 +243,10 @@ impl<T: KeychainTransport, E: EntropySource> OsKekCustodian for MacOsKeychainBac
     }
 }
 
-/// Native Linux Secret-Service / Keyring backend storing AEAD-wrapped secrets via stdin-only `secret-tool`.
+/// Native Linux Secret-Service / Keyring backend storing AEAD-wrapped secrets over pure-Rust
+/// D-Bus Unix-domain-socket IPC (`org.freedesktop.secrets`, zero external binaries).
 pub struct LinuxKeyringBackend<
-    T: KeyringTransport = SecretToolKeyringTransport,
+    T: KeyringTransport = LinuxDbusSecretServiceTransport,
     E: EntropySource = OsEntropy,
 > {
     service_name: String,
@@ -282,7 +285,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
         validate_os_label("account", account)?;
         let stdin = SecretBytes::from_slice(hex_payload.as_bytes())?;
         let output = self.transport.execute(CommandInvocation {
-            program: "secret-tool",
+            program: "org.freedesktop.secrets",
             args: vec![
                 "store".to_string(),
                 format!("--label=fss-vault:{account}"),
@@ -296,7 +299,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
         if !output.success {
             return Err(SecretError::BackendUnavailable {
                 backend: "linux_secret_service",
-                detail: format!("secret-tool store failed: {:?}", output.exit_code),
+                detail: format!("Secret-Service store failed: {:?}", output.exit_code),
             });
         }
         Ok(())
@@ -305,7 +308,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
     fn read_hex_item(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
         validate_os_label("account", account)?;
         let output = self.transport.execute(CommandInvocation {
-            program: "secret-tool",
+            program: "org.freedesktop.secrets",
             args: vec![
                 "lookup".to_string(),
                 "service".to_string(),
@@ -321,7 +324,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
             }
             return Err(SecretError::BackendUnavailable {
                 backend: "linux_secret_service",
-                detail: format!("secret-tool lookup failed: {:?}", output.exit_code),
+                detail: format!("Secret-Service lookup failed: {:?}", output.exit_code),
             });
         }
         let text = trim_ascii_whitespace(&output.stdout);
@@ -334,7 +337,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
     fn delete_item(&self, account: &str) -> Result<(), SecretError> {
         validate_os_label("account", account)?;
         let output = self.transport.execute(CommandInvocation {
-            program: "secret-tool",
+            program: "org.freedesktop.secrets",
             args: vec![
                 "clear".to_string(),
                 "service".to_string(),
@@ -347,7 +350,7 @@ impl<T: KeyringTransport, E: EntropySource> LinuxKeyringBackend<T, E> {
         if !output.success && output.exit_code != Some(1) {
             return Err(SecretError::BackendUnavailable {
                 backend: "linux_secret_service",
-                detail: format!("secret-tool clear failed: {:?}", output.exit_code),
+                detail: format!("Secret-Service clear failed: {:?}", output.exit_code),
             });
         }
         Ok(())

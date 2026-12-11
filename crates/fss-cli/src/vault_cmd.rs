@@ -16,15 +16,19 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fss_core::{BudgetVector, ContextAuthority, OperationId, RootAuthoritySpec, TimestampNs};
+use fss_core::{
+    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, TimestampNs,
+};
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
-    ERR_SECRET_INVALID_INPUT_001, ERR_SECRET_PERMISSION_DENIED_001, ERR_SECRET_STORAGE_IO_001,
-    LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes, SecretError, SecretHandle,
-    SecretId, SecretScope, SecretStore, VAULT_DIR_MODE, VAULT_FILE_MODE, VAULT_FILENAME,
-    VAULT_FORMAT_VERSION, VAULT_HEADER_LEN, VAULT_MAGIC,
+    DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS, ERR_SECRET_INVALID_INPUT_001,
+    ERR_SECRET_PERMISSION_DENIED_001, ERR_SECRET_STORAGE_IO_001, HostOsKekCustodian, KdfParams,
+    MAX_SECRET_BYTES, OsBackendProbeStatus, OsEntropy, SecretAccessCx, SecretBytes, SecretError,
+    SecretHandle, SecretId, SecretScope, SecretStore, VAULT_DIR_MODE, VAULT_FILE_MODE,
+    VAULT_FILENAME, VAULT_FORMAT_VERSION, VAULT_HEADER_LEN, VAULT_MAGIC, VaultBackendPolicy,
+    VaultManager, probe_host_os_vault,
 };
 
 use crate::agent_json::{array, object, string};
@@ -72,6 +76,7 @@ pub(crate) struct VaultRevokeRequest<'a> {
 }
 
 const VAULT_LOCK_FILENAME: &str = "vault.lock";
+const VAULT_OS_SERVICE_NAME: &str = "com.fss.vault";
 
 const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "--secret",
@@ -145,6 +150,7 @@ pub fn execute_vault_command(
 
 struct VaultOpts {
     vault_dir: PathBuf,
+    backend: Option<VaultBackendPolicy>,
     passphrase_file: Option<PathBuf>,
     passphrase_stdin: bool,
     secret_file: Option<PathBuf>,
@@ -160,6 +166,7 @@ struct VaultOpts {
 
 fn parse_vault_opts(verb: &str, tokens: &[ArgToken]) -> Result<VaultOpts, (String, ExitIdentity)> {
     let mut vault_dir: Option<PathBuf> = None;
+    let mut backend: Option<VaultBackendPolicy> = None;
     let mut passphrase_file: Option<PathBuf> = None;
     let mut passphrase_stdin = false;
     let mut secret_file: Option<PathBuf> = None;
@@ -202,6 +209,17 @@ fn parse_vault_opts(verb: &str, tokens: &[ArgToken]) -> Result<VaultOpts, (Strin
         };
         match flag {
             "--vault-dir" => vault_dir = Some(PathBuf::from(next_val(&mut i, "--vault-dir")?)),
+            "--backend" => {
+                let raw_backend = next_val(&mut i, "--backend")?;
+                let parsed = VaultBackendPolicy::parse(&raw_backend).map_err(|err| {
+                    err_json(
+                        err.error_id(),
+                        &err.to_string(),
+                        ExitIdentity::MALFORMED_VALUE,
+                    )
+                })?;
+                backend = Some(parsed);
+            }
             "--passphrase-file" => {
                 passphrase_file = Some(PathBuf::from(next_val(&mut i, "--passphrase-file")?));
             }
@@ -249,6 +267,7 @@ fn parse_vault_opts(verb: &str, tokens: &[ArgToken]) -> Result<VaultOpts, (Strin
 
     Ok(VaultOpts {
         vault_dir,
+        backend,
         passphrase_file,
         passphrase_stdin,
         secret_file,
@@ -263,12 +282,93 @@ fn parse_vault_opts(verb: &str, tokens: &[ArgToken]) -> Result<VaultOpts, (Strin
     })
 }
 
+fn effective_backend_policy(opts: &VaultOpts) -> VaultBackendPolicy {
+    if let Some(explicit) = opts.backend {
+        return explicit;
+    }
+    if opts.passphrase_file.is_some() || opts.passphrase_stdin {
+        VaultBackendPolicy::LocalEncrypted
+    } else {
+        VaultBackendPolicy::Auto
+    }
+}
+
+fn vault_id_for_dir(vault_dir: &Path) -> String {
+    let digest = ContentDigest::sha256(vault_dir.to_string_lossy().as_bytes());
+    let hex = digest.to_text();
+    let short = hex.strip_prefix("sha256:").unwrap_or(&hex);
+    format!("vault:{}", &short[..short.len().min(16)])
+}
+
+fn read_optional_passphrase_for_policy(
+    opts: &VaultOpts,
+    policy: VaultBackendPolicy,
+) -> Result<Option<SecretBytes>, (String, ExitIdentity)> {
+    match policy {
+        VaultBackendPolicy::OsKeychain => Ok(None),
+        VaultBackendPolicy::LocalEncrypted => read_passphrase(opts).map(Some),
+        VaultBackendPolicy::Auto => {
+            if opts.passphrase_file.is_some() || opts.passphrase_stdin {
+                read_passphrase(opts).map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn format_vault_manager_error(policy: VaultBackendPolicy, err: SecretError) -> VaultOpError {
+    let message = match (&policy, &err) {
+        (VaultBackendPolicy::OsKeychain, SecretError::BackendUnavailable { detail, .. }) => {
+            format!(
+                "ERR-VAULT-OS-UNAVAILABLE-HEADLESS: OS keychain backend unavailable ({detail}); retry with `--backend local-encrypted --passphrase-file <0600-file>`"
+            )
+        }
+        (_, SecretError::VaultLocked) => {
+            "OS Secret-Service / vault is locked; unlock the host keyring before retrying (refusing silent fallback)"
+                .to_owned()
+        }
+        _ => err.to_string(),
+    };
+    VaultOpError {
+        code: err.error_id(),
+        message,
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    }
+}
+
+pub(crate) fn open_managed_vault(
+    vault_dir: &Path,
+    policy: VaultBackendPolicy,
+    passphrase: Option<&SecretBytes>,
+    allow_create: bool,
+) -> Result<VaultManager<OsEntropy>, VaultOpError> {
+    let custodian = HostOsKekCustodian::new(VAULT_OS_SERVICE_NAME).map_err(|err| VaultOpError {
+        code: err.error_id(),
+        message: err.to_string(),
+        exit: ExitIdentity::RUNTIME_FAILURE,
+    })?;
+    let vault_id = vault_id_for_dir(vault_dir);
+    VaultManager::open_with_policy(
+        vault_dir,
+        &vault_id,
+        policy,
+        &custodian,
+        passphrase,
+        allow_create,
+        KdfParams::default(),
+        OsEntropy::new(),
+    )
+    .map_err(|err| format_vault_manager_error(policy, err))
+}
+
 fn exec_init(args: &[ArgToken]) -> (String, ExitIdentity) {
     let opts = match parse_vault_opts("init", args) {
         Ok(o) => o,
         Err(e) => return e,
     };
-    let passphrase = match read_passphrase(&opts) {
+    let policy = effective_backend_policy(&opts);
+    let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -276,17 +376,21 @@ fn exec_init(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(lock) => lock,
         Err(err) => return err.into_json(),
     };
-    let mut vault = LocalEncryptedVault::open(&opts.vault_dir);
-    if let Err(err) = vault.initialize(&passphrase) {
+    if opts.vault_dir.join(VAULT_FILENAME).exists() {
         return err_json(
-            err.error_id(),
-            &err.to_string(),
+            ERR_SECRET_INVALID_INPUT_001,
+            "vault file already exists; refuse to overwrite existing vault during init",
             ExitIdentity::RUNTIME_FAILURE,
         );
     }
-    let vault_path = vault.vault_path().display().to_string();
-    let backend = vault.backend_kind().as_str().to_owned();
-    vault.lock();
+    let mut manager = match open_managed_vault(&opts.vault_dir, policy, passphrase.as_ref(), true) {
+        Ok(m) => m,
+        Err(err) => return err.into_json(),
+    };
+    let vault_path = manager.vault_path().display().to_string();
+    let backend = manager.backend_kind().as_str().to_owned();
+    let used_os_kek = manager.used_os_kek();
+    manager.lock();
     (
         object(&[
             ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
@@ -294,6 +398,8 @@ fn exec_init(args: &[ArgToken]) -> (String, ExitIdentity) {
             ("status", string("initialized")),
             ("vault_path", string(&vault_path)),
             ("backend", string(&backend)),
+            ("backend_policy", string(policy.as_str())),
+            ("used_os_kek", used_os_kek.to_string()),
             ("plaintext_on_disk", "false".to_owned()),
         ]),
         ExitIdentity::SUCCESS,
@@ -313,7 +419,8 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let passphrase = match read_passphrase(&opts) {
+    let policy = effective_backend_policy(&opts);
+    let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -321,22 +428,24 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    match store_or_rotate_secret(VaultWriteRequest {
-        vault_dir: &opts.vault_dir,
-        passphrase: &passphrase,
-        secret_id: &secret_id,
+    match store_or_rotate_secret_with_policy(
+        &opts.vault_dir,
+        policy,
+        passphrase.as_ref(),
+        &secret_id,
         scope,
         secret_bytes,
-        rotate: opts.rotate,
-        auto_init: false,
-        principal: &opts.principal,
-        op_id: "op:vault:set",
-    }) {
+        opts.rotate,
+        false,
+        &opts.principal,
+        "op:vault:set",
+    ) {
         Ok((handle, _)) => (
             object(&[
                 ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
                 ("action", string(if opts.rotate { "rotate" } else { "set" })),
                 ("status", string("stored")),
+                ("backend_policy", string(policy.as_str())),
                 ("handle", render_handle_json(&handle)),
             ]),
             ExitIdentity::SUCCESS,
@@ -354,16 +463,43 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
 pub(crate) fn store_or_rotate_secret(
     req: VaultWriteRequest<'_>,
 ) -> Result<(SecretHandle, bool), VaultOpError> {
-    reject_symlinked_vault_dir(req.vault_dir)?;
-    let cap = if req.rotate {
+    store_or_rotate_secret_with_policy(
+        req.vault_dir,
+        VaultBackendPolicy::LocalEncrypted,
+        Some(req.passphrase),
+        req.secret_id,
+        req.scope,
+        req.secret_bytes,
+        req.rotate,
+        req.auto_init,
+        req.principal,
+        req.op_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_or_rotate_secret_with_policy(
+    vault_dir: &Path,
+    policy: VaultBackendPolicy,
+    passphrase: Option<&SecretBytes>,
+    secret_id: &SecretId,
+    scope: SecretScope,
+    secret_bytes: SecretBytes,
+    rotate: bool,
+    auto_init: bool,
+    principal: &str,
+    op_id: &str,
+) -> Result<(SecretHandle, bool), VaultOpError> {
+    reject_symlinked_vault_dir(vault_dir)?;
+    let cap = if rotate {
         CAP_SECRET_ROTATE_001
     } else {
         CAP_SECRET_WRITE_001
     };
-    let cx = build_secret_cx_checked(req.principal, req.op_id, &[cap], req.scope)?;
-    let _lock = acquire_vault_write_lock(req.vault_dir, req.auto_init)?;
-    let mut vault = LocalEncryptedVault::open(req.vault_dir);
-    let vault_initialized = match fs::symlink_metadata(vault.vault_path()) {
+    let cx = build_secret_cx_checked(principal, op_id, &[cap], scope)?;
+    let _lock = acquire_vault_write_lock(vault_dir, auto_init)?;
+    let vault_path = vault_dir.join(VAULT_FILENAME);
+    let existed = match fs::symlink_metadata(&vault_path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
             return Err(VaultOpError {
                 code: ERR_SECRET_PERMISSION_DENIED_001,
@@ -371,46 +507,18 @@ pub(crate) fn store_or_rotate_secret(
                 exit: ExitIdentity::RUNTIME_FAILURE,
             });
         }
-        Ok(_) => {
-            if let Err(err) = vault.unlock(req.passphrase) {
-                vault.lock();
-                return Err(VaultOpError {
-                    code: err.error_id(),
-                    message: err.to_string(),
-                    exit: ExitIdentity::RUNTIME_FAILURE,
-                });
-            }
-            false
-        }
-        Err(err) if req.auto_init && err.kind() == io::ErrorKind::NotFound => {
-            if let Err(init_err) = vault.initialize(req.passphrase) {
-                vault.lock();
-                return Err(VaultOpError {
-                    code: init_err.error_id(),
-                    message: init_err.to_string(),
-                    exit: ExitIdentity::RUNTIME_FAILURE,
-                });
-            }
-            true
-        }
-        Err(_) => {
-            if let Err(err) = vault.unlock(req.passphrase) {
-                vault.lock();
-                return Err(VaultOpError {
-                    code: err.error_id(),
-                    message: err.to_string(),
-                    exit: ExitIdentity::RUNTIME_FAILURE,
-                });
-            }
-            false
-        }
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => false,
     };
-    let res = if req.rotate {
-        vault.rotate(&cx, req.secret_id, req.secret_bytes)
+    let vault_initialized = auto_init && !existed;
+    let mut manager = open_managed_vault(vault_dir, policy, passphrase, auto_init)?;
+    let res = if rotate {
+        manager.rotate(&cx, secret_id, secret_bytes)
     } else {
-        vault.store(&cx, req.secret_id, req.secret_bytes)
+        manager.store(&cx, secret_id, secret_bytes)
     };
-    vault.lock();
+    manager.lock();
     match res {
         Ok(handle) => Ok((handle, vault_initialized)),
         Err(err) => Err(VaultOpError {
@@ -424,11 +532,34 @@ pub(crate) fn store_or_rotate_secret(
 /// Permanently revokes and tombstones an existing scoped secret inside `<vault_dir>/vault.fssv`.
 /// Always locks the vault before returning.
 pub(crate) fn revoke_secret(req: VaultRevokeRequest<'_>) -> Result<SecretHandle, VaultOpError> {
-    reject_symlinked_vault_dir(req.vault_dir)?;
-    let cx = build_secret_cx_checked(req.principal, req.op_id, req.caps, req.scope)?;
-    let _lock = acquire_vault_write_lock(req.vault_dir, false)?;
-    let mut vault = LocalEncryptedVault::open(req.vault_dir);
-    if let Ok(meta) = fs::symlink_metadata(vault.vault_path())
+    revoke_secret_with_policy(
+        req.vault_dir,
+        VaultBackendPolicy::LocalEncrypted,
+        Some(req.passphrase),
+        req.secret_id,
+        req.scope,
+        req.principal,
+        req.op_id,
+        req.caps,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn revoke_secret_with_policy(
+    vault_dir: &Path,
+    policy: VaultBackendPolicy,
+    passphrase: Option<&SecretBytes>,
+    secret_id: &SecretId,
+    scope: SecretScope,
+    principal: &str,
+    op_id: &str,
+    caps: &[&str],
+) -> Result<SecretHandle, VaultOpError> {
+    reject_symlinked_vault_dir(vault_dir)?;
+    let cx = build_secret_cx_checked(principal, op_id, caps, scope)?;
+    let _lock = acquire_vault_write_lock(vault_dir, false)?;
+    let vault_path = vault_dir.join(VAULT_FILENAME);
+    if let Ok(meta) = fs::symlink_metadata(&vault_path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err(VaultOpError {
@@ -437,16 +568,9 @@ pub(crate) fn revoke_secret(req: VaultRevokeRequest<'_>) -> Result<SecretHandle,
             exit: ExitIdentity::RUNTIME_FAILURE,
         });
     }
-    if let Err(err) = vault.unlock(req.passphrase) {
-        vault.lock();
-        return Err(VaultOpError {
-            code: err.error_id(),
-            message: err.to_string(),
-            exit: ExitIdentity::RUNTIME_FAILURE,
-        });
-    }
-    let res = vault.revoke(&cx, req.secret_id);
-    vault.lock();
+    let mut manager = open_managed_vault(vault_dir, policy, passphrase, false)?;
+    let res = manager.revoke(&cx, secret_id);
+    manager.lock();
     res.map_err(|err| VaultOpError {
         code: err.error_id(),
         message: err.to_string(),
@@ -584,7 +708,8 @@ fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let passphrase = match read_passphrase(&opts) {
+    let policy = effective_backend_policy(&opts);
+    let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -597,16 +722,12 @@ fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(c) => c,
         Err(e) => return e,
     };
-    let mut vault = LocalEncryptedVault::open(&opts.vault_dir);
-    if let Err(err) = vault.unlock(&passphrase) {
-        return err_json(
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        );
-    }
-    let res = vault.list_handles(&cx);
-    vault.lock();
+    let mut manager = match open_managed_vault(&opts.vault_dir, policy, passphrase.as_ref(), false) {
+        Ok(m) => m,
+        Err(err) => return err.into_json(),
+    };
+    let res = manager.list_handles(&cx);
+    manager.lock();
     match res {
         Ok(handles) => {
             let rows: Vec<String> = handles.iter().map(render_handle_json).collect();
@@ -614,6 +735,7 @@ fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
                 object(&[
                     ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
                     ("action", string("list")),
+                    ("backend_policy", string(policy.as_str())),
                     ("count", rows.len().to_string()),
                     ("handles", array(&rows)),
                 ]),
@@ -641,24 +763,27 @@ fn exec_revoke(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let passphrase = match read_passphrase(&opts) {
+    let policy = effective_backend_policy(&opts);
+    let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
     };
-    match revoke_secret(VaultRevokeRequest {
-        vault_dir: &opts.vault_dir,
-        passphrase: &passphrase,
-        secret_id: &secret_id,
+    match revoke_secret_with_policy(
+        &opts.vault_dir,
+        policy,
+        passphrase.as_ref(),
+        &secret_id,
         scope,
-        principal: &opts.principal,
-        op_id: "op:vault:revoke",
-        caps: &[CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001],
-    }) {
+        &opts.principal,
+        "op:vault:revoke",
+        &[CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001],
+    ) {
         Ok(handle) => (
             object(&[
                 ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
                 ("action", string("revoke")),
                 ("status", string("revoked")),
+                ("backend_policy", string(policy.as_str())),
                 ("revoked", "true".to_owned()),
                 ("handle", render_handle_json(&handle)),
             ]),
@@ -721,14 +846,25 @@ fn exec_doctor(args: &[ArgToken]) -> (String, ExitIdentity) {
             false
         }
     };
-    let healthy = dir_ok && file_ok && header_valid && findings.is_empty();
-    let os_backend = if cfg!(target_os = "macos") {
-        "macos_keychain"
-    } else if cfg!(target_os = "linux") {
-        "linux_secret_service"
+    let live_probe = probe_host_os_vault(Duration::from_millis(DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS));
+    if opts.backend == Some(VaultBackendPolicy::OsKeychain)
+        && live_probe.status != OsBackendProbeStatus::Available
+    {
+        findings.push(string(&format!(
+            "os_backend_{}",
+            live_probe.status.as_str()
+        )));
+    }
+    let active_backend = if !file_ok || !header_valid {
+        "uninitialized"
+    } else if opts.backend == Some(VaultBackendPolicy::OsKeychain)
+        && live_probe.status == OsBackendProbeStatus::Available
+    {
+        "composed_os_kek_local_vault"
     } else {
-        "local_encrypted_vault_only"
+        "local_encrypted_vault"
     };
+    let healthy = dir_ok && file_ok && header_valid && findings.is_empty();
     (
         object(&[
             ("schema", string(VAULT_CLI_RESPONSE_SCHEMA)),
@@ -744,7 +880,14 @@ fn exec_doctor(args: &[ArgToken]) -> (String, ExitIdentity) {
             ("vault_dir", string(&opts.vault_dir.display().to_string())),
             ("vault_file_present", file_ok.to_string()),
             ("header_valid", header_valid.to_string()),
-            ("platform_os_backend", string(os_backend)),
+            ("active_backend", string(active_backend)),
+            ("platform_os_backend", string(live_probe.platform_os_backend)),
+            (
+                "os_backend_probe_status",
+                string(live_probe.status.as_str()),
+            ),
+            ("transport_kind", string(live_probe.transport_kind.as_str())),
+            ("probe_detail", string(&live_probe.detail)),
             ("findings", array(&findings)),
         ]),
         if healthy {
@@ -1190,6 +1333,8 @@ fn err_json(code: &str, message: &str, exit: ExitIdentity) -> (String, ExitIdent
 mod secret_file_tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    use fss_vault::LocalEncryptedVault;
+
     use super::*;
 
     #[test]
@@ -1445,5 +1590,36 @@ mod argv_redaction_tests {
         );
         assert_eq!(opt_exit, ExitIdentity::UNKNOWN_OPTION);
         assert!(!opt_out.contains("TEST_CANARY_999"), "{opt_out}");
+    }
+
+    #[test]
+    fn rc15_vault_doctor_emits_live_probe_fields_and_os_keychain_rejects_invalid_backend() {
+        let control = crate::RequestControl::uncancelled();
+        let (out, exit) = execute_vault_command(
+            "doctor",
+            &toks(&["--vault-dir", "/tmp/fss-rc15-nonexistent-vault-dir"]),
+            &control,
+        );
+        assert_eq!(exit, ExitIdentity::DOCTOR_ATTENTION_REQUIRED);
+        assert!(
+            out.contains("\"os_backend_probe_status\":"),
+            "doctor must emit live os_backend_probe_status: {out}"
+        );
+        assert!(
+            out.contains("\"transport_kind\":"),
+            "doctor must emit transport_kind: {out}"
+        );
+        assert!(
+            out.contains("\"active_backend\":\"uninitialized\""),
+            "uninitialized vault dir must report active_backend=uninitialized: {out}"
+        );
+        // Invalid --backend value fails closed cleanly.
+        let (bad_out, bad_exit) = execute_vault_command(
+            "doctor",
+            &toks(&["--vault-dir", "/tmp/v", "--backend", "plaintext-magic"]),
+            &control,
+        );
+        assert_eq!(bad_exit, ExitIdentity::MALFORMED_VALUE);
+        assert!(bad_out.contains(ERR_SECRET_INVALID_INPUT_001), "{bad_out}");
     }
 }
