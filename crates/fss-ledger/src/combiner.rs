@@ -472,8 +472,12 @@ struct RoundWinner {
 
 /// Read-only abstraction over [`LedgerOracle`] and [`DurableReferenceLedger`] for unified
 /// SSI conflict evaluation.
-trait ConflictSnapshotSource {
+/// Read-only canonical ledger snapshot source used by [`DeterministicCommitCombiner`] to certify
+/// positive/negative read witnesses, write-write generations, and SSI `rw`-antidependencies.
+pub trait ConflictSnapshotSource {
+    /// Returns the currently committed head [`LedgerAnchor`].
     fn head_anchor(&self) -> LedgerAnchor;
+    /// Returns `(anchor, history_root)` committed at `sequence` (`0..=head`).
     fn anchor_and_history_at(&self, sequence: u64) -> Option<(LedgerAnchor, ContentDigest)>;
     /// Returns `(current_generation, last_committed_sequence, payload_digest)` if present at head.
     fn current_object_state(&self, object_id: &ObjectId) -> Option<(u64, u64, ContentDigest)>;
@@ -481,6 +485,22 @@ trait ConflictSnapshotSource {
     fn object_existed_at(&self, object_id: &ObjectId, at_seq: u64) -> bool;
     /// Returns `true` if `object_id` was written by any committed batch in `(after_seq..=head]`.
     fn object_mutated_after(&self, object_id: &ObjectId, after_seq: u64) -> bool;
+}
+
+/// Canonical commit receipt returned by a custom sink passed to
+/// [`DeterministicCommitCombiner::execute_round_with_sink`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SsiSinkCommitReceipt {
+    /// Newly committed canonical sequence.
+    pub sequence: u64,
+    /// Committed canonical batch identity.
+    pub batch_id: BatchId,
+    /// Committed canonical batch digest.
+    pub batch_digest: ContentDigest,
+    /// Newly committed authority [`LedgerAnchor`].
+    pub anchor: LedgerAnchor,
+    /// Newly committed append-only history root.
+    pub history_root: ContentDigest,
 }
 
 impl ConflictSnapshotSource for LedgerOracle {
@@ -753,6 +773,71 @@ impl DeterministicCommitCombiner {
             }
             Err(other) => Err(CommitCombinerError::Ledger(other.to_string())),
         }
+    }
+
+    /// Executes one deterministic SSI flat-combining round against any verified
+    /// [`ConflictSnapshotSource`], invoking `commit_fn` ONLY when at least one intent survives
+    /// full authority, positive/negative witness, write-write, and SSI `rw`-antidependency
+    /// certification.
+    pub fn execute_round_with_sink<S, F>(
+        &mut self,
+        source: &S,
+        intents: Vec<CommitIntent>,
+        cancelled: bool,
+        commit_fn: F,
+    ) -> Result<CombiningRoundOutcome, CommitCombinerError>
+    where
+        S: ConflictSnapshotSource,
+        F: FnOnce(
+            BatchId,
+            Vec<EvidenceDelta>,
+            Vec<ContentDigest>,
+        ) -> Result<SsiSinkCommitReceipt, CommitCombinerError>,
+    {
+        if cancelled {
+            return Err(CommitCombinerError::Cancelled);
+        }
+        let round_id = self.next_round_id;
+        let (winners, mut outcomes) = self.plan_round(source, intents)?;
+        if winners.is_empty() {
+            let head_anchor = source.head_anchor();
+            let round_digest = compute_round_digest(round_id, None, &head_anchor, &outcomes)?;
+            self.next_round_id = self.next_round_id.saturating_add(1);
+            return Ok(CombiningRoundOutcome::NoNewCommit {
+                round_id,
+                head_anchor,
+                outcomes,
+                round_digest,
+            });
+        }
+
+        let (batch_id, all_deltas, all_children) = assemble_coalesced_batch(round_id, &winners)?;
+        let receipt = commit_fn(batch_id, all_deltas, all_children)?;
+        self.record_committed_winners(
+            &winners,
+            receipt.sequence,
+            &receipt.batch_id,
+            receipt.batch_digest,
+            &receipt.anchor,
+            receipt.history_root,
+            &mut outcomes,
+        )?;
+        let round_digest = compute_round_digest(
+            round_id,
+            Some(receipt.batch_digest),
+            &receipt.anchor,
+            &outcomes,
+        )?;
+        self.next_round_id = self.next_round_id.saturating_add(1);
+        Ok(CombiningRoundOutcome::Committed {
+            round_id,
+            batch_id: receipt.batch_id,
+            batch_digest: receipt.batch_digest,
+            new_anchor: receipt.anchor,
+            new_history_root: receipt.history_root,
+            outcomes,
+            round_digest,
+        })
     }
 
     fn plan_round<S: ConflictSnapshotSource>(

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fss_core::{
-    BatchId, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, ObjectId, ObjectRevision,
+    BatchId, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor, ObjectId,
+    ObjectRevision,
 };
 use fss_ledger::{
     CommitReceipt, EpochLedgerError, MAX_ORACLE_CHILDREN_PER_BATCH, MAX_ORACLE_DELTAS_PER_BATCH,
@@ -402,6 +403,12 @@ pub trait CommitSink: Send {
         Ok(None)
     }
 
+    /// Returns the sink's current canonical head anchor and history root (including at genesis
+    /// `commit_sequence == 0` before any batch exists).
+    fn current_head_anchor_and_history(&self) -> Option<(LedgerAnchor, ContentDigest)> {
+        None
+    }
+
     /// Commits an exact prepared batch as a singleton under the combiner's sink mutex.
     ///
     /// Implementations must preserve every anchor, delta, child, and the original batch identity.
@@ -772,6 +779,13 @@ impl CommitSink for LedgerPackProjectionSink {
             anchor,
             current_revisions,
         }))
+    }
+
+    fn current_head_anchor_and_history(&self) -> Option<(LedgerAnchor, ContentDigest)> {
+        Some((
+            self.ledger.head_anchor().clone(),
+            self.ledger.history_root(),
+        ))
     }
 
     fn commit_exact_batch(
