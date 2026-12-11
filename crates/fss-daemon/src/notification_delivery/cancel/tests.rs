@@ -11,7 +11,7 @@ use fss_core::{
     reference_contract_basis,
 };
 use fss_pack::PACK_RECORD_HEADER_LEN;
-use fss_projection_store::{CoverageStatus, ProjectionStore, SensorLivenessStatus};
+use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_runtime::authority::AuthorityCx;
 use fss_vault::SecretId;
 

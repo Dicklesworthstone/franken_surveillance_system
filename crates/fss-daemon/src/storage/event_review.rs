@@ -26,7 +26,7 @@ use fss_object::ObjectManifest;
 use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
 use fss_projection_store::{
     CommitProposal, EventRevisionPayload, FAMILY_EVENT_REVISION, OwnedPackObject, ProjectionAnchor,
-    ProjectionRecordPayload, ProjectionStore, PublishedCanonicalBatchSet,
+    ProjectionRecordPayload, PublishedCanonicalBatchSet,
 };
 use fss_publication::{ROOT_REACHABILITY_FAMILY, SlotName, root_reachability_object_id};
 use fss_reference::event_review::{

@@ -14,7 +14,7 @@ use fss_core::{
     CanonicalEncode, CanonicalEncoder, ContentDigest, EventId, RegionTree, RuntimeGrant,
     reference_contract_basis,
 };
-use fss_projection_store::{ProjectionAnchor, ProjectionStore};
+use fss_projection_store::ProjectionAnchor;
 use fss_runtime::authority::AuthorityCx;
 
 use super::{

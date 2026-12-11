@@ -21,7 +21,7 @@ use fss_core::{
 use fss_ledger::ReceiptProofBudget;
 use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
 use fss_projection_store::{
-    ProjectionAnchor, ProjectionRecordPayload, ProjectionStore, PublishedCanonicalBatchSet,
+    ProjectionAnchor, ProjectionRecordPayload, PublishedCanonicalBatchSet,
 };
 use fss_reference::deletion::ReferenceDeletionAuthority;
 use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};

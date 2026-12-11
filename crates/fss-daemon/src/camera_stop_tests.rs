@@ -4,7 +4,6 @@
 use super::*;
 use crate::{CameraAdapterKind, SensorDisconnectReason, SensorDriverEvent, SensorState};
 use fss_ipc::{ControlOutcomeReceipt, ControlPostcondition, RetainedControlProgress};
-use fss_projection_store::ProjectionStore;
 
 fn keyed_stop(
     client: &mut IpcClient,

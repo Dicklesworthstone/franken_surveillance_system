@@ -13,9 +13,7 @@ use fss_core::{
 use fss_ledger::ReceiptProofBudget;
 use fss_object::ObjectManifest;
 use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
-use fss_projection_store::{
-    CommitProposal, OwnedPackObject, ProjectionStore, PublishedCanonicalBatchSet,
-};
+use fss_projection_store::{CommitProposal, OwnedPackObject, PublishedCanonicalBatchSet};
 use fss_publication::{ROOT_REACHABILITY_FAMILY, SlotName, root_reachability_object_id};
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 

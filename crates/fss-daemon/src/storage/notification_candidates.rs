@@ -10,9 +10,7 @@ mod tests;
 
 use fss_core::{ContentDigest, EventHypothesis, EventId, EventState, RegionTree};
 use fss_pack::{PACK_KIND_METADATA, PackError, PackIoOperation, PackReadBudget};
-use fss_projection_store::{
-    EventQueryFilter, ProjectedEventSummary, ProjectionAnchor, ProjectionStore,
-};
+use fss_projection_store::{EventQueryFilter, ProjectedEventSummary, ProjectionAnchor};
 use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::AuthorityCx;
 

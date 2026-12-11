@@ -14,6 +14,7 @@ use fss_core::{
     OperationId, ProbabilityInterval, RegionId, RegionKind, RootAuthoritySpec, StreamId,
     TimestampNs,
 };
+use fss_projection_store::ProjectionStore;
 use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
 use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_reference::ingest::model_pool::FramePixelInput;

@@ -13,6 +13,7 @@ use fss_core::{
     ProbabilityInterval, RegionId, RegionKind, RootAuthoritySpec, StreamId,
 };
 use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
+use fss_projection_store::ProjectionStore;
 use fss_reference::event_review::ReviewDisposition;
 use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::{ReferencePolicyAction, policy_decision_path};

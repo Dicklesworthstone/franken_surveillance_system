@@ -695,7 +695,7 @@ fn reference_deletion_denies_each_live_dependency_between_staging_and_publicatio
 #[test]
 fn completed_reference_deletion_remains_precise_after_a_later_object_alias() -> Test {
     use fss_reference::deletion::{DeletionCompletion, DeletionPlan};
-    let mut fixture = Fixture::new("completed-reference")?;
+    let fixture = Fixture::new("completed-reference")?;
     let preparation = Directory::new("completed-reference-ledger")?;
     let mut oracle = MerkleEpochLedger::open(
         preparation.0.join("ledger"), &fixture.manifest.site_id,

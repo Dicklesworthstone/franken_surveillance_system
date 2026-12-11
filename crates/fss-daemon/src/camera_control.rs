@@ -5,7 +5,7 @@ use fss_core::{
     CaptureInterval, DeltaPriority, MeaningfulDeltaClass, ObligationState, SensorId, TimestampNs,
 };
 use fss_ipc::ControlPostcondition;
-use fss_projection_store::{ProjectionStore, SensorLivenessStatus};
+use fss_projection_store::SensorLivenessStatus;
 
 use crate::error::DaemonError;
 use crate::sensor::{SensorDisconnectReason, SensorState};

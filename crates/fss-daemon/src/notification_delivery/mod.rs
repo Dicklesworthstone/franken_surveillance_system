@@ -995,7 +995,7 @@ impl fss_reference::notify::DnsResolver for BoundedHostResolver {
         now: TimestampNs,
     ) -> Result<fss_reference::notify::DnsResolutionReceipt, fss_reference::notify::NotifyError>
     {
-        use fss_reference::notify::{DnsResolver, ERR_NOTIFY_TRANSPORT_001, NotifyError};
+        use fss_reference::notify::{ERR_NOTIFY_TRANSPORT_001, NotifyError};
         let resolution = SystemDnsResolver.resolve(hostname, port, now)?;
         if resolution.resolved_addrs.len() > 64 {
             return Err(NotifyError::pre_send(

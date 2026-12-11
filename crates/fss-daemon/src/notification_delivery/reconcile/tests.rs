@@ -9,7 +9,6 @@ use fss_core::{
     BudgetVector, EventState, ObligationState, RegionId, RegionKind, RegionTree, RootAuthoritySpec,
     SensorId, reference_contract_basis,
 };
-use fss_projection_store::ProjectionStore;
 use fss_reference::alert_reconcile::AlertAttestation;
 use fss_reference::{ReferencePolicyAction, policy_decision_path};
 use fss_runtime::authority::AuthorityCx;
