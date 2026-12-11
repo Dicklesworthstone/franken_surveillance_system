@@ -20,6 +20,8 @@
 
 mod batches;
 
+use std::collections::BTreeSet;
+
 use fss_core::{BatchId, ContentDigest, EvidenceDelta, ObjectId, Plane};
 use fss_publication::{ROOT_RETRACTION_FAMILY, SlotName, root_reachability_object_id};
 
@@ -331,7 +333,7 @@ fn commit_request(
                 .spool()
                 .read_bounded(completion_digest, MAX_DELETION_RECORD_BYTES)?;
             let completion = DeletionCompletion::decode(&bytes, completion_digest)?;
-            verify_removal(deployment, &plan, cx)?;
+            verify_completed_removal(deployment, &plan, cx)?;
             return Ok(CommitReceipt {
                 outcome: CommitOutcome::AlreadyComplete,
                 plan_digest,
@@ -452,12 +454,58 @@ fn verify_removal(
     plan: &DeletionPlan,
     cx: &ReplayCx,
 ) -> Result<(), DeletionError> {
+    verify_removal_except(deployment, plan, &BTreeSet::new(), cx)
+}
+
+/// A later, separately approved review can regenerate the same screened bytes after expiry.
+/// The old completion remains historical proof; it never authorizes unlinking the new owner's
+/// payloads. Only exact payloads with a verified current issuance and custody get this exception.
+/// New and resumed deletions still use the strict absence check above.
+fn verify_completed_removal(
+    deployment: &ReferenceDeployment,
+    plan: &DeletionPlan,
+    cx: &ReplayCx,
+) -> Result<(), DeletionError> {
+    let DeletionScope::ReviewExpiry(selection) = &plan.scope else {
+        return verify_removal(deployment, plan, cx);
+    };
     let publisher = deployment.publisher();
     publisher.verify_deletion_directories()?;
+    let mut present = BTreeSet::new();
     for object in &plan.deletable {
         checkpoint(cx, super::STAGE_DELETION_SCAN)?;
         if publisher.spool().state(object.digest).is_some()
             || publisher.object_name_present(object.digest)
+        {
+            present.insert(object.digest);
+        }
+    }
+    let mut reissued = super::review_expiry::verify_reissued_payloads(deployment, &present, cx)?;
+    // A payload identity can never excuse the old publication or grant metadata, even if
+    // some later object names the same content digest in a different role.
+    for candidate in selection.candidates() {
+        reissued.remove(&candidate.root());
+        reissued.remove(&candidate.record_digest());
+    }
+    for retraction in &plan.retractions {
+        reissued.remove(&retraction.root);
+    }
+    verify_removal_except(deployment, plan, &reissued, cx)
+}
+
+fn verify_removal_except(
+    deployment: &ReferenceDeployment,
+    plan: &DeletionPlan,
+    reissued: &BTreeSet<ContentDigest>,
+    cx: &ReplayCx,
+) -> Result<(), DeletionError> {
+    let publisher = deployment.publisher();
+    publisher.verify_deletion_directories()?;
+    for object in &plan.deletable {
+        checkpoint(cx, super::STAGE_DELETION_SCAN)?;
+        if !reissued.contains(&object.digest)
+            && (publisher.spool().state(object.digest).is_some()
+                || publisher.object_name_present(object.digest))
         {
             return Err(DeletionError::Incomplete {
                 detail: format!("cannot verify absence of {} from the spool", object.digest),

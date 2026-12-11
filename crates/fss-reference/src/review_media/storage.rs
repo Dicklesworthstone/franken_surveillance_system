@@ -343,6 +343,17 @@ pub(crate) fn inspect_for_expiry(
     read_record(d, root, cx, true)
 }
 
+/// Verify the exact payloads of an issuance already inspected by the expiry owner. This does
+/// not grant access, revive an expired root, or reinterpret any deletion outside review expiry.
+pub(crate) fn verify_payloads_for_expiry(
+    d: &ReferenceDeployment,
+    record: &ReviewMediaRecord,
+    cx: &ReplayCx,
+) -> Result<(), ReviewMediaError> {
+    let _ = read_media(d, record, cx)?;
+    Ok(())
+}
+
 fn expired_record(
     d: &ReferenceDeployment,
     root: ContentDigest,

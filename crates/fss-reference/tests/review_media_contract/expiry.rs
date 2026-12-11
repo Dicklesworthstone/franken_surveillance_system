@@ -301,6 +301,96 @@ fn fresh_grants_after_completed_expiry_preserve_terminal_old_grants_and_future_c
 }
 
 #[test]
+fn completed_expiry_retry_refuses_unowned_restored_payloads() -> TestResult {
+    let mut f = Fixture::new("review-expiry-unowned-payload", "indexed_avc.mp4")?;
+    let (_, old) = f.publish()?;
+    let path = f.deployment.publisher().spool().object_path(old.media_digest());
+    let media = fs::read(&path)?;
+    let first = expire_reviews(&mut f, 100)?;
+    // A name restored outside any new issuance is not a current custody owner, even when
+    // the bytes hash correctly. A completed retry must neither bless nor silently remove it.
+    fs::write(&path, media)?;
+    let before = snapshot(&f.root)?;
+    assert!(matches!(
+        commit_review_expiry(
+            &mut f.deployment,
+            &expiry_request(100, 100)?,
+            first.plan_digest,
+            first.plan.approval_digest(OWNER)?,
+            OWNER,
+            &f.cx,
+        ),
+        Err(DeletionError::Incomplete { .. })
+    ));
+    assert_eq!(snapshot(&f.root)?, before);
+    source_readable(&f)?;
+    Ok(())
+}
+
+#[test]
+fn completed_expiry_retry_rehashes_reissued_media_and_render_receipts() -> TestResult {
+    for corrupt_receipt in [false, true] {
+        let mut f = Fixture::new("review-expiry-reissued-corruption", "indexed_avc.mp4")?;
+        let (_, old) = f.publish()?;
+        let first = expire_reviews(&mut f, 100)?;
+        let renewed = publish_later(&mut f)?;
+        assert_eq!(renewed.media_digest(), old.media_digest());
+        assert_eq!(renewed.render_receipt_digest(), old.render_receipt_digest());
+        let digest = if corrupt_receipt {
+            renewed.render_receipt_digest()
+        } else {
+            renewed.media_digest()
+        };
+        let path = f.deployment.publisher().spool().object_path(digest);
+        let mut bytes = fs::read(&path)?;
+        *bytes.first_mut().ok_or("empty review payload")? ^= 1;
+        fs::write(&path, bytes)?;
+        let before = snapshot(&f.root)?;
+        assert!(matches!(
+            commit_review_expiry(
+                &mut f.deployment,
+                &expiry_request(100, 100)?,
+                first.plan_digest,
+                first.plan.approval_digest(OWNER)?,
+                OWNER,
+                &f.cx,
+            ),
+            Err(DeletionError::RecordMismatch)
+        ));
+        assert_eq!(snapshot(&f.root)?, before);
+        source_readable(&f)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_expiry_retry_never_exempts_a_restored_old_root() -> TestResult {
+    let mut f = Fixture::new("review-expiry-restored-root", "indexed_avc.mp4")?;
+    let (_, old) = f.publish()?;
+    let path = f.deployment.publisher().spool().object_path(old.root());
+    let old_root = fs::read(&path)?;
+    let first = expire_reviews(&mut f, 100)?;
+    let renewed = publish_later(&mut f)?;
+    assert_eq!(renewed.media_digest(), old.media_digest());
+    fs::write(&path, old_root)?;
+    let before = snapshot(&f.root)?;
+    assert!(matches!(
+        commit_review_expiry(
+            &mut f.deployment,
+            &expiry_request(100, 100)?,
+            first.plan_digest,
+            first.plan.approval_digest(OWNER)?,
+            OWNER,
+            &f.cx,
+        ),
+        Err(DeletionError::Incomplete { .. })
+    ));
+    assert_eq!(snapshot(&f.root)?, before);
+    source_readable(&f)?;
+    Ok(())
+}
+
+#[test]
 fn incomplete_expiry_cannot_rematerialize_payloads_that_resume_will_unlink() -> TestResult {
     let mut f = Fixture::new("review-expiry-no-early-reuse", "indexed_avc.mp4")?;
     let (_, old) = f.publish()?;

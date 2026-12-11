@@ -16,6 +16,7 @@ use fss_core::{
 use super::{CommitReceipt, DeletionError, DeletionIndex, DeletionPlan, DeletionScope, Finding};
 use crate::review_media::{
     FAMILY_REVIEW_MEDIA, MAX_REVIEW_BATCHES, MAX_REVIEW_RECORD_BYTES, ReviewMediaError,
+    ReviewMediaRecord,
 };
 use crate::{ReferenceDeployment, ReplayCx};
 
@@ -332,6 +333,33 @@ fn inventory(
     request: &ReviewExpiryRequest,
     cx: &ReplayCx,
 ) -> Result<ReviewExpirySelection, DeletionError> {
+    let mut candidates = Vec::new();
+    for record in inventory_records(deployment, cx)? {
+        let grant = record.grant().request();
+        if &grant.sensor != request.sensor() {
+            continue;
+        }
+        candidates.push(ReviewExpiryCandidate {
+            root: record.root(),
+            identity: record.identity(),
+            record_digest: record.digest(),
+            import_identity: grant.import_identity,
+            expires_at_ns: grant.expires_at.0,
+            disposition: request.classify(grant.expires_at),
+            blockers: Vec::new(),
+            closure_witness: None,
+        });
+    }
+    Ok(ReviewExpirySelection {
+        request: request.clone(),
+        candidates,
+    })
+}
+
+fn inventory_records(
+    deployment: &ReferenceDeployment,
+    cx: &ReplayCx,
+) -> Result<Vec<ReviewMediaRecord>, DeletionError> {
     checkpoint(cx, STAGE_REVIEW_EXPIRY_READ)?;
     if cx.root_dir() != deployment.root() {
         return Err(DeletionError::RecordMismatch);
@@ -379,7 +407,7 @@ fn inventory(
             }
         }
     }
-    let mut candidates = Vec::new();
+    let mut records = Vec::new();
     for (root, witness) in roots {
         checkpoint(cx, STAGE_REVIEW_EXPIRY_READ)?;
         let record =
@@ -395,25 +423,43 @@ fn inventory(
         if witness != Some(record.digest()) || record.to_bytes().len() > MAX_REVIEW_RECORD_BYTES {
             return Err(DeletionError::RecordMismatch);
         }
-        let grant = record.grant().request();
-        if &grant.sensor != request.sensor() {
+        records.push(record);
+    }
+    Ok(records)
+}
+
+/// Returns only requested payload identities currently owned by a verified later issuance.
+/// `inspect_for_expiry` checks every deletion of each payload, including the exact completion
+/// anchor in the new preparation basis. Merely restoring bytes or staging a new root is not
+/// enough. Root identities, grant metadata and unrelated objects never receive this exception.
+pub(super) fn verify_reissued_payloads(
+    deployment: &ReferenceDeployment,
+    present: &BTreeSet<ContentDigest>,
+    cx: &ReplayCx,
+) -> Result<BTreeSet<ContentDigest>, DeletionError> {
+    let mut verified = BTreeSet::new();
+    if present.is_empty() {
+        return Ok(verified);
+    }
+    for record in inventory_records(deployment, cx)? {
+        let payloads = [record.media_digest(), record.render_receipt_digest()];
+        if !payloads
+            .iter()
+            .any(|digest| present.contains(digest) && !verified.contains(digest))
+        {
             continue;
         }
-        candidates.push(ReviewExpiryCandidate {
-            root,
-            identity: record.identity(),
-            record_digest: record.digest(),
-            import_identity: grant.import_identity,
-            expires_at_ns: grant.expires_at.0,
-            disposition: request.classify(grant.expires_at),
-            blockers: Vec::new(),
-            closure_witness: None,
-        });
+        crate::review_media::verify_payloads_for_expiry(deployment, &record, cx).map_err(
+            |error| match error {
+                ReviewMediaError::Cancelled => DeletionError::Cancelled {
+                    stage: STAGE_REVIEW_EXPIRY_READ,
+                },
+                _ => DeletionError::RecordMismatch,
+            },
+        )?;
+        verified.extend(payloads.into_iter().filter(|digest| present.contains(digest)));
     }
-    Ok(ReviewExpirySelection {
-        request: request.clone(),
-        candidates,
-    })
+    Ok(verified)
 }
 
 /// Read-only assessment and the complete prospective deletion, absent when nothing is eligible.
