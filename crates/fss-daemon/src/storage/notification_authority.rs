@@ -30,6 +30,10 @@ use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use super::StorageEngine;
 use super::events::EventAdmission;
 use crate::error::DaemonError;
+use crate::perception::PerceptionPrivacyReceipt;
+use crate::sensor::CameraFrame;
+use crate::standing_alerts::{AlertPolicyBasis, StandingAlertIntent};
+use fss_reference::ingest::privacy_mask::MaskBinding;
 
 const MAX_METADATA_OBJECT_BYTES: u64 = 1024 * 1024;
 const MAX_AUTHORITY_METADATA_BYTES: u64 = 64 * 1024 * 1024;
@@ -38,6 +42,23 @@ const HISTORY_BUDGET: ReceiptProofBudget = ReceiptProofBudget {
     max_records: 262_144,
     max_bytes: 256 * 1024 * 1024,
 };
+
+/// Exact retained source for an explicitly approved single-sensor witness. Construction belongs
+/// to storage after source publication and privacy revalidation; this grants no effect authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StandingSingleSensorSource {
+    witness_digest: ContentDigest,
+    sensor_id: SensorId,
+    stream_id: String,
+    stream_generation: u64,
+    sequence: u64,
+    received_at: fss_core::TimestampNs,
+    source_digest: ContentDigest,
+    root_id: String,
+    media_digest: ContentDigest,
+    metadata_digest: ContentDigest,
+    privacy: MaskBinding,
+}
 
 /// Opaque, exact native event eligibility proof. It conveys no network or dispatch grant.
 /// Its digest binds the deployment, principal, contract, current canonical head and sources.
@@ -122,6 +143,106 @@ impl NativeNotificationAuthority {
 }
 
 impl StorageEngine {
+    /// Revalidates current source/privacy authority for one bounded standing-rule attempt.
+    /// The standing rule owns effect permission; this storage owner requires only media-read
+    /// authority and holds the existing publication/retention gate until the attempt returns.
+    /// Unrelated recording commits may advance the head without invalidating an unchanged event.
+    pub(crate) fn with_standing_alert_authority<T>(
+        &self,
+        intent: &StandingAlertIntent,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, DaemonError> {
+        let guard = self.retention_gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        if let Some(source) = &intent.single_sensor_source {
+            if intent.policy_basis != AlertPolicyBasis::OperatorStandingSingleSensorRule
+                || intent.corroboration != "none_single_sensor"
+                || intent.event_lifecycle != "witnessed"
+                || intent.event_revision != 1
+                || intent.event_revision_digest != source.witness_digest
+            {
+                return Err(invalid("standing single-sensor intent differs from its retained witness"));
+            }
+            self.require_standing_single_source(source, &guard, cx, tree)?;
+        } else {
+            let current = self.notification_authority_locked(
+                &intent.event_id, cx, tree, RuntimeGrant::ReadMedia, &guard,
+            )?;
+            if current.event_revision() != intent.event_revision
+                || current.event_digest() != intent.event_revision_digest
+            {
+                return Err(invalid("standing alert event revision is no longer current"));
+            }
+        }
+        if cx.is_cancel_requested(tree)? {
+            return Err(fss_projection_store::CombinerError::Cancelled.into());
+        }
+        Ok(action())
+    }
+
+    /// Publishes a live witness's buffered source before it can enter the automatic queue.
+    /// No canonical corroborated event or synthetic probability is manufactured for this path.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_standing_single_sensor_source(
+        &mut self,
+        frame: &CameraFrame,
+        privacy: Option<&PerceptionPrivacyReceipt>,
+        witness_digest: ContentDigest,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<StandingSingleSensorSource, DaemonError> {
+        cx.require_grant_for(RuntimeGrant::ReadMedia, frame.sensor_id.as_str())
+            .map_err(AuthorityError::Grant)?;
+        let gate = std::sync::Arc::clone(&self.retention_gate);
+        let guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        if !guard.is_verified() || !guard.is_available(frame.source_digest)
+            || ContentDigest::sha256(&frame.encoded_payload) != frame.source_digest
+        {
+            return Err(invalid("standing single-sensor source custody is unavailable"));
+        }
+        let budget = PackReadBudget::new(super::privacy::MAX_PRIVACY_READ_BYTES);
+        let bindings = self.resolve_privacy_bindings(
+            std::slice::from_ref(&frame.sensor_id), &budget, cx, tree,
+        )?;
+        let binding = bindings.get(&frame.sensor_id)
+            .ok_or_else(|| invalid("standing single-sensor privacy authority is absent"))?;
+        match (privacy, binding) {
+            (None, MaskBinding::NoPolicy) => {}
+            (Some(receipt), MaskBinding::Policy(policy)) => {
+                receipt.to_bytes()?;
+                if receipt.sensor_id != frame.sensor_id
+                    || receipt.stream_id != frame.stream_id
+                    || receipt.stream_generation != frame.stream_generation
+                    || receipt.frame_sequence != frame.sequence
+                    || receipt.source_digest != frame.source_digest
+                    || receipt.dimensions != frame.dimensions
+                    || usize::from(receipt.channels) != frame.pixels.channels()
+                    || policy.policy.resolution() != frame.dimensions
+                    || receipt.policy_digest != policy.digest
+                    || receipt.mask_binding_digest != binding.digest()
+                    || Some(receipt.policy_generation) != binding.generation()
+                {
+                    return Err(invalid("standing single-sensor privacy witness changed"));
+                }
+            }
+            _ => return Err(invalid("standing single-sensor privacy witness is unavailable")),
+        }
+        self.require_current_privacy_bindings(&bindings)?;
+        if self.gop_buffers.contains_key(&frame.sensor_id)
+            || self.pending_gop_publications.contains_key(&frame.sensor_id)
+        {
+            let adapter = self.gop_adapters.get(&frame.sensor_id).copied()
+                .ok_or_else(|| invalid("standing single-sensor buffer has no capture adapter"))?;
+            self.flush_camera_gop(&frame.sensor_id, adapter, cx, tree)?;
+        }
+        self.find_standing_single_source(frame, witness_digest, binding.clone(), &guard, cx, tree)
+    }
+
     /// Builds a read-only preview under scoped AlertPrepare and explicit media-read authority.
     /// A Corroborated label or an inbox review candidate alone is never sufficient.
     pub fn notification_authority(

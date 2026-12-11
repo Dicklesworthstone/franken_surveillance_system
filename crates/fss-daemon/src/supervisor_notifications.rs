@@ -14,6 +14,7 @@ use fss_core::{
     CanonicalEncoder, ContentDigest, DeltaPriority, EventHypothesis, EventId, EventKind,
     MeaningfulDeltaClass, TimestampNs,
 };
+use fss_projection_store::ProjectionStore;
 use fss_reference::ingest::live_corroborate::LiveDecisionArtifacts;
 use fss_reference::ingest::model_pool::StageDecision;
 use fss_reference::notify::{DnsResolver, H3VisualAttachment, SystemDnsResolver};
@@ -190,7 +191,9 @@ impl DaemonSupervisor {
         is_cancelled: &(dyn Fn() -> bool + Sync),
         visual_provider: impl FnMut(&StandingAlertIntent) -> Option<H3VisualAttachment>,
     ) -> StandingAlertDispatchReport {
-        let report = dispatcher.dispatch_batch(
+        let storage = &self.storage;
+        let regions = &self.regions;
+        let report = dispatcher.dispatch_batch_with_authority(
             &mut self.standing_alerts,
             journal,
             vault,
@@ -199,16 +202,20 @@ impl DaemonSupervisor {
             now_ns,
             is_cancelled,
             visual_provider,
+            |intent, action| storage.with_standing_alert_authority(
+                intent, regions.storage_ledger_cx(), regions.region_tree(), action,
+            ),
         );
         if (report.delivered > 0
             || report.indeterminate > 0
             || report.skipped_no_vault > 0
             || report.skipped_trust_error > 0
-            || report.skipped_revoked > 0)
+            || report.skipped_revoked > 0
+            || report.skipped_authority > 0)
             && let Ok(head) = self.storage.head_snapshot()
         {
             let summary = format!(
-                "standing_alerts_step attempted={} delivered={} failed_pre_send={} retries={} indeterminate={} skipped_revoked={} skipped_no_vault={} skipped_trust={}",
+                "standing_alerts_step attempted={} delivered={} failed_pre_send={} retries={} indeterminate={} skipped_revoked={} skipped_no_vault={} skipped_trust={} skipped_authority={}",
                 report.attempted,
                 report.delivered,
                 report.failed_before_send,
@@ -217,8 +224,11 @@ impl DaemonSupervisor {
                 report.skipped_revoked,
                 report.skipped_no_vault,
                 report.skipped_trust_error,
+                report.skipped_authority,
             );
-            let priority = if report.indeterminate > 0 || report.skipped_no_vault > 0 {
+            let priority = if report.indeterminate > 0 || report.skipped_no_vault > 0
+                || report.skipped_authority > 0
+            {
                 DeltaPriority::High
             } else {
                 DeltaPriority::Normal
@@ -502,7 +512,6 @@ impl DaemonSupervisor {
                 }
             }
         }
-        let head = self.storage.head_snapshot()?;
         for frame_receipt in &outcome.batch_receipt.frames {
             if committed_sensors.contains(frame_receipt.sensor_id.as_str()) {
                 continue;
@@ -558,6 +567,29 @@ impl DaemonSupervisor {
             let Ok(event_id) = EventId::parse(format!("evt:single:{id_short}")) else {
                 continue;
             };
+            let privacy = outcome.privacy_receipts.iter().find(|receipt| {
+                receipt.sensor_id == frame.sensor_id && receipt.frame_sequence == frame.sequence
+            });
+            let source = match self.storage.prepare_standing_single_sensor_source(
+                frame, privacy, witness_digest, self.regions.storage_ledger_cx(),
+                self.regions.region_tree(),
+            ) {
+                Ok(source) => source,
+                Err(error) => {
+                    // Optional alert admission cannot discard an otherwise completed
+                    // perception epoch. Pending GOP publication remains owned by storage;
+                    // a future tick can retry it without admitting this unverified witness.
+                    self.record_notification_refusal(&error);
+                    continue;
+                }
+            };
+            let head = match self.storage.head_snapshot() {
+                Ok(head) => head,
+                Err(error) => {
+                    self.record_notification_refusal(&error);
+                    continue;
+                }
+            };
             let _ = self
                 .standing_alerts
                 .evaluate_single_sensor_witness_and_enqueue(
@@ -568,6 +600,7 @@ impl DaemonSupervisor {
                     witness_digest,
                     self.last_now_ns,
                 );
+            self.standing_alerts.bind_single_sensor_source(&event_id, witness_digest, source);
         }
         Ok(())
     }
@@ -581,10 +614,19 @@ impl DaemonSupervisor {
         retained_proof: Option<&LiveDecisionArtifacts>,
     ) {
         if !self.standing_alerts.rules().is_empty() {
+            let Ok(snapshot) = self.storage.projection().try_snapshot_latest() else {
+                return;
+            };
+            let Some(current) = snapshot.get_event(&event.event_id) else {
+                return;
+            };
+            // An epoch can commit several revisions of one incident before this loop runs.
+            // Bind admission to the current revision so an older row cannot consume cooldown
+            // or rate budget and then be correctly refused by the dispatch-time guard.
             let _ = self.standing_alerts.evaluate_retained_and_enqueue(
                 event,
                 receipt.authority_root,
-                event.revision_digest(),
+                current.event_root,
                 retained_proof,
                 self.last_now_ns,
             );

@@ -12,18 +12,17 @@ use super::*;
 use crate::perception::PerceptionPrivacyReceipt;
 
 impl StorageEngine {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn notification_privacy(
+    /// Reconstructs mask authority from complete canonical history, refusing projection-only
+    /// NoPolicy claims, removed/rebound policy objects, and unavailable policy bytes.
+    pub(super) fn notification_privacy_bindings(
         &self,
-        event: &EventHypothesis,
         sensors: &[SensorId],
-        frames: &BTreeMap<(SensorId, ContentDigest), SourceFrame>,
         history: &PublishedCanonicalBatchSet,
         budget: &PackReadBudget,
         deletions: &ReferenceDeletionAuthority,
         cx: &AuthorityCx,
         tree: &RegionTree,
-    ) -> Result<ContentDigest, DaemonError> {
+    ) -> Result<BTreeMap<SensorId, MaskBinding>, DaemonError> {
         let mut bindings = sensors
             .iter()
             .cloned()
@@ -133,6 +132,24 @@ impl StorageEngine {
             );
         }
         self.require_current_privacy_bindings(&bindings)?;
+        Ok(bindings)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn notification_privacy(
+        &self,
+        event: &EventHypothesis,
+        sensors: &[SensorId],
+        frames: &BTreeMap<(SensorId, ContentDigest), SourceFrame>,
+        history: &PublishedCanonicalBatchSet,
+        budget: &PackReadBudget,
+        deletions: &ReferenceDeletionAuthority,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<ContentDigest, DaemonError> {
+        let bindings = self.notification_privacy_bindings(
+            sensors, history, budget, deletions, cx, tree,
+        )?;
         let mut lineage = BTreeMap::<
             (SensorId, ContentDigest),
             (BTreeSet<String>, BTreeSet<ContentDigest>),

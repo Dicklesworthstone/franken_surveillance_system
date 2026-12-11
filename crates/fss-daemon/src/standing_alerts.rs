@@ -35,7 +35,7 @@ use fss_core::{
 use fss_reference::DurableEffectJournal;
 use fss_reference::ingest::live_corroborate::{LiveDecisionArtifacts, verify_live_explanation};
 use fss_reference::notify::escalation::{
-    NotificationChannelTarget, compute_notification_request_digest, dispatch_prepared_notification,
+    DispatchedNotification, NotificationChannelTarget, compute_notification_request_digest, dispatch_prepared_notification,
     prepare_notification_effect,
 };
 use fss_reference::notify::webhook::{
@@ -56,6 +56,7 @@ use crate::error::DaemonError;
 use crate::manifest::reject_secret_in_endpoint;
 use crate::manifest_parse::{opt_bool, opt_text, opt_u64, reject_forbidden_secret_keys, req_text};
 use crate::telemetry::escape_json;
+use crate::storage::notification_authority::StandingSingleSensorSource;
 
 /// Canonical digest domain for operator-approved [`StandingAlertRule`] commitments.
 pub const DAEMON_STANDING_ALERT_RULE_DOMAIN: &str = "fss.daemon.standing_alert_rule.v1";
@@ -668,7 +669,7 @@ pub struct StandingAlertIntent {
     pub event_id: EventId,
     /// Monotone event revision number.
     pub event_revision: u64,
-    /// Canonical event manifest root digest.
+    /// Authority state root at admission; unrelated later publication may advance it.
     pub event_root: ContentDigest,
     /// Exact committed event revision digest.
     pub event_revision_digest: ContentDigest,
@@ -708,6 +709,8 @@ pub struct StandingAlertIntent {
     pub admitted_at_ns: i128,
     /// Whether this intent owns the single in-flight half-open circuit-breaker probe slot.
     pub(crate) is_half_open_probe: bool,
+    /// Storage-owned exact source/privacy context for explicit single-sensor witnesses.
+    pub(crate) single_sensor_source: Option<StandingSingleSensorSource>,
 }
 
 impl StandingAlertIntent {
@@ -1108,6 +1111,23 @@ impl StandingAlertEngine {
     /// Drains currently queued live alert intents in FIFO order without stopping the daemon.
     pub fn drain_pending(&mut self) -> Vec<StandingAlertIntent> {
         self.pending_intents.drain(..).collect()
+    }
+
+    /// Binds storage's retained source only to the just-admitted matching single-sensor witness.
+    /// The unbound compatibility API cannot enter the daemon's guarded effect path by itself.
+    pub(crate) fn bind_single_sensor_source(
+        &mut self,
+        event_id: &EventId,
+        witness_digest: ContentDigest,
+        source: StandingSingleSensorSource,
+    ) {
+        for intent in &mut self.pending_intents {
+            if &intent.event_id == event_id && intent.event_revision_digest == witness_digest
+                && intent.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule
+            {
+                intent.single_sensor_source = Some(source.clone());
+            }
+        }
     }
 
     /// Evaluates a newly committed live event only after replaying its retained fusion proof.
@@ -1522,6 +1542,7 @@ impl StandingAlertEngine {
             max_retries: rule.max_retries,
             timeout_ms: rule.timeout_ms,
             admitted_at_ns: now_ns,
+            single_sensor_source: None,
             is_half_open_probe: entering_half_open,
         })
     }
@@ -2026,6 +2047,8 @@ pub struct StandingAlertDispatchReport {
     pub indeterminate: usize,
     /// Intents dropped before dispatch because their rule was revoked, disabled, or modified.
     pub skipped_revoked: usize,
+    /// Terminal event/source/privacy invalidations refused before any effect attempt.
+    pub skipped_authority: usize,
     /// Intents skipped fail-closed because no unlocked vault was supplied.
     pub skipped_no_vault: usize,
     /// Intents rejected pre-send due to missing/invalid TLS trust policy configuration.
@@ -2036,9 +2059,10 @@ pub struct StandingAlertDispatchReport {
     pub deferred_remaining: usize,
 }
 
+type StandingAlertAttempt = Result<DispatchedNotification, NotifyError>;
+
 struct DueStandingWork {
     base_intent: StandingAlertIntent,
-    visual_attachment: Option<H3VisualAttachment>,
     attempt: u8,
     prev_op: Option<OperationId>,
     owns_probe: bool,
@@ -2047,7 +2071,6 @@ struct DueStandingWork {
 #[derive(Clone, Debug)]
 struct ScheduledStandingRetry {
     base_intent: StandingAlertIntent,
-    visual_attachment: Option<H3VisualAttachment>,
     attempt: u8,
     next_attempt_ns: i128,
     last_operation_id: OperationId,
@@ -2150,6 +2173,8 @@ impl StandingAlertDispatcher {
     /// standing alerts, re-checking live rule revocation before every send.
     ///
     /// When `vault` is `None`, never transmits unsigned webhooks; counts skipped intents honestly.
+    /// Compatibility API: its caller owns current source/privacy verification and fencing.
+    /// The daemon always uses the guarded owner path instead.
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_batch(
         &mut self,
@@ -2160,7 +2185,33 @@ impl StandingAlertDispatcher {
         entropy: &mut dyn EntropySource,
         now_ns: TimestampNs,
         is_cancelled: &(dyn Fn() -> bool + Sync),
+        visual_provider: impl FnMut(&StandingAlertIntent) -> Option<H3VisualAttachment>,
+    ) -> StandingAlertDispatchReport {
+        self.dispatch_batch_with_authority(
+            engine, journal, vault, dns, entropy, now_ns, is_cancelled, visual_provider,
+            |_, action| Ok(action()),
+        )
+    }
+
+    /// Production entry point. The owner must validate the exact current event/source/privacy
+    /// and invoke the supplied bounded attempt while retaining its publication/retention guard.
+    /// Visuals are resolved again inside that guard for every attempt, including retries.
+    /// The visual callback must not reenter storage publication APIs while that gate is held.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_batch_with_authority(
+        &mut self,
+        engine: &mut StandingAlertEngine,
+        journal: &mut DurableEffectJournal,
+        vault: Option<&dyn SecretStore>,
+        dns: &dyn DnsResolver,
+        entropy: &mut dyn EntropySource,
+        now_ns: TimestampNs,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
         mut visual_provider: impl FnMut(&StandingAlertIntent) -> Option<H3VisualAttachment>,
+        mut with_authority: impl FnMut(
+            &StandingAlertIntent,
+            &mut dyn FnMut() -> StandingAlertAttempt,
+        ) -> Result<StandingAlertAttempt, DaemonError>,
     ) -> StandingAlertDispatchReport {
         let mut report = StandingAlertDispatchReport::default();
 
@@ -2202,7 +2253,6 @@ impl StandingAlertDispatcher {
                 remaining_budget -= 1;
                 due_work.push(DueStandingWork {
                     base_intent: entry.base_intent,
-                    visual_attachment: entry.visual_attachment,
                     attempt: entry.attempt,
                     prev_op: Some(entry.last_operation_id),
                     owns_probe,
@@ -2259,15 +2309,9 @@ impl StandingAlertDispatcher {
                     continue;
                 }
             };
-            let visual = if intent.visual_approval.is_some() {
-                visual_provider(&intent)
-            } else {
-                None
-            };
             remaining_budget -= 1;
             due_work.push(DueStandingWork {
                 base_intent: intent,
-                visual_attachment: visual,
                 attempt: 0,
                 prev_op: None,
                 owns_probe,
@@ -2282,7 +2326,6 @@ impl StandingAlertDispatcher {
         let mut requeue_retries: Vec<ScheduledStandingRetry> = Vec::new();
         for DueStandingWork {
             mut base_intent,
-            visual_attachment,
             attempt,
             prev_op,
             mut owns_probe,
@@ -2295,7 +2338,6 @@ impl StandingAlertDispatcher {
                     }
                     requeue_retries.push(ScheduledStandingRetry {
                         base_intent,
-                        visual_attachment,
                         attempt,
                         next_attempt_ns: now_ns.0,
                         last_operation_id: last_op,
@@ -2335,7 +2377,6 @@ impl StandingAlertDispatcher {
                     if let Some(last_op) = prev_op {
                         requeue_retries.push(ScheduledStandingRetry {
                             base_intent,
-                            visual_attachment,
                             attempt,
                             next_attempt_ns: now_ns.0,
                             last_operation_id: last_op,
@@ -2354,9 +2395,9 @@ impl StandingAlertDispatcher {
                 continue;
             };
 
-            let dispatch_intent = if let Some(last_op) = prev_op {
+            let dispatch_intent = if let Some(last_op) = prev_op.as_ref() {
                 let confirmed_pre_send_failed = journal
-                    .operation(&last_op)
+                    .operation(last_op)
                     .is_some_and(|op| op.state.as_str() == "failed");
                 if !confirmed_pre_send_failed {
                     engine.record_outcome(
@@ -2439,19 +2480,54 @@ impl StandingAlertDispatcher {
                 continue;
             };
 
-            report.attempted = report.attempted.saturating_add(1);
-            let outcome = dispatch_standing_alert_webhook_cancellable(
-                journal,
-                &dispatch_intent,
-                trust,
-                visual_attachment.clone(),
-                secret_store,
-                &secret_cx,
-                dns,
-                entropy,
-                now_ns,
-                Some(is_cancelled),
-            );
+            let mut trust = Some(trust);
+            let mut attempt_once = || {
+                let trust = trust.take().ok_or_else(|| NotifyError::pre_send(
+                    "ERR-NOTIFY-INVALID-001", "standing effect callback invoked more than once",
+                ))?;
+                let visual = if dispatch_intent.visual_approval.is_some() {
+                    visual_provider(&dispatch_intent)
+                } else {
+                    None
+                };
+                dispatch_standing_alert_webhook_cancellable(
+                    journal, &dispatch_intent, trust, visual, secret_store, &secret_cx,
+                    dns, entropy, now_ns, Some(is_cancelled),
+                )
+            };
+            let outcome = match with_authority(&dispatch_intent, &mut attempt_once) {
+                Ok(outcome) => {
+                    report.attempted = report.attempted.saturating_add(1);
+                    outcome
+                }
+                Err(_) if is_cancelled() => {
+                    // Cancellation during proof verification preserves unsent work and its
+                    // attempt ordinal. It is not a transport failure or a revoked witness.
+                    if let Some(last_op) = prev_op {
+                        if owns_probe {
+                            engine.release_half_open_probe(&base_intent.rule_id);
+                        }
+                        requeue_retries.push(ScheduledStandingRetry {
+                            base_intent,
+                            attempt,
+                            next_attempt_ns: now_ns.0,
+                            last_operation_id: last_op,
+                        });
+                    } else {
+                        requeue_fresh.push((base_intent, owns_probe));
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    // A stale or unavailable authority is terminal for this queued witness.
+                    // It is not a transport failure and must not schedule another attempt.
+                    if owns_probe {
+                        engine.release_half_open_probe(&base_intent.rule_id);
+                    }
+                    report.skipped_authority = report.skipped_authority.saturating_add(1);
+                    continue;
+                }
+            };
             match outcome {
                 Ok(_) => {
                     engine.record_outcome(
@@ -2498,7 +2574,6 @@ impl StandingAlertDispatcher {
                         base_intent.is_half_open_probe = false;
                         self.retry_queue.push_back(ScheduledStandingRetry {
                             base_intent,
-                            visual_attachment,
                             attempt: attempt.saturating_add(1),
                             next_attempt_ns: now_ns.0.saturating_add(i128::from(delay_ns)),
                             last_operation_id: dispatch_intent.operation_id,

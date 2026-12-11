@@ -51,6 +51,7 @@ pub(crate) struct NativeAlertFixture {
     pub(crate) cx: AuthorityCx,
     pub(crate) tree: RegionTree,
     pub(crate) manifest: SiteManifest,
+    pub(crate) frames: Vec<Arc<CameraFrame>>,
     directory: TestDirectory,
 }
 
@@ -73,6 +74,7 @@ impl NativeAlertFixture {
             DaemonRegionTree::initialize(&manifest, "principal:native-alert-test", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&manifest, Some(&directory.0))?;
         let mut evidence = Vec::new();
+        let mut frames = Vec::new();
         for (index, name) in ["sensor:alert-a", "sensor:alert-b"].into_iter().enumerate() {
             let sensor = SensorId::parse(name)?;
             let pixels = vec![index as u8 + 1; 32 * 32];
@@ -100,9 +102,11 @@ impl NativeAlertFixture {
                 zone_id: "yard".to_owned(),
                 synthetic_detections: Vec::new(),
             };
+            let frame = Arc::new(frame);
+            frames.push(Arc::clone(&frame));
             storage
                 .ingest_frame(
-                    Arc::new(frame),
+                    frame,
                     CameraAdapterKind::Synthetic,
                     1,
                     regions.storage_ledger_cx(),
@@ -178,6 +182,7 @@ impl NativeAlertFixture {
             cx,
             tree,
             manifest,
+            frames,
             directory,
         })
     }
@@ -189,6 +194,113 @@ impl NativeAlertFixture {
 
     pub(crate) fn root(&self) -> &Path {
         &self.directory.0
+    }
+
+    pub(crate) fn advance_head(&mut self) -> TestResult {
+        self.storage.commit_coverage_and_liveness(
+            &sensors()?[0],
+            "yard",
+            CoverageStatus::Covered,
+            SensorLivenessStatus::Online,
+            0,
+            TimestampNs(30),
+            TimestampNs(31),
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn reject_event(&mut self) -> TestResult {
+        self.event.supersedes = Some(self.event.revision_digest());
+        self.event.revision += 1;
+        self.event.state = EventState::Rejected;
+        self.event.decision_path = policy_decision_path(
+            &self.event.event_id,
+            &self.event.evidence,
+            self.event.state,
+            ReferencePolicyAction::Hold,
+        );
+        self.storage.commit_event_hypothesis(
+            &self.event,
+            sensors()?,
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn change_privacy(&mut self) -> TestResult {
+        use fss_pack::PackObjectInput;
+        use fss_reference::ingest::privacy_mask::PrivacyMaskPolicy;
+
+        let policy = PrivacyMaskPolicy::new(sensors()?[0].clone(), [32, 32], &[[0, 0, 8, 8]])?;
+        self.storage.pack_store.append_batch(&[PackObjectInput::with_digest(
+            PACK_KIND_METADATA,
+            0,
+            &policy.to_bytes(),
+            policy.digest(),
+        )])?;
+        self.storage.declare_privacy_policy_for_test(
+            &self.regions,
+            policy.sensor_id(),
+            policy.digest(),
+        )?;
+        Ok(())
+    }
+
+    fn source_root_id(&self) -> TestResult<String> {
+        let frame = &self.frames[0];
+        self.storage.candidates.iter().find(|(root_id, candidate)| {
+            candidate.sensor_id == frame.sensor_id.as_str()
+                && self.storage.candidate_roots.get(*root_id).is_some_and(|root| {
+                    root.capture_interval.earliest.0 <= frame.host_receive_ns
+                        && frame.host_receive_ns <= root.capture_interval.latest.0
+                })
+        }).map(|(root_id, _)| root_id.clone())
+            .ok_or_else(|| "missing exact fixture source root".into())
+    }
+
+    pub(crate) fn lose_source_root(&mut self) -> TestResult {
+        let root_id = self.source_root_id()?;
+        self.storage.candidate_roots.remove(&root_id);
+        Ok(())
+    }
+
+    pub(crate) fn delete_source(&self) -> TestResult {
+        use fss_pack::{RetentionPlanOutcome, RetentionRingConfig, plan_retention};
+
+        let root_id = self.source_root_id()?;
+        let mut candidate = self.storage.candidates.get(&root_id)
+            .ok_or("missing retained source")?.clone();
+        candidate.held_by.clear();
+        candidate.active_obligation_ids.clear();
+        candidate.active_event_ids.clear();
+        let config = RetentionRingConfig::new(1, 1_000_000, 1_000_000, 75, 95)?;
+        let RetentionPlanOutcome::Evict(batch) =
+            plan_retention(&config, &[candidate], TimestampNs(2_000_000))?
+        else {
+            return Err("source fixture did not select eviction".into());
+        };
+        // Exercise the independent pack tombstone fence directly, even while an old
+        // canonical event and source index remain in memory.
+        self.storage.pack_store.commit_eviction_tombstones(&batch, Some(1))?;
+        Ok(())
+    }
+
+    pub(crate) fn corrupt_source(&self) -> TestResult {
+        let root_id = self.source_root_id()?;
+        let root = self.storage.candidate_roots.get(&root_id)
+            .ok_or("missing source root")?;
+        let location = self.storage.pack_store.lookup(&root.media_digest)?
+            .ok_or("missing source bytes")?;
+        let mut file = OpenOptions::new().write(true).open(
+            self.storage.pack_store.packs_dir().join(location.pack_id.file_name()),
+        )?;
+        file.seek(SeekFrom::Start(location.offset + PACK_RECORD_HEADER_LEN as u64))?;
+        file.write_all(&[0xff])?;
+        file.sync_all()?;
+        Ok(())
     }
 }
 
@@ -438,5 +550,203 @@ fn active_or_cleared_historical_health_conflict_refuses_without_rewriting_source
         }
         assert!(fixture.proof().is_err());
     }
+    Ok(())
+}
+
+fn standing_test_engine(basis: AlertPolicyBasis) -> TestResult<crate::standing_alerts::StandingAlertEngine> {
+    use crate::standing_alerts::{StandingAlertEngine, StandingAlertRule};
+
+    let mut rule = StandingAlertRule {
+        rule_id: "rule:native-standing".to_owned(),
+        policy_basis: basis,
+        enabled: true,
+        revoked: false,
+        zones: BTreeSet::from(["yard".to_owned()]),
+        kinds: BTreeSet::new(),
+        target_id: "hook-native-standing".to_owned(),
+        webhook_url: "https://hooks.example.test/fss".to_owned(),
+        secret_id: fss_vault::SecretId::parse("secret:native-standing")?,
+        pin_spki: None,
+        ca_pem_path: None,
+        ca_pem_digest: None,
+        use_system_roots: true,
+        visual_approval: None,
+        cooldown_ns: 10_000_000_000,
+        burst_capacity: 2,
+        refill_period_ns: 60_000_000_000,
+        max_retries: 3,
+        circuit_breaker_threshold: 2,
+        circuit_breaker_cooldown_ns: 30_000_000_000,
+        timeout_ms: 5_000,
+        include_feedback_link: true,
+        approval_digest: ContentDigest::sha256(b"placeholder"),
+    };
+    rule.approval_digest = rule.commitment_digest();
+    rule.validate_structure("native standing test")?;
+    Ok(StandingAlertEngine::new(vec![rule]))
+}
+
+fn standing_intent(fixture: &NativeAlertFixture) -> TestResult<StandingAlertIntent> {
+    // The native fixture has two independent retained sensor supports. Admission proof
+    // replay has its own contracts; this fixture isolates the later custody/effect boundary.
+    fixture.proof()?;
+    let mut engine = standing_test_engine(AlertPolicyBasis::CorroboratedTwoSensor)?;
+    engine.evaluate_and_enqueue(
+        &fixture.event,
+        fixture.storage.head_snapshot()?.state_root,
+        fixture.event.revision_digest(),
+        100,
+    );
+    engine.pop_pending().ok_or_else(|| "native standing intent was not admitted".into())
+}
+
+fn single_standing_intent(
+    fixture: &mut NativeAlertFixture,
+    privacy: Option<&PerceptionPrivacyReceipt>,
+) -> TestResult<StandingAlertIntent> {
+    let witness = ContentDigest::sha256(b"retained single-sensor witness");
+    let event_id = EventId::parse("evt:single:native-standing")?;
+    let frame = Arc::clone(&fixture.frames[0]);
+    let source = fixture.storage.prepare_standing_single_sensor_source(
+        &frame, privacy, witness, fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+    )?;
+    let mut engine = standing_test_engine(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    engine.evaluate_single_sensor_witness_and_enqueue(
+        &event_id,
+        EventKind::UnknownPresence,
+        &["yard".to_owned()],
+        fixture.storage.head_snapshot()?.state_root,
+        witness,
+        100,
+    );
+    engine.bind_single_sensor_source(&event_id, witness, source);
+    engine.pop_pending().ok_or_else(|| "single-sensor standing intent was not admitted".into())
+}
+
+fn assert_standing_refused(fixture: &NativeAlertFixture, intent: &StandingAlertIntent) -> TestResult {
+    let mut entered = false;
+    let refused = fixture.storage.with_standing_alert_authority(
+        intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || {
+            entered = true;
+        },
+    );
+    assert!(refused.is_err());
+    assert!(!entered, "invalid authority entered the effect boundary");
+    Ok(())
+}
+
+#[test]
+fn standing_dispatch_allows_unrelated_head_but_refuses_event_successor() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let intent = standing_intent(&fixture)?;
+    fixture.advance_head()?;
+    assert_ne!(intent.event_root, fixture.storage.head_snapshot()?.state_root);
+    let delivered = fixture.storage.with_standing_alert_authority(
+        &intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || {
+            assert!(fixture.storage.retention_gate.try_lock().is_err());
+            7
+        },
+    )?;
+    assert_eq!(delivered, 7);
+    fixture.reject_event()?;
+    assert_standing_refused(&fixture, &intent)
+}
+
+#[test]
+fn standing_dispatch_refuses_source_loss_corruption_deletion_and_changed_privacy() -> TestResult {
+    for invalidator in 0..4 {
+        let mut fixture = NativeAlertFixture::new()?;
+        let intent = standing_intent(&fixture)?;
+        match invalidator {
+            0 => fixture.lose_source_root()?,
+            1 => fixture.corrupt_source()?,
+            2 => fixture.delete_source()?,
+            _ => fixture.change_privacy()?,
+        }
+        assert_standing_refused(&fixture, &intent)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_single_sensor_dispatch_keeps_explicit_policy_and_exact_witness_binding() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let intent = single_standing_intent(&mut fixture, None)?;
+    assert_eq!(intent.corroboration, "none_single_sensor");
+    fixture.advance_head()?;
+    fixture.storage.with_standing_alert_authority(
+        &intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || {
+            assert!(fixture.storage.retention_gate.try_lock().is_err());
+        },
+    )?;
+    let mut missing = intent.clone();
+    missing.single_sensor_source = None;
+    assert_standing_refused(&fixture, &missing)?;
+    let mut upgraded = intent.clone();
+    upgraded.policy_basis = AlertPolicyBasis::CorroboratedTwoSensor;
+    assert_standing_refused(&fixture, &upgraded)?;
+    let mut substituted = intent;
+    substituted.event_revision_digest = ContentDigest::sha256(b"another witness");
+    assert_standing_refused(&fixture, &substituted)
+}
+
+#[test]
+fn retained_single_sensor_dispatch_refuses_custody_and_privacy_invalidation() -> TestResult {
+    for invalidator in 0..4 {
+        let mut fixture = NativeAlertFixture::new()?;
+        let intent = single_standing_intent(&mut fixture, None)?;
+        match invalidator {
+            0 => fixture.lose_source_root()?,
+            1 => fixture.corrupt_source()?,
+            2 => fixture.delete_source()?,
+            _ => fixture.change_privacy()?,
+        }
+        assert_standing_refused(&fixture, &intent)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn single_sensor_preparation_publishes_buffered_source_and_rejects_generation_aliases() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let mut frame = (*fixture.frames[0]).clone();
+    frame.sequence = 2;
+    frame.host_receive_ns = 40;
+    frame.media_pts_ns = 40;
+    frame.encoded_payload[12..20].copy_from_slice(&2_u64.to_be_bytes());
+    frame.source_digest = ContentDigest::sha256(&frame.encoded_payload);
+    let frame = Arc::new(frame);
+    assert!(fixture.storage.ingest_frame(
+        Arc::clone(&frame), CameraAdapterKind::Synthetic, 2,
+        fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+    )?.is_none());
+    fixture.frames[0] = frame;
+    let intent = single_standing_intent(&mut fixture, None)?;
+    fixture.storage.with_standing_alert_authority(
+        &intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || (),
+    )?;
+    let mut alias = (*fixture.frames[0]).clone();
+    alias.stream_generation += 1;
+    let rejected = fixture.storage.prepare_standing_single_sensor_source(
+        &alias, None, ContentDigest::sha256(b"aliased reconnect"),
+        fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+    );
+    assert!(rejected.is_err());
+    Ok(())
+}
+
+#[test]
+fn standing_dispatch_requires_the_current_canonical_projection() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let corroborated = standing_intent(&fixture)?;
+    let single = single_standing_intent(&mut fixture, None)?;
+    let empty_directory = TestDirectory::new()?;
+    let empty = StorageEngine::open(&fixture.manifest, Some(&empty_directory.0))?;
+    // Preserve original history and packs while removing their current projection owner.
+    fixture.storage.projection = Arc::clone(&empty.projection);
+    assert_standing_refused(&fixture, &corroborated)?;
+    assert_standing_refused(&fixture, &single)?;
+    assert!(single_standing_intent(&mut fixture, None).is_err());
     Ok(())
 }

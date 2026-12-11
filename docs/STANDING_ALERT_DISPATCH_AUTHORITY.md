@@ -1,0 +1,43 @@
+# Current authority for standing-alert dispatch
+
+The daemon revalidates retained event/source custody and current privacy authority immediately before each standing-alert send, including a scheduled retry. The existing storage publication/retention gate remains held while the bounded attempt runs. A queued intent or an earlier successful check cannot authorize a later send by itself.
+
+## Corroborated events
+
+Admission replays the retained fusion proof and binds it to the current published event revision. An epoch may commit several revisions of one incident; superseded revisions must be rejected before they consume cooldown, rate tokens, or deduplication state.
+
+At dispatch, storage rebuilds the existing native notification authority proof: exact current event and decision, canonical history, retained supporting sources, deletion/retention state, privacy lineage, migration compatibility, and restore fences. The queued revision and revision digest must still match.
+
+An unrelated recording commit may advance the deployment head without invalidating an unchanged event. The guard compares the event's current identity instead of demanding that the entire deployment retain its old head.
+
+## Explicit single-sensor rules
+
+The opt-in single-sensor route keeps its existing witnessed/uncorroborated label and explicit standing-rule authority. It does not manufacture a corroborated event or numeric confidence.
+
+Before enqueue, storage publishes the buffered source GOP when needed and constructs a private source descriptor binding the witness, sensor, stream and generation, frame sequence, receive time, encoded source digest, retained root, media/import metadata, and privacy binding.
+
+Retries reread that exact root and frame. They verify the current canonical import, live physical custody record, deletion/tombstone state, verified media bytes, and unchanged privacy policy digest/generation. Discovery has explicit scan, matching-root, metadata, and source-byte bounds; retry lookup does not repeat deployment-wide root discovery.
+
+A missing projection row cannot prove that no privacy policy exists. Both source admission and dispatch reconstruct policy authority from canonical history, including rejection of hidden, rebound, or unavailable policy objects. Screened-frame dimensions and channels must agree with the source and declared mask.
+
+## Retry and cancellation behavior
+
+Current-authority refusal stops that queued witness before the bounded effect callback runs. It produces a separate authority-skip diagnostic and does not become a transport failure or schedule another transport retry. A single-witness admission refusal is reported without discarding otherwise valid perception results.
+
+Visual attachments are resolved inside the guard on each attempt. The retry queue does not retain a previous attachment as permission to resend it. Such callbacks must not reenter storage publication APIs while the shared gate is held.
+
+Existing bounded backoff and retry limits still apply to confirmed pre-send transport failures. An indeterminate delivery remains permanently non-replayable. Cooperative cancellation preserves untouched queued work rather than misclassifying it as revoked source authority.
+
+The production supervisor uses the guarded entry point. The lower-level dispatcher compatibility API remains available to callers that already own equivalent current-authority validation and fencing; it supplies no storage proof on its own.
+
+## Qualification scope
+
+The included storage regressions cover source deletion or corruption, privacy drift, unrelated head advancement, superseded event revisions, exact single-sensor witness binding, buffered source publication, missing current projections, and restore fences. Dispatcher retry and cancellation behavior also require the effect-boundary regression suite. These source changes do not establish throughput or field-accuracy results. The reused native proof has bounded but nonzero history and source-read cost, and the network attempt remains bounded by the existing configured timeout.
+
+Run the repository-owned daemon contracts on the pinned toolchain:
+
+```sh
+bash scripts/check_daemon_contracts.sh
+```
+
+That script includes the reference model-pool tests before the daemon targets. Hosted checks are supplementary; native qualification remains the release authority described in AGENTS.md.

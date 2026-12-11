@@ -294,3 +294,91 @@ fn unbound_corroborated_inbox_candidate_is_not_native_dispatch_authority() -> Te
     );
     Ok(())
 }
+
+fn seal_privacy_receipt(receipt: &mut PerceptionPrivacyReceipt) -> TestResult {
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text("fss.canonical.v1");
+    encoder.text("fss.daemon.privacy_frame.v1");
+    encoder.text(receipt.sensor_id.as_str());
+    encoder.text(receipt.stream_id.as_str());
+    encoder.u64(receipt.stream_generation);
+    encoder.u64(receipt.frame_sequence);
+    encoder.digest(receipt.source_digest);
+    encoder.u32(receipt.dimensions[0]);
+    encoder.u32(receipt.dimensions[1]);
+    encoder.u8(receipt.channels);
+    encoder.digest(receipt.policy_digest);
+    encoder.u64(receipt.policy_generation);
+    encoder.digest(receipt.mask_binding_digest);
+    encoder.digest(receipt.masked_pixels_digest);
+    receipt.receipt_digest = ContentDigest::sha256(&encoder.finish_checked()?);
+    receipt.to_bytes()?;
+    Ok(())
+}
+
+fn single_privacy_receipt(
+    fixture: &NativeAlertFixture,
+    policy: &PrivacyMaskPolicy,
+    generation: u64,
+) -> TestResult<PerceptionPrivacyReceipt> {
+    let frame = &fixture.frames[0];
+    let mut pixels = frame.pixels.as_bytes().to_vec();
+    for y in 0..8 {
+        pixels[y * 32..y * 32 + 8].fill(16);
+    }
+    let mut receipt = PerceptionPrivacyReceipt {
+        sensor_id: frame.sensor_id.clone(),
+        stream_id: frame.stream_id.clone(),
+        stream_generation: frame.stream_generation,
+        frame_sequence: frame.sequence,
+        source_digest: frame.source_digest,
+        dimensions: frame.dimensions,
+        channels: 1,
+        policy_digest: policy.digest(),
+        policy_generation: generation,
+        mask_binding_digest: binding_digest(Some(policy.digest())),
+        masked_pixels_digest: ContentDigest::sha256(&pixels),
+        receipt_digest: ContentDigest::sha256(b"unsealed"),
+    };
+    seal_privacy_receipt(&mut receipt)?;
+    Ok(receipt)
+}
+
+#[test]
+fn single_sensor_dispatch_requires_exact_privacy_receipt_and_current_generation() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (policy, generation) = install_policy(&fixture, &[[0, 0, 8, 8]])?;
+    let receipt = single_privacy_receipt(&fixture, &policy, generation)?;
+    assert!(single_standing_intent(&mut fixture, None).is_err());
+    for mismatch in 0..5 {
+        let mut changed = receipt.clone();
+        match mismatch {
+            0 => changed.dimensions = [16, 64],
+            1 => changed.channels = 3,
+            2 => changed.policy_digest = ContentDigest::sha256(b"another privacy policy"),
+            3 => changed.policy_generation += 1,
+            _ => changed.stream_generation += 1,
+        }
+        seal_privacy_receipt(&mut changed)?;
+        assert!(single_standing_intent(&mut fixture, Some(&changed)).is_err());
+    }
+    let intent = single_standing_intent(&mut fixture, Some(&receipt))?;
+    fixture.storage.with_standing_alert_authority(
+        &intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || (),
+    )?;
+    let (_, next_generation) = install_policy(&fixture, &[[0, 0, 8, 8]])?;
+    assert!(next_generation > generation, "same policy bytes still have a newer authority generation");
+    assert_standing_refused(&fixture, &intent)?;
+    assert!(single_standing_intent(&mut fixture, Some(&receipt)).is_err());
+    Ok(())
+}
+
+#[test]
+fn single_sensor_restore_fence_refuses_queued_and_new_witnesses() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let intent = single_standing_intent(&mut fixture, None)?;
+    publish_fence(&fixture)?;
+    assert_standing_refused(&fixture, &intent)?;
+    assert!(single_standing_intent(&mut fixture, None).is_err());
+    Ok(())
+}
