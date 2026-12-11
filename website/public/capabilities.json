@@ -1,12 +1,13 @@
 {
   "schema": "fss.website.capabilities.v1",
   "source_command": "fss capabilities --json",
-  "capabilities_sha256": "sha256:0a07b8f8d330e31a1e6c139cac2168104f8ba6c9322ab85faaccb25da3ce2e9a",
+  "capabilities_sha256": "sha256:9a315bd035182eb3837761eafc0e77f33ca93057e9f010ac2dc44a3d288f8372",
   "capabilities": {
     "schema": "fss.capabilities.v1",
     "version": "0.0.1",
-    "status": "locally_qualified_darwin_arm64",
-    "qualified": [
+    "status": "reference_implementation_unqualified",
+    "qualified": [],
+    "implemented": [
       "file_import_custody:annexb,hevc,mjpeg,rtpplay",
       "jpeg_baseline_and_progressive_decode",
       "h264_baseline_main_high_decode",
@@ -15,7 +16,7 @@
       "model_free_watch_pipeline",
       "detector_cascade:watch_corroborate_gate_selected_frames",
       "package_detection_event_publication",
-      "h264_h265_chroma_rgb:bt601_limited",
+      "h264_h265_chroma_rgb:bt709_hd_bt601_sd",
       "event_evaluation_harness",
       "calibrated_evidence_fusion:milliban_llr_common_cause_hulls_wilson_calibration",
       "two_sensor_corroborated_webhook_alert",
@@ -27,9 +28,9 @@
       "fmp4_remux_avc_hevc",
       "local_capture_archive_verify_export",
       "cloud_archive:chacha20_poly1305_aead_packfile_s3_sigv4_multipart_restore",
-      "mvcc_projection_store_and_chunked_packfiles:100cam_1m_commits_sigkill_verified",
-      "asupersync_runtime:zero_tokio_zero_unbounded_zero_detached_128_seed_lab_verified",
-      "always_on_asupersync_daemon_and_ipc:540_tick_soak_verified",
+      "mvcc_projection_store_and_chunked_packfiles",
+      "asupersync_runtime_crate:unqualified",
+      "daemon_supervisor_and_ipc:sync_loop_unqualified",
       "scalar_model_execution_safetensors",
       "foreground_and_learned_detection_reference",
       "kalman_iou_tracking_reference",
@@ -48,27 +49,33 @@
       "agent_operations_cli:all_14_registered_fss1_operations",
       "mcp_reference_stdio:all_14_registered_fss1_operations_and_doctor",
       "agent_session_mcp:open_handoff_resume",
-      "unified_fss_cli_grammar:14_domains_57_verbs_canonical_handles",
+      "unified_fss_cli_grammar:14_domains_65_verbs_canonical_handles",
       "live_operator_view:fss_dashboard_live_uds_sse_tui_mvcc_fallback",
-      "os_keychain_secret_vault:macos_keychain_linux_secret_service_zeroize",
+      "local_encrypted_secret_vault:argon2id_chacha20_zeroize",
       "privacy_masking:retained_live_and_replay_decode_owner_rectangles",
       "privacy_raw_export_refusal:file_extract_and_rtsp_archive_export",
-      "coverage_single_points:alg_bridge_001_witnessed_oracle_certified",
-      "certified_graph_intelligence:27_of_27_registered_algorithms",
-      "macos_arm64_native_parity:zero_warnings_doctor_backup_mcp_live"
-    ],
-    "implemented": [
+      "coverage_single_points:alg_bridge_001_implemented_unqualified",
+      "graph_algorithms_implemented_unqualified:36_of_36",
       "trained_detector_package:yolox_nano_verified_fmpk_uncalibrated",
       "site_manifest_validation",
       "site_probe_native_rtsp_nvr:approved_avc_hevc_jpeg_teardown_ack",
       "site_probe_measurement:recorded_describe_and_rtpdump",
       "site_capture_planning:exact_native_rtsp_nvr_avc_hevc_jpeg_and_protected_unifi",
+      "site_payment_zone_admission:six_surface_source_mask_floor",
+      "site_rights_lease_admission:ed25519_fldt_verdicts",
+      "site_clock_witness_admission:node_ntp_bounds_and_vendor_disagreement",
+      "site_recorder_retrieval_admission:readonly_onvif_profile_g_and_vendor_export",
+      "service_lifecycle_cli:cross_platform_hardened_descriptors_and_svlc_v1_checkpoints",
       "tutk_newprotocol_live_capture:wyzecamv4_hl_cam4_lab_tuple",
-      "unified_camera_discovery:census_beacons_mdns_ssdp_wsdiscovery_fingerprint_dispatch"
+      "unified_camera_discovery:census_beacons_mdns_ssdp_wsdiscovery_fingerprint_dispatch",
+      "quickstart_v2_layout_onboarding_and_standing_alerts"
     ],
     "partial": [
       "cross_camera_association:caller_supplied_ground_plane",
-      "camera_pose_and_localization:site_calibration_cli_from_owner_correspondences_or_loose_jpeg_frames"
+      "camera_pose_and_localization:site_calibration_cli_from_owner_correspondences_or_loose_jpeg_frames",
+      "os_keychain_secret_vault:library_implemented_unwired",
+      "daemon_asupersync_regions:library_implemented_unwired",
+      "streaming_semantic_observer_drivers:implemented_factory_unwired"
     ],
     "not_implemented": [
       "h265_main10_rext",
@@ -82,67 +89,13 @@
     ]
   },
   "badge_summary": {
-    "status": "locally_qualified_darwin_arm64",
+    "status": "reference_implementation_unqualified",
     "version": "0.0.1",
-    "qualified_count": 49,
-    "implemented_count": 7,
-    "partial_count": 2,
+    "qualified_count": 0,
+    "implemented_count": 61,
+    "partial_count": 5,
     "not_implemented_count": 8
   },
-  "proof_receipts": {
-    "scale_benchmark": {
-      "path": "target/test-logs/scale-benchmark/scale_benchmark_report.json",
-      "sha256": "sha256:7b728f2be4a132f9685d25ae8b5cebf19e2e0da2fe2a30c608594503d4bc6600",
-      "lane_id": "QL-SCALE-001",
-      "status": "PASS",
-      "cameras": 100,
-      "total_commits": 1000000,
-      "sustained_commits_per_sec": 31023.6,
-      "orient_p99_us": 0,
-      "query_p99_us": 4,
-      "sigkill_cuts": 56,
-      "sigkill_data_loss": 0,
-      "all_slo_gates_passed": true
-    },
-    "daemon_soak": {
-      "path": "target/test-logs/daemon-soak/deterministic_soak_receipt.json",
-      "sha256": "sha256:2030d1dfc7dbe3781f86c38b2780ab2ccc132540613d95f79a12b80d936eb5aa",
-      "mode": "deterministic_540_tick",
-      "verdict": "pass",
-      "ticks_executed": 540,
-      "verified_batches": 451,
-      "disk_bounded": true,
-      "held_closures_preserved": 2,
-      "false_osd_alerts": 0,
-      "corroborated_events": 2,
-      "active_tasks": 0,
-      "leaked_obligations": 0
-    },
-    "asupersync_lab": {
-      "path": "target/test-logs/asupersync-lab/fault_campaign.jsonl",
-      "sha256": "sha256:c2a07293c346246a821b2b26a43477db4000b5c7c3636534338538a784bc0a0c",
-      "seeds_executed": 128,
-      "replay_bit_identical_seeds": 128,
-      "workflows_per_seed": 4,
-      "all_quiescent": true,
-      "total_active_tasks": 0,
-      "total_leaked_obligations": 0,
-      "total_invariant_violations": 0,
-      "total_lab_steps": 3371
-    },
-    "macos_parity": {
-      "path": "target/test-logs/macos-parity/macos_parity_report.json",
-      "sha256": "sha256:725f3bdccb6ef2df04de038cc952f3183921cfdc09ed8f48a5fd7d9591c1ad13",
-      "lane_id": "QL-MACOS-001",
-      "status": "PASS",
-      "checks_passed": 7,
-      "checks_failed": 0
-    },
-    "mcp_14_ops": {
-      "path": "target/test-logs/mcp-14-ops/mcp_14_ops_e2e_report.json",
-      "sha256": "sha256:a6a76e92f9a0c6731f5066f79bd86333ce82363f04e4fa565aa556216c36ab0e",
-      "status": "PASS"
-    }
-  },
-  "honesty_statement": "Capabilities mirror `fss capabilities --json` verbatim. Capabilities in `qualified` are backed by retained local `darwin-arm64` qualification receipts (`QL-POLICY-001`, `QL-RUST-001`, `QL-LAB-001`, `QL-ADAPTER-001` loopback, `QL-MEDIA-001`, `QL-ARCHIVE-001`, `QL-MODEL-001`, `QL-GEOMETRY-001`, `QL-THREAT-001`, `QL-AGENT-001`, `QL-PRIVACY-001`, `QL-SCALE-001`, `QL-MACOS-001`). Multi-target DSR release (`linux-x86_64`, `windows-x86_64`), physical hardware-tuple field calibration, and unimplemented capabilities remain honestly scoped outside `qualified`."
+  "proof_receipts": {},
+  "honesty_statement": "Capabilities mirror `fss capabilities --json` verbatim. Status is `reference_implementation_unqualified` with 0 `qualified` entries until a clean passing `scripts/qualify.sh` receipt is retained on `HEAD`. Previously cited macOS `target/test-logs/...` paths are absent from this tree and are intentionally omitted rather than fabricated."
 }

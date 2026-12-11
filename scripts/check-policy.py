@@ -36,6 +36,7 @@ EXCLUDED_TOP_LEVEL = {
     ".beads",
     ".claude",
     ".ntm",
+    ".pytest_cache",
     ".ruff_cache",
     ".agent_mail.db",
     "target",
@@ -50,7 +51,8 @@ EXCLUDED_PREFIXES = {
     Path("device-fixtures/private"),
     Path("qualification-artifacts"),
     # Keep policy scans aligned with manifest_audit.py / generate-manifest.py on web build outputs.
-    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler")),
+    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler", ".ruff_cache")),
+    Path("website/art/estate/build"),
 }
 TEXT_SUFFIXES = {".md", ".json", ".toml", ".py", ".sh", ".yml", ".yaml", ".rs"}
 errors: list[str] = []
@@ -61,6 +63,14 @@ def fail(message: str) -> None:
     errors.append(message)
 
 
+def is_excluded_transient(relative: Path) -> bool:
+    if relative.parts and relative.parts[0].startswith("storage.sqlite3"):
+        return True
+    if len(relative.parts) >= 2 and relative.parts[0] == "website" and relative.parts[1].startswith(".next"):
+        return True
+    return False
+
+
 def included(path: Path) -> bool:
     relative = path.relative_to(ROOT)
     if relative in MANIFEST_FILES:
@@ -68,6 +78,8 @@ def included(path: Path) -> bool:
     if path.name == ".DS_Store" or "__pycache__" in relative.parts or "node_modules" in relative.parts or ".next" in relative.parts or path.suffix in {".pyc", ".pyo"}:
         return False
     if relative.parts and relative.parts[0] in EXCLUDED_TOP_LEVEL:
+        return False
+    if is_excluded_transient(relative):
         return False
     return not any(relative == prefix or prefix in relative.parents for prefix in EXCLUDED_PREFIXES)
 
@@ -86,7 +98,7 @@ def source_files(suffix: str | None = None) -> list[Path]:
             if name in excluded_anywhere:
                 continue
             rel_child = Path(name) if is_root else rel_dir / name
-            if rel_child in EXCLUDED_PREFIXES:
+            if rel_child in EXCLUDED_PREFIXES or is_excluded_transient(rel_child):
                 continue
             pruned.append(name)
         dirnames[:] = pruned

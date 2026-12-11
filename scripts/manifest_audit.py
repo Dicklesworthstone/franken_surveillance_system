@@ -18,6 +18,7 @@ EXCLUDED_TOP_LEVEL = {
     ".beads",
     ".claude",
     ".ntm",
+    ".pytest_cache",
     ".ruff_cache",
     ".agent_mail.db",
     "target",
@@ -32,8 +33,17 @@ EXCLUDED_PREFIXES = {
     Path("device-fixtures/private"),
     Path("qualification-artifacts"),
     # The standalone web showcase retains its source and films, not local JS dependencies or builds.
-    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler")),
+    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler", ".ruff_cache")),
+    Path("website/art/estate/build"),
 }
+
+
+def is_excluded_transient(relative: Path) -> bool:
+    if relative.parts and relative.parts[0].startswith("storage.sqlite3"):
+        return True
+    if len(relative.parts) >= 2 and relative.parts[0] == "website" and relative.parts[1].startswith(".next"):
+        return True
+    return False
 LINE = re.compile(r"([0-9a-f]{64})  ([^\r\n]+)")
 
 
@@ -55,6 +65,8 @@ def included(path: Path) -> bool:
         return False
     if relative.parts and relative.parts[0] in EXCLUDED_TOP_LEVEL:
         return False
+    if is_excluded_transient(relative):
+        return False
     return not any(relative == prefix or prefix in relative.parents for prefix in EXCLUDED_PREFIXES)
 
 
@@ -71,7 +83,7 @@ def source_paths() -> set[str]:
             if name == "__pycache__":
                 continue
             rel_child = Path(name) if is_root else rel_dir / name
-            if rel_child in EXCLUDED_PREFIXES:
+            if rel_child in EXCLUDED_PREFIXES or is_excluded_transient(rel_child):
                 continue
             pruned.append(name)
         dirnames[:] = pruned
