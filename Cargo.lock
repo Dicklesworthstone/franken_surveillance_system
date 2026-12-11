@@ -601,6 +601,7 @@ dependencies = [
  "fss-codec-mjpeg",
  "fss-core",
  "fss-fusion",
+ "fss-graph-algorithms",
  "fss-ipc",
  "fss-ledger",
  "fss-model-ir",

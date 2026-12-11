@@ -595,7 +595,6 @@ fn ordinary_site_json_loads_the_profile_and_legacy_manifest_identity_is_unchange
 fn calibrated_rgb_supervisor_publishes_and_updates_durable_notification_candidates() -> TestResult {
     use fss_core::EventState;
     use fss_object::HostSpoolIo;
-    use fss_projection_store::ProjectionStore;
     use fss_reference::ingest::osd_mask::ImageRect;
     use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 

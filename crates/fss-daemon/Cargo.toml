@@ -30,6 +30,7 @@ fss-publication = { path = "../fss-publication" }
 fss-projection-store = { path = "../fss-projection-store" }
 fss-vault = { path = "../fss-vault" }
 fss-fusion = { path = "../fss-fusion" }
+fss-graph-algorithms = { path = "../fss-graph-algorithms" }
 fss-reference = { path = "../fss-reference" }
 asupersync = { version = "=0.7.0", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }

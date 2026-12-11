@@ -11,17 +11,23 @@
 //! with `PrepareAlert`, or `Indeterminate` with `Hold` for shared failure domains / insufficient
 //! evidence), which are committed to the canonical ledger and pushed to `fss-ipc` subscribers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use fss_core::{
     BudgetVector, CanonicalEncoder, CaptureInterval, ContentDigest, ContextAuthority,
     OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
 use fss_fusion::ScoreCalibration;
+use fss_graph_algorithms::bridges::GraphBudget;
+use fss_graph_algorithms::coverage::{
+    CoverageObservation, CoverageSinglePoints, SensorCoverageProjection, ZoneState,
+};
+use fss_graph_algorithms::zset::ZSet;
 use fss_reference::ingest::live_corroborate::{
     ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome, LiveCorroborateError,
     LiveCorroborationConfig, LiveCorroborationDecision, LiveCorroborationEngine, LiveFusionConfig,
@@ -1060,4 +1066,399 @@ fn build_detector_replay_cx(
             detail: format!("detector replay context failed: {err}"),
         }
     })
+}
+
+/// Witnessed live coverage topology snapshot derived from incremental DBSP `ZSet` (`ALG-ZSET-001`)
+/// deltas and Tarjan articulation/bridge analysis (`ALG-BRIDGE-001`) over `SensorCoverageGraph`.
+///
+/// Cognition plane only: never grants authority or treats `not_observable_zones` as evidence of
+/// absence (`AGENTS.md` §Prohibited shortcuts).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveCoverageTopologySnapshot {
+    /// Site identifier pinned as `plane/<site_id>` root in `SensorCoverageGraph`.
+    pub site_id: String,
+    /// Monotonic topology revision incremented on every non-empty DBSP delta.
+    pub generation: u64,
+    /// Number of signed Z-set delta tuples integrated during the transition that produced this snapshot.
+    pub last_delta_tuples: usize,
+    /// Elapsed wall microseconds to integrate the DBSP delta and certify `ALG-BRIDGE-001`.
+    pub compute_duration_us: u64,
+    /// Canonical `SensorCoverageGraph` projection digest (`ALG-BRIDGE-001` input digest).
+    pub projection_digest: ContentDigest,
+    /// Canonical `ALG-BRIDGE-001` output digest (CGSE tie-broken).
+    pub output_digest: ContentDigest,
+    /// Canonical `ALG-BRIDGE-001` search decision-path digest.
+    pub decision_path_digest: ContentDigest,
+    /// Zones currently holding zero active sensor witnesses (`not_observable`, never evidence of absence).
+    pub not_observable_zones: Vec<String>,
+    /// Zones covered by exactly one active sensor `(zone_scope, sole_sensor_id)` (single points of failure).
+    pub single_observer_zones: Vec<(String, String)>,
+    /// Zones covered by two or more active sensors.
+    pub redundant_zones: Vec<String>,
+    /// Active sensors that are sole observers of at least one zone `(sensor_id, zones)`.
+    pub single_point_sensors: Vec<(String, Vec<String>)>,
+    /// Sensors whose uplink to `plane/<site_id>` is a graph bridge.
+    pub bridge_uplink_sensors: Vec<String>,
+    /// Complete witnessed `ALG-BRIDGE-001` single-point analysis over the current projection.
+    pub single_points: CoverageSinglePoints,
+}
+
+/// Incremental DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` live property coverage topology engine
+/// owned by [`crate::supervisor::DaemonSupervisor`].
+///
+/// Maintains the active `(sensor_id, zone_scope) -> multiplicity` Abelian group `ZSet`. On every
+/// camera connect, disconnect, visual health hold, retention block, or privacy refusal, computes
+/// exact signed `+1`/`-1` Z-set deltas, integrates them incrementally, and certifies live
+/// single-points-of-failure and unobservable blind-spot zones via `SensorCoverageProjection`.
+#[derive(Clone, Debug)]
+pub struct LiveCoverageTopologyTracker {
+    site_id: String,
+    active_zset: ZSet<(String, String)>,
+    declared_pairs: BTreeSet<(String, String)>,
+    generation: u64,
+    latest: Option<LiveCoverageTopologySnapshot>,
+}
+
+impl LiveCoverageTopologyTracker {
+    /// Initializes an empty incremental coverage topology tracker for `site_id`.
+    #[must_use]
+    pub fn new(site_id: impl Into<String>) -> Self {
+        Self {
+            site_id: site_id.into(),
+            active_zset: ZSet::new(),
+            declared_pairs: BTreeSet::new(),
+            generation: 0,
+            latest: None,
+        }
+    }
+
+    /// Returns the most recent witnessed coverage topology snapshot, if initialized.
+    #[must_use]
+    pub const fn latest(&self) -> Option<&LiveCoverageTopologySnapshot> {
+        self.latest.as_ref()
+    }
+
+    /// Returns the current integrated DBSP `ZSet` of active `(sensor_id, zone_scope)` links.
+    #[must_use]
+    pub const fn active_zset(&self) -> &ZSet<(String, String)> {
+        &self.active_zset
+    }
+
+    /// Reconciles the tracker against the current `(sensor_id, zone_scope, active)` sensor
+    /// liveness/health/privacy observations via exact DBSP `ZSet` deltas (`+1` add / `-1` retract).
+    ///
+    /// Steady-state ticks with zero topology changes skip graph recomputation in `O(|sensors|)`;
+    /// any state transition recomputes `ALG-BRIDGE-001` and verifies structural consistency.
+    pub fn reconcile_live_sensors(
+        &mut self,
+        observations: &[(String, String, bool)],
+    ) -> Result<Option<&LiveCoverageTopologySnapshot>, DaemonError> {
+        let mut target_active: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut next_declared: BTreeSet<(String, String)> = BTreeSet::new();
+        for (sensor_id, zone_scope, active) in observations {
+            let key = (sensor_id.clone(), zone_scope.clone());
+            next_declared.insert(key.clone());
+            if *active {
+                target_active.insert(key);
+            }
+        }
+
+        // Compute exact signed Abelian group delta: +1 for newly active, -1 for retracted.
+        let mut delta = ZSet::new();
+        for key in &target_active {
+            if self.active_zset.weight(key) == 0 {
+                delta.add_weight(key.clone(), 1).map_err(|err| {
+                    DaemonError::InvalidConfig {
+                        detail: format!("coverage ZSet delta add failed: {err}"),
+                    }
+                })?;
+            }
+        }
+        let existing_keys: Vec<(String, String)> =
+            self.active_zset.iter().map(|(k, _)| k.clone()).collect();
+        for key in existing_keys {
+            if !target_active.contains(&key) {
+                let w = self.active_zset.weight(&key);
+                delta.add_weight(key, -w).map_err(|err| {
+                    DaemonError::InvalidConfig {
+                        detail: format!("coverage ZSet delta retract failed: {err}"),
+                    }
+                })?;
+            }
+        }
+
+        let declared_changed = next_declared != self.declared_pairs;
+        if self.latest.is_some() && delta.is_empty() && !declared_changed {
+            return Ok(self.latest.as_ref());
+        }
+
+        let start = Instant::now();
+        let delta_len = delta.len();
+        self.active_zset = self
+            .active_zset
+            .add(&delta)
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("coverage ZSet integration failed: {err}"),
+            })?;
+        self.declared_pairs = next_declared;
+        if self.declared_pairs.is_empty() {
+            self.latest = None;
+            return Ok(None);
+        }
+
+        let next_gen = self.generation.saturating_add(1);
+        let snapshot = Self::compute_snapshot(
+            &self.site_id,
+            next_gen,
+            delta_len,
+            &self.declared_pairs,
+            &self.active_zset,
+            start,
+        )?;
+        self.generation = next_gen;
+        self.latest = Some(snapshot);
+        Ok(self.latest.as_ref())
+    }
+
+    /// Full batch-oracle recomputation from raw `(sensor_id, zone_scope, active)` observations
+    /// (bypassing incremental Z-set state) for differential parity verification and fallback.
+    pub fn recompute_batch_oracle(
+        site_id: &str,
+        generation: u64,
+        observations: &[(String, String, bool)],
+    ) -> Result<LiveCoverageTopologySnapshot, DaemonError> {
+        let start = Instant::now();
+        let mut declared = BTreeSet::new();
+        let mut zset = ZSet::new();
+        for (sensor_id, zone_scope, active) in observations {
+            let key = (sensor_id.clone(), zone_scope.clone());
+            declared.insert(key.clone());
+            if *active && zset.weight(&key) == 0 {
+                zset.add_weight(key, 1).map_err(|err| {
+                    DaemonError::InvalidConfig {
+                        detail: format!("coverage batch oracle ZSet failed: {err}"),
+                    }
+                })?;
+            }
+        }
+        Self::compute_snapshot(site_id, generation, zset.len(), &declared, &zset, start)
+    }
+
+    fn compute_snapshot(
+        site_id: &str,
+        generation: u64,
+        last_delta_tuples: usize,
+        declared_pairs: &BTreeSet<(String, String)>,
+        active_zset: &ZSet<(String, String)>,
+        started_at: Instant,
+    ) -> Result<LiveCoverageTopologySnapshot, DaemonError> {
+        let mut cov_obs = Vec::with_capacity(declared_pairs.len());
+        for (sensor_id, zone_scope) in declared_pairs {
+            let weight = active_zset.weight(&(sensor_id.clone(), zone_scope.clone()));
+            let witnesses = u64::try_from(weight.max(0)).unwrap_or(0);
+            cov_obs.push(CoverageObservation {
+                sensor_id: sensor_id.clone(),
+                zone_scope: zone_scope.clone(),
+                witnesses,
+            });
+        }
+        let projection =
+            SensorCoverageProjection::build(site_id, &cov_obs).map_err(|err| {
+                DaemonError::InvalidConfig {
+                    detail: format!("SensorCoverageProjection build failed: {err}"),
+                }
+            })?;
+        let budget = GraphBudget::registered(&projection.graph);
+        let single_points =
+            projection
+                .single_points(budget)
+                .map_err(|err| DaemonError::InvalidConfig {
+                    detail: format!("ALG-BRIDGE-001 single_points failed: {err}"),
+                })?;
+
+        let mut not_observable_zones = Vec::new();
+        let mut single_observer_zones = Vec::new();
+        let mut redundant_zones = Vec::new();
+        for z in &single_points.zones {
+            match z.state {
+                ZoneState::NotObservable => not_observable_zones.push(z.scope.clone()),
+                ZoneState::SingleObserver => {
+                    if let Some(sole) = z.single_points_of_failure.first() {
+                        single_observer_zones.push((z.scope.clone(), sole.clone()));
+                    }
+                }
+                ZoneState::MultipleObservers => redundant_zones.push(z.scope.clone()),
+            }
+        }
+        let single_point_sensors: Vec<(String, Vec<String>)> = single_points
+            .sensors
+            .iter()
+            .filter(|s| !s.sole_observer_of.is_empty())
+            .map(|s| (s.sensor_id.clone(), s.sole_observer_of.clone()))
+            .collect();
+        let bridge_uplink_sensors: Vec<String> = single_points
+            .sensors
+            .iter()
+            .filter(|s| s.uplink_is_bridge)
+            .map(|s| s.sensor_id.clone())
+            .collect();
+
+        let compute_duration_us =
+            u64::try_from(started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+        Ok(LiveCoverageTopologySnapshot {
+            site_id: site_id.to_owned(),
+            generation,
+            last_delta_tuples,
+            compute_duration_us,
+            projection_digest: single_points.analysis.input_digest,
+            output_digest: single_points.analysis.output_digest,
+            decision_path_digest: single_points.analysis.decision_path_digest,
+            not_observable_zones,
+            single_observer_zones,
+            redundant_zones,
+            single_point_sensors,
+            bridge_uplink_sensors,
+            single_points,
+        })
+    }
+}
+
+#[cfg(test)]
+mod live_coverage_topology_tests {
+    use super::*;
+
+    #[test]
+    fn rc17_live_dbsp_bridge_spof_disconnect_and_not_observable_transition() {
+        let mut tracker = LiveCoverageTopologyTracker::new("site-perimeter");
+
+        // All 3 cameras active: cam-a + cam-b redundantly cover zone:entry; cam-c covers zone:yard.
+        let initial = vec![
+            ("sensor:cam-a".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:cam-b".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:cam-c".to_owned(), "zone:yard".to_owned(), true),
+        ];
+        let snap1 = tracker
+            .reconcile_live_sensors(&initial)
+            .unwrap()
+            .expect("initial snapshot");
+        assert_eq!(snap1.generation, 1);
+        assert_eq!(snap1.last_delta_tuples, 3);
+        assert!(snap1.not_observable_zones.is_empty());
+        assert_eq!(snap1.redundant_zones, vec!["zone:entry".to_owned()]);
+        assert_eq!(
+            snap1.single_observer_zones,
+            vec![("zone:yard".to_owned(), "sensor:cam-c".to_owned())]
+        );
+        assert_eq!(
+            snap1.single_point_sensors,
+            vec![("sensor:cam-c".to_owned(), vec!["zone:yard".to_owned()])]
+        );
+        assert!(
+            snap1.compute_duration_us < 20_000,
+            "expected fast bridge computation, took {}us",
+            snap1.compute_duration_us
+        );
+
+        // Steady-state tick: zero deltas -> generation stays 1 without redundant recompute.
+        let steady = tracker
+            .reconcile_live_sensors(&initial)
+            .unwrap()
+            .expect("steady snapshot");
+        assert_eq!(steady.generation, 1);
+
+        // Disconnect cam-a -> zone:entry degrades to SingleObserver with sensor:cam-b as SPOF!
+        let cam_a_down = vec![
+            ("sensor:cam-a".to_owned(), "zone:entry".to_owned(), false),
+            ("sensor:cam-b".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:cam-c".to_owned(), "zone:yard".to_owned(), true),
+        ];
+        let snap2 = tracker
+            .reconcile_live_sensors(&cam_a_down)
+            .unwrap()
+            .expect("cam-a down snapshot");
+        assert_eq!(snap2.generation, 2);
+        assert_eq!(snap2.last_delta_tuples, 1);
+        assert!(snap2.redundant_zones.is_empty());
+        assert!(snap2.not_observable_zones.is_empty());
+        assert_eq!(
+            snap2.single_observer_zones,
+            vec![
+                ("zone:entry".to_owned(), "sensor:cam-b".to_owned()),
+                ("zone:yard".to_owned(), "sensor:cam-c".to_owned()),
+            ]
+        );
+
+        // Disconnect cam-b as well -> zone:entry becomes NotObservable (never evidence of absence).
+        let entry_blind = vec![
+            ("sensor:cam-a".to_owned(), "zone:entry".to_owned(), false),
+            ("sensor:cam-b".to_owned(), "zone:entry".to_owned(), false),
+            ("sensor:cam-c".to_owned(), "zone:yard".to_owned(), true),
+        ];
+        let snap3 = tracker
+            .reconcile_live_sensors(&entry_blind)
+            .unwrap()
+            .expect("entry blind snapshot");
+        assert_eq!(snap3.generation, 3);
+        assert_eq!(snap3.last_delta_tuples, 1);
+        assert_eq!(snap3.not_observable_zones, vec!["zone:entry".to_owned()]);
+        assert_eq!(
+            snap3.single_observer_zones,
+            vec![("zone:yard".to_owned(), "sensor:cam-c".to_owned())]
+        );
+    }
+
+    #[test]
+    fn rc17_live_dbsp_200_step_randomized_trace_matches_batch_oracle_bit_for_bit() {
+        let pairs: Vec<(String, String)> = vec![
+            ("sensor:c1".to_owned(), "zone:north".to_owned()),
+            ("sensor:c2".to_owned(), "zone:north".to_owned()),
+            ("sensor:c2".to_owned(), "zone:gate".to_owned()),
+            ("sensor:c3".to_owned(), "zone:gate".to_owned()),
+            ("sensor:c4".to_owned(), "zone:drive".to_owned()),
+            ("sensor:c5".to_owned(), "zone:drive".to_owned()),
+            ("sensor:c5".to_owned(), "zone:yard".to_owned()),
+            ("sensor:c6".to_owned(), "zone:yard".to_owned()),
+        ];
+        let mut active = vec![true; pairs.len()];
+        let mut tracker = LiveCoverageTopologyTracker::new("site-oracle");
+        let mut lcg: u64 = 0x9e37_79b9_7f4a_7c15;
+
+        for step in 0..200_u64 {
+            lcg = lcg
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let idx = (lcg as usize) % pairs.len();
+            active[idx] = !active[idx];
+
+            let obs: Vec<(String, String, bool)> = pairs
+                .iter()
+                .zip(active.iter())
+                .map(|((s, z), &a)| (s.clone(), z.clone(), a))
+                .collect();
+            let inc = tracker
+                .reconcile_live_sensors(&obs)
+                .unwrap()
+                .expect("incremental snapshot");
+            let oracle =
+                LiveCoverageTopologyTracker::recompute_batch_oracle("site-oracle", inc.generation, &obs)
+                    .unwrap();
+
+            assert_eq!(
+                inc.projection_digest, oracle.projection_digest,
+                "step {step}: projection_digest mismatch"
+            );
+            assert_eq!(
+                inc.output_digest, oracle.output_digest,
+                "step {step}: ALG-BRIDGE-001 output_digest mismatch"
+            );
+            assert_eq!(
+                inc.decision_path_digest, oracle.decision_path_digest,
+                "step {step}: decision_path_digest mismatch"
+            );
+            assert_eq!(inc.not_observable_zones, oracle.not_observable_zones);
+            assert_eq!(inc.single_observer_zones, oracle.single_observer_zones);
+            assert_eq!(inc.redundant_zones, oracle.redundant_zones);
+            assert_eq!(inc.single_point_sensors, oracle.single_point_sensors);
+        }
+    }
 }
