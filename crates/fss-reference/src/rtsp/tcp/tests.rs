@@ -96,6 +96,7 @@ fn make_link(script: Script, limits: TcpLimits) -> Result<RtspTcpLink, TcpError>
     limits.validate()?;
     Ok(RtspTcpLink {
         socket: Some(Box::new(script)),
+        verified_peer_spki: None,
         binding: binding()?,
         limits,
         deadline_ns: 60_000_000_000,

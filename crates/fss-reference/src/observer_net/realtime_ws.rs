@@ -1612,6 +1612,16 @@ impl RealtimeWsSession {
         self.last_reset_reason
     }
 
+    /// Clones the underlying TCP socket handle so a supervisor mask-epoch barrier can abort
+    /// in-flight reads/writes immediately via `Shutdown::Both`.
+    #[must_use]
+    pub fn clone_abort_socket(&self) -> Option<TcpStream> {
+        if self.closed {
+            return None;
+        }
+        self.client.transport_ref().inner_stream().try_clone().ok()
+    }
+
     /// Monotonically advances this session's explicit Unix clock reference (never steps backward).
     pub fn set_clock_unix_ns(&mut self, now_unix_ns: TimestampNs) {
         let now_instant = Instant::now();

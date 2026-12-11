@@ -9,11 +9,13 @@
 mod framing;
 
 use super::wire::SoapRequest;
+use crate::net::tls13::{Tls13Stream, TlsTrustPolicy};
 use crate::rtsp::authentication::{
     AuthenticationError, DigestAuthorization, DigestChallenge, DigestPolicy,
 };
 use crate::rtsp::client::authenticated::ChallengeOffers;
-use fss_core::{CanonicalEncoder, ContentDigest};
+use fss_core::{CanonicalEncoder, ContentDigest, TimestampNs};
+use fss_vault::EntropySource;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -31,6 +33,7 @@ pub struct HttpRoute {
     digest: ContentDigest,
     snapshot: bool,
     event_subscription: bool,
+    tls: bool,
 }
 
 impl HttpRoute {
@@ -45,13 +48,46 @@ impl HttpRoute {
         generation: u64,
         plaintext_approval: ContentDigest,
     ) -> Result<Self, HttpError> {
+        Self::build_route(
+            peer,
+            authority,
+            target,
+            generation,
+            plaintext_approval,
+            false,
+        )
+    }
+
+    /// Pin one independently resolved address and HTTPS (pure-Rust RFC 8446 TLS 1.3)
+    /// ONVIF origin. Explicit ports must equal the socket port; an omitted port means 443.
+    /// `tls_policy_digest` binds the exact [`TlsTrustPolicy`] (SPKI pin, CA, or OS roots)
+    /// approved by the owner; this route can never silently downgrade to plaintext HTTP.
+    pub fn new_https(
+        peer: SocketAddr,
+        authority: &str,
+        target: &str,
+        generation: u64,
+        tls_policy_digest: ContentDigest,
+    ) -> Result<Self, HttpError> {
+        Self::build_route(peer, authority, target, generation, tls_policy_digest, true)
+    }
+
+    fn build_route(
+        peer: SocketAddr,
+        authority: &str,
+        target: &str,
+        generation: u64,
+        approval_digest: ContentDigest,
+        tls: bool,
+    ) -> Result<Self, HttpError> {
+        let default_port = if tls { 443 } else { 80 };
         if peer.port() == 0
             || peer.ip().is_unspecified()
             || peer.ip().is_multicast()
             || matches!(peer.ip(), IpAddr::V4(ip) if ip.is_broadcast())
             || generation == 0
-            || plaintext_approval.bytes() == [0; 32]
-            || !valid_authority(authority, peer)
+            || approval_digest.bytes() == [0; 32]
+            || !valid_authority_with_default_port(authority, peer, default_port)
             || !target.starts_with('/')
             || target.starts_with("//")
             || target.len() > 2048
@@ -63,12 +99,16 @@ impl HttpRoute {
             return Err(HttpError::Configuration);
         }
         let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.onvif.http-route.v1:explicit-plaintext:read-only");
+        encoder.text(if tls {
+            "fss.onvif.https-route.v1:verified-tls13:read-only"
+        } else {
+            "fss.onvif.http-route.v1:explicit-plaintext:read-only"
+        });
         encoder.text(&peer.to_string());
         encoder.text(authority);
         encoder.text(target);
         encoder.u64(generation);
-        encoder.digest(plaintext_approval);
+        encoder.digest(approval_digest);
         let digest = ContentDigest::sha256(
             &encoder
                 .finish_checked()
@@ -79,10 +119,11 @@ impl HttpRoute {
             authority: authority.to_owned(),
             target: target.to_owned(),
             generation,
-            plaintext_approval,
+            plaintext_approval: approval_digest,
             digest,
             snapshot: false,
             event_subscription: false,
+            tls,
         })
     }
 
@@ -93,32 +134,54 @@ impl HttpRoute {
             return Err(HttpError::Configuration);
         }
         if self.event_subscription {
-            return Self::event_service(
+            return if self.tls {
+                Self::event_service_https(
+                    self.peer,
+                    &self.authority,
+                    target,
+                    self.generation,
+                    self.plaintext_approval,
+                )
+            } else {
+                Self::event_service(
+                    self.peer,
+                    &self.authority,
+                    target,
+                    self.generation,
+                    self.plaintext_approval,
+                )
+            };
+        }
+        if self.tls {
+            Self::new_https(
                 self.peer,
                 &self.authority,
                 target,
                 self.generation,
                 self.plaintext_approval,
-            );
+            )
+        } else {
+            Self::new(
+                self.peer,
+                &self.authority,
+                target,
+                self.generation,
+                self.plaintext_approval,
+            )
         }
-        Self::new(
-            self.peer,
-            &self.authority,
-            target,
-            self.generation,
-            self.plaintext_approval,
-        )
     }
 
     /// Admit one camera-returned snapshot target without broadening the approved
     /// origin or changing the pinned peer. Query tokens are sent only to that peer.
     /// A snapshot route cannot be used for SOAP or credential signing.
+    /// Refuses `http://` downgrade when the parent route requires TLS 1.3.
     pub fn snapshot(&self, uri: &str) -> Result<Self, HttpError> {
         if self.snapshot || self.event_subscription {
             return Err(HttpError::Configuration);
         }
+        let expected_scheme = if self.tls { "https://" } else { "http://" };
         let rest = uri
-            .strip_prefix("http://")
+            .strip_prefix(expected_scheme)
             .ok_or(HttpError::Configuration)?;
         let slash = rest.find('/').ok_or(HttpError::Configuration)?;
         let (authority, target) = rest.split_at(slash);
@@ -126,7 +189,11 @@ impl HttpRoute {
             return Err(HttpError::Configuration);
         }
         let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.onvif.snapshot-route.v1:explicit-plaintext:read-only");
+        encoder.text(if self.tls {
+            "fss.onvif.snapshot-route.v1:verified-tls13:read-only"
+        } else {
+            "fss.onvif.snapshot-route.v1:explicit-plaintext:read-only"
+        });
         encoder.digest(self.digest);
         encoder.text(target);
         let digest = ContentDigest::sha256(
@@ -143,7 +210,17 @@ impl HttpRoute {
             digest,
             snapshot: true,
             event_subscription: false,
+            tls: self.tls,
         })
+    }
+
+    /// Explicitly admit one camera-returned `https://` snapshot URI from an HTTPS route.
+    /// Fails closed on any `http://` downgrade or cross-origin URI.
+    pub fn snapshot_https(&self, uri: &str) -> Result<Self, HttpError> {
+        if !self.tls {
+            return Err(HttpError::Configuration);
+        }
+        self.snapshot(uri)
     }
 
     /// Explicitly approve a bounded event-subscription lifecycle. This capability
@@ -158,18 +235,52 @@ impl HttpRoute {
         generation: u64,
         plaintext_approval: ContentDigest,
     ) -> Result<Self, HttpError> {
+        Self::build_event_service(
+            peer,
+            authority,
+            target,
+            generation,
+            plaintext_approval,
+            false,
+        )
+    }
+
+    /// Explicitly approve a bounded HTTPS (verified pure-Rust TLS 1.3) event-subscription
+    /// lifecycle. Refuses plaintext `http://` EPR downgrades.
+    pub fn event_service_https(
+        peer: SocketAddr,
+        authority: &str,
+        target: &str,
+        generation: u64,
+        tls_policy_digest: ContentDigest,
+    ) -> Result<Self, HttpError> {
+        Self::build_event_service(peer, authority, target, generation, tls_policy_digest, true)
+    }
+
+    fn build_event_service(
+        peer: SocketAddr,
+        authority: &str,
+        target: &str,
+        generation: u64,
+        approval_digest: ContentDigest,
+        tls: bool,
+    ) -> Result<Self, HttpError> {
         if !valid_event_target(target) {
             return Err(HttpError::Configuration);
         }
         let path = target.split('?').next().ok_or(HttpError::Configuration)?;
-        let base = Self::new(peer, authority, path, generation, plaintext_approval)?;
+        let base = Self::build_route(peer, authority, path, generation, approval_digest, tls)?;
         let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.onvif.event-route.v1:explicit-plaintext:bounded-subscription");
+        encoder.text(if tls {
+            "fss.onvif.event-route.v1:verified-tls13:bounded-subscription"
+        } else {
+            "fss.onvif.event-route.v1:explicit-plaintext:bounded-subscription"
+        });
         encoder.text(&peer.to_string());
         encoder.text(authority);
         encoder.text(target);
         encoder.u64(generation);
-        encoder.digest(plaintext_approval);
+        encoder.digest(approval_digest);
         let digest = ContentDigest::sha256(
             &encoder
                 .finish_checked()
@@ -185,13 +296,14 @@ impl HttpRoute {
 
     /// Admit a subscription EPR only inside the independently approved origin and
     /// service subtree. Its opaque query is part of the exact route/Digest target.
-    /// An EPR never changes the literal peer, generation or plaintext approval.
+    /// An EPR never changes the literal peer, generation, TLS posture, or approval.
     pub fn event_subscription(&self, uri: &str, service_root: &str) -> Result<Self, HttpError> {
         if !self.event_subscription || self.snapshot || uri.len() > 4096 {
             return Err(HttpError::Configuration);
         }
+        let expected_scheme = if self.tls { "https://" } else { "http://" };
         let rest = uri
-            .strip_prefix("http://")
+            .strip_prefix(expected_scheme)
             .ok_or(HttpError::Configuration)?;
         let slash = rest.find('/').ok_or(HttpError::Configuration)?;
         let (authority, target) = rest.split_at(slash);
@@ -199,6 +311,11 @@ impl HttpRoute {
             return Err(HttpError::Configuration);
         }
         self.with_target(target)
+    }
+
+    /// Whether this route requires verified pure-Rust RFC 8446 TLS 1.3 (`https://`).
+    pub const fn is_tls(&self) -> bool {
+        self.tls
     }
 
     /// Whether this route explicitly authorizes the bounded event lifecycle.
@@ -317,7 +434,7 @@ impl fmt::Debug for HttpRoute {
     }
 }
 
-fn valid_authority(value: &str, peer: SocketAddr) -> bool {
+fn valid_authority_with_default_port(value: &str, peer: SocketAddr, default_port: u16) -> bool {
     if value.is_empty() || value.len() > 512 || !value.is_ascii() {
         return false;
     }
@@ -329,7 +446,7 @@ fn valid_authority(value: &str, peer: SocketAddr) -> bool {
             return false;
         };
         let port = if tail.is_empty() {
-            80
+            default_port
         } else if let Some(port) = tail.strip_prefix(':') {
             match parse_port(port) {
                 Some(port) => port,
@@ -345,7 +462,7 @@ fn valid_authority(value: &str, peer: SocketAddr) -> bool {
                 Some(port) => (host, port),
                 None => return false,
             },
-            None => (value, 80),
+            None => (value, default_port),
         };
         if host.is_empty()
             || host.len() > 253
@@ -382,6 +499,8 @@ fn parse_port(value: &str) -> Option<u16> {
 pub enum HttpOperation {
     /// One bounded TCP connection attempt.
     Connect,
+    /// Verified pure-Rust RFC 8446 TLS 1.3 handshake (`https://`).
+    TlsHandshake,
     /// Query or configure the already connected socket.
     Configure,
     /// One bounded nonblocking request-prefix write.
@@ -498,6 +617,8 @@ pub enum HttpError {
     Allocation,
     /// Actual connected peer differs from the frozen address.
     PeerMismatch,
+    /// Verified pure-Rust RFC 8446 TLS 1.3 handshake, certificate, or SPKI pin failed.
+    TlsVerify,
     /// A nonempty write accepted no bytes.
     WriteZero,
     /// Eight consecutive interrupted syscalls, without an internal retry loop.
@@ -632,6 +753,7 @@ impl Drop for HttpResponse {
 
 trait HttpSocket: Read + Write + Send {}
 impl HttpSocket for TcpStream {}
+impl HttpSocket for Tls13Stream<TcpStream> {}
 
 /// A single capability-matched request and response, with no automatic authentication/retry.
 /// Dropping closes its sole socket; cleanup needs no renewed network authority.
@@ -641,6 +763,7 @@ pub struct HttpExchange {
     deadline_ns: u64,
     last_ns: u64,
     socket: Option<Box<dyn HttpSocket>>,
+    verified_peer_spki: Option<ContentDigest>,
     request: Vec<u8>,
     written: usize,
     pending: Option<Vec<u8>>,
@@ -657,16 +780,18 @@ impl fmt::Debug for HttpExchange {
         f.debug_struct("HttpExchange")
             .field("route", &self.route)
             .field("totals", &self.totals)
+            .field("tls_verified", &self.verified_peer_spki.is_some())
             .field("failure", &self.failure)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpExchange {
-    /// Connect once to the pinned address. Event-lifecycle requests require a
-    /// separately authorized event route; read-only routes reject them. The caller supplies Digest
-    /// authorization only for this exact origin/target and revalidates its secret
-    /// lease through the live authority at every subsequent socket boundary.
+    /// Connect once to the pinned plaintext HTTP address. Refuses TLS routes fail-closed
+    /// (no silent downgrade); call [`Self::connect_https`] for HTTPS routes.
+    /// Event-lifecycle requests require a separately authorized event route; read-only routes
+    /// reject them. The caller supplies Digest authorization only for this exact origin/target
+    /// and revalidates its secret lease through the live authority at every subsequent boundary.
     pub fn connect(
         route: HttpRoute,
         request: &SoapRequest,
@@ -677,7 +802,8 @@ impl HttpExchange {
         authority: &dyn HttpAuthority,
     ) -> Result<Self, HttpError> {
         limits.validate()?;
-        if route.snapshot
+        if route.tls
+            || route.snapshot
             || route.event_subscription != request.is_event_subscription()
             || route.event_subscription && request.message_id().is_none()
             || now_ns >= deadline_ns
@@ -688,8 +814,50 @@ impl HttpExchange {
         Self::connect_request(route, request, limits, now_ns, deadline_ns, authority)
     }
 
-    /// Fetch one already scoped snapshot. No credentials, redirects, DNS, retry,
-    /// or authentication callbacks can be supplied through this GET-only lane.
+    /// Connect once to a pinned HTTPS (`https://`) ONVIF SOAP service over verified pure-Rust
+    /// RFC 8446 TLS 1.3 (`ALPN: http/1.1`). Refuses non-TLS routes fail-closed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_https(
+        route: HttpRoute,
+        request: &SoapRequest,
+        authorization: Option<&DigestAuthorization>,
+        server_name: &str,
+        tls_trust: &TlsTrustPolicy,
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+        limits: HttpLimits,
+        now_ns: u64,
+        deadline_ns: u64,
+        authority: &dyn HttpAuthority,
+    ) -> Result<Self, HttpError> {
+        limits.validate()?;
+        if !route.tls
+            || tls_trust.digest() != route.plaintext_approval
+            || route.snapshot
+            || route.event_subscription != request.is_event_subscription()
+            || route.event_subscription && request.message_id().is_none()
+            || now_ns >= deadline_ns
+        {
+            return Err(HttpError::Configuration);
+        }
+        let request = make_request(&route, request, authorization, limits.request_bytes)?;
+        Self::connect_request_tls(
+            route,
+            request,
+            server_name,
+            tls_trust,
+            now_unix_ns,
+            entropy,
+            limits,
+            now_ns,
+            deadline_ns,
+            authority,
+        )
+    }
+
+    /// Fetch one already scoped plaintext snapshot. Refuses TLS routes fail-closed.
+    /// No credentials, redirects, DNS, retry, or authentication callbacks can be supplied
+    /// through this GET-only lane.
     pub fn connect_snapshot(
         route: HttpRoute,
         limits: HttpLimits,
@@ -698,7 +866,7 @@ impl HttpExchange {
         authority: &dyn HttpAuthority,
     ) -> Result<Self, HttpError> {
         limits.validate_profile(true)?;
-        if !route.snapshot || now_ns >= deadline_ns {
+        if route.tls || !route.snapshot || now_ns >= deadline_ns {
             return Err(HttpError::Configuration);
         }
         let request = format!(
@@ -711,6 +879,49 @@ impl HttpExchange {
         Self::connect_request(route, request, limits, now_ns, deadline_ns, authority)
     }
 
+    /// Fetch one already scoped HTTPS (`https://`) snapshot over verified pure-Rust RFC 8446
+    /// TLS 1.3 (`ALPN: http/1.1`). Refuses non-TLS routes fail-closed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_snapshot_https(
+        route: HttpRoute,
+        server_name: &str,
+        tls_trust: &TlsTrustPolicy,
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+        limits: HttpLimits,
+        now_ns: u64,
+        deadline_ns: u64,
+        authority: &dyn HttpAuthority,
+    ) -> Result<Self, HttpError> {
+        limits.validate_profile(true)?;
+        if !route.tls
+            || tls_trust.digest() != route.plaintext_approval
+            || !route.snapshot
+            || now_ns >= deadline_ns
+        {
+            return Err(HttpError::Configuration);
+        }
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: image/jpeg\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            route.target, route.authority,
+        ).into_bytes();
+        if request.len() > limits.request_bytes {
+            return Err(HttpError::Limit);
+        }
+        Self::connect_request_tls(
+            route,
+            request,
+            server_name,
+            tls_trust,
+            now_unix_ns,
+            entropy,
+            limits,
+            now_ns,
+            deadline_ns,
+            authority,
+        )
+    }
+
     fn connect_request(
         route: HttpRoute,
         request: Vec<u8>,
@@ -719,12 +930,16 @@ impl HttpExchange {
         deadline_ns: u64,
         authority: &dyn HttpAuthority,
     ) -> Result<Self, HttpError> {
+        if !route.tls || tls_trust.digest() != route.plaintext_approval {
+            return Err(HttpError::Configuration);
+        }
         let mut owner = Self {
             route,
             limits,
             deadline_ns,
             last_ns: now_ns,
             socket: None,
+            verified_peer_spki: None,
             request,
             written: 0,
             pending: None,
@@ -754,6 +969,80 @@ impl HttpExchange {
         result.map_err(|error| io_error(HttpOperation::Configure, error))?;
         owner.socket = Some(Box::new(socket));
         Ok(owner)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect_request_tls(
+        route: HttpRoute,
+        request: Vec<u8>,
+        server_name: &str,
+        tls_trust: &TlsTrustPolicy,
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+        limits: HttpLimits,
+        now_ns: u64,
+        deadline_ns: u64,
+        authority: &dyn HttpAuthority,
+    ) -> Result<Self, HttpError> {
+        if !route.tls || tls_trust.digest() != route.plaintext_approval {
+            return Err(HttpError::Configuration);
+        }
+        let mut owner = Self {
+            route,
+            limits,
+            deadline_ns,
+            last_ns: now_ns,
+            socket: None,
+            verified_peer_spki: None,
+            request,
+            written: 0,
+            pending: None,
+            eof: false,
+            decoder: framing::Decoder::new(limits),
+            totals: HttpTotals::default(),
+            failure: None,
+            interruptions: 0,
+            taken: false,
+        };
+        owner.io_admit(HttpOperation::Connect, now_ns, authority)?;
+        let timeout = Duration::from_nanos(limits.connect_timeout_ns.min(deadline_ns - now_ns));
+        let result = TcpStream::connect_timeout(&owner.route.peer, timeout);
+        owner.admit(HttpOperation::Connect, now_ns, authority)?;
+        let socket = result.map_err(|error| io_error(HttpOperation::Connect, error))?;
+        owner.io_admit(HttpOperation::Configure, now_ns, authority)?;
+        let result = socket.peer_addr();
+        owner.admit(HttpOperation::Configure, now_ns, authority)?;
+        if result.map_err(|error| io_error(HttpOperation::Configure, error))? != owner.route.peer {
+            return Err(HttpError::PeerMismatch);
+        }
+        let _ = socket.set_read_timeout(Some(timeout));
+        let _ = socket.set_write_timeout(Some(timeout));
+        owner.io_admit(HttpOperation::TlsHandshake, now_ns, authority)?;
+        let tls = Tls13Stream::connect_client_with_alpn(
+            socket,
+            server_name,
+            tls_trust,
+            now_unix_ns,
+            entropy,
+            &[b"http/1.1"],
+        );
+        owner.admit(HttpOperation::TlsHandshake, now_ns, authority)?;
+        let tls = tls.map_err(|_| HttpError::TlsVerify)?;
+        owner.verified_peer_spki = tls.verified_peer_cert().map(|c| c.leaf_spki_sha256);
+        owner.io_admit(HttpOperation::Configure, now_ns, authority)?;
+        let _ = tls.get_ref().set_read_timeout(None);
+        let _ = tls.get_ref().set_write_timeout(None);
+        let result = tls.get_ref().set_nonblocking(true);
+        owner.admit(HttpOperation::Configure, now_ns, authority)?;
+        result.map_err(|error| io_error(HttpOperation::Configure, error))?;
+        owner.socket = Some(Box::new(tls));
+        Ok(owner)
+    }
+
+    /// Returns the verified peer leaf SPKI SHA-256 digest when connected via HTTPS TLS 1.3.
+    #[must_use]
+    pub const fn verified_peer_spki(&self) -> Option<ContentDigest> {
+        self.verified_peer_spki
     }
 
     /// The immutable exact route checked at every boundary.

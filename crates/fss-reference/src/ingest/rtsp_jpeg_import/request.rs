@@ -79,6 +79,7 @@ impl JpegImportRequest {
         e.text(self.source.binding.authority());
         match self.source.binding.security() {
             TcpSecurityPolicy::OwnerApprovedPlaintext => e.text("owner_approved_plaintext"),
+            TcpSecurityPolicy::VerifiedTls13 => e.text("verified_tls13"),
         }
         e.tag(self.source.channels.0);
         e.tag(self.source.channels.1);

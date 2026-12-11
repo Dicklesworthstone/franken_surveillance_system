@@ -1676,6 +1676,52 @@ impl<S: Read + Write> Tls13Stream<S> {
     }
 }
 
+fn tls13_error_to_io(err: Tls13Error) -> io::Error {
+    match err {
+        Tls13Error::Io(io_err) => io_err,
+        Tls13Error::PeerAlert { level, description } => io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            format!("TLS 1.3 peer alert ({level}, 0x{description:02x})"),
+        ),
+        Tls13Error::Certificate(x509_err) => {
+            io::Error::new(io::ErrorKind::InvalidData, x509_err.to_string())
+        }
+        Tls13Error::BudgetExceeded(detail) => {
+            io::Error::new(io::ErrorKind::InvalidData, detail)
+        }
+        Tls13Error::EntropyFailed => {
+            io::Error::new(io::ErrorKind::Other, "TLS 1.3 entropy source failed")
+        }
+        Tls13Error::Protocol(detail) => io::Error::new(io::ErrorKind::InvalidData, detail),
+    }
+}
+
+impl<S: Read + Write> Read for Tls13Stream<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pending_write_bytes() > 0 || self.has_pending_flush() {
+            match self.flush_pending_writes() {
+                Ok(_) => {}
+                Err(Tls13Error::Io(ref err)) if is_retryable_io(err) => {}
+                Err(err) => return Err(tls13_error_to_io(err)),
+            }
+        }
+        self.try_read_application_data(buf)
+            .map_err(tls13_error_to_io)
+    }
+}
+
+impl<S: Read + Write> Write for Tls13Stream<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.try_write_application_data(buf)
+            .map_err(tls13_error_to_io)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = self.flush_pending_writes().map_err(tls13_error_to_io)?;
+        Ok(())
+    }
+}
+
 struct HandshakeReader {
     buf: Zeroizing<Vec<u8>>,
     allow_ccs: bool,

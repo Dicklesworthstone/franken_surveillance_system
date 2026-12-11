@@ -17,7 +17,7 @@
 //! - Credentials are never stored in configuration, errors, or debug output.
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use asupersync::Cx;
@@ -27,11 +27,19 @@ use fss_core::{
     ContractError, EvidenceDelta, ObjectId, Plane, RuntimeGrant, SensorCapsule, SensorId,
     SensorSourceBytesSpec, StreamId, TimestampNs,
 };
+use fss_packet::StreamKey;
 use fss_publication::SlotName;
 use fss_runtime::execution::TaskCx;
+use fss_vault::EntropySource;
 
 use crate::adapter_replay::ReplayCx;
+use crate::net::tls13::{
+    AsyncTls13Stream, Tls13ClientConfig, TlsTrustPolicy, connect_tls13_tcp,
+};
 use crate::reference_deployment::{FAMILY_SENSOR_CAPSULE, ReferenceDeployment};
+use crate::rtsp::tcp::{
+    RtspTcpLink, TcpAuthority, TcpBinding, TcpConnectFailure, TcpLimits, TcpSecurityPolicy,
+};
 
 use super::{VideoChannel, VideoCodec, camera_api, camera_http, video_still};
 
@@ -250,6 +258,8 @@ pub enum ProtectLiveError {
     InvalidJpeg,
     /// Media segment bytes were empty or invalid for the declared frame count.
     InvalidMedia,
+    /// Verified pure-Rust RFC 8446 TLS 1.3 handshake, certificate, or SPKI pin failed.
+    TlsHandshakeFailed,
     /// Canonical core contract validation failed.
     Contract(ContractError),
     /// Reference deployment publication or ledger commit failed.
@@ -267,6 +277,9 @@ impl fmt::Display for ProtectLiveError {
             Self::CameraHttp(e) => write!(f, "UniFi Protect camera HTTP error: {e}"),
             Self::InvalidJpeg => f.write_str("UniFi Protect snapshot is not valid JPEG framing"),
             Self::InvalidMedia => f.write_str("UniFi Protect media segment is invalid"),
+            Self::TlsHandshakeFailed => {
+                f.write_str("UniFi Protect pure-Rust TLS 1.3 handshake or certificate verify failed")
+            }
             Self::Contract(e) => write!(f, "UniFi Protect contract error: {e}"),
             Self::Deployment(e) => write!(f, "UniFi Protect deployment ingest error: {e}"),
         }
@@ -354,6 +367,109 @@ impl UniFiProtectLiveAdapter {
     #[must_use]
     pub const fn next_sequence(&self) -> u64 {
         self.next_sequence
+    }
+
+    /// Connects a UniFi Protect RTSPS (`rtsps://`, e.g. port `7441`) live stream over the
+    /// unified pure-Rust RFC 8446 TLS 1.3 transport ([`RtspTcpLink::connect_tls`]).
+    ///
+    /// Fails closed if this adapter's transport is not [`UniFiProtectTransport::ProtectRtsp`]
+    /// with `tls == true` (never silently downgrades to plaintext RTSP).
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_protect_rtsps_tls13(
+        &self,
+        stream_key: StreamKey,
+        tls_trust: &TlsTrustPolicy,
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+        limits: TcpLimits,
+        now_ns: u64,
+        deadline_ns: u64,
+        authority: &dyn TcpAuthority,
+    ) -> Result<RtspTcpLink, TcpConnectFailure> {
+        let UniFiProtectTransport::ProtectRtsp {
+            host,
+            port,
+            tls: true,
+            ..
+        } = &self.config.transport
+        else {
+            return Err(TcpConnectFailure {
+                reason: crate::rtsp::tcp::TcpError::Configuration,
+                connection_attempted: false,
+            });
+        };
+        let peer = SocketAddr::new(IpAddr::V4(*host), *port);
+        let authority_str = format!("{host}:{port}");
+        let binding = TcpBinding::new(
+            stream_key,
+            peer,
+            &authority_str,
+            TcpSecurityPolicy::VerifiedTls13,
+        )
+        .map_err(|reason| TcpConnectFailure {
+            reason,
+            connection_attempted: false,
+        })?;
+        let server_name = host.to_string();
+        RtspTcpLink::connect_tls(
+            binding,
+            &server_name,
+            tls_trust,
+            &[],
+            now_unix_ns,
+            entropy,
+            limits,
+            now_ns,
+            deadline_ns,
+            authority,
+        )
+    }
+
+    /// Connects a direct camera-local HTTPS (`https://<camera_ip>:<port>`) transport over
+    /// unified pure-Rust RFC 8446 TLS 1.3 (`ALPN: http/1.1`), returning an `asupersync`-native
+    /// [`AsyncTls13Stream`] ready to pass into [`camera_http::Owner`] (wrapped in
+    /// [`super::metered::MeteredIo`]).
+    ///
+    /// Checks both [`Cx`] cancellation and [`TaskCx`] `RuntimeGrant::AdapterNet` authority
+    /// before issuing the TCP connect and TLS 1.3 handshake.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_camera_https_tls13(
+        &self,
+        task: &TaskCx<'_>,
+        cx: &Cx,
+        tls_trust: &TlsTrustPolicy,
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+    ) -> Result<AsyncTls13Stream<std::net::TcpStream>, ProtectLiveError> {
+        let UniFiProtectTransport::LocalCameraHttpSnapshot {
+            camera_ip, port, ..
+        } = &self.config.transport
+        else {
+            return Err(ProtectLiveError::Configuration);
+        };
+        cx.checkpoint().map_err(|_| ProtectLiveError::Cancelled)?;
+        task.checkpoint_for(
+            RuntimeGrant::AdapterNet,
+            &self.config.resource,
+            now_unix_ns,
+            &BudgetVector::ZERO,
+        )
+        .map_err(|_| ProtectLiveError::AuthorityDenied)?;
+
+        let peer = SocketAddr::new(IpAddr::V4(*camera_ip), *port);
+        let server_name = camera_ip.to_string();
+        let config = Tls13ClientConfig {
+            server_name: &server_name,
+            trust: tls_trust,
+            alpn_protocols: &[b"http/1.1"],
+            connect_timeout: self.config.limits.operation_timeout,
+            now_unix_ns,
+            nonblocking_after_handshake: true,
+        };
+        let tls = connect_tls13_tcp(peer, &config, entropy)
+            .map_err(|_| ProtectLiveError::TlsHandshakeFailed)?;
+        cx.checkpoint().map_err(|_| ProtectLiveError::Cancelled)?;
+        Ok(AsyncTls13Stream::new(tls))
     }
 
     /// Acquires one live JPEG snapshot over an already-authenticated, admitted

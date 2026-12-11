@@ -182,6 +182,7 @@ fn exchange(script: Script, limits: HttpLimits) -> Result<HttpExchange, HttpErro
         deadline_ns: 10_000,
         last_ns: 0,
         socket: Some(Box::new(script)),
+        verified_peer_spki: None,
         request,
         written: 0,
         pending: None,

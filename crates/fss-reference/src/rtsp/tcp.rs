@@ -13,19 +13,25 @@ use std::time::Duration;
 
 use super::client::ClientRequest;
 use super::framed::{MAX_WIRE_CHUNK, WIRE_LIFETIME_NS};
+use crate::net::tls13::{Tls13Stream, TlsTrustPolicy};
+use fss_core::{ContentDigest, TimestampNs};
 use fss_packet::StreamKey;
+use fss_vault::EntropySource;
 
 #[path = "tcp/ssrc.rs"]
 mod ssrc;
 pub(super) use ssrc::SenderBinding;
 pub use ssrc::SsrcPolicy;
 
-/// Explicit opt-in to unencrypted RTSP. There is deliberately no default, TLS
-/// fallback, or implication that Digest protects media or the entire session.
+/// Explicit transport security posture for an RTSP/RTSPS route. There is deliberately
+/// no default, silent TLS-to-plaintext downgrade, or implication that Digest protects media.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TcpSecurityPolicy {
-    /// The transport owner independently approved plaintext for this exact route.
+    /// The transport owner independently approved plaintext (`rtsp://`) for this exact route.
     OwnerApprovedPlaintext,
+    /// Verified pure-Rust RFC 8446 TLS 1.3 transport (`rtsps://`, e.g. ports `7441`/`322`)
+    /// authenticated against an explicit [`TlsTrustPolicy`] (SPKI pin, custom CA, or OS roots).
+    VerifiedTls13,
 }
 
 /// Immutable owner-approved address/authority mapping. This is a requested scope,
@@ -115,6 +121,8 @@ impl fmt::Debug for TcpBinding {
 pub enum TcpOperation {
     /// One bounded connection attempt to the exact supplied socket address.
     Connect,
+    /// Pure-Rust RFC 8446 TLS 1.3 handshake and peer certificate verification (`rtsps://`).
+    TlsHandshake,
     /// Inspect/configure the owned socket, without enabling another route.
     Configure,
     /// Admit a prepared protocol request; no bytes are sent by admission.
@@ -243,6 +251,8 @@ pub enum TcpError {
     Exhausted,
     /// Peer address differs from the exact owner-approved route.
     PeerMismatch,
+    /// Pure-Rust RFC 8446 TLS 1.3 handshake, certificate, or SPKI pin verification failed.
+    TlsVerify,
     /// A socket error, with no OS path, URL, challenge or payload string.
     Io {
         /// The transport operation that surfaced the socket error.
@@ -400,6 +410,7 @@ impl<T: Read + Write + Send> SocketIo for T {}
 #[must_use]
 pub struct RtspTcpLink {
     socket: Option<Box<dyn SocketIo>>,
+    verified_peer_spki: Option<ContentDigest>,
     binding: TcpBinding,
     limits: TcpLimits,
     deadline_ns: u64,
@@ -416,16 +427,16 @@ impl fmt::Debug for RtspTcpLink {
             .field("binding", &self.binding)
             .field("totals", &self.totals)
             .field("closed", &self.socket.is_none())
+            .field("tls_verified", &self.verified_peer_spki.is_some())
             .field("read", &self.read)
             .field("request_pending", &self.request.is_some())
             .finish_non_exhaustive()
     }
 }
 impl RtspTcpLink {
-    /// Make exactly one connection attempt, then configure a nonblocking socket.
-    /// No DNS, fallback peer, automatic reconnect, TLS downgrade, or RTSP send.
-    /// connect_timeout is not preemptible by this API; live authority is rechecked
-    /// afterwards, and a denied/late socket is closed without any protocol write.
+    /// Make exactly one plaintext connection attempt, then configure a nonblocking socket.
+    /// Refuses [`TcpSecurityPolicy::VerifiedTls13`] fail-closed (no silent downgrade); call
+    /// [`Self::connect_tls`] for RTSPS routes.
     pub fn connect(
         binding: TcpBinding,
         limits: TcpLimits,
@@ -437,6 +448,9 @@ impl RtspTcpLink {
             reason,
             connection_attempted: attempted,
         };
+        if binding.security() != TcpSecurityPolicy::OwnerApprovedPlaintext {
+            return Err(fail(TcpError::Configuration, false));
+        }
         limits.validate().map_err(|e| fail(e, false))?;
         if now_ns >= deadline_ns {
             return Err(fail(TcpError::Deadline, false));
@@ -486,6 +500,7 @@ impl RtspTcpLink {
             .map_err(|e| fail(TcpError::Denied(e), true))?;
         Ok(Self {
             socket: Some(Box::new(socket)),
+            verified_peer_spki: None,
             binding,
             limits,
             deadline_ns,
@@ -496,6 +511,121 @@ impl RtspTcpLink {
             interrupted_read: 0,
             interrupted_write: 0,
         })
+    }
+
+    /// Connects an RTSPS (`rtsps://`, e.g. ports `7441`/`322`) TCP link wrapped in verified
+    /// pure-Rust RFC 8446 TLS 1.3 (`Tls13Stream`), then places the underlying socket into
+    /// nonblocking mode for staged RTSP/RTP interleaved I/O.
+    ///
+    /// Fails closed if `binding.security() != TcpSecurityPolicy::VerifiedTls13`, if the server
+    /// certificate fails WebPKI / custom CA / SPKI-pin verification at `now_unix_ns`, or if live
+    /// authority revokes/cancels at any checkpoint.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_tls(
+        binding: TcpBinding,
+        server_name: &str,
+        tls_trust: &TlsTrustPolicy,
+        alpn_protocols: &[&[u8]],
+        now_unix_ns: TimestampNs,
+        entropy: &mut dyn EntropySource,
+        limits: TcpLimits,
+        now_ns: u64,
+        deadline_ns: u64,
+        authority: &dyn TcpAuthority,
+    ) -> Result<Self, TcpConnectFailure> {
+        let fail = |reason, attempted| TcpConnectFailure {
+            reason,
+            connection_attempted: attempted,
+        };
+        if binding.security() != TcpSecurityPolicy::VerifiedTls13 {
+            return Err(fail(TcpError::Configuration, false));
+        }
+        limits.validate().map_err(|e| fail(e, false))?;
+        if now_ns >= deadline_ns {
+            return Err(fail(TcpError::Deadline, false));
+        }
+        authority
+            .checkpoint(&binding, TcpOperation::Connect, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), false))?;
+        let timeout = Duration::from_nanos(limits.connect_timeout_ns.min(deadline_ns - now_ns));
+        let socket = TcpStream::connect_timeout(&binding.peer, timeout).map_err(|e| {
+            fail(
+                TcpError::Io {
+                    operation: TcpOperation::Connect,
+                    kind: e.kind(),
+                },
+                true,
+            )
+        })?;
+        authority
+            .checkpoint(&binding, TcpOperation::Configure, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), true))?;
+        if socket.peer_addr().map_err(|e| {
+            fail(
+                TcpError::Io {
+                    operation: TcpOperation::Configure,
+                    kind: e.kind(),
+                },
+                true,
+            )
+        })? != binding.peer
+        {
+            return Err(fail(TcpError::PeerMismatch, true));
+        }
+        let _ = socket.set_read_timeout(Some(timeout));
+        let _ = socket.set_write_timeout(Some(timeout));
+        authority
+            .checkpoint(&binding, TcpOperation::TlsHandshake, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), true))?;
+        let tls = Tls13Stream::connect_client_with_alpn(
+            socket,
+            server_name,
+            tls_trust,
+            now_unix_ns,
+            entropy,
+            alpn_protocols,
+        );
+        authority
+            .checkpoint(&binding, TcpOperation::TlsHandshake, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), true))?;
+        let tls = tls.map_err(|_| fail(TcpError::TlsVerify, true))?;
+        let verified_peer_spki = tls.verified_peer_cert().map(|c| c.leaf_spki_sha256);
+        authority
+            .checkpoint(&binding, TcpOperation::Configure, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), true))?;
+        let _ = tls.get_ref().set_read_timeout(None);
+        let _ = tls.get_ref().set_write_timeout(None);
+        tls.get_ref().set_nonblocking(true).map_err(|e| {
+            fail(
+                TcpError::Io {
+                    operation: TcpOperation::Configure,
+                    kind: e.kind(),
+                },
+                true,
+            )
+        })?;
+        authority
+            .checkpoint(&binding, TcpOperation::Poll, now_ns, deadline_ns)
+            .map_err(|e| fail(TcpError::Denied(e), true))?;
+        Ok(Self {
+            socket: Some(Box::new(tls)),
+            verified_peer_spki,
+            binding,
+            limits,
+            deadline_ns,
+            last_ns: now_ns,
+            totals: TcpTotals::default(),
+            request: None,
+            read: None,
+            interrupted_read: 0,
+            interrupted_write: 0,
+        })
+    }
+
+    /// Returns the verified peer leaf SPKI SHA-256 digest when connected via [`Self::connect_tls`].
+    #[must_use]
+    pub const fn verified_peer_spki(&self) -> Option<ContentDigest> {
+        self.verified_peer_spki
     }
     /// Exact scope for the owning runtime's readiness/authorization registration.
     pub fn binding(&self) -> &TcpBinding {

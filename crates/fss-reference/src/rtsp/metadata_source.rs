@@ -1269,6 +1269,7 @@ fn encode_config(e: &mut CanonicalEncoder, config: &NativeMetadataConfig) {
     e.text(config.binding.authority());
     e.u8(match config.binding.security() {
         TcpSecurityPolicy::OwnerApprovedPlaintext => 1,
+        TcpSecurityPolicy::VerifiedTls13 => 2,
     });
     e.u8(config.payload_type);
     e.i128(config.receive_origin_ns);
@@ -1319,16 +1320,13 @@ fn decode_config(
         _ => return Err(NativeMetadataSourceError::Canonical),
     };
     let authority = text(d.text()?, 512)?;
-    if d.u8()? != 1 {
-        return Err(NativeMetadataSourceError::Configuration);
-    }
-    let binding = TcpBinding::new(
-        key,
-        peer,
-        &authority,
-        TcpSecurityPolicy::OwnerApprovedPlaintext,
-    )
-    .map_err(|_| NativeMetadataSourceError::Configuration)?;
+    let security = match d.u8()? {
+        1 => TcpSecurityPolicy::OwnerApprovedPlaintext,
+        2 => TcpSecurityPolicy::VerifiedTls13,
+        _ => return Err(NativeMetadataSourceError::Configuration),
+    };
+    let binding = TcpBinding::new(key, peer, &authority, security)
+        .map_err(|_| NativeMetadataSourceError::Configuration)?;
     Ok(NativeMetadataConfig {
         approval,
         protocol,
