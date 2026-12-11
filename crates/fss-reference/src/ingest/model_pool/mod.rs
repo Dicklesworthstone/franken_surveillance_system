@@ -49,7 +49,8 @@ pub mod worker;
 mod tests;
 
 pub use cascade::{
-    CascadePolicyConfig, FramePixelInput, MAX_POOL_STREAMS, ReferenceFramePixels, Stage1Decision,
+    CascadePolicyConfig, FramePixelInput, MAX_POOL_STREAMS, MotionSamplingPolicy,
+    ReferenceFramePixels, Stage1Decision,
     StreamActivityState, StreamFrameInput, StreamRegistration, TwoStageCascade,
 };
 pub use receipt::{

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fss_core::{
-    BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec,
-    SensorId, TimestampNs,
+    BudgetVector, CanonicalEncoder, CaptureInterval, ContentDigest, ContextAuthority,
+    OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
 use fss_fusion::ScoreCalibration;
 use fss_reference::ingest::live_corroborate::{
@@ -51,14 +51,82 @@ const DEFAULT_DETECTOR_IMPORT_WORK: u64 = 64_000_000;
 mod evidence;
 mod privacy;
 pub(crate) use evidence::{DecisionAccumulator, MAX_PERCEPTION_EVIDENCE_BYTES, PreparedPerceptionEvidence};
+pub use fss_reference::ingest::model_pool::MotionSamplingPolicy;
 pub use privacy::PerceptionPrivacyReceipt;
+
+/// Continuous-v1 runs this many decoded frames after foreground motion ceases.
+const CONTINUOUS_MOTION_HOLD_FRAMES: u32 = 2;
+
+/// Canonical child receipt binding a nonlegacy sampling recipe to its source/model/privacy batch.
+#[derive(Clone, Debug)]
+pub struct PerceptionSamplingReceipt {
+    /// Underlying C5 batch or privacy epoch identity.
+    pub base_receipt_digest: ContentDigest,
+    /// Immutable decoded-frame policy version.
+    pub policy: MotionSamplingPolicy,
+    /// Full-frame heartbeat interval in quiet decoded frames.
+    pub sentinel_interval_frames: u64,
+    /// Foreground pixel threshold outside explicit OSD regions.
+    pub min_foreground_pixels_trigger: u64,
+    /// An operator probe forces inference without advancing the live sampling state.
+    pub forced_probe: bool,
+    /// Canonical digest of this child receipt.
+    pub receipt_digest: ContentDigest,
+}
+
+impl PerceptionSamplingReceipt {
+    fn for_config(
+        config: &PerceptionConfig,
+        base_receipt_digest: ContentDigest,
+        forced_probe: bool,
+    ) -> Option<Self> {
+        if config.motion_sampling_policy == MotionSamplingPolicy::KeyframeV1 {
+            return None;
+        }
+        let mut receipt = Self {
+            base_receipt_digest,
+            policy: config.motion_sampling_policy,
+            sentinel_interval_frames: config.sentinel_interval_frames,
+            min_foreground_pixels_trigger: config.min_foreground_pixels_trigger as u64,
+            forced_probe,
+            receipt_digest: ContentDigest::sha256(&[]),
+        };
+        receipt.receipt_digest = ContentDigest::sha256(&receipt.to_bytes());
+        Some(receipt)
+    }
+
+    /// Fixed-size recipe metadata; never contains pixels, endpoints, or credentials.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.canonical.v1");
+        encoder.text("fss.daemon.perception_sampling.v1");
+        encoder.digest(self.base_receipt_digest);
+        encoder.text(self.policy.as_str());
+        encoder.u64(self.sentinel_interval_frames);
+        encoder.u64(self.min_foreground_pixels_trigger);
+        encoder.u32(CONTINUOUS_MOTION_HOLD_FRAMES);
+        encoder.bool(self.forced_probe);
+        encoder.finish()
+    }
+
+    fn verifies(&self, base: ContentDigest) -> bool {
+        self.policy == MotionSamplingPolicy::ContinuousV1
+            && self.base_receipt_digest == base
+            && self.sentinel_interval_frames > 0
+            && self.min_foreground_pixels_trigger > 0
+            && ContentDigest::sha256(&self.to_bytes()) == self.receipt_digest
+    }
+}
 
 /// Configuration for [`PerceptionEngine`].
 #[derive(Clone, Debug)]
 pub struct PerceptionConfig {
     /// Number of scoped worker threads for `WorkerPoolExecutor` (`1..=16`).
     pub worker_count: usize,
-    /// Periodic keyframe sentinel interval in quiescent keyframes.
+    /// Immutable decoded-frame sampling version; independent of camera polling/recording.
+    pub motion_sampling_policy: MotionSamplingPolicy,
+    /// Periodic sentinel interval in quiet keyframes, or decoded frames for continuous-v1.
     pub sentinel_interval_frames: u64,
     /// Minimum foreground pixel count outside OSD ignore regions to trigger Stage-2 ML.
     pub min_foreground_pixels_trigger: usize,
@@ -82,6 +150,7 @@ impl Default for PerceptionConfig {
     fn default() -> Self {
         Self {
             worker_count: 2,
+            motion_sampling_policy: MotionSamplingPolicy::KeyframeV1,
             sentinel_interval_frames: 16,
             min_foreground_pixels_trigger: 8,
             detector_package_path: None,
@@ -98,6 +167,8 @@ impl Default for PerceptionConfig {
 /// Complete deterministic output of one perception epoch tick.
 #[derive(Clone, Debug)]
 pub struct PerceptionTickOutcome {
+    /// Nonlegacy sampling recipe bound to the underlying batch/privacy receipt.
+    pub sampling_receipt: Option<PerceptionSamplingReceipt>,
     /// Exact declared profile retained with this epoch, including when privacy drift disables it.
     pub detector_calibration: Option<DetectorCalibrationProfile>,
     /// Whether the declared deployment calibration matched the complete current privacy scope.
@@ -107,7 +178,7 @@ pub struct PerceptionTickOutcome {
     /// Exact policy generations and masked model inputs for frames with a declared mask.
     /// Original source custody and the underlying C5 receipts remain unchanged.
     pub privacy_receipts: Vec<PerceptionPrivacyReceipt>,
-    /// Binds the C5 batch to privacy and declared calibration; legacy unscoped bytes are unchanged.
+    /// Binds C5 to privacy, sampling and calibration; legacy unscoped bytes are unchanged.
     pub receipt_digest: ContentDigest,
     /// Detector proposals with wholly unmasked pixel support, before cross-camera matching.
     pub visible_detection_count: u64,
@@ -158,6 +229,13 @@ impl PerceptionEngine {
     /// activity `.fmpk` package is pinned.
     pub fn new(manifest: &SiteManifest, config: PerceptionConfig) -> Result<Self, DaemonError> {
         manifest.validate()?;
+        if config.motion_sampling_policy == MotionSamplingPolicy::ContinuousV1
+            && (config.default_calibration.is_some() || !config.class_calibrations.is_empty())
+        {
+            return Err(DaemonError::InvalidConfig {
+                detail: "continuous sampling requires recipe-bound deployment calibration, not programmatic score overrides".to_owned(),
+            });
+        }
         let scalar_cx = ScalarExecCx::new();
         let pool = ResidentModelPool::default_bounded();
         let (model_key, rgb_detector_active) =
@@ -227,13 +305,14 @@ impl PerceptionEngine {
             .collect::<Vec<_>>()
             .join(",");
         Ok(format!(
-            "{{\"schema\":\"fss.daemon.detector_calibration_basis.v1\",\"manifest_basis_digest\":\"{}\",\"package_digest\":\"{}\",\"execution_profile_digest\":\"{}\",\"detector_contract_digest\":\"{}\",\"sentinel_interval_frames\":{},\"min_foreground_pixels_trigger\":{},\"cameras\":[{}],\"classes\":[{}],\"no_policy_binding_digest\":\"{}\"}}",
+            "{{\"schema\":\"fss.daemon.detector_calibration_basis.v1\",\"manifest_basis_digest\":\"{}\",\"package_digest\":\"{}\",\"execution_profile_digest\":\"{}\",\"detector_contract_digest\":\"{}\",\"sentinel_interval_frames\":{},\"min_foreground_pixels_trigger\":{},\"motion_sampling_policy\":\"{}\",\"cameras\":[{}],\"classes\":[{}],\"no_policy_binding_digest\":\"{}\"}}",
             self.calibration_manifest.calibration_basis_digest(),
             self.model_key.package_digest,
             self.model_key.execution_profile_digest,
             contract.digest(),
             self.config.sentinel_interval_frames,
             self.config.min_foreground_pixels_trigger,
+            self.config.motion_sampling_policy.as_str(),
             cameras,
             classes,
             MaskBinding::NoPolicy.digest(),
@@ -481,17 +560,26 @@ impl PerceptionEngine {
         let pressure = batch_receipt.pressure;
         let privacy_receipts: Vec<_> = privacy_receipts.into_values().collect();
         let privacy_digest = privacy::batch_digest(batch_receipt.batch_digest, &privacy_receipts)?;
+        let sampling_receipt = PerceptionSamplingReceipt::for_config(
+            &self.config,
+            privacy_digest,
+            force_stage2_probe,
+        );
+        let sampling_digest = sampling_receipt
+            .as_ref()
+            .map_or(privacy_digest, |receipt| receipt.receipt_digest);
         let detector_calibration = self.calibration_manifest.detector_calibration.clone();
         let receipt_digest = detector_calibration
             .as_ref()
-            .map_or(privacy_digest, |profile| {
+            .map_or(sampling_digest, |profile| {
                 ContentDigest::sha256(&calibrated_epoch_bytes(
-                    privacy_digest,
+                    sampling_digest,
                     profile.digest(),
                     self.calibration_active,
                 ))
             });
         Ok(Some(PerceptionTickOutcome {
+            sampling_receipt,
             detector_calibration,
             detector_calibration_active: self.calibration_active,
             batch_receipt,
@@ -557,7 +645,10 @@ impl PerceptionEngine {
         &self,
         frames: &[Arc<CameraFrame>],
     ) -> Result<ModelPoolEngine, DaemonError> {
-        let mut cascade = TwoStageCascade::new(self.model_engine.cascade().policy().clone())?;
+        let mut cascade = TwoStageCascade::new_with_sampling(
+            self.model_engine.cascade().policy().clone(),
+            self.model_engine.cascade().sampling_policy(),
+        )?;
         for registration in &self.stream_registrations {
             if frames
                 .iter()
@@ -879,7 +970,11 @@ fn build_model_engine(
     let mut cascade_policy = CascadePolicyConfig::default_for_dimensions(default_dims);
     cascade_policy.min_foreground_pixels_trigger = config.min_foreground_pixels_trigger;
     cascade_policy.sentinel_interval_frames = config.sentinel_interval_frames;
-    let mut cascade = TwoStageCascade::new(cascade_policy)?;
+    if config.motion_sampling_policy == MotionSamplingPolicy::ContinuousV1 {
+        cascade_policy.post_motion_hold_frames = CONTINUOUS_MOTION_HOLD_FRAMES;
+    }
+    let mut cascade =
+        TwoStageCascade::new_with_sampling(cascade_policy, config.motion_sampling_policy)?;
 
     let mut pool_budget = PoolBudgetConfig::default();
     for (order, cam) in manifest.cameras.iter().enumerate() {

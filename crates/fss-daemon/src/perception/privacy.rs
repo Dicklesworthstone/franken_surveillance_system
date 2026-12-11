@@ -99,7 +99,7 @@ impl PerceptionPrivacyReceipt {
 
 impl PerceptionTickOutcome {
     /// Canonical epoch proof to retain alongside events or an explicit operator probe.
-    /// No-policy epochs return None; an optional calibration wrapper is verified separately.
+    /// No-policy epochs return None; sampling/calibration wrappers are verified separately.
     pub fn privacy_receipt_bytes(&self) -> Result<Option<Vec<u8>>, DaemonError> {
         let bytes = epoch_bytes(self.batch_receipt.batch_digest, &self.privacy_receipts)?;
         let base = bytes
@@ -107,6 +107,11 @@ impl PerceptionTickOutcome {
             .map_or(self.batch_receipt.batch_digest, |bytes| {
                 ContentDigest::sha256(bytes)
             });
+        let base = match &self.sampling_receipt {
+            Some(receipt) if receipt.verifies(base) => receipt.receipt_digest,
+            Some(_) => return Err(PrivacyMaskError::InvalidRecord.into()),
+            None => base,
+        };
         let expected = match &self.detector_calibration {
             Some(profile) => ContentDigest::sha256(&calibrated_epoch_bytes(
                 base,
@@ -122,17 +127,23 @@ impl PerceptionTickOutcome {
         Ok(bytes)
     }
 
-    /// Content-addressed metadata required to resolve emitted privacy and calibration
+    /// Content-addressed metadata required to resolve emitted privacy, sampling and calibration
     /// identities: epoch/frame proofs, model/cascade lineage, and the declared profile.
     /// Sorted and deduplicated by digest. Legacy no-policy epochs retain no extra objects.
     pub fn retained_privacy_objects(&self) -> Result<Vec<(ContentDigest, Vec<u8>)>, DaemonError> {
         let epoch = self.privacy_receipt_bytes()?;
         let mut objects = BTreeMap::new();
-        let base = epoch
+        let privacy_base = epoch
             .as_ref()
             .map_or(self.batch_receipt.batch_digest, |bytes| {
                 ContentDigest::sha256(bytes)
             });
+        let base = if let Some(receipt) = &self.sampling_receipt {
+            objects.insert(receipt.receipt_digest, receipt.to_bytes());
+            receipt.receipt_digest
+        } else {
+            privacy_base
+        };
         if let Some(profile) = &self.detector_calibration {
             objects.insert(profile.digest(), profile.to_bytes());
             objects.insert(
@@ -143,7 +154,7 @@ impl PerceptionTickOutcome {
         let Some(epoch) = epoch else {
             return Ok(objects.into_iter().collect());
         };
-        objects.insert(base, epoch);
+        objects.insert(privacy_base, epoch);
         if self.batch_receipt.frames.len() > MAX_PRIVACY_FRAMES_PER_EPOCH {
             return Err(PrivacyMaskError::InvalidRecord.into());
         }

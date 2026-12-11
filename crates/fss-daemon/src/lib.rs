@@ -68,7 +68,10 @@ pub use standing_alerts::{
     StandingAlertRule, StandingDeliveryOutcome, SuppressionReason, compute_retry_delay_ns,
     dispatch_standing_alert_webhook,
 };
-pub use perception::{PerceptionConfig, PerceptionEngine, PerceptionTickOutcome};
+pub use perception::{
+    MotionSamplingPolicy, PerceptionConfig, PerceptionEngine, PerceptionSamplingReceipt,
+    PerceptionTickOutcome,
+};
 pub use regions::{DaemonRegionTree, RegionShutdownProof, SensorRegionDrainReceipt};
 pub use ring::{
     BoundedFrameRing, ConsumerLagGap, RingConsumerCursor, RingMetered, RingPushOutcome, RingStats,

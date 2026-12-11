@@ -47,6 +47,11 @@
       "minimum": 1,
       "maximum": 18446744073709551615
     },
+    "motion_sampling_policy": {
+      "type": "string",
+      "enum": ["keyframe-v1", "continuous-v1"],
+      "description": "Sampling version to bind in the measured calibration profile; the sentinel interval counts quiet decoded frames in continuous-v1."
+    },
     "no_policy_binding_digest": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"

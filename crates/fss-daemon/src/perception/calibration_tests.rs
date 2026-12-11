@@ -268,6 +268,69 @@ fn wrong_recipe_vocabulary_sampling_or_manifest_cannot_replace_active_calibratio
 }
 
 #[test]
+fn sampling_version_requires_matching_measured_profile_and_preserves_legacy_bytes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let bindings = fixture.bindings();
+    let legacy_manifest = fixture.calibrated_manifest(&bindings)?;
+    let legacy = legacy_manifest
+        .detector_calibration
+        .as_ref()
+        .ok_or("legacy profile")?;
+    let original = fixture.profile_json(&bindings, b"labelled-test-corpus")?;
+    let mut explicit_legacy = json_input::parse(&original)?;
+    set(
+        &mut explicit_legacy,
+        "motion_sampling_policy",
+        Value::Text("keyframe-v1".to_owned()),
+    )?;
+    assert_eq!(
+        DetectorCalibrationProfile::from_value(&explicit_legacy)?.to_bytes(),
+        legacy.to_bytes()
+    );
+    assert_eq!(
+        DetectorCalibrationProfile::from_bytes(&legacy.to_bytes())?,
+        *legacy
+    );
+
+    let mut config = fixture.config.clone();
+    config.motion_sampling_policy = MotionSamplingPolicy::ContinuousV1;
+    assert!(PerceptionEngine::new(&legacy_manifest, config.clone()).is_err());
+    let mut value = json_input::parse(&original)?;
+    set(
+        &mut value,
+        "motion_sampling_policy",
+        Value::Text("continuous-v1".to_owned()),
+    )?;
+    let profile = DetectorCalibrationProfile::from_value(&value)?;
+    assert_ne!(profile.digest(), legacy.digest());
+    assert_eq!(
+        DetectorCalibrationProfile::from_bytes(&profile.to_bytes())?,
+        profile
+    );
+    let mut manifest = fixture.manifest.clone();
+    manifest.detector_calibration = Some(profile);
+    assert!(PerceptionEngine::new(&manifest, fixture.config.clone()).is_err());
+    let mut engine = PerceptionEngine::new(&manifest, config.clone())?;
+    engine.synchronize_privacy(&bindings)?;
+    assert!(engine.detector_calibration_active());
+    let outcome = engine.process_frames(&batch(1)?)?.ok_or("continuous epoch")?;
+    assert!(outcome.detector_calibration_active);
+    assert!(outcome.sampling_receipt.is_some());
+    assert_eq!(outcome.retained_privacy_objects()?.len(), 3);
+    for (digest, bytes) in outcome.retained_privacy_objects()? {
+        assert_eq!(digest, ContentDigest::sha256(&bytes));
+    }
+    let mut override_config = config;
+    override_config.default_calibration = legacy.tables()?.remove("person");
+    assert!(PerceptionEngine::new(&fixture.manifest, override_config).is_err());
+    for invalid in [Value::Null, Value::Text("continuous-v2".to_owned())] {
+        set(&mut value, "motion_sampling_policy", invalid)?;
+        assert!(DetectorCalibrationProfile::from_value(&value).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn privacy_generation_drift_removes_calibration_without_stopping_inference() -> TestResult {
     let fixture = Fixture::new()?;
     let mut bindings = fixture.bindings();

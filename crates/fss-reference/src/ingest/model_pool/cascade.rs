@@ -30,6 +30,36 @@ use crate::ingest::sensor_health::{HealthFrame, HealthScreen};
 /// Hard ceiling on simultaneous streams managed by one [`TwoStageCascade`].
 pub const MAX_POOL_STREAMS: usize = 64;
 
+/// Versioned decoded-frame sampling semantics. This never changes camera polling or recording.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MotionSamplingPolicy {
+    /// Original caller-configured keyframe gate, including its historical hold behavior.
+    #[default]
+    KeyframeV1,
+    /// Inspect every decoded frame, sweep the initial frame, and infer during the motion hold.
+    ContinuousV1,
+}
+
+impl MotionSamplingPolicy {
+    /// Stable configuration and provenance spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::KeyframeV1 => "keyframe-v1",
+            Self::ContinuousV1 => "continuous-v1",
+        }
+    }
+
+    /// Parses an explicit version; unknown policies never silently fall back.
+    pub fn parse(value: &str) -> Result<Self, ModelPoolError> {
+        match value {
+            "keyframe-v1" => Ok(Self::KeyframeV1),
+            "continuous-v1" => Ok(Self::ContinuousV1),
+            _ => Err(ModelPoolError::InvalidConfig("unknown motion sampling policy")),
+        }
+    }
+}
+
 /// Per-stream motion state governing adaptive keyframe throttling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StreamActivityState {
@@ -296,17 +326,39 @@ struct StreamCascadeState {
 /// Stateful per-stream Stage-1 motion, OSD-mask, and keyframe-sentinel gate.
 pub struct TwoStageCascade {
     policy: CascadePolicyConfig,
+    sampling_policy: MotionSamplingPolicy,
     streams: BTreeMap<SensorId, StreamCascadeState>,
 }
 
 impl TwoStageCascade {
     /// Creates an empty two-stage cascade with a validated policy.
     pub fn new(policy: CascadePolicyConfig) -> Result<Self, ModelPoolError> {
+        Self::new_with_sampling(policy, MotionSamplingPolicy::KeyframeV1)
+    }
+
+    /// Selects versioned decoded-frame sampling while retaining the foreground and work bounds.
+    /// Continuous sampling counts all quiet decoded frames toward the sentinel interval and
+    /// runs exactly `post_motion_hold_frames` additional inferences after motion ceases.
+    pub fn new_with_sampling(
+        mut policy: CascadePolicyConfig,
+        sampling_policy: MotionSamplingPolicy,
+    ) -> Result<Self, ModelPoolError> {
+        if sampling_policy == MotionSamplingPolicy::ContinuousV1 {
+            policy.quiescent_keyframe_only = false;
+            policy.sentinel_on_first_keyframe = true;
+        }
         policy.validate()?;
         Ok(Self {
             policy,
+            sampling_policy,
             streams: BTreeMap::new(),
         })
+    }
+
+    /// Immutable version of the active sampling semantics.
+    #[must_use]
+    pub const fn sampling_policy(&self) -> MotionSamplingPolicy {
+        self.sampling_policy
     }
 
     /// Returns the immutable cascade policy.
@@ -486,7 +538,10 @@ impl TwoStageCascade {
             state.activity_state = StreamActivityState::Quiescent;
             state.hold_remaining = 0;
             state.quiescent_ticks_since_sentinel = 0;
-            if self.policy.sentinel_on_first_keyframe && frame.is_keyframe {
+            if self.policy.sentinel_on_first_keyframe
+                && (frame.is_keyframe
+                    || self.sampling_policy == MotionSamplingPolicy::ContinuousV1)
+            {
                 (StageDecision::SentinelSweep, None)
             } else {
                 let reason = if frame.is_keyframe {
@@ -499,6 +554,18 @@ impl TwoStageCascade {
         } else if motion_detected {
             state.activity_state = StreamActivityState::Active;
             state.hold_remaining = self.policy.post_motion_hold_frames;
+            state.quiescent_ticks_since_sentinel = 0;
+            (StageDecision::MotionTriggered, None)
+        } else if self.sampling_policy == MotionSamplingPolicy::ContinuousV1
+            && state.activity_state == StreamActivityState::Active
+            && state.hold_remaining > 0
+        {
+            // A motion-triggered hold must actually reach the model. Merely retaining Active
+            // while emitting QuiescentSkipped loses detector/tracker continuity on pauses.
+            state.hold_remaining -= 1;
+            if state.hold_remaining == 0 {
+                state.activity_state = StreamActivityState::Quiescent;
+            }
             state.quiescent_ticks_since_sentinel = 0;
             (StageDecision::MotionTriggered, None)
         } else {

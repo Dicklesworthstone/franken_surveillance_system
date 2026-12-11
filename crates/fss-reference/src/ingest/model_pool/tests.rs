@@ -850,3 +850,161 @@ fn sensor_health_screen_optional_integration_records_findings() -> TestResult {
     assert!(!batch.effects_authorized);
     Ok(())
 }
+
+#[test]
+fn continuous_sampling_infers_between_keyframes_and_during_hold_with_honest_gaps() -> TestResult {
+    let cx = ScalarExecCx::new();
+    let pool = ResidentModelPool::default_bounded();
+    let model = pool.load_or_get_activity_committed(KernelBackend::OptimizedCpuV1, &cx)?;
+    let cam = sensor("sensor:continuous")?;
+    let dims = [32, 32];
+    let clock = ImageRect::new(0, 0, 8, 6)?;
+    let motion = ImageRect::new(16, 16, 6, 6)?;
+    let mut frames = Vec::new();
+    for seq in 0..=7 {
+        let mut pixels = vec![40; 32 * 32];
+        draw_rect_luma(
+            &mut pixels,
+            dims,
+            clock,
+            if seq % 2 == 0 { 230 } else { 15 },
+        );
+        if seq == 1 {
+            draw_rect_luma(&mut pixels, dims, motion, 220);
+        }
+        frames.push(make_luma_frame(&cam, seq, dims, false, pixels)?);
+    }
+    let run = |burst_cap| -> TestResult<_> {
+        let mut policy = CascadePolicyConfig::default_for_dimensions(dims);
+        policy.sentinel_interval_frames = 3;
+        policy.post_motion_hold_frames = 2;
+        let mut cascade =
+            TwoStageCascade::new_with_sampling(policy, MotionSamplingPolicy::ContinuousV1)?;
+        cascade.register_stream(StreamRegistration {
+            sensor_id: cam.clone(),
+            stream_order: 0,
+            priority: CameraPriorityTier::Standard,
+            dimensions: dims,
+            ignore_regions: vec![clock],
+        })?;
+        let mut budget = PoolBudgetConfig::default();
+        budget.default_camera_quota.max_burst_frames_per_epoch = burst_cap;
+        let mut engine = ModelPoolEngine::new(
+            cascade,
+            FairShareScheduler::new(budget)?,
+            WorkerPoolExecutor::new(WorkerPoolConfig::with_workers(2)?)?,
+        );
+        Ok(engine
+            .process_epoch(&pool, model.key(), 1, &frames, None, &cx)?
+            .0)
+    };
+    let batch = run(8)?;
+    assert_eq!(
+        batch
+            .frames
+            .iter()
+            .map(|frame| frame.stage_decision)
+            .collect::<Vec<_>>(),
+        vec![
+            StageDecision::SentinelSweep,
+            StageDecision::MotionTriggered,
+            StageDecision::MotionTriggered,
+            StageDecision::MotionTriggered,
+            StageDecision::QuiescentSkipped,
+            StageDecision::QuiescentSkipped,
+            StageDecision::SentinelSweep,
+            StageDecision::QuiescentSkipped,
+        ]
+    );
+    assert_eq!(batch.frames_inferred, 5);
+    for index in [2, 3] {
+        assert_eq!(batch.frames[index].stage1.foreground_pixels, 0);
+        assert!(
+            batch.frames[index].inference_output_digest.is_some(),
+            "hold must run the model"
+        );
+    }
+    assert_eq!(batch.unsampled_gaps.len(), 3);
+    assert!(
+        batch
+            .unsampled_gaps
+            .records
+            .iter()
+            .all(|gap| !gap.absence_certifiable)
+    );
+
+    let throttled = run(2)?;
+    assert_eq!(throttled.frames_inferred, 2);
+    assert_eq!(
+        throttled.frames[2].stage_decision,
+        StageDecision::BudgetDeclined
+    );
+    assert_eq!(
+        throttled.frames[3].stage_decision,
+        StageDecision::BudgetDeclined
+    );
+    assert!(
+        throttled
+            .unsampled_gaps
+            .records
+            .iter()
+            .all(|gap| !gap.absence_certifiable)
+    );
+    cx.request_cancellation();
+    assert!(
+        run(8).is_err(),
+        "continuous sampling cannot bypass cancellation"
+    );
+    assert!(cx.is_drain_completed());
+    Ok(())
+}
+
+#[test]
+fn continuous_hold_restarts_on_motion_and_source_reset_without_changing_legacy() -> TestResult {
+    let cam = sensor("sensor:continuous-reset")?;
+    let dims = [16, 16];
+    let mut policy = CascadePolicyConfig::default_for_dimensions(dims);
+    policy.sentinel_interval_frames = 16;
+    policy.post_motion_hold_frames = 2;
+    let registration = StreamRegistration {
+        sensor_id: cam.clone(),
+        stream_order: 0,
+        priority: CameraPriorityTier::Standard,
+        dimensions: dims,
+        ignore_regions: Vec::new(),
+    };
+    let mut continuous =
+        TwoStageCascade::new_with_sampling(policy.clone(), MotionSamplingPolicy::ContinuousV1)?;
+    let mut legacy = TwoStageCascade::new(policy)?;
+    continuous.register_stream(registration.clone())?;
+    legacy.register_stream(registration.clone())?;
+    for seq in 0..=6 {
+        let mut pixels = vec![40; 16 * 16];
+        if seq == 1 || seq == 3 {
+            draw_rect_luma(&mut pixels, dims, ImageRect::new(8, 8, 4, 4)?, 220);
+        }
+        let frame = make_luma_frame(&cam, seq, dims, seq == 0, pixels)?;
+        let actual = continuous.evaluate_stage1(&frame, None)?;
+        let expected = match seq {
+            0 => StageDecision::SentinelSweep,
+            1..=5 => StageDecision::MotionTriggered,
+            _ => StageDecision::QuiescentSkipped,
+        };
+        assert_eq!(actual.stage_decision, expected, "sequence {seq}");
+        assert_eq!(
+            legacy.evaluate_stage1(&frame, None)?.stage_decision,
+            StageDecision::QuiescentSkipped
+        );
+    }
+    continuous.register_stream(registration)?;
+    let reset = make_luma_frame(&cam, 7, dims, false, vec![40; 16 * 16])?;
+    assert_eq!(
+        continuous.evaluate_stage1(&reset, None)?.stage_decision,
+        StageDecision::SentinelSweep
+    );
+    assert_eq!(
+        continuous.stream_activity_state(&cam)?,
+        StreamActivityState::Quiescent
+    );
+    Ok(())
+}

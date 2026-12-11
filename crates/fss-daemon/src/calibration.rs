@@ -3,7 +3,7 @@
 //! Counts and corpus identity are declarations, not field-qualification claims. All numeric
 //! intervals are reconstructed by the existing fusion reference; JSON supplies no likelihoods.
 
-use crate::perception::PerceptionConfig;
+use crate::perception::{MotionSamplingPolicy, PerceptionConfig};
 use crate::{DaemonError, SiteManifest};
 use fss_core::json_input::Value;
 use fss_core::{
@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const DETECTOR_CALIBRATION_SCHEMA: &str = "fss.daemon.detector_calibration.v1";
 /// Canonical identity of deployment, model recipe, privacy, corpus and measured counts.
 pub const DETECTOR_CALIBRATION_DOMAIN: &str = "fss.daemon.detector_calibration.v1";
+/// Nonlegacy sampling extension; historical keyframe profile bytes keep their original domain.
+pub const DETECTOR_CALIBRATION_SAMPLING_DOMAIN: &str = "fss.daemon.detector_calibration.v2";
 /// Epoch binding of the inference/privacy receipt and calibration applicability.
 pub const CALIBRATED_PERCEPTION_DOMAIN: &str = "fss.daemon.calibrated_perception.v1";
 const MAX_CLASSES: usize = 256;
@@ -48,6 +50,7 @@ pub struct DetectorCalibrationProfile {
     corpus_digest: ContentDigest,
     sentinel_interval_frames: u64,
     min_foreground_pixels_trigger: u64,
+    motion_sampling_policy: MotionSamplingPolicy,
     masks: BTreeMap<SensorId, PrivacyScope>,
     classes: BTreeMap<u32, ClassCounts>,
 }
@@ -67,6 +70,7 @@ impl DetectorCalibrationProfile {
                 "corpus_digest",
                 "sentinel_interval_frames",
                 "min_foreground_pixels_trigger",
+                "motion_sampling_policy",
                 "masks",
                 "classes",
             ],
@@ -183,6 +187,12 @@ impl DetectorCalibrationProfile {
         if sentinel_interval_frames == 0 || min_foreground_pixels_trigger == 0 {
             return Err(invalid("calibration sampling bounds must be positive"));
         }
+        let motion_sampling_policy = match root.get("motion_sampling_policy") {
+            None => MotionSamplingPolicy::KeyframeV1,
+            Some(Value::Text(value)) => MotionSamplingPolicy::parse(value)
+                .map_err(|_| invalid("unknown calibration motion sampling policy"))?,
+            Some(_) => return Err(invalid("calibration motion sampling policy must be text")),
+        };
         Ok(Self {
             manifest_basis_digest: digest(root, "manifest_basis_digest")?,
             package_digest: digest(root, "package_digest")?,
@@ -191,6 +201,7 @@ impl DetectorCalibrationProfile {
             corpus_digest: digest(root, "corpus_digest")?,
             sentinel_interval_frames,
             min_foreground_pixels_trigger,
+            motion_sampling_policy,
             masks,
             classes,
         })
@@ -201,7 +212,10 @@ impl DetectorCalibrationProfile {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut e = CanonicalEncoder::new();
         e.text("fss.canonical.v1");
-        e.text(DETECTOR_CALIBRATION_DOMAIN);
+        e.text(match self.motion_sampling_policy {
+            MotionSamplingPolicy::KeyframeV1 => DETECTOR_CALIBRATION_DOMAIN,
+            MotionSamplingPolicy::ContinuousV1 => DETECTOR_CALIBRATION_SAMPLING_DOMAIN,
+        });
         for digest in [
             self.manifest_basis_digest,
             self.package_digest,
@@ -213,6 +227,9 @@ impl DetectorCalibrationProfile {
         }
         e.u64(self.sentinel_interval_frames);
         e.u64(self.min_foreground_pixels_trigger);
+        if self.motion_sampling_policy != MotionSamplingPolicy::KeyframeV1 {
+            e.text(self.motion_sampling_policy.as_str());
+        }
         e.u64(self.masks.len() as u64);
         for (sensor, mask) in &self.masks {
             e.text(sensor.as_str());
@@ -251,9 +268,14 @@ impl DetectorCalibrationProfile {
             ));
         }
         let mut d = CanonicalDecoder::new(bytes);
-        if d.text()? != "fss.canonical.v1" || d.text()? != DETECTOR_CALIBRATION_DOMAIN {
+        if d.text()? != "fss.canonical.v1" {
             return Err(invalid("invalid retained calibration profile domain"));
         }
+        let sampling_extension = match d.text()? {
+            DETECTOR_CALIBRATION_DOMAIN => false,
+            DETECTOR_CALIBRATION_SAMPLING_DOMAIN => true,
+            _ => return Err(invalid("invalid retained calibration profile domain")),
+        };
         let mut root = BTreeMap::from([(
             "schema".to_owned(),
             Value::Text(DETECTOR_CALIBRATION_SCHEMA.to_owned()),
@@ -269,6 +291,12 @@ impl DetectorCalibrationProfile {
         }
         for key in ["sentinel_interval_frames", "min_foreground_pixels_trigger"] {
             root.insert(key.to_owned(), Value::Number(d.u64()?.to_string()));
+        }
+        if sampling_extension {
+            root.insert(
+                "motion_sampling_policy".to_owned(),
+                Value::Text(d.text()?.to_owned()),
+            );
         }
         let mask_count = d.u64()?;
         if mask_count == 0 || mask_count > MAX_SENSOR_REGIONS as u64 {
@@ -366,6 +394,7 @@ impl DetectorCalibrationProfile {
         }
         if config.sentinel_interval_frames != self.sentinel_interval_frames
             || config.min_foreground_pixels_trigger as u64 != self.min_foreground_pixels_trigger
+            || config.motion_sampling_policy != self.motion_sampling_policy
             || resident.key().package_digest != self.package_digest
             || resident.key().execution_profile_digest != self.execution_profile_digest
         {

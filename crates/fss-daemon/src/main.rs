@@ -219,6 +219,7 @@ fn strip_inline_value(arg: &str) -> &str {
 
 fn calibration_basis_cmd(args: &[String]) -> ExitCode {
     let mut path = None;
+    let mut perception_config = fss_daemon::PerceptionConfig::default();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -232,6 +233,20 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
                     );
                 };
                 path = Some(PathBuf::from(value));
+            }
+            "--motion-sampling" | "--sentinel-frames" => {
+                let flag = args[index].as_str();
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return fail_json(
+                        true,
+                        "ERR-DAEMON-MANIFEST-INVALID-001",
+                        "missing sampling option value",
+                    );
+                };
+                if let Err(message) = set_perception_option(&mut perception_config, flag, value) {
+                    return fail_json(true, "ERR-DAEMON-MANIFEST-INVALID-001", message);
+                }
             }
             "--json" => {}
             _ => {
@@ -251,8 +266,11 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
             "--manifest is required",
         );
     };
-    let result = SiteManifest::from_file(&path).and_then(|manifest| {
-        fss_daemon::PerceptionEngine::new(&manifest, fss_daemon::PerceptionConfig::default())?
+    let result = SiteManifest::from_file(&path).and_then(|mut manifest| {
+        // Inspect the requested recipe even when an existing profile binds another sampling
+        // version. This command never activates calibration or starts acquisition.
+        manifest.detector_calibration = None;
+        fss_daemon::PerceptionEngine::new(&manifest, perception_config)?
             .detector_calibration_basis_json()
     });
     match result {
@@ -272,6 +290,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
     let mut once_ticks: Option<u64> = None;
     let mut tick_ms: u64 = 50;
     let mut sensor_health_policy = None;
+    let mut perception_config = fss_daemon::PerceptionConfig::default();
     let mut json = false;
 
     let mut idx = 0_usize;
@@ -349,6 +368,20 @@ fn run_cmd(args: &[String]) -> ExitCode {
                     Err(error) => return fail_json(json, error.error_id(), &error.to_string()),
                 };
             }
+            "--motion-sampling" | "--sentinel-frames" => {
+                let flag = args[idx].as_str();
+                idx += 1;
+                let Some(value) = args.get(idx) else {
+                    return fail_json(
+                        json,
+                        "ERR-DAEMON-MANIFEST-INVALID-001",
+                        "missing sampling option value",
+                    );
+                };
+                if let Err(message) = set_perception_option(&mut perception_config, flag, value) {
+                    return fail_json(json, "ERR-DAEMON-MANIFEST-INVALID-001", message);
+                }
+            }
             "--tick-ms" => {
                 idx += 1;
                 let Some(val) = args.get(idx).and_then(|s| s.parse::<u64>().ok()) else {
@@ -393,6 +426,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
     cfg.vault_dir = vault_dir.clone();
     cfg.vault_passphrase_file = vault_passphrase_file.clone();
     cfg.sensor_health_policy = sensor_health_policy;
+    cfg.perception_config = perception_config;
     let supervisor = match DaemonSupervisor::start(cfg) {
         Ok(s) => s,
         Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
@@ -420,6 +454,28 @@ fn run_cmd(args: &[String]) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+fn set_perception_option(
+    config: &mut fss_daemon::PerceptionConfig,
+    flag: &str,
+    value: &str,
+) -> Result<(), &'static str> {
+    match flag {
+        "--motion-sampling" => {
+            config.motion_sampling_policy = fss_daemon::MotionSamplingPolicy::parse(value)
+                .map_err(|_| "motion sampling must be keyframe-v1 or continuous-v1")?;
+        }
+        "--sentinel-frames" => {
+            config.sentinel_interval_frames = value
+                .parse::<u64>()
+                .ok()
+                .filter(|frames| (1..=1_000_000).contains(frames))
+                .ok_or("sentinel frames must be an integer in 1..=1000000")?;
+        }
+        _ => return Err("unknown sampling option"),
+    }
+    Ok(())
 }
 
 fn status_cmd(args: &[String]) -> ExitCode {
@@ -684,7 +740,37 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--vault-dir <dir> --passphrase-file <0600-file>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--vault-dir <dir> --passphrase-file <0600-file>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon version\n  fss-daemon help"
+}
+
+#[cfg(test)]
+mod sampling_cli_tests {
+    use super::*;
+
+    #[test]
+    fn sampling_options_select_exact_recipe_and_refuse_invalid_values() {
+        let mut config = fss_daemon::PerceptionConfig::default();
+        assert_eq!(
+            config.motion_sampling_policy,
+            fss_daemon::MotionSamplingPolicy::KeyframeV1
+        );
+        assert!(set_perception_option(&mut config, "--motion-sampling", "continuous-v1").is_ok());
+        assert_eq!(
+            config.motion_sampling_policy,
+            fss_daemon::MotionSamplingPolicy::ContinuousV1
+        );
+        assert!(set_perception_option(&mut config, "--sentinel-frames", "4").is_ok());
+        assert_eq!(config.sentinel_interval_frames, 4);
+        for value in ["", "0", "-1", "1000001", "18446744073709551616"] {
+            assert!(set_perception_option(&mut config, "--sentinel-frames", value).is_err());
+            assert_eq!(config.sentinel_interval_frames, 4);
+        }
+        assert!(set_perception_option(&mut config, "--motion-sampling", "continuous-v2").is_err());
+        assert_eq!(
+            config.motion_sampling_policy,
+            fss_daemon::MotionSamplingPolicy::ContinuousV1
+        );
+    }
 }
 
 #[cfg(test)]

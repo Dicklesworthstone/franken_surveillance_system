@@ -433,6 +433,150 @@ fn canonical_long_stream_ids_reach_the_live_observation_window() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn continuous_live_sampling_retains_recipe_and_probe_does_not_consume_motion_hold() -> TestResult {
+    let manifest = manifest()?;
+    let config = PerceptionConfig {
+        motion_sampling_policy: MotionSamplingPolicy::ContinuousV1,
+        sentinel_interval_frames: 3,
+        ..PerceptionConfig::default()
+    };
+    let mut engine = PerceptionEngine::new(&manifest, config)?;
+    engine.synchronize_privacy(
+        &manifest
+            .cameras
+            .iter()
+            .map(|cam| (cam.sensor_id.clone(), MaskBinding::NoPolicy))
+            .collect(),
+    )?;
+    for sequence in 1..=8 {
+        let mut source = frame("sensor:a", sequence)?;
+        source.is_keyframe = false;
+        if sequence == 2 {
+            let FramePixelInput::Luma { pixels } = &mut source.pixels else {
+                return Err("luma fixture".into());
+            };
+            for row in 12..20 {
+                pixels[row * 32 + 12..row * 32 + 20].fill(220);
+            }
+        }
+        let source = Arc::new(source);
+        let outcome = engine
+            .process_frames(&[Arc::clone(&source)])?
+            .ok_or("live epoch")?;
+        let expected = match sequence {
+            1 | 7 => StageDecision::SentinelSweep,
+            2..=4 => StageDecision::MotionTriggered,
+            _ => StageDecision::QuiescentSkipped,
+        };
+        assert_eq!(
+            outcome.batch_receipt.frames[0].stage_decision, expected,
+            "sequence {sequence}"
+        );
+        let sampling = outcome.sampling_receipt.as_ref().ok_or("sampling recipe")?;
+        assert_eq!(sampling.policy, MotionSamplingPolicy::ContinuousV1);
+        assert_eq!(
+            sampling.base_receipt_digest,
+            outcome.batch_receipt.batch_digest
+        );
+        assert!(!sampling.forced_probe);
+        assert!(outcome.privacy_receipt_bytes()?.is_none());
+        let retained = outcome.retained_privacy_objects()?;
+        assert_eq!(retained, vec![(outcome.receipt_digest, sampling.to_bytes())]);
+        let mut tampered = outcome.clone();
+        tampered
+            .sampling_receipt
+            .as_mut()
+            .ok_or("sampling recipe")?
+            .sentinel_interval_frames += 1;
+        assert!(tampered.retained_privacy_objects().is_err());
+        if sequence == 3 {
+            let probe = engine.probe_frames(&[source])?.ok_or("probe epoch")?;
+            assert!(
+                probe
+                    .sampling_receipt
+                    .as_ref()
+                    .ok_or("probe sampling recipe")?
+                    .forced_probe
+            );
+            assert!(probe.batch_receipt.frames[0].stage_decision.ran_ml_inference());
+            assert!(probe.decisions.is_empty());
+            probe.retained_privacy_objects()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn continuous_sampling_masks_private_motion_before_gate_and_retains_the_full_receipt_chain()
+-> TestResult {
+    use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, RetainedMaskPolicy};
+    let manifest = manifest()?;
+    let mut engine = PerceptionEngine::new(
+        &manifest,
+        PerceptionConfig {
+            motion_sampling_policy: MotionSamplingPolicy::ContinuousV1,
+            ..PerceptionConfig::default()
+        },
+    )?;
+    let sensor = SensorId::parse("sensor:a")?;
+    let policy = PrivacyMaskPolicy::new(sensor.clone(), [32, 32], &[[0, 0, 16, 32]])?;
+    let mut bindings = manifest
+        .cameras
+        .iter()
+        .map(|cam| (cam.sensor_id.clone(), MaskBinding::NoPolicy))
+        .collect::<BTreeMap<_, _>>();
+    bindings.insert(
+        sensor,
+        MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+            digest: policy.digest(),
+            policy,
+            generation: 1,
+        })),
+    );
+    engine.synchronize_privacy(&bindings)?;
+    for sequence in 1..=2 {
+        let mut source = frame("sensor:a", sequence)?;
+        source.is_keyframe = false;
+        if sequence == 2 {
+            let FramePixelInput::Luma { pixels } = &mut source.pixels else {
+                return Err("luma fixture".into());
+            };
+            for row in 0..32 {
+                pixels[row * 32..row * 32 + 16].fill(240);
+            }
+        }
+        let original = source.pixels.as_bytes().to_vec();
+        let source = Arc::new(source);
+        let outcome = engine
+            .process_frames(&[Arc::clone(&source)])?
+            .ok_or("masked epoch")?;
+        assert_eq!(source.pixels.as_bytes(), original);
+        assert_eq!(outcome.batch_receipt.frames[0].stage1.foreground_pixels, 0);
+        if sequence == 2 {
+            assert_eq!(
+                outcome.batch_receipt.frames[0].stage_decision,
+                StageDecision::QuiescentSkipped
+            );
+        }
+        let privacy = outcome.privacy_receipt_bytes()?.ok_or("privacy epoch")?;
+        assert_eq!(
+            outcome
+                .sampling_receipt
+                .as_ref()
+                .ok_or("sampling recipe")?
+                .base_receipt_digest,
+            ContentDigest::sha256(&privacy)
+        );
+        let objects = outcome.retained_privacy_objects()?;
+        assert_eq!(objects.len(), 5);
+        for (digest, bytes) in objects {
+            assert_eq!(digest, ContentDigest::sha256(&bytes));
+        }
+    }
+    Ok(())
+}
+
 #[path = "privacy_tests.rs"]
 mod privacy_tests;
 

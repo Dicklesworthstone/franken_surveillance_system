@@ -27,9 +27,9 @@ pub const BATCH_RECEIPT_DOMAIN: &str = "fss.model_pool.batch_receipt.v1";
 /// Outcome of the two-stage motion/sentinel cascade and budget scheduler for one frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum StageDecision {
-    /// Stage-1 OSD-masked foreground motion triggered immediate Stage-2 ML inference.
+    /// Stage-1 OSD-masked motion or its versioned post-motion hold triggered Stage-2 ML.
     MotionTriggered = 0,
-    /// Periodic keyframe sentinel triggered Stage-2 ML inference on a quiescent stream.
+    /// An initial or periodic sentinel triggered Stage-2 ML inference on a quiescent stream.
     SentinelSweep = 1,
     /// Stage-1 determined the frame was quiescent and not due for a sentinel sweep.
     QuiescentSkipped = 2,
