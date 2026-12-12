@@ -1,0 +1,752 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-12",
+  "mission": "Determine how far the committed system and the shared work in progress deliver the owner-authorized appliance, then identify independently testable work.",
+  "objective": "Reproduce the first failure and identify the next proof for every canonical GOAL and NS using explicit evidence boundaries.",
+  "source_anchor": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "base_commit": "bfe9e2ee6a98955aa72098f79019d0b6f60b2cb9",
+    "source_tree": "git-tree:ed8077293ed0ef448f6ea2da713b91c976794178",
+    "observed_remote_heads": {
+      "main": "bfe9e2ee6a98955aa72098f79019d0b6f60b2cb9",
+      "master": "bfe9e2ee6a98955aa72098f79019d0b6f60b2cb9"
+    },
+    "release_listing": "gh release list returned no releases at sampling",
+    "report": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+    "report_sha256": "sha256:659da054c1e406eb0951f7b7cd831f0aed66e9df64375b89b250198e204469e9",
+    "prior_handoff": "docs/SESSION_HANDOFF_2026-12-10_LIVE_GAPS.json",
+    "plan_sha256": "sha256:7ce31d5f121ea7b7ce5ffd884cb3b8c6ffd75a4307d8bc47c91bec19b8e95183",
+    "stable_resolution": "sha256:555295572905d81c19c04f7a7c0f3cd65c6410f383f9c0550d4b0d92e7d02694",
+    "document_census": {
+      "markdown_files": 748,
+      "lines": 176095,
+      "method": "Machine census, followed by selective secondary review. Full AGENTS, README and comprehensive plan were read."
+    }
+  },
+  "authority": {
+    "scope": "Engineering assessment, issue graph and documentation on main",
+    "effect_authority": false,
+    "physical_device_actions": false,
+    "owner_grants_inferred": false,
+    "scope_of_media": "Built-in test fixtures and local loopback only",
+    "runtime_policy_changes": false,
+    "release_authority": "local_dsr",
+    "release_qualification": "unqualified"
+  },
+  "situation": {
+    "knowledge": "Observed build failures and diagnostic tests. Field quality, device behavior and release readiness remain unproved.",
+    "provenance": "local source review and isolated archive tests",
+    "lab_session_only": {
+      "contract_basis": {
+        "schema": "fss.agent_contract_basis.v1",
+        "semanticProtocol": "fss/1",
+        "schemaCatalogDigest": "sha256:a82134f79c3922ebdd2ee7f0ab2a10528f6289c19000cb64f67385d7ebc6a577",
+        "ontologyGenerationId": "ontology:reference:v1",
+        "operationRegistryDigest": "sha256:9bbec4e6845ea702f676cd22472e5fb0d35ca3b3d97f66cbfccb452182413da8",
+        "viewRegistryDigest": "sha256:a757a7698a79e1c72fb71d6aefa80df264a1896e8ac7f0ad455c411b2f3f5704",
+        "capabilityRegistryDigest": "sha256:911d4859853e9e5a03334a870247c03d892335bd090063b0a7943f9da2892f4e",
+        "errorRegistryDigest": "sha256:94b31547a77d2b1b598acca17e320d7100633f46d4a7a89caee3c230fe204b63",
+        "costRegistryDigest": "sha256:c86017d6a6674322613e8b88eb6c3ba994df2c9d071cb8b7045ea31c0f37bc3b",
+        "producerReleaseId": "fss:release:v1",
+        "acceptedNightly": null
+      },
+      "opening_anchor": {
+        "schema": "fss.evidence_anchor.v1",
+        "deploymentId": "site:reality",
+        "observationEpoch": 0,
+        "capsuleSequence": 0,
+        "authorityRoot": "sha256:828a02841b5e42152e39dc7fe238e993d73adc0941527002a6833ba305339b40",
+        "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+        "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+        "schemaEpoch": 1,
+        "policyEpoch": 1,
+        "adapterEpoch": 0,
+        "modelGeneration": null,
+        "calibrationGeneration": null,
+        "graphGeneration": null,
+        "searchGeneration": null
+      },
+      "session": "session:19d5648aacd6c2b2d59cec4de266336d",
+      "mission": "mission:a4f0932bc6a58714e573e02358fe541c",
+      "frame": "frame:68c82babfec8811a1e6a34ad75d1b8de",
+      "world_envelope": "sha256:f428c08afcf480347a1b64cb6188d29fc104acd84fee8147ce32e0ebd59a6c75",
+      "compression": {
+        "actualBytes": 2539,
+        "actualTokens": 283,
+        "targetTokens": 300,
+        "criticalPreservation": {
+          "knownCriticalItems": 4,
+          "omittedCriticalItems": 0,
+          "omittedInvalidations": 0,
+          "omittedContradictions": 0
+        },
+        "stopReason": "target_budget"
+      },
+      "daemon_shutdown": {
+        "ticks_executed": 2,
+        "verified_batches": 3,
+        "corroborated_events": 0,
+        "coverage_gaps": 1,
+        "active_tasks": 0,
+        "leaked_obligations": 0,
+        "history_root": "sha256:29cd88323ae4e35a571c40a08d858b7acc87cfb2fd65aa44886d86f0317d9254",
+        "state_root": "sha256:3017ea04cad4833a38794a237d821c132f667f7cde2cafc68055101e0fab6a43",
+        "receipt_digest": "sha256:e4b7d775af15dedbac41858d22b8be56bd098f25ae19b485719dbe972ece01e0"
+      },
+      "query_after_shutdown": {
+        "outcome": "ok",
+        "epistemicState": "unknown",
+        "warnings": [
+          "Metadata-only query; no certified physical absence or effect authority."
+        ]
+      },
+      "handoff_root": "sha256:3d94f1d53049a9af692f3c4cd53e131849014e3b67b521608c3e7f47795c70f6",
+      "resumed_session": "session:19d5648aacd6c2b2d59cec4de266336d",
+      "resume_outcome": "ok",
+      "continuation": "Disposable synthetic session. Do not use as authority or resume it on a different site."
+    }
+  },
+  "replay": {
+    "toolchain": "nightly-2026-12-07",
+    "rustc_commit": "d25cb07212941b71917f49611ea55e2472ac2f40",
+    "platform": "x86_64-unknown-linux-gnu",
+    "cargo_lock": "sha256:d26f9c42351721c7d5e4e63b0f6f5dc2393d0c37c86e0823916ed384f38446d5",
+    "sibling_closure": "sha256:e0da3629fc401c5713b0868c9fd31eb407f84ee2bf83601a2fdb0ecc96cee76d",
+    "environment": [
+      "CARGO_INCREMENTAL=0",
+      "CARGO_PROFILE_DEV_DEBUG=0",
+      "CARGO_NET_OFFLINE=true",
+      "CARGO_BUILD_JOBS=6",
+      "RUSTUP_AUTO_INSTALL=0",
+      "RCH_SHIM_LOCAL_IDE=1"
+    ],
+    "source": "Use git archive of base_commit in a new empty directory with an external target directory. No other checkout or locally installed binaries.",
+    "build": "cargo build --locked --offline -p fss-cli --bin fss --bin fss-mcp --bin fss-file --bin fss-event --bin fss-infer --bin fss-evaluate -p fss-daemon --bin fss-daemon",
+    "libraries": "cargo test --locked --offline --workspace --lib --no-fail-fast",
+    "base_subset": "cargo test --locked --offline --workspace --lib --exclude fss-cli --exclude fss-daemon --exclude fss-reference --no-fail-fast",
+    "integration": "cargo test --locked --offline --no-fail-fast -p <package> with a --test argument per target listed in the run. base-graph uses fss-core and fss-graph-algorithms. live-cli, live-daemon and live-reference use the matching fss-* package.",
+    "qualifier": "bash scripts/qualify.sh --lane <attempt> --receipt-dir <empty-output-directory>",
+    "smoke": [
+      "fss quickstart rtsp://127.0.0.1:1/live --root <site> --site site:reality --no-model --json",
+      "fss doctor --root <site> --json",
+      "fss session open --root <site> --mission-text \"Review a synthetic site\" --objective \"Verify uncertainty\" --json",
+      "fss orient --root <site> --view pulse --json",
+      "fss query --root <site> --target events --json",
+      "fss-daemon run --manifest <site>/site.json --once-ticks 2 --tick-ms 10 --json",
+      "Repeat the events query, then run fss handoff --root <site> --session <sessionId> --json and fss session resume --root <site> --handoff <handoffId> --json",
+      "fss-mcp --root <site> with and without --inline-schemas. Initialize 2025-06-18, notify initialized and list tools and resources with IDs 2 and 3.",
+      "Use package_detect_cli_contract.rs with rgb_64x48_colorbars_420.jpg on a separate root. Run fss-evaluate on fixtures/evaluation/cli-smoke labels.tsv and candidates.tsv with generations 1, max-false-alerts 1 and per-observed-ns 1000000000."
+    ]
+  },
+  "diagnostics": {
+    "base": {
+      "build_exit": 101,
+      "workspace_library_exit": 101,
+      "error": "E0425 tls_trust at crates/fss-reference/src/onvif/http.rs:933",
+      "manifest": {
+        "base_mismatch": 56,
+        "delta_mismatch": 4,
+        "missing": [
+          "docs/REALITY_CHECK_BRIDGE_PLAN.md"
+        ]
+      },
+      "separate_checks_passed": [
+        "check-policy.py --skip-manifest",
+        "stable_id_audit.py",
+        "dependency_audit.py",
+        "dependency_constitution_checker.py",
+        "semantic_plane_checker.py",
+        "asupersync_concurrency_guard.py",
+        "claim_proof_bundle_checker.py"
+      ]
+    },
+    "probe": {
+      "change": "Only the pending ONVIF correction",
+      "build_exit": 101,
+      "workspace_library_exit": 101,
+      "error": "E0425 protocol at observer_supervisor.rs lines 2275, 2345, 2412"
+    },
+    "control": {
+      "change": "ONVIF correction and only the first three removal hunks in observer_supervisor.rs",
+      "observer_sha256": "sha256:26bba9b421ccac6a5f2276e9532b5b2ad06e8200c8ff2ecb68f53dfbd1956e42",
+      "errors": [
+        "E0061 and E0599 in the daemon test",
+        "E0063 in the CLI test",
+        "E0425 in MCP server"
+      ]
+    },
+    "minimal": {
+      "change": "Only the four listed files from the pending overlay on the base archive",
+      "files": [
+        "crates/fss-reference/src/onvif/http.rs",
+        "crates/fss-daemon/src/observer_supervisor.rs",
+        "crates/fss-cli/src/agent_json.rs",
+        "crates/fss-cli/src/bin/fss_mcp/server.rs"
+      ]
+    },
+    "live": {
+      "change": "Archive plus pre-existing changes in the file hash map. This snapshot is uncommitted. Digests identify it but cannot reconstruct unavailable local edits.",
+      "files": {
+        "Cargo.toml": "sha256:cb1a8089a17fb55d71e46269d18e5175928a62d83dc4ebd045567dcbdb35b327",
+        "crates/fss-cli/src/agent_json.rs": "sha256:94356048cd05be694fd33237b2b027a59ed0b278124230abe273bd9a33ac5e3b",
+        "crates/fss-cli/src/bin/fss_mcp/server.rs": "sha256:fe01393ccf86e73edc38ea8e70427a4584a01ec516765f2b02451c2806bf7dcf",
+        "crates/fss-cli/src/vault_cmd.rs": "sha256:d92d6d8e92554bb2a9d583998a951f8d2b366590467ee44078846dbf61687fd1",
+        "crates/fss-cli/tests/mcp_compact_schema_tests.rs": "sha256:075d09079323be24e005874526bd209caf30f411abef298e0ab4d392aa7fcfe0",
+        "crates/fss-cli/tests/quickstart_layout_tests.rs": "sha256:fff319087d3b25876deecf6014bcb85b98778231f7ddf756d29a88802d7bee12",
+        "crates/fss-cli/tests/vault_doctor_probe_tests.rs": "sha256:3aad0a3705c05aa53ede7ade449aa896c56baddbccfaa73dacd34b1705a11603",
+        "crates/fss-cli/tests/world_envelope_truth_tests.rs": "sha256:badf2200ba523681b5737ef1adea7e8c1f36e7abf48c042b3561204b0fc30ca1",
+        "crates/fss-daemon/src/control.rs": "sha256:b105d7eafa0c6ea19f1d45ed8276bf1f6238e895435e618f4e5d943c02f7d7a9",
+        "crates/fss-daemon/src/health.rs": "sha256:b55abdfc3ba73fb80cf71a9f5411a7d68036b97da95453dcd3464fe621b75202",
+        "crates/fss-daemon/src/lib.rs": "sha256:90c1c0bf812ae882c7b83bd670dc8cf3179047f3fdcfc8adb54c52dd1b87c22b",
+        "crates/fss-daemon/src/main.rs": "sha256:b19e74faf96cdedf93858c8ccb2355d59276bc4e7e6ef1b5570e249fb5dca84d",
+        "crates/fss-daemon/src/observer_supervisor.rs": "sha256:7496490e8178c0396b0bbd32b7cf6e68d245c7776e849978cc5015bd0b03f96f",
+        "crates/fss-daemon/src/perception/privacy.rs": "sha256:58ad27844a6a41be7cc3eda4a35e991c409e86ccf3e43d49413f72fceebecb21",
+        "crates/fss-daemon/src/regions.rs": "sha256:0157d600158c9a745d58d7af97997d91f96e2fadda06eac0a4327a4477fd25e3",
+        "crates/fss-daemon/src/standing_alerts.rs": "sha256:a30e40b8e1102f70f5c7a94d377220ecf419686cb2f7c87e51adf10df041bd60",
+        "crates/fss-daemon/src/supervisor.rs": "sha256:c9d7a87553fbd5dcdc1cb6a1c19968cd233eb6a68863e001c9febfa7b2b34d62",
+        "crates/fss-daemon/src/supervisor_notifications.rs": "sha256:d1bb4e5dfc2d0dfb586e5f804db2f2ed6b35ab1181e43d31fd7e6501174390b7",
+        "crates/fss-daemon/src/supervisor_tick.rs": "sha256:ba4941e9736fac11bb00ac0a03a33524a420dc2c394aa3973decd3d7e5343c66",
+        "crates/fss-daemon/src/supervisor_types.rs": "sha256:dbb7476370be524fb762817465410137fe12724cb1690a02e19b213a8c2e53d0",
+        "crates/fss-daemon/src/telemetry.rs": "sha256:1cd70eaa6f1c6f15edd1d44e46ef33b5bcebd58ab9d0c9dea04a85b15ae7937a",
+        "crates/fss-daemon/tests/bocpd_live_tests.rs": "sha256:03173c58035f66ca60b4c84fcf7b828a0ecd3c720ece7104667e7e1863bb1a82",
+        "crates/fss-daemon/tests/hindsight_recorder_tests.rs": "sha256:cb72c239076df04852be806ab6cb4b81ce1510d13a8adc5af2e18ce0611528e4",
+        "crates/fss-daemon/tests/lab_runtime_256_seed_chaos.rs": "sha256:73f2a570b813d358ae716013931e82e78de0e1c175cd34b160c83d92983ba9a0",
+        "crates/fss-daemon/tests/live_observer_factory_tests.rs": "sha256:cb49d120526933e1ee2497b4b9e009c307d551af487fb8375bbd717bdffacb41",
+        "crates/fss-daemon/tests/masked_frame_view_compile_fail.rs": "sha256:c7ef3834e572f6f8d4aa2bbc72714e0c503823172ef37ed9d239eda5aac92dfc",
+        "crates/fss-daemon/tests/masked_frame_view_zero_leak.rs": "sha256:0c014bff1d3eeaf00de32981860fd30c8404cb8a3029efac6f10f5d901abd440",
+        "crates/fss-daemon/tests/standing_alerts_disjoint_tests.rs": "sha256:6af7339d96a63cc00cc0707048adff70e48bb85448ecced71cadc195cc2c26b7",
+        "crates/fss-reference/src/ingest/privacy_mask.rs": "sha256:91315d9baa84641da9042090179a3487eeea7f957c1bdb1f216382613cff681e",
+        "crates/fss-reference/src/ingest/privacy_mask/enforce.rs": "sha256:44d4debfe68c3dd1fbbaa59a3594eaaeb944baf9fdf0ace401ae1fa1210030bf",
+        "crates/fss-reference/src/ingest/sensor_health.rs": "sha256:c5ed254d35a101756869abb831cc362bb99ea50c80a647b4a9916e7c87f66e0d",
+        "crates/fss-reference/src/net/mod.rs": "sha256:9eeccef1800ae9dc818e5e4bc8f6aac2f8990ce3d41c12ed6cd4778207535859",
+        "crates/fss-reference/src/notify/tls13.rs": "sha256:767fe29da7486f00e82fa12c8580d43e9153e7bc1b7d69c7eed3f001c8a8868b",
+        "crates/fss-reference/src/observer_net/firewall.rs": "sha256:b498f88598de284f3f94cb8bb07f4175dc9b9a201843b52f5f2e1e12bfe45784",
+        "crates/fss-reference/src/onvif/http.rs": "sha256:e4f5541cab7f92e40433cc5db8c1571c4fe4eb878b71eb454c9ceb19dd49e50e",
+        "crates/fss-reference/tests/tls13_adversarial_tests.rs": "sha256:be31d1012218564db54f4dda04f248192bab28bd17e3141d1c1a640dceb05b50",
+        "crates/fss-reference/tests/tls13_lab_oracle_interop.rs": "sha256:933084806a6bbe8aa48764f0b3a96c9fb308959e0a408981923e4e437593ac66",
+        "crates/fss-vault/tests/dbus_secret_service_tests.rs": "sha256:aacf309a00a17b16577dc48e15fa41e8635dbb1b814b71b70e75807097da42b2",
+        "scripts/e2e/rc_16_quickstart_homeowner_e2e.sh": "sha256:a47c03ba10ce01ec6d26a4a73484ec00461dfc2a5d17329f372d91d80925f8e3",
+        "scripts/e2e/rc_t03_vault_secret_canary_e2e.sh": "sha256:7f9298168094bcbb5ce5db814b6d10e603c7a896f083d30fdf8faf4fad3dbc4c",
+        "scripts/e2e/rc_t05_asupersync_daemon_e2e.sh": "sha256:8eb756f5a555e2d6c83d885f6db5ee33d4092fd63d802294f09ae95496d3e34e",
+        "scripts/e2e/rc_t06_unified_tls13_e2e.sh": "sha256:8697c743a437f76772721303c4f6cbeeaeb0c1da0bc19516b0f28b22be4bdff5",
+        "scripts/e2e/rc_t08_live_observer_e2e.sh": "sha256:f4f4b223cf73bb00a69669cc80fe0efe624ade0e4e52d3c4c79102f46ae95ffd",
+        "scripts/e2e/rc_t10a_mcp_schema_hydration_e2e.sh": "sha256:40c99b0e9555c3f8ff63bf32b93fdeac40c52a9693a95af12089ae41690a1f3d",
+        "scripts/e2e/rc_t12_masked_frame_spine_e2e.sh": "sha256:ef6dae8ee53b13032aca51b6f9e2069197f854172e3f8c338ae6a1de16026ee7"
+      },
+      "manifest_sha256": "sha256:f124dcc1803458b3afcf316678ca0a3edead7cba3a6cbe4b500b858c7aee8497",
+      "build_exit": 0,
+      "capabilities": {
+        "status": "reference_implementation_unqualified",
+        "qualified": []
+      },
+      "doctor": "healthy",
+      "query_before": "unknown",
+      "stdout_bytes": {
+        "orient": 45868,
+        "pulse": 32613,
+        "compact": 11593,
+        "inline": 146452
+      },
+      "mcp_tools": 14,
+      "package_report": {
+        "package_digest": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+        "generation": "model:yolox-nano:coco80:416:onnx-0.1.1rc0:fss-ir-v1:f32:g1",
+        "model_id": "MOD-YOLOXNANO-001"
+      },
+      "evaluation": {
+        "derived_only": true,
+        "threshold_activated": false,
+        "coverage_basis": "caller_declared",
+        "report_digest": "sha256:c10090185b96da418bc3dd63c405c049f1dd5ed63bb997256ccf39a112d4c54e"
+      },
+      "showcase_missing": [
+        "scale_benchmark",
+        "daemon_soak",
+        "asupersync_lab"
+      ]
+    },
+    "umask_approval_test": {
+      "002": "ERR-ONVIF-PRIVATE-FILE-001",
+      "022": "passed",
+      "077": "passed"
+    },
+    "test_runs": {
+      "base-subset": {
+        "targets": [
+          "fss_codec_h264",
+          "fss_codec_h265",
+          "fss_codec_jpeg_encode",
+          "fss_codec_mjpeg",
+          "fss_container",
+          "fss_core",
+          "fss_fusion",
+          "fss_geometry",
+          "fss_graph_algorithms",
+          "fss_ipc",
+          "fss_ledger",
+          "fss_model_ir",
+          "fss_object",
+          "fss_pack",
+          "fss_packet",
+          "fss_projection_store",
+          "fss_provision",
+          "fss_publication",
+          "fss_runtime",
+          "fss_tensor",
+          "fss_tutk",
+          "fss_tuya",
+          "fss_twin",
+          "fss_vault"
+        ],
+        "passed": 1260,
+        "failed": 0,
+        "ignored": 0,
+        "failures": [],
+        "log_digest": "sha256:c0b7e72040e8f159a1a6ecb03b07c29bafd637d1f1c9289226fa55c255ae59a2"
+      },
+      "base-graph": {
+        "targets": [
+          "context_pack_and_compression_receipt_contract",
+          "slo_agent_accretion_001_qualification_contract",
+          "slo_agent_compression_001_qualification_contract",
+          "atlas_completion_certification",
+          "atlas_gap_families_certification",
+          "coverage_timeline_contract",
+          "fss_164_incremental_equivalence_fuzzer"
+        ],
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0,
+        "failures": [],
+        "log_digest": "sha256:38d580c0e2979eb7a951af080c4aca2fd7f40baced4d6cbc7d256f37d018367f"
+      },
+      "live-lib": {
+        "targets": [
+          "fss_cli",
+          "fss_codec_h264",
+          "fss_codec_h265",
+          "fss_codec_jpeg_encode",
+          "fss_codec_mjpeg",
+          "fss_container",
+          "fss_core",
+          "fss_daemon",
+          "fss_fusion",
+          "fss_geometry",
+          "fss_graph_algorithms",
+          "fss_ipc",
+          "fss_ledger",
+          "fss_model_ir",
+          "fss_object",
+          "fss_pack",
+          "fss_packet",
+          "fss_projection_store",
+          "fss_provision",
+          "fss_publication",
+          "fss_reference",
+          "fss_runtime",
+          "fss_tensor",
+          "fss_tutk",
+          "fss_tuya",
+          "fss_twin",
+          "fss_vault"
+        ],
+        "passed": 5461,
+        "failed": 36,
+        "ignored": 2,
+        "failures": [
+          "query_cmd::hydration::native_tests::h2::native_h2_current_successor_preserves_exact_original_producer",
+          "query_cmd::hydration::native_tests::h2::native_h2_preserves_shared_domain_and_uncalibrated_holds",
+          "query_cmd::hydration::native_tests::h2::native_h2_refuses_deleted_frame_identity_and_new_privacy_policy",
+          "query_cmd::hydration::native_tests::h2::native_h2_reopens_full_calibrated_explanation_without_writes",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_mcp_cli_and_library_return_identical_complete_envelopes",
+          "query_cmd::hydration::native_tests::h2::transport::legacy_session_and_descriptor_path_never_fabricates_native_session_authority",
+          "query_cmd::hydration::native_tests::h2::deletions::mixed_deletion_history_preserves_unrelated_native_h2_and_h3",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_exact_anchor_and_native_only_preconditions_cannot_be_omitted",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_transport_preserves_budget_and_launcher_grant_boundaries",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::event::native_event_h3_cross_chunk_requires_every_active_dependency_hold",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::event::native_event_h3_cross_chunk_uses_held_predecessors_without_disclosing_extra_frames",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::transport::native_h3_cross_chunk_mcp_translation_cli_and_library_return_identical_envelopes",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::transport::native_h3_cross_chunk_transport_preserves_launcher_capability_and_budget_refusals",
+          "site_probe::onvif::tests::replacing_receipt_parent_keeps_output_path_but_invalidates_approval",
+          "storage::notification_authority::tests::invalidation::single_sensor_restore_fence_refuses_queued_and_new_witnesses",
+          "storage::notification_authority::tests::invalidation::single_sensor_dispatch_requires_exact_privacy_receipt_and_current_generation",
+          "storage::notification_authority::tests::retained_single_sensor_dispatch_keeps_explicit_policy_and_exact_witness_binding",
+          "storage::notification_authority::tests::retained_single_sensor_dispatch_refuses_custody_and_privacy_invalidation",
+          "storage::notification_authority::tests::standing_dispatch_allows_unrelated_head_but_refuses_event_successor",
+          "storage::notification_authority::tests::standing_dispatch_refuses_source_loss_corruption_deletion_and_changed_privacy",
+          "storage::notification_authority::tests::single_sensor_preparation_publishes_buffered_source_and_rejects_generation_aliases",
+          "storage::notification_authority::tests::standing_dispatch_requires_the_current_canonical_projection",
+          "alert_recovery_tests::backup_restore::cancellation_cannot_claim_that_a_restored_preparation_was_never_sent",
+          "alert_recovery_tests::backup_restore::restored_webhook_refuses_before_commit_connection_or_false_cancellation",
+          "alert_recovery_tests::backup_restore::restored_deployment_refuses_new_preparation_without_changing_pending_work",
+          "alert_recovery_tests::backup_restore::generic_authority_append_cannot_shadow_or_remove_the_restore_fence",
+          "alert_recovery_tests::backup_restore::inert_bundle_refuses_open_and_repair_without_journal_changes",
+          "alert_recovery_tests::backup_restore::restored_prepared_alert_and_rehydrated_plan_refuse_all_dispatch_owners",
+          "ingest::recorded_health::optical::tests::optical_work_allowance_never_resets_at_a_gap_and_cancellation_has_no_partial_receipt",
+          "ingest::recorded_watch::tests::optical_watch_policy_withholds_candidates_and_negative_coverage_before_publication",
+          "plan_obligation_graph::tests::canonical_projection_collapses_parallel_condition_edges_but_binds_full_plan",
+          "plan_obligation_graph::tests::dominators_identify_steps_on_every_path_from_declared_entry",
+          "plan_obligation_graph::tests::internal_node_cannot_be_selected_as_a_fake_entry",
+          "plan_obligation_graph::tests::post_build_plan_mutation_cannot_reuse_the_projection_witness",
+          "plan_obligation_graph::tests::scc_reports_control_cycles_without_treating_them_as_execution_authority",
+          "plan_obligation_graph::tests::self_loop_refuses_under_registered_simple_graph_policy"
+        ],
+        "log_digest": "sha256:de1f9e7d7c548477ee80cc38f715d93fb0037cfebd7ee9e3dc3767647ca60d1d"
+      },
+      "live-daemon": {
+        "targets": [
+          "camera_readiness_contract",
+          "lab_runtime_256_seed_chaos",
+          "live_observer_factory_tests",
+          "masked_frame_view_zero_leak",
+          "real_camera_replay_and_soak_e2e",
+          "real_network_and_control_e2e",
+          "standing_alerts_disjoint_tests",
+          "storage_retention_restart_contract"
+        ],
+        "passed": 64,
+        "failed": 1,
+        "ignored": 0,
+        "failures": [
+          "continuous_540_tick_multi_camera_soak_osd_holds_gap_and_telemetry"
+        ],
+        "log_digest": "sha256:ea8967d9cae4590ec307182a3ec3602b78005e7cb1f067d009e11b4b669373c0"
+      },
+      "live-cli": {
+        "targets": [
+          "agent_rehearsal_contract",
+          "archive_s3_verification_process",
+          "file_cli_contract",
+          "graph_analyze_cli_contract",
+          "long_event_replay_cli",
+          "mcp_14_ops_adversarial_e2e",
+          "mcp_compact_schema_tests",
+          "mcp_full_rehearsal_contract",
+          "ns_5_manual_drone_calibration_cli_e2e_contract",
+          "package_detect_cli_contract",
+          "qsr_cli_contract",
+          "quickstart_layout_tests",
+          "retained_package_evaluation_cli",
+          "rtsp_import_cli",
+          "site_probe_cli_contract",
+          "watch_cli_contract",
+          "world_envelope_truth_tests"
+        ],
+        "passed": 101,
+        "failed": 4,
+        "ignored": 0,
+        "failures": [
+          "avi_import_cold_verify_extract_and_native_decode_use_the_ordinary_entry_point",
+          "scenario_1_full_14_tool_lifecycle_against_live_daemon",
+          "scenario_3_concurrent_4_agents_vs_live_8_camera_daemon_stress",
+          "full_14_operation_mcp_rehearsal_and_explain_parity"
+        ],
+        "log_digest": "sha256:4d70cb68047eda3bcd619c4fdffaa844040dc4fac01565d7f65de0a03d25aea0"
+      },
+      "live-reference": {
+        "targets": [
+          "calibration_invalidation_coverage_contract",
+          "file_ingest_fault_contract",
+          "follow_replay_contract",
+          "review_media_contract",
+          "slo_agent_handoff_001_qualification_contract",
+          "v1_v2_differential_oracle_contract",
+          "wpq_090_integrated_cascade"
+        ],
+        "passed": 73,
+        "failed": 3,
+        "ignored": 0,
+        "failures": [
+          "slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_115",
+          "gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overclaim_classes",
+          "slo_agent_handoff_001_never_drops_nominal_failures_from_denominator"
+        ],
+        "log_digest": "sha256:3f95452c16291fe9c1d9448c95118387f3ae2108818be911339ba141cff158eb"
+      },
+      "minimal": {
+        "targets": [
+          "fss_cli",
+          "file_cli_contract",
+          "fss_daemon",
+          "real_camera_replay_and_soak_e2e"
+        ],
+        "passed": 1278,
+        "failed": 24,
+        "ignored": 0,
+        "failures": [
+          "query_cmd::hydration::native_tests::h2::native_h2_current_successor_preserves_exact_original_producer",
+          "query_cmd::hydration::native_tests::h2::native_h2_refuses_deleted_frame_identity_and_new_privacy_policy",
+          "query_cmd::hydration::native_tests::h2::native_h2_preserves_shared_domain_and_uncalibrated_holds",
+          "query_cmd::hydration::native_tests::h2::native_h2_reopens_full_calibrated_explanation_without_writes",
+          "query_cmd::hydration::native_tests::h2::transport::legacy_session_and_descriptor_path_never_fabricates_native_session_authority",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_mcp_cli_and_library_return_identical_complete_envelopes",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_transport_preserves_budget_and_launcher_grant_boundaries",
+          "query_cmd::hydration::native_tests::h2::deletions::mixed_deletion_history_preserves_unrelated_native_h2_and_h3",
+          "query_cmd::hydration::native_tests::h2::transport::native_h2_exact_anchor_and_native_only_preconditions_cannot_be_omitted",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::event::native_event_h3_cross_chunk_requires_every_active_dependency_hold",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::event::native_event_h3_cross_chunk_uses_held_predecessors_without_disclosing_extra_frames",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::transport::native_h3_cross_chunk_mcp_translation_cli_and_library_return_identical_envelopes",
+          "query_cmd::hydration::native_tests::prediction::cross_chunk::transport::native_h3_cross_chunk_transport_preserves_launcher_capability_and_budget_refusals",
+          "site_probe::onvif::tests::replacing_receipt_parent_keeps_output_path_but_invalidates_approval",
+          "avi_import_cold_verify_extract_and_native_decode_use_the_ordinary_entry_point",
+          "storage::notification_authority::tests::invalidation::single_sensor_restore_fence_refuses_queued_and_new_witnesses",
+          "storage::notification_authority::tests::invalidation::single_sensor_dispatch_requires_exact_privacy_receipt_and_current_generation",
+          "storage::notification_authority::tests::retained_single_sensor_dispatch_keeps_explicit_policy_and_exact_witness_binding",
+          "storage::notification_authority::tests::retained_single_sensor_dispatch_refuses_custody_and_privacy_invalidation",
+          "storage::notification_authority::tests::standing_dispatch_allows_unrelated_head_but_refuses_event_successor",
+          "storage::notification_authority::tests::single_sensor_preparation_publishes_buffered_source_and_rejects_generation_aliases",
+          "storage::notification_authority::tests::standing_dispatch_refuses_source_loss_corruption_deletion_and_changed_privacy",
+          "storage::notification_authority::tests::standing_dispatch_requires_the_current_canonical_projection",
+          "continuous_540_tick_multi_camera_soak_osd_holds_gap_and_telemetry"
+        ],
+        "log_digest": "sha256:687bf938c5152a7de32eec0ec00d3b73644787ca5124d680e541c0675cdbff4f"
+      },
+      "control-lib": {
+        "targets": [
+          "fss_reference"
+        ],
+        "passed": 2930,
+        "failed": 14,
+        "ignored": 2,
+        "failures": [
+          "alert_recovery_tests::backup_restore::inert_bundle_refuses_open_and_repair_without_journal_changes",
+          "alert_recovery_tests::backup_restore::generic_authority_append_cannot_shadow_or_remove_the_restore_fence",
+          "alert_recovery_tests::backup_restore::restored_deployment_refuses_new_preparation_without_changing_pending_work",
+          "alert_recovery_tests::backup_restore::restored_prepared_alert_and_rehydrated_plan_refuse_all_dispatch_owners",
+          "alert_recovery_tests::backup_restore::cancellation_cannot_claim_that_a_restored_preparation_was_never_sent",
+          "alert_recovery_tests::backup_restore::restored_webhook_refuses_before_commit_connection_or_false_cancellation",
+          "ingest::recorded_health::optical::tests::optical_work_allowance_never_resets_at_a_gap_and_cancellation_has_no_partial_receipt",
+          "ingest::recorded_watch::tests::optical_watch_policy_withholds_candidates_and_negative_coverage_before_publication",
+          "plan_obligation_graph::tests::canonical_projection_collapses_parallel_condition_edges_but_binds_full_plan",
+          "plan_obligation_graph::tests::dominators_identify_steps_on_every_path_from_declared_entry",
+          "plan_obligation_graph::tests::internal_node_cannot_be_selected_as_a_fake_entry",
+          "plan_obligation_graph::tests::post_build_plan_mutation_cannot_reuse_the_projection_witness",
+          "plan_obligation_graph::tests::scc_reports_control_cycles_without_treating_them_as_execution_authority",
+          "plan_obligation_graph::tests::self_loop_refuses_under_registered_simple_graph_policy"
+        ],
+        "log_digest": "sha256:5182f8e4366b7e3c2f42b5ab3207f861374e52a15f8ba919dd413591e060800b"
+      },
+      "control-ref": {
+        "targets": [
+          "slo_agent_handoff_001_qualification_contract",
+          "wpq_090_integrated_cascade"
+        ],
+        "passed": 4,
+        "failed": 3,
+        "ignored": 0,
+        "failures": [
+          "slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_115",
+          "gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overclaim_classes",
+          "slo_agent_handoff_001_never_drops_nominal_failures_from_denominator"
+        ],
+        "log_digest": "sha256:67bddda2144ea264665dad889987a441a6d17fbf90e9ac200e73229caee7fbf7"
+      }
+    },
+    "official_attempts": {
+      "status": "All failed at capacity preflight in the shared tree before review edits. No qualification claimed.",
+      "capacity_bytes_required": 10737418240,
+      "os_seal": "degraded",
+      "failed_receipt_sha256": {
+        "adapter": "sha256:ff6d74b8a259a6a6d6d3c86a761e149e8436df3e55b44956698f5af1f8a7aa9f",
+        "agent": "sha256:dd735df22136a9b73fb6106f612f4d09201b49b82607bca5cc1365c7fb53756d",
+        "archive": "sha256:6d98c8294ee48174c6446cc5344a3ab932ad3471ddba8d08ace7857cfe2d8798",
+        "custody": "sha256:f3c710a90035f3f8470eb0d48cf3509d1dae8c3aa398ccd0cd46f546d2dab813",
+        "geometry": "sha256:85f11a850ccc78db385971facd187ade65f8c36878abc7ae8465b9ebd0d7dcab",
+        "lab": "sha256:348718040a631026f76b4970e66f24c3fcfbea4c4e92742d9591173ec729c04e",
+        "linux-native": "sha256:8cc20df47d3cc0de71340721c46b671a61375b95702a565882e36748429eaaaf",
+        "media": "sha256:73ed420f4884184d615ecb09797bce34b9061fedf48c1d9dc841d5c2e7174b44",
+        "model": "sha256:b137eceb7e50706ea2e2bb7df40737d78f413bddefd24aba98792c9ae2988393",
+        "perf": "sha256:018c1635e65113a106b0d3373b984d72179a10f4105e5875cca99d0a0cf06266",
+        "policy": "sha256:6e62744095151b21d2e38925cd97b2e2c6dfea625be84bcda46542e0afe30965",
+        "privacy": "sha256:0fe4c1210e36d4f6e593ad49e6a014f45ed17ad1c3fecee1c01538445119d67f",
+        "reference": "sha256:1918ef198139b494693b9613d8c43ae5f2ee9dfce245c1a4760f4049dafa0a8a",
+        "rust": "sha256:691f9e03099458262b6805e82dd9ea22423661d8e39da8b2bcea8791dc812a7e",
+        "scale-benchmark": "sha256:d4a1ce720a1dbb7a9cba906ba92a76a413e15d670ede881fd1395ba39b3828ef",
+        "security": "sha256:925f4b560688e8a5a42e675852d909ea758eaca2e4569d8844144e6e44b7ded5",
+        "threat": "sha256:f1889fea366ca3ff1ba96591f335889fb9922ed95415fdb49623c7f7e09644b3"
+      }
+    },
+    "evidence_limits": "Digests identify temporary lab logs and failed receipts. Reproduce on a new clean source before any promotion. Counts across controls overlap. Never sum controls with the experimental run."
+  },
+  "investigations": [
+    {
+      "case": "BUILD",
+      "alternatives": [
+        "host-only drift",
+        "source assembly failures"
+      ],
+      "finding": "The pinned archive fails, corrections expose further errors and the four-file control reaches runtime tests.",
+      "falsifier": "Clean repeat of binary build and library compilation on the same closure",
+      "owner": "RC-24"
+    },
+    {
+      "case": "OBSERVER",
+      "alternatives": [
+        "factory-only integration",
+        "unlocated alternate live route"
+      ],
+      "finding": "Manager starts, no production submitter located and the observed supervisor drain is discarded.",
+      "falsifier": "Ordinary ticks deliver an authorized masked source and the linked result survives re-open",
+      "owner": "RC-25/26"
+    },
+    {
+      "case": "TOPOLOGY",
+      "alternatives": [
+        "failed snapshot keeps unsafe prior state",
+        "consumers independently reject old basis"
+      ],
+      "finding": "Static fault hypothesis only",
+      "falsifier": "Injected failure and unchanged next input converge with a current witness or explicit stale refusal",
+      "owner": "RC-27"
+    },
+    {
+      "case": "REGRESSIONS",
+      "alternatives": [
+        "positive fixture rejected correctly",
+        "admission or replay defect",
+        "environment sensitivity"
+      ],
+      "finding": "Smaller controls reproduce every named library failure. The ONVIF directory test also depends on umask.",
+      "falsifier": "First-divergence trace plus paired valid and invalid controls",
+      "owner": "RC-30 through RC-37"
+    }
+  ],
+  "graph": {
+    "before": {
+      "live_non_tombstone": 1964,
+      "closed": 1239,
+      "open": 706,
+      "in_progress": 11,
+      "explicit_blocked": 8,
+      "closed_with_pending_blockers": {
+        "fss-9vl46": [
+          "fss-u3e43"
+        ],
+        "fss-aosu-entitlement-4lrhw": [
+          "fss-owner-session-yii4s"
+        ],
+        "fss-x4a.11.10": [
+          "fss-x4a.11.7"
+        ],
+        "fss-x4a.15.5": [
+          "fss-x4a.15.3"
+        ],
+        "fss-x4a.15.6": [
+          "fss-x4a.15.3"
+        ],
+        "fss-x4a.28.11": [
+          "fss-x4a.15.3"
+        ],
+        "fss-x4a.3.8": [
+          "fss-x4a.15.3"
+        ]
+      }
+    },
+    "added": {
+      "24": "fss-rc-bridge-epic-tzu2o.28",
+      "T17": "fss-rc-bridge-epic-tzu2o.29",
+      "25": "fss-rc-bridge-epic-tzu2o.30",
+      "T18": "fss-rc-bridge-epic-tzu2o.31",
+      "26": "fss-rc-bridge-epic-tzu2o.32",
+      "T19": "fss-rc-bridge-epic-tzu2o.33",
+      "27": "fss-rc-bridge-epic-tzu2o.34",
+      "T20": "fss-rc-bridge-epic-tzu2o.35",
+      "28": "fss-rc-bridge-epic-tzu2o.36",
+      "T21": "fss-rc-bridge-epic-tzu2o.37",
+      "29": "fss-rc-bridge-epic-tzu2o.38",
+      "T22": "fss-rc-bridge-epic-tzu2o.39",
+      "30": "fss-rc-bridge-epic-tzu2o.40",
+      "T23": "fss-rc-bridge-epic-tzu2o.41",
+      "31": "fss-rc-bridge-epic-tzu2o.42",
+      "T24": "fss-rc-bridge-epic-tzu2o.43",
+      "32": "fss-rc-bridge-epic-tzu2o.44",
+      "T25": "fss-rc-bridge-epic-tzu2o.45",
+      "33": "fss-rc-bridge-epic-tzu2o.46",
+      "T26": "fss-rc-bridge-epic-tzu2o.47",
+      "34": "fss-rc-bridge-epic-tzu2o.48",
+      "T27": "fss-rc-bridge-epic-tzu2o.49",
+      "35": "fss-rc-bridge-epic-tzu2o.50",
+      "T28": "fss-rc-bridge-epic-tzu2o.51",
+      "36": "fss-rc-bridge-epic-tzu2o.52",
+      "T29": "fss-rc-bridge-epic-tzu2o.53",
+      "37": "fss-rc-bridge-epic-tzu2o.54",
+      "T30": "fss-rc-bridge-epic-tzu2o.55"
+    },
+    "after": {
+      "live_non_tombstone": 1992,
+      "actionable": 182,
+      "readiness_blocked": 571,
+      "active_cycles": 0,
+      "plan": {
+        "highest_impact": "fss-rc-bridge-epic-tzu2o.28",
+        "impact_reason": "Unblocks multiple tasks",
+        "unblocks_count": 13
+      }
+    },
+    "visibility": "The 27 older shared RC children and 25 pre-existing changed rows belong to other work. Only the 28 new tasks and six related gate dependency edits belong to this review."
+  },
+  "plans": [
+    "Retry from a reviewed clean source after RC-24. Keep an independent control before changing any failed assertion.",
+    "Execute the paired one-site proof and preserve all failures. Use the plan matrix for the independent field and release exits."
+  ],
+  "obligations": [
+    {
+      "state": "delegated",
+      "owner": "RC-24/T17",
+      "work": "Recover committed build and verify clean archive."
+    },
+    {
+      "state": "delegated",
+      "owner": "RC-03/T01",
+      "work": "Resolve remaining manifest drift and rerun the full official gates with adequate capacity."
+    },
+    {
+      "state": "delegated",
+      "owner": "RC-25 through RC-37 and RC-T18 through RC-T30",
+      "work": "Prove vertical integration, recover failed contracts and preserve justified refusals."
+    }
+  ],
+  "unknowns": [
+    "Operator choices VIT-D5, VIT-D6 and VIT-D7",
+    "Authorized field exposure and calibration",
+    "Applicability of hardware, provider and DSR receipts",
+    "Whether a rejected positive test or production code is wrong in each unresolved case"
+  ],
+  "invalidations": [
+    "Any source, closure, policy, fixture or generation change requires a new run.",
+    "Earlier bridge counts and closure claims are historical. Handoff and backlog status alone confer no authority."
+  ],
+  "budget": {
+    "scope": "local diagnostics, two daemon ticks, one synthetic retained frame, selected integration targets and library suites",
+    "limits": "No full integration matrix, external inference, physical sources, real effects or owner footage. Unmetered energy, CPU and operator time.",
+    "remaining": "No live-effect budget granted."
+  },
+  "leases": [],
+  "indeterminate_effects": [],
+  "continuation": {
+    "state": "resnapshot_required",
+    "first_issue": "fss-rc-bridge-epic-tzu2o.28",
+    "next_affordances": [
+      {
+        "action": "reproduce",
+        "class": "information-gathering",
+        "cost": "one locked archive build",
+        "risk": "local CPU and disk",
+        "proof": "compiler transcript and hash",
+        "reversible": true
+      },
+      {
+        "action": "reconcile and retest",
+        "class": "conditional",
+        "requires": "reviewed source and sufficient local capacity",
+        "proof": "paired fault and success records at one anchor"
+      },
+      {
+        "action": "release or operate real sensors",
+        "class": "blocked",
+        "reason": "missing live authority and matching eligibility evidence"
+      }
+    ]
+  }
+}

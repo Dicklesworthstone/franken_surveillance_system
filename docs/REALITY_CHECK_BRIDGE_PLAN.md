@@ -1,6 +1,151 @@
-# Reality Check Bridge Plan — Franken Surveillance System (`fss`)
+# Reality check and bridge plan for Franken Surveillance System
 
-> **Status:** Authoritative Reality Check Bridge Plan (**Ambition Round 3 — Final Pre-Bead Revision**, `2026-12-10`, base commit `af6861a23`, toolchain `nightly-2026-12-07`, `asupersync = "=0.7.0"`).
+## Decision on 2026-12-12
+
+**Keep FSS at unqualified reference status.** A user cloning `bfe9e2ee6` cannot build the advertised CLI and daemon together. With unpublished fixes, a user can initialize a site, observe a disconnected source, resume an agent session and run a trained model against retained input. The evidence still stops short of one unattended property where the operator can trust the alerts, silence, recovery and cost.
+
+The most useful next demonstration is **one site, one evidence history, two runs**. Show what happens with an independently labeled event and with the same camera disconnected. Carry the same evidence identities from ingest through a read-only agent explanation, a permitted test notification, restart and reconciliation. Do this before making further throughput or breadth claims. Keep the independent quality, privacy, native release and exact-device gates.
+
+The [engineering handoff](SESSION_HANDOFF_2026-12-12_REALITY_CHECK.json) records the revision, test manifests, failure names, checksums, scope and replay instructions. This review supersedes the December 10 measurements below. Their design proposals and stable task IDs remain available for comparison. New rows are work requests only. No qualification, device permission, model activation or notification authority follows from this review.
+
+### Evidence boundaries
+
+| Surface | Evidence | What it permits us to say |
+|---|---|---|
+| Published source, `bfe9e2ee6a98955aa72098f79019d0b6f60b2cb9` | Git archive, pinned nightly 2026-12-07, locked offline build of seven binaries and workspace library tests both exit 101. `crates/fss-reference/src/onvif/http.rs:933` uses an unbound `tls_trust`. | A clean build is blocked before tests. The remote heads agreed at sampling. Release listing returned no GitHub releases. Archive tags and files on one host give no evidence about installed versions. |
+| One correction | An export with only the checkout's ONVIF line corrected reaches unbound `protocol` at `crates/fss-daemon/src/observer_supervisor.rs:2275,2345,2412`. | The first error masks three further errors. Validate trust and protocol dispatch in the correct arms before publishing the fix. |
+| Unchanged source subset | Excluding CLI, daemon and reference, 24 library targets pass 1,260 tests. Seven additional core and graph targets pass 43 tests including incremental vs rebuild, compression and accretion. | Strong deterministic foundations. This excludes the three packages on the user path. |
+| Checkout experiment | Archive plus 45 pre-existing source, manifest and E2E file changes, digest recorded in the handoff. All seven binaries build. Library tests give 5,461 passes, 36 failures, two ignored. | Diagnostic only. These files belong to ongoing work. Neither the binaries nor the closures visible only in the shared tracker are part of the audited commit. |
+| Official runner | 17 attempts on this host stop at `capacity-preflight` with a refused 10 GiB request and unavailable byte count. OS seal degraded. The clean archive independently fails manifest audit on 56 base digests, four delta digests and one missing entry for this plan. | Zero successful lane receipts from this review. The host refused admission. The failures are independent of the compiler errors. No gate or storage threshold was relaxed. |
+| Claims and delivery | The policy check with `--skip-manifest`, stable IDs, dependency audit and constitution, semantic planes, Asupersync guard and claim checker pass separately. The latter counts 29 claims across four surfaces, zero promoted and zero receipts inspected. `fss capabilities --json` returns `reference_implementation_unqualified` and `qualified=[]`. | The old 49-qualified claim count is obsolete here. `verify_website_showcase.py` with the experimental executable still lacks scale benchmark, daemon soak and Asupersync lab receipts. |
+
+### What a user can actually do in the experiment
+
+1. `quickstart` with a loopback RTSP address on closed port 1 and `--no-model` initialized LAYOUT and a v2 site manifest. Doctor called local storage healthy. Two daemon ticks recorded one gap, zero corroborated events, three verified batches, zero active tasks and zero leaked obligations at shutdown. Status after exit correctly returned `ERR-DAEMON-OFFLINE-001`. The events query before and after stayed `unknown` and warned against certified physical absence. This is a successful disconnected-source test. It cannot demonstrate streaming or alert delivery.
+2. Session open, orient, pulse, handoff and resume returned typed envelopes. Resume preserved the session ID. Default orient was 45,868 bytes and pulse 32,613 for this site. The MCP stdio handshake listed 14 tools and 14 resources. With JSON-RPC id 2, tool listing shrank from 146,452 bytes inline to 11,593 compact, excluding newline. That improvement leaves the decision payload, hydration cost and task accuracy to measure separately. Three handoff campaign tests fail at the same overconstrained Pulse trial in `slo_agent_handoff_001.rs:3606`.
+3. On a separate root, `fss-file import` retained a 64×48 color-bars JPEG. `fss-infer package-detect` used the pinned YOLOX-Nano package and returned 18 candidates and three “tie” detections. This is a useful negative control for interpreting raw model output. No event or false-alert rate can be inferred from that frame. `fss-evaluate` on the smoke TSVs reported caller-declared coverage and activated no threshold.
+4. The 32 selected integration targets had 238 passes and eight failures. The CLI contributed 101 passes and four failures, reference 73 and three, and daemon 64 and one. The 500-seed v1/v2 migration comparison and six-stage cascade passed. The 540-tick replay failed its independent-cluster assertion at `real_camera_replay_and_soak_e2e.rs:313`. The passing direct factory and masking tests cannot show an actual supervisor sends a frame. A CLI AVI cold decode also rejected the recorded JPEG interpretation. Retain both the refusal and the fixture until the correct contract has been identified.
+
+### Coverage of the whole vision
+
+The review used the full agent instructions, README and comprehensive plan. A document census indexed 748 Markdown files and 176,095 lines. Detailed secondary review focused on registries, errata, decisions, live gaps, the agent, media, archive, release, twin, footage and observer plans and relevant implementation paths. This is a targeted runtime and contract review. No claim is made that every line of secondary documentation, every target or a physical installation has been verified. The archive contains 27 workspace libraries, 49 binaries, 42 examples and 1,228 integration test targets. A search for explicit Rust unfinished markers found no `todo!` or `unimplemented!` match. The important failures occur at compile time and at real boundaries between components.
+
+The mapping follows `architecture/stable_id_resolution.json`. Each numbered GOAL has an existing owner `fss-x4a.1.19.N`, and the 15 scenarios have owners under `fss-x4a.5.58`. Each row assesses a capability. Ticket counts do not measure acceptance. “Partial” identifies working code with an unproved boundary. “Blocked” identifies an observed failure or unmet prerequisite. “Unproved” identifies missing representative evidence. Paths below are relative to `crates/` unless otherwise stated.
+
+| GOAL | State and strongest evidence | Work required for an operator to rely on it |
+|---|---|---|
+| 001 Interoperability | Partial. `fss-daemon/src/sensor_network.rs:814–840` dispatches RTSP AVC/HEVC and HTTP MJPEG. TUTK and UniFi return driver errors there. Secure URL refusals remain around 996 and 1530. | RC-08, T07, GATE-020/030/090/100. Prove each authorized tuple through daemon reconnect, firmware drift and revocation. Protocol libraries, enrollment and replay have distinct readiness. |
+| 002 Source and time | Partial. Retained JPEG identity and `file_ingest_fault_contract` exercise source custody. AVI cold decode fails in `file_cli_contract`. | GATE-040, RC-23/T16. Reopen retained source across restart, preserve clock intervals, drops, opt-in audio and explicit unsupported profiles. |
+| 003 Low latency | Unproved. `supervisor.rs` polls live inputs. The isolated two-tick run measures drain only. | RC-07/T05, RC-20/T09a. Publish end-to-end age, tails, drops, CPU and memory at registered load with slow storage and a slow observer. |
+| 004 Calibrated mesh | Partial. `calibration_invalidation_coverage_contract` and graph timeline tests exist. Active topology is declared-zone incidence. | GATE-070, BTI-001…009. Check held-out geometry, occlusion, residuals and invalidation against independent observations. |
+| 005 Rare events | Unproved. One trained package executes. The 540-tick replay assertion fails. | RC-09/T14, `fss-yslqz`, GATE-080. Use sealed, consented property splits, benign hard negatives and calibrated abstention at the registered rates. |
+| 006 Observability | Partial. A real gap remained unknown. `supervisor.rs:361–388` ignores topology reconciliation errors. | NS-3, RC-17/T11, RC-27. Remove stale coverage from all negative reads until a current witness exists. |
+| 007 Event explanation | Blocked. H2 reopening, shared-domain holds and H3 transport failures in `fss-cli` coexist with working metadata queries. | GATE-060 and INV-086. Recover exact producer, dependency closure, redaction and the reason an alternative was held, across CLI and MCP. |
+| 008 Crash and retry | Blocked. Six `alert_recovery_tests::backup_restore` errors and eight daemon notification authority errors. | NS-6/14, GATE-040/060. Reconcile restores, ambiguous sends and retries with the original digest and work fence. |
+| 009 Privacy | Partial. Masking tests run. ONVIF private-file test rejects the supplied path. The observer output path lacks a live receipt. | RC-12, SSO-12/20, NS-8. Prove zero leakage, expiry, child closure and erasure under revocation. Owner-only decisions stay pending. |
+| 010 Economy | Unproved. Registry has 41 operations requiring models. Counts and synthetic timings cannot establish appliance cost. | Scale lane, RC-20/T09a, VIT-013. Measure byte-days, cold verification, energy, uplink, queue loss and operator interventions with matched truth. |
+| 011 Agent efficiency | Partial. MCP discovery improved 12.6× by bytes. Pulse is still 32.6 kB here. | RC-10/T15, TEST-AGENT-COMPRESSION-001. Compare total cost through correct resolution, including follow-up reads and human review. |
+| 012 Deterministic diagnosis | Partial. Incremental equivalence fuzz tests pass. The integration sample includes seeded chaos. | GATE-010, RC-07/T05. Retain failing seeds and replay through actual regions, including cancellation and lost acknowledgments. |
+| 013 Compatibility | Partial. Policy checker reports zero promotions. Manifest and showcase fail independently. | RC-03/T01 and RC-18. Derive claims from digest-matched outcomes and test wrong generation, expiry, missing lanes and replay. |
+| 014 Degradation | Blocked. Disconnection is visible, but two recorded optical tests miss expected cancellation. | GATE-030/040. Bound work across gaps and ensure cancellation prevents partial publication even on a cheap early return. |
+| 015 Deployment learning | Unproved. Evaluation is derived only. No field improvement established. | NS-13, SSO-18. Compare a frozen baseline on separate properties, require human approval and preserve the original replay. |
+| 016 Extensibility | Partial. The one closed GOAL has dependency and plane guards. A clean build still fails. | GATE-000, RC-24. Exercise an admitted extension and reject forbidden dependencies, effects and unknown configuration at the real boundary. |
+| 017 Release | Blocked. No successful qualification here. `scripts/qualify.sh` release path directly invokes policy, rust, media and archive. | GATE-120. Verify the complete applicable matrix and exact sibling closure on controlled native DSR hosts. Test refusal of partial, stale and mixed-host bundles. |
+| 018 Research | Partial. Rebuild comparisons and TSV replay are reproducible locally. | WP-140, RC-09/T14. Retain consent-compatible inputs, split and censoring rules, uncertainty, failed trials and resource curves. |
+| 019 Legibility | Partial. AgentResponseEnvelope, SituationCapsule and typed diagnostic observed. `fss config explain site --json` exits 2 as unknown. | GATE-110, DOC-013, RC-28. Explain effective values without exposing secrets. Separate inspection from witnessed repair. |
+| 020 Cognitive economy | Blocked. Compression tests pass but the constrained handoff campaign fails. | NS-9/10, GATE-115. Price omitted evidence, preserve warnings and return a typed refusal or continuation within budget. |
+| 021 Decision discipline | Blocked. Six `plan_obligation_graph` tests stop at EvidenceRequired. | NS-7/15, FSS-249. Prove protected alternatives survive pruning. Select a nondominated, permitted probe or abstain with explicit invalidators. |
+| 022 Continuity | Partial. Same-root round trip works. Recovery and constrained rebase remain red. | NS-11/14. Restart on a fresh host after privacy, clock, effect and workspace drift. Verify obligations and authority before reuse. |
+| 023 Multi-agent coherence | Unproved in the live appliance. One session surviving restart cannot prove two competing writers are safe. | NS-12. Race two scoped principals, expire one lease, and prove no duplicate action or authority transfer. |
+| 024 Epistemic ergonomics | Partial. The bounded empty read is honest. Full evidence hydration fails in the sample. | DOC-034, GATE-115. Compare all eight views and price the cheapest observation that would change the decision. |
+| 025 Accretion | Partial. The core accretion qualification contract passes locally. | NS-13. Rebuild from episodes, include negative evidence and reversals, and prove proposals cannot activate policy. |
+
+### Does the existing backlog finish the product?
+
+**No.** In the pre-review live tracker, 1,239 of 1,964 issues were closed, 706 open, 11 in progress and eight explicitly blocked. Viewer found 181 actionable and 544 dependency-blocked. The source archive had 1,937 non-tombstoned rows. The difference includes 27 existing RC children present only in the shared checkout. Of all 250 seed requirements, 187 were closed, 62 open and one in progress. Only GOAL-016, NS-4/5 and GATE-000 were closed in their respective families. Seven closed rows still had outstanding blocking prerequisites, including the WP-050 integration over FSS-049 and WP-090 over reopened FSS-078. Revalidate those claims before using them downstream.
+
+There is **no orphan top-level GOAL**. The holes are smaller, consequential acceptance conditions. The pre-review search found no specific owner for §26.7 configuration explanation. Adjacent factory, graph and onboarding work did not require both directions of observer traffic, transactional invalidation of the live snapshot, or proof of one continuous site history. The newly reproduced regressions need explicit owners beyond umbrella invariant tickets. Finishing every listed task also cannot supply owner decisions, real exposure, or a controlled release host.
+
+- **Observer.** `supervisor.rs:152,443–449` starts and steps a manager, then discards its drain. In `observer_supervisor.rs:5798–5836` a bounded frame API and priority event drain exist. Frame submissions found in that source are below the test boundary at 6738. No production submitter was found in the daemon for frames or adjudication. A factory test driving the manager directly bypasses both edges. SSO-01…11 were closed and SSO-12…20 open. Finish these edges before claiming the streaming plan.
+- **Graph.** The December 10 assertion that the daemon never uses the graph crate is stale. `perception.rs:1150–1221` applies active-set changes before fallible snapshot computation. If computation fails, an empty next delta may keep the old snapshot. This is a code-derived risk requiring an injected fault. Neither a stale read nor actual physical coverage was demonstrated. Keep the 36 registered algorithms distinct from the README count and from proofs of live consumers.
+- **Site.** `quickstart_cmd.rs:2021–2040` initializes storage ahead of manifest publication. Atomicity per file is insufficient evidence about a crash between vault, layout and site writes. The existing checkout's `rc_16_quickstart_homeowner_e2e.sh` uses no model and no proved media producer. Inventory planning, imported recordings, daemon streaming and site certification need separate receipts.
+- **Scope.** The footage plan has 11 closed and 13 open numbered VIT tasks in this snapshot. VIT-D5/D6/D7 are owner decisions. The Blender task crosswalk and NS-5 cover calibration work. A synthetic twin, an oracle clip or a dashboard preview cannot qualify an owner property. Keep live preview, archive repair, off-host retrievability and deletion as independent evidence requirements.
+
+### Work sequence and stopping conditions
+
+1. **Make the committed source reproducible.** RC-24/T17 own the compiler failures. Correcting just ONVIF and the three misplaced checks also exposed the missing MCP `parse` at `server.rs:171`, the `PossibleWorld.protected` fixture at `agent_json.rs:1893`, and an obsolete execution tier and factory arity in the daemon test. RC-03/T01 own manifest and policy consistency, RC-18 the real runner. Repair manifests against reviewed source and retain the failed baseline. The earlier count of Python tools is no evidence about their individual semantics.
+2. **Close the two observer edges.** RC-25/T18 own input after masking. RC-26/T19 own disposition and readback. Start with local-only, no inference to authority, cancellation and refusal fixtures. Wire adjudication only through a witnessed request. Require a received result or a visible gap, including when a consumer stalls.
+3. **Make stale state unusable.** RC-27/T20 own atomic graph publication. RC-28/T21 own a read-only configuration explanation for commissioning. Both should operate against explicit generations. No implicit upgrades, bare paths to secrets or flattening of unknown states.
+4. **Require one site history.** RC-29/T22 link setup through verification with an independent negative control. RC-22 remains the larger appliance campaign. T22 is a short repeatable discriminator at every relevant change. Track primary-source, privacy, observer, notification and rebase failures separately.
+5. **Keep independent exits.** NS-1/2 require paired rare and benign events, NS-3/4 loss and drift, NS-5 geometry, NS-6/8 archive and deletion, NS-7/9/10/15 inquiry under limits, NS-11/12/14 continuity and NS-13 learning. Preserve out-of-budget and contradictory trials. Publish a candidate only when `architecture/release_qualification.json`, `architecture/local_qualification.toml`, current registries, clean-host receipts and the public claim surfaces agree. No ETA follows from ticket throughput.
+
+### Failure isolation and ownership
+
+A four-file control used only the four existing corrections in `http.rs`, `observer_supervisor.rs`, `agent_json.rs` and MCP `server.rs`. The same 24 named CLI and daemon failures recurred across the two library suites, `file_cli_contract` and the 540-tick soak. The other 41 pending files are unnecessary to reproduce these observations. This does not identify which change introduced them. In an export with only the ONVIF fix and three observer checks removed, all three handoff campaign failures reproduced while the integrated cascade target passed. The same narrower control reproduced all 14 reference library failures, with 2,930 passing and two ignored. All 36 library failures therefore recur across the smaller controls.
+
+| Additional work | Evidence and competing explanations | Discriminator and exit |
+|---|---|---|
+| RC-30/T23, notifications and restore | Eight daemon tests encounter an invalid secret ID. `storage/notification_authority/tests.rs:569` supplies two components while `fss-vault/src/secret.rs:214` requires three. Six reference failures report `restore_authority`, mapped in `deployment_backup/transfer.rs:451`. | Correct the positive fixture, keep the invalid input as a refusal, then isolate journal reopen from anchor drift. Prove restored pending work stays fenced and a lost acknowledgment is reconciled without a duplicate. |
+| RC-31/T24, evidence access | Six H2 descriptor refusals, five missing JSON flags and two corroboration failures span 13 native tests. The MCP lifecycle stops at AOP-005 with `ERR-AGENT-CONTEXT-INCOMPLETE-001`. | Trace the same durable session from registration to H2/H3 read, including runtime-only refusal. Repair fixtures when stale. Preserve every grant and read witness. |
+| RC-32/T25, budgets and proof | MCP rehearsal expects Pulse refusal on a 20,000-token request. Handoff expects refusal at 800 requested tokens. The registry sets a 300-token view maximum. Heartbeat code in `agent_orient/capsule.rs:323` intentionally compresses warnings. | Compare measured mandatory content with the effective cap. Use a genuinely overflowing case and a just-fitting case. |
+| RC-33/T26, pressure and shutdown | Four agents against eight simulated cameras end in `ERR-STORAGE-QUOTA-PINNED-001` on graceful shutdown with 12,805,694 bytes pinned against 4,194,304. This may be a correct refusal in a mis-sized positive trial. | Separate a priced normal workload from a deliberate exhausted one. Keep protected roots and expose remaining obligations on restart. Do not change the default limit to make the test pass. |
+| RC-34/T27, RC-35/T28 and RC-36/T29, ingestion, replay and private receipt paths | AVI rejects a JPEG interpretation, recorded optical health/watch miss cancellation, and the long soak expects independent corroboration. One ONVIF test fails at umask 002 but passes at 022 and 077 using the same binary. | Reconcile exact codec metadata, cancellation order and the failure-domain witness. Set private modes explicitly on positive fixtures. Keep group-writable and swapped-parent refusal tests independent. |
+| RC-37/T30, plan witnesses | Six plan-graph tests stop before their intended assertions at EvidenceRequired. | Provide a valid witnessed fixture and an unstamped twin. Exercise dominators, cycles and mutation rejection separately. |
+
+**Diagnosis rule.** Start at the first failing boundary. Change exactly one factor, retain positive and negative fixtures, and stop at any missing authority. A fail-closed refusal can be correct behavior. Passing by relaxing a grant, skipping a validation, widening a budget, pruning a high-loss world, or replacing a registered oracle would invalidate the result. Re-evaluate downstream failures after the first blocker is removed.
+
+### What would change the decision
+
+**One short acceptance run.** Pin a clean source tree, sibling closure, fixture and oracle digests, initial site, policy, privacy, model and calibration generations. Use an independently annotated loopback stream, a scoped local observer and an explicitly authorized local sink. Hold all else constant across the following arms.
+
+| Arm | Required observation | Invalidating result |
+|---|---|---|
+| Known eligible event | A retained source or scoped omission, ordered batch, supported and unsafe worlds, plan witnesses, at most one permitted attempt, terminal receipt or honest uncertainty, same anchored explanation after restart | A result produced by an injected event or by a second deployment |
+| Same event behind a coverage gap | Gap visible through follow, investigation and handoff, held alert or explicit uncertainty | Certified absence, fabricated corroboration or vanished high-loss world |
+| Shared camera, clock or model domain | Shared origin remains visible after replay. Apply only the precise standing rule and its evidence requirements | A duplicate counts as a second independent vote |
+| Crash after commit before acknowledgment | An outstanding obligation survives. Observe, verify or reconcile before retry | Automatic resend, false cancellation or “never sent” inferred from silence |
+| Revoked lease or new privacy generation | New work denied, buffered output fenced, old handles revalidated or refused, derived copies addressed | Retrieval through a stale view, replica, cached model result or handoff |
+| Two principals plus a pinned ring | A single permitted writer, bounded drain, recoverable obligations, explicit pressure and priced next action | Leaked authority, missing protected work or silent drops |
+
+**Statistical exit.** Use the five §24.7 points of 0.01, 0.05, 0.1, 0.5 and 1.0 false alerts per observed property-day. Freeze thresholds before opening the holdout. Under an ideal constant independent Poisson rate and zero observed false alerts, the one-sided 95% upper bound is `−ln(0.05) / D` for D fully observed property-days. Even that simplified bound takes 300 whole days at the first point. Multiple cameras covering one property do not multiply its days. This is an illustration of how little a clean demo tells us. Use the plan's clustered property/session uncertainty, subtype counts, observable exposure, zero cells, ablations and compute tiers for actual decisions. Report unsupported points as such. Keep unknown coverage out of the clean-negative denominator.
+
+**Economic exit.** Compare the same event decisions over camera-days with the observer disabled and explicitly enabled, then repeat with a slow sink. Report p50/p95/p99 source-to-decision age, deadline misses, loss by stage, peak live bytes, retained byte-days, verification reads, energy, egress, human minutes and false escalations. Record unmetered dimensions explicitly. Compute marginal cost per additional correctly resolved episode only if its denominator is positive. Preserve tail failures, zero-benefit arms and the reference oracle before accepting RC-20 optimization.
+
+**Agent exit.** Price the whole job from discovery to a correct decision and handoff. In this Pulse run the compression receipt records 283 tokens and 2,539 bytes, the envelope's consumed bytes field is 252, and stdout is 32,613 bytes. The fields have different scopes. Record context, serialized payload, transport, hydration, retries and rebase separately. Test the 120-token target and 300 maximum on their registered basis. A smaller tool list alone is insufficient. Compare decision fidelity against a full permitted view and preserve warnings when over budget.
+
+**Release exit.** Bind the canonical 16-lane registry to the applicable profile. Reconcile the script's extra diagnostic names and conditional requirements after a real capacity pass. Retain the 100-camera, one-million-commit scale and abrupt-recovery proof, exact Linux x86_64, macOS arm64 and Windows x86_64 native receipts, and refusal of incomplete publication. No mixed revision, synthetic quality score, green hosted workflow or pre-existing local binary can substitute for those artifacts.
+
+### Execution map
+
+Each suffix is relative to `fss-rc-bridge-epic-tzu2o`. Start with **`fss-rc-bridge-epic-tzu2o.28`**. A companion owns independent replay, failure injection and evidence. The paired implementation starts with a failing test. The listed gate is a consumer of that proof, sometimes through a dependent task. None of these tickets grants approval to operate a site.
+
+| Work | Companion | Required result | Gate |
+|---|---|---|---|
+| RC-24 (`.28`) | RC-T17 (`.29`) | Restore the committed CLI, daemon and test builds under the locked nightly | 010 |
+| RC-25 (`.30`) | RC-T18 (`.31`) | Route eligible masked frames from real supervisor ticks to a scoped observer | 115 |
+| RC-26 (`.32`) | RC-T19 (`.33`) | Preserve drained observer results and uncertainty through anchored readback | 115 |
+| RC-27 (`.34`) | RC-T20 (`.35`) | Publish active topology and its input delta atomically and invalidate failed reads | 115 |
+| RC-28 (`.36`) | RC-T21 (`.37`) | Explain the winning configuration source without disclosing private values | 110 |
+| RC-29 (`.38`) | RC-T22 (`.39`) | Make one-site commissioning recoverable across layout, vault and manifest cuts | 060 |
+| RC-30 (`.40`) | RC-T23 (`.41`) | Restore the positive authority fixtures and verify the backup dispatch fence | 060 |
+| RC-31 (`.42`) | RC-T24 (`.43`) | Resolve native H2 and H3 evidence reads against the right durable session | 110 |
+| RC-32 (`.44`) | RC-T25 (`.45`) | Reconcile Pulse admission, compression accounting and handoff trial expectations | 115 |
+| RC-33 (`.46`) | RC-T26 (`.47`) | Separate recoverable storage pressure from healthy multi-agent shutdown | 115 |
+| RC-34 (`.48`) | RC-T27 (`.49`) | Recover explicit AVI decode semantics and cancellation across optical gaps | 040 |
+| RC-35 (`.50`) | RC-T28 (`.51`) | Explain the missing independent corroboration in the 540-tick replay | 060 |
+| RC-36 (`.52`) | RC-T29 (`.53`) | Make the ONVIF parent-replacement witness independent of process umask | 030 |
+| RC-37 (`.54`) | RC-T30 (`.55`) | Restore plan evidence preconditions before testing obligation graph semantics | 115 |
+
+Two revisions expanded the plan to separate failure causes and then define paired, statistical and cost controls. Five checks covered scope, fault criteria, dependencies between tests, gate consumers and final graph consistency. The last check found no missing pair, consumer, status change or active cycle among the new work. After the additions the shared tracker had 1,992 non-tombstoned issues. Viewer reported 182 actionable and 571 blocked by readiness, including the eight explicitly blocked. Both triage and plan identified RC-24 as the first move, unlocking 13 direct successors. The pre-existing shared changes are excluded from the publication of this review. Recompute graph counts after synchronization.
+
+---
+
+<details>
+<summary>December 10 audit at af6861a23, retained as a historical snapshot</summary>
+
+## Reality Check Bridge Plan — Franken Surveillance System (`fss`)
+
+> **Historical status:** Reality Check Bridge Plan (**Ambition Round 3 — Final Pre-Bead Revision**, `2026-12-10`, base commit `af6861a23`, toolchain `nightly-2026-12-07`, `asupersync = "=0.7.0"`).
 > **Purpose:** Close every single conceivable gap between the constitutional vision in `README.md`, `AGENTS.md`, `COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md`, and `docs/STREAMING_SEMANTIC_OBSERVER_PLAN.md` versus verified ground-truth code at `af6861a23` — with zero shortcuts, zero process theater, `alien-graveyard` / `extreme-software-optimization` breakthroughs (all `EV >= 2.0`, `#![forbid(unsafe_code)]`, explicit isomorphism proofs & fallback triggers), structural zero-leak frame views, zero external binary shell-outs, and failure-first verification across all 18 readiness dimensions (`R1`–`R18`).
 > **Rule:** Revised **in-place** through Ambition Rounds 1, 2, and 3, then fully materialized into self-contained `.beads/` tasks via `br` CLI and refined through 4–5 Plan-Space Refinement passes until convergence. This document grants no qualification claim; claims derive strictly from retained passing proof roots.
 
@@ -256,5 +401,4 @@ Every item below has been materialized strictly via `br` CLI as a **completely s
   - `RC-22` (`fss-rc-bridge-epic-tzu2o.10`, P2: Capstone Whole-System Appliance Vertical Qualification & Structured-JSONL E2E Suite — depends on all 14 autonomous companion test beads `RC-T01..03`, `RC-T05..08`, `RC-T09a`, `RC-T10a`, `RC-T11..13`, `RC-T15`, `RC-T16`).
   - `GATE-120` (`fss-x4a.2.14`, P0 Release Candidate) depends on `RC-22` (full appliance vertical E2E) + `RC-T14` (real-footage `GATE-080` gauntlet) + `RC-T04` (post-owner security hygiene).
 
-
-
+</details>

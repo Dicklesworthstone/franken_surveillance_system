@@ -734,9 +734,17 @@ FSS is not:
 
 ## Current status
 
-Reality-checked on 2026-09-23; runtime/authority core updated 2026-10-20. Everything below is a deterministic reference implementation
-tested on generated fixtures and lab loopback harnesses; **nothing is release-qualified**, and no
-capability has been measured on real camera footage.
+**2026-12-12 review of `bfe9e2ee6`.** The clean CLI and daemon build failed on the pinned
+nightly. An experimental checkout with pending changes ran file inference, a disconnected-camera
+test and session handoff. Evidence retrieval, recovery and full agent rehearsals still had failures.
+**Nothing is release-qualified.** See the [goal-by-goal review and bridge plan](docs/REALITY_CHECK_BRIDGE_PLAN.md)
+and [reproduction record](docs/SESSION_HANDOFF_2026-12-12_REALITY_CHECK.json).
+
+### Historical reference inventory from September and October 2026
+
+The lists below describe the 2026-09-23 fixture and loopback review with the 2026-10-20 runtime
+update. Some entries have since changed. For example, selected ONVIF site probes now have
+executable tests. Each exact device, firmware and deployment profile still needs its own evidence.
 
 Implemented (reference, unqualified):
 
