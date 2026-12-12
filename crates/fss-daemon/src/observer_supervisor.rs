@@ -2272,9 +2272,6 @@ impl ObserverBackendFactory for LiveObserverBackendFactory {
             }
             SYSTEMONE_RESPAN_DRIVER_ID | SYSTEMONE_LAN_DRIVER_ID => {
                 let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
-                if protocol == RealtimeWsProtocol::GeminiLive {
-                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
-                }
                 let endpoint = dns_policy
                     .validate_endpoint(&provider.endpoint)
                     .map_err(map_transport_error)?;
@@ -2342,9 +2339,6 @@ impl ObserverBackendFactory for LiveObserverBackendFactory {
             }
             OPENAI_COMPAT_DRIVER_ID => {
                 let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
-                if protocol == RealtimeWsProtocol::GeminiLive {
-                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
-                }
                 let endpoint = dns_policy
                     .validate_endpoint(&provider.endpoint)
                     .map_err(map_transport_error)?;
@@ -2409,9 +2403,6 @@ impl ObserverBackendFactory for LiveObserverBackendFactory {
             }
             ANTHROPIC_DRIVER_ID => {
                 let dns_policy = self.dns_policy_for(provider, clamped_deadline_ms);
-                if protocol == RealtimeWsProtocol::GeminiLive {
-                    reject_gemini_url_api_key(&provider.endpoint).map_err(map_transport_error)?;
-                }
                 let endpoint = dns_policy
                     .validate_endpoint(&provider.endpoint)
                     .map_err(map_transport_error)?;
@@ -8658,6 +8649,15 @@ mod tests {
             err,
             ObserverBackendError::Fatal("local_fmpk_model_not_loaded".to_owned())
         );
+        local.tier = ObserverExecutionTier::ExternalCloudApi;
+        let err = factory
+            .open_session(&local, "sensor:front", "obs:stale", 1, None, 4_000, &cancel)
+            .err()
+            .ok_or("a stale local driver and cloud tier must fail before loading a model")?;
+        assert_eq!(
+            err,
+            ObserverBackendError::Fatal(ERR_OBSERVER_EGRESS_DENIED_001.to_owned())
+        );
 
         // 4. External cloud provider without vault secret lease fails closed with LeaseExpired.
         let mut cloud_openai = sample_provider(
@@ -9346,23 +9346,28 @@ mod tests {
             let mut bad_gem_live = sample_provider(
                 "lan-gem-live-bad",
                 &format!("wss://generativelanguage.googleapis.com/ws/Bidi?key={canary}"),
-                ObserverExecutionTier::ExternalCloudDirect,
+                ObserverExecutionTier::ExternalCloudApi,
             );
             bad_gem_live.driver_id = GEMINI_LIVE_DRIVER_ID.to_owned();
-            let factory = LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(
+            let mut factory = LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(
                 BASE_UNIX_NS,
             ));
             let err = match factory.open_session(
                 &bad_gem_live,
-                &wc_g,
+                sensor.as_str(),
                 "sess:bad-gem-live",
                 1,
                 None,
                 5_000,
+                &|| false,
             ) {
                 Ok(_) => return Err("expected Gemini Live ?key= endpoint rejection".into()),
                 Err(err) => err,
             };
+            let expected = reject_gemini_url_api_key(&bad_gem_live.endpoint)
+                .err()
+                .ok_or("the endpoint contains a forbidden query credential")?;
+            assert_eq!(err, map_transport_error(expected));
             let err_text = format!("{err:?}");
             assert!(
                 !err_text.contains(canary),

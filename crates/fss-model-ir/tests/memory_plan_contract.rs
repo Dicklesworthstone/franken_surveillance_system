@@ -67,6 +67,141 @@ fn diamond(pin_a: bool) -> Test<ModelIrGraph> {
     )
 }
 
+/// Fixed independently with big-endian field packing and SHA-256. The same
+/// three-node graph exercises both operator universes with identical dimensions.
+#[test]
+fn frozen_digest_vectors_survive_repeated_replay() -> Test {
+    use fss_model_ir::{
+        ScratchArenaPlan, ScratchPlanBudget, compute_operator_table_digest_for_version,
+        decode_canonical_model_ir, encode_canonical_model_ir,
+    };
+    let legacy = chain(3, &[4])?;
+    for (version, table, graph, liveness, arena) in [
+        (
+            ModelIrVersion::V1,
+            "ea84259adbccf747c847b53629fe9176dea0f6cc1874bd5379066d32d30211be",
+            "c48c10608e6eced311481668b2c889c9a132f9eb304687abe3986c419b81a05a",
+            "08b3d88a1ee728849e2a4df19246e078915919a3985bafdcd6406bcd189bc818",
+            "9d12f69672045af39c8d1a9bccb1dd3b0f0c26d35e2c3b65c7077fbb829dc95f",
+        ),
+        (
+            ModelIrVersion::V2,
+            "eaed9b966265f3655bb0053bbf145b6d01799a5fd26d5e39c0d0bcbeca3fe365",
+            "347de31c9c02316281a6fc6e86c62e5e2e09bbf6eebf6f4517e31b8d50fad1af",
+            "31f8a4816c5ceaab382f92180d813899e05765d45ff02a5ea9c31270c4a019c6",
+            "e6456f638fa92f78ed88d049aeace5b22cbf6043936862a2cd2553cb117ed40f",
+        ),
+    ] {
+        let mut current = ModelIrGraph::new_validated(
+            legacy.id(),
+            version,
+            GEN,
+            legacy.inputs().to_vec(),
+            legacy.outputs().to_vec(),
+            legacy.nodes().to_vec(),
+        )?;
+        let mut previous = None;
+        for _ in 0..2 {
+            let bytes = encode_canonical_model_ir(&current)?;
+            let memory = compile(&current)?;
+            let scratch = ScratchArenaPlan::compile(
+                &memory,
+                64,
+                &[0, 17, 0],
+                ScratchPlanBudget::ceiling(),
+                || false,
+            )?;
+            for (actual, expected) in [
+                (compute_operator_table_digest_for_version(version)?, table),
+                (memory.graph_digest(), graph),
+                (memory.digest(), liveness),
+                (scratch.plan_digest, arena),
+            ] {
+                assert_eq!(actual.to_text(), format!("sha256:{expected}"));
+            }
+            let serialized = scratch.to_canonical_bytes()?;
+            if let Some(first) = previous {
+                assert_eq!(serialized, first);
+            }
+            previous = Some(serialized);
+            current = decode_canonical_model_ir(&bytes, memory.graph_digest())?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scratch_arena_binds_offsets_without_changing_input_identities() -> Test {
+    use fss_core::{CanonicalEncoder, ContentDigest};
+    use fss_model_ir::{ScratchArenaPlan, ScratchPlanBudget, ScratchPlanError};
+
+    let memory = compile(&chain(3, &[4])?)?;
+    let plan = |budget| ScratchArenaPlan::compile(&memory, 64, &[0, 17, 0], budget, || false);
+    let budget = ScratchPlanBudget::new(192, 64, 3);
+    assert!(matches!(
+        plan(ScratchPlanBudget::new(191, 64, 3)),
+        Err(ScratchPlanError::BudgetExceeded {
+            dimension: "arena_bytes",
+            ..
+        })
+    ));
+    let original = plan(budget)?;
+    // Independent three-step schedule. Each 16-byte output occupies one cache line.
+    // The last output reuses slot zero only after step one has finished consuming it.
+    let mut expected = CanonicalEncoder::new();
+    expected.text("fss.model_ir.scratch_arena_plan.v1");
+    expected.u32(1);
+    expected.digest(memory.graph_digest());
+    expected.digest(memory.digest());
+    for field in [64, 128, 64, 192, 192, 64, 1] {
+        expected.u64(field);
+    }
+    expected.u32(3);
+    for (step, offset) in [(0, 0), (1, 64), (2, 0)] {
+        expected.text(&format!("v{step:04}"));
+        expected.u64(step);
+        expected.u8(u8::from(step < 2));
+        if step < 2 {
+            expected.u64(step + 1);
+        }
+        expected.u64(16);
+        expected.u64(64);
+        expected.u64(offset);
+        expected.u8(u8::from(step == 2));
+    }
+    assert_eq!(
+        original.plan_digest,
+        ContentDigest::sha256(&expected.finish_checked()?)
+    );
+    assert_eq!(original, plan(ScratchPlanBudget::ceiling())?);
+    let bytes = original.to_canonical_bytes()?;
+    assert_eq!(ScratchArenaPlan::from_canonical_bytes(&bytes)?, original);
+    assert_eq!(plan(budget)?.to_canonical_bytes()?, bytes);
+    assert!(!original.grants_effect_authority());
+
+    let mut moved = original.clone();
+    for slot in &mut moved.assignments {
+        slot.arena_offset = 64 - slot.arena_offset;
+    }
+    moved.verify_no_aliasing_overlaps()?;
+    assert_eq!(moved.verify_self(), Err(ScratchPlanError::ChecksumMismatch));
+    assert_ne!(moved.compute_digest()?, original.plan_digest);
+    assert_eq!(moved.graph_digest, memory.graph_digest());
+    assert_eq!(moved.memory_plan_digest, memory.digest());
+
+    let mut moved = original.clone();
+    moved.assignments[1].arena_offset = moved.assignments[0].arena_offset;
+    assert_ne!(moved.compute_digest()?, original.plan_digest);
+    moved.plan_digest = moved.compute_digest()?;
+    assert!(matches!(
+        moved.verify_self(),
+        Err(ScratchPlanError::AliasingOrInvariantViolation(_))
+    ));
+    ScratchArenaPlan::from_canonical_bytes(&bytes)?.verify_self()?;
+    assert_eq!(plan(budget)?, original);
+    Ok(())
+}
+
 #[test]
 fn long_chain_memory_is_not_cumulative_activation_volume() -> Test {
     let p = compile(&chain(100, &[4])?)?;
@@ -179,6 +314,16 @@ fn scalar_and_zero_sized_payloads_are_distinct() -> Test {
     assert_eq!(empty.cumulative_bytes(), 0);
     assert_eq!(empty.steps()[1].release_after(), &["v0000".to_owned()]);
     assert_eq!(empty.peak_with_scratch(&[0, 17, 3])?, 17);
+    let arena = fss_model_ir::ScratchArenaPlan::compile(
+        &empty,
+        64,
+        &[0; 3],
+        fss_model_ir::ScratchPlanBudget::new(0, 0, 3),
+        || false,
+    )?;
+    assert_eq!(arena.total_arena_bytes, 0);
+    assert_eq!(arena.assignments.len(), 3);
+    arena.verify_self()?;
     Ok(())
 }
 

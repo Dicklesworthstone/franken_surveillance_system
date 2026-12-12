@@ -487,6 +487,32 @@ fn replaced_handoff_identity_and_changed_destination_invalidate_approval() -> Te
 }
 
 #[test]
+fn replacing_private_parent_after_preview_refuses_before_connect() -> Test {
+    let http = listener()?;
+    let rtsp = listener()?;
+    let fixture = PrivateFixture::new(
+        "onvif-preview-parent",
+        http.local_addr()?,
+        rtsp.local_addr()?,
+        Codec::Avc,
+    )?;
+    let parent = fixture.receipt.parent().ok_or("fixture parent")?;
+    let original = parent.with_extension("original");
+    assert_eq!(fs::metadata(parent)?.permissions().mode() & 0o777, 0o700);
+    let args = fixture.approved(Codec::Avc)?;
+    fs::rename(parent, &original)?;
+    fs::DirBuilder::new().mode(0o700).create(parent)?;
+    assert_eq!(fs::metadata(parent)?.permissions().mode() & 0o777, 0o700);
+
+    let result = refusal(run(&args)?, false)?;
+    assert_eq!(text(&result, "error_id")?, "ERR-SITE-PROBE-APPROVAL-001");
+    assert!(fs::read_dir(parent)?.next().is_none());
+    assert!(fs::read_dir(original)?.next().is_none());
+    no_connection(&http)?;
+    no_connection(&rtsp)
+}
+
+#[test]
 fn unsafe_handoff_permissions_and_existing_receipt_refuse_before_connect() -> Test {
     for existing in [false, true] {
         let http = listener()?;

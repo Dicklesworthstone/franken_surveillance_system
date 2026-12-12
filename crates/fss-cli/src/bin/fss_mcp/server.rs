@@ -129,60 +129,54 @@ fn resources_list() -> String {
     format!("{{\"resources\":[{}]}}", entries.join(","))
 }
 
-/// Extracts the exact top-level JSON object for `tool_name` from the `"tools":[...]` array
-/// of `full_catalog`, never matching substrings inside descriptions or nested objects.
-fn extract_full_tool_schema(full_catalog: &str, tool_name: &str) -> Option<String> {
-    let tools_key = full_catalog.find("\"tools\":[")?;
-    let array_start = tools_key + "\"tools\":[".len();
-    let bytes = full_catalog.as_bytes();
-    let mut i = array_start;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut depth = 0_usize;
-    let mut elem_start: Option<usize> = None;
+/// Validate the complete static catalog with the same bounded decoder as the CLI.
+/// Keep the original bytes of the selected object so a resource read is byte-for-byte
+/// identical to its inline counterpart, including key order and number spellings.
+fn extract_full_tool_schema<'a>(catalog: &'a str, name: &str) -> Option<&'a str> {
+    let parsed = fss_core::json_input::parse(catalog).ok()?;
+    let tools = parsed.object()?.get("tools")?.array()?;
+    let mut names = std::collections::BTreeSet::new();
+    let mut selected = None;
+    for (index, tool) in tools.iter().enumerate() {
+        let tool_name = tool.object()?.get("name")?.text()?;
+        if !names.insert(tool_name) {
+            return None;
+        }
+        if tool_name == name {
+            selected = Some(index);
+        }
+    }
+    let selected = selected?;
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
+    // tools_list emits exactly this wrapper. The decoder above has already checked
+    // structure, escaping, depth, and that every array member is a named object.
+    let array = catalog.strip_prefix("{\"tools\":[")?.strip_suffix("]}")?;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut index = 0;
+    let mut start = 0;
+    for (at, byte) in array.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && byte == b'{' {
+            if depth == 0 {
+                start = at;
             }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => {
-                if depth == 0 {
-                    elem_start = Some(i);
+            depth += 1;
+        } else if !quoted && byte == b'}' {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                if index == selected {
+                    return array.get(start..=at);
                 }
-                depth += 1;
+                index += 1;
             }
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0
-                    && let Some(start) = elem_start.take()
-                {
-                    let slice = &full_catalog[start..=i];
-                    if let Ok(parsed) = parse(slice)
-                        && parsed
-                            .object()
-                            .and_then(|o| o.get("name"))
-                            .and_then(Value::text)
-                            == Some(tool_name)
-                    {
-                        return Some(slice.to_owned());
-                    }
-                }
-            }
-            b']' if depth == 0 => break,
-            _ => {}
         }
-        i += 1;
     }
     None
 }
@@ -210,7 +204,7 @@ fn resources_read(p: &BTreeMap<String, Value>) -> RpcResult {
     ))?;
     Ok(format!(
         "{{\"contents\":[{{\"uri\":\"fss://schemas/tools/{tool_name}.json\",\"mimeType\":\"application/schema+json\",\"text\":{}}}]}}",
-        quote(&schema_json)
+        quote(schema_json)
     ))
 }
 
@@ -3860,6 +3854,10 @@ mod tests {
                 .and_then(fss_cli::json_input::Value::text)
                 .ok_or("missing contents[0].text")?;
             let parsed_schema = fss_cli::json_input::parse(schema_text)?;
+            assert!(
+                inline_reply.contains(schema_text),
+                "schema drift for {tool_name}"
+            );
             assert_eq!(
                 parsed_schema.object().and_then(|o| o.get("name")?.text()),
                 Some(*tool_name)
@@ -4166,7 +4164,17 @@ mod tests {
         assert!(extracted.contains("real query tool"), "{extracted}");
         assert!(!extracted.contains("decoy"), "{extracted}");
 
-        let mut server = Server::new(false);
+        for broken in [
+            r#"{"tools":[{"name":"query","name":"decoy"}]}"#,
+            r#"{"tools":[{"name":"query"},{"name":"query"}]}"#,
+            r#"{"tools":[{"name":"query"},]}"#,
+            r#"{"tools":[{"name":"query"}"#,
+            r#"{"tools":[{"inputSchema":{"name":"query"}}]}"#,
+        ] {
+            assert!(extract_full_tool_schema(broken, "query").is_none());
+        }
+
+        let mut server = Server::new(OsString::from("/tmp/root"), "principal:test".to_owned());
         let _ = server.handle_with(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
             |_| (String::new(), ExitIdentity::SUCCESS),

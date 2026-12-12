@@ -288,7 +288,10 @@ fn snapshot_inner(
     // any authority reachability claim. Preserve them. Contradictory or unbacked claims refuse.
     let linkage = fss_publication::inspect_linkage(&local, &ledger);
     if !linkage.not_durable.is_empty()
-        || !linkage.conflicts.is_empty()
+        || linkage
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.ledgered_family != fss_publication::ROOT_RETRACTION_FAMILY)
         || !linkage.unbacked_ledger_claims.is_empty()
         || !linkage.broken.is_empty()
         || linkage.ledger_tail_incomplete.is_some()
@@ -305,6 +308,31 @@ fn snapshot_inner(
         io.check()?;
         result.map_err(|_| BackupError::Corrupt("deletion_custody"))
     })?;
+    // A deletion commits its retraction before removing the local root. A
+    // still-visible slot at that cut is recoverable only when the verified
+    // incomplete plan names that exact slot and original root. Neither case
+    // permits a backup or authorizes repair.
+    if !linkage.conflicts.is_empty() {
+        let pending: BTreeSet<_> = deletion
+            .entries()
+            .iter()
+            .filter(|entry| !entry.is_complete())
+            .flat_map(|entry| {
+                entry.plan.retractions.iter().map(move |retraction| {
+                    (entry.plan_digest, retraction.slot.as_str(), retraction.root)
+                })
+            })
+            .collect();
+        if linkage.conflicts.iter().any(|conflict| {
+            !pending.contains(&(
+                conflict.ledgered_root,
+                conflict.slot.as_str(),
+                conflict.durable_root,
+            ))
+        }) {
+            return Err(BackupError::Corrupt("root_authority_linkage"));
+        }
+    }
     if deletion.entries().iter().any(|entry| !entry.is_complete()) {
         return Err(BackupError::RecoveryRequired("deletion_incomplete"));
     }

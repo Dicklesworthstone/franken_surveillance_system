@@ -45,6 +45,78 @@ impl Drop for TempDir {
 
 type SupervisorFixture = (DaemonSupervisor, Vec<Arc<SyntheticCameraControl>>);
 
+/// Inject a decoder geometry change without replacing the supervised source,
+/// advancing its generation, or changing the mask and pool registrations.
+struct ChangedGeometry {
+    inner: Box<dyn SensorDriver>,
+    observed: [u32; 2],
+}
+
+impl SensorDriver for ChangedGeometry {
+    fn connect(&mut self, generation: u64) -> Result<(), crate::SensorDisconnectReason> {
+        self.inner.connect(generation)
+    }
+    fn poll_frame(&mut self, now_ns: i128) -> crate::SensorDriverEvent {
+        let mut event = self.inner.poll_frame(now_ns);
+        if let crate::SensorDriverEvent::Frame(frame) = &mut event {
+            Arc::make_mut(frame).dimensions = self.observed;
+        }
+        event
+    }
+    fn disconnect(&mut self) {
+        self.inner.disconnect();
+    }
+    fn active_session_count(&self) -> u32 {
+        self.inner.active_session_count()
+    }
+    fn total_connections(&self) -> u64 {
+        self.inner.total_connections()
+    }
+    fn adapter_kind(&self) -> crate::CameraAdapterKind {
+        self.inner.adapter_kind()
+    }
+}
+
+#[test]
+fn geometry_mismatch_is_a_local_gap_before_ring_and_inference() -> TestResult {
+    use crate::SensorState;
+    for (observed, midstream) in [
+        ([0, 32], false),
+        ([u32::MAX, 1], false),
+        ([160, 128], false),
+        ([16, 64], true), // identical pixel count, different mask coordinates
+    ] {
+        let dir = TempDir::new()?;
+        let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+        let sid = SensorId::parse("sensor:a")?;
+        let peer = SensorId::parse("sensor:b")?;
+        if midstream {
+            supervisor.step_tick(START_NS + 100_000_000)?;
+            supervisor.step_tick(START_NS + 200_000_000)?;
+            assert_eq!(supervisor.sensors[&sid].state, SensorState::Streaming);
+        }
+        let mut slot = supervisor.sensors.remove(&sid).ok_or("missing camera")?;
+        let last = slot.last_observation;
+        slot.driver = Box::new(ChangedGeometry {
+            inner: slot.driver,
+            observed,
+        });
+        supervisor.sensors.insert(sid.clone(), slot);
+        let tick = supervisor.step_tick(START_NS + 300_000_000)?;
+        assert!(tick.coverage_gaps_emitted > 0);
+        let slot = &supervisor.sensors[&sid];
+        assert_eq!(slot.state, SensorState::GapBackoff);
+        assert_eq!(slot.last_observation, last);
+        assert_eq!(slot.continuity_frames, 0);
+        assert!(slot.ring.latest().is_none_or(|f| f.dimensions == [32, 32]));
+        assert_eq!(controls[0].active_session_count(), 0);
+        assert_eq!(controls[1].active_session_count(), 1);
+        assert!(supervisor.sensors[&peer].last_observation.is_some());
+        supervisor.shutdown_graceful()?;
+    }
+    Ok(())
+}
+
 fn start_supervisor(
     dir: &TempDir,
     gop_frames: usize,
@@ -102,6 +174,35 @@ fn start_supervisor(
     config.started_at_ns = START_NS;
     config.enable_ipc = true;
     Ok((DaemonSupervisor::start(config)?, controls))
+}
+
+#[test]
+fn stale_descriptor_cannot_label_live_status_or_target_a_restarted_daemon() -> TestResult {
+    let dir = TempDir::new()?;
+    let (supervisor, _) = start_supervisor(&dir, 4)?;
+    let current = DaemonRuntimeDescriptor::read_from_root(&dir.0)?;
+    let mut stale = current.clone();
+    stale.daemon_instance_id = "daemon:previous".to_owned();
+    stale.write_atomic(&dir.0)?;
+    let principal = PrincipalId::parse("principal:local-operator")?;
+    assert!(matches!(
+        crate::query_live_daemon_status(&dir.0, None, principal.clone()),
+        Err(DaemonError::Ipc(
+            fss_ipc::IpcError::HandshakeMismatch { .. }
+        ))
+    ));
+    assert!(matches!(
+        crate::request_live_daemon_stop(&dir.0, None, principal.clone()),
+        Err(DaemonError::Ipc(
+            fss_ipc::IpcError::HandshakeMismatch { .. }
+        ))
+    ));
+
+    current.write_atomic(&dir.0)?;
+    let (observed, _) = crate::query_live_daemon_status(&dir.0, None, principal)?;
+    assert_eq!(observed, current);
+    supervisor.shutdown_graceful()?;
+    Ok(())
 }
 
 fn connect(root: &Path) -> Result<IpcClient, Box<dyn std::error::Error>> {

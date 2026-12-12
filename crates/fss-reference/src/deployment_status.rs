@@ -38,9 +38,13 @@ use fss_publication::{
     HostLockTableSource, LocalPublicationError, WriterDetectionOptions, WriterState, detect_writers,
 };
 
-use crate::agent_orient::{DeploymentReadError, DeploymentSnapshot, OrientLimits, read_deployment};
+use crate::agent_orient::{
+    DeploymentHistory, DeploymentReadError, DeploymentSnapshot, MetadataReadBudget, OrientLimits,
+    read_deployment,
+};
 use crate::deployment_session::{HandoffRecord, PUBLICATIONS_RELPATH, publication_limits};
 use crate::doctor::{FILE_IMPORT_BATCH_PREFIX, writer_lock_paths, writer_state_name};
+use crate::migration::{DeploymentFormatVersion, DeploymentLayoutV2, detect_deployment_format};
 use crate::reference_deployment::{
     DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout, FAMILY_DELETION_TOMBSTONE, FAMILY_FILE_IMPORT,
     FAMILY_SENSOR_CAPSULE,
@@ -312,6 +316,23 @@ pub struct HandoffSummary {
 /// Explicit read boundary for status. Implementations must not write or repair deployment state.
 /// A principal label is not an authorization mechanism; the caller supplies access to the root.
 pub trait StatusReadIo {
+    /// Open a bounded native epoch and pack history. A v1-only adapter must never
+    /// fall through to host filesystem access when presented with a v2 root.
+    fn native_history(
+        &self,
+        _root: &Path,
+        _layout: &DeploymentLayoutV2,
+        _limits: &OrientLimits,
+        _checkpoint: &mut dyn FnMut() -> Result<(), StatusError>,
+    ) -> Result<DeploymentHistory, StatusError> {
+        Err(StatusError::NotADeployment)
+    }
+
+    /// Observe the v2 deployment lock without acquiring it.
+    fn native_writer_state(&self, _root: &Path) -> WriterState {
+        WriterState::NotProbed
+    }
+
     /// Read the existing bounded orientation snapshot, preserving its refusal semantics.
     fn snapshot(
         &self,
@@ -350,6 +371,61 @@ pub trait StatusReadIo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostStatusReadIo;
 impl StatusReadIo for HostStatusReadIo {
+    fn native_history(
+        &self,
+        root: &Path,
+        layout: &DeploymentLayoutV2,
+        limits: &OrientLimits,
+        checkpoint: &mut dyn FnMut() -> Result<(), StatusError>,
+    ) -> Result<DeploymentHistory, StatusError> {
+        checkpoint()?;
+        // The format selector owns migration and restore markers. Once a valid
+        // v2 descriptor was observed, an incomplete deployment is a refusal.
+        match detect_deployment_format(root).map_err(|_| StatusError::Unreadable)? {
+            DeploymentFormatVersion::V2 { layout: observed } if observed == *layout => {}
+            DeploymentFormatVersion::V2 { .. } | DeploymentFormatVersion::V1 { .. } => {
+                return Err(StatusError::Changed);
+            }
+            _ => return Err(StatusError::Corrupt),
+        }
+        let ledger = root.join(&layout.ledger_relpath);
+        let epochs = ledger.join("epochs");
+        let objects = root.join(&layout.objects_relpath);
+        for path in [&ledger, &epochs, &objects, &objects.join("packs")] {
+            checkpoint()?;
+            if !std::fs::symlink_metadata(path)
+                .map_err(|_| StatusError::Unreadable)?
+                .is_dir()
+            {
+                return Err(StatusError::Corrupt);
+            }
+        }
+        // Unlike v1, the allowance covers every segment together, including tails.
+        let mut remaining = limits.max_journal_bytes as u64;
+        for entry in std::fs::read_dir(epochs).map_err(|_| StatusError::Unreadable)? {
+            checkpoint()?;
+            let entry = entry.map_err(|_| StatusError::Unreadable)?;
+            let meta = entry.metadata().map_err(|_| StatusError::Unreadable)?;
+            if !meta.is_file() {
+                return Err(StatusError::Corrupt);
+            }
+            remaining = remaining
+                .checked_sub(meta.len())
+                .ok_or(StatusError::OverBudget)?;
+        }
+        checkpoint()?;
+        DeploymentHistory::read(root, limits).map_err(Into::into)
+    }
+
+    fn native_writer_state(&self, root: &Path) -> WriterState {
+        detect_writers(
+            &HostSpoolIo,
+            &[root.join("LOCK")],
+            Some(&HostLockTableSource),
+            WriterDetectionOptions::default(),
+        )
+    }
+
     fn snapshot(
         &self,
         root: &Path,
@@ -542,10 +618,12 @@ pub fn inspect_deployment_status_with(
     validate_limits(limits)?;
     checkpoint()?;
     let layout_bytes = io.layout(root, limits.snapshot.max_layout_bytes)?;
-    let layout = DeploymentLayout::parse_canonical_text(
-        std::str::from_utf8(&layout_bytes).map_err(|_| StatusError::NotADeployment)?,
-    )
-    .map_err(|_| StatusError::NotADeployment)?;
+    let text = std::str::from_utf8(&layout_bytes).map_err(|_| StatusError::NotADeployment)?;
+    if let Ok(layout) = DeploymentLayoutV2::parse_canonical_text(text) {
+        return inspect_native_status(io, root, limits, &layout, &layout_bytes, checkpoint);
+    }
+    let layout =
+        DeploymentLayout::parse_canonical_text(text).map_err(|_| StatusError::NotADeployment)?;
     let writer_before = io.writer_state(root, &layout);
     checkpoint()?;
     // The ledger is bounded first, so a journal over its byte bound is refused as over budget
@@ -586,6 +664,74 @@ pub fn inspect_deployment_status_with(
         sources,
         handoffs,
         ledger_present: after.status == fss_ledger::DurableLedgerStatus::Present,
+        writer_before,
+        writer_after,
+    })
+}
+
+fn inspect_native_status(
+    io: &dyn StatusReadIo,
+    root: &Path,
+    limits: &StatusLimits,
+    layout: &DeploymentLayoutV2,
+    layout_bytes: &[u8],
+    checkpoint: &mut dyn FnMut() -> Result<(), StatusError>,
+) -> Result<DeploymentStatus, StatusError> {
+    let writer_before = io.native_writer_state(root);
+    let digest = ContentDigest::sha256(layout_bytes);
+    let history = io.native_history(root, layout, &limits.snapshot, checkpoint)?;
+    if history.metadata_layout_digest() != digest || !history.has_native_packs() {
+        return Err(StatusError::Changed);
+    }
+    checkpoint()?;
+    let snapshot = history.snapshot_at(history.head())?;
+    if snapshot.events.len() > limits.snapshot.max_events {
+        return Err(StatusError::OverBudget);
+    }
+    let budget = MetadataReadBudget::new(limits.max_metadata_bytes, limits.max_capsules);
+    let sources = inventory_from_snapshot(
+        history.batches_through_head(),
+        limits,
+        &snapshot,
+        &mut |digest, maximum| {
+            let (_, bytes) =
+                history.read_native_pack_object(digest, maximum, &budget, &|| false)?;
+            Ok(bytes)
+        },
+        checkpoint,
+    )?;
+    checkpoint()?;
+    let handoffs = summarize_handoffs(
+        &io.handoffs(root, MAX_STATUS_HANDOFFS)?,
+        &layout.site_lineage,
+    )?;
+    // Reopen after the final object read. A concurrent deletion, append or replacement
+    // invalidates the entire inventory, even if the layout still names the same site.
+    let after = io.native_history(root, layout, &limits.snapshot, checkpoint)?;
+    if after.metadata_layout_digest() != digest
+        || history.has_uncommitted_tail() != after.has_uncommitted_tail()
+        || after.head() != snapshot.position
+        || after.roots_at(after.head())
+            != Some((
+                snapshot.anchor.clone(),
+                snapshot.ledger_root,
+                snapshot.effect_journal_root,
+            ))
+    {
+        return Err(StatusError::Changed);
+    }
+    let writer_after = io.native_writer_state(root);
+    checkpoint()?;
+    // The lock-table observation and cancellation checkpoint may yield to a
+    // replacing writer. Bind the result to the descriptor after both complete.
+    if io.layout(root, limits.snapshot.max_layout_bytes)? != layout_bytes {
+        return Err(StatusError::Changed);
+    }
+    Ok(DeploymentStatus {
+        snapshot,
+        sources,
+        handoffs,
+        ledger_present: true,
         writer_before,
         writer_after,
     })

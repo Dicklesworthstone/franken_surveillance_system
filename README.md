@@ -188,6 +188,28 @@ See [`DEVICE_ADAPTER_MATRIX.md`](DEVICE_ADAPTER_MATRIX.md) and
 
 ## Site onboarding and capture planning
 
+For an authorized RTSP camera, supply its decoded width and height when creating the site.
+For example, a 160×128 lab stream on loopback can use the following commands.
+
+```sh
+fss quickstart rtsp://127.0.0.1:8554/live --root ./lab-site --site site:lab \
+  --camera-id sensor:front --dimensions 160x128 --no-model --json
+fss doctor --root ./lab-site --json
+fss status --root ./lab-site --json
+fss query --target events --root ./lab-site --json
+```
+
+Keep the returned `sensor_id` for camera-specific queries. Quickstart reports the
+registered size and marks omitted dimensions as `unresolved`. The default 32×32
+registration is unverified. If a decoded frame differs from the registration, the
+daemon records a coverage gap and reconnects that camera. Verify the source size
+and correct its registration and mask coordinates before relying on coverage.
+
+`fss status` reads committed inventory even when the daemon is stopped. For a
+current observation while the daemon runs, use `fss site status --root ./lab-site
+--camera sensor:front --json`. An empty retained inventory says nothing about
+activity during a gap.
+
 `fss site validate --manifest SITE.json --json` validates a bounded camera inventory
 and reports its canonical identity. `fss site plan` combines that manifest with supplied
 probe receipts to generate exact native RTSP/NVR AVC/HEVC/JPEG capture plans, including
@@ -734,9 +756,20 @@ FSS is not:
 
 ## Current status
 
-**2026-12-12 review of `bfe9e2ee6`.** The clean CLI and daemon build failed on the pinned
-nightly. An experimental checkout with pending changes ran file inference, a disconnected-camera
-test and session handoff. Evidence retrieval, recovery and full agent rehearsals still had failures.
+**2026-12-12 follow-up.** The seven CLI and daemon targets now build from a clean
+archive on the pinned nightly. Local tests verified byte-equivalent MCP discovery
+for all 14 tools and read-only status across daemon restarts. The camera and
+notification tests use local fixtures. To replay a check against a clean
+export, pass a commit such as `HEAD` to the corresponding script.
+
+* [Build and MCP discovery](scripts/e2e/rc_t17_contract.sh)
+* [Alert eligibility, restart and backup recovery](scripts/e2e/rc_t23_contract.sh)
+* [Private ONVIF receipt approval](scripts/e2e/rc_t29_contract.sh)
+* [Offline status and daemon identity](scripts/e2e/rc_t31_contract.sh)
+* [Camera dimensions and frame admission](scripts/e2e/rc_t32_contract.sh)
+* [Model IR compatibility](scripts/e2e/rc_t33_contract.sh)
+
+The earlier review of `bfe9e2ee6` also found failures in evidence retrieval, recovery and full agent rehearsals.
 **Nothing is release-qualified.** See the [goal-by-goal review and bridge plan](docs/REALITY_CHECK_BRIDGE_PLAN.md)
 and [reproduction record](docs/SESSION_HANDOFF_2026-12-12_REALITY_CHECK.json).
 

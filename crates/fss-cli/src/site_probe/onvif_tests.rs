@@ -8,7 +8,7 @@ use fss_core::json_input::{Value, parse};
 use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 
 const APPROVAL_ERROR: &str = "ERR-SITE-PROBE-APPROVAL-001";
 
@@ -284,19 +284,59 @@ fn same_handoff_bytes_in_a_replaced_file_stale_approval_and_live_private_lease()
 fn replacing_receipt_parent_keeps_output_path_but_invalidates_approval() -> Test {
     let fixture = Fixture::new(ProbeCodec::Avc, true)?;
     let parent = fixture.directory.join("receipts");
-    fs::create_dir(&parent)?;
+    let create_parent = || -> Test {
+        fs::DirBuilder::new().mode(0o700).create(&parent)?;
+        assert_eq!(fs::metadata(&parent)?.permissions().mode() & 0o777, 0o700);
+        Ok(())
+    };
+    create_parent()?;
     let mut options = options(&fixture, ProbeCodec::Avc);
     options.receipt_file = Some(parent.join("probe.json"));
     let document = document(&fixture, &[])?;
     let approval = prepared(&fixture, &options, &document)?.approval;
-    fs::rename(&parent, fixture.directory.join("old-receipts"))?;
-    fs::create_dir(&parent)?;
     options.approve = Some(approval);
+    assert!(prepared(&fixture, &options, &document)?.check_approval()?);
+    fs::rename(&parent, fixture.directory.join("old-receipts"))?;
+    create_parent()?;
     assert_eq!(
         prepared(&fixture, &options, &document)?.check_approval(),
         Err(APPROVAL_ERROR)
     );
     assert!(!parent.join("probe.json").exists());
+    assert!(!fixture.directory.join("old-receipts/probe.json").exists());
+    Ok(())
+}
+
+#[test]
+fn unsafe_receipt_paths_are_refused_before_approval_and_never_written() -> Test {
+    let fixture = Fixture::new(ProbeCodec::Avc, true)?;
+    let mut options = options(&fixture, ProbeCodec::Avc);
+    let document = document(&fixture, &[])?;
+    let parent = fixture.directory.join("receipts");
+    fs::DirBuilder::new().mode(0o700).create(&parent)?;
+    let target = parent.join("probe.json");
+    options.receipt_file = Some(target.clone());
+    let approval = prepared(&fixture, &options, &document)?.approval;
+    options.approve = Some(approval);
+    let refused = |options: &SiteProbeOptions| {
+        assert_eq!(
+            prepared(&fixture, options, &document).err(),
+            Some("ERR-ONVIF-PRIVATE-FILE-001")
+        );
+    };
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o770))?;
+    refused(&options);
+    assert!(!target.exists());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+    let alias = fixture.directory.join("alias");
+    symlink(&parent, &alias)?;
+    options.receipt_file = Some(alias.join("probe.json"));
+    refused(&options);
+    assert!(!target.exists());
+    options.receipt_file = Some(target.clone());
+    write_private(&target, b"existing")?;
+    refused(&options);
+    assert_eq!(fs::read(&target)?, b"existing");
     Ok(())
 }
 

@@ -1896,6 +1896,7 @@ mod tests {
                 claim_ids: BTreeSet::from(["claim:1".to_owned()]),
                 evidence: vec![ContentDigest::sha256(b"ev-claim-1")],
                 consequence_severity: 5,
+                protected: true,
             }],
             common_invariants: BTreeSet::new(),
             coverage_boundary_handles: BTreeSet::new(),
@@ -1910,6 +1911,23 @@ mod tests {
             },
         );
         let parsed2 = fss_core::json_input::parse(&rendered2)?;
+        let object = parsed2.object().ok_or("missing world envelope")?;
+        let residuals = object["adversarialResiduals"]
+            .array()
+            .ok_or("missing protected residuals")?;
+        assert_eq!(residuals.len(), 1);
+        assert_eq!(
+            residuals[0]
+                .object()
+                .and_then(|r| r.get("residualId")?.text()),
+            Some("world:protected-intrusion")
+        );
+        assert_eq!(
+            object["selectionWitness"]
+                .object()
+                .and_then(|w| w.get("protectedResidualCount")?.integer()),
+            Some(1)
+        );
         let dims2 = parsed2
             .object()
             .and_then(|o| o.get("unresolvedDimensions"))

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use fss_core::{
     BatchId, CaptureInterval, ContentDigest, EvidenceDelta, ObjectId, Plane, TimestampNs,
 };
-use fss_ledger::{DurableReferenceLedger, IncompleteTailPolicy};
+use fss_ledger::{DurableLedgerError, DurableReferenceLedger, JournalError};
 use fss_object::SpoolIo;
 use fss_publication::{AuthorityPublisher, LocalRootPublisher};
 
@@ -434,22 +434,31 @@ fn append_fence(
     )
     .map_err(|_| BackupError::Corrupt("restore_publication"))?;
     gate()?;
-    // Native ledger APIs reopen their path while checking a committed prefix. Give them the
-    // existing journal's held descriptor, not a mutable pathname through destination parents.
-    // Keep this pin alive for the entire native owner lifetime and activation.
-    let journal_pin = writer.open_read(&destination.join("ledger/journal.fssj"))?;
-    match journal_pin.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(BackupError::Locked),
-        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-    }
-    let mut ledger = DurableReferenceLedger::open(
-        writer.held_file_path_for(&journal_pin, &destination.join("ledger/journal.fssj"))?,
-        manifest.site(),
-        IncompleteTailPolicy::Reject,
+    // Keep the original identity alive through activation. The native writer
+    // takes the exclusive lock itself, before reading any recovery bytes.
+    let path = destination.join("ledger/journal.fssj");
+    let journal_pin = writer.open_read(&path)?;
+    let expected_pin = fss_ledger::store_pin_of(
+        fss_ledger::STORE_ROLE_AUTHORITY_LEDGER,
+        &journal_pin.metadata()?,
     )
-    .map_err(|_| BackupError::Corrupt("restore_authority"))?;
-    if &ledger.current().anchor != manifest.source_anchor()
+    .ok_or(BackupError::Unsupported("journal_identity"))?;
+    let mut ledger = DurableReferenceLedger::open_existing_exclusive_bounded(
+        writer.held_file_path_for(&journal_pin, &path)?,
+        manifest.site(),
+        limits.max_journal_bytes,
+    )
+    .map_err(|error| match error {
+        DurableLedgerError::Journal(JournalError::Io(error))
+            if error.kind() == std::io::ErrorKind::WouldBlock =>
+        {
+            BackupError::Locked
+        }
+        _ => BackupError::Corrupt("restore_authority"),
+    })?;
+    if ledger.store_pin() != Some(expected_pin)
+        || !ledger.store_pin_is_current()
+        || &ledger.current().anchor != manifest.source_anchor()
         || ledger.journal_root() != manifest.ledger_root()
     {
         return Err(BackupError::Changed);
@@ -516,7 +525,7 @@ fn append_fence(
         return Err(BackupError::Limit("restore_fence_journal"));
     }
     gate()?;
-    writer.check()?;
+    writer.held_file_path_for(&journal_pin, &path)?;
     let anchor = owner
         .append(batch)
         .map_err(|_| BackupError::RecoveryRequired("restore_fence_append"))?;
@@ -605,7 +614,7 @@ pub fn restore_backup(
         return Err(BackupError::Changed);
     }
     // Keep both owners, including the publisher/spool locks, through the activation point.
-    let (_publisher, ledger, destination_anchor, destination_ledger_root, _journal_pin) =
+    let (_publisher, ledger, destination_anchor, destination_ledger_root, journal_pin) =
         append_fence(&destination_root, &writer, &manifest, &fence, limits, &gate)?;
     checkpoint(cx, STAGE_RESTORE_FENCED)?;
     let mut actual_journal = writer.open_read(&destination_root.join("ledger/journal.fssj"))?;
@@ -648,8 +657,10 @@ pub fn restore_backup(
     }
     checkpoint(cx, STAGE_RESTORE_ACTIVATE)?;
     gate()?;
+    writer.held_file_path_for(&journal_pin, &destination_root.join("ledger/journal.fssj"))?;
     writer.write_new(&destination_root.join("LAYOUT"), &layout, &gate)?;
     gate()?;
+    writer.held_file_path_for(&journal_pin, &destination_root.join("ledger/journal.fssj"))?;
     writer.remove_marker(&destination_root.join(RESTORE_INCOMPLETE_FILENAME), &gate)?;
     cx.checkpoint_post_commit(STAGE_RESTORE_ACTIVATE);
     Ok(RestoreReceipt {

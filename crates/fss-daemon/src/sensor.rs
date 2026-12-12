@@ -99,6 +99,8 @@ pub enum SensorDisconnectReason {
     AuthFailure,
     /// Device firmware or codec parameter generation changed mid-stream.
     FirmwareChanged,
+    /// Decoded geometry disagreed with the current stream and mask registration.
+    FrameDimensionsMismatch,
     /// Upstream camera stopped delivering packets beyond `stall_timeout_ms`.
     StalledPackets,
     /// Operator explicitly stopped the camera via bounded IPC control.
@@ -116,6 +118,7 @@ impl SensorDisconnectReason {
             Self::SourceEnded => "source_ended",
             Self::AuthFailure => "auth_failure",
             Self::FirmwareChanged => "firmware_changed",
+            Self::FrameDimensionsMismatch => "frame_dimensions_mismatch",
             Self::StalledPackets => "stalled_packets",
             Self::OperatorStopped => "operator_stopped",
             Self::DriverError(_) => "driver_error",

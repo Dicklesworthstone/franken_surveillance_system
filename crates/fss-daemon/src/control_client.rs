@@ -189,6 +189,17 @@ fn connect_local_daemon(
         capabilities: vec![CAP_OBSERVE_STATUS.to_owned()],
         io_timeout: Duration::from_secs(5),
     })?;
+    // After an interrupted run the socket can already serve the successor
+    // while the old descriptor is still on disk. The site and contract basis
+    // survive a restart, so neither pin alone identifies the observed daemon.
+    let peer = client.handshake();
+    if peer.daemon_instance_id != descriptor.daemon_instance_id
+        || peer.deployment_id != descriptor.site_id
+    {
+        return Err(DaemonError::Ipc(IpcError::HandshakeMismatch {
+            reason: "serving daemon does not match the runtime descriptor".to_owned(),
+        }));
+    }
     Ok((descriptor, deployment_id, client))
 }
 

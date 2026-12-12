@@ -356,7 +356,28 @@ impl DurableReferenceLedger {
             .into());
         }
 
-        let (ledger, identities) = replay_report(&report, &site_lineage)?;
+        Self::from_recovery(journal, &report, site_lineage)
+    }
+
+    /// Exclusively own an existing authority journal, replaying the bounded
+    /// prefix through the same locked file used for subsequent appends.
+    /// Missing files, links, incomplete tails and invalid histories are refused.
+    /// This path never initializes an empty replacement or repairs history.
+    pub fn open_existing_exclusive_bounded(
+        path: impl AsRef<Path>,
+        site_lineage: impl Into<String>,
+        maximum_bytes: usize,
+    ) -> Result<Self, DurableLedgerError> {
+        let (journal, report) = Journal::open_existing_exclusive_bounded(path, maximum_bytes)?;
+        Self::from_recovery(journal, &report, site_lineage.into())
+    }
+
+    fn from_recovery(
+        journal: Journal,
+        report: &RecoveryReport,
+        site_lineage: String,
+    ) -> Result<Self, DurableLedgerError> {
+        let (ledger, identities) = replay_report(report, &site_lineage)?;
         let history_roots = compute_history_roots(&site_lineage, ledger.batches())?;
         let store_pin = journal.store_pin(STORE_ROLE_AUTHORITY_LEDGER);
         Ok(Self {

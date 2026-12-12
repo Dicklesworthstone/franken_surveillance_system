@@ -357,6 +357,71 @@ fn accepted_bytes_are_root_last_custody_and_cold_inspection_never_writes() -> Te
 }
 
 #[test]
+fn lost_ack_after_cold_preparation_survives_restart_and_cancellation() -> Test {
+    let mut fixture = Fixture::new("lost-ack-restart", true)?;
+    let id = fixture.prepared.plan.intent.operation_id.clone();
+    let anchor = fixture.prepared.dep.current_anchor().clone();
+    let prepared_root = fixture.prepared.dep.effects().last_root();
+    drop(fixture.prepared.dep);
+    let cx = super::test_cx("reopen-prepared-webhook")?;
+    fixture.prepared.dep = ReferenceDeployment::reopen(&fixture.prepared.root, SITE, &cx)?;
+    assert_eq!(fixture.prepared.dep.current_anchor(), &anchor);
+    assert_eq!(fixture.prepared.dep.effects().last_root(), prepared_root);
+    assert_eq!(
+        super::state_of(&fixture.prepared.dep, &fixture.prepared.plan),
+        Some(EffectState::Prepared)
+    );
+    cx.drain_and_finalize();
+
+    let evidence = fixture.observe()?;
+    assert!(matches!(
+        evidence.outcome(),
+        Some(WebhookOutcome::Interrupted(_))
+    ));
+    assert_eq!(
+        super::state_of(&fixture.prepared.dep, &fixture.prepared.plan),
+        Some(EffectState::Committed)
+    );
+    drop(fixture.prepared.dep);
+    let cx = super::test_cx("reopen-committed-webhook")?;
+    fixture.prepared.dep = ReferenceDeployment::reopen(&fixture.prepared.root, SITE, &cx)?;
+    assert_eq!(
+        fixture.prepared.dep.restart_reclassified(),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(fixture.prepared.dep.current_anchor(), &anchor);
+    let before = journal_bytes(&fixture.prepared.dep)?;
+    cx.request_cancellation();
+    let result = fixture.prepared.dep.dispatch_alert(
+        &fixture.prepared.plan,
+        super::ReferenceProviderBehavior::Deliver,
+        TimestampNs(T_COMMIT + 1),
+        TimestampNs(super::T_OUTCOME),
+        &cx,
+    );
+    assert!(matches!(
+        result,
+        Err(super::ReferenceError::CancellationRequested {
+            stage: super::STAGE_DISPATCH_ALERT
+        })
+    ));
+    assert!(cx.is_drain_completed());
+    assert_eq!(
+        super::state_of(&fixture.prepared.dep, &fixture.prepared.plan),
+        Some(EffectState::Indeterminate)
+    );
+    assert_eq!(
+        super::obligation_of(&fixture.prepared.dep, &fixture.prepared.plan),
+        Some(ObligationState::Indeterminate)
+    );
+    assert_eq!(journal_bytes(&fixture.prepared.dep)?, before);
+    fixture.relay.step()?;
+    assert_eq!(fixture.relay.accepted, 1);
+    assert_eq!(super::provider_effects(&fixture.prepared.dep), 0);
+    Ok(())
+}
+
+#[test]
 fn published_wire_before_journal_observation_survives_restart_without_resend() -> Test {
     let mut fixture = Fixture::new("wire-published-crash", false)?;
     let evidence = fixture.observe()?;

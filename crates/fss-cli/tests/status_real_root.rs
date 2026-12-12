@@ -942,6 +942,122 @@ fn assert_refusal(args: &[&str], code: i32, error_id: &str) -> TestResult<Json> 
     Ok(document)
 }
 
+fn commissioned_site(label: &str) -> TestResult<PathBuf> {
+    let root = directory(label)?.join("site");
+    let (code, out, err) = fss(&[
+        "quickstart",
+        "rtsp://127.0.0.1:8554/live",
+        "--root",
+        root.to_str().ok_or("root path")?,
+        "--site",
+        SITE,
+        "--no-model",
+        "--json",
+    ])?;
+    assert_eq!(code, 0, "{out} {err}");
+    Ok(root)
+}
+
+#[test]
+fn v2_status_refuses_incomplete_and_corrupt_roots() -> TestResult {
+    let root = commissioned_site("v2-refusals")?;
+    let original = fs::read_to_string(root.join("LAYOUT"))?;
+    let before = tree_digest(&root)?;
+    assert_refusal(
+        &status_args(&root, &["--max-journal-bytes", "64"])?,
+        7,
+        "ERR-STATUS-OVER-BUDGET-001",
+    )?;
+    assert_eq!(before, tree_digest(&root)?);
+    for (kind, expected, code) in [
+        ("unknown", "ERR-DOCTOR-NOT-A-DEPLOYMENT-001", 4),
+        ("extra", "ERR-DOCTOR-NOT-A-DEPLOYMENT-001", 4),
+        ("missing", "ERR-STATUS-CORRUPT-001", 7),
+        ("lineage", "ERR-STATUS-CORRUPT-001", 7),
+        (".migrate-incomplete", "ERR-STATUS-CORRUPT-001", 7),
+        ("RESTORE_INCOMPLETE", "ERR-STATUS-CORRUPT-001", 7),
+    ] {
+        let copy = root.with_file_name(kind);
+        copy_tree(&root, &copy)?;
+        let layout = copy.join("LAYOUT");
+        match kind {
+            "unknown" => fs::write(layout, original.replace("version=2", "version=9"))?,
+            "extra" => fs::write(layout, format!("{original}unknown=true\n"))?,
+            "missing" => fs::rename(copy.join("ledger/epochs"), copy.join("missing"))?,
+            "lineage" => fs::write(layout, original.replace(SITE, "site:different"))?,
+            marker => fs::write(copy.join(marker), "incomplete")?,
+        }
+        let before = tree_digest(&copy)?;
+        assert_refusal(&status_args(&copy, &[])?, code, expected)?;
+        assert_eq!(before, tree_digest(&copy)?, "{kind}");
+    }
+    Ok(())
+}
+
+#[test]
+fn commissioned_v2_status_tracks_the_same_root_across_restart() -> TestResult {
+    let root = commissioned_site("v2-commissioned")?;
+    let (document, _) = read_status(&root)?;
+    assert_eq!(document.path(&["anchor", "site_lineage"])?.text()?, SITE);
+    assert!(document.path(&["anchor", "ledger_present"])?.boolean()?);
+    assert!(document.get("sensors")?.items()?.is_empty());
+    assert_eq!(document.path(&["capsules", "retained"])?.number()?, 0);
+    for command in [vec!["doctor"], vec!["query", "--target", "events"]] {
+        let mut args = command;
+        args.extend(["--root", root.to_str().ok_or("root path")?, "--json"]);
+        let (code, stdout, stderr) = fss(&args)?;
+        assert_eq!(code, 0, "{stdout} {stderr}");
+        assert!(stdout.contains(SITE), "{stdout}");
+    }
+    let args = root_args(&root);
+    let mut total = 0;
+    let complete = execute_status_with(
+        &args,
+        &HostStatusReadIo,
+        &mut || {
+            total += 1;
+            Ok(())
+        },
+        MAX_STATUS_OUTPUT_BYTES,
+    );
+    assert_eq!(complete.1.code, 0);
+    assert!(total > 4);
+    for cancel_at in 1..=total {
+        let mut seen = 0;
+        let cancelled = execute_status_with(
+            &args,
+            &HostStatusReadIo,
+            &mut || {
+                seen += 1;
+                if seen == cancel_at {
+                    Err(StatusError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            },
+            MAX_STATUS_OUTPUT_BYTES,
+        );
+        assert_rendered_refusal(&cancelled, "ERR-STATUS-CANCELLED-001")?;
+    }
+    let layout = root.join("LAYOUT");
+    let changed = fs::read_to_string(&layout)?.replace(SITE, "site:different");
+    let mut seen = 0;
+    let drift = execute_status_with(
+        &args,
+        &HostStatusReadIo,
+        &mut || {
+            seen += 1;
+            if seen == total - 1 {
+                fs::write(&layout, &changed).map_err(|_| StatusError::Unreadable)?;
+            }
+            Ok(())
+        },
+        MAX_STATUS_OUTPUT_BYTES,
+    );
+    assert_rendered_refusal(&drift, "ERR-STATUS-CHANGED-001")?;
+    Ok(())
+}
+
 /// Missing, empty, corrupt and over-budget roots are typed refusals, and none writes.
 #[test]
 fn refusals_are_typed_print_no_inventory_and_write_nothing() -> TestResult {

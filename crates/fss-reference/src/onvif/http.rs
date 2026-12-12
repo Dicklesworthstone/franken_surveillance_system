@@ -930,7 +930,7 @@ impl HttpExchange {
         deadline_ns: u64,
         authority: &dyn HttpAuthority,
     ) -> Result<Self, HttpError> {
-        if !route.tls || tls_trust.digest() != route.plaintext_approval {
+        if route.tls {
             return Err(HttpError::Configuration);
         }
         let mut owner = Self {

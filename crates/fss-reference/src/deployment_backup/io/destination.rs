@@ -372,31 +372,15 @@ impl WriteTree {
         self.check()?;
         let meta = file.metadata()?;
         regular(&meta)?;
-        #[cfg(target_os = "linux")]
-        {
-            let _ = path;
-            use std::os::fd::AsRawFd;
-            let fd_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-            if identity(&fs::metadata(&fd_path)?)? != identity(&meta)? {
-                return Err(BackupError::Changed);
-            }
-            Ok(fd_path)
+        // The native journal rejects symlink leaves. Resolve a regular child
+        // relative to the pinned directory and compare it to the original file.
+        let held = self.parent(path)?.held(name(path)?)?;
+        let observed = fs::symlink_metadata(&held)?;
+        regular(&observed)?;
+        if !same_file(&meta, &observed) {
+            return Err(BackupError::Changed);
         }
-        #[cfg(target_os = "macos")]
-        {
-            let held = self.parent(path)?.held(name(path)?)?;
-            let observed = fs::symlink_metadata(&held)?;
-            regular(&observed)?;
-            if !same_file(&meta, &observed) {
-                return Err(BackupError::Changed);
-            }
-            Ok(held)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = path;
-            Err(BackupError::Unsupported("pinned_directory_platform"))
-        }
+        Ok(held)
     }
     fn resolve(&self, path: &Path) -> Result<PathBuf> {
         self.check()?;

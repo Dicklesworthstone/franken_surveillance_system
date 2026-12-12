@@ -1214,6 +1214,10 @@ fn prepare_plan_for(
     )
 }
 
+fn refused_ineligible(result: &Result<ReferenceAlertPlan, ReferenceError>) -> bool {
+    matches!(result, Err(ReferenceError::AlertNotEligible(_)))
+}
+
 fn count_unresolved_obligations(journal: &EffectJournal) -> u32 {
     journal
         .obligations()
@@ -1546,8 +1550,14 @@ fn run_fault_regime(trial_id: u32, regime: AlertTrialRegime) -> Result<AlertTria
                 TimestampNs(base_ts),
                 &mut journal,
             );
-            if !matches!(res, Err(ReferenceError::InvalidSpec("alert_not_eligible"))) {
-                return Err(format!("expected alert_not_eligible, got {res:?}"));
+            if !refused_ineligible(&res)
+                || journal.obligations().next().is_some()
+                || provider.message_count() != 0
+                || provider.failure_count() != 0
+            {
+                return Err(format!(
+                    "expected AlertNotEligible without any effect, got {res:?}"
+                ));
             }
             Ok(AlertTrialRecord {
                 trial_id,
@@ -1616,7 +1626,7 @@ fn run_fault_regime(trial_id: u32, regime: AlertTrialRegime) -> Result<AlertTria
             if !matches!(
                 res,
                 Err(ReferenceError::Contract(ContractError::SensorIntegrityRisk))
-                    | Err(ReferenceError::InvalidSpec("alert_not_eligible"))
+                    | Err(ReferenceError::AlertNotEligible(_))
             ) {
                 return Err(format!(
                     "expected SensorIntegrityRisk or alert_not_eligible, got {res:?}"
@@ -2558,6 +2568,17 @@ pub fn verify_gate_060_slo_alert_001(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eligibility_requires_the_typed_refusal_even_with_identical_detail() {
+        let detail = "alert_not_eligible";
+        assert!(!refused_ineligible(&Err(ReferenceError::InvalidSpec(
+            detail
+        ))));
+        assert!(refused_ineligible(&Err(ReferenceError::AlertNotEligible(
+            detail
+        ))));
+    }
 
     #[test]
     fn percentile_and_binomial_ucb_and_wilson_math_exact() {

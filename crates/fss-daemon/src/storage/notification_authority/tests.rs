@@ -554,6 +554,13 @@ fn active_or_cleared_historical_health_conflict_refuses_without_rewriting_source
     Ok(())
 }
 
+#[test]
+fn standing_fixture_requires_a_scoped_secret_handle() -> TestResult<()> {
+    assert!(fss_vault::SecretId::parse("secret:native-standing").is_err());
+    fss_vault::SecretId::parse("secret:fixture:native-standing")?;
+    Ok(())
+}
+
 fn standing_test_engine(basis: AlertPolicyBasis) -> TestResult<crate::standing_alerts::StandingAlertEngine> {
     use crate::standing_alerts::{StandingAlertEngine, StandingAlertRule};
 
@@ -566,7 +573,7 @@ fn standing_test_engine(basis: AlertPolicyBasis) -> TestResult<crate::standing_a
         kinds: BTreeSet::new(),
         target_id: "hook-native-standing".to_owned(),
         webhook_url: "https://hooks.example.test/fss".to_owned(),
-        secret_id: fss_vault::SecretId::parse("secret:native-standing")?,
+        secret_id: fss_vault::SecretId::parse("secret:fixture:native-standing")?,
         pin_spki: None,
         ca_pem_path: None,
         ca_pem_digest: None,

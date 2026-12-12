@@ -73,6 +73,8 @@ fn restored(tag: &str, channel: &str) -> Result<Restored, Box<dyn Error>> {
     } = prepared_for_channel(tag, channel)?;
     let limits = *dep.limits();
     let anchor = dep.current_anchor().clone();
+    let ledger_root = dep.ledger().journal_root();
+    let prepared_root = dep.effects().last_root();
     let effect_bytes = fs::read(root.join("effects/journal.fssj"))?;
     drop(dep);
     let trees = Trees {
@@ -118,6 +120,8 @@ fn restored(tag: &str, channel: &str) -> Result<Restored, Box<dyn Error>> {
         &cx,
     )?;
     assert_eq!(receipt.manifest().source_anchor(), &anchor);
+    assert_eq!(receipt.manifest().ledger_root(), ledger_root);
+    assert_ne!(receipt.destination_ledger_root(), ledger_root);
     assert_eq!(
         receipt.destination_anchor().commit_sequence,
         anchor.commit_sequence + 1
@@ -127,6 +131,12 @@ fn restored(tag: &str, channel: &str) -> Result<Restored, Box<dyn Error>> {
         effect_bytes
     );
     let dep = ReferenceDeployment::open(&trees.destination, SITE, &cx)?;
+    assert_eq!(dep.current_anchor(), receipt.destination_anchor());
+    assert_eq!(
+        dep.ledger().journal_root(),
+        receipt.destination_ledger_root()
+    );
+    assert_eq!(dep.effects().last_root(), prepared_root);
     let fence = receipt.fence_digest();
     let retained = dep.publisher().spool().read(fence)?;
     let retained = RestoreFence::from_bytes(&retained, fence)?;

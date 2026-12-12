@@ -206,6 +206,63 @@ fn decode(bytes: &[u8], split: usize, eof: bool) -> Result<HttpResponse, HttpErr
 }
 
 #[test]
+fn transport_dispatch_checks_route_and_trust_before_connect() -> TestResult {
+    let plain = route()?;
+    let trust = TlsTrustPolicy::from_pinned_leaf_spki(ContentDigest::sha256(b"peer"));
+    let other = TlsTrustPolicy::from_pinned_leaf_spki(ContentDigest::sha256(b"other"));
+    let secure = HttpRoute::new_https(
+        plain.peer(),
+        plain.authority(),
+        plain.target(),
+        plain.generation(),
+        trust.digest(),
+    )?;
+    let deny = DenyAt {
+        operation: HttpOperation::Connect,
+        occurrence: 1,
+        seen: Cell::new(0),
+    };
+    let clear = |route| {
+        HttpExchange::connect_request(route, Vec::new(), HttpLimits::default(), 0, 100, &deny).err()
+    };
+    let encrypted = |route, policy: &TlsTrustPolicy| {
+        HttpExchange::connect_https(
+            route,
+            &get_capabilities_request(),
+            None,
+            "camera.invalid",
+            policy,
+            TimestampNs(0),
+            &mut fss_vault::OsEntropy,
+            HttpLimits::default(),
+            0,
+            100,
+            &deny,
+        )
+        .err()
+    };
+    assert_eq!(clear(secure.clone()), Some(HttpError::Configuration));
+    assert_eq!(
+        encrypted(plain.clone(), &trust),
+        Some(HttpError::Configuration)
+    );
+    assert_eq!(
+        encrypted(secure.clone(), &other),
+        Some(HttpError::Configuration)
+    );
+    assert_eq!(deny.seen.get(), 0);
+
+    // Correctly scoped routes reach the authority checkpoint, never a socket.
+    assert_eq!(clear(plain), Some(HttpError::Denied(HttpDenial::Revoked)));
+    assert_eq!(
+        encrypted(secure, &trust),
+        Some(HttpError::Denied(HttpDenial::Revoked))
+    );
+    assert_eq!(deny.seen.get(), 2);
+    Ok(())
+}
+
+#[test]
 fn pinned_routes_refuse_cross_origin_and_secret_targets() -> TestResult {
     let good = route()?;
     assert_eq!(good.generation(), 7);

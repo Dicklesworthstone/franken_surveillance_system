@@ -166,7 +166,7 @@ OPTIONS:\n  \
   --site <id>                     Site identifier (default: site:home)\n  \
   --camera-id <id>                Camera/source identifier (default: source:front-door)\n  \
   --zone <id>                     Primary zone identifier (default: zone:entry)\n  \
-  --dimensions <WxH>              Optional decoded camera dimensions (e.g. 1280x720)\n  \
+  --dimensions <WxH>              Decoded camera size (e.g. 1280x720). A mismatch causes a coverage gap.\n  \
   --camera-secret-id <id>         Optional fss-vault secret handle for camera RTSP auth\n  \
   --camera-secret-file <0600>     Import camera credential from 0600 file into <root>/vault\n  \
   --notify, --webhook <url>       Signed standing alert webhook (`https://...` or `ntfy://[host/]<topic>`)\n  \
@@ -1783,6 +1783,25 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         )
     })?;
     let daemon_manifest_digest = validated_daemon.digest();
+    let [camera] = validated_daemon.cameras.as_slice() else {
+        return Err(err_out(
+            args.json,
+            "ERR-DAEMON-MANIFEST-INVALID-001",
+            "quickstart requires exactly one validated camera",
+            ExitIdentity::RUNTIME_FAILURE,
+        ));
+    };
+    let [width, height] = camera.dimensions;
+    let dimension_basis = if args.dimensions.is_some() {
+        "declared"
+    } else {
+        "unresolved"
+    };
+    let dimension_guidance = if args.dimensions.is_some() {
+        "Confirm the decoded size before relying on coverage. A mismatch causes a coverage gap."
+    } else {
+        "The manifest default is unverified. Supply --dimensions WxH for the decoded stream. A mismatch causes a coverage gap."
+    };
 
     fs::create_dir_all(&args.root).map_err(|err| {
         err_out(
@@ -2149,6 +2168,8 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
              \"manifest_path\":\"{}\",\"manifest_digest\":\"{}\",\
              \"onboarding_manifest_digest\":{onboarding_digest_json},\
              \"daemon_manifest_digest\":\"{}\",\"site_id\":\"{}\",\
+             \"sensor_id\":\"{}\",\"registered_dimensions\":[{width},{height}],\
+             \"dimension_basis\":\"{dimension_basis}\",\"dimension_guidance\":\"{dimension_guidance}\",\
              \"deployment_layout_initialized\":true,\"layout_path\":\"{}\",\
              \"unified_site_and_daemon_valid\":{uses_onboarding_sources},\
              \"detector_model\":{model_json},\"standing_alert_rule\":{rule_json},\
@@ -2158,6 +2179,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             primary_manifest_digest.to_text(),
             daemon_manifest_digest.to_text(),
             escape_json(&args.site_id),
+            escape_json(camera.sensor_id.as_str()),
             escape_json(&layout_path.to_string_lossy()),
         ));
     }
@@ -2171,6 +2193,9 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             onboarding_manifest_digest.map_or_else(|| "none (cameras mode)".to_owned(), |d| d.to_text())
         ),
         format!("  site_id:            {}", args.site_id),
+        format!("  sensor_id:          {}", camera.sensor_id.as_str()),
+        format!("  registered size:    {width}x{height} ({dimension_basis})"),
+        format!("  {dimension_guidance}"),
         format!("  layout:             {} (canonical v2)", layout_path.display()),
     ];
     if let Some((ref p, digest, bytes)) = pinned_model {
@@ -2847,6 +2872,9 @@ mod tests {
         assert_eq!(src_exit, ExitIdentity::SUCCESS, "{src_out}");
         let src_val = fss_core::json_input::parse(&src_out)?;
         let src_obj = src_val.object().ok_or("expected JSON object")?;
+        assert!(src_out.contains("\"dimension_basis\":\"unresolved\""));
+        assert!(src_out.contains("--dimensions WxH"));
+        assert!(src_out.contains("\"registered_dimensions\":[32,32]"));
         assert!(
             src_obj
                 .get("manifest_digest")
@@ -2864,6 +2892,8 @@ mod tests {
             "rtsp://cam.local/live",
             "--root",
             &cam_root.to_string_lossy(),
+            "--dimensions",
+            "160x128",
             "--no-model",
             "--json",
         ]))
@@ -2872,6 +2902,9 @@ mod tests {
         assert_eq!(cam_exit, ExitIdentity::SUCCESS, "{cam_out}");
         let cam_val = fss_core::json_input::parse(&cam_out)?;
         let cam_obj = cam_val.object().ok_or("expected JSON object")?;
+        assert!(cam_out.contains("\"dimension_basis\":\"declared\""));
+        assert!(cam_out.contains("\"registered_dimensions\":[160,128]"));
+        assert!(cam_out.contains("\"sensor_id\":\"sensor:front-door\""));
         assert!(
             cam_obj
                 .get("manifest_digest")

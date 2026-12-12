@@ -43,6 +43,48 @@ fn existing_only_open_never_creates_a_missing_journal() -> Result<(), Box<dyn Er
 
 #[cfg(unix)]
 #[test]
+fn authority_recovery_never_recreates_repairs_or_follows_a_replaced_journal()
+-> Result<(), Box<dyn Error>> {
+    use fss_ledger::{DurableLedgerError, DurableReferenceLedger};
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("authority.fssj");
+    let open =
+        || DurableReferenceLedger::open_existing_exclusive_bounded(&path, "site:fixture", 4096);
+    assert!(open().is_err());
+    assert!(!path.exists());
+    fs::write(&path, b"F")?;
+    assert!(matches!(
+        open(),
+        Err(DurableLedgerError::Journal(
+            JournalError::IncompleteTail { .. }
+        ))
+    ));
+    assert_eq!(fs::read(&path)?, b"F");
+    fs::write(&path, b"")?;
+    let owner = open()?;
+    assert!(owner.store_pin_is_current());
+    assert!(matches!(
+        open(),
+        Err(DurableLedgerError::Journal(JournalError::Io(error)))
+            if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    let saved = directory.0.join("saved.fssj");
+    fs::rename(&path, &saved)?;
+    std::os::unix::fs::symlink(&saved, &path)?;
+    assert!(
+        matches!(open(), Err(DurableLedgerError::Journal(JournalError::Io(error))) if error.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    fs::rename(&path, directory.0.join("link"))?;
+    fs::copy(&saved, &path)?;
+    assert!(!owner.store_pin_is_current());
+    let replacement = open()?;
+    assert_eq!(replacement.journal_root(), owner.journal_root());
+    assert_ne!(replacement.store_pin(), owner.store_pin());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn existing_bounded_owner_replays_and_exclusively_appends_the_same_file()
 -> Result<(), Box<dyn Error>> {
     let directory = TestDirectory::new()?;

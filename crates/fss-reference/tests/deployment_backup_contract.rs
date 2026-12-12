@@ -21,7 +21,7 @@ use fss_reference::deletion::holds::{
     preview_hold,
 };
 use fss_reference::deletion::{
-    DeletionIndex, STAGE_DELETION_RECORD_APPENDED, commit_deletion, plan_deletion,
+    DeletionError, DeletionIndex, STAGE_DELETION_RECORD_APPENDED, commit_deletion, plan_deletion,
 };
 use fss_reference::deployment_backup::*;
 use fss_reference::ingest::{
@@ -578,16 +578,18 @@ fn held_writer_incomplete_deletion_and_dirty_staging_are_never_repaired_by_backu
     let plan = plan_deletion(&deployment, import, &f.cx()?)?;
     let interrupted = f.cx()?;
     interrupted.set_cancel_at_checkpoint(STAGE_DELETION_RECORD_APPENDED);
-    assert!(
+    assert!(matches!(
         commit_deletion(
             &mut deployment,
             plan.digest()?,
             plan.approval_digest(PRINCIPAL)?,
             PRINCIPAL,
             &interrupted
-        )
-        .is_err()
-    );
+        ),
+        Err(DeletionError::Cancelled {
+            stage: STAGE_DELETION_RECORD_APPENDED
+        })
+    ));
     drop(deployment);
     let original = bytes_under(&f.source)?;
     assert!(matches!(

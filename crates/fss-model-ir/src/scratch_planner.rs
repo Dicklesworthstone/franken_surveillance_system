@@ -446,8 +446,7 @@ impl ScratchArenaPlan {
             plan_digest: ContentDigest::sha256(b"unsealed-scratch-plan"),
         };
         plan.plan_digest = plan.compute_digest()?;
-        // Belt-and-suspenders: certify zero aliasing with the independent pairwise overlap oracle!
-        plan.verify_no_aliasing_overlaps()?;
+        // verify_self includes the pairwise overlap oracle and the commitment check.
         plan.verify_self()?;
         Ok(plan)
     }

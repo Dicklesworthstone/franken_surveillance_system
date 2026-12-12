@@ -787,7 +787,10 @@ impl DaemonSupervisor {
                                             || frame.sequence <= previous.sequence
                                             || frame.host_receive_ns < previous.received.0
                                     });
-                                if invalid_frame {
+                                // The decoder can observe a different size at startup or after
+                                // a parameter change. Never feed it to the current mask, ring,
+                                // health or model generation, even with detection disabled.
+                                if invalid_frame || frame.dimensions != slot.entry.dimensions {
                                     slot.driver.disconnect();
                                     slot.state = SensorState::GapBackoff;
                                     slot.previous_frame = None;
@@ -802,9 +805,13 @@ impl DaemonSupervisor {
                                     slot.next_reconnect_ns =
                                         now_ns.saturating_add(i128::from(delay_ms) * 1_000_000);
                                     disconnect_ev = Some((
-                                        SensorDisconnectReason::DriverError(
-                                            "invalid_current_generation_frame".to_owned(),
-                                        ),
+                                        if invalid_frame {
+                                            SensorDisconnectReason::DriverError(
+                                                "invalid_current_generation_frame".to_owned(),
+                                            )
+                                        } else {
+                                            SensorDisconnectReason::FrameDimensionsMismatch
+                                        },
                                         slot.entry.primary_zone.clone(),
                                         TimestampNs(slot.session_progress_ns),
                                         slot.active_gaps,

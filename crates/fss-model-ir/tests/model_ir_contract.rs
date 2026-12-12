@@ -415,6 +415,20 @@ fn test_owned_digest_domains_match_frozen_identities() -> Result<(), Box<dyn Err
         .ok_or("missing root ancestor")?
         .join("registries/DIGEST_DOMAINS.md");
     let content = fs::read_to_string(domains_path)?;
+    assert_eq!(
+        fss_model_ir::SCRATCH_ARENA_PLAN_DOMAIN,
+        "fss.model_ir.scratch_arena_plan.v1"
+    );
+    let owned = model_ir_domains(&content);
+    assert_eq!(
+        owned.as_slice(),
+        FROZEN_MODEL_IR_DOMAINS,
+        "each Model IR ID must retain its unique exact domain, scope and authority"
+    );
+    Ok(())
+}
+
+fn model_ir_domains(content: &str) -> Vec<[&str; 4]> {
     // The Model IR freeze owns these exact identities, not the global registry's size.
     // Select by ID, domain or authority so a renamed row, duplicate or foreign alias cannot
     // evade this contract. Global inventory and unregistered-domain checks belong to the
@@ -429,48 +443,81 @@ fn test_owned_digest_domains_match_frozen_identities() -> Result<(), Box<dyn Err
         let row = [fields[0], fields[1], fields[2], fields[3]];
         if row[0].starts_with("`SCHEMA-DOMAIN-MODEL-IR-")
             || row[1].starts_with("`fss.model_ir.")
+            || row[2] == "fss-model-ir::scratch_planner::ScratchArenaPlan"
             || row[3] == "authority/model-ir"
         {
             owned.push(row);
         }
     }
     owned.sort_unstable();
-    assert_eq!(
-        owned.as_slice(),
-        [
-            [
-                "`SCHEMA-DOMAIN-MODEL-IR-001`",
-                "`fss.model_ir.v1`",
-                "Pure-Rust model operator IR",
-                "authority/model-ir",
-            ],
-            [
-                "`SCHEMA-DOMAIN-MODEL-IR-002`",
-                "`fss.model_ir.v2`",
-                "Pure-Rust model operator IR",
-                "authority/model-ir",
-            ],
-            [
-                "`SCHEMA-DOMAIN-MODEL-IR-MATERIALIZED-LIVENESS-001`",
-                "`fss.model_ir.materialized_liveness.v1`",
-                "Pure-Rust model operator IR",
-                "authority/model-ir",
-            ],
-            [
-                "`SCHEMA-DOMAIN-MODEL-IR-OPERATOR-TABLE-001`",
-                "`fss.model_ir.operator_table.v1`",
-                "Pure-Rust model operator IR",
-                "authority/model-ir",
-            ],
-            [
-                "`SCHEMA-DOMAIN-MODEL-IR-OPERATOR-TABLE-002`",
-                "`fss.model_ir.operator_table.v2`",
-                "Pure-Rust model operator IR",
-                "authority/model-ir",
-            ],
-        ],
-        "each Model IR ID must retain its unique exact domain, scope and authority"
-    );
+    owned
+}
+
+const FROZEN_MODEL_IR_DOMAINS: &[[&str; 4]] = &[
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-001`",
+        "`fss.model_ir.v1`",
+        "Pure-Rust model operator IR",
+        "authority/model-ir",
+    ],
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-002`",
+        "`fss.model_ir.v2`",
+        "Pure-Rust model operator IR",
+        "authority/model-ir",
+    ],
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-MATERIALIZED-LIVENESS-001`",
+        "`fss.model_ir.materialized_liveness.v1`",
+        "Pure-Rust model operator IR",
+        "authority/model-ir",
+    ],
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-OPERATOR-TABLE-001`",
+        "`fss.model_ir.operator_table.v1`",
+        "Pure-Rust model operator IR",
+        "authority/model-ir",
+    ],
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-OPERATOR-TABLE-002`",
+        "`fss.model_ir.operator_table.v2`",
+        "Pure-Rust model operator IR",
+        "authority/model-ir",
+    ],
+    [
+        "`SCHEMA-DOMAIN-MODEL-IR-SCRATCH-ARENA-PLAN-001`",
+        "`fss.model_ir.scratch_arena_plan.v1`",
+        "fss-model-ir::scratch_planner::ScratchArenaPlan",
+        "deterministic alignment-aware scratch arena layout commitment; no execution or effect authority",
+    ],
+];
+
+#[test]
+fn scratch_domain_removal_duplicate_and_foreign_alias_are_detected() -> Result<(), Box<dyn Error>> {
+    let mut rows: Vec<_> = FROZEN_MODEL_IR_DOMAINS
+        .iter()
+        .map(|fields| format!("| {} |", fields.join(" | ")))
+        .collect();
+    let scratch = rows.pop().ok_or("missing scratch domain")?;
+    let prior = rows.join("\n");
+    assert_ne!(model_ir_domains(&prior), FROZEN_MODEL_IR_DOMAINS);
+    let valid = format!("{prior}\n{scratch}");
+    assert_eq!(model_ir_domains(&valid), FROZEN_MODEL_IR_DOMAINS);
+    for extra in [
+        scratch.clone(),
+        scratch.replace("MODEL-IR-SCRATCH", "FOREIGN"),
+        scratch.replace("fss.model_ir.", "fss.foreign."),
+        scratch
+            .replace("MODEL-IR-SCRATCH", "FOREIGN")
+            .replace("fss.model_ir.", "fss.foreign."),
+    ] {
+        assert_ne!(
+            model_ir_domains(&format!("{valid}\n{extra}")),
+            FROZEN_MODEL_IR_DOMAINS
+        );
+    }
+    let changed = valid.replace("scratch_planner::ScratchArenaPlan", "foreign::Plan");
+    assert_ne!(model_ir_domains(&changed), FROZEN_MODEL_IR_DOMAINS);
     Ok(())
 }
 
