@@ -14,7 +14,7 @@
     },
     "release_listing": "gh release list returned no releases at sampling",
     "report": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
-    "report_sha256": "sha256:659da054c1e406eb0951f7b7cd831f0aed66e9df64375b89b250198e204469e9",
+    "report_sha256": "sha256:a02961dad1e5e89d69aa18f69d8ee480241fde88c3adfdf892ba7320de3fe38e",
     "prior_handoff": "docs/SESSION_HANDOFF_2026-12-10_LIVE_GAPS.json",
     "plan_sha256": "sha256:7ce31d5f121ea7b7ce5ffd884cb3b8c6ffd75a4307d8bc47c91bec19b8e95183",
     "stable_resolution": "sha256:555295572905d81c19c04f7a7c0f3cd65c6410f383f9c0550d4b0d92e7d02694",
@@ -684,7 +684,7 @@
         "unblocks_count": 13
       }
     },
-    "visibility": "The 27 older shared RC children and 25 pre-existing changed rows belong to other work. Only the 28 new tasks and six related gate dependency edits belong to this review."
+    "visibility": "First review at bfe9e2ee6. The original shared-only rows and edits were preserved. See extended_review for the latest graph."
   },
   "plans": [
     "Retry from a reviewed clean source after RC-24. Keep an independent control before changing any failed assertion.",
@@ -705,6 +705,11 @@
       "state": "delegated",
       "owner": "RC-25 through RC-37 and RC-T18 through RC-T30",
       "work": "Prove vertical integration, recover failed contracts and preserve justified refusals."
+    },
+    {
+      "state": "delegated",
+      "owner": "RC-38 through RC-49 and RC-T31 through RC-T42",
+      "work": "Resolve commissioning and protocol conflicts, add qualification proofs and validate independent history joins. Open work, no claim of completion."
     }
   ],
   "unknowns": [
@@ -718,7 +723,7 @@
     "Earlier bridge counts and closure claims are historical. Handoff and backlog status alone confer no authority."
   ],
   "budget": {
-    "scope": "local diagnostics, two daemon ticks, one synthetic retained frame, selected integration targets and library suites",
+    "scope": "local diagnostics, two daemon ticks, one synthetic retained frame, selected integration targets and library suites in the first pass. The follow-up adds ten bounded loopback trials, selected tests, process timing and two qualifier runs.",
     "limits": "No full integration matrix, external inference, physical sources, real effects or owner footage. Unmetered energy, CPU and operator time.",
     "remaining": "No live-effect budget granted."
   },
@@ -748,5 +753,963 @@
         "reason": "missing live authority and matching eligibility evidence"
       }
     ]
+  },
+  "extended_review": {
+    "anchor": {
+      "base_commit": "e7940bd736865929aef003adec307abf685578c9",
+      "tree": "git-tree:c21819db90790ab9a9dd2738f925fae1e19234e6",
+      "crates_tree": "git-tree:4c298093869d6d295a34b09d55d33dcc47e77a0d",
+      "source_export": "git archive e7940bd736865929aef003adec307abf685578c9",
+      "observed_remote_main_and_master": "e7940bd736865929aef003adec307abf685578c9",
+      "release_list": [],
+      "control_file_sha256": {
+        "crates/fss-cli/src/agent_json.rs": "sha256:94356048cd05be694fd33237b2b027a59ed0b278124230abe273bd9a33ac5e3b",
+        "crates/fss-cli/src/bin/fss_mcp/server.rs": "sha256:fe01393ccf86e73edc38ea8e70427a4584a01ec516765f2b02451c2806bf7dcf",
+        "crates/fss-reference/src/onvif/http.rs": "sha256:e4f5541cab7f92e40433cc5db8c1571c4fe4eb878b71eb454c9ceb19dd49e50e",
+        "crates/fss-daemon/src/observer_supervisor.rs": "sha256:7496490e8178c0396b0bbd32b7cf6e68d245c7776e849978cc5015bd0b03f96f"
+      },
+      "pre_review_jsonl": "sha256:e851deb497d1567f797f50ff85452c325fd21a604c9878fc21d26898e47d03d2",
+      "doc_census": {
+        "markdown": 748,
+        "lines": 176247,
+        "selected_sections": 2418,
+        "scope": "Full AGENTS, README and comprehensive plan. Secondary machine index and targeted reading. No sensitive documents reproduced."
+      }
+    },
+    "phases": {
+      "1": "Source, shipped scope, inventory, targeted tests, loopback, cost and backlog evidence",
+      "2": "25 goals and 15 scenario discriminators with source and owner",
+      "3a": [
+        "RC-38..45 with T31..38",
+        "RC-46..49 with T39..42 after revisions"
+      ],
+      "3b": "inapplicable because br is available",
+      "4": [
+        "fixed-identity admission",
+        "instrumented versus modeled service proofs",
+        "independent spatial and mission verification"
+      ],
+      "5": [
+        "scope and evidence",
+        "boundary and fault assertions",
+        "prior proofs and prerequisites",
+        "gate linkage",
+        "runner ownership"
+      ],
+      "convergence": "26 distinct pairs and runners. No dependency cycles. No work closed."
+    },
+    "goals": {
+      "partial": 19,
+      "unproven": 6,
+      "unrestricted_working": 0
+    },
+    "build": {
+      "archive": "failed E0425 tls_trust in onvif/http.rs:933",
+      "control": "seven binaries built",
+      "archive_log_sha256": "sha256:a295e7902a4178f9a88af3debe6c7fc2c3e6283ad4a10ec1b25aa07ee6c04ecd",
+      "control_log_sha256": "sha256:7c7326bb7324314c9828672d8e2b58b0fae372f52429e8a3211a0aa7c1717445"
+    },
+    "test_runs": {
+      "archive": {
+        "passed": 977,
+        "failed": 1
+      },
+      "control": {
+        "passed": 510,
+        "failed": 13
+      },
+      "targets": 166,
+      "ignored": 0,
+      "failed_cases": {
+        "model_ir_contract": [
+          "test_owned_digest_domains_match_frozen_identities"
+        ],
+        "follow_subscription_cli_contract": [
+          "current_doctor_drift_requires_resnapshot_without_consuming_a_populated_pending_page"
+        ],
+        "fss_177_180_mcp_control_plane_conformance": [
+          "fss_179_protocol_taint_secret_canary_and_redaction_conformance"
+        ],
+        "site_calibration_cli_contract": [
+          "calibrated_coverage_retains_the_calibration_digest_and_generations_and_reopens_cold",
+          "an_adopted_calibration_is_recorded_adopted_current_and_reopens_cold"
+        ],
+        "vit_003_site_probe_e2e_contract": [
+          "vit003_preview_and_mismatched_approval_never_contact_camera_or_read_credentials"
+        ],
+        "package_detect_cli_contract": [
+          "kernel_selection_is_explicit_and_bound_into_the_report"
+        ],
+        "slo_agent_handoff_001_qualification_contract": [
+          "slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_115",
+          "slo_agent_handoff_001_never_drops_nominal_failures_from_denominator",
+          "gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overclaim_classes"
+        ],
+        "slo_alert_001_qualification_contract": [
+          "slo_alert_001_never_drops_nominal_failures_and_reports_delivery_separately",
+          "slo_alert_001_reference_campaign_is_bit_identical_and_passes_gate_060",
+          "gate_060_rejects_all_15_breach_tamper_expiry_drift_conflation_and_overclaim_classes"
+        ],
+        "site_cli_contract": [
+          "jpeg_native_limits_refuse_the_complete_site_without_substituting_probe_observations"
+        ]
+      },
+      "kernel_retry": "failed again at retained_source:read after 110.07 s. Cancellation origin unresolved. Excluded from totals.",
+      "python_governance": 120,
+      "python_service": 91,
+      "slo_subset": {
+        "dedicated_targets": 25,
+        "passed": 98,
+        "failed": 6,
+        "no_dedicated_target": [
+          "SLO-MODEL-001",
+          "SLO-RECOVERY-001",
+          "SLO-RELEASE-001"
+        ]
+      },
+      "do_not_sum": "Runs overlap the first review. Dedicated SLO, NS and twin totals are included in the Rust totals."
+    },
+    "official_archive_runs": {
+      "full": {
+        "status": "failed",
+        "laneId": "QL-RUST-001",
+        "sourceCommit": "git:unknown00000000",
+        "sourceTree": "git-tree:unknown00000000",
+        "siblingClosureDigest": "sha256:e0da3629fc401c5713b0868c9fd31eb407f84ee2bf83601a2fdb0ecc96cee76d",
+        "toolchain": "nightly-2026-12-07",
+        "cargoLockDigest": "sha256:d26f9c42351721c7d5e4e63b0f6f5dc2393d0c37c86e0823916ed384f38446d5",
+        "receipt_sha256": "sha256:673af489ecc0791243ee909327e3e6394d16294466d4a6bc0f9f20c66f11a95c",
+        "stages": [
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:790f3a685337923cee92d35da6278b6ca31857967c010185ae502737c85a13f4"
+          },
+          {
+            "command": "capacity_preflight",
+            "status": "passed",
+            "output_digest": "sha256:e44d6bcc38cf6bca96ef0f8a5c5a5abe8e3401b3f08ab784b3a520f7086d3776"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:02dce497845467b4b6576d51be637ba3ac995b195a69664694c951e4f3062b74"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:dab8e9b4a098fac48464696eca7e7d7e716f7d7101ddfdd19c07bcb030b9a685"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:c8932c1a8f8d18d2b7dcb153c1a0d478f94d4ff1ae4ebb804cb6e039257142b1"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:34e938131348794d15a19debec16caffa967fdc9badc2aa7cc2023bcfe5e4248"
+          },
+          {
+            "command": "python3",
+            "status": "failed",
+            "output_digest": "sha256:a28cc39948a3f721a1e718b093e05e8ac496512a7b0d47e0904fe69db14a7da5"
+          }
+        ],
+        "failure": "manifest_audit",
+        "findings": 60,
+        "capacity": "sufficient",
+        "network_seal": "degraded",
+        "qualification": "failed"
+      },
+      "docs": {
+        "status": "failed",
+        "laneId": "QL-POLICY-001",
+        "sourceCommit": "git:unknown00000000",
+        "sourceTree": "git-tree:unknown00000000",
+        "siblingClosureDigest": "sha256:e0da3629fc401c5713b0868c9fd31eb407f84ee2bf83601a2fdb0ecc96cee76d",
+        "toolchain": "nightly-2026-12-07",
+        "cargoLockDigest": "sha256:d26f9c42351721c7d5e4e63b0f6f5dc2393d0c37c86e0823916ed384f38446d5",
+        "receipt_sha256": "sha256:210e458f17bba1eb09c1fe05e9570d4c5b845958ad8c3dc4f7df3a3bb7bb7076",
+        "stages": [
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:790f3a685337923cee92d35da6278b6ca31857967c010185ae502737c85a13f4"
+          },
+          {
+            "command": "capacity_preflight",
+            "status": "passed",
+            "output_digest": "sha256:e44d6bcc38cf6bca96ef0f8a5c5a5abe8e3401b3f08ab784b3a520f7086d3776"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:02dce497845467b4b6576d51be637ba3ac995b195a69664694c951e4f3062b74"
+          },
+          {
+            "command": "python3",
+            "status": "passed",
+            "output_digest": "sha256:c8932c1a8f8d18d2b7dcb153c1a0d478f94d4ff1ae4ebb804cb6e039257142b1"
+          },
+          {
+            "command": "python3",
+            "status": "failed",
+            "output_digest": "sha256:a28cc39948a3f721a1e718b093e05e8ac496512a7b0d47e0904fe69db14a7da5"
+          }
+        ],
+        "failure": "manifest_audit",
+        "findings": 60,
+        "capacity": "sufficient",
+        "network_seal": "degraded",
+        "qualification": "failed"
+      }
+    },
+    "archive_receipt_scope": "Export carries no .git. Git identity unknown inside each receipt. Native release not established.",
+    "lab_trials": [
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 6,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "packet",
+        "representation": "sources",
+        "id": "source:front-door",
+        "dimensions": "absent",
+        "site_validation": "not recorded by harness",
+        "samples": {
+          "status7": "unavailable",
+          "status24": "unavailable",
+          "live": "ERR-DAEMON-OFFLINE-001"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 7,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": true,
+        "case": "packetmodel",
+        "representation": "sources",
+        "id": "source:front-door",
+        "dimensions": "absent",
+        "site_validation": "not recorded by harness",
+        "samples": {
+          "status7": "ERR-DAEMON-OFFLINE-001",
+          "status24": "unavailable",
+          "live": "unavailable"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 36,
+        "exit_code": 0,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "dims",
+        "representation": "cameras",
+        "id": "sensor:front-door",
+        "dimensions": [
+          160,
+          128
+        ],
+        "site_validation": "not recorded by harness",
+        "samples": {
+          "status7": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ],
+          "status24": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 9,
+              "running": true
+            }
+          ],
+          "live": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 17,
+              "running": false
+            }
+          ]
+        },
+        "shutdown": {
+          "schema": "fss.daemon_shutdown.v1",
+          "ticks_executed": 160,
+          "drain_duration_ms": 126,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "head_commit_sequence": 10,
+          "history_root": "sha256:fb7f394f78b42098c9d69b68ce9bdf2b93731e34008d8196cb8ef87910f964c4",
+          "state_root": "sha256:e87b02602c0e96dbb5c5c64d93377299b524994572c3c9a93c9a038a15735a04",
+          "verified_epochs": 1,
+          "verified_batches": 10,
+          "corroborated_events": 0
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 36,
+        "exit_code": 0,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": true,
+        "case": "dimsmodel",
+        "representation": "cameras",
+        "id": "sensor:front-door",
+        "dimensions": [
+          160,
+          128
+        ],
+        "site_validation": "not recorded by harness",
+        "samples": {
+          "status7": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ],
+          "status24": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ],
+          "live": [
+            {
+              "camera_id": "sensor:front-door",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ]
+        },
+        "shutdown": {
+          "schema": "fss.daemon_shutdown.v1",
+          "ticks_executed": 160,
+          "drain_duration_ms": 69,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "head_commit_sequence": 13,
+          "history_root": "sha256:27618cd37a9b01a04b5168e72bb20bd6c443f072b2d1125684de01af461997a8",
+          "state_root": "sha256:d2b202db03008d08bf7bd97b472723dc924fffee3e5f28ba32eadc5883100ca4",
+          "verified_epochs": 1,
+          "verified_batches": 13,
+          "corroborated_events": 0
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 7,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "fixed-source",
+        "representation": "sources",
+        "id": "sensor:fixed",
+        "dimensions": "absent",
+        "site_validation": "validated",
+        "samples": {
+          "status7": "ERR-DAEMON-OFFLINE-001",
+          "status24": "unavailable",
+          "live": "unavailable"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 36,
+        "exit_code": 0,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "fixed-camera",
+        "representation": "cameras",
+        "id": "sensor:fixed",
+        "dimensions": [
+          160,
+          128
+        ],
+        "site_validation": "validated",
+        "samples": {
+          "status7": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ],
+          "status24": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 10,
+              "running": true
+            }
+          ],
+          "live": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 16,
+              "running": true
+            }
+          ]
+        },
+        "shutdown": {
+          "schema": "fss.daemon_shutdown.v1",
+          "ticks_executed": 160,
+          "drain_duration_ms": 30,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "head_commit_sequence": 11,
+          "history_root": "sha256:73e940f392f17432fb6d979f37293fbc9ffa5bbaee2292cc12184ac3e907ead4",
+          "state_root": "sha256:e01df4e985907c6a2156db992a9ae854ef3b675f0fd1eb552f4ee97030653efc",
+          "verified_epochs": 1,
+          "verified_batches": 11,
+          "corroborated_events": 0
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 7,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "fixed-no",
+        "representation": "cameras",
+        "id": "sensor:fixed",
+        "dimensions": "absent",
+        "site_validation": "validated",
+        "samples": {
+          "status7": "ERR-IPC-SERVER-SHUTDOWN-001",
+          "status24": "unavailable",
+          "live": "unavailable"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 7,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": false,
+        "case": "fixed-mismatch",
+        "representation": "cameras",
+        "id": "sensor:fixed",
+        "dimensions": [
+          192,
+          128
+        ],
+        "site_validation": "validated",
+        "samples": {
+          "status7": "ERR-DAEMON-OFFLINE-001",
+          "status24": "unavailable",
+          "live": "unavailable"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 36,
+        "exit_code": 0,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": true,
+        "case": "fixed-model",
+        "representation": "cameras",
+        "id": "sensor:fixed",
+        "dimensions": [
+          160,
+          128
+        ],
+        "site_validation": "validated",
+        "samples": {
+          "status7": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 2,
+              "running": true
+            }
+          ],
+          "status24": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ],
+          "live": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 3,
+              "running": true
+            }
+          ]
+        },
+        "shutdown": {
+          "schema": "fss.daemon_shutdown.v1",
+          "ticks_executed": 160,
+          "drain_duration_ms": 52,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "head_commit_sequence": 13,
+          "history_root": "sha256:09d83dadf8b356ec6474cd5a429a9625336c73a921526c70dd2849b8b2d344ba",
+          "state_root": "sha256:54462ef8629a5932dd1529e6742557916c1439854ef1c5e9b222224371acbc9e",
+          "verified_epochs": 1,
+          "verified_batches": 13,
+          "corroborated_events": 0
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      },
+      {
+        "operations": [
+          "DESCRIBE",
+          "SETUP",
+          "PLAY"
+        ],
+        "packets": 7,
+        "exit_code": 1,
+        "fixture_sha256": "2a3e84de3a938a60ad254a69fa2fa7f38ada910cad72447b807f3d6266796d32",
+        "model": true,
+        "case": "fixed-no-model",
+        "representation": "cameras",
+        "id": "sensor:fixed",
+        "dimensions": "absent",
+        "site_validation": "validated",
+        "samples": {
+          "status7": [
+            {
+              "camera_id": "sensor:fixed",
+              "frames_ingested": 0,
+              "running": false
+            }
+          ],
+          "status24": "unavailable",
+          "live": "unavailable"
+        },
+        "shutdown": {
+          "schema": "fss.daemon_error.v1",
+          "error_id": "ERR-MODEL-POOL-INPUT-001"
+        },
+        "doctor": "healthy",
+        "offline_status": "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "events": "unknown"
+      }
+    ],
+    "cases": [
+      {
+        "boundary": "RTSP after PLAY",
+        "observed": "fixed identity, six admitted manifests, four size refusals, two completed drains",
+        "competing_causes": [
+          "size",
+          "representation",
+          "model",
+          "source identity"
+        ],
+        "discriminator": "camera omission and explicit mismatch reproduce the source failure with fixed ID. Matched size succeeds with and without model.",
+        "owner": "RC-39/T32"
+      },
+      {
+        "boundary": "commissioned site",
+        "observed": "healthy doctor, offline status refusal on all ten roots",
+        "discriminator": "compare v1 and v2 reader against an interrupted root and a stopped valid root",
+        "owner": "RC-38/T31"
+      },
+      {
+        "boundary": "privacy",
+        "observed": "private preview schema and denial assertion conflict. No demonstrated credential-content leak.",
+        "discriminator": "independent private, public and refusal assertions with reached-stage counters",
+        "owner": "RC-45/T38"
+      },
+      {
+        "boundary": "model and cost",
+        "observed": "model identity assertion failed. Modeled service latency cannot establish observed p95.",
+        "discriminator": "independent preimages and empirical clock with negative result substitutions",
+        "owner": "RC-40, RC-41, RC-46"
+      }
+    ],
+    "tracker": {
+      "published_before": {
+        "counts": {
+          "closed": 1222,
+          "open": 720,
+          "blocked": 8,
+          "in_progress": 15,
+          "tombstone": 1
+        },
+        "closed_with_active_prerequisites": {
+          "fss-9vl46": [
+            "fss-u3e43"
+          ],
+          "fss-aosu-entitlement-4lrhw": [
+            "fss-owner-session-yii4s"
+          ],
+          "fss-x4a.11.10": [
+            "fss-x4a.11.7"
+          ],
+          "fss-x4a.15.5": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.15.6": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.28.11": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.3.8": [
+            "fss-x4a.15.3"
+          ]
+        }
+      },
+      "shared_before": {
+        "counts": {
+          "open": 734,
+          "closed": 1239,
+          "in_progress": 11,
+          "blocked": 8
+        },
+        "closed_with_active_prerequisites": {
+          "fss-x4a.28.11": [
+            "fss-x4a.15.3"
+          ],
+          "fss-aosu-entitlement-4lrhw": [
+            "fss-owner-session-yii4s"
+          ],
+          "fss-x4a.15.6": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.11.10": [
+            "fss-x4a.11.7"
+          ],
+          "fss-x4a.15.5": [
+            "fss-x4a.15.3"
+          ],
+          "fss-9vl46": [
+            "fss-u3e43"
+          ],
+          "fss-x4a.3.8": [
+            "fss-x4a.15.3"
+          ]
+        }
+      },
+      "shared_after": {
+        "counts": {
+          "open": 758,
+          "closed": 1239,
+          "in_progress": 11,
+          "blocked": 8
+        },
+        "closed_with_active_prerequisites": {
+          "fss-x4a.28.11": [
+            "fss-x4a.15.3"
+          ],
+          "fss-aosu-entitlement-4lrhw": [
+            "fss-owner-session-yii4s"
+          ],
+          "fss-x4a.15.6": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.11.10": [
+            "fss-x4a.11.7"
+          ],
+          "fss-x4a.15.5": [
+            "fss-x4a.15.3"
+          ],
+          "fss-9vl46": [
+            "fss-u3e43"
+          ],
+          "fss-x4a.3.8": [
+            "fss-x4a.15.3"
+          ]
+        }
+      },
+      "proposed": {
+        "counts": {
+          "closed": 1222,
+          "open": 744,
+          "blocked": 8,
+          "in_progress": 15,
+          "tombstone": 1
+        },
+        "closed_with_active_prerequisites": {
+          "fss-9vl46": [
+            "fss-u3e43"
+          ],
+          "fss-aosu-entitlement-4lrhw": [
+            "fss-owner-session-yii4s"
+          ],
+          "fss-x4a.11.10": [
+            "fss-x4a.11.7"
+          ],
+          "fss-x4a.15.5": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.15.6": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.28.11": [
+            "fss-x4a.15.3"
+          ],
+          "fss-x4a.3.8": [
+            "fss-x4a.15.3"
+          ]
+        }
+      },
+      "added": {
+        "38": "fss-rc-bridge-epic-tzu2o.56",
+        "T31": "fss-rc-bridge-epic-tzu2o.57",
+        "39": "fss-rc-bridge-epic-tzu2o.58",
+        "T32": "fss-rc-bridge-epic-tzu2o.59",
+        "40": "fss-rc-bridge-epic-tzu2o.60",
+        "T33": "fss-rc-bridge-epic-tzu2o.61",
+        "41": "fss-rc-bridge-epic-tzu2o.62",
+        "T34": "fss-rc-bridge-epic-tzu2o.63",
+        "42": "fss-rc-bridge-epic-tzu2o.64",
+        "T35": "fss-rc-bridge-epic-tzu2o.65",
+        "43": "fss-rc-bridge-epic-tzu2o.66",
+        "T36": "fss-rc-bridge-epic-tzu2o.67",
+        "44": "fss-rc-bridge-epic-tzu2o.68",
+        "T37": "fss-rc-bridge-epic-tzu2o.69",
+        "45": "fss-rc-bridge-epic-tzu2o.70",
+        "T38": "fss-rc-bridge-epic-tzu2o.71",
+        "46": "fss-rc-bridge-epic-tzu2o.72",
+        "T39": "fss-rc-bridge-epic-tzu2o.73",
+        "47": "fss-rc-bridge-epic-tzu2o.74",
+        "T40": "fss-rc-bridge-epic-tzu2o.75",
+        "48": "fss-rc-bridge-epic-tzu2o.76",
+        "T41": "fss-rc-bridge-epic-tzu2o.77",
+        "49": "fss-rc-bridge-epic-tzu2o.78",
+        "T42": "fss-rc-bridge-epic-tzu2o.79"
+      },
+      "previous_review": {
+        "24": "fss-rc-bridge-epic-tzu2o.28",
+        "T17": "fss-rc-bridge-epic-tzu2o.29",
+        "25": "fss-rc-bridge-epic-tzu2o.30",
+        "T18": "fss-rc-bridge-epic-tzu2o.31",
+        "26": "fss-rc-bridge-epic-tzu2o.32",
+        "T19": "fss-rc-bridge-epic-tzu2o.33",
+        "27": "fss-rc-bridge-epic-tzu2o.34",
+        "T20": "fss-rc-bridge-epic-tzu2o.35",
+        "28": "fss-rc-bridge-epic-tzu2o.36",
+        "T21": "fss-rc-bridge-epic-tzu2o.37",
+        "29": "fss-rc-bridge-epic-tzu2o.38",
+        "T22": "fss-rc-bridge-epic-tzu2o.39",
+        "30": "fss-rc-bridge-epic-tzu2o.40",
+        "T23": "fss-rc-bridge-epic-tzu2o.41",
+        "31": "fss-rc-bridge-epic-tzu2o.42",
+        "T24": "fss-rc-bridge-epic-tzu2o.43",
+        "32": "fss-rc-bridge-epic-tzu2o.44",
+        "T25": "fss-rc-bridge-epic-tzu2o.45",
+        "33": "fss-rc-bridge-epic-tzu2o.46",
+        "T26": "fss-rc-bridge-epic-tzu2o.47",
+        "34": "fss-rc-bridge-epic-tzu2o.48",
+        "T27": "fss-rc-bridge-epic-tzu2o.49",
+        "35": "fss-rc-bridge-epic-tzu2o.50",
+        "T28": "fss-rc-bridge-epic-tzu2o.51",
+        "36": "fss-rc-bridge-epic-tzu2o.52",
+        "T29": "fss-rc-bridge-epic-tzu2o.53",
+        "37": "fss-rc-bridge-epic-tzu2o.54",
+        "T30": "fss-rc-bridge-epic-tzu2o.55"
+      },
+      "previous_rows_updated": [
+        "fss-rc-bridge-epic-tzu2o.28",
+        "fss-rc-bridge-epic-tzu2o.30",
+        "fss-rc-bridge-epic-tzu2o.32",
+        "fss-rc-bridge-epic-tzu2o.34",
+        "fss-rc-bridge-epic-tzu2o.36",
+        "fss-rc-bridge-epic-tzu2o.38",
+        "fss-rc-bridge-epic-tzu2o.39",
+        "fss-rc-bridge-epic-tzu2o.40",
+        "fss-rc-bridge-epic-tzu2o.41",
+        "fss-rc-bridge-epic-tzu2o.42",
+        "fss-rc-bridge-epic-tzu2o.44",
+        "fss-rc-bridge-epic-tzu2o.45",
+        "fss-rc-bridge-epic-tzu2o.46",
+        "fss-rc-bridge-epic-tzu2o.48",
+        "fss-rc-bridge-epic-tzu2o.50",
+        "fss-rc-bridge-epic-tzu2o.52",
+        "fss-rc-bridge-epic-tzu2o.54",
+        "fss-x4a.1.19.10",
+        "fss-x4a.1.19.17",
+        "fss-x4a.1.19.23",
+        "fss-x4a.1.19.4",
+        "fss-x4a.2.12",
+        "fss-x4a.2.4",
+        "fss-x4a.2.5",
+        "fss-x4a.2.6"
+      ],
+      "live_triage": {
+        "open_count": 758,
+        "actionable_count": 187,
+        "blocked_count": 8,
+        "in_progress_count": 11,
+        "not_closed_count": 777,
+        "not_actionable_count": 590,
+        "readiness_blocked_count": 590,
+        "deferred_or_parked_count": 0
+      },
+      "live_plan": {
+        "highest_impact": "fss-rc-bridge-epic-tzu2o.28",
+        "impact_reason": "Unblocks multiple tasks",
+        "unblocks_count": 13
+      },
+      "ready_review": [
+        "24",
+        "40",
+        "42",
+        "46",
+        "47",
+        "48"
+      ],
+      "forecast": {
+        "total_minutes": 497781,
+        "total_days": 1037.04375,
+        "avg_confidence": 0.6876447876447902,
+        "earliest_eta": "2026-12-12T17:18:10.776141898Z",
+        "latest_eta": "2026-12-13T08:37:47.619648427Z"
+      },
+      "active_cycles": 0,
+      "companion_pairs_checked": 26
+    },
+    "ready_queue_count": 137,
+    "new_links": {
+      "blocking": 43,
+      "parent": 24
+    },
+    "evidence_files": {
+      "DOC.csv": "sha256:94842edb93da7e8416b01ce783b3c094a535276d0b934d7c7d30f5664a580b08",
+      "GATE.csv": "sha256:9cfad28fc83677adca0c80c0385d437a6f14fc4d807529e8c00634a157eacd95",
+      "GOAL.csv": "sha256:9a89b2a52f639152e4f928c5d7060d430b6cfaa4fbf2e4a21710149b3589662c",
+      "INV.csv": "sha256:fb0c802e60aa199bc7f98e9a3bda8c412f643f0f04aab3e794a463b074e17160",
+      "NS.csv": "sha256:49125ae644e204f9903e8ed4ea4d66b6a8bd618c62c6fe3c8f7150309937cc33",
+      "SSO.csv": "sha256:9dfe045b1b8250964c928373dd5fb3a7f5318048de167c83e36bb0284766443d",
+      "VIT.csv": "sha256:f05fcbb21d6d8459c21371b2ebba6ba148de709345dcd6158f0b91abf920fdfe",
+      "agent_operations.csv": "sha256:0c940b947690edcb2b40b735a240d90711f266015ad2f6e4b37c092b9227d7a1",
+      "agent_views.csv": "sha256:88e0d0fc877d29306d49105e9acac87242b8382f73221d5930eb325a651c222d",
+      "contract-section-index.csv": "sha256:107298e9d4e64b1797d8a7fe9da5522e18b91e32b72f6833b7d85e56d123b229",
+      "cost.csv": "sha256:8877ce1af70f391fdd2ef9593fca29883c492dd34d7a16fb3c19032e5d5628a9",
+      "dependencies.json": "sha256:7ff1c9126ac5e979dbf005ddef41c43c4b69278511b38449154396eee48cc39e",
+      "device_adapters.csv": "sha256:b26cd4a5b06c0186e8047aa93bf7fc20948f2da74c391024ed6a1e5c8e404c61",
+      "document-crosswalk.csv": "sha256:fa29fa81745d6582e6fdfd52a20cea94b743d81b62495a283e6056e1820a1311",
+      "documents.csv": "sha256:a6f88a398f824c4745407933472f0676db93b7bc35a59b447f2eeb2b8b57385a",
+      "graph_algorithms.csv": "sha256:7d338805f6e7b9c1dc005a2ef2bf1a5fe6b8e65a3d58beadb0a92ccf05d3d1f5",
+      "jpeg.json": "sha256:6c45f235b0142ba4485f97b82b35adeb8e23a7916b8d0ce2c248949ec0b58b85",
+      "loopback.json": "sha256:3290184aedfcfab931b5d658d29c5d40a912ae1b4dee0d959d3a5d313443e66b",
+      "qualification.json": "sha256:3c3b78297905f3fe844dc31c5650cd423f3a5049f63a36348a4ec72184504e65",
+      "release_qualification.csv": "sha256:030704facb761b5ff4e06e14a7566db9b1c996dc0d4d0b3dd1982ae292597f0b",
+      "review-tasks.json": "sha256:49ae28663fca3d7464c04cf2e958372303ea1e6ce73853b8bc18d5b7b8b3df7a",
+      "samples.json": "sha256:f6ec18a7a5695a6681415e7d18befb1e4136b047dc39d57f0c73142801b3a809",
+      "seeds.csv": "sha256:ffc5a1d587d4577b6c6581b44545d0545d0ee411f70433f7b21828389655b92a",
+      "slo.csv": "sha256:a9670cb9c2dc37d3f7888a79b44a52a29afa5c5ca010dd3a110cecd576467211",
+      "tests-filtered.json": "sha256:c078d8d1a88650a266c270a408fecd30413ca82c3a0b28d935b924af57fcaf9f",
+      "tests.csv": "sha256:d9873635e7a6cc43489320e1471ce82666c84019c522b6551ae5c001df75ad23",
+      "tracker.json": "sha256:fe8926eada67efa61bb735f4e587d896478d34634854e23e0d0e30c93b508b3a"
+    },
+    "continuation": {
+      "state": "resnapshot_required",
+      "primary": "fss-rc-bridge-epic-tzu2o.28",
+      "parallel_contracts": [
+        "fss-rc-bridge-epic-tzu2o.60",
+        "fss-rc-bridge-epic-tzu2o.64",
+        "fss-rc-bridge-epic-tzu2o.72",
+        "fss-rc-bridge-epic-tzu2o.74",
+        "fss-rc-bridge-epic-tzu2o.76"
+      ],
+      "blocked_on": [
+        "reviewed clean build",
+        "verified manifest closure",
+        "authorized independent recordings",
+        "controlled native host and exact sibling matrix"
+      ],
+      "unknowns": [
+        "field quality",
+        "production exposure",
+        "kernel cancellation source",
+        "v2 migration behavior",
+        "cross-host release"
+      ],
+      "new_effect_authority": false
+    }
   }
 }
