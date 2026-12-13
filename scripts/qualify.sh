@@ -110,6 +110,8 @@ Usage: scripts/qualify.sh [--lane LANE] [--receipt-dir DIR] [--no-receipt]
 
 The repository-local qualifier is the semantic qualification entrypoint. Doodlestein
 Self-Releaser executes it from clean, exact source/sibling snapshots on controlled native hosts.
+Only a clean Git root receives a commit and tree identity. A change to this binding fails the run.
+Unbound local diagnostics carry unknown identities and cannot qualify a release.
 Workflow YAML is a portable supplementary job graph and contains no unique release authority.
 --recording-lifecycle runs supplemental locked, offline recorder, review, and event contracts.
 
@@ -592,6 +594,22 @@ clean_tree_lane() {
   run lock-present test -f Cargo.lock
 }
 
+# Bind the tree to one resolved commit. An export may inherit a parent's Git
+# directory or an index for a different revision. Neither identifies its bytes.
+qualification_source() {
+  local top commit tree changes
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ "$top" -ef "$ROOT" ]] || return 1
+  commit="$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || return 1
+  tree="$(git rev-parse --verify "$commit^{tree}" 2>/dev/null)" || return 1
+  changes="$(git --no-optional-locks status --porcelain --untracked-files=normal --ignore-submodules=none)" || return 1
+  [[ -z "$changes" && "$(git rev-parse --verify HEAD 2>/dev/null)" == "$commit" ]] || return 1
+  printf 'git:%s git-tree:%s\n' "$commit" "$tree"
+}
+
+unbound_source="git:unknown00000000 git-tree:unknown00000000"
+entry_source="$(qualification_source)" || entry_source="$unbound_source"
+
 finalize() {
   local rc=$?
   trap - EXIT
@@ -603,8 +621,7 @@ import time
 print(time.time_ns())
 PY
 )"
-  source_commit="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
-  source_tree="git-tree:$(git rev-parse HEAD^{tree} 2>/dev/null || printf unknown00000000)"
+  read -r source_commit source_tree <<< "$entry_source"
     if [[ -n "${FSS_DSR_SIBLING_CLOSURE_DIGEST:-}" ]]; then
       sibling_digest="$FSS_DSR_SIBLING_CLOSURE_DIGEST"
     else
@@ -623,6 +640,19 @@ PY
   manifest_root="$(python3 scripts/manifest_audit.py 2>/dev/null | sed -n 's/^effectiveRoot=//p' | head -1)"
   [[ -n "$manifest_root" ]] || manifest_root="unavailable"
 
+  local exit_source
+  exit_source="$(qualification_source)" || exit_source="$unbound_source"
+  if [[ "$entry_source" != "$exit_source" ]]; then
+    printf 'qualification source changed from %s to %s. Rerun on a frozen snapshot.\n' "$entry_source" "$exit_source" >&2
+    final_status="failed"
+    ((rc != 0)) || rc=1
+  elif [[ "$entry_source" == "$unbound_source" ]]; then
+    printf 'no clean Git source binding. Diagnostic results only.\n' >&2
+    if [[ "$LANE" == release || "$LANE" == release-preflight ]]; then
+      final_status="failed"
+      ((rc != 0)) || rc=1
+    fi
+  fi
   if ((WRITE_RECEIPT)); then
     local receipt_path="$RECEIPT_DIR/qualification-receipt.json" receipt_status writer_rc
     receipt_status="$(python3 "$ROOT/scripts/qualification_receipt.py" finalize \

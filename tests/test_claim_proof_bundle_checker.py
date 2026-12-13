@@ -1814,7 +1814,7 @@ def _finalize_harness(root: Path) -> str:
     text = (root / "scripts/qualify.sh").read_text(encoding="utf-8")
     pinned_start = text.index("\npinned_toolchain() {\n") + 1
     pinned = text[pinned_start:text.index("\n}\n", pinned_start) + 3]
-    finalize_start = text.index("\nfinalize() {\n") + 1
+    finalize_start = text.index("\nclean_tree_lane() {\n") + 1
     finalize = text[finalize_start:text.index("\ntrap finalize EXIT", finalize_start) + 1]
     return pinned + finalize
 
@@ -1827,6 +1827,9 @@ def run_qualify_finalize(
     exit_code: int = 0,
     fsize_limit: int | None = None,
     pythonpath: Path | None = None,
+    source: Path = QUALIFY_ROOT,
+    before_exit: str = ":",
+    lane: str = "policy",
 ) -> subprocess.CompletedProcess:
     """Runs qualify.sh's finalize trap (the shipped receipt path) against ``run_dir``."""
     import shlex
@@ -1836,9 +1839,9 @@ def run_qualify_finalize(
         (run_dir / "commands.jsonl").write_bytes(records)
     script = "\n".join([
         "set -Eeuo pipefail",
-        f"ROOT={shlex.quote(str(QUALIFY_ROOT))}",
+        f"ROOT={shlex.quote(str(source))}",
         'cd "$ROOT"',
-        "LANE=policy",
+        f"LANE={shlex.quote(lane)}",
         f"RECEIPT_DIR={shlex.quote(str(run_dir))}",
         'records="$RECEIPT_DIR/commands.jsonl"',
         "WRITE_RECEIPT=1",
@@ -1846,9 +1849,12 @@ def run_qualify_finalize(
         f"final_status={final_status}",
         _finalize_harness(QUALIFY_ROOT),
         "trap finalize EXIT",
+        before_exit,
         f"exit {exit_code}",
     ])
     env = {k: v for k, v in os.environ.items() if not k.startswith("FSS_DSR_")}
+    if source != QUALIFY_ROOT:
+        env = _fixture_git_env(env)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if pythonpath is not None:
         env["PYTHONPATH"] = str(pythonpath)
@@ -1869,8 +1875,63 @@ def _receipt_temps(directory: Path) -> list[Path]:
     return sorted(directory.glob(RECEIPT_TEMP_PREFIX + "*"))
 
 
+def _fixture_git_env(env: dict[str, str]) -> dict[str, str]:
+    # The invoking qualifier can itself be using an external Git index.
+    return {k: v for k, v in env.items() if not k.startswith("GIT_")} | {
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    }
+
+
 class TestQualifyFinalizeBehaviour(unittest.TestCase):
     """fss-1geb3: the shipped qualify.sh finalize path writes receipts atomically and always."""
+
+    def test_receipt_keeps_entry_source_and_rejects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "source"
+            root.mkdir()
+            for name in ("scripts/qualification_receipt.py", "scripts/sibling_closure.py",
+                         "architecture/franken_imports.json", "architecture/dependency_allowlist.toml",
+                         "rust-toolchain.toml", "Cargo.lock"):
+                (root / name).parent.mkdir(exist_ok=True)
+                shutil.copyfile(QUALIFY_ROOT / name, root / name)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               env=_fixture_git_env(dict(os.environ))).strip()
+
+            def check(label: str, before_exit: str, commit: str, tree: str, rc: int,
+                      original: int = 0, lane: str = "policy") -> None:
+                run_dir = Path(tmpdir) / label
+                row = _record_row("policy", "failed" if original else "passed")
+                result = run_qualify_finalize(run_dir, records=(json.dumps(row) + "\n").encode(),
+                                              source=root, before_exit=before_exit, exit_code=original, lane=lane)
+                receipt = json.loads((run_dir / "qualification-receipt.json").read_text())
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertEqual(receipt["status"], "failed" if rc else "passed")
+                self.assertEqual(receipt["sourceCommit"], f"git:{commit}")
+                self.assertEqual(receipt["sourceTree"], f"git-tree:{tree}")
+                self.assertEqual(receipt["commands"][0]["outputDigest"], row["outputDigest"])
+
+            unknown = "unknown00000000"
+            check("archive", ":", unknown, unknown, 0)
+            check("archive-release", ":", unknown, unknown, 1, lane="release")
+            git("init", "-q", "-b", "main")
+            git("add", "--", "scripts", "architecture", "rust-toolchain.toml", "Cargo.lock")
+            git("commit", "-qm", "fixture")
+            first, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+            check("stable", ":", first, tree, 0)
+            check("advance", "git commit -qm advance --allow-empty", first, tree, 1)
+            second = git("rev-parse", "HEAD")
+            self.assertNotEqual(first, second)
+            check("failed", "printf change >> Cargo.lock", second, tree, 7, original=7)
+            check("dirty", ":", unknown, unknown, 0)
+            git("add", "--", "Cargo.lock")
+            check("staged", ":", unknown, unknown, 1, lane="release-preflight")
+            git("commit", "-qm", "changed input")
+            third, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+            check("untracked", "printf change > unexpected", third, tree, 1)
 
     def _previous_receipt(self, run_dir: Path) -> bytes:
         previous = make_receipt("passed")
