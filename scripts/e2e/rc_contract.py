@@ -295,6 +295,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     registry = pathlib.Path("architecture/agent_operations.json").read_bytes()
     fixture = {
         "t17": "crates/fss-reference/tests/onvif_snapshot_contract.rs",
+        "t20": "crates/fss-daemon/tests/live_coverage_topology_recovery.rs",
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
         "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
         "t27": "tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg",
@@ -314,6 +315,19 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         registry_sha256=digest(registry),
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
+    if suite == "t20":
+        retained_contract("topology-recovery", "fss-daemon", "live_coverage_topology_recovery", [
+            "rc27_failed_candidate_never_publishes_or_becomes_a_false_noop",
+            "rc27_recovery_to_committed_inputs_rebuilds_after_refusal",
+            "rc27_declaration_only_changes_and_empty_publications_are_versioned",
+            "rc27_uninitialized_empty_and_duplicate_observations_keep_explicit_state",
+            "rc27_interrupted_trace_matches_clean_graph_rebuilds",
+        ])
+        retained_contract("topology-oracle", "fss-daemon", None, [
+            "rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity",
+            "rc17_live_dbsp_200_step_randomized_trace_matches_batch_oracle_bit_for_bit",
+        ])
+        sys.exit(0)
     if suite == "t38":
         basis["projection_sha256"] = digest(pathlib.Path("schemas/site_probe_preview.v1.json").read_bytes())
         retained_contract("private-review", "fss-cli", None, [

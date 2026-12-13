@@ -1077,7 +1077,7 @@ fn build_detector_replay_cx(
 pub struct LiveCoverageTopologySnapshot {
     /// Site identifier pinned as `plane/<site_id>` root in `SensorCoverageGraph`.
     pub site_id: String,
-    /// Monotonic topology revision incremented on every non-empty DBSP delta.
+    /// Monotonic publication revision; unchanged current inputs reuse the same generation.
     pub generation: u64,
     /// Number of signed Z-set delta tuples integrated during the transition that produced this snapshot.
     pub last_delta_tuples: usize,
@@ -1103,13 +1103,48 @@ pub struct LiveCoverageTopologySnapshot {
     pub single_points: CoverageSinglePoints,
 }
 
+/// Freshness of the derived live topology, independent of physical coverage authority.
+///
+/// A current graph describes declared sensor-zone links. It is not a `CoverageWitness` and
+/// cannot certify physical observability or absence. Stale inputs are never returned as current.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LiveCoverageTopologyStatus {
+    /// No input observation set has been reconciled successfully or refused yet.
+    Uninitialized,
+    /// A complete graph has been published for the last successful observation set.
+    Current {
+        /// Generation of the complete published graph.
+        generation: u64,
+    },
+    /// The last successful observation set declared no sensor-zone links.
+    Empty {
+        /// Generation of the successful empty publication.
+        generation: u64,
+    },
+    /// Reconciliation failed; the last committed inputs are retained only for retry.
+    Stale {
+        /// Last successful publication, or zero when no input set has succeeded.
+        last_committed_generation: u64,
+        /// Existing stable error identity; never source labels or exception details.
+        error_id: String,
+    },
+}
+
+// An owned candidate keeps every fallible step outside the publication boundary.
+struct LiveCoverageTopologyTransition {
+    active_zset: ZSet<(String, String)>,
+    declared_pairs: BTreeSet<(String, String)>,
+    generation: u64,
+    snapshot: Option<LiveCoverageTopologySnapshot>,
+}
+
 /// Incremental DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` live property coverage topology engine
 /// owned by [`crate::supervisor::DaemonSupervisor`].
 ///
 /// Maintains the active `(sensor_id, zone_scope) -> multiplicity` Abelian group `ZSet`. On every
 /// camera connect, disconnect, visual health hold, retention block, or privacy refusal, computes
-/// exact signed `+1`/`-1` Z-set deltas, integrates them incrementally, and certifies live
-/// single-points-of-failure and unobservable blind-spot zones via `SensorCoverageProjection`.
+/// exact signed `+1`/`-1` Z-set deltas and derives structural single points of failure via
+/// `SensorCoverageProjection`. Declared primary zones never certify physical coverage or absence.
 #[derive(Clone, Debug)]
 pub struct LiveCoverageTopologyTracker {
     site_id: String,
@@ -1117,6 +1152,7 @@ pub struct LiveCoverageTopologyTracker {
     declared_pairs: BTreeSet<(String, String)>,
     generation: u64,
     latest: Option<LiveCoverageTopologySnapshot>,
+    status: LiveCoverageTopologyStatus,
 }
 
 impl LiveCoverageTopologyTracker {
@@ -1129,30 +1165,83 @@ impl LiveCoverageTopologyTracker {
             declared_pairs: BTreeSet::new(),
             generation: 0,
             latest: None,
+            status: LiveCoverageTopologyStatus::Uninitialized,
         }
     }
 
-    /// Returns the most recent witnessed coverage topology snapshot, if initialized.
+    /// Returns a complete topology only while it is current.
+    ///
+    /// After any reconciliation failure, use [`Self::status`] for the explicit stale diagnostic.
+    /// The previous snapshot remains private until a successful rebuild replaces it.
     #[must_use]
     pub const fn latest(&self) -> Option<&LiveCoverageTopologySnapshot> {
-        self.latest.as_ref()
+        if matches!(&self.status, LiveCoverageTopologyStatus::Current { .. }) {
+            self.latest.as_ref()
+        } else {
+            None
+        }
     }
 
-    /// Returns the current integrated DBSP `ZSet` of active `(sensor_id, zone_scope)` links.
+    /// Distinguishes current, empty, uninitialized and failed/stale topology.
+    #[must_use]
+    pub const fn status(&self) -> &LiveCoverageTopologyStatus {
+        &self.status
+    }
+
+    /// Returns the last committed DBSP `ZSet` of active `(sensor_id, zone_scope)` links.
+    ///
+    /// These inputs are retained for retry after failure; consult [`Self::status`] before interpreting
+    /// them as current. A declared link never supplies physical coverage or absence authority.
     #[must_use]
     pub const fn active_zset(&self) -> &ZSet<(String, String)> {
         &self.active_zset
     }
 
-    /// Reconciles the tracker against the current `(sensor_id, zone_scope, active)` sensor
-    /// liveness/health/privacy observations via exact DBSP `ZSet` deltas (`+1` add / `-1` retract).
+    /// Reconciles the tracker against the current sensor liveness/health/privacy observations.
     ///
-    /// Steady-state ticks with zero topology changes skip graph recomputation in `O(|sensors|)`;
-    /// any state transition recomputes `ALG-BRIDGE-001` and verifies structural consistency.
+    /// A complete candidate ZSet, declaration set and graph are built before any committed
+    /// state changes. Failure withholds the old snapshot and retains the last committed inputs
+    /// for the next bounded attempt. Even identical inputs must rebuild after a refusal.
+    ///
+    /// Current unchanged inputs skip graph recomputation. Every successful rebuild, including
+    /// an empty publication or recovery, advances the generation exactly once.
     pub fn reconcile_live_sensors(
         &mut self,
         observations: &[(String, String, bool)],
     ) -> Result<Option<&LiveCoverageTopologySnapshot>, DaemonError> {
+        let candidate = match self.stage_live_sensors(observations) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.status = LiveCoverageTopologyStatus::Stale {
+                    last_committed_generation: self.generation,
+                    error_id: error.error_id().to_owned(),
+                };
+                return Err(error);
+            }
+        };
+        if let Some(candidate) = candidate {
+            let status = if candidate.snapshot.is_some() {
+                LiveCoverageTopologyStatus::Current {
+                    generation: candidate.generation,
+                }
+            } else {
+                LiveCoverageTopologyStatus::Empty {
+                    generation: candidate.generation,
+                }
+            };
+            self.active_zset = candidate.active_zset;
+            self.declared_pairs = candidate.declared_pairs;
+            self.generation = candidate.generation;
+            self.latest = candidate.snapshot;
+            self.status = status;
+        }
+        Ok(self.latest())
+    }
+
+    fn stage_live_sensors(
+        &self,
+        observations: &[(String, String, bool)],
+    ) -> Result<Option<LiveCoverageTopologyTransition>, DaemonError> {
         let mut target_active: BTreeSet<(String, String)> = BTreeSet::new();
         let mut next_declared: BTreeSet<(String, String)> = BTreeSet::new();
         for (sensor_id, zone_scope, active) in observations {
@@ -1174,12 +1263,9 @@ impl LiveCoverageTopologyTracker {
                 })?;
             }
         }
-        let existing_keys: Vec<(String, String)> =
-            self.active_zset.iter().map(|(k, _)| k.clone()).collect();
-        for key in existing_keys {
-            if !target_active.contains(&key) {
-                let w = self.active_zset.weight(&key);
-                delta.add_weight(key, -w).map_err(|err| {
+        for (key, weight) in self.active_zset.iter() {
+            if !target_active.contains(key) {
+                delta.add_weight(key.clone(), -*weight).map_err(|err| {
                     DaemonError::InvalidConfig {
                         detail: format!("coverage ZSet delta retract failed: {err}"),
                     }
@@ -1188,36 +1274,46 @@ impl LiveCoverageTopologyTracker {
         }
 
         let declared_changed = next_declared != self.declared_pairs;
-        if self.latest.is_some() && delta.is_empty() && !declared_changed {
-            return Ok(self.latest.as_ref());
+        let current = matches!(
+            &self.status,
+            LiveCoverageTopologyStatus::Current { .. } | LiveCoverageTopologyStatus::Empty { .. }
+        );
+        if current && delta.is_empty() && !declared_changed {
+            return Ok(None);
         }
 
         let start = Instant::now();
         let delta_len = delta.len();
-        self.active_zset = self
+        let next_active = self
             .active_zset
             .add(&delta)
             .map_err(|err| DaemonError::InvalidConfig {
                 detail: format!("coverage ZSet integration failed: {err}"),
             })?;
-        self.declared_pairs = next_declared;
-        if self.declared_pairs.is_empty() {
-            self.latest = None;
-            return Ok(None);
-        }
-
-        let next_gen = self.generation.saturating_add(1);
-        let snapshot = Self::compute_snapshot(
-            &self.site_id,
-            next_gen,
-            delta_len,
-            &self.declared_pairs,
-            &self.active_zset,
-            start,
-        )?;
-        self.generation = next_gen;
-        self.latest = Some(snapshot);
-        Ok(self.latest.as_ref())
+        let next_generation =
+            self.generation
+                .checked_add(1)
+                .ok_or_else(|| DaemonError::InvalidConfig {
+                    detail: "coverage topology generation space exhausted".to_owned(),
+                })?;
+        let snapshot = if next_declared.is_empty() {
+            None
+        } else {
+            Some(Self::compute_snapshot(
+                &self.site_id,
+                next_generation,
+                delta_len,
+                &next_declared,
+                &next_active,
+                start,
+            )?)
+        };
+        Ok(Some(LiveCoverageTopologyTransition {
+            active_zset: next_active,
+            declared_pairs: next_declared,
+            generation: next_generation,
+            snapshot,
+        }))
     }
 
     /// Full batch-oracle recomputation from raw `(sensor_id, zone_scope, active)` observations
@@ -1326,6 +1422,31 @@ impl LiveCoverageTopologyTracker {
 #[cfg(test)]
 mod live_coverage_topology_tests {
     use super::*;
+
+    #[test]
+    fn rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity() {
+        let mut tracker = LiveCoverageTopologyTracker::new("site:exhausted");
+        tracker.generation = u64::MAX;
+        tracker.status = LiveCoverageTopologyStatus::Empty {
+            generation: u64::MAX,
+        };
+        let observations = [("sensor:a".to_owned(), "zone:entry".to_owned(), true)];
+
+        for _ in 0..2 {
+            assert!(tracker.reconcile_live_sensors(&observations).is_err());
+            assert!(tracker.latest().is_none());
+            assert!(tracker.active_zset().is_empty());
+            assert!(tracker.declared_pairs.is_empty());
+            assert_eq!(tracker.generation, u64::MAX);
+            assert!(matches!(
+                tracker.status(),
+                LiveCoverageTopologyStatus::Stale {
+                    last_committed_generation: u64::MAX,
+                    ..
+                }
+            ));
+        }
+    }
 
     #[test]
     fn rc17_live_dbsp_bridge_spof_disconnect_and_not_observable_transition() {

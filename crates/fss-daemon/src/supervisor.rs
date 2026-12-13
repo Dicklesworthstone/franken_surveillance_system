@@ -34,7 +34,8 @@ use crate::observer_supervisor::{
     LiveObserverBackendConfig, MAX_OBSERVER_LEASE_TTL_NS, ObserverSessionManager,
 };
 use crate::perception::{
-    LiveCoverageTopologySnapshot, LiveCoverageTopologyTracker, PerceptionEngine,
+    LiveCoverageTopologySnapshot, LiveCoverageTopologyStatus, LiveCoverageTopologyTracker,
+    PerceptionEngine,
 };
 use crate::regions::DaemonRegionTree;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor};
@@ -356,11 +357,20 @@ impl DaemonSupervisor {
         Ok(supervisor)
     }
 
-    /// Returns the latest live DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` property coverage
-    /// topology snapshot (single points of failure and unobservable blind-spot zones).
+    /// Returns the current derived DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` topology.
+    ///
+    /// Failed reconciliation withholds the previous graph until a successful rebuild. Consult
+    /// [`Self::live_coverage_topology_status`] to distinguish stale, empty and uninitialized
+    /// state. Declared sensor-zone links do not provide physical coverage or absence authority.
     #[must_use]
     pub const fn live_coverage_topology(&self) -> Option<&LiveCoverageTopologySnapshot> {
         self.coverage_topology.latest()
+    }
+
+    /// Returns topology freshness and any stable reconciliation error identity.
+    #[must_use]
+    pub const fn live_coverage_topology_status(&self) -> &LiveCoverageTopologyStatus {
+        self.coverage_topology.status()
     }
 
     pub(crate) fn refresh_live_coverage_topology(&mut self) {
@@ -385,6 +395,8 @@ impl DaemonSupervisor {
                 )
             })
             .collect();
+        // Capture continues if derived topology fails. The tracker retains the stable error in
+        // its public status, withholds stale snapshots and retries from committed inputs next tick.
         let _ = self.coverage_topology.reconcile_live_sensors(&observations);
     }
 
