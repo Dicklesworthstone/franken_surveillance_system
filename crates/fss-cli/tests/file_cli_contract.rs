@@ -518,6 +518,34 @@ fn avi_import_cold_verify_extract_and_native_decode_use_the_ordinary_entry_point
     success(&extracted);
     assert_eq!(fs::read(jpeg)?, avi_fixture::JPEG);
 
+    // The retained color bars have three components. A grayscale output file
+    // does not make a one-component source interpretation valid.
+    let refused = temp.0.join("wrong-interpretation.pgm");
+    let wrong = command(&root, "decode")
+        .args([
+            "--import-id",
+            &identity,
+            "--segment",
+            "2",
+            "--interpretation",
+            "gray",
+        ])
+        .arg("--output")
+        .arg(&refused)
+        .output()?;
+    assert!(!wrong.status.success());
+    assert!(std::str::from_utf8(&wrong.stderr)?.contains("refusal_id=ERR-DECODE-001"));
+    assert!(!refused.exists());
+
+    let limits = fss_codec_mjpeg::DecodeLimits::default();
+    let expected = fss_codec_mjpeg::decode_luma(
+        avi_fixture::JPEG,
+        ContentDigest::sha256(avi_fixture::JPEG).bytes(),
+        fss_codec_mjpeg::ComponentInterpretation::YCbCr,
+        limits,
+        &mut fss_codec_mjpeg::DecodeBudget::new(limits.luma_work_bound()),
+    )?;
+    assert_eq!(expected.dimensions(), [64, 48]);
     let mut decoded = None;
     for action in ["decode", "read-decoded", "verify-decoded"] {
         let image = temp.0.join(format!("{action}.pgm"));
@@ -528,14 +556,15 @@ fn avi_import_cold_verify_extract_and_native_decode_use_the_ordinary_entry_point
                 "--segment",
                 "2",
                 "--interpretation",
-                "gray",
+                "ycbcr",
             ])
             .arg("--output")
             .arg(&image)
             .output()?;
         success(&result);
         let pixels = fs::read(image)?;
-        assert!(!pixels.is_empty());
+        assert!(pixels.starts_with(b"P5\n64 48\n255\n"));
+        assert_eq!(&pixels[b"P5\n64 48\n255\n".len()..], expected.pixels());
         if let Some(expected) = &decoded {
             assert_eq!(&pixels, expected);
         } else {

@@ -13,7 +13,10 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use fss_core::{ContentDigest, ContractError, ControlPlan, GraphAlgorithmWitness};
+use fss_core::{
+    ContentDigest, ContractError, ControlPlan, ControlStepKind, GraphAlgorithmWitness,
+    SituationFrame, StepRobustness,
+};
 use fss_graph_algorithms::GraphError;
 use fss_graph_algorithms::certified::Budget;
 use fss_graph_algorithms::dominators::{self, DominanceDirection, DominanceOutput};
@@ -35,7 +38,37 @@ pub struct PlanObligationProjection {
 }
 
 impl PlanObligationProjection {
-    /// Revalidates the public control-plan fields, then canonicalizes its structural transition DAG.
+    /// Revalidate a plan at the caller's exact situation before exposing structural analysis.
+    /// A topology alone cannot attest freshness, protected-world coverage or effect authority.
+    pub fn build_at(
+        plan: &ControlPlan,
+        frame: &SituationFrame,
+    ) -> Result<Self, PlanObligationGraphError> {
+        if plan.basis_anchor != frame.anchor
+            || plan.objective_id != frame.objective_id
+            || plan.world_envelope_digest != frame.world_envelope.envelope_digest()?
+            || plan.situation_frame_digest != frame.frame_digest()?.to_text()
+        {
+            return Err(ContractError::StaleAnchor.into());
+        }
+        let projection = Self::build(plan)?;
+        let worlds = frame.world_envelope.world_ids();
+        for step in &plan.steps {
+            if step
+                .supported_world_ids
+                .iter()
+                .chain(&step.unsafe_world_ids)
+                .any(|id| !worlds.contains(id))
+                || (step.robustness_class == StepRobustness::RobustAcrossEnvelope
+                    && step.supported_world_ids.len() != worlds.len())
+            {
+                return Err(ContractError::EvidenceRequired.into());
+            }
+        }
+        Ok(projection)
+    }
+
+    /// Revalidates the public control-plan fields, then canonicalizes the transition graph.
     ///
     /// Multiple conditioned edges with the same ordered endpoints collapse to one structural arc.
     /// Their full conditions/priorities remain bound by `plan_digest` and `projection_id`.
@@ -56,6 +89,18 @@ impl PlanObligationProjection {
             plan.terminal_predicates.clone(),
             plan.decision_digest.clone(),
         )?;
+        for step in &validated.steps {
+            let required = match step.kind {
+                ControlStepKind::Observe => &step.read_witnesses,
+                ControlStepKind::PrepareEffect | ControlStepKind::CommitEffect => {
+                    &step.write_witnesses
+                }
+                _ => continue,
+            };
+            if required.is_empty() || required.iter().any(|w| w.trim().is_empty()) {
+                return Err(ContractError::EvidenceRequired.into());
+            }
+        }
         let plan_digest = validated.plan_digest();
         if plan_digest != plan.plan_digest() {
             return Err(PlanObligationGraphError::PlanIdentityMismatch);
@@ -242,23 +287,60 @@ fn digest_hex(digest: ContentDigest) -> String {
 mod tests {
     use super::*;
     use fss_core::{
-        BudgetVector, ControlEdge, ControlStep, ControlStepKind, LedgerAnchor, StepReversibility,
-        StepRisk, StepRobustness,
+        BudgetVector, ControlEdge, ControlStep, LedgerAnchor, PossibleWorld, StepReversibility,
+        StepRisk, WorldEnvelope,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+    fn frame() -> SituationFrame {
+        let anchor = LedgerAnchor::genesis("site:plan-graph");
+        let objective_id = "objective:test".to_owned();
+        let envelope = WorldEnvelope {
+            envelope_id: "envelope:test".into(),
+            objective_id: objective_id.clone(),
+            anchor: anchor.clone(),
+            nominal_claim_ids: BTreeSet::new(),
+            certified_core_claim_ids: BTreeSet::new(),
+            alternatives: vec![],
+            adversarial_residuals: vec![PossibleWorld {
+                world_id: "world:coverage-gap".into(),
+                description: "No view during the gap".into(),
+                claim_ids: BTreeSet::from(["claim:gap".into()]),
+                evidence: vec![ContentDigest::sha256(b"retained coverage interruption")],
+                consequence_severity: 9,
+                protected: true,
+            }],
+            common_invariants: BTreeSet::new(),
+            coverage_boundary_handles: BTreeSet::from(["coverage:gap".into()]),
+        };
+        SituationFrame {
+            frame_id: "frame:test".into(),
+            objective_id,
+            anchor,
+            world_envelope: envelope,
+            knowledge_cells: vec![],
+            now: vec![],
+            changed: vec![],
+            why: vec![],
+            unknown: vec!["activity during the gap".into()],
+            at_risk: vec![],
+            next: vec![],
+            evidence_handles: BTreeSet::from(["coverage:gap".into()]),
+        }
+    }
+
     fn step(id: &str) -> ControlStep {
         ControlStep {
             step_id: id.to_owned(),
-            kind: ControlStepKind::Compute,
+            kind: ControlStepKind::Observe,
             owner: "owner:test".to_owned(),
             verb: "evaluate".to_owned(),
             robustness_class: StepRobustness::RobustAcrossEnvelope,
-            supported_world_ids: vec![],
+            supported_world_ids: vec!["world:coverage-gap".into()],
             unsafe_world_ids: vec![],
             preconditions: vec![],
-            read_witnesses: vec![],
+            read_witnesses: vec!["coverage:gap".into()],
             write_witnesses: vec![],
             negative_witnesses: vec![],
             required_capabilities: vec![],
@@ -282,12 +364,13 @@ mod tests {
             .flat_map(|(a, b)| [*a, *b])
             .chain(entries.iter().copied())
             .collect();
+        let frame = frame();
         Ok(ControlPlan::compile(
             "plan:test",
             "objective:test",
-            LedgerAnchor::genesis("site:plan-graph"),
-            "frame:00000001",
-            ContentDigest::sha256(b"world"),
+            frame.anchor.clone(),
+            frame.frame_digest()?.to_text(),
+            frame.world_envelope.envelope_digest()?,
             None,
             vec![],
             BudgetVector::default(),
@@ -304,18 +387,70 @@ mod tests {
                 .collect(),
             entries.iter().map(|value| (*value).to_owned()).collect(),
             vec!["done".to_owned()],
-            "decision:00000001",
+            ContentDigest::sha256(b"observe coverage").to_text(),
         )?)
     }
 
     #[test]
+    fn projection_refuses_missing_witnesses_and_changed_protected_worlds() -> TestResult {
+        let plan = plan(&[("a", "b")], &["a"])?;
+        let mut frame = frame();
+        let worlds = frame.world_envelope.world_ids();
+        let projection = PlanObligationProjection::build_at(&plan, &frame)?;
+        let report = projection.dominators_from(&plan, "a")?;
+        assert!(!report.witness.grants_effect_authority());
+        assert_eq!(frame.world_envelope.world_ids(), worlds);
+        let mut missing = plan.clone();
+        missing.steps[0].read_witnesses.clear();
+        let required = PlanObligationGraphError::Contract(ContractError::EvidenceRequired);
+        assert_eq!(
+            PlanObligationProjection::build_at(&missing, &frame).err(),
+            Some(required)
+        );
+        missing.steps[0].kind = ControlStepKind::PrepareEffect;
+        assert!(matches!(
+            PlanObligationProjection::build_at(&missing, &frame),
+            Err(PlanObligationGraphError::Contract(
+                ContractError::EvidenceRequired
+            ))
+        ));
+        missing.steps[0]
+            .write_witnesses
+            .push("obligation:test".into());
+        PlanObligationProjection::build_at(&missing, &frame)?;
+        missing.steps[0].supported_world_ids.clear();
+        assert!(matches!(
+            PlanObligationProjection::build_at(&missing, &frame),
+            Err(PlanObligationGraphError::Contract(
+                ContractError::EvidenceRequired
+            ))
+        ));
+        frame.world_envelope.adversarial_residuals[0].consequence_severity += 1;
+        assert!(matches!(
+            PlanObligationProjection::build_at(&plan, &frame),
+            Err(PlanObligationGraphError::Contract(
+                ContractError::StaleAnchor
+            ))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn canonical_projection_collapses_parallel_condition_edges_but_binds_full_plan() -> TestResult {
-        let plan = plan(&[("a", "b"), ("a", "b"), ("b", "c")], &["a"])?;
+        let mut plan = plan(&[("a", "b"), ("a", "b"), ("b", "c")], &["a"])?;
         let projection = PlanObligationProjection::build(&plan)?;
         assert_eq!(projection.graph().node_count(), 3);
         assert_eq!(projection.graph().arc_count(), 2);
         assert_eq!(projection.plan_digest(), plan.plan_digest());
         assert!(projection.projection_id().contains("PlanObligationGraph:"));
+        plan.edges[1].condition.push_str("-changed");
+        assert!(matches!(
+            projection.dominators_from(&plan, "a"),
+            Err(PlanObligationGraphError::PlanIdentityMismatch)
+        ));
+        let rebuilt = PlanObligationProjection::build(&plan)?;
+        assert_eq!(projection.graph().digest(), rebuilt.graph().digest());
+        assert_ne!(projection.projection_id(), rebuilt.projection_id());
         Ok(())
     }
 
@@ -328,6 +463,7 @@ mod tests {
         assert_eq!(cyclic, vec![vec!["b".to_owned(), "c".to_owned()]]);
         assert_eq!(report.witness.anchor(), &plan.basis_anchor);
         assert_eq!(report.witness.projection_id(), projection.projection_id());
+        assert!(!report.witness.grants_effect_authority());
         Ok(())
     }
 

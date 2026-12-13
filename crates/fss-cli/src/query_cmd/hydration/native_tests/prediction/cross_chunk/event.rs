@@ -36,17 +36,30 @@ impl PredictedEvent {
                 0.9,
                 ContentDigest::sha256(b"predicted-tail calibration"),
             )?,
-            evidence: vec![EventEvidence {
-                digest: ContentDigest::sha256(b"predicted-tail observation"),
-                class: EvidenceClass::Derived,
-                failure_domain: "power:a".into(),
-                supports: true,
-                relation: EvidenceEdgeRelation::Supports,
-                capsule_digest: Some(frame_digest),
-                identity_digest: Some(ContentDigest::sha256(
-                    source.import.sensor_id.as_str().as_bytes(),
-                )),
-            }],
+            evidence: vec![
+                EventEvidence {
+                    digest: ContentDigest::sha256(b"predicted-tail observation"),
+                    class: EvidenceClass::Derived,
+                    failure_domain: "power:a".into(),
+                    supports: true,
+                    relation: EvidenceEdgeRelation::Supports,
+                    capsule_digest: Some(frame_digest),
+                    identity_digest: Some(ContentDigest::sha256(
+                        source.import.sensor_id.as_str().as_bytes(),
+                    )),
+                },
+                EventEvidence {
+                    // An independent synthetic contact supplies nonvisual support. No
+                    // predecessor frame may act as another sensor or output choice.
+                    digest: ContentDigest::sha256(b"fixture:gate-contact:open:104"),
+                    class: EvidenceClass::Assertion,
+                    failure_domain: "battery:gate-contact".into(),
+                    supports: true,
+                    relation: EvidenceEdgeRelation::Supports,
+                    capsule_digest: None,
+                    identity_digest: Some(ContentDigest::sha256(b"sensor:gate-contact")),
+                },
+            ],
             model_receipts: vec![ContentDigest::sha256(b"predicted-tail model")],
             decision_path: DecisionPath {
                 policy_generation: ContentDigest::sha256(b"predicted-tail policy"),
@@ -102,6 +115,19 @@ impl PredictedEvent {
         request.limits.max_h3_frames = 1;
         Ok(request)
     }
+}
+
+#[test]
+fn prediction_dependencies_do_not_corroborate_one_domain() -> Test {
+    let mut event = PredictedEvent::new(MediaCodec::H264, AVC)?.event;
+    event.evidence.truncate(1);
+    assert!(matches!(
+        event.verify(),
+        Err(fss_core::event::EventDecodeError::Contract(
+            fss_core::ContractError::CorroborationRequired
+        ))
+    ));
+    Ok(())
 }
 
 #[test]

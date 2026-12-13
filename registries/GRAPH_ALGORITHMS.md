@@ -88,9 +88,15 @@ tests, budget-one-short refusals and tampered-witness refusals
 (`crates/fss-graph-algorithms/tests/weighted_certification.rs`,
 `crates/fss-graph-algorithms/tests/optimization_certification.rs`,
 `crates/fss-graph-algorithms/tests/path_time_certification.rs`,
-`crates/fss-graph-algorithms/tests/resilience_certification.rs`). The projections are caller-built:
-no retained-record projection builder exists yet for `PlanObligationGraph`, `EvidenceClaimGraph`,
-`IncidentCausalGraph`, `DeviceFailureGraph`, `SpatioTemporalTrackGraph` or `ArchiveObjectGraph`.
+`crates/fss-graph-algorithms/tests/resilience_certification.rs`).
+
+`PlanObligationProjection::build_at` checks the control plan against the exact
+situation frame and world envelope. AOP-007 alert previews include the structural
+graph digest and the ALG-SCC-001 and ALG-DOM-001 witness digests in proof pointers
+after the anchor and before any dispatch approval. Conditioned parallel edges
+share a structural arc while the complete plan digest binds their conditions.
+The structural unit carries no time or capacity estimate. The witnesses convey
+no effect authority. See `scripts/e2e/rc_t30_contract.sh` for the cold CLI replay.
 None is qualified: the `INT-FNX-001` differential and the atlas's snapshot-invalidation,
 capability-noninterference and incremental/full lanes do not exist. Every other row is
 `specified`.

@@ -518,10 +518,7 @@ pub fn screen_optical_quality(
     thresholds: OpticalThresholds,
     cx: &ReplayCx,
 ) -> Result<OpticalQualityMetrics, HealthError> {
-    screen_optical_quality_with_checkpoint(frame, thresholds, || {
-        cx.checkpoint("sensor_health:optical_row")
-            .map_err(|_| HealthError::Cancelled)
-    })
+    screen_optical_quality_masked(frame, thresholds, &[], cx)
 }
 
 /// Live-supervisor variant of [`screen_optical_quality`] taking an arbitrary cooperative
@@ -542,9 +539,8 @@ pub fn screen_optical_quality_masked(
     mask_rects: &[[u32; 4]],
     cx: &ReplayCx,
 ) -> Result<OpticalQualityMetrics, HealthError> {
-    screen_optical_quality_masked_with_checkpoint(frame, thresholds, mask_rects, || {
-        cx.checkpoint("sensor_health:optical_row")
-            .map_err(|_| HealthError::Cancelled)
+    screen_optical_rows(frame, thresholds, mask_rects, |stage| {
+        cx.checkpoint(stage).map_err(|_| HealthError::Cancelled)
     })
 }
 
@@ -564,7 +560,16 @@ pub fn screen_optical_quality_masked_with_checkpoint(
     mask_rects: &[[u32; 4]],
     mut checkpoint: impl FnMut() -> Result<(), HealthError>,
 ) -> Result<OpticalQualityMetrics, HealthError> {
-    checkpoint()?;
+    screen_optical_rows(frame, thresholds, mask_rects, |_| checkpoint())
+}
+
+fn screen_optical_rows(
+    frame: HealthFrame<'_>,
+    thresholds: OpticalThresholds,
+    mask_rects: &[[u32; 4]],
+    mut checkpoint: impl FnMut(&'static str) -> Result<(), HealthError>,
+) -> Result<OpticalQualityMetrics, HealthError> {
+    checkpoint("sensor_health:optical_row")?;
     let [width, height] = frame.dimensions;
     let count = u64::from(width) * u64::from(height);
     if width == 0
@@ -595,7 +600,7 @@ pub fn screen_optical_quality_masked_with_checkpoint(
     let (glare_pixels, glare_ppm) = if clipped.is_empty() {
         let mut glare = 0_u64;
         for row in frame.pixels.chunks_exact(w) {
-            checkpoint()?;
+            checkpoint("sensor_health:optical_row")?;
             for &px in row {
                 if px >= thresholds.glare_luma_min {
                     glare += 1;
@@ -609,7 +614,7 @@ pub fn screen_optical_quality_masked_with_checkpoint(
         let mut unmasked = 0_u64;
         let mut glare = 0_u64;
         for (y, row) in frame.pixels.chunks_exact(w).enumerate() {
-            checkpoint()?;
+            checkpoint("sensor_health:optical_row")?;
             fill_optical_row_mask(&mut row_mask, y, &clipped);
             for (&px, &masked) in row.iter().zip(&row_mask) {
                 if !masked {
@@ -637,7 +642,7 @@ pub fn screen_optical_quality_masked_with_checkpoint(
         let mut sum_lap: i128 = 0;
         let mut sum_lap_sq: u128 = 0;
         for y in 1..(h - 1) {
-            checkpoint()?;
+            checkpoint("sensor_health:optical_laplacian_row")?;
             let row_above = (y - 1) * w;
             let row_mid = y * w;
             let row_below = (y + 1) * w;
@@ -667,7 +672,7 @@ pub fn screen_optical_quality_masked_with_checkpoint(
         let mut sum_lap: i128 = 0;
         let mut sum_lap_sq: u128 = 0;
         for y in 1..(h - 1) {
-            checkpoint()?;
+            checkpoint("sensor_health:optical_laplacian_row")?;
             fill_optical_row_mask(&mut below_mask, y + 1, &clipped);
             let row_above = (y - 1) * w;
             let row_mid = y * w;
@@ -710,8 +715,9 @@ pub fn screen_optical_quality_masked_with_checkpoint(
         findings.push(OpticalFinding::LocalizedHighlightGlare);
     }
 
-    checkpoint()?;
+    checkpoint("sensor_health:optical_row")?;
     let luma_digest = ContentDigest::sha256(frame.pixels);
+    checkpoint("sensor_health:optical_complete")?;
     Ok(OpticalQualityMetrics {
         source_generation: frame.source_generation,
         segment: frame.segment,

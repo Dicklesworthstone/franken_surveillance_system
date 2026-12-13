@@ -15,9 +15,13 @@ use fss_cli::query_cmd::ops_targets::{
 use fss_codec_mjpeg::color::{RgbDecodeLimits, decode_rgb_v1};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget};
 use fss_core::json_input::Value;
-use fss_core::{ContentDigest, EventId};
+use fss_core::{AgentView, ContentDigest, EventId, HydrationLevel, PrincipalId};
 use fss_fusion::ScoreCalibration;
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
+use fss_reference::deployment_session::evidence_hydration::{
+    EvidenceHydrationRequest, hydrate_event_evidence,
+};
+use fss_reference::deployment_session::{OpenSessionRequest, open_session};
 
 use super::TestResult;
 use super::fixtures::{
@@ -209,6 +213,40 @@ pub fn run() -> TestResult<Scenario1Report> {
     let watch_rev_digest = watch_retained.revision_digest.to_text();
     let hyd_anchor = fss_reference::agent_follow::snapshot_anchor_token(&snap_hyd);
 
+    // Obtain a separate durable evidence-clock session and its actual H0 delivery
+    // at exactly the same retained event, revision and deployment anchor.
+    let principal = PrincipalId::parse(PRINCIPAL)?;
+    let reader = open_session(
+        &deploy_root,
+        &OpenSessionRequest {
+            principal: principal.clone(),
+            mission: "Verify retained watch evidence after reopening".into(),
+            objective: "Compare structured and masked projections at the same revision".into(),
+            view: AgentView::Brief,
+            token_budget: 100_000,
+        },
+    )?;
+    let delivery = hydrate_event_evidence(
+        &deploy_root,
+        &EvidenceHydrationRequest {
+            session_id: reader.session.session_id.clone(),
+            principal,
+            generation: reader.session.symbol_table_generation,
+            event_id: watch_retained.event.event_id.clone(),
+            expected_revision: watch_retained.revision_digest,
+            expected_anchor: fss_reference::agent_follow::AnchorToken::parse(&hyd_anchor)
+                .ok_or("invalid retained anchor")?,
+            expected_descriptor: None,
+            level: HydrationLevel::H0,
+            budget_tokens: 5000,
+            continuation: None,
+        },
+        &|| false,
+    )?;
+    delivery
+        .response
+        .validate_for(&delivery.request, &delivery.descriptor)?;
+
     let h0 = hyd_mcp.call(
         "query",
         &object(&[
@@ -245,6 +283,33 @@ pub fn run() -> TestResult<Scenario1Report> {
     )?;
     assert!(!h1.is_error, "H1 hydration: {}", h1.body_text);
 
+    // Runtime clock admission needs a watermark writer. The immutable projection
+    // cannot silently substitute the evidence clock, even with a real descriptor.
+    let refused = hyd_mcp.call(
+        "query",
+        &object(&[
+            ("target", string("evidence-hydration")),
+            ("level", string("H2")),
+            ("session", string(&hyd_session_id)),
+            ("event_id", string(&watch_event_id)),
+            ("revision_digest", string(&watch_rev_digest)),
+            ("descriptor_digest", string(&descriptor_digest)),
+            ("anchor", string(&hyd_anchor)),
+        ]),
+    )?;
+    assert!(refused.is_error);
+    assert_eq!(
+        text(&refused.envelope, &["errorId"])?,
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+    );
+    assert_eq!(text(&refused.envelope, &["safeRetry"])?, "no");
+    assert!(matches!(
+        field(&refused.envelope, &["payload"])?,
+        Value::Null
+    ));
+
+    let hyd_session_id = reader.session.session_id.as_str().to_owned();
+    let descriptor_digest = delivery.descriptor.descriptor_digest.to_text();
     let h2 = hyd_mcp.call(
         "query",
         &object(&[

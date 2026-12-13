@@ -20,13 +20,14 @@ def output(*cmd):
 
 suite = sys.argv.pop(1)
 script = f"scripts/e2e/rc_{suite}_contract.sh"
-tree = output(
+source = output(
     "git",
     "rev-parse",
     "--verify",
     "--end-of-options",
-    (sys.argv[1] if len(sys.argv) > 1 else "HEAD") + "^{tree}",
+    (sys.argv[1] if len(sys.argv) > 1 else "HEAD") + "^{}",
 )
+tree = output("git", "rev-parse", "--verify", source + "^{tree}")
 
 
 def digest(data):
@@ -47,12 +48,15 @@ def stage(name, run):
         expected="pass",
         observed="fail",
         exit=1,
-        replay=script + " " + tree,
+        replay=script + " " + source,
         **basis,
     )
     try:
         record.update(run())
         record.update(observed="pass", exit=0)
+    except subprocess.TimeoutExpired as exc:
+        record.update(failure="timeout", timeout_seconds=exc.timeout)
+        raise
     except subprocess.CalledProcessError as exc:
         record["exit"] = exc.returncode
         log = exc.stdout if isinstance(exc.stdout, bytes) else b""
@@ -159,6 +163,18 @@ def tests(package, target, cases):
     )
 
 
+def retained_contract(name, package, target, cases, *, release=False):
+    """Require each named Rust assertion, even when a filter matches zero tests."""
+    def check():
+        return cargo(
+            "test", *(["--release"] if release else []), "-p", package,
+            *(["--test", target] if target else ["--lib"]),
+            "--", *cases, "--test-threads=1", required=cases,
+        )
+
+    stage(name, check)
+
+
 def discovery():
     site = root / "site"
     rc_site.cli(
@@ -253,7 +269,9 @@ def discovery():
 
 with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     root = pathlib.Path(tmp)
-    subprocess.run(["git", "archive", "-o", root / "source.tar", tree], check=True)
+    # Commit archives keep their real commit time across extractions. Archiving
+    # only the tree would touch every input on every warm Cargo invocation.
+    subprocess.run(["git", "archive", "-o", root / "source.tar", source], check=True)
     src = root / "src"
     src.mkdir()
     subprocess.run(["tar", "-xf", root / "source.tar", "-C", src], check=True)
@@ -262,18 +280,25 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     # supplied for iterative checks. Such runs are labeled and never count as cold.
     target = pathlib.Path(os.environ.get("FSS_RC_TARGET", root / "target"))
     require(target.is_absolute(), "FSS_RC_TARGET must be absolute")
+    if "FSS_RC_TARGET" in os.environ:
+        # Never let a newer build hide changes in a replay of an older snapshot.
+        target = target / source
     os.environ["CARGO_TARGET_DIR"] = str(target)
     bins = target / "debug"
     registry = pathlib.Path("architecture/agent_operations.json").read_bytes()
     fixture = {
         "t17": "crates/fss-reference/tests/onvif_snapshot_contract.rs",
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
+        "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
+        "t27": "tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg",
+        "t30": "crates/fss-cli/tests/agent_effect_cli_contract.rs",
         "t29": "crates/fss-cli/src/site_probe/onvif_tests.rs",
         "t33": "crates/fss-model-ir/tests/fixtures/onnx/legacy_add_v1.hex",
         "t31": "crates/fss-cli/tests/status_real_root.rs",
         "t32": rc_site.AVC,
     }[suite]
     basis = dict(
+        source=source,
         cold="FSS_RC_TARGET" not in os.environ,
         host=platform.system() + "-" + platform.machine(),
         compiler=output("rustc", "-V"),
@@ -281,6 +306,90 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         registry_sha256=digest(registry),
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
+    if suite == "t24":
+        retained_contract("descriptor", "fss-reference", "agent_event_hydration_contract", [
+            "native_revision_requires_the_event_ledger_prefix_as_independent_provenance",
+            "exact_two_hop_incidence_neighborhood_excludes_other_components_and_third_hop",
+            "inconsistent_contributing_revision_refuses_without_a_partial_artifact",
+            "descriptor_binds_privacy_epoch_and_never_supplies_missing_grants",
+            "stale_revision_effect_prefix_and_session_lifetime_refuse_whole_catalog",
+        ])
+        retained_contract("native-reads", "fss-cli", None, [
+            "native_h2_refuses_translation_without_machine_output_mode",
+            "runtime_only_session_is_explicitly_refused_without_writing_a_watermark",
+            "native_expiry_tombstone_cannot_be_resurrected_by_read_only_hydration",
+            "revoked_native_read_grant_is_not_rescued_by_explicit_hydration_capability",
+            "wrong_pin_refuses_h2_and_h3_before_missing_selected_provenance",
+            "actual_h0_descriptor_admits_h2_without_mutating_its_session",
+            "native_h2_refuses_deleted_frame_identity_and_new_privacy_policy",
+            "native_h2_exact_anchor_and_native_only_preconditions_cannot_be_omitted",
+            "native_h2_preserves_shared_domain_and_uncalibrated_holds",
+            "native_h2_transport_preserves_budget_and_launcher_grant_boundaries",
+            "legacy_session_and_descriptor_path_never_fabricates_native_session_authority",
+            "native_h2_reopens_full_calibrated_explanation_without_writes",
+            "native_h2_current_successor_preserves_exact_original_producer",
+            "mixed_deletion_history_preserves_unrelated_native_h2_and_h3",
+            "native_h2_mcp_cli_and_library_return_identical_complete_envelopes",
+            "prediction_dependencies_do_not_corroborate_one_domain",
+            "native_h3_cross_chunk_refuses_deleted_retired_or_corrupt_predecessors",
+            "native_event_h3_cross_chunk_requires_every_active_dependency_hold",
+            "native_event_h3_cross_chunk_uses_held_predecessors_without_disclosing_extra_frames",
+            "native_h3_cross_chunk_transport_preserves_launcher_capability_and_budget_refusals",
+            "native_h3_cross_chunk_mcp_translation_cli_and_library_return_identical_envelopes",
+        ])
+        retained_contract("cold-transport", "fss-cli", "hydration_h2_h3_contract", [
+            "runtime_cli_session_refuses_readonly_h2_h3_without_media_or_writes",
+            "h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit",
+        ])
+        # Keep the original warm p99 assertion on the optimized MCP executable.
+        retained_contract("lifecycle", "fss-cli", "mcp_14_ops_adversarial_e2e", [
+            "scenario_1_full_14_tool_lifecycle_against_live_daemon",
+        ], release=True)
+        sys.exit(0)
+    if suite == "t27":
+        retained_contract("codec", "fss-codec-mjpeg", "jpeg_contract", [
+            "unsupported_coding_and_component_contracts_are_explicit",
+            "every_truncated_prefix_and_trailing_suffix_fails",
+        ])
+        retained_contract("container", "fss-container", "avi_mjpeg_contract", [
+            "every_incomplete_file_refuses_without_returning_a_partial_index",
+            "every_parser_checkpoint_can_cancel_the_whole_selection",
+        ])
+        retained_contract("optical", "fss-reference", None, [
+            "optical_work_allowance_never_resets_at_a_gap_and_cancellation_has_no_partial_receipt",
+            "optical_cancellation_after_a_gap_or_without_interior_never_seals_a_prefix",
+            "cancelled_decode_empty_poll_and_final_release_never_return_watch_evidence",
+            "optical_watch_policy_withholds_candidates_and_negative_coverage_before_publication",
+            "optical_watch_clear_frames_retain_exact_policy_and_measurements_with_candidate",
+        ])
+        retained_contract("dwell", "fss-reference", "recorded_dwell_health_contract", [
+            "optical_cancellation_returns_no_report_and_publication_resumes_only_exact_approval",
+        ])
+        retained_contract("retained-avi", "fss-reference", "avi_file_ingest_contract", [
+            "avi_samples_with_unsupported_component_ids_or_truncation_cannot_decode",
+            "cold_avi_watch_replays_pixels_and_cancelled_screening_commits_nothing",
+            "auto_and_explicit_import_cold_reopen_and_decode_preserve_original_frames",
+        ])
+        retained_contract("cold-cli", "fss-cli", "file_cli_contract", [
+            "avi_import_cold_verify_extract_and_native_decode_use_the_ordinary_entry_point",
+        ])
+        sys.exit(0)
+    if suite == "t30":
+        retained_contract("projection", "fss-reference", None, [
+            "projection_refuses_missing_witnesses_and_changed_protected_worlds",
+            "canonical_projection_collapses_parallel_condition_edges_but_binds_full_plan",
+            "dominators_identify_steps_on_every_path_from_declared_entry",
+            "internal_node_cannot_be_selected_as_a_fake_entry",
+            "self_loop_refuses_under_registered_simple_graph_policy",
+            "scc_reports_control_cycles_without_treating_them_as_execution_authority",
+            "post_build_plan_mutation_cannot_reuse_the_projection_witness",
+        ])
+        retained_contract("preview", "fss-cli", "agent_effect_cli_contract", [
+            "preview_recomputes_obligation_graph_without_preparing_an_effect",
+            "a_plan_withdrawn_before_preparation_closes_and_can_never_be_prepared",
+            "plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity",
+        ])
+        sys.exit(0)
     if suite == "t33":
         stage(
             "model-ir",

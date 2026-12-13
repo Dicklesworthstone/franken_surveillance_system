@@ -767,6 +767,94 @@ impl Agent {
 }
 
 #[test]
+fn preview_recomputes_obligation_graph_without_preparing_an_effect() -> TestResult {
+    use fss_graph_algorithms::certified::Budget;
+    use fss_graph_algorithms::dominators::{self, DominanceDirection};
+    use fss_graph_algorithms::scc;
+    use fss_graph_algorithms::weighted::WeightedGraphBuilder;
+    use fss_reference::agent_orient::{OrientLimits, read_deployment};
+    use fss_reference::plan_obligation_graph::PLAN_OBLIGATION_STRUCTURAL_UNIT;
+
+    let (directory, event_id) = corroborated_event("obligation-preview")?;
+    let agent = Agent::open(&directory)?;
+    let relay = Relay::spawn(None)?;
+    let journal = agent.root.join("effects/journal.fssj");
+    let before = fs::read(&journal)?;
+    let original = read_deployment(&agent.root, &OrientLimits::default())?;
+    let (code, preview) = agent.plan(&event_id, relay.address, &[])?;
+    assert_eq!(code, Some(0));
+    let steps = field(&preview, &["payload", "steps"])?
+        .array()
+        .ok_or("steps")?;
+    let edges = field(&preview, &["payload", "edges"])?
+        .array()
+        .ok_or("edges")?;
+    let mut builder = WeightedGraphBuilder::directed(PLAN_OBLIGATION_STRUCTURAL_UNIT);
+    for step in steps {
+        builder.add_weighted_node(text(step, &["stepId"])?, 1);
+    }
+    for edge in edges {
+        builder.add_arc(text(edge, &["from"])?, text(edge, &["to"])?, 1);
+    }
+    let graph = builder.build()?;
+    let (n, m) = (graph.node_count() as u64, graph.arc_count() as u64);
+    assert_eq!((n, m), (6, 6));
+    let roots = texts(&preview, &["payload", "entrySteps"])?;
+    assert_eq!(roots, ["step:observe-event"]);
+    let components =
+        scc::strongly_connected_components(&graph, Budget::registered(&scc::bound(n, m)))?;
+    assert_eq!(components.output.cyclic().count(), 0);
+    let dom = dominators::dominators(
+        &graph,
+        &roots[0],
+        DominanceDirection::Dominators,
+        Budget::registered(&dominators::bound(n, m)),
+    )?;
+    assert_eq!(
+        dom.output
+            .chain("step:reconcile")
+            .ok_or("unreachable reconciliation")?,
+        [
+            "step:observe-event",
+            "step:decide-policy",
+            "step:prepare",
+            "step:commit",
+            "step:reconcile"
+        ]
+    );
+    let digest = text(&preview, &["decisionFingerprint"])?
+        .strip_prefix("sha256:")
+        .ok_or("plan digest")?;
+    let id = format!("PlanObligationGraph:{digest}");
+    let pointers = texts(&preview, &["proofPointers"])?;
+    assert!(pointers.contains(&graph.digest().to_text()));
+    // A witness digest commits to the output, operation counters, peak bytes,
+    // exact projection and anchor. Recompute both from the emitted steps and edges.
+    for witness in [
+        components.witness(&id, original.anchor.clone())?,
+        dom.witness(&format!("{id}:entry:{}", roots[0]), original.anchor.clone())?,
+    ] {
+        assert!(!witness.grants_effect_authority());
+        assert!(witness.peak_working_bytes() > 0);
+        assert!(witness.budget_consumed()["operations"] > 0);
+        assert!(pointers.contains(&witness.digest().to_text()));
+    }
+    let (plan_id, proposal, _) = approvals(&preview)?;
+    let (code, rejected) = agent.run("commit", &["--plan", &plan_id, "--approve", &proposal])?;
+    assert_eq!(code, Some(5));
+    assert_eq!(
+        text(&rejected, &["errorId"])?,
+        "ERR-OP-PRECONDITION-FAILED-001"
+    );
+    let after = read_deployment(&agent.root, &OrientLimits::default())?;
+    assert_eq!(after.open_obligations(), original.open_obligations());
+    assert_eq!(after.operations, original.operations);
+    assert_eq!(fs::read(&journal)?, before);
+    assert_eq!(relay.connections(), 0);
+    Ok(())
+}
+
+#[test]
 fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> TestResult {
     let (directory, event_id) = corroborated_event("accepted")?;
     let agent = Agent::open(&directory)?;

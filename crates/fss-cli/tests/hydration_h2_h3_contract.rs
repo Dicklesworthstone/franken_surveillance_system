@@ -332,6 +332,84 @@ impl E2eFixture {
         })
     }
 
+    fn compare_event_transports(&self, level: &str, expected: &Value) -> Test {
+        use fss_cli::event_hydration_query_cmd::{
+            execute_event_hydration_query, parse_event_hydration_query_args,
+        };
+        let descriptor = self.descriptor_digest.as_deref().ok_or("H0 required")?;
+        let revision = self.revision_digest.to_text();
+        let mut argv = vec![
+            "query",
+            "--json",
+            "--target",
+            "evidence-hydration",
+            "--root",
+            self.root.to_str().ok_or("utf8")?,
+            "--principal",
+            PRINCIPAL,
+            "--session",
+            &self.session_id,
+            "--event-id",
+            &self.event_id,
+            "--revision-digest",
+            &revision,
+            "--descriptor-digest",
+            descriptor,
+            "--anchor",
+            &self.anchor,
+            "--level",
+            level,
+        ];
+        let other = match level {
+            "H2" => {
+                argv.extend(["--capability", CAP_AGENT_HYDRATE_H2]);
+                let args = format!(
+                    r#"{{"target":"evidence-hydration","level":"H2","session":{},"event_id":{},"revision_digest":{},"descriptor_digest":{},"anchor":{}}}"#,
+                    quote(&self.session_id),
+                    quote(&self.event_id),
+                    quote(&revision),
+                    quote(descriptor),
+                    quote(&self.anchor),
+                );
+                let mcp = self.call_mcp(&["--grant-capability", CAP_AGENT_HYDRATE_H2], &args)?;
+                let result = field(&mcp, "result")?;
+                assert_eq!(field(result, "isError")?.boolean(), Some(false));
+                // Only visual replies duplicate the envelope in structuredContent.
+                let content = array(result, "content")?;
+                assert_eq!(content.len(), 1);
+                assert_eq!(text(&content[0], "type")?, "text");
+                parse_mcp_reply(text(&content[0], "text")?)?
+            }
+            "H3" => {
+                argv.extend([
+                    "--capability",
+                    CAP_AGENT_HYDRATE_H3,
+                    "--allow-visual-hydration",
+                    "--max-h3-frames",
+                    "2",
+                    "--max-dimension",
+                    "640",
+                ]);
+                let cli = Command::new(env!("CARGO_BIN_EXE_fss"))
+                    .args(&argv)
+                    .output()?;
+                assert!(cli.status.success());
+                parse_mcp_reply(std::str::from_utf8(&cli.stdout)?)?
+            }
+            _ => return Err("unexpected hydration level".into()),
+        };
+        let tokens = fss_cli::tokenize_os_args(argv.into_iter().map(Into::into))?;
+        let (body, exit) =
+            execute_event_hydration_query(&parse_event_hydration_query_args(&tokens)?);
+        assert_eq!(exit, fss_cli::error::ExitIdentity::SUCCESS);
+        let library = parse_mcp_reply(&body)?;
+        // Full envelope equality includes the dependency receipts, redactions and
+        // consumed/remaining budgets. Never print the image payload on a mismatch.
+        assert!(expected == &library, "{level} library mismatch");
+        assert!(expected == &other, "{level} transport mismatch");
+        Ok(())
+    }
+
     fn call_mcp(&self, launcher_flags: &[&str], tool_args_json: &str) -> Test<Value> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
         cmd.arg("--root")
@@ -441,6 +519,7 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
         String::from_utf8_lossy(&h2_cli.stdout)
     );
     let h2_env = parse_mcp_reply(&String::from_utf8(h2_cli.stdout)?)?;
+    f.compare_event_transports("H2", &h2_env)?;
     assert_eq!(text(&h2_env, "outcome")?, "ok");
     assert_eq!(text(&h2_env, "payloadSchema")?, H2_PAYLOAD_SCHEMA);
     let h2_payload = field(&h2_env, "payload")?;
@@ -484,6 +563,7 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
 
     // Verify BOTH structuredContent AND content[] with text + image blocks.
     let structured = field(result, "structuredContent")?;
+    f.compare_event_transports("H3", structured)?;
     assert_eq!(text(structured, "payloadSchema")?, H3_PAYLOAD_SCHEMA);
     let h3_payload = field(structured, "payload")?;
     let frames = array(h3_payload, "frames")?;
@@ -492,6 +572,7 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
     let content = array(result, "content")?;
     assert_eq!(content.len(), 1 + frames.len());
     assert_eq!(text(&content[0], "type")?, "text");
+    assert!(&parse_mcp_reply(text(&content[0], "text")?)? == structured);
 
     for (idx, frame_val) in frames.iter().enumerate() {
         let img_block = &content[idx + 1];

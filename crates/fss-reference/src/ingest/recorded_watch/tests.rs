@@ -238,6 +238,55 @@ fn motion_outside_zones_and_static_scenes_yield_no_candidate() -> TestResult {
 }
 
 #[test]
+fn cancelled_decode_empty_poll_and_final_release_never_return_watch_evidence() -> TestResult {
+    let bytes = scene(true)?;
+    for (stage, occurrence) in [
+        ("recorded_watch:analyze", 1),
+        ("recorded_watch:jpeg_decode", 2),
+        ("recorded_watch:next", FRAMES + 1),
+        ("recorded_watch:complete", 1),
+    ] {
+        let f = fixture("watch-cancel", &bytes)?;
+        let before = f.deployment.current_anchor().clone();
+        let mut request = plan(f.identity, door());
+        let limits = WatchLimits::default();
+        if stage == "recorded_watch:analyze" {
+            request.segment_count = 0;
+            assert!(matches!(
+                WatchReport::analyze(&f.deployment, &request, &limits, &f.cx),
+                Err(WatchError::InvalidPlan(_))
+            ));
+        }
+        f.cx.set_cancel_at_checkpoint_occurrence(stage, occurrence);
+        let result = WatchReport::analyze_with_health(
+            &f.deployment,
+            &request,
+            &limits,
+            None,
+            WatchOptions::default(),
+            Some(RecordedHealthPolicy::ConservativeOpticalV1(
+                Default::default(),
+            )),
+            &f.cx,
+        );
+        let Err(WatchError::Decode(error)) = result else {
+            return Err(format!("cancellation not propagated at {stage}").into());
+        };
+        if stage == "recorded_watch:jpeg_decode" {
+            assert!(matches!(
+                *error,
+                RecordedDecodeError::Codec(fss_codec_mjpeg::DecodeError::Cancelled)
+            ));
+        } else {
+            assert!(matches!(*error, RecordedDecodeError::Cancelled));
+        }
+        assert!(f.cx.is_cancelled());
+        assert_eq!(f.deployment.current_anchor(), &before);
+    }
+    Ok(())
+}
+
+#[test]
 fn optical_watch_policy_withholds_candidates_and_negative_coverage_before_publication() -> TestResult
 {
     use crate::ingest::sensor_health::{OpticalFinding, OpticalThresholds};

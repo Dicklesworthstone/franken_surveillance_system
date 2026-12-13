@@ -49,13 +49,30 @@ fn fields(fixture: &H2Fixture, request: &H2HydrationRequest) -> Test<BTreeMap<St
 }
 
 fn base(root: &Path) -> Vec<OsString> {
-    vec![format!("--root={}", root.display()).into(), "--principal=principal:native-h3".into()]
+    vec![
+        "query".into(),
+        "--json".into(),
+        format!("--root={}", root.display()).into(),
+        "--principal=principal:native-h3".into(),
+    ]
 }
 
 fn arguments(fixture: &H2Fixture, fields: &BTreeMap<String, json::Value>) -> Test<Vec<OsString>> {
     Ok(mcp_hydration::arguments(
         fields, false, &[CAP_AGENT_HYDRATE_H2.to_owned()], base(&fixture.source.root),
     ).map_err(|(_, message)| message)?)
+}
+
+#[test]
+fn native_h2_refuses_translation_without_machine_output_mode() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let mut argv = arguments(&fixture, &fields(&fixture, &exact_request(&fixture)?)?)?;
+    argv.retain(|arg| arg != "--json");
+    assert!(matches!(
+        parse_event_hydration_query_args(&tokenize_os_args(argv)?),
+        Err(crate::error::CliError::MissingValue { option, .. }) if option == "--json"
+    ));
+    Ok(())
 }
 
 #[test]
@@ -200,13 +217,6 @@ fn legacy_session_and_descriptor_path_never_fabricates_native_session_authority(
     let request = exact_request(&fixture)?;
     hydrate_native_h2(&request, &|| false)?;
     let before = files(&fixture.source.root)?;
-    // The legacy session writer does not own epoch-ledger v2 layouts. The explicit
-    // operator mode above reads them without creating or substituting a session.
-    assert!(open_session(&fixture.source.root, &OpenSessionRequest {
-        mission: "Explain an exact native incident".to_owned(),
-        objective: "Require the real session owner".to_owned(),
-        principal: request.principal.clone(), view: AgentView::Brief, token_budget: 100_000,
-    }).is_err());
     let mut ordinary = fields(&fixture, &request)?;
     ordinary.remove("native_event");
     // A syntactically valid hash is deliberately not an H0 session descriptor.
@@ -218,5 +228,29 @@ fn legacy_session_and_descriptor_path_never_fabricates_native_session_authority(
     assert!(response.contains("\"payload\":null"));
     assert!(!response.contains("\"nativeExplanation\":"));
     assert_eq!(files(&fixture.source.root)?, before);
+    // The native session owner now supports this layout. Even a real session cannot
+    // turn the event revision into an H0 descriptor.
+    let opened = open_session(
+        &fixture.source.root,
+        &OpenSessionRequest {
+            mission: "Explain an exact native incident".to_owned(),
+            objective: "Require the real session owner".to_owned(),
+            principal: request.principal.clone(),
+            view: AgentView::Brief,
+            token_budget: 100_000,
+        },
+    )?;
+    let pinned = files(&fixture.source.root)?;
+    ordinary.insert(
+        "session".into(),
+        json::Value::Text(opened.session.session_id.as_str().into()),
+    );
+    let args =
+        parse_event_hydration_query_args(&tokenize_os_args(arguments(&fixture, &ordinary)?)?)?;
+    let (response, exit) = execute_event_hydration_query(&args);
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(response.contains("ERR-AGENT-RESNAPSHOT-001"));
+    assert!(response.contains("\"payload\":null"));
+    assert_eq!(files(&fixture.source.root)?, pinned);
     Ok(())
 }

@@ -608,8 +608,27 @@ pub fn build_event_h2_graph_neighborhood(
     )?;
 
     let payload_digest = ContentDigest::sha256(&payload);
-    let retained_provenance =
-        RetainedProvenance::new(contributors.iter().map(|event| event.event_root))?;
+    // Native publications name the revision itself. The verified event-ledger prefix
+    // commits to its publication independently of the subject and derived payload.
+    // Legacy manifests already supply a separate root and retain their exact proof set.
+    let publication = if retained.event_root == expected_revision {
+        let prefix = snapshot
+            .event_ledger_root
+            .filter(|root| *root != expected_revision && *root != payload_digest)
+            .ok_or(ContractError::EvidenceRequired)?;
+        if snapshot.deletions.object(prefix).is_some() {
+            return Err(EventHydrationBuildError::MetadataDeleted);
+        }
+        Some(prefix)
+    } else {
+        None
+    };
+    let retained_provenance = RetainedProvenance::new(
+        contributors
+            .iter()
+            .map(|event| event.event_root)
+            .chain(publication),
+    )?;
     let mut proof_roots = retained_provenance.as_set().clone();
     proof_roots.insert(payload_digest);
     proof_roots.insert(expected_revision);

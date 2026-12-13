@@ -55,6 +55,43 @@ fn neighborhood(artifact: &H2DecisionArtifact) -> Test<&fss_core::GraphNeighborh
 }
 
 #[test]
+fn native_revision_requires_the_event_ledger_prefix_as_independent_provenance() -> Test {
+    let fixture = Fixture::new("h2-native-root", EventState::Hypothesized, true)?;
+    let mut snapshot = fixture.snapshot()?;
+    let revision = fixture.event.revision_digest();
+    let prefix = snapshot
+        .event_ledger_root
+        .ok_or("missing event publication")?;
+    // Native publications name the revision directly, with no separate legacy manifest.
+    snapshot
+        .events
+        .first_mut()
+        .ok_or("missing revision")?
+        .event_root = revision;
+    for missing in [None, Some(revision)] {
+        snapshot.event_ledger_root = missing;
+        assert!(matches!(
+            build_event_h2_graph_neighborhood(
+                &snapshot,
+                &orientation(&snapshot)?,
+                &fixture.event.event_id,
+                revision,
+                "grant:retained-h2-contract",
+                TimestampNs(1000),
+            ),
+            Err(EventHydrationBuildError::Contract(
+                fss_core::ContractError::EvidenceRequired
+            ))
+        ));
+    }
+    snapshot.event_ledger_root = Some(prefix);
+    let artifact = hydrate(&fixture, &snapshot)?;
+    assert!(artifact.proof_roots().contains(&prefix));
+    assert!(artifact.proof_roots().contains(&revision));
+    Ok(())
+}
+
+#[test]
 fn exact_two_hop_incidence_neighborhood_excludes_other_components_and_third_hop() -> Test {
     let fixture = Fixture::new("h2-neighborhood", EventState::Hypothesized, true)?;
     let initial = fixture.snapshot()?;

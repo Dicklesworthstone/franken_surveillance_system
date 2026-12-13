@@ -981,7 +981,8 @@ impl WatchReport {
             })
             .transpose()?;
         let source_generation = format!("import:{}", hex(plan.import_identity));
-        let mut budget = DecodeBudget::new(limits.jpeg_work_units);
+        let cancelled = || cx.checkpoint("recorded_watch:jpeg_decode").is_err();
+        let mut budget = DecodeBudget::with_cancellation_probe(limits.jpeg_work_units, &cancelled);
         let mut generator = ZoneEventGenerator::new(ZoneEventConfig {
             policy_generation: ContentDigest::sha256(POLICY),
             // One candidate per (zone, track) per run: the cooldown never elapses.
@@ -1022,6 +1023,8 @@ impl WatchReport {
         let mut track_base = 0_u64;
         let mut last_track = 0_u64;
         loop {
+            // The final empty poll and tolerant gaps may produce no frame checkpoint.
+            checkpoint(cx, "recorded_watch:next")?;
             let frame = match (tolerant.as_mut(), source.as_mut()) {
                 (Some(tolerant), _) => match tolerant.next(deployment, &mut budget, cx)? {
                     None => break,
@@ -1454,6 +1457,7 @@ impl WatchReport {
         publication_guard.bind_capsules(
             std::iter::once(first_capsule_digest).chain(frames.iter().map(|f| f.capsule_digest)),
         );
+        checkpoint(cx, "recorded_watch:complete")?;
         Ok(Self {
             publication_guard,
             plan: plan.clone(),

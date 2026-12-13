@@ -295,6 +295,29 @@ fn optical_work_allowance_never_resets_at_a_gap_and_cancellation_has_no_partial_
 }
 
 #[test]
+fn optical_cancellation_after_a_gap_or_without_interior_never_seals_a_prefix() -> TestResult {
+    for (width, stage, charged) in [
+        (4, "sensor_health:optical_laplacian_row", 52),
+        (2, "sensor_health:optical_complete", 16),
+    ] {
+        let cx = context()?;
+        let mut screen = screen(2, OpticalThresholds::default())?;
+        assert!(!screen.observe(frame(0, &sharp(0))?, &cx)?);
+        let pixels = sharp(1);
+        let mut second = frame(1, &pixels[..width * 4])?;
+        second.dimensions = [width as u32, 4];
+        second.gap_before = true;
+        cx.set_cancel_at_checkpoint(stage);
+        assert_eq!(screen.observe(second, &cx), Err(HealthError::Cancelled));
+        assert_eq!(screen.optical_sample_reads, 52 + charged);
+        assert_eq!(screen.observations.len(), 1);
+        assert_eq!(screen.optical_observations.len(), 1);
+        assert!(screen.finish(&[]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn optical_insufficient_resolution_withholds_coverage_without_claiming_tamper() -> TestResult {
     let cx = context()?;
     let mut screen = screen(1, OpticalThresholds::default())?;

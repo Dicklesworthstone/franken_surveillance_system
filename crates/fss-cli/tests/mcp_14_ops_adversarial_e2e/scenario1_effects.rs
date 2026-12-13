@@ -644,17 +644,23 @@ pub fn run_effects_and_closing(
         sup_plan.body_text
     );
     let sup_app = text(&sup_plan.envelope, &["payload", "approvalDigest"])?.to_owned();
+    let sup_key = text(&sup_plan.envelope, &["payload", "idempotencyKey"])?;
     let sup_commit = ops_mcp.call(
         "commit",
         &format!(
-            r#"{{"intent":"camera-supervision","op":"trigger_scrub","approval_digest":{}}}"#,
-            quote(&sup_app)
+            r#"{{"intent":"camera-supervision","op":"trigger_scrub","approval_digest":{},"idempotency_key":{}}}"#,
+            quote(&sup_app),
+            quote(sup_key)
         ),
     )?;
     assert!(
         !sup_commit.is_error,
         "commit(camera-supervision): {}",
         sup_commit.body_text
+    );
+    assert_eq!(
+        text(&sup_commit.envelope, &["payload", "idempotencyKey"])?,
+        sup_key
     );
     assert_eq!(
         text(&sup_commit.envelope, &["payload", "status"])?,

@@ -34,6 +34,8 @@ fn fields(fixture: &Fixture) -> Test<BTreeMap<String, json::Value>> {
 
 fn base(root: &Path) -> Vec<OsString> {
     vec![
+        "query".into(),
+        "--json".into(),
         format!("--root={}", root.display()).into(),
         "--principal=principal:native-h3".into(),
     ]

@@ -18,6 +18,10 @@ use fss_core::{
 use fss_reference::ingest::recorded_decode::{
     RecordedDecodeRequest, RecordedFrame, retained_source_capsule,
 };
+use fss_reference::ingest::recorded_health::RecordedHealthPolicy;
+use fss_reference::ingest::recorded_watch::{
+    WatchError, WatchLimits, WatchOptions, WatchPlan, WatchReport, WatchZone,
+};
 use fss_reference::ingest::{
     CaptureHint, FileFormatHint, FileIngestAdapter, FileIngestOutcome, FileIngestRequest,
     RetainedFileImport, RetainedReadLimits,
@@ -87,6 +91,116 @@ fn snapshot(root: &Path) -> Test<BTreeMap<PathBuf, Vec<u8>>> {
         }
     }
     Ok(files)
+}
+
+#[test]
+fn avi_samples_with_unsupported_component_ids_or_truncation_cannot_decode() -> Test {
+    let mut rgb = fixture::JPEG.to_vec();
+    let sof = rgb
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xc0])
+        .ok_or("missing SOF0")?;
+    let sos = rgb
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xda])
+        .ok_or("missing SOS")?;
+    for (index, id) in b"RGB".iter().enumerate() {
+        rgb[sof + 10 + index * 3] = *id;
+        rgb[sos + 5 + index * 2] = *id;
+    }
+    let bytes = fixture::movie_with_frames(&[&rgb], true, true);
+    let video = AviMjpeg::parse(&bytes, DemuxLimits::default())?;
+    let sample = &bytes[video.samples()[0].source.clone()];
+    assert_eq!(sample, rgb);
+    assert!(matches!(
+        decode_luma(
+            sample,
+            ContentDigest::sha256(sample).bytes(),
+            ComponentInterpretation::YCbCr,
+            DecodeLimits::default(),
+            &mut DecodeBudget::new(50_000_000)
+        ),
+        Err(fss_codec_mjpeg::DecodeError::Unsupported)
+    ));
+    assert!(
+        AviMjpeg::parse(
+            &bytes[..video.samples()[0].source.end - 1],
+            DemuxLimits::default()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn cold_avi_watch_replays_pixels_and_cancelled_screening_commits_nothing() -> Test {
+    let dir = directory("watch")?;
+    let input = dir.join("capture.avi");
+    fs::write(&input, fixture::movie(true, true))?;
+    let root = dir.join("deployment");
+    let cx = context(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &cx)?;
+    let import = FileIngestAdapter::ingest(request(&input)?, &cx, &mut deployment)?;
+    drop(deployment);
+    fs::remove_file(input)?;
+    let deployment = ReferenceDeployment::reopen(&root, SITE, &cx)?;
+    let before = snapshot(&root)?;
+    let plan = WatchPlan {
+        import_identity: import.import_identity,
+        interpretation: ComponentInterpretation::YCbCr,
+        first_segment: 0,
+        segment_count: 3,
+        zones: vec![WatchZone {
+            zone_id: "room".into(),
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 48,
+        }],
+        detector: Default::default(),
+        tracker: Default::default(),
+    };
+    let watch = |cx: &ReplayCx| {
+        WatchReport::analyze_with_health(
+            &deployment,
+            &plan,
+            &WatchLimits::default(),
+            None,
+            WatchOptions::default(),
+            Some(RecordedHealthPolicy::ConservativeOpticalV1(
+                Default::default(),
+            )),
+            cx,
+        )
+    };
+    let cancelled = context(&root)?;
+    cancelled.set_cancel_at_checkpoint_occurrence("sensor_health:optical_laplacian_row", 47);
+    assert!(matches!(
+        watch(&cancelled),
+        Err(WatchError::Health(
+            fss_reference::ingest::sensor_health::HealthError::Cancelled
+        ))
+    ));
+    assert!(snapshot(&root)? == before);
+    let expected = decode_luma(
+        fixture::JPEG,
+        ContentDigest::sha256(fixture::JPEG).bytes(),
+        plan.interpretation,
+        DecodeLimits::default(),
+        &mut DecodeBudget::new(50_000_000),
+    )?;
+    let report = watch(&cx)?;
+    assert_eq!(report.frames().len(), 3);
+    for (segment, frame) in report.frames().iter().enumerate() {
+        assert_eq!(frame.segment, segment);
+        assert_eq!(frame.luma_digest, ContentDigest::sha256(expected.pixels()));
+    }
+    assert!(report.candidates().is_empty());
+    assert!(!import.absence_certifiable);
+    assert!(report.coverage().witnesses().next().is_none());
+    assert_eq!(report.analysis_digest(), watch(&cx)?.analysis_digest());
+    assert!(snapshot(&root)? == before);
+    Ok(())
 }
 
 #[test]

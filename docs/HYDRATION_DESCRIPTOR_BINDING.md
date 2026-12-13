@@ -15,6 +15,7 @@ the answer is released.
 | Supplied session generation | It must match the admitted symbol-table generation; a generation without a session is invalid. |
 | Event descriptor pin | Reconstruct the actual H0 descriptor from the retained event revision, complete current anchor and admitted session expiry, then compare its exact digest. |
 | Import descriptor pin | Refuse: there is no native H0 import descriptor contract. An import or chunk digest is not a substitute. |
+| Native live event H2 with explicit operator capability | Pin the exact revision and anchor. This selector rejects a session, descriptor or import and requires the retained live explanation. |
 
 An explicit hydration capability cannot resurrect a revoked, expired or otherwise
 inadmissible supplied session. The session's current workspace anchor must match the
@@ -53,12 +54,19 @@ explicitly refused. The hydrator does not fabricate runtime clock authority or
 invoke a runtime admission path that writes a watermark. Explicitly granted import
 hydration without a session remains available.
 
+For an event published directly as a native revision, its publication root and
+subject digest coincide. H2 therefore includes the committed event-ledger prefix
+that covers that revision. An absent, circular or deleted publication proof
+withholds the artifact. Legacy events keep their distinct manifest roots.
+
 These are preconditions for the existing bounded H2/H3 projection profile. They do
 not add H2/H3 to the native H0/H1 descriptor expansion policy, issue native aliases
 or cursors, retain native durable disclosure receipts, or debit lifetime session
 tokens. Request-local pricing and output ceilings remain separate from H0/H1's
 durable charging. Native runtime-session integration, native import descriptors,
-event-to-native-footage discovery and complete H0–H4 qualification remain open.
+and complete H0–H4 qualification remain open. Native event footage selection
+requires the cited frame and active holds for the complete prediction chain.
+Earlier decoder dependencies do not become additional output choices.
 
 ## Verification boundary
 
@@ -71,14 +79,13 @@ its descriptor from a real evidence-clock session and actual H0 delivery. A seco
 end-to-end case checks that a real CLI runtime session refuses H2/H3 without payloads,
 images or file mutations.
 
-The production changes and regressions received independent source/API review.
-Rust compilation, test execution and pinned rustfmt remain unverified after the
-pinned build was killed in unchanged dependencies and the execution host reset and
-exhausted shared storage. Static integrity and semantic-plane checks do not qualify
-these new Rust bytes. On a working pinned executor, the focused checks include:
+The lifecycle contract obtains its evidence-clock H0 before runtime H0/H1
+advance the shared disclosure catalog. It checks the refusal for the runtime
+session, then reopens the evidence-clock session at the same revision and anchor.
+The transport contract compares CLI, library and MCP responses on a cold site.
+Run these regressions with the repository's pinned toolchain. The final stage
+uses the release profile and retains the 10 ms warm orientation p99 limit.
 
 ```sh
-cargo +nightly-2026-08-31 check --locked --offline -p fss-cli --lib
-cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib query_cmd::hydration::descriptor::tests
-cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test hydration_h2_h3_contract
+scripts/e2e/rc_t24_contract.sh HEAD
 ```

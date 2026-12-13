@@ -44,6 +44,7 @@ use fss_reference::deployment_session::plan::{
     verify_plan_publication,
 };
 use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
+use fss_reference::plan_obligation_graph::PlanObligationProjection;
 use fss_reference::webhook::{
     WebhookDenial, WebhookDisclosureProfile, WebhookEndpoint, WebhookRequestPreview,
 };
@@ -1320,6 +1321,17 @@ fn plan_answer(
             plan_id: &plan_id,
         })
         .map_err(|_| Failure::Internal)?;
+        // Certify the exact preview before any preparation. These witnesses describe
+        // topology, never approval, discharge, or a prediction of successful delivery.
+        let topology =
+            PlanObligationProjection::build_at(&control, &context.orientation.capsule().frame)
+                .map_err(|_| Failure::Internal)?;
+        let components = topology
+            .strongly_connected_components(&control)
+            .map_err(|_| Failure::Internal)?;
+        let dominators = topology
+            .dominators_from(&control, "step:observe-event")
+            .map_err(|_| Failure::Internal)?;
         let control_json = control_plan_json(&control);
         let record = PlanRecord {
             plan_id: plan_id.clone(),
@@ -1411,6 +1423,10 @@ fn plan_answer(
             ids.operation
         )];
         completed.push(format!(
+            "Verified {} steps and {} transitions with {} cyclic components. Structural analysis grants no approval or obligation discharge.",
+            topology.graph().node_count(), topology.graph().arc_count(), components.output.cyclic().count(),
+        ));
+        completed.push(format!(
             "Disclosure profile {}; metadata approval {}; exact request {} ({} bytes, complete 4096-byte ceiling).",
             endpoint.profile().as_str(), endpoint.metadata_approval().map_or_else(|| "not_applicable".to_owned(), |value| value.to_text()),
             request_preview.request_digest, request_preview.request_bytes,
@@ -1501,6 +1517,9 @@ fn plan_answer(
             receipt.event_revision_digest.to_text(),
             context.journal_root.to_text(),
             anchor_token,
+            topology.graph().digest().to_text(),
+            components.witness.digest().to_text(),
+            dominators.witness.digest().to_text(),
         ];
         if let Some(dispatch) = dispatch {
             proof_pointers.push(dispatch.to_text());
