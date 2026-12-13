@@ -8,7 +8,7 @@
 # each record into one JSON-lines step, and a failed step, a malformed record, a target without
 # any record, or a non-zero cargo exit fails the run. Nothing here patches or overrides lib.sh.
 #
-# Usage: scripts/e2e/run.sh scripts/e2e/cap_inspect.sh [--only <target>] [--verbose] [--keep-tmp]
+# Usage: scripts/e2e/run.sh scripts/e2e/cap_inspect.sh [--only <target-or-step>] [--verbose] [--keep-tmp]
 #        (the parent runner judges the run from its log; --list goes to the script directly)
 
 set -euo pipefail
@@ -107,13 +107,27 @@ _EFFECT_JOURNAL_ROSTER=(
     effect_journal_read_only_copy_unprivileged
 )
 
-FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_SPOOL_ROSTER[*]}")" \
-    e2e_cargo_test "fss-object" "spool_inspect_contract"
-FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_LOCAL_ROSTER[*]}")" \
-    e2e_cargo_test "fss-publication" "local_inspect_contract"
-FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_DURABLE_ROSTER[*]}")" \
-    e2e_cargo_test "fss-ledger" "durable_inspect_contract"
-FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_EFFECT_JOURNAL_ROSTER[*]}")" \
-    e2e_cargo_test "fss-reference" "effect_journal_inspect_contract"
+# A CAPLOG step can be emitted by a differently named Rust test. Replay
+# the entire owning target once and require its complete pinned roster.
+run_inspect_target() {
+    local crate="$1" target="$2" step
+    shift 2
+    if [[ "$_E2E_LIST" == 1 ]]; then
+        printf '%s\n' "$target"
+        return 0
+    fi
+    for step in "$target" "$@"; do
+        if _e2e_step_matches_only "$step"; then
+            FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "$*")" _E2E_ONLY="$target" \
+                e2e_cargo_test "$crate" "$target"
+            return
+        fi
+    done
+}
+
+run_inspect_target fss-object spool_inspect_contract "${_SPOOL_ROSTER[@]}"
+run_inspect_target fss-publication local_inspect_contract "${_LOCAL_ROSTER[@]}"
+run_inspect_target fss-ledger durable_inspect_contract "${_DURABLE_ROSTER[@]}"
+run_inspect_target fss-reference effect_journal_inspect_contract "${_EFFECT_JOURNAL_ROSTER[@]}"
 
 e2e_summary

@@ -232,6 +232,10 @@ class TestE2eCapInspect(unittest.TestCase):
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         env = dict(os.environ)
+        # The runner forwards either job limit to Cargo. Keep the default argv
+        # independent of the host, and supply explicit limits through extra_env.
+        env.pop("CARGO_BUILD_JOBS", None)
+        env.pop("FSS_E2E_CARGO_JOBS", None)
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["FSS_E2E_LOG_DIR"] = str(self.log_dir)
         env["RCH_REQUIRE_REMOTE"] = "1"
@@ -261,9 +265,10 @@ class TestE2eCapInspect(unittest.TestCase):
             return []
         return [line for line in self.calls_file.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-    def expected_calls(self) -> list[str]:
+    def expected_calls(self, jobs: int | None = None) -> list[str]:
+        job_args = "" if jobs is None else f" -j {jobs}"
         return [
-            f"exec -- cargo test -p {crate} --test {target} --locked --offline -- --nocapture"
+            f"exec -- cargo test -p {crate} --test {target} --locked --offline{job_args} -- --nocapture"
             for crate, target in TARGETS
         ]
 
@@ -357,29 +362,50 @@ class TestE2eCapInspect(unittest.TestCase):
         self.assertEqual(len(records[-1]["failures"]), TOTAL_STEPS)
 
     def test_e103_retry_success(self) -> None:
-        proc = self.run_harness(mode="retry103")
+        proc = self.run_harness(
+            mode="retry103",
+            extra_env={"CARGO_BUILD_JOBS": "6", "FSS_E2E_CARGO_JOBS": "2"},
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        expected = self.expected_calls()
+        expected = self.expected_calls(jobs=2)
         self.assertEqual(self.calls(), [expected[0], *expected])
         records = self.records()
         self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
 
+    def test_job_limits_on_selected_target(self) -> None:
+        for limits, jobs in [
+            ({"CARGO_BUILD_JOBS": "6"}, 6),
+            ({"FSS_E2E_CARGO_JOBS": "0", "CARGO_BUILD_JOBS": "3"}, 3),
+            ({"FSS_E2E_CARGO_JOBS": "auto", "CARGO_BUILD_JOBS": "-1"}, None),
+        ]:
+            with self.subTest(limits=limits):
+                before = self.calls()
+                proc = self.run_harness(args=["--only", "local_inspect_contract"], extra_env=limits)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.calls(), [*before, self.expected_calls(jobs)[1]])
+
     def test_only_flag_runs_the_named_target(self) -> None:
         proc = self.run_harness(args=["--only", "local_inspect_contract"], mode="pass")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        calls = self.calls()
-        self.assertIn(self.expected_calls()[1], calls)
+        self.assertEqual(self.calls(), [self.expected_calls()[1]])
         records = self.records()
-        # lib.sh decides which targets an --only pattern selects; the summary counts exactly the
-        # CAPLOG records emitted by those targets.
-        selected_targets = [
-            target for target in TARGET_NAMES
-            if any(f"--test {target} " in call for call in calls)
-        ]
-        expected_step_count = sum(len(ROSTERS[target]) for target in selected_targets)
-        self.assertEqual(records[-1]["steps"], expected_step_count)
-        self.assertEqual(len(records), 1 + expected_step_count + 1)
-        self.assertIn((ROSTERS["local_inspect_contract"][0], "pass"), self.step_records(records))
+        roster = ROSTERS["local_inspect_contract"]
+        self.assertEqual(records[-1]["steps"], len(roster))
+        self.assertEqual(self.step_records(records), [(step, "pass") for step in roster])
+
+    def test_selected_steps_run_each_owning_roster_once(self) -> None:
+        selected = "spool_differential_clean,spool_limits_n_and_n_plus_one,durable_missing_journal"
+        proc = self.run_harness(args=["--only", selected])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.calls(), self.expected_calls()[::2])
+        roster = ROSTERS["spool_inspect_contract"] + ROSTERS["durable_inspect_contract"]
+        self.assertEqual(self.step_records(self.records()), [(step, "pass") for step in roster])
+
+    def test_unknown_selection_refuses_without_dispatch(self) -> None:
+        proc = self.run_harness(args=["--only", "missing_inspect_target"])
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.records()[-1]["run_failures"], ["no_steps_executed"])
 
     def test_rosters_exclude_ignored_rust_tests_and_match_script(self) -> None:
         script_src = SCRIPT.read_text(encoding="utf-8")
