@@ -417,12 +417,14 @@ fn terminal_release_allows_retention_to_unblock_recording_capacity() -> TestResu
     let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
     ingest(&mut storage, &regions, 1)?;
     let last = rejected(&mut storage, &regions, "event:capacity")?;
+    assert!(storage.is_camera_quota_pinned(&SensorId::parse(SENSOR)?));
     storage.run_maintenance_tick(regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(20), false)?;
     let sensor = SensorId::parse(SENSOR)?;
     assert!(storage.is_camera_quota_pinned(&sensor));
     assert!(ingest(&mut storage, &regions, 2).is_err());
     let plan = preview(&storage, &regions, &last.event_id)?;
     assert_eq!(release(&mut storage, &regions, &plan)?.released_holds, 1);
+    assert!(!storage.is_camera_quota_pinned(&sensor));
     assert!(storage.pack_store.lookup(&plan.holds[0].target_digest)?.is_some(), "release itself must retain source bytes");
     let maintenance = storage.run_maintenance_tick(regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(10_000), false)?;
     assert_eq!(maintenance.evicted_imports, 1);

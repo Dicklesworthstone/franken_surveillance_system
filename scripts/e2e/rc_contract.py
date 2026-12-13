@@ -153,7 +153,61 @@ def cargo(action, *args, required=(), child_umask=-1):
         require(operations == [f"AOP-{i:03}" for i in range(1, 15)], "incomplete rehearsal")
         result.update(prices, operations=operations, explicit_retries=1,
                       model_generation=None, calibration_generation=None)
+    if suite == "t26" and "storage_retention_restart_contract" in args:
+        result["drains"] = drain_costs(transcript)
+    if suite == "t26" and "mcp_14_ops_adversarial_e2e" in args:
+        result.update(reader_costs(transcript))
     return result
+
+
+def drain_costs(transcript):
+    drains = re.findall(r"^DRAIN_COST (\d+) (\d+) (\d+) (\d+) ([01])$", transcript, re.M)
+    pins = re.findall(
+        r"^PIN_COST (\d+) (\w+) (\d+) (\d+) (\d+) (\d+) ([01]) (\d+)$", transcript, re.M
+    )
+    phases = ["pin_a", "pin_b", "cancel", "drain", "reopen", "release_a"]
+    require(len(drains) == 2 and len(pins) == 2 * len(phases), "missing drain measurements")
+    results = []
+    for row, (payload, blocked) in zip(drains, [(2097152, True), (1835008, False)], strict=True):
+        size, used, floor, cap, paused = map(int, row)
+        require(size == payload and cap == 4194304 and bool(paused) == blocked
+                and (floor >= cap) == blocked, "wrong held quota")
+        rows = [r for r in pins if int(r[0]) == size]
+        require([r[1] for r in rows] == phases, "missing hold transition")
+        transitions = []
+        for _, phase, *costs in rows:
+            sequence, a, b, ring, stopped, elapsed = map(int, costs)
+            require((a > 0) == (phase != "release_a") and (b > 0) == (phase != "pin_a")
+                    and bool(stopped) == (blocked and phase not in ("pin_a", "release_a"))
+                    and ring >= a + b and elapsed > 0, "unexpected hold lifecycle")
+            transitions.append(dict(phase=phase, sequence=sequence, a_held_bytes=a,
+                                    b_held_bytes=b, ring_bytes=ring, blocked=bool(stopped),
+                                    elapsed_ns=elapsed))
+        results.append(dict(payload_bytes=payload, before_drain_bytes=used, pinned_bytes=floor,
+                            cap_bytes=cap, blocked=blocked, transitions=transitions))
+    return results
+
+
+def reader_costs(transcript):
+    rows = re.findall(r"^READER_COST (\d+) ([01]) (\d+) (\d+) (\d+\.\d+) (\d+)$", transcript, re.M)
+    require(len(rows) == 2, "missing paired reader measurements")
+    readers = []
+    for row, (payload, blocked) in zip(rows, [(51100, True), (24000, False)], strict=True):
+        size, paused, peak, rpcs, tail, drain = row
+        require(int(size) == payload and bool(int(paused)) == blocked and int(rpcs) == 24
+                and (int(peak) >= 4194304) == blocked, "unmatched camera pressure")
+        readers.append(dict(payload_bytes=payload, blocked=blocked, peak_ring_bytes=int(peak),
+                            rpcs=int(rpcs), p99_ms=float(tail), drain_ms=int(drain)))
+    stress = re.findall(
+        r"^METRIC mcp_stress rpcs=(\d+) peak_ring_bytes=(\d+) verified_batches=(\d+) "
+        r"corroborated=(\d+) p99_ms=(\d+\.\d+)$", transcript, re.M,
+    )
+    require(len(stress) == 1, "missing scenario 3 measurements")
+    count, peak, batches, events, tail = stress[0]
+    require(int(count) == 104 and 0 < int(peak) < 4194304 and int(batches) > 0
+            and int(events) > 0 and float(tail) < 15, "scenario 3 outside budget")
+    return dict(readers=readers, rpcs=int(count), peak_ring_bytes=int(peak),
+                verified_batches=int(batches), corroborated=int(events), p99_ms=float(tail))
 
 
 def build():
@@ -328,6 +382,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
         "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
         "t25": "crates/fss-cli/tests/mcp_full_rehearsal_contract.rs",
+        "t26": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/scenario3_concurrency.rs",
         "t27": "tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg",
         "t28": "crates/fss-daemon/tests/real_camera_replay_and_soak_e2e.rs",
         "t30": "crates/fss-cli/tests/agent_effect_cli_contract.rs",
@@ -396,6 +451,50 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "test", "-p", "fss-cli", "--test", "mcp_full_rehearsal_contract",
             "--", "--test-threads=1", "--show-output",
             required=["full_14_operation_mcp_rehearsal_and_explain_parity"],
+        ))
+        sys.exit(0)
+    if suite == "t26":
+        basis.update(
+            cap_bytes=4194304,
+            storage_fixture_sha256=digest(pathlib.Path(
+                "crates/fss-daemon/tests/storage_retention_restart_contract.rs"
+            ).read_bytes()),
+            alert_fixture_sha256=digest(pathlib.Path(
+                "crates/fss-daemon/src/storage/notification_reconciliation/tests.rs"
+            ).read_bytes()),
+            camera_fixture_sha256=digest(pathlib.Path(fixture).with_name("fixtures.rs").read_bytes()),
+            seed_generations=list(range(11, 91)), manifest_schema="fss.site_manifest.v1",
+        )
+        retained_contract("held-alert-restart", "fss-daemon", None, [
+            "pressure_restart_preserves_held_alert_expired_lease_and_unresolved_delivery",
+            "terminal_release_allows_retention_to_unblock_recording_capacity",
+            "releasing_one_incident_preserves_other_incident_and_operator_holds",
+            "unresolved_events_never_release_and_resolved_lineage_is_supported",
+            "interrupted_after_publication_resumes_exact_record_after_reopen_and_later_head",
+            "live_record_floor_pauses_only_fully_protected_storage_and_survives_reopen",
+        ])
+        stage("pinned-shutdown", lambda: tests("fss-daemon", ["--test", "daemon_supervisor_contract"], [
+            "disk_critical_pinned_quota_pauses_ingest_without_evicting_holds",
+            "full_camera_quota_pauses_only_its_recording_and_perception",
+        ]))
+        stage("paired-drain", lambda: cargo(
+            "test", "-p", "fss-daemon", "--test", "storage_retention_restart_contract",
+            "--", "--test-threads=1", "--show-output", required=[
+                "pinned_camera_refuses_only_its_own_frames_at_exact_cap_across_restart",
+                "four_mib_stress_refuses_new_frames_without_losing_either_held_source",
+                "cancelled_writer_drains_or_refuses_at_the_held_record_floor",
+                "cancelled_gop_flush_keeps_source_frames_for_an_authorized_retry",
+                "restart_completes_missing_gop_catalog_root_without_another_canonical_commit",
+            ],
+        ))
+        cases = [
+            "four_readers_observe_eight_cameras_across_held_capacity_boundary",
+            "denied_reader_does_not_strand_other_clients_or_daemon",
+            "scenario_3_concurrent_4_agents_vs_live_8_camera_daemon_stress",
+        ]
+        stage("live-readers", lambda: cargo(
+            "test", "--release", "-p", "fss-cli", "--test", "mcp_14_ops_adversarial_e2e",
+            "--", *cases, "--test-threads=1", "--show-output", required=cases,
         ))
         sys.exit(0)
     if suite == "t28":

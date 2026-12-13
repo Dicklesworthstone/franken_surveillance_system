@@ -126,6 +126,181 @@ fn denied_reader_does_not_strand_other_clients_or_daemon() -> TestResult {
     })
 }
 
+#[test]
+fn four_readers_observe_eight_cameras_across_held_capacity_boundary() -> TestResult {
+    use fss_core::TimestampNs;
+    use fss_daemon::{
+        DaemonRegionTree, SensorDriver, SensorDriverEvent, StorageEngine, SyntheticCameraControl,
+        SyntheticCameraDriver,
+    };
+
+    super::with_serial_guard(|| {
+        for (payload, blocked) in [(51_100, true), (24_000, false)] {
+            let ws = TempWorkspace::new("held")?;
+            let root = init_empty_deployment(&ws)?;
+            let site = build_site_manifest(&ws.v2_root, &root, 8, 4_194_304, 65_536)?;
+            let mut regions = DaemonRegionTree::initialize(&site, PRINCIPAL, TimestampNs(0))?;
+            let mut store = StorageEngine::open(&site, Some(&ws.v2_root))?;
+            // Ten held keyframes per camera. Each fits the same 64 KiB camera
+            // budget as scenario 3. Only the load changes between schedules.
+            for (cam, generation) in site.cameras.iter().cycle().take(80).zip(11..91) {
+                let control = SyntheticCameraControl::new(cam.sensor_id.clone());
+                control.set_default_extra_payload_bytes(payload);
+                let mut driver = SyntheticCameraDriver::new(cam, control);
+                driver.connect(generation).map_err(|_| "seed camera")?;
+                let event = driver.poll_frame(1_000_000 + i128::from(generation));
+                driver.disconnect();
+                let SensorDriverEvent::Frame(frame) = event else {
+                    return Err("missing synthetic source".into());
+                };
+                let cx = regions.storage_ledger_cx();
+                let tree = regions.region_tree();
+                assert!(
+                    store
+                        .ingest_frame(frame, cam.adapter, 1, cx, tree)?
+                        .is_some()
+                );
+            }
+            // Protect the already published inventory. Ingest after the last
+            // reclaimable root is pinned must stop at the 85% hard watermark.
+            let ids: Vec<_> = store.retention_candidates().keys().cloned().collect();
+            for (slot, id) in ids.into_iter().enumerate() {
+                assert!(store.set_candidate_hold(
+                    &id,
+                    format!("hold:seed-{slot}"),
+                    true,
+                    regions.storage_ledger_cx(),
+                    regions.region_tree()
+                )?);
+            }
+            let held = store.retention_candidates().clone();
+            assert_eq!(held.len(), 80);
+            assert!(held.values().all(|c| c.is_pinned()));
+            assert_eq!(store.is_quota_pinned(), blocked);
+            store.shutdown_and_flush()?;
+            let proof = regions.drain_and_finalize(TimestampNs(2_000_000))?;
+            assert_eq!((proof.active_tasks, proof.leaked_obligations), (0, 0));
+
+            let daemon = LiveDaemonHandle::start(site.clone(), Duration::from_millis(12), false)?;
+            let controls = daemon.controls.clone();
+            let latencies = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for i in 0..4 {
+                    let deployment = &root;
+                    handles.push(scope.spawn(move || -> Result<Vec<u64>, String> {
+                        let mut client = McpClient::spawn(
+                            "scenario_3",
+                            &format!("held-{i}"),
+                            deployment,
+                            &format!("principal:held-reader-{i}"),
+                            true,
+                            &[CAP_AGENT_QUERY, CAP_OBSERVE_STATUS],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let mut times = Vec::new();
+                        for _ in 0..6 {
+                            let response = client
+                                .call("query", r#"{"target":"cameras"}"#)
+                                .map_err(|e| e.to_string())?;
+                            let cameras = array(&response.envelope, &["payload", "cameras"])
+                                .map_err(|e| e.to_string())?;
+                            if response.is_error
+                                || !bool_field(&response.envelope, &["payload", "daemonLive"])
+                                    .unwrap_or(false)
+                                || cameras.len() != 8
+                            {
+                                return Err("missing live camera view".into());
+                            }
+                            for camera in cameras {
+                                let admitted = field(camera, &["framesIngested"])
+                                    .map_err(|e| e.to_string())?
+                                    .integer()
+                                    .ok_or("missing ingest count")?;
+                                if (admitted == 0) != blocked {
+                                    return Err("camera admission disagrees with pressure".into());
+                                }
+                            }
+                            let ring = field(&response.envelope, &["payload", "ring"])
+                                .map_err(|e| e.to_string())?;
+                            let used = field(ring, &["usedBytes"])
+                                .map_err(|e| e.to_string())?
+                                .integer()
+                                .ok_or("ring usage")?;
+                            let cap = field(ring, &["capacityBytes"])
+                                .map_err(|e| e.to_string())?
+                                .integer()
+                                .ok_or("ring capacity")?;
+                            if cap != 4_194_304 || used == 0 || (used >= cap) != blocked {
+                                return Err("MCP ring disagrees with storage".into());
+                            }
+                            times.push(response.latency_us);
+                        }
+                        client.finish().map_err(|e| e.to_string())?;
+                        Ok(times)
+                    }));
+                }
+                join_readers(handles)
+            })?
+            .concat();
+            assert_eq!(latencies.len(), 24);
+            let start = std::time::Instant::now();
+            let (outcome, samples) = daemon.stop_with_outcome()?;
+            let elapsed_ms = start.elapsed().as_millis();
+            let receipt = match outcome {
+                Err(fss_daemon::DaemonError::StorageQuotaPinned {
+                    pinned_bytes,
+                    cap_bytes,
+                }) if blocked && pinned_bytes >= cap_bytes && cap_bytes == site.ring_cap_bytes => {
+                    None
+                }
+                Ok(report) if !blocked => {
+                    assert_eq!((report.active_tasks, report.leaked_obligations), (0, 0));
+                    Some(report.history_root)
+                }
+                _ => return Err("unexpected drain disposition".into()),
+            };
+            assert!(controls.values().all(|c| c.active_session_count() == 0));
+            assert!(!fss_ipc::default_socket_path(&root).exists());
+            let mut peak = 0;
+            for line in samples {
+                let row = fss_core::json_input::parse(&line)?;
+                if text(&row, &["schema"])? == "fss.daemon_tick_summary.v1" {
+                    assert_eq!(bool_field(&row, &["quota_pinned"])?, blocked);
+                    assert_eq!(field(&row, &["sensor_count"])?.integer(), Some(8));
+                    peak = peak.max(
+                        field(&row, &["ring_used_bytes"])?
+                            .integer()
+                            .ok_or("usage")?,
+                    );
+                }
+            }
+            assert!(peak > 0);
+            assert_eq!(peak >= 4_194_304, blocked);
+            let cold = StorageEngine::open(&site, Some(&ws.v2_root))?;
+            assert_eq!(cold.is_quota_pinned(), blocked);
+            assert_eq!(cold.retention_candidates().len() == held.len(), blocked);
+            for (id, candidate) in held {
+                assert_eq!(cold.retention_candidates()[&id], candidate);
+                for digest in candidate.object_digests {
+                    cold.pack_store().read_verified(&digest)?;
+                }
+            }
+            let verified = cold.shutdown_and_flush()?;
+            if let Some(history) = receipt {
+                assert_eq!(verified.history_root, history);
+            }
+            println!(
+                "READER_COST {payload} {} {peak} {} {:.3} {}",
+                u8::from(blocked),
+                latencies.len(),
+                LatencyStats::from_micros(&latencies).p99_ms,
+                elapsed_ms
+            );
+        }
+        Ok(())
+    })
+}
+
 pub fn run() -> TestResult<Scenario3Report> {
     let ws = TempWorkspace::new("s3")?;
     let deploy_root = init_empty_deployment(&ws)?;

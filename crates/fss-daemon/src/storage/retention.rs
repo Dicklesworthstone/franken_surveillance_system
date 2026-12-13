@@ -264,6 +264,19 @@ impl StorageEngine {
         pinned
     }
 
+    /// Bring the running writer to the same admission decision as a cold owner after
+    /// a hold transition. The caller still owns the publication fence. This does not
+    /// run maintenance, evict anything or grant authority to release another hold.
+    pub(super) fn refresh_hold_admission(&mut self) -> Result<(), DaemonError> {
+        self.refresh_retention_pins()?;
+        // Rebuilding the native pins clears catalog blockers. Recheck live aliases
+        // before treating a release as spare capacity, including at exact equality.
+        self.refresh_catalog_reference_pins()?;
+        let current = self.retention_plan_candidates()?;
+        self.assess_retention_pressure(&current);
+        Ok(())
+    }
+
     // At exactly the cap the eviction planner need not select any victim. An external
     // catalog root can nevertheless pin the whole camera, so check references then too.
     pub(super) fn camera_at_retention_cap(&self) -> bool {
@@ -345,7 +358,7 @@ impl StorageEngine {
                 });
             }
             if previous.active == active {
-                self.refresh_retention_pins()?;
+                self.refresh_hold_admission()?;
                 return Ok(true);
             }
         }
@@ -370,7 +383,6 @@ impl StorageEngine {
             }
         }
         self.record_object_generation(object_id, generation)?;
-        self.refresh_retention_pins()?;
         // Explicit, caller-registered candidates have no catalog reconstruction contract.
         if !self.candidate_roots.contains_key(import_id)
             && let Some(candidate) = self.candidates.get_mut(import_id)
@@ -380,6 +392,7 @@ impl StorageEngine {
                 candidate.held_by.push(hold_identity);
             }
         }
+        self.refresh_hold_admission()?;
         Ok(true)
     }
 

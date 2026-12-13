@@ -984,13 +984,18 @@ impl StorageEngine {
             batch_id_prefix: format!("evt-{seq}"),
         };
         let hold_generations = self.append_event_pins(event, &sensor_ids, &mut proposal)?;
+        let added_holds = !hold_generations.is_empty();
         let committed = self.combiner.submit_with_authority(cx, tree, proposal)?;
         self.record_object_generation(obj_id, new_gen)?;
 
         for (id, generation) in hold_generations {
             self.record_object_generation(id, generation)?;
         }
-        self.refresh_retention_pins()?;
+        if added_holds {
+            self.refresh_hold_admission()?;
+        } else {
+            self.refresh_retention_pins()?;
+        }
         Ok(receipt_from_coalesced(committed))
     }
 

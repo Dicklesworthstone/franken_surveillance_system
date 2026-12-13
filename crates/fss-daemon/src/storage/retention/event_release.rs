@@ -208,7 +208,7 @@ impl StorageEngine {
             generations.insert(id, generation);
         }
         drop(generations);
-        let retention_refresh_failure = match self.refresh_retention_pins() {
+        let retention_refresh_failure = match self.refresh_hold_admission() {
             Ok(()) => None,
             Err(error) => {
                 self.retention_reopen_required = true;

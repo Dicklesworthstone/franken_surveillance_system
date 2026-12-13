@@ -459,7 +459,11 @@ pub fn build_site_manifest(
     Ok(manifest)
 }
 
-type DaemonRunnerResult = Result<(DaemonShutdownReport, Vec<String>), String>;
+type DaemonStop = (
+    Result<DaemonShutdownReport, fss_daemon::DaemonError>,
+    Vec<String>,
+);
+type DaemonRunnerResult = Result<DaemonStop, String>;
 
 /// Live background `DaemonSupervisor` running real camera ingestion, pack compaction,
 /// MVCC projection commits, and UDS `fss-ipc` server until gracefully stopped via IPC.
@@ -542,10 +546,7 @@ impl LiveDaemonHandle {
                 thread::sleep(tick_interval);
             }
             let telemetry_tail = sup.telemetry_jsonl().iter().cloned().collect();
-            let report = sup
-                .shutdown_graceful()
-                .map_err(|e| format!("daemon shutdown_graceful failed: {e}"))?;
-            Ok((report, telemetry_tail))
+            Ok((sup.shutdown_graceful(), telemetry_tail))
         });
 
         // Own the runner before the first fallible IPC operation.
@@ -576,7 +577,14 @@ impl LiveDaemonHandle {
         Ok(())
     }
 
-    pub fn stop_gracefully(mut self) -> TestResult<(DaemonShutdownReport, Vec<String>)> {
+    pub fn stop_gracefully(self) -> TestResult<(DaemonShutdownReport, Vec<String>)> {
+        let (outcome, telemetry) = self.stop_with_outcome()?;
+        Ok((outcome?, telemetry))
+    }
+
+    /// Keep the typed drain refusal and last telemetry together. IPC and join
+    /// failures still fail the trial before examining any storage outcome.
+    pub fn stop_with_outcome(mut self) -> TestResult<DaemonStop> {
         let op = PrincipalId::parse(PRINCIPAL)?;
         let _ = request_live_daemon_stop(&self.ipc_root, Some(SITE_ID), op)?;
         let handle = self.runner.take().ok_or("daemon runner already joined")?;

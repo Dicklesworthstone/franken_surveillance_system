@@ -280,6 +280,203 @@ fn replacement_native_owner_refuses_a_preview_even_with_matching_history() -> Te
 }
 
 #[test]
+fn pressure_restart_preserves_held_alert_expired_lease_and_unresolved_delivery() -> TestResult {
+    use crate::CameraAdapterKind;
+    use fss_core::{
+        AgentSessionParams, CaseId, LedgerAnchor, MissionId, ObligationState, PrincipalId,
+        SessionId,
+    };
+    use fss_reference::agent_session::checkpoint::journal::{
+        DurableSessionLimits, DurableSessionStore, coordination::CoordinationCommand,
+    };
+    use fss_reference::agent_session::work_claims::{
+        CAPABILITY_WORK_CLAIM, WorkClaimLimits, WorkClaimRecovery, WorkClaimRequest,
+    };
+
+    let mut f = NativeAlertFixture::new()?;
+    let root = f.root().to_path_buf();
+    f.storage.shutdown_and_flush()?;
+    f.manifest.ring_cap_bytes = 4_194_304;
+    f.storage = StorageEngine::open(&f.manifest, Some(&root))?;
+    let (journal, record) = durable_record(&f, delivered())?;
+    let effect_root = journal.last_root();
+    let obligation = journal
+        .obligations()
+        .next()
+        .ok_or("missing delivery obligation")?
+        .clone();
+    assert_eq!(obligation.state, ObligationState::Indeterminate);
+    assert_eq!(&obligation.operation_id, record.operation_id());
+    let alert_roots: Vec<_> = f
+        .storage
+        .retention_candidates()
+        .values()
+        .filter(|c| c.active_event_ids.contains(&f.event.event_id.to_string()))
+        .cloned()
+        .collect();
+    assert_eq!(alert_roots.len(), 2);
+
+    // A competing session owns the exact investigation work, never the delivery.
+    let path = root.join("pressure-session.fssj");
+    let mut sessions = DurableSessionStore::create(&path, DurableSessionLimits::default())?;
+    sessions.enable_coordination(WorkClaimLimits::default())?;
+    let owner = PrincipalId::parse(record.basis().principal_id())?;
+    let head = f.storage.projection.try_snapshot_latest()?.anchor();
+    let mut anchor = LedgerAnchor::genesis(f.manifest.site_id.clone());
+    anchor.commit_sequence = head.commit_sequence;
+    anchor.state_root = head.authority_root;
+    let first = SessionId::parse("session:incident-first")?;
+    let second = SessionId::parse("session:incident-second")?;
+    for session_id in [&first, &second] {
+        sessions.open(
+            AgentSessionParams {
+                session_id: session_id.clone(),
+                mission_id: MissionId::parse("mission:incident")?,
+                principal_id: owner.clone(),
+                capabilities: BTreeSet::from([CAPABILITY_WORK_CLAIM.to_owned()]),
+                privacy_scope: BTreeSet::from(["private:property".to_owned()]),
+                current_anchor: anchor.clone(),
+                view_id: "AVIEW-001".to_owned(),
+                token_budget: 300,
+                symbol_table_generation: 0,
+                last_acknowledged_situation_fingerprint: None,
+                created_at_ns: 60,
+                expires_at_ns: 1_000,
+            },
+            reference_contract_basis(),
+            TimestampNs(60),
+        )?;
+    }
+    let claim = sessions.coordinate(
+        &owner,
+        &first,
+        CoordinationCommand::Acquire(WorkClaimRequest {
+            claim_id: "claim:incident".to_owned(),
+            case_id: CaseId::parse("case:incident")?,
+            work_root: record.record_digest(),
+            privacy_class: "private:property".to_owned(),
+            expires_at: TimestampNs(100),
+            dependencies: BTreeSet::new(),
+        }),
+        TimestampNs(61),
+    )?;
+
+    // A partial window is accepted before the last durable hold crosses the cap.
+    for (index, sequence, buffered) in [(0, 2_u64, false), (0, 3, true), (1, 2, false)] {
+        let mut frame = (*f.frames[index]).clone();
+        frame.sequence = sequence;
+        frame.host_receive_ns = 70 + i128::from(sequence);
+        frame.media_pts_ns = frame.host_receive_ns;
+        frame.encoded_payload[12..20].copy_from_slice(&sequence.to_be_bytes());
+        if !buffered {
+            frame.encoded_payload.resize(2_097_152, 0);
+        }
+        frame.source_digest = ContentDigest::sha256(&frame.encoded_payload);
+        let sensor = frame.sensor_id.clone();
+        let receipt = f.storage.ingest_frame(
+            Arc::new(frame),
+            CameraAdapterKind::Synthetic,
+            if buffered { 3 } else { 1 },
+            f.regions.storage_ledger_cx(),
+            f.regions.region_tree(),
+        )?;
+        assert_eq!(receipt.is_none(), buffered);
+        if !buffered {
+            let id = f
+                .storage
+                .retention_candidates()
+                .values()
+                .find(|c| c.sensor_id == sensor.as_str() && !c.is_pinned())
+                .ok_or("new unheld window")?
+                .import_id
+                .clone();
+            assert!(f.storage.set_candidate_hold(
+                &id,
+                format!("hold:pressure-{index}"),
+                true,
+                f.regions.storage_ledger_cx(),
+                f.regions.region_tree()
+            )?);
+        }
+    }
+    let pinned = f.storage.head_snapshot()?;
+    assert!(pinned.quota_pinned);
+    let inventory = f.storage.retention_candidates().clone();
+    assert_eq!(inventory.len(), 4);
+    assert!(inventory.values().all(|c| c.is_pinned()));
+    f.regions.request_shutdown(TimestampNs(90))?;
+    assert!(matches!(
+        f.storage.flush_camera_gop(
+            &f.frames[0].sensor_id,
+            CameraAdapterKind::Synthetic,
+            f.regions.storage_ledger_cx(),
+            f.regions.region_tree()
+        ),
+        Err(DaemonError::Combiner(
+            fss_projection_store::CombinerError::Cancelled
+        ))
+    ));
+    let proof = f.regions.drain_and_finalize(TimestampNs(91))?;
+    assert_eq!((proof.active_tasks, proof.leaked_obligations), (0, 0));
+    let expired = sessions.coordinate(
+        &owner,
+        &second,
+        CoordinationCommand::Recover {
+            claim_id: claim.claim().claim_id.clone(),
+            expected: claim.digest(),
+            recovery: WorkClaimRecovery::Expire,
+        },
+        TimestampNs(100),
+    )?;
+    let session_root = sessions.committed_root();
+    drop(sessions);
+    drop(journal);
+    assert!(matches!(
+        f.storage.shutdown_and_flush(),
+        Err(DaemonError::ShutdownViolation { .. })
+    ));
+    let storage = StorageEngine::open(&f.manifest, Some(&root))?;
+    let cold = storage.head_snapshot()?;
+    assert!(cold.quota_pinned);
+    assert_eq!(cold.history_root, pinned.history_root);
+    assert_eq!(storage.retention_candidates(), &inventory);
+    for original in &alert_roots {
+        assert_eq!(&inventory[&original.import_id], original);
+    }
+    for window in inventory.values() {
+        for digest in &window.object_digests {
+            storage.pack_store().read_verified(digest)?;
+        }
+    }
+    let sessions = DurableSessionStore::open_existing_with_coordination(
+        &path,
+        session_root,
+        DurableSessionLimits::default(),
+        WorkClaimLimits::default(),
+    )?;
+    assert!(!expired.lease_covers(TimestampNs(100)));
+    assert_eq!(sessions.work_claim_heads(), vec![expired]);
+    let journal = DurableEffectJournal::open_existing_exclusive_bounded(
+        root.join(NATIVE_NOTIFICATION_JOURNAL),
+        MAX_NATIVE_NOTIFICATION_JOURNAL_BYTES,
+    )?;
+    assert_eq!(journal.last_root(), effect_root);
+    assert_eq!(journal.operations().count(), 1);
+    assert_eq!(journal.obligations().collect::<Vec<_>>(), [&obligation]);
+    assert!(
+        storage
+            .read_notification_reconciliation(record.operation_id(), record.slot(), &f.cx, &f.tree)?
+            .is_none()
+    );
+    drop(journal);
+    assert_eq!(
+        storage.shutdown_and_flush()?.history_root,
+        pinned.history_root
+    );
+    Ok(())
+}
+
+#[test]
 fn interrupted_after_publication_resumes_exact_record_after_reopen_and_later_head() -> TestResult {
     let mut fixture = NativeAlertFixture::new()?;
     let (journal, record) = durable_record(&fixture, delivered())?;

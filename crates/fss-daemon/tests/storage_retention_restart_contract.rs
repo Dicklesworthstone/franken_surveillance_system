@@ -194,6 +194,12 @@ fn pinned_camera_refuses_only_its_own_frames_at_exact_cap_across_restart() -> Te
             cx,
             tree
         )?);
+        assert_eq!(
+            storage
+                .camera_retention_quota(&SensorId::parse(SENSOR_A)?)
+                .0,
+            held.byte_size
+        );
         storage.shutdown_and_flush()?;
         held
     };
@@ -241,6 +247,7 @@ fn pinned_camera_refuses_only_its_own_frames_at_exact_cap_across_restart() -> Te
         cx,
         tree
     )?);
+    assert!(!storage.is_camera_quota_pinned(&camera_a));
     storage.run_maintenance_tick(cx, tree, TimestampNs(21), false)?;
     assert_eq!(
         storage.camera_retention_quota(&camera_a),
@@ -262,6 +269,20 @@ fn pinned_camera_refuses_only_its_own_frames_at_exact_cap_across_restart() -> Te
     let aliased = storage.run_maintenance_tick(cx, tree, TimestampNs(21), false)?;
     assert_eq!(aliased.evicted_imports, 0);
     assert!(storage.is_camera_quota_pinned(&camera_a));
+    // An exact release retry must not clear the independent catalog pin.
+    let aliased_head = storage.head_snapshot()?;
+    assert!(storage.set_candidate_hold(
+        &held.import_id,
+        "hold:camera-admission",
+        false,
+        cx,
+        tree
+    )?);
+    assert!(storage.is_camera_quota_pinned(&camera_a));
+    assert_eq!(
+        storage.head_snapshot()?.history_root,
+        aliased_head.history_root
+    );
     storage
         .pack_store()
         .tombstone_root(alias, ContentDigest::sha256(b"release-camera-cap-alias"))?;
@@ -488,8 +509,29 @@ fn four_mib_stress_refuses_new_frames_without_losing_either_held_source() -> Tes
         held.push((candidate.import_id.clone(), media_digest(&candidate)?, hold));
     }
     assert_ne!(held[0].1, held[1].1);
+    // Do not allow another frame between durable hold acknowledgment and the next
+    // scheduled maintenance tick. Recovery and live admission must agree.
+    let before = storage.head_snapshot()?;
+    let refused = storage.ingest_frame(
+        frame(SENSOR_A, 3, EXPIRED_AT.0 + 1, 128)?,
+        CameraAdapterKind::Synthetic,
+        1,
+        cx,
+        tree,
+    );
+    assert!(
+        matches!(refused,
+            Err(DaemonError::StorageQuotaPinned { pinned_bytes, cap_bytes })
+            if cap_bytes == site.ring_cap_bytes && pinned_bytes >= cap_bytes
+        ),
+        "live writer admitted a frame after both holds were committed"
+    );
+    assert!(before.quota_pinned);
+    assert_eq!(storage.head_snapshot()?.history_root, before.history_root);
     let pressure = storage.run_maintenance_tick(cx, tree, EXPIRED_AT, false)?;
     assert!(pressure.quota_pinned);
+    assert_eq!(pressure.cap_bytes, 4_194_304);
+    assert!(pressure.pinned_bytes >= pressure.cap_bytes);
     assert_eq!(pressure.evicted_imports, 0);
     let head = storage.head_snapshot()?;
     assert!(head.ring_used_bytes >= site.ring_cap_bytes);
@@ -532,6 +574,170 @@ fn four_mib_stress_refuses_new_frames_without_losing_either_held_source() -> Tes
 }
 
 #[test]
+fn cancelled_writer_drains_or_refuses_at_the_held_record_floor() -> TestResult {
+    use std::time::Instant;
+
+    let site = manifest(4 * 1024 * 1024)?;
+    for (payload, blocked) in [(2_097_152, true), (1_835_008, false)] {
+        // No source identifiers leave the fixture. Slots 0 and 1 always refer to
+        // the same two cameras. History metadata is priced separately at drain.
+        let observe = |storage: &StorageEngine, phase: &str, start: Instant| -> TestResult {
+            let elapsed_ns = start.elapsed().as_nanos();
+            let [a, b] = [SensorId::parse(SENSOR_A)?, SensorId::parse(SENSOR_B)?]
+                .map(|sensor| storage.camera_retention_quota(&sensor).0);
+            let head = storage.head_snapshot()?;
+            println!(
+                "PIN_COST {payload} {phase} {} {a} {b} {} {} {elapsed_ns}",
+                head.commit_sequence,
+                head.ring_used_bytes,
+                u8::from(head.quota_pinned)
+            );
+            Ok(())
+        };
+        let dir = TempDirGuard::new("cancel-pressure")?;
+        let mut writer = DaemonRegionTree::initialize(&site, "principal:writer", TimestampNs(0))?;
+        let mut storage = StorageEngine::open(&site, Some(dir.path()))?;
+        let mut held = Vec::new();
+        for (sensor, seq) in [(SENSOR_A, 1), (SENSOR_B, 2)] {
+            let window = ingest(&mut storage, &writer, sensor, seq, 1_000_000, payload)?;
+            let hold = format!("hold:operator-{seq}");
+            let started = Instant::now();
+            assert!(storage.set_candidate_hold(
+                &window.import_id,
+                &hold,
+                true,
+                writer.storage_ledger_cx(),
+                writer.region_tree(),
+            )?);
+            observe(
+                &storage,
+                if sensor == SENSOR_A { "pin_a" } else { "pin_b" },
+                started,
+            )?;
+            held.push((window.import_id.clone(), media_digest(&window)?, hold));
+            if sensor == SENSOR_A {
+                // One accepted, unpublished source precedes the second pin.
+                assert!(
+                    storage
+                        .ingest_frame(
+                            frame(SENSOR_A, 3, 2_000_000, 128)?,
+                            CameraAdapterKind::Synthetic,
+                            3,
+                            writer.storage_ledger_cx(),
+                            writer.region_tree(),
+                        )?
+                        .is_none()
+                );
+            }
+        }
+        let before = storage.head_snapshot()?;
+        assert_eq!(before.quota_pinned, blocked);
+        let started = Instant::now();
+        writer.request_shutdown(TimestampNs(3_000_000))?;
+        let sensor = SensorId::parse(SENSOR_A)?;
+        assert!(matches!(
+            storage.flush_camera_gop(
+                &sensor,
+                CameraAdapterKind::Synthetic,
+                writer.storage_ledger_cx(),
+                writer.region_tree()
+            ),
+            Err(DaemonError::Combiner(
+                fss_projection_store::CombinerError::Cancelled
+            ))
+        ));
+        let proof = writer.drain_and_finalize(TimestampNs(3_000_001))?;
+        assert_eq!((proof.active_tasks, proof.leaked_obligations), (0, 0));
+        assert_eq!(storage.head_snapshot()?.history_root, before.history_root);
+        observe(&storage, "cancel", started)?;
+        let successor =
+            DaemonRegionTree::initialize(&site, "principal:replacement", TimestampNs(4_000_000))?;
+        let started = Instant::now();
+        let drain = storage.flush_camera_gop(
+            &sensor,
+            CameraAdapterKind::Synthetic,
+            successor.storage_ledger_cx(),
+            successor.region_tree(),
+        );
+        observe(&storage, "drain", started)?;
+        let expected = if blocked {
+            assert!(
+                matches!(drain, Err(DaemonError::StorageQuotaPinned { pinned_bytes, cap_bytes })
+                if pinned_bytes >= cap_bytes && cap_bytes == site.ring_cap_bytes)
+            );
+            // No clean shutdown receipt and no claim of custody for the buffered frame.
+            assert!(matches!(
+                storage.shutdown_and_flush(),
+                Err(DaemonError::ShutdownViolation { .. })
+            ));
+            before.history_root
+        } else {
+            let receipt = drain?.ok_or("missing drained GOP")?;
+            assert_eq!(receipt.commit_sequence, before.commit_sequence + 1);
+            assert_eq!(
+                storage.shutdown_and_flush()?.history_root,
+                receipt.history_root
+            );
+            receipt.history_root
+        };
+        let started = Instant::now();
+        let mut reopened = StorageEngine::open(&site, Some(dir.path()))?;
+        observe(&reopened, "reopen", started)?;
+        assert_eq!(reopened.head_snapshot()?.history_root, expected);
+        assert_eq!(reopened.is_quota_pinned(), blocked);
+        assert_eq!(
+            reopened.retention_candidates().len(),
+            if blocked { 2 } else { 3 }
+        );
+        for (id, digest, hold) in &held {
+            let window = &reopened.retention_candidates()[id];
+            assert!(window.held_by.contains(hold));
+            assert_eq!(media_digest(window)?, *digest);
+            reopened.pack_store().read_verified(digest)?;
+        }
+        let tick = reopened.run_maintenance_tick(
+            successor.storage_ledger_cx(),
+            successor.region_tree(),
+            TimestampNs(4_000_001),
+            false,
+        )?;
+        assert_eq!(tick.quota_pinned, blocked);
+        assert!(
+            held.iter()
+                .all(|(id, _, _)| reopened.retention_candidates()[id].is_pinned())
+        );
+        // Only after verifying cold custody, explicitly release one operator
+        // hold. The other camera stays protected and neither object disappears.
+        let started = Instant::now();
+        assert!(reopened.set_candidate_hold(
+            &held[0].0,
+            &held[0].2,
+            false,
+            successor.storage_ledger_cx(),
+            successor.region_tree(),
+        )?);
+        observe(&reopened, "release_a", started)?;
+        assert!(!reopened.is_quota_pinned());
+        assert!(!reopened.retention_candidates()[&held[0].0].is_pinned());
+        assert!(reopened.retention_candidates()[&held[1].0].is_pinned());
+        for (_, digest, _) in &held {
+            reopened.pack_store().read_verified(digest)?;
+        }
+        reopened.shutdown_and_flush()?;
+        let proof = successor.drain_and_finalize(TimestampNs(4_000_002))?;
+        assert_eq!((proof.active_tasks, proof.leaked_obligations), (0, 0));
+        println!(
+            "DRAIN_COST {payload} {} {} {} {}",
+            before.ring_used_bytes,
+            tick.pinned_bytes,
+            tick.cap_bytes,
+            u8::from(blocked)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn durable_hold_blocks_restart_ingest_until_release_and_retirement_rebuilds() -> TestResult {
     let dir = TempDirGuard::new("hold-release")?;
     let manifest = manifest(4096)?;
@@ -553,6 +759,7 @@ fn durable_hold_blocks_restart_ingest_until_release_and_retirement_rebuilds() ->
 
     // The compatibility boolean API must now commit a real hold, not a process-local pin.
     assert!(storage.pin_candidate_hold(&candidate.import_id, hold_id));
+    assert!(storage.is_quota_pinned());
     let pinned_occupancy = storage.head_snapshot()?.ring_used_bytes;
     storage.shutdown_and_flush()?;
 
