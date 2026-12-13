@@ -430,17 +430,13 @@ impl DaemonSupervisor {
         result
     }
 
-    fn step_tick_inner(&mut self, now_ns: i128) -> Result<TickReport, DaemonError> {
-        let tick_start = Instant::now();
-        self.tick_count = self.tick_count.saturating_add(1);
-        self.last_now_ns = now_ns;
-        let now = TimestampNs(now_ns);
-        let sensor_ids: Vec<SensorId> = self.sensors.keys().cloned().collect();
-
+    fn refresh_retention_blocks(&mut self, now_ns: i128) -> Result<(), DaemonError> {
         // Probes and live inference must both forget observations whose camera can
         // no longer take custody of new source frames.
+        let deployment_blocked = self.storage.is_quota_pinned();
         for slot in self.sensors.values_mut() {
-            let blocked = self.storage.is_camera_quota_pinned(&slot.entry.sensor_id);
+            let blocked =
+                deployment_blocked || self.storage.is_camera_quota_pinned(&slot.entry.sensor_id);
             if blocked && !slot.retention_blocked {
                 self.observer_manager
                     .on_coverage_gap_or_hold(slot.entry.sensor_id.as_str(), now_ns);
@@ -448,6 +444,17 @@ impl DaemonSupervisor {
             }
             slot.retention_blocked = blocked;
         }
+        Ok(())
+    }
+
+    fn step_tick_inner(&mut self, now_ns: i128) -> Result<TickReport, DaemonError> {
+        let tick_start = Instant::now();
+        self.tick_count = self.tick_count.saturating_add(1);
+        self.last_now_ns = now_ns;
+        let now = TimestampNs(now_ns);
+        let sensor_ids: Vec<SensorId> = self.sensors.keys().cloned().collect();
+
+        self.refresh_retention_blocks(now_ns)?;
         let (force_scrub, cmd_gaps) = self.process_control_commands_step(now_ns, now)?;
         let poll = self.poll_all_cameras_step(&sensor_ids, now_ns, now)?;
         let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids, now_ns)?;
@@ -481,6 +488,12 @@ impl DaemonSupervisor {
         )?;
         self.observe_requested_sweep(maint.scrub_report.as_ref())?;
         if maint.quota_pinned {
+            // A new deployment-wide pin also changes what readers may rely on
+            // between this tick's publication and the next poll.
+            if self.sensors.values().any(|slot| !slot.retention_blocked) {
+                self.refresh_retention_blocks(now_ns)?;
+                self.refresh_live_coverage_topology();
+            }
             let head_seq = self.storage.head_snapshot()?.commit_sequence;
             self.broadcast_delta(
                 head_seq,

@@ -816,9 +816,10 @@ impl StorageEngine {
         Ok(())
     }
 
-    /// Bytes outside recoverable media closures (including all canonical history payloads)
-    /// count as protected storage, rather than disappearing from capacity accounting.
-    fn protected_payload_bytes(&self) -> Result<u64, DaemonError> {
+    /// Non-media payload and the minimum bytes needed to store the entire live index.
+    /// Both measurements use the same inventory. Compaction can discard old copies and
+    /// rewrite footers, but each live object still needs one record header and trailer.
+    fn protected_payload_and_record_floor(&self) -> Result<(u64, u64), DaemonError> {
         let mut digests = BTreeSet::new();
         let mut media_bytes = 0_u64;
         for root in self.candidate_roots.values() {
@@ -828,25 +829,40 @@ impl StorageEngine {
                 media_bytes = media_bytes.saturating_add(location.len);
             }
         }
-        Ok(self
-            .pack_store
-            .telemetry_snapshot()?
-            .total_payload_bytes
-            .saturating_sub(media_bytes))
+        let inventory = self.pack_store.telemetry_snapshot()?;
+        let framing = (inventory.indexed_objects as u64)
+            .saturating_mul(fss_pack::PACK_RECORD_OVERHEAD_LEN as u64);
+        Ok((
+            inventory.total_payload_bytes.saturating_sub(media_bytes),
+            inventory.total_payload_bytes.saturating_add(framing),
+        ))
     }
 
     pub(super) fn accounted_ring_bytes(&self) -> Result<u64, DaemonError> {
+        let (protected, _) = self.protected_payload_and_record_floor()?;
         Ok(self
             .candidates
             .values()
-            .fold(self.protected_payload_bytes()?, |bytes, candidate| {
+            .fold(protected, |bytes, candidate| {
                 bytes.saturating_add(candidate.byte_size)
             }))
     }
 
     pub(super) fn retention_plan_candidates(&self) -> Result<Vec<RetentionCandidate>, DaemonError> {
         let mut candidates: Vec<_> = self.candidates.values().cloned().collect();
-        let protected = self.protected_payload_bytes()?;
+        let (mut protected, floor) = self.protected_payload_and_record_floor()?;
+        // The eviction planner already sees physical pack usage. Once no victim
+        // remains, do not resume ingest into a deployment that cannot fit even
+        // one copy of its protected records. Keep logical and per-camera meters
+        // unchanged, and never count stale copies or spare pack space as a pin.
+        if floor >= self.retention_config.max_total_deployment_bytes
+            && candidates.iter().all(RetentionCandidate::is_pinned)
+        {
+            let media = candidates
+                .iter()
+                .fold(0_u64, |bytes, c| bytes.saturating_add(c.byte_size));
+            protected = protected.max(floor.saturating_sub(media));
+        }
         if protected > 0 {
             candidates.push(RetentionCandidate {
                 import_id: HISTORY_CANDIDATE.to_owned(),

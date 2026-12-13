@@ -885,6 +885,11 @@ fn disk_critical_pinned_quota_pauses_ingest_without_evicting_holds() -> TestResu
     let tick1 = supervisor.step_tick(t0 + 100_000_000)?;
     assert!(tick1.quota_pinned);
     assert_eq!(tick1.pressure, CapacityPressure::Critical);
+    assert!(
+        supervisor
+            .live_coverage_topology()
+            .is_some_and(|topology| topology.not_observable_zones == ["driveway"])
+    );
     assert_eq!(
         supervisor.storage().ingest_paused_reason(),
         Some(ERR_STORAGE_QUOTA_PINNED_001)
@@ -897,10 +902,21 @@ fn disk_critical_pinned_quota_pauses_ingest_without_evicting_holds() -> TestResu
         "held closure must NEVER be evicted under quota pressure"
     );
 
-    // Tick 2 pauses new non-critical frame ingest cleanly while keeping held closure intact.
+    // Global pressure must invalidate the same perception window as a camera quota.
+    // No observation without custody can support a new cross-camera decision.
+    let before = supervisor.camera_views();
     let tick2 = supervisor.step_tick(t0 + 200_000_000)?;
     assert!(tick2.quota_pinned);
     assert_eq!(tick2.frames_committed, 0);
+    assert!(tick2.decisions.is_empty());
+    for (id, view) in supervisor.camera_views() {
+        assert_eq!(view.frames_decoded, before[&id].frames_decoded);
+    }
+    assert!(
+        supervisor
+            .live_coverage_topology()
+            .is_some_and(|topology| topology.not_observable_zones == ["driveway"])
+    );
     assert!(
         supervisor
             .storage()

@@ -266,6 +266,102 @@ fn scenario_a_wyze_and_unifi_independent_clusters_corroborate_under_10ms()
 }
 
 #[test]
+fn matched_pair_requires_current_independent_support() -> Result<(), Box<dyn std::error::Error>> {
+    let mut site = SiteTopologyRegistry::new("site:matched-pair");
+    let causes = ["wifi:a", "power:a", "clock:a", "model:a"];
+    for (sensor, failure_domains) in [
+        ("sensor:a", domains(&causes)),
+        (
+            "sensor:b",
+            domains(&["power:b", "clock:b", "model:b", "poe:b"]),
+        ),
+    ] {
+        site.register_camera(CameraTopologyEntry {
+            sensor_id: sensor.into(),
+            failure_domains,
+            homography: None,
+            zones: domains(&["yard"]),
+        });
+    }
+    site.add_shared_zone(SharedZoneOverlap {
+        zone_id: "yard".into(),
+        cameras: domains(&["sensor:a", "sensor:b"]),
+        max_separation_ns: 5_000_000,
+    });
+    let mut config = LiveCorroborationConfig::default_config()?;
+    config.fusion = config
+        .fusion
+        .with_calibration("person", calibrated_person_detector()?);
+    let time =
+        BoundedCaptureInterval::new(1_000_000, 1_001_000, ClockBasis::BoundedReceiveEnvelope)?;
+    let a = obs("sensor:a", "yard", 1, None, 930_000, time, b"a");
+    let b = obs("sensor:b", "yard", 2, None, 940_000, time, b"b");
+    let replay = |site, config, second, lost| -> Result<_, Box<dyn std::error::Error>> {
+        let mut engine = LiveCorroborationEngine::new(site, config)?;
+        assert!(engine.ingest_observation(a.clone())?.is_empty());
+        if lost {
+            engine.invalidate_camera("sensor:a")?;
+        }
+        Ok(engine
+            .ingest_observation(second)?
+            .into_iter()
+            .map(|d| d.outcome)
+            .collect::<Vec<_>>())
+    };
+    let pair = |second| replay(site.clone(), config.clone(), second, false);
+    assert!(matches!(
+        pair(b.clone())?.as_slice(),
+        [CorroborationOutcome::Corroborated {
+            supporting_clusters: 2,
+            policy_action: ReferencePolicyAction::PrepareAlert,
+            alert_eligible: true,
+            ..
+        }]
+    ));
+    for cause in causes {
+        let mut shared = site.clone();
+        shared
+            .cameras
+            .get_mut("sensor:b")
+            .ok_or("missing camera")?
+            .failure_domains
+            .insert(cause.into());
+        let held = replay(shared, config.clone(), b.clone(), false)?;
+        assert!(
+            matches!(held.as_slice(), [CorroborationOutcome::SharedFailureDomainHeld {
+            supporting_clusters: 1, shared_domains, requires_operator_confirmation: true,
+            policy_action: ReferencePolicyAction::Hold, ..
+        }] if shared_domains == &domains(&[cause])),
+            "cause {cause}"
+        );
+    }
+    let mut late = b.clone();
+    late.bounded_capture = BoundedCaptureInterval::new(6_001_001, 6_002_001, time.clock_basis)?;
+    assert!(pair(late)?.is_empty());
+    let mut uncertain = b.clone();
+    uncertain.bounded_capture =
+        time.widen(u128::from(config.clock.max_clock_uncertainty_ns) + 1)?;
+    assert!(matches!(
+        pair(uncertain)?.as_slice(),
+        [CorroborationOutcome::ClockUncertaintyAbstained { .. }]
+    ));
+    assert!(replay(site.clone(), config.clone(), b.clone(), true)?.is_empty());
+
+    // Table withdrawal is the fusion input. Certificate expiry itself is exercised by
+    // calibration_invalidators_rollback_contract against the calibration registry.
+    let mut withdrawn = config.clone();
+    withdrawn.fusion.calibrations.clear();
+    assert!(matches!(
+        replay(site.clone(), withdrawn, b, false)?.as_slice(),
+        [CorroborationOutcome::InsufficientEvidenceHeld {
+            policy_action: ReferencePolicyAction::Hold,
+            ..
+        }]
+    ));
+    Ok(())
+}
+
+#[test]
 fn replayed_source_across_independent_camera_ids_is_held() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut topology = SiteTopologyRegistry::new("site:source-alias");

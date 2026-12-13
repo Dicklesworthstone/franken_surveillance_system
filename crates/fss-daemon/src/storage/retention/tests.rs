@@ -122,6 +122,79 @@ fn ingest_for_sensor(
 }
 
 #[test]
+fn live_record_floor_pauses_only_fully_protected_storage_and_survives_reopen() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let mut config = manifest()?;
+    let regions =
+        DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
+    ingest(&mut storage, &regions)?;
+    let candidate = storage
+        .retention_candidates()
+        .values()
+        .next()
+        .ok_or("GOP")?
+        .clone();
+    let hold = "hold:required-frames";
+    assert!(storage.pin_candidate_hold(&candidate.import_id, hold));
+    let inventory = storage.pack_store().telemetry_snapshot()?;
+    let payload = inventory.total_payload_bytes;
+    let floor =
+        payload + u64::try_from(inventory.indexed_objects * fss_pack::PACK_RECORD_OVERHEAD_LEN)?;
+    assert_eq!(storage.head_snapshot()?.ring_used_bytes, payload);
+    assert!(payload * 100 < floor * u64::from(config.hard_watermark_pct));
+    let committed = storage.shutdown_and_flush()?;
+
+    // A sealed footer can put this file over the limit. It isn't a live record.
+    config.ring_cap_bytes = floor + 1;
+    let storage = StorageEngine::open(&config, Some(&dir.0))?;
+    assert!(storage.head_snapshot()?.on_disk_pack_bytes > config.ring_cap_bytes);
+    assert!(!storage.is_quota_pinned());
+    assert_eq!(
+        storage.shutdown_and_flush()?.history_root,
+        committed.history_root
+    );
+
+    config.ring_cap_bytes = floor;
+    let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
+    assert!(storage.is_quota_pinned());
+    assert_eq!(
+        storage.ingest_paused_reason(),
+        Some(fss_pack::ERR_STORAGE_QUOTA_PINNED_001)
+    );
+    let maintain = |storage: &mut StorageEngine| {
+        storage.run_maintenance_tick(
+            regions.storage_pack_cx(),
+            regions.region_tree(),
+            TimestampNs(10_000),
+            false,
+        )
+    };
+    let blocked = maintain(&mut storage)?;
+    assert!(blocked.quota_pinned);
+    assert_eq!(blocked.pinned_bytes, floor);
+    assert_eq!(blocked.evicted_imports, 0);
+    let head = storage.head_snapshot()?;
+    assert_eq!(head.ring_used_bytes, payload);
+    assert_eq!(head.history_root, committed.history_root);
+    for digest in &candidate.object_digests {
+        storage.pack_store().read_verified(digest)?;
+    }
+    assert!(storage.set_candidate_hold(
+        &candidate.import_id,
+        hold,
+        false,
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?);
+    let recovered = maintain(&mut storage)?;
+    assert_eq!(recovered.evicted_imports, 1);
+    assert!(!recovered.quota_pinned);
+    storage.shutdown_and_flush()?;
+    Ok(())
+}
+
+#[test]
 fn stale_pack_reference_refuses_before_canonical_footage_retirement() -> TestResult {
     for (as_metadata, references_import_metadata) in
         [(false, false), (true, false), (false, true), (true, true)]

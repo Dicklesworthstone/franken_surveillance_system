@@ -54,6 +54,12 @@ def stage(name, run):
     try:
         record.update(run())
         record.update(observed="pass", exit=0)
+    except RuntimeError as exc:
+        if suite == "t28" and re.fullmatch(
+            r"first difference in (?:batches\.txt|opportunities\.jsonl) at row \d+", str(exc)
+        ):
+            record["first_difference"] = str(exc)
+        raise
     except subprocess.TimeoutExpired as exc:
         record.update(failure="timeout", timeout_seconds=exc.timeout)
         if suite == "t38":
@@ -300,6 +306,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
         "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
         "t27": "tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg",
+        "t28": "crates/fss-daemon/tests/real_camera_replay_and_soak_e2e.rs",
         "t30": "crates/fss-cli/tests/agent_effect_cli_contract.rs",
         "t29": "crates/fss-cli/src/site_probe/onvif_tests.rs",
         "t33": "crates/fss-model-ir/tests/fixtures/onnx/legacy_add_v1.hex",
@@ -329,6 +336,34 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity",
             "rc17_live_dbsp_200_step_randomized_trace_matches_batch_oracle_bit_for_bit",
         ])
+        sys.exit(0)
+    if suite == "t28":
+        import rc_soak
+
+        retained_contract("matched-pairs", "fss-reference", "live_corroborate_contract", [
+            "matched_pair_requires_current_independent_support",
+            "replayed_source_across_independent_camera_ids_is_held",
+            "invalidated_camera_tracks_and_clock_cannot_match_later_observations",
+            "scenario_a_wyze_and_unifi_independent_clusters_corroborate_under_10ms",
+            "scenario_b_shared_wifi_failure_domain_withholds_corroboration",
+            "scenario_c_ten_second_clock_skew_abstains",
+        ])
+        retained_contract("certificate-expiry", "fss-reference", "calibration_invalidators_rollback_contract", [
+            "invalidators_firmware_device_resolution_crop_expiry_reprojection_and_extrinsics_cascade",
+        ])
+        retained_contract("protected-record-floor", "fss-daemon", None, [
+            "live_record_floor_pauses_only_fully_protected_storage_and_survives_reopen",
+        ])
+        retained_contract("custody", "fss-daemon", "daemon_supervisor_contract", [
+            "disk_critical_pinned_quota_pauses_ingest_without_evicting_holds",
+            "full_camera_quota_pauses_only_its_recording_and_perception",
+        ])
+        retained_contract("restart", "fss-daemon", "storage_retention_restart_contract", [
+            "durable_hold_blocks_restart_ingest_until_release_and_retirement_rebuilds",
+        ])
+        basis.update(source_generations=[1, 2], activity_generation="model:fss-activity:v1",
+                     calibration="cal:soak-person:v1", lab="synthetic hints, common simulation clock")
+        rc_soak.run(root, stage, tests, basis)
         sys.exit(0)
     if suite == "t42":
         basis["receipt_schema_sha256"] = digest(pathlib.Path("schemas/site_probe_receipt.v1.json").read_bytes())
