@@ -13,6 +13,7 @@ fn snapshot() -> DeploymentSnapshot {
         site_lineage: "site:supervision-projection".to_owned(),
         doctor_verdict: DoctorVerdict::Healthy,
         doctor_inspected: true,
+        unrooted_spool: false,
         position: HistoryPosition {
             commit_sequence: 0,
             effect_records: None,

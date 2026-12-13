@@ -593,6 +593,14 @@ pub(super) fn compile_capsule(
                 "The deployment doctor reports attention_required; only the committed prefix was read."
                     .to_owned(),
             );
+        } else if snapshot.unrooted_spool {
+            at_risk.push(
+                "Custody unverified. Spool entries exist without a published root.".to_owned(),
+            );
+            degradation.push(
+                "The metadata-only deployment doctor reports attention_required. Spool entries lack a published root. The full spool doctor was not run."
+                    .to_owned(),
+            );
         } else {
             // Record the inspection scope in both the frame and the envelope. Reserve
             // mandatory risk entries for diagnosed hazards.

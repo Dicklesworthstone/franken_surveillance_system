@@ -184,6 +184,7 @@ struct Control<'a> {
     request: FollowSessionRequest,
     opened: OpenedSession,
     deny: Option<FollowSessionBoundary>,
+    revoke_at_ack: bool,
     boundaries: Vec<FollowSessionBoundary>,
     before_revalidate: Option<Box<dyn FnMut() -> TestResult + 'a>>,
 }
@@ -195,6 +196,7 @@ impl<'a> Control<'a> {
             request: request.clone(),
             opened: opened.clone(),
             deny: None,
+            revoke_at_ack: false,
             boundaries: Vec::new(),
             before_revalidate: None,
         }
@@ -231,6 +233,9 @@ impl FollowSessionControl for Control<'_> {
             return Err(ReplayDenial::Unauthorized);
         }
         self.boundaries.push(boundary);
+        if self.revoke_at_ack && boundary == FollowSessionBoundary::Acknowledge {
+            return Err(ReplayDenial::Unauthorized);
+        }
         if self.deny == Some(boundary) {
             return Err(ReplayDenial::Cancelled);
         }
@@ -381,6 +386,47 @@ fn wrong_receipt_and_changed_registration_cannot_advance_or_replace_pending_deli
         fixture.follow(&request)?.delivery_receipt,
         first.delivery_receipt
     );
+    Ok(())
+}
+
+#[test]
+fn revoked_ack_authority_leaves_the_original_page_available_once_reauthorized() -> TestResult {
+    let mut fixture = Fixture::new("revoked-ack")?;
+    fixture.append()?;
+    fixture.append()?;
+    let mut request = fixture.request(64)?;
+    let first = fixture.follow(&request)?;
+    let pending = first.delivery_receipt;
+    let before = fixture.inspect()?.follows;
+    request.acknowledge = Some(pending);
+    let mut control = Control::new(&fixture.root, &request, &fixture.opened);
+    control.revoke_at_ack = true;
+    let failure = follow_session(
+        &fixture.root,
+        &fixture.opened.session.principal_id,
+        &request,
+        &OrientLimits::default(),
+        &mut control,
+    )
+    .err()
+    .ok_or("revoked grant accepted")?;
+    assert!(matches!(
+        failure.error,
+        FollowSessionError::Denied(ReplayDenial::Unauthorized)
+    ));
+    assert_eq!(failure.acknowledged, None);
+    assert_eq!(fixture.inspect()?.follows, before);
+    request.acknowledge = None;
+    assert_eq!(fixture.follow(&request)?.delivery_receipt, pending);
+    request.acknowledge = Some(pending);
+    let next = fixture.follow(&request)?;
+    assert_ne!(next.delivery_receipt, pending);
+    let after = fixture.inspect()?.follows;
+    assert_eq!(
+        fixture.follow(&request)?.delivery_receipt,
+        next.delivery_receipt
+    );
+    assert_eq!(fixture.inspect()?.follows, after);
     Ok(())
 }
 

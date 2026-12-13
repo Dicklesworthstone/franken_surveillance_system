@@ -185,6 +185,9 @@ pub struct DeploymentSnapshot {
     /// Whether the full read-only spool doctor actually ran. Metadata-only reads leave this
     /// false and cannot claim whole-spool health or source-payload verification.
     pub doctor_inspected: bool,
+    /// A metadata-only read observed spool entries without a publication root.
+    /// False is not evidence of complete custody.
+    pub unrooted_spool: bool,
     /// Committed authority position this snapshot was compiled at.
     pub position: HistoryPosition,
     /// Committed authority anchor at [`Self::position`].

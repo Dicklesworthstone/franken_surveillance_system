@@ -600,6 +600,7 @@ impl DeploymentHistory {
             site_lineage: self.site_lineage.clone(),
             doctor_verdict: self.doctor_verdict,
             doctor_inspected: self.doctor_inspected,
+            unrooted_spool: self.unrooted_spool,
             position,
             anchor,
             ledger_root,

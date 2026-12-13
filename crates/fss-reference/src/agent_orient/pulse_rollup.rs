@@ -52,14 +52,38 @@ pub(super) fn append_coverage_zones(
     ctx: &PulseRollupContext<'_>,
     sink: &mut PulseRollupSink<'_>,
 ) -> Result<(), OrientError> {
+    // A known zone cell is optional under compression, and a multi-zone
+    // rollup may omit it entirely. A pose is still conditional on its exact
+    // camera generation and currency. Preserve each distinct basis once on
+    // the mandatory risk frontier, including withdrawals and legacy poses.
+    // Let the normal context admission refuse an undersized view.
+    let mut poses = std::collections::BTreeSet::new();
+    for zone in &assessment.zones {
+        if let Some(clause) = zone.pose_clause() {
+            poses.insert(format!(
+                "{} ({}).{clause}",
+                zone.sensor_id.as_deref().unwrap_or("unattributed"),
+                zone.state.as_str()
+            ));
+        }
+    }
+    sink.at_risk.extend(poses);
     let total_zone_witnesses: usize = assessment
         .zones
         .iter()
         .map(|zone| zone.witnesses.len())
         .sum();
     let total_zone_gaps: usize = assessment.zones.iter().map(|zone| zone.gaps.len()).sum();
+    // The site cell already carries every withdrawal that defeats a
+    // negative claim as a typed contradiction. For a non-heartbeat rollup
+    // retain its exact affected zones too, instead of duplicating the entire
+    // pose and witness description in every mandatory conflict item.
+    // Health findings and independent replacement coverage still need the
+    // individual cells to distinguish usable and withheld witnesses.
     let has_zone_conflicts = assessment.zones.iter().any(|zone| {
-        !zone.health_conflicts.is_empty() || !zone.calibration_invalidations.is_empty()
+        !zone.health_conflicts.is_empty()
+            || (!zone.calibration_invalidations.is_empty()
+                && (ctx.heartbeat || zone.state == ZoneCoverageState::Covered))
     });
     let compact_multi_zone = !has_zone_conflicts
         && ((ctx.heartbeat && assessment.zones.len() > 1)
@@ -68,7 +92,11 @@ pub(super) fn append_coverage_zones(
         let mut stale_count = 0_usize;
         let mut not_observable_count = 0_usize;
         let mut non_covered_labels = Vec::new();
+        let mut withdrawals = std::collections::BTreeMap::<_, Vec<_>>::new();
         for zone in &assessment.zones {
+            for digest in &zone.calibration_invalidations {
+                withdrawals.entry(*digest).or_default().push(zone.label());
+            }
             match zone.state {
                 ZoneCoverageState::Covered => {}
                 ZoneCoverageState::Stale => {
@@ -80,6 +108,12 @@ pub(super) fn append_coverage_zones(
                     non_covered_labels.push(format!("{} (not_observable)", zone.label()));
                 }
             }
+        }
+        for (digest, zones) in withdrawals {
+            sink.at_risk.push(format!(
+                "Calibration withdrawal {digest} invalidates coverage in {}.",
+                zones.join(", ")
+            ));
         }
         let summary_state = if not_observable_count > 0 {
             KnowledgeState::NotObservable

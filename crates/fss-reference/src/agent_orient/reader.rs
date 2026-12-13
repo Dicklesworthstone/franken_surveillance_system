@@ -37,6 +37,7 @@ pub struct DeploymentHistory {
     pub(super) objects: std::path::PathBuf,
     pub(super) doctor_verdict: DoctorVerdict,
     pub(super) doctor_inspected: bool,
+    pub(super) unrooted_spool: bool,
     pub(super) layout_bytes: u64,
     pub(super) layout_digest: ContentDigest,
     pub(super) genesis_anchor: LedgerAnchor,
@@ -201,6 +202,32 @@ impl DeploymentHistory {
         limits: &OrientLimits,
     ) -> Result<Self, DeploymentReadError> {
         Self::read_metadata(root, limits, &MetadataReadBudget::default())
+    }
+
+    /// AOP-003 uses the same bounded metadata authority on both CLI spellings
+    /// and bound sessions. A positive directory finding cannot promote an
+    /// otherwise uninspected spool to healthy. Other metadata grants (including
+    /// hydration) never acquire this directory inspection implicitly.
+    pub fn read_orientation_cancellable(
+        root: &Path,
+        limits: &OrientLimits,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, DeploymentReadError> {
+        let budget = MetadataReadBudget::default();
+        let mut history = Self::read_metadata_cancellable(root, limits, &budget, cancelled)?;
+        if !history.has_native_packs() {
+            history.unrooted_spool = crate::doctor::unrooted_spool(&history.objects, || {
+                if cancelled() {
+                    return Err(io::Error::other("orientation cancelled"));
+                }
+                budget.allowance(0).map(|_| ())
+            })
+            .map_err(|_| corrupt("publication custody metadata unavailable"))?;
+        }
+        if cancelled() {
+            return Err(corrupt("retained read authority cancelled"));
+        }
+        Ok(history)
     }
 
     /// Bounded metadata-only history. Skips the global spool doctor (which hydrates media).
@@ -437,6 +464,7 @@ impl DeploymentHistory {
             objects: root.join(&layout.objects_relpath),
             doctor_verdict,
             doctor_inspected,
+            unrooted_spool: false,
             layout_bytes: layout_len,
             layout_digest,
             genesis_anchor,
@@ -546,6 +574,7 @@ impl DeploymentHistory {
             objects: objects_dir,
             doctor_verdict,
             doctor_inspected,
+            unrooted_spool: false,
             layout_bytes: layout_len,
             layout_digest,
             genesis_anchor: inspected.genesis_anchor,

@@ -961,6 +961,42 @@ fn populated_case_follow_redelivers_across_transports_and_classifies_evidence_ad
 }
 
 #[test]
+fn missing_publication_child_blocks_ack_until_exact_custody_is_restored() -> TestResult {
+    let mut fixture = Fixture::new("child-custody")?;
+    fixture.publish_metadata()?;
+    fixture.publish_metadata()?;
+    let first = fixture.follow("custody", 64, None)?;
+    let pending = first.receipt()?;
+    let before = fixture.inspect()?.follows;
+    let digest = ContentDigest::sha256(b"synthetic published metadata 1").to_text();
+    let child = fixture
+        .root
+        .join("objects/spool/objects")
+        .join(digest.trim_start_matches("sha256:"));
+    let withheld = fixture.directory.0.join("withheld-child");
+    fs::rename(&child, &withheld)?;
+    let refused = fixture.command(&fixture.args("custody", 64, Some(pending)), 5)?;
+    assert_resnapshot_without_ack(&refused)?;
+    assert_eq!(fixture.inspect()?.follows, before);
+    fs::rename(withheld, child)?;
+    let retry = fixture.mcp("custody", 64, None, false)?;
+    assert_eq!(retry.receipt()?, pending);
+    assert_eq!(raw_payload(&retry.body)?, raw_payload(&first.body)?);
+    let next = fixture.follow("custody", 64, Some(pending))?;
+    assert_eq!(commit(&next.value, "basisAnchor")?, 1);
+    assert_eq!(commit(&next.value, "resultAnchor")?, 2);
+    let after = fixture.inspect()?.follows;
+    assert_eq!(
+        fixture
+            .mcp("custody", 64, Some(pending), false)?
+            .receipt()?,
+        next.receipt()?
+    );
+    assert_eq!(fixture.inspect()?.follows, after);
+    Ok(())
+}
+
+#[test]
 fn current_doctor_drift_requires_resnapshot_without_consuming_a_populated_pending_page()
 -> TestResult {
     let mut fixture = Fixture::new("populated-doctor-drift")?;

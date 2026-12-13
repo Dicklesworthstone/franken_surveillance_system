@@ -73,7 +73,7 @@ pub fn orient_session(
         root,
         &request.principal,
         &request.session_id,
-        DeploymentHistory::read_metadata_bounded,
+        |path, limits| DeploymentHistory::read_orientation_cancellable(path, limits, &|| false),
         None,
         &|| false,
         |_| {},

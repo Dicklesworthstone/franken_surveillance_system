@@ -157,6 +157,17 @@ def cargo(action, *args, required=(), child_umask=-1):
         result["drains"] = drain_costs(transcript)
     if suite == "t26" and "mcp_14_ops_adversarial_e2e" in args:
         result.update(reader_costs(transcript))
+    if suite == "t37" and "site_calibration_cli_contract" in args:
+        rows = re.findall(r"^POSE_COST (AVIEW-\d{3}) (\d+) (\d+)$", transcript, re.M)
+        views = json.loads(pathlib.Path("architecture/agent_views.json").read_bytes())["views"]
+        require(len(rows) == len(views) == 8, "missing pose boundary")
+        prices = []
+        for (name, cost, maximum), view in zip(rows, views, strict=True):
+            require(name == view["id"] and int(maximum) == view["maximumTokens"]
+                    and int(cost) > 1, "unregistered view budget")
+            prices.append(dict(view=name, minimum=int(cost), maximum=int(maximum),
+                               fits=int(cost) <= int(maximum)))
+        result["adopted_brief_reprojection"] = prices
     return result
 
 
@@ -390,6 +401,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t33": "crates/fss-model-ir/tests/fixtures/onnx/legacy_add_v1.hex",
         "t31": "crates/fss-cli/tests/status_real_root.rs",
         "t32": rc_site.AVC,
+        "t37": "crates/fss-cli/tests/site_calibration_cli_contract.rs",
         "t38": "fixtures/site/manifest.v1.json",
         "t42": "fixtures/site/probes-avc-jpeg.v1.json",
     }[suite]
@@ -552,6 +564,48 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "intact_reconstructed_jpeg_cannot_replace_lost_retained_original_packets",
             "complete_original_prefix_imports_retries_and_decodes_after_the_source_archive_is_offline",
         ])
+        sys.exit(0)
+    if suite == "t37":
+        basis.update(
+            views_sha256=digest(pathlib.Path("architecture/agent_views.json").read_bytes()),
+            subscription_sha256=digest(pathlib.Path(
+                "crates/fss-cli/tests/follow_subscription_cli_contract.rs"
+            ).read_bytes()),
+            replay_sha256=digest(pathlib.Path(
+                "crates/fss-reference/tests/follow_session_delivery_contract.rs"
+            ).read_bytes()),
+            camera_handles=[21, 22], initial_intrinsics=1, initial_extrinsics=1,
+        )
+        packages = ["-p", "fss-cli", "-p", "fss-reference"]
+        calibration = [
+            "calibrated_coverage_retains_the_calibration_digest_and_generations_and_reopens_cold",
+            "an_adopted_calibration_is_recorded_adopted_current_and_reopens_cold",
+            "owner_invalidation_withdraws_retained_coverage_and_requires_fresh_newer_recovery",
+            "a_stale_camera_generation_is_refused_before_anything_is_appended",
+            "orientation_reads_event_metadata_without_requiring_the_original_recording",
+            "every_orientation_view_binds_its_registered_view_and_budget",
+        ]
+        stage("cold-calibration", lambda: cargo(
+            "test", *packages, "--test", "site_calibration_cli_contract",
+            "--test", "orient_cli_contract", "--", *calibration, "--test-threads=1",
+            "--show-output", required=calibration,
+        ))
+        delivery = [
+            "current_doctor_drift_requires_resnapshot_without_consuming_a_populated_pending_page",
+            "missing_publication_child_blocks_ack_until_exact_custody_is_restored",
+            "revoked_ack_authority_leaves_the_original_page_available_once_reauthorized",
+            "wrong_ack_scope_and_principal_cannot_consume_an_existing_pending_page",
+            "pending_delivery_survives_cli_restart_and_mcp_resume_with_exact_ack_identity",
+            "populated_case_mutation_requires_resnapshot_without_consuming_pending_ack",
+            "current_history_change_during_ack_reconstruction_does_not_consume_pending",
+            "effect_uncertainty_survives_disconnect_until_a_separately_delivered_verification",
+            "cancelled_release_retains_delivery_and_failed_successor_reports_committed_ack",
+        ]
+        stage("pending-delivery", lambda: cargo(
+            "test", *packages, "--test", "follow_subscription_cli_contract",
+            "--test", "follow_session_delivery_contract", "--", *delivery,
+            "--test-threads=1", required=delivery,
+        ))
         sys.exit(0)
     if suite == "t38":
         basis["projection_sha256"] = digest(pathlib.Path("schemas/site_probe_preview.v1.json").read_bytes())

@@ -631,6 +631,41 @@ impl DoctorReport {
     }
 }
 
+/// One positive v1 custody finding available without opening any source payload.
+/// An occupied spool with an empty publication catalog cannot establish custody.
+/// Seeing a root says nothing about its children, and is never a health verdict.
+/// Inspect at most one entry per directory. Recheck the empty catalog after
+/// observing the spool to avoid reporting an intervening root-last publication.
+pub(crate) fn unrooted_spool(
+    objects: &Path,
+    admit: impl Fn() -> io::Result<()>,
+) -> io::Result<bool> {
+    let directory = |path: &Path| -> io::Result<bool> {
+        admit()?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_dir() => Ok(true),
+            Ok(_) => Err(io::Error::other("invalid custody directory")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    let occupied = |path: &Path| -> io::Result<bool> {
+        if !directory(path)? {
+            return Ok(false);
+        }
+        admit()?;
+        let mut entries = fs::read_dir(path)?;
+        admit()?;
+        Ok(entries.next().transpose()?.is_some())
+    };
+    let roots = objects.join(fss_publication::LOCAL_ROOTS_DIR);
+    let spool = objects.join(fss_publication::LOCAL_SPOOL_DIR);
+    Ok(!occupied(&roots)?
+        && directory(&spool)?
+        && occupied(&spool.join(fss_object::SPOOL_OBJECTS_DIR))?
+        && !occupied(&roots)?)
+}
+
 /// Inspects a reference deployment directory in read-only mode through the host filesystem,
 /// the host lock table, and [`DoctorLimits::default`].
 #[must_use]

@@ -190,7 +190,14 @@ pub(crate) fn read_with_control(
         return Err(crate::request_control::cancelled_read(command, root));
     }
     let Some(at) = at else {
-        let snapshot = read_deployment_cancellable(root, limits, &cancelled).map_err(refusal)?;
+        let snapshot = if command == "orient" {
+            let history = DeploymentHistory::read_orientation_cancellable(root, limits, &cancelled)
+                .map_err(refusal)?;
+            history.snapshot_at_cancellable(history.head(), &cancelled)
+        } else {
+            read_deployment_cancellable(root, limits, &cancelled)
+        }
+        .map_err(refusal)?;
         if control.is_cancelled() {
             return Err(crate::request_control::cancelled_read(command, root));
         }
