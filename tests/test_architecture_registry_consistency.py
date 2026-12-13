@@ -102,8 +102,19 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["agent_views_count"], 8)
         self.assertEqual(summary["qualification_lanes_count"], 16)
         self.assertEqual(summary["costs_count"], 41)
-        # 232 declared interchange/CLI schemas (matching schema_validate.py constitutionDeclared=232) and 15 native format registrations.
-        self.assertEqual(summary["schemas_count"], 247)
+        # 233 interchange/CLI schemas and 15 native format registrations.
+        self.assertEqual(summary["schemas_count"], 248)
+        rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
+        for kind in ("plan", "preview"):
+            name = f"site_probe_{kind}.v1"
+            path = f"schemas/{name}.json"
+            self.assertIn(
+                [f"SCHEMA-SITE-PROBE-{kind.upper()}-001", f"fss.{name}", path],
+                [row[:3] for row in rows],
+            )
+            schema = json.loads((ROOT / path).read_bytes())
+            self.assertEqual(schema["properties"]["schema"]["const"], f"fss.{name}")
+            self.assertIn("authentication", schema["required"])
         self.assertGreater(summary["known_active_ids"], 800)
         self.assertGreaterEqual(summary["tombstone_ids"], 14)
 
