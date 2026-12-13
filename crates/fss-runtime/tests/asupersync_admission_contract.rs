@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! Per-mechanism `asupersync = "=0.5.0"` import admission contract & fault proofs:
+//! Per-mechanism Asupersync import admission contract and fault proofs.
 //! - `IMP-AS-CANCEL-001` (`fss-x4a.27.2`): Request -> drain -> finalize cancellation with four-valued outcomes
 //! - `IMP-AS-LAB-001` (`fss-x4a.27.3`): Virtual time, replay, trace normalization, and DPOR-style exploration
 //! - `IMP-AS-REGION-001` (`fss-x4a.27.4`): Region ownership and explicit `Cx` authority
 //!
-//! Each test verifies exact pinned closure identity (`asupersync = "=0.5.0"`,
+//! Each test verifies exact pinned closure identity (version,
 //! `default-features = false`, `Cargo.lock` checksum, license, registry digest),
 //! runs differential reference vs `asupersync` checks, exercises every required fault/boundary
 //! condition, checks taint/secret/leak cleanliness, and emits schema-valid `CAPLOG` JSONL.
@@ -27,8 +27,8 @@ const CARGO_LOCK: &str = include_str!("../../../Cargo.lock");
 const RUNTIME_CARGO_TOML: &str = include_str!("../Cargo.toml");
 const FRANKEN_IMPORTS_JSON: &str = include_str!("../../../architecture/franken_imports.json");
 
-const EXPECTED_VERSION: &str = "0.5.0";
-const EXPECTED_CHECKSUM: &str = "f34b1a19ffd6b74570339a156912436335bb09c594c675c62ea164b19a1f2511";
+const EXPECTED_VERSION: &str = "0.7.0";
+const EXPECTED_CHECKSUM: &str = "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2";
 const EXPECTED_LICENSE: &str = "LicenseRef-MIT-OpenAI-Anthropic-Rider";
 
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
@@ -37,16 +37,84 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
+fn pinned_package(lock: &str) -> bool {
+    // Match one Cargo-generated package record. No other dependency may
+    // supply the checksum or hide a second version of the runtime.
+    let mut packages = lock
+        .split("[[package]]")
+        .filter(|block| block.lines().any(|line| line == "name = \"asupersync\""));
+    let Some(package) = packages.next() else {
+        return false;
+    };
+    let expected = format!(
+        "name = \"asupersync\"\nversion = \"{EXPECTED_VERSION}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{EXPECTED_CHECKSUM}\""
+    );
+    packages.next().is_none() && package.trim().lines().take(4).eq(expected.lines())
+}
+
+fn mechanism_admitted(registry: &str, import_id: &str) -> bool {
+    let Ok(doc) = fss_core::json_input::parse(registry) else {
+        return false;
+    };
+    let Some(root) = doc.object() else {
+        return false;
+    };
+    if root.get("schema").and_then(|v| v.text()) != Some("fss.franken_imports.v3") {
+        return false;
+    }
+    let Some(rows) = root.get("imports").and_then(|v| v.array()) else {
+        return false;
+    };
+    let mut matching = rows
+        .iter()
+        .filter_map(|v| v.object())
+        .filter(|row| row.get("id").and_then(|v| v.text()) == Some(import_id));
+    let Some(row) = matching.next() else {
+        return false;
+    };
+    let field = |name: &str| row.get(name).and_then(|v| v.text());
+    matching.next().is_none()
+        && field("project") == Some("asupersync")
+        && field("gate") == Some("INT-AS-001")
+        && field("status") == Some("production-admitted")
+        && field("owner")
+            == Some(if import_id == "IMP-AS-LAB-001" {
+                "fss-lab"
+            } else {
+                "fss-runtime"
+            })
+}
+
+#[test]
+fn a_different_package_or_admitted_mechanism_cannot_supply_proof() {
+    let moved = CARGO_LOCK.replace(EXPECTED_CHECKSUM, "changed");
+    assert!(!pinned_package(&format!(
+        "{moved}\n[[package]]\nname = \"other\"\nchecksum = \"{EXPECTED_CHECKSUM}\""
+    )));
+    assert!(!pinned_package(&format!(
+        "{CARGO_LOCK}\n[[package]]\nname = \"asupersync\"\nversion = \"0.5.0\""
+    )));
+    let id = "IMP-AS-LAB-001";
+    let drift = FRANKEN_IMPORTS_JSON
+        .replace(id, "IMP-AS-LAB-OTHER")
+        .replace("IMP-AS-AGENT-001", id);
+    assert!(!mechanism_admitted(&drift, id));
+    assert!(!mechanism_admitted(
+        &FRANKEN_IMPORTS_JSON.replace("IMP-AS-CANCEL-001", id),
+        id
+    ));
+}
+
 fn verify_pinned_asupersync_closure(import_id: &str) -> ContentDigest {
+    let pin =
+        format!("asupersync = {{ version = \"={EXPECTED_VERSION}\", default-features = false }}");
     assert!(
-        RUNTIME_CARGO_TOML
-            .contains("asupersync = { version = \"=0.5.0\", default-features = false }"),
-        "fss-runtime must pin exact asupersync =0.5.0 with default-features = false"
+        RUNTIME_CARGO_TOML.lines().any(|line| line == pin),
+        "fss-runtime requires {pin}"
     );
     assert!(
-        CARGO_LOCK.contains("name = \"asupersync\"\nversion = \"0.5.0\"")
-            && CARGO_LOCK.contains(EXPECTED_CHECKSUM),
-        "Cargo.lock must pin exact asupersync 0.5.0 checksum"
+        pinned_package(CARGO_LOCK),
+        "Cargo.lock must pin exactly one approved Asupersync package"
     );
     let forbidden_runtime_pkg = concat!("name = \"tok", "io\"");
     assert!(
@@ -54,8 +122,7 @@ fn verify_pinned_asupersync_closure(import_id: &str) -> ContentDigest {
         "Tokio must be strictly absent from Cargo.lock production closure"
     );
     assert!(
-        FRANKEN_IMPORTS_JSON.contains(import_id)
-            && FRANKEN_IMPORTS_JSON.contains("\"production-admitted\""),
+        mechanism_admitted(FRANKEN_IMPORTS_JSON, import_id),
         "architecture/franken_imports.json must contain admitted row {import_id}"
     );
     ContentDigest::sha256(FRANKEN_IMPORTS_JSON.as_bytes())
@@ -69,10 +136,12 @@ fn make_budget(tokens: u64, bytes: u64, cpu_millis: u64) -> BudgetVector {
     b
 }
 
-fn make_root_spec(op: &str, caps: Vec<&str>) -> RootAuthoritySpec {
-    RootAuthoritySpec {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn make_root_spec(op: &str, caps: Vec<&str>) -> TestResult<RootAuthoritySpec> {
+    Ok(RootAuthoritySpec {
         trace_id: "trace:asupersync-admission".to_owned(),
-        operation_id: OperationId::parse(op).expect("valid op"),
+        operation_id: OperationId::parse(op)?,
         principal: "principal:admission-verifier".to_owned(),
         capabilities: caps.into_iter().map(str::to_owned).collect(),
         deadline: Some(TimestampNs(10_000_000)),
@@ -88,17 +157,16 @@ fn make_root_spec(op: &str, caps: Vec<&str>) -> RootAuthoritySpec {
             network_bytes: 1_000_000,
             storage_operations: 10_000,
             ..BudgetVectorSpec::ZERO
-        })
-        .expect("valid budget"),
+        })?,
         privacy_scope: "privacy:owner-local".to_owned(),
         retention_scope: "retention:approved".to_owned(),
         anchor_universe: ContentDigest::sha256(b"admission:universe:v1"),
         generation: 1,
-    }
+    })
 }
 
 #[test]
-fn imp_as_cancel_001_admission() {
+fn imp_as_cancel_001_admission() -> TestResult {
     let start = Instant::now();
     let reg_digest = verify_pinned_asupersync_closure("IMP-AS-CANCEL-001");
 
@@ -174,7 +242,7 @@ fn imp_as_cancel_001_admission() {
 
     // 2. Differential parity against real AuthorityCx + RegionTree request -> drain -> finalize + leak oracle.
     let (auth, mut tree) = AuthorityCx::root(
-        make_root_spec("op:cancel-admission", vec!["CAP-MEDIA-DECODE-001"]),
+        make_root_spec("op:cancel-admission", vec!["CAP-MEDIA-DECODE-001"])?,
         RegionId::new("region:cancel-root").unwrap(),
         RegionKind::Process,
         make_budget(1_000, 10_000, 10_000),
@@ -216,10 +284,11 @@ fn imp_as_cancel_001_admission() {
             "{{\"import_id\":\"IMP-AS-CANCEL-001\",\"upstream_version\":\"{EXPECTED_VERSION}\",\"upstream_checksum\":\"{EXPECTED_CHECKSUM}\",\"upstream_license\":\"{EXPECTED_LICENSE}\",\"registry_digest\":\"{reg_digest}\",\"owner\":\"fss-runtime\",\"gate\":\"INT-AS-001\",\"four_valued_outcomes\":4,\"non_cooperative_indeterminate\":true,\"leak_count\":0,\"proof_digest\":\"{proof_digest}\"}}"
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn imp_as_lab_001_admission() {
+fn imp_as_lab_001_admission() -> TestResult {
     let start = Instant::now();
     let reg_digest = verify_pinned_asupersync_closure("IMP-AS-LAB-001");
 
@@ -230,6 +299,7 @@ fn imp_as_lab_001_admission() {
     assert_eq!(rt_clock.now().as_nanos() - t0, 12_345_678);
 
     // 2. Multi-seed & multi-worker deterministic replay + canonical trace normalization.
+    let lab_spec = make_root_spec("op:lab-admission", vec!["CAP-MEDIA-DECODE-001"])?;
     let run_schedule =
         |seed: u64, workers: usize| -> (u64, Vec<&'static str>, BTreeSet<&'static str>) {
             let mut cfg = LabConfig::new(seed);
@@ -237,7 +307,7 @@ fn imp_as_lab_001_admission() {
             let mut rt = LabRuntime::new(cfg);
             let root = rt.state.create_root_region(AsupersyncBudget::INFINITE);
             let (auth, tree) = AuthorityCx::root(
-                make_root_spec("op:lab-admission", vec!["CAP-MEDIA-DECODE-001"]),
+                lab_spec.clone(),
                 RegionId::new("region:lab-root").unwrap(),
                 RegionKind::Process,
                 make_budget(1_000, 10_000, 10_000),
@@ -319,17 +389,18 @@ fn imp_as_lab_001_admission() {
             "{{\"import_id\":\"IMP-AS-LAB-001\",\"upstream_version\":\"{EXPECTED_VERSION}\",\"upstream_checksum\":\"{EXPECTED_CHECKSUM}\",\"upstream_license\":\"{EXPECTED_LICENSE}\",\"registry_digest\":\"{reg_digest}\",\"owner\":\"fss-lab\",\"gate\":\"INT-AS-001\",\"replayed_schedules\":{seeds_checked},\"canonical_trace_invariant\":true,\"leak_count\":0,\"proof_digest\":\"{proof_digest}\"}}"
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn imp_as_region_001_admission() {
+fn imp_as_region_001_admission() -> TestResult {
     let start = Instant::now();
     let reg_digest = verify_pinned_asupersync_closure("IMP-AS-REGION-001");
 
     // 1. Root must be ProcessRegion (non-Process root refused fail-closed).
     assert!(matches!(
         AuthorityCx::root(
-            make_root_spec("op:bad-root", vec!["CAP-ADAPTER-NET-001"]),
+            make_root_spec("op:bad-root", vec!["CAP-ADAPTER-NET-001"])?,
             RegionId::new("region:not-process").unwrap(),
             RegionKind::Sensor,
             make_budget(100, 1_000, 1_000),
@@ -344,7 +415,7 @@ fn imp_as_region_001_admission() {
         make_root_spec(
             "op:region-root",
             vec!["CAP-ADAPTER-NET-001", "CAP-MEDIA-DECODE-001"],
-        ),
+        )?,
         RegionId::new("region:process").unwrap(),
         RegionKind::Process,
         make_budget(500, 5_000, 5_000),
@@ -356,7 +427,7 @@ fn imp_as_region_001_admission() {
     let widened_spec = make_root_spec(
         "op:widen-attempt",
         vec!["CAP-ADAPTER-NET-001", "CAP-ACTUATE-PTZ-001"],
-    );
+    )?;
     assert!(matches!(
         root.scope_down(
             &mut tree,
@@ -376,7 +447,7 @@ fn imp_as_region_001_admission() {
             RegionId::new("region:over-budget").unwrap(),
             RegionKind::Property,
             make_budget(999, 1_000, 1_000),
-            make_root_spec("op:over-budget", vec!["CAP-ADAPTER-NET-001"]),
+            make_root_spec("op:over-budget", vec!["CAP-ADAPTER-NET-001"])?,
             TimestampNs(2),
         ),
         Err(AuthorityError::Budget(_))
@@ -389,7 +460,7 @@ fn imp_as_region_001_admission() {
             RegionId::new("region:prop").unwrap(),
             RegionKind::Property,
             make_budget(400, 4_000, 4_000),
-            make_root_spec("op:prop", vec!["CAP-ADAPTER-NET-001"]),
+            make_root_spec("op:prop", vec!["CAP-ADAPTER-NET-001"])?,
             TimestampNs(2),
         )
         .unwrap();
@@ -399,7 +470,7 @@ fn imp_as_region_001_admission() {
             RegionId::new("region:cam1").unwrap(),
             RegionKind::Sensor,
             make_budget(150, 1_500, 1_500),
-            make_root_spec("op:cam1", vec!["CAP-ADAPTER-NET-001"]),
+            make_root_spec("op:cam1", vec!["CAP-ADAPTER-NET-001"])?,
             TimestampNs(3),
         )
         .unwrap();
@@ -409,14 +480,14 @@ fn imp_as_region_001_admission() {
             RegionId::new("region:cam2").unwrap(),
             RegionKind::Sensor,
             make_budget(150, 1_500, 1_500),
-            make_root_spec("op:cam2", vec!["CAP-ADAPTER-NET-001"]),
+            make_root_spec("op:cam2", vec!["CAP-ADAPTER-NET-001"])?,
             TimestampNs(3),
         )
         .unwrap();
 
     // 3. Wrong-tree binding MUST fail closed with ScopeMismatch (no ambient authority!).
     let (_other_root, mut other_tree) = AuthorityCx::root(
-        make_root_spec("op:other-root", vec!["CAP-ADAPTER-NET-001"]),
+        make_root_spec("op:other-root", vec!["CAP-ADAPTER-NET-001"])?,
         RegionId::new("region:other").unwrap(),
         RegionKind::Process,
         make_budget(100, 1_000, 1_000),
@@ -471,4 +542,5 @@ fn imp_as_region_001_admission() {
             "{{\"import_id\":\"IMP-AS-REGION-001\",\"upstream_version\":\"{EXPECTED_VERSION}\",\"upstream_checksum\":\"{EXPECTED_CHECKSUM}\",\"upstream_license\":\"{EXPECTED_LICENSE}\",\"registry_digest\":\"{reg_digest}\",\"owner\":\"fss-runtime\",\"gate\":\"INT-AS-001\",\"widening_refused\":true,\"scope_mismatch_refused\":true,\"sibling_isolation\":true,\"leak_count\":0,\"proof_digest\":\"{proof_digest}\"}}"
         ),
     );
+    Ok(())
 }
