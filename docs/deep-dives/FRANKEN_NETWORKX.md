@@ -250,7 +250,42 @@ The gauntlet includes:
 - dynamic update sequences, deletions, and ABA handle reuse;
 - capability projections designed to leak via degree or absence.
 
-Each algorithm registry row names required families.
+### Replaying FSS-166
+
+On an isolated Linux qualification host with Python 3, Bubblewrap, GNU
+timeout, prlimit and a populated offline Cargo cache, point
+`FSS_NETWORKX_PACKAGE` at the **networkx directory** of an unpacked
+NetworkX 3.6.1 distribution. The lab checks the source digest before import.
+Use a trusted, immutable package directory. The runner does no installation.
+
+```sh
+python3 scripts/e2e/fss_166_networkx.py > graph.jsonl
+python3 scripts/e2e/fss_166_networkx.py --case 'zero_ties|0|ALG-SP-001'
+```
+
+The first command runs 234 comparisons over 20 families and three label
+and weight seeds. The empty graph has no source query. Read the final
+`finish` record and check the process exit before counting any pass.
+A missing record, source drift, failed control, incomplete case set or
+disagreement invalidates the run. Keep the prefix for diagnosis. A single
+case replay checks only that recipe. For an outage, restore the pinned
+package and isolation before retrying. Never substitute production data.
+
+The `fss-166.v1` lab transcript names each public recipe, exact answer,
+anchor, projection, decision and witness digests, measured operations,
+output entries, bounds and working bytes. The oracle gets only the
+filtered simple graph. Rust independently rechecks each result against
+its removal, reachability or Bellman–Ford reference. Both comparisons
+preserve the registered ordering and distinguish unreachable nodes.
+The hidden relay must disappear before expansion, with absence uncertified.
+
+These checks cover unrooted cuts on sensor graphs, SCC condensation on
+evidence graphs and shortest and multi-source paths on object graphs.
+They leave the other registry algorithms unexercised. The lab process is
+limited to 96 KiB of requests, 512 KiB of replies, 384 MiB address space,
+10 CPU seconds and a 15-second timeout per consultation. Results remain
+tainted lab observations. No production format, capability, approved import
+or qualification status changes.
 
 ## 10. CGSE-style canonical graph serialization and self-healing artifacts
 

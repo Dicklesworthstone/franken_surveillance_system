@@ -59,8 +59,10 @@
       "implementedProjections": [
         "SensorCoverageGraph"
       ],
-      "qualification": "not_qualified: INT-FNX-001 FrankenNetworkX differential, snapshot invalidation, capability noninterference and incremental/full lanes do not exist",
+      "qualification": "not_qualified: FSS-166 compares unrooted undirected cuts on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
+        "scripts/e2e/fss_166_networkx.py",
+        "crates/fss-runtime/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/bridges.rs",
         "crates/fss-graph-algorithms/src/reference.rs",
         "crates/fss-graph-algorithms/src/coverage.rs",
@@ -91,8 +93,10 @@
       "policyId": "graph-policy:directed:simple-strict:weights-ignored:tie:smallest-member-identity-in-topological-condensation-order:v1",
       "complexityBoundId": "bound:alg-scc-001:tarjan-linear-plus-heap:v1",
       "projectionBinding": "caller-built canonical WeightedGraph (fss.graph.weighted_projection.v1) named in the witness projectionId; fss-event graph analyze also accepts the retained active-support EvidenceClaimGraph",
-      "qualification": "not_qualified: certified only against the in-tree brute-force oracle (crates/fss-graph-algorithms/src/oracles.rs) on seeded small graphs; the INT-FNX-001 FrankenNetworkX differential, snapshot invalidation, capability noninterference and incremental/full lanes do not exist",
+      "qualification": "not_qualified: FSS-166 compares ordered directed components and condensation on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
+        "scripts/e2e/fss_166_networkx.py",
+        "crates/fss-runtime/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/scc.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",
@@ -183,8 +187,10 @@
       "policyId": "graph-policy:directed-or-undirected:simple-strict:nonnegative-arc-length:numeric:u64-exact:checked:unit-bound:v1:tie:distance-then-hops-then-smallest-parent-arc:v1",
       "complexityBoundId": "bound:alg-sp-001:dijkstra-binary-heap:v1",
       "projectionBinding": "caller-built canonical WeightedGraph (fss.graph.weighted_projection.v1) named in the witness projectionId; no retained-record projection builder yet",
-      "qualification": "not_qualified: certified only against the in-tree brute-force oracle (crates/fss-graph-algorithms/src/oracles.rs) on seeded small graphs; the INT-FNX-001 FrankenNetworkX differential, snapshot invalidation, capability noninterference and incremental/full lanes do not exist",
+      "qualification": "not_qualified: FSS-166 compares directed distances, hops, parents and target paths on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
+        "scripts/e2e/fss_166_networkx.py",
+        "crates/fss-runtime/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/paths.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",
@@ -272,8 +278,10 @@
       "policyId": "graph-policy:directed-or-undirected:simple-strict:nonnegative-arc-length:numeric:u64-exact:checked:unit-bound:v1:tie:distance-then-smallest-source-identity-then-hops:v1",
       "complexityBoundId": "bound:alg-msd-001:dijkstra-binary-heap:v1",
       "projectionBinding": "caller-built canonical WeightedGraph (fss.graph.weighted_projection.v1) named in the witness projectionId; no retained-record projection builder yet",
-      "qualification": "not_qualified: certified only against the in-tree brute-force oracle (crates/fss-graph-algorithms/src/oracles.rs) on seeded small graphs; the INT-FNX-001 FrankenNetworkX differential, snapshot invalidation, capability noninterference and incremental/full lanes do not exist",
+      "qualification": "not_qualified: FSS-166 compares directed nearest sources, distances and hops on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
+        "scripts/e2e/fss_166_networkx.py",
+        "crates/fss-runtime/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/paths.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",

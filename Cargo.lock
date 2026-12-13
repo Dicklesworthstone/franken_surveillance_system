@@ -754,6 +754,7 @@ version = "0.0.1"
 dependencies = [
  "asupersync",
  "fss-core",
+ "fss-graph-algorithms",
 ]
 
 [[package]]
