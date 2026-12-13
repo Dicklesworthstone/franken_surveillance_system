@@ -62,7 +62,7 @@
       "qualification": "not_qualified: FSS-166 compares unrooted undirected cuts on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
         "scripts/e2e/fss_166_networkx.py",
-        "crates/fss-runtime/tests/fss_166_networkx.rs",
+        "crates/fss-graph-algorithms/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/bridges.rs",
         "crates/fss-graph-algorithms/src/reference.rs",
         "crates/fss-graph-algorithms/src/coverage.rs",
@@ -96,7 +96,7 @@
       "qualification": "not_qualified: FSS-166 compares ordered directed components and condensation on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
         "scripts/e2e/fss_166_networkx.py",
-        "crates/fss-runtime/tests/fss_166_networkx.rs",
+        "crates/fss-graph-algorithms/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/scc.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",
@@ -190,7 +190,7 @@
       "qualification": "not_qualified: FSS-166 compares directed distances, hops, parents and target paths on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
         "scripts/e2e/fss_166_networkx.py",
-        "crates/fss-runtime/tests/fss_166_networkx.rs",
+        "crates/fss-graph-algorithms/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/paths.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",
@@ -281,7 +281,7 @@
       "qualification": "not_qualified: FSS-166 compares directed nearest sources, distances and hops on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
         "scripts/e2e/fss_166_networkx.py",
-        "crates/fss-runtime/tests/fss_166_networkx.rs",
+        "crates/fss-graph-algorithms/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/paths.rs",
         "crates/fss-graph-algorithms/src/weighted.rs",
         "crates/fss-graph-algorithms/src/certified.rs",

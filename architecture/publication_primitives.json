@@ -40,7 +40,14 @@
       "invariant": "Provisional searchable state is explicitly marked non-durable",
       "plane": "derived",
       "gate": "GATE-120",
-      "status": "specified"
+      "status": "reference",
+      "reference": {
+        "scope": "FSS-169 exact latest-revision family lookup",
+        "schemas": ["fss.search.family.latest.v1", "fss.search.block.v1", "fss.search.root.v1", "fss.search.query.v1"],
+        "cost": "COST-SEARCH-001",
+        "proof": "scripts/e2e/fss_169_quill.py",
+        "contract": "docs/deep-dives/FRANKENSEARCH.md"
+      }
     },
     {
       "id": "PUB-GRAPH-001",

@@ -633,6 +633,7 @@ name = "fss-graph-algorithms"
 version = "0.0.1"
 dependencies = [
  "fss-core",
+ "fss-runtime",
 ]
 
 [[package]]
@@ -754,7 +755,15 @@ version = "0.0.1"
 dependencies = [
  "asupersync",
  "fss-core",
- "fss-graph-algorithms",
+]
+
+[[package]]
+name = "fss-search"
+version = "0.0.1"
+dependencies = [
+ "fss-core",
+ "fss-ledger",
+ "fss-object",
 ]
 
 [[package]]

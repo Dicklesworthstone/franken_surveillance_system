@@ -12,7 +12,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST = "crates/fss-runtime/tests"
+TEST = "crates/fss-graph-algorithms/tests"
 DRIVER = "scripts/e2e/fss_166_networkx.py"
 ALG = {"ALG-BRIDGE-001": "G_sensor", "ALG-SCC-001": "G_evidence",
        "ALG-SP-001": "G_object", "ALG-MSD-001": "G_object"}
@@ -96,8 +96,8 @@ def main():
     env.pop("FSS_GRAPH_CASE", None)
     if args.case:
         env["FSS_GRAPH_CASE"] = args.case
-    command = ["cargo", "test", "--locked", "--offline", "-p", "fss-runtime", "--features",
-               "lab-oracle", "--test", "fss_166_networkx", "--", "--test-threads=1", "--nocapture"]
+    command = ["cargo", "test", "--locked", "--offline", "-p", "fss-graph-algorithms", "--features",
+               "networkx-lab", "--test", "fss_166_networkx", "--", "--test-threads=1", "--nocapture"]
     seen = set()
     agreements = 0
     tests = False

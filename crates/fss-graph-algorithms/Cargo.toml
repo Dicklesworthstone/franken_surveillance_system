@@ -13,3 +13,13 @@ workspace = true
 
 [dependencies]
 fss-core = { path = "../fss-core" }
+
+[features]
+networkx-lab = []
+
+[dev-dependencies]
+fss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }
+
+[[test]]
+name = "fss_166_networkx"
+required-features = ["networkx-lab"]

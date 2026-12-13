@@ -2702,7 +2702,11 @@
     "crates/fss-reference/tests/qsr_observations_support/mod.rs": "support",
     "crates/fss-reference/tests/twin_localization_query_support/mod.rs": "support",
     "crates/fss-reference/tests/vit_019_clock_witness_e2e.rs": "support",
-    "crates/fss-reference/tests/vit_022_recorder_retrieval.rs": "support"
+    "crates/fss-reference/tests/vit_022_recorder_retrieval.rs": "support",
+    "crates/fss-search/src/block.rs": "cognition",
+    "crates/fss-search/src/lib.rs": "cognition",
+    "crates/fss-search/src/seal.rs": "cognition",
+    "crates/fss-search/tests/quill.rs": "support"
   },
   "types": {
     "AgentCognitiveEnvelopeV2": {

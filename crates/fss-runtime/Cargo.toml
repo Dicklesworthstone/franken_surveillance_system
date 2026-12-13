@@ -18,10 +18,3 @@ fss-core = { path = "../fss-core" }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-fss-graph-algorithms = { path = "../fss-graph-algorithms" }
-
-[[test]]
-name = "fss_166_networkx"
-required-features = ["lab-oracle"]

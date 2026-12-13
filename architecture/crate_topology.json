@@ -388,7 +388,7 @@
     {
      "name": "fss-search",
      "unsafe": "forbid",
-     "status": "planned"
+     "status": "implemented"
     },
     {
      "name": "fss-graph-store",

@@ -2,7 +2,7 @@
 # QL-REFERENCE-001 — Reusable local qualification lane: reference semantics (`fss-x4a.29.17`).
 #
 # Exact scope (`docs/LOCAL_QUALIFICATION_WITH_DSR.md`):
-#   Runs deterministic single-threaded (`RUST_TEST_THREADS=1`) ledger/object/graph/event/model/container
+#   Runs deterministic single-threaded (`RUST_TEST_THREADS=1`) ledger/object/graph/event/model/container/search
 #   oracles and golden traces, plus static schema/registry/DAG constitution proofs.
 #
 # Never contacts external providers or networks (`CARGO_NET_OFFLINE=true`).
@@ -56,6 +56,7 @@ declare -a STEP_IDS=(
   "ref-07-core-contract-oracle"
   "ref-08-model-reference-oracle"
   "ref-09-container-golden-oracle"
+  "ref-10-search-oracle"
 )
 
 declare -a STEP_PILLARS=(
@@ -68,6 +69,7 @@ declare -a STEP_PILLARS=(
   "event_and_model_oracle"
   "event_and_model_oracle"
   "event_and_model_oracle"
+  "search_oracle"
 )
 
 if [[ "$MODE" == "list" ]]; then
@@ -135,6 +137,7 @@ FULL_STEP_IDS = [
     "ref-07-core-contract-oracle",
     "ref-08-model-reference-oracle",
     "ref-09-container-golden-oracle",
+    "ref-10-search-oracle",
 ]
 STATIC_STEP_IDS = FULL_STEP_IDS[:3]
 REQUIRED_FULL_PILLARS = {
@@ -143,6 +146,7 @@ REQUIRED_FULL_PILLARS = {
     "object_oracle",
     "graph_oracle",
     "event_and_model_oracle",
+    "search_oracle",
 }
 
 step_rows = []
@@ -351,6 +355,8 @@ if ((ONLY_STATIC == 0)); then
     env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-container \
       --test avc_mux_contract \
       --test fss_115_fragmented_mp4_cmaf_contract
+  run_step "ref-10-search-oracle" "search_oracle" \
+    env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-search -- --nocapture
 fi
 
 finished_ns="$(python3 -c 'import time; print(time.time_ns())')"

@@ -13,10 +13,11 @@ SCRIPT = REPO / "scripts" / "lanes" / "reference.sh"
 
 
 class TestQlReferenceLane(unittest.TestCase):
-    def test_list_covers_all_five_reference_pillars(self) -> None:
+    def test_list_covers_all_reference_pillars(self) -> None:
         out = subprocess.check_output(["bash", str(SCRIPT), "--list"], text=True)
         lines = [line.split("\t") for line in out.strip().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 9)
+        self.assertEqual(len(lines), 10)
+        self.assertEqual(lines[-1][1:], ["search_oracle", "ref-10-search-oracle"])
         pillars = {parts[1] for parts in lines}
         self.assertEqual(
             pillars,
@@ -26,6 +27,7 @@ class TestQlReferenceLane(unittest.TestCase):
                 "object_oracle",
                 "graph_oracle",
                 "event_and_model_oracle",
+                "search_oracle",
             },
         )
         for parts in lines:

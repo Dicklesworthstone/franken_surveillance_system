@@ -271,7 +271,7 @@ disagreement invalidates the run. Keep the prefix for diagnosis. A single
 case replay checks only that recipe. For an outage, restore the pinned
 package and isolation before retrying. Never substitute production data.
 
-The `fss-166.v1` lab transcript names each public recipe, exact answer,
+The version 1 lab transcript names each public recipe, exact answer,
 anchor, projection, decision and witness digests, measured operations,
 output entries, bounds and working bytes. The oracle gets only the
 filtered simple graph. Rust independently rechecks each result against

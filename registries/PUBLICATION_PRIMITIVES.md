@@ -6,7 +6,7 @@ Machine source: `architecture/publication_primitives.json`. Publication is a sem
 |---|---|---|---|---|
 | `PUB-AUTH-001` | `authority_generation` | `fss-publication` | No reader observes a root whose children are incomplete | `specified` |
 | `PUB-OBJECT-001` | `archive_object_graph` | `fss-custody` | Remote object existence alone is not publication | `specified` |
-| `PUB-SEARCH-001` | `search_generation` | `fss-search` | Provisional searchable state is explicitly marked non-durable | `specified` |
+| `PUB-SEARCH-001` | `search_generation` | `fss-search` | Provisional searchable state is explicitly marked non-durable | `reference` |
 | `PUB-GRAPH-001` | `graph_projection` | `fss-graph-store` | Projection declares consumed authority high-water mark | `specified` |
 | `PUB-MODEL-001` | `model_activation` | `fss-model-registry` | Downloaded or merely loadable model is not active | `specified` |
 | `PUB-CAL-001` | `calibration_activation` | `fss-geometry` | Low residual without held-out/coverage checks is insufficient | `specified` |

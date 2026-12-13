@@ -221,3 +221,61 @@ It chooses what to inspect next. It cannot suppress a mandatory alert, weaken pr
 ## 17. Resulting architectural leap
 
 FSS retrieval becomes a bounded, resumable investigation engine. It can answer quickly, refine when worthwhile, explain every rank change, cite exact evidence, and say honestly when it cannot certify absence—all while the authoritative history remains independent and rebuildable.
+
+## 14. Running the FSS-169 reference
+
+`fss-search` implements the first exact filter for `PUB-SEARCH-001`. Run
+`python3 scripts/e2e/fss_169_quill.py` to compare it with a direct scan of
+the canonical object map. The runner emits reproducible JSONL. The full local
+reference lane also runs the crate tests. This is a first-party reference.
+The sibling import, progressive ranking, BM25, ANN, compaction, field deployment
+and INT-FSEARCH-001 remain unqualified.
+
+1. Resolve an exact object allowlist and a grant for ledger-anchor and revision
+   metadata. Bind them with `Projection::new`. Pass a current revocation and
+   cancellation check in `Access` on **every** call. Use a dedicated local spool
+   whose owner permits this projection and a ledger with a current store pin.
+2. Call `Generation::empty` and then `advance` per complete committed batch.
+   The returned snapshot is searchable immediately. Keep prior readers pinned.
+   Repeating a call from the same snapshot cannot duplicate a revision.
+3. `search` matches one exact case-sensitive UTF-8 family on the latest permitted
+   revision of each object. Effect records are excluded before indexing.
+   Results order by descending interval start then ascending canonical object ID.
+   The answer includes the input commitment, full high-water mark, local visibility,
+   head comparison, truncation, and authorized posting and directory work.
+   An empty answer alone is uncertified. No ranking, payload read or effect follows.
+4. Pass the observed ledger history root to `seal`. Keep the returned root handle
+   independently of the spool. A sealed prefix may lag the head. Only activate the
+   returned generation after the owner accepts the handle. Retire old readers by
+   dropping their snapshots. Retention decisions remain with the spool owner.
+5. Restart with `StagingSpool::open_with_verified_recovery` and `Generation::reopen`.
+   The reference replays the exact prefix and compares every byte with verified
+   children. It never selects the newest directory entry. Advance again for a lost
+   provisional suffix. On cancellation or revocation keep the old pin and reauthorize.
+   Reconcile pending appends with the ledger. Reopen indeterminate writes before retry.
+   Quarantine damaged, forked or incompatible derived data and rebuild from genesis.
+   The ledger remains unchanged.
+
+**Compatibility and cost.** V1 uses the core canonical binary encoder. The
+`fss.search.family.latest.v1` identity binds lineage, epoch, grant digest and
+sorted object IDs. The FSS-107 search pin binds the remaining policy, privacy,
+schema and analyzer generations. A `fss.search.block.v1` contains its prior
+watermark, batch digest, half-open projection-absolute ordinal range, records
+(family, object ID, revision, interval, payload digest), and sorted absolute
+posting column. Empty ranges preserve continuity. Superseded ordinals stay
+allocated. The `fss.search.root.v1` record contains the canonical watermark and
+one SHA-256 child handle per sequence. Concatenation appends handles and shares
+old blocks. Recovery checks all range and posting bytes against the scalar
+projection. There is no in-place migration. Rebuild on format or grant changes.
+
+The reference bounds one grant to 4,096 IDs, one page to 1 MiB and 1,024 visible
+revisions, one delta to 32 batches and one generation to 256 batches or 65,536
+revisions. Seal on `SealRequired`. A hard generation limit needs a narrower input
+or a different qualified implementation. A family is 1–128 bytes. A query admits
+1–65,536 postings and returns at most 256 hits. Over-budget matching fails without
+partial answers. For B blocks, N maximum records per block, P matching postings
+and A authorized objects, lookup costs O(B log(N+1) + P log(A+1) + A log(A+1))
+and O(A) scratch. Ingest sorts one block and copies the bounded latest map and
+block references. Seal rechecks every child and writes only new blocks and the
+root. Restart costs a full prefix replay. These are bounds for the exact stage
+of COST-SEARCH-001. They do not qualify the progressive service or its SLO.
