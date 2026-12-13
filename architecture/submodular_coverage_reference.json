@@ -2,8 +2,9 @@
   "schema": "fss.submodular_coverage_reference_contract.v1",
   "algorithmId": "ALG-SUBMOD-001",
   "requirementId": "FSS-160",
-  "status": "authored_unvalidated_reference_candidate",
-  "centralRegistryStatus": "specified",
+  "status": "implemented",
+  "centralRegistryStatus": "implemented",
+  "authorizedInput": "fss.graph.coverage_record.v1",
   "specialization": "positive-integer weighted coverage over the existing immutable SetCoverProblem support owner",
   "implementationId": "fss-graph-algorithms:alg-submod-001:eager-weighted-coverage:v1",
   "policyId": "submod-policy:positive-integer-utility-and-cost:ratio-then-stable-id:mandatory-excluded:v1",
@@ -23,8 +24,8 @@
   "counterVariables": "n=all actions including excluded; e=all requested targets including unsupported",
   "exactness": "approximate",
   "numericalApproximationBound": null,
-  "noClaims": ["global optimality", "infeasibility from greedy stopping", "probability or physical independence", "calibrated value of information", "current coverage", "effect authority", "native Rust validation", "INT-FNX-001 qualification"],
-  "operatorIntegration": "library API in this increment",
-  "validation": {"nativeTestsAuthored": 12, "nativeExecution": "not_run", "pythonModelOnlyExhaustiveCases": 57344, "pythonModelOnlySeededCases": 10000},
-  "sources": ["crates/fss-graph-algorithms/src/submodular.rs", "crates/fss-graph-algorithms/tests/submodular_contract.rs", "scripts/submodular_coverage_model_check.py"]
+  "noClaims": ["global optimality", "infeasibility from greedy stopping", "probability or physical independence", "calibrated value of information", "current coverage", "effect authority", "INT-FNX-001 qualification"],
+  "operatorIntegration": "Authorized snapshot runner over a committed priced objective. Offline solvers accept explicit inputs.",
+  "validation": {"nativeTestsAuthored": 12, "nativeExecution": "QL-REFERENCE-001 ref-06 and ref-15", "pythonModelOnlyExhaustiveCases": 57344, "pythonModelOnlySeededCases": 10000},
+  "sources": ["crates/fss-graph-algorithms/src/submodular.rs", "crates/fss-graph-algorithms/tests/submodular_contract.rs", "scripts/submodular_coverage_model_check.py", "crates/fss-graph-algorithms/tests/graph_coverage.rs", "scripts/e2e/graph_coverage.py"]
 }

@@ -744,6 +744,27 @@ class TestGraphAlgorithmRegistryConsistency(unittest.TestCase):
             self.assertGreaterEqual(len(proj_findings), 1)
             self.assertTrue(any("NonexistentProjectionGraph" in f.message for f in proj_findings))
 
+    def test_graph_evidence_must_name_existing_repository_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = create_mock_repo(Path(td))
+            target = repo / "architecture/graph_algorithms.json"
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            rows = {row["id"]: row for row in raw["algorithms"]}
+            rows["ALG-SETCOVER-001"]["evidence"] = []
+            rows["ALG-SUBMOD-001"]["evidence"] = [
+                "crates/missing.rs", "crates", str(ROOT / "README.md"),
+                "architecture/../README.md", None,
+            ]
+            target.unlink()
+            target.write_text(json.dumps(raw), encoding="utf-8")
+            valid, findings, _ = validate_consistency(repo)
+            self.assertFalse(valid)
+            self.assertEqual(
+                {f.location for f in findings if f.code == ERR_DANGLING_REFERENCE},
+                {"#/algorithms/ALG-SETCOVER-001/evidence",
+                 *(f"#/algorithms/ALG-SUBMOD-001/evidence/{i}" for i in range(5))},
+            )
+
     def test_tie_policy_must_be_versioned_and_agree_with_the_witness_policy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = create_mock_repo(Path(td))

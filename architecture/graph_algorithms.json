@@ -485,12 +485,18 @@
       "tieBreakPolicyId": "tie:cardinality-then-stable-set-tuple-or-marginal-gain-then-stable-set-id:v1",
       "policyId": "setcover-policy:unit-cost:mandatory-excluded:cardinality-then-stable-set-tuple-or-marginal-gain-then-stable-set-id:v1",
       "complexityBoundId": "bound:alg-setcover-001:2-pow-20-exact-small-or-greedy-quadratic:v1",
-      "projectionBinding": "caller-built SetCoverProblem (fss.graph.set_cover_input.v1) or retained SensorCoverageProjection adapter; exact up to 20 optional eligible sets, explicitly approximate greedy beyond",
-      "qualification": "not_qualified: certified against exhaustive subset enumeration on small instances and fail-closed budget/tamper checks; no INT-FNX-001 differential exists",
+      "projectionBinding": "Authorized H_vis reads require a coverage_projection cognition delta binding the unpriced fss.graph.coverage_record.v1. Both methods verify each selected provider against retained memberships. Exact enumeration supports up to 20 optional eligible sets. A greedy miss alone cannot prove infeasibility.",
+      "qualification": "not_qualified: GRAPH-INV-006 replays retained support against independent membership sets and a greedy counterexample. No physical absence claim or INT-FNX-001 qualification.",
       "evidence": [
+        "architecture/set_cover_reference.json",
+        "crates/fss-graph-algorithms/src/snapshot_view.rs",
+        "crates/fss-graph-algorithms/src/projection_runner.rs",
+        "crates/fss-graph-algorithms/tests/graph_coverage.rs",
+        "scripts/e2e/graph_coverage.py",
         "crates/fss-graph-algorithms/src/set_cover.rs",
         "crates/fss-graph-algorithms/src/resilient_cover.rs",
-        "crates/fss-graph-algorithms/tests/coverage_selection_certification.rs"
+        "crates/fss-graph-algorithms/tests/set_cover_contract.rs",
+        "crates/fss-graph-algorithms/tests/resilient_cover_contract.rs"
       ]
     },
     {
@@ -513,11 +519,16 @@
       "tieBreakPolicyId": "tie:u128-utility-cost-ratio-then-stable-action-identity:v1",
       "policyId": "submod-policy:positive-integer-utility-and-cost:ratio-then-stable-id:mandatory-excluded:v1",
       "complexityBoundId": "bound:alg-submod-001:eager-ratio-evaluations:v1",
-      "projectionBinding": "caller-built SubmodularProblem (fss.graph.budgeted_coverage_input.v1) over SetCoverProblem with positive integer target utilities, action costs, and cost budget",
-      "qualification": "not_qualified: certified against reference eager u128 ratio selection, constraint preservation, and fail-closed budget/tamper checks; no INT-FNX-001 differential exists",
+      "projectionBinding": "Authorized H_vis reads require a coverage_projection cognition delta binding fss.graph.coverage_record.v1 including positive integer target utilities, action costs and the cost ceiling. Check providers against retained memberships and preserve every uncovered zone.",
+      "qualification": "not_qualified: GRAPH-INV-006 replays committed unit-price cases alongside the eager u128 ratio reference and constraint tests. No physical absence claim or INT-FNX-001 qualification.",
       "evidence": [
+        "crates/fss-graph-algorithms/src/snapshot_view.rs",
+        "crates/fss-graph-algorithms/src/projection_runner.rs",
+        "crates/fss-graph-algorithms/tests/graph_coverage.rs",
+        "scripts/e2e/graph_coverage.py",
         "crates/fss-graph-algorithms/src/submodular.rs",
-        "crates/fss-graph-algorithms/tests/coverage_selection_certification.rs"
+        "architecture/submodular_coverage_reference.json",
+        "crates/fss-graph-algorithms/tests/submodular_contract.rs"
       ]
     },
     {

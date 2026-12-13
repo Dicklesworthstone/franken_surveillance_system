@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use fss_core::{
-    CanonicalEncoder, ContentDigest, ContractError, GraphAlgorithmWitness,
+    CanonicalEncoder, ContentDigest, ContractBasis, ContractError, GraphAlgorithmWitness,
     GraphAlgorithmWitnessParams, LedgerAnchor,
 };
 
+use crate::submodular::SubmodularProblem;
 use crate::{CoverageObservation, GraphError, SensorCoverageProjection};
 
 /// Registered algorithm identity.
@@ -194,6 +195,102 @@ fn encode_ids<'a>(
     encoder.u64(values.len() as u64);
     for value in values {
         encoder.text(value);
+    }
+}
+
+/// Retained evidence selection. Only positive witness counts supply support.
+/// Historical support never establishes current visibility or physical absence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetainedCoverage {
+    projection: SensorCoverageProjection,
+    objective: Objective,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Objective {
+    Unit(SetCoverProblem),
+    Weighted(SubmodularProblem),
+}
+
+impl RetainedCoverage {
+    /// Rebuild and check even zero-count and excluded facts before retaining the objective.
+    pub fn new(
+        projection: SensorCoverageProjection,
+        zones: &[String],
+        mandatory: &[String],
+        excluded: &[String],
+        maximum_sets: usize,
+    ) -> Result<Self, CoverError> {
+        if zones.is_empty() {
+            return Err(CoverError::InvalidConstraints("coverage requires a target"));
+        }
+        let support =
+            SetCoverProblem::from_coverage(&projection, zones, mandatory, excluded, maximum_sets)?;
+        Ok(Self {
+            projection,
+            objective: Objective::Unit(support),
+        })
+    }
+
+    /// Bind a cost-constrained objective over exactly the same support and exclusions.
+    pub fn with_costs(
+        mut self,
+        utilities: &BTreeMap<String, u64>,
+        costs: &BTreeMap<String, u64>,
+        cost_budget: u64,
+    ) -> Result<Self, CoverError> {
+        let Objective::Unit(support) = self.objective else {
+            return Err(CoverError::InvalidConstraints("costs already supplied"));
+        };
+        self.objective = Objective::Weighted(SubmodularProblem::new(
+            support,
+            utilities,
+            costs,
+            cost_budget,
+        )?);
+        Ok(self)
+    }
+
+    pub(crate) fn projection(&self) -> &SensorCoverageProjection {
+        &self.projection
+    }
+    pub(crate) fn support(&self) -> &SetCoverProblem {
+        match &self.objective {
+            Objective::Unit(problem) => problem,
+            Objective::Weighted(problem) => problem.support(),
+        }
+    }
+    pub(crate) fn weighted(&self) -> Option<&SubmodularProblem> {
+        match &self.objective {
+            Objective::Unit(_) => None,
+            Objective::Weighted(problem) => Some(problem),
+        }
+    }
+
+    /// Payload of a coverage_projection cognition delta. A topology digest
+    /// alone would lose explicit zeroes and changes in positive counts.
+    pub fn record_digest(&self, basis: &ContractBasis) -> Result<ContentDigest, GraphError> {
+        basis.validate().map_err(|_| {
+            GraphError::PreconditionFailed("invalid coverage contract basis".into())
+        })?;
+        let mut enc = CanonicalEncoder::new();
+        enc.text("fss.graph.coverage_record.v1");
+        enc.digest(basis.basis_digest());
+        enc.digest(self.projection.graph.digest());
+        enc.u64(self.projection.witnesses.len() as u64);
+        for ((sensor, zone), count) in &self.projection.witnesses {
+            enc.text(sensor);
+            enc.text(zone);
+            enc.u64(*count);
+        }
+        enc.digest(self.support().digest());
+        enc.bool(self.weighted().is_some());
+        if let Some(objective) = self.weighted() {
+            enc.digest(objective.digest());
+        }
+        Ok(ContentDigest::sha256(
+            &enc.finish_checked().map_err(|_| GraphError::TooLarge)?,
+        ))
     }
 }
 
@@ -374,6 +471,40 @@ impl SetCoverProblem {
         self.maximum_sets
     }
 
+    // Verify the proposed disposition against the original memberships, independently
+    // of the search masks. Unchosen sets can explain an uncovered but attainable target.
+    pub(crate) fn verify_element(
+        &self,
+        element: &str,
+        covered: bool,
+        available: bool,
+        selected: impl Fn(usize) -> bool,
+        mut charge: impl FnMut() -> Result<(), CoverError>,
+    ) -> Result<Option<CoveredElement>, CoverError> {
+        let mut provider = None;
+        let mut eligible = false;
+        for (index, set) in self.sets.iter().enumerate() {
+            charge()?;
+            if !self.excluded.contains(&set.id) && set.elements.contains(element) {
+                eligible = true;
+                if selected(index) {
+                    provider = Some(CoveredElement {
+                        element: element.to_owned(),
+                        set_id: set.id.clone(),
+                    });
+                    break;
+                }
+            }
+        }
+        if eligible != available || provider.is_some() != covered {
+            return Err(GraphError::Inconsistent(
+                "selection disagrees with positive support".into(),
+            )
+            .into());
+        }
+        Ok(provider)
+    }
+
     /// Solve without a cancellation source. Uses the same bounded implementation.
     pub fn solve(
         &self,
@@ -501,17 +632,14 @@ impl SetCoverProblem {
             if missing_possible & flag != 0 {
                 uncoverable.push(element.clone());
             }
-            if covered & flag != 0 {
-                for &index in &selected {
-                    meter.charge(Work::Check, 1)?;
-                    if self.masks[index] & flag != 0 {
-                        certificate.push(CoveredElement {
-                            element: element.clone(),
-                            set_id: self.sets[index].id.clone(),
-                        });
-                        break;
-                    }
-                }
+            if let Some(row) = self.verify_element(
+                element,
+                covered & flag != 0,
+                available & flag != 0,
+                |index| selected.binary_search(&index).is_ok(),
+                || meter.charge(Work::Check, 1),
+            )? {
+                certificate.push(row);
             }
         }
         check_bound(

@@ -44,13 +44,13 @@ use crate::projection::{
     AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope, ProjectionGeneration,
 };
 use crate::scc::{SccOutput, strongly_connected_components};
-use crate::set_cover::{CoverAnalysis, CoverBudget, CoverError, CoverMethod, SetCoverProblem};
+use crate::set_cover::{CoverAnalysis, CoverBudget, CoverError, CoverMethod};
 use crate::snapshot_view::{
     CommittedGraphRead, GraphSnapshotCatalog, GraphSnapshotView, SnapshotGuidance,
     SnapshotInvalidationReason, SnapshotViewError, TemporalRead,
 };
 use crate::steiner::{SteinerTreeOutput, steiner_tree_approximation};
-use crate::submodular::{SubmodularAnalysis, SubmodularProblem};
+use crate::submodular::SubmodularAnalysis;
 use crate::temporal::{TemporalOutput, temporal_reachability_with_cancel};
 use crate::topo::{TopoOutput, topological_schedule};
 
@@ -168,6 +168,22 @@ pub struct AuthorizedRunReceipt<T> {
 impl<O> AuthorizedRunReceipt<CertifiedRun<O>> {
     /// Use the executed snapshot identity and ledger anchor for the algorithm witness.
     /// The projection digest covers history, plane, authority and privacy.
+    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.result
+            .witness(&self.projection_id(), self.anchor.clone())
+    }
+}
+
+impl AuthorizedRunReceipt<CoverAnalysis> {
+    /// Bind the solver witness to the exact historical support revision.
+    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.result
+            .witness(&self.projection_id(), self.anchor.clone())
+    }
+}
+
+impl AuthorizedRunReceipt<SubmodularAnalysis> {
+    /// Bind the weighted solver witness to the executed publication.
     pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
         self.result
             .witness(&self.projection_id(), self.anchor.clone())
@@ -339,21 +355,6 @@ fn require_visible_id(
                 "entity outside the authorized graph scope".to_owned(),
             ),
         ));
-    }
-    Ok(())
-}
-
-fn reject_redacted_set_cover(
-    view: &GraphSnapshotView,
-    problem: &SetCoverProblem,
-    authority: &ProjectionAuthorityScope,
-) -> Result<(), AuthorizedRunError> {
-    for element in problem.elements() {
-        require_visible_id(view, element, authority)?;
-    }
-    for set in problem.sets() {
-        // Excluded sets still affect the certified problem digest and work.
-        require_visible_id(view, set.id(), authority)?;
     }
     Ok(())
 }
@@ -781,14 +782,15 @@ pub fn run_set_cover_on_snapshot(
     view: &GraphSnapshotView,
     catalog: &GraphSnapshotCatalog,
     authority: &ProjectionAuthorityScope,
-    problem: &SetCoverProblem,
+    read: CommittedGraphRead<'_>,
     method: CoverMethod,
     budget: CoverBudget,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CoverAnalysis>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_set_cover(view, problem, authority)?;
+    let problem = view.coverage(read, false).map_err(record_error)?.support();
     let analysis = problem.solve_cancellable(method, budget, &|| is_cancelled())?;
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, analysis))
 }
 
@@ -797,13 +799,20 @@ pub fn run_submodular_on_snapshot(
     view: &GraphSnapshotView,
     catalog: &GraphSnapshotCatalog,
     authority: &ProjectionAuthorityScope,
-    problem: &SubmodularProblem,
+    read: CommittedGraphRead<'_>,
     budget: CoverBudget,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<SubmodularAnalysis>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_set_cover(view, problem.support(), authority)?;
+    let problem = view
+        .coverage(read, true)
+        .map_err(record_error)?
+        .weighted()
+        .ok_or_else(|| {
+            GraphError::PreconditionFailed("a weighted coverage objective is required".into())
+        })?;
     let analysis = problem.solve_cancellable(budget, &|| is_cancelled())?;
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, analysis))
 }
 

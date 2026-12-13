@@ -2,9 +2,10 @@
   "schema": "fss.set_cover_reference_contract.v1",
   "algorithmId": "ALG-SETCOVER-001",
   "requirementId": "FSS-160",
-  "status": "authored_unvalidated_reference_candidate",
-  "centralRegistryStatus": "specified",
-  "qualification": "not_claimed; Rust compilation, tests, and INT-FNX-001 qualification have not been executed for this candidate",
+  "status": "implemented",
+  "centralRegistryStatus": "implemented",
+  "qualification": "not_qualified: use QL-REFERENCE-001 steps ref-06 and ref-15 for local verification. INT-FNX-001 remains open.",
+  "authorizedInput": "fss.graph.coverage_record.v1",
   "costModel": "one unit per selected set; no monetary, confidence, risk, or utility interpretation",
   "inputDomain": "fss.graph.set_cover_input.v1",
   "outputDomain": "fss.graph.set_cover_output.v1",
@@ -48,6 +49,8 @@
   "effectAuthority": "none",
   "sources": [
     "crates/fss-graph-algorithms/src/set_cover.rs",
-    "crates/fss-graph-algorithms/tests/set_cover_contract.rs"
+    "crates/fss-graph-algorithms/tests/set_cover_contract.rs",
+    "crates/fss-graph-algorithms/tests/graph_coverage.rs",
+    "scripts/e2e/graph_coverage.py"
   ]
 }

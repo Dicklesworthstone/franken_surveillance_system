@@ -482,5 +482,7 @@ fn subset_manifest_pins_the_public_generation_and_domains() {
             "unregistered subset identity {identity}"
         );
     }
-    assert!(manifest.contains("authored_unvalidated_reference_candidate"));
+    assert!(manifest.contains("fss.graph.coverage_record.v1"));
+    assert!(manifest.contains("not_qualified"));
+    assert!(manifest.contains("INT-FNX-001"));
 }

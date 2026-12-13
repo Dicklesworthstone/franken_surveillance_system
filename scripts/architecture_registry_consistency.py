@@ -456,6 +456,22 @@ def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], d
     )
 
     for aid, item in alg_arch_map.items():
+        # An implementation claim needs resolvable references. Qualification
+        # still requires replaying the actual tests against the same sources.
+        if item.get("status") == "implemented":
+            evidence = item.get("evidence")
+            if not isinstance(evidence, list) or not evidence:
+                emit(ERR_DANGLING_REFERENCE, "architecture/graph_algorithms.json",
+                     f"#/algorithms/{aid}/evidence", "implemented algorithm has no evidence")
+            else:
+                for index, name in enumerate(evidence):
+                    if (not isinstance(name, str) or not name or "\0" in name
+                            or Path(name).is_absolute() or ".." in Path(name).parts
+                            or not (repo_root / name).is_file()):
+                        emit(ERR_DANGLING_REFERENCE, "architecture/graph_algorithms.json",
+                             f"#/algorithms/{aid}/evidence/{index}",
+                             f"algorithm '{aid}' evidence must name an existing repository file")
+
         # Registered projection validation on JSON row
         raw_projections = item.get("projection")
         if not isinstance(raw_projections, list) or len(raw_projections) == 0:

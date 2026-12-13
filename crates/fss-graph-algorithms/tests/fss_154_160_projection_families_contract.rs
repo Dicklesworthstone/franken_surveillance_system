@@ -51,15 +51,15 @@ use fss_graph_algorithms::projection_runner::{
     run_topological_schedule_on_snapshot,
 };
 use fss_graph_algorithms::scc;
-use fss_graph_algorithms::set_cover::{CoverBudget, CoverMethod, CoverSet, SetCoverProblem};
+use fss_graph_algorithms::set_cover::{CoverBudget, CoverMethod, RetainedCoverage};
 use fss_graph_algorithms::snapshot_view::{
     CommittedGraphRead, GraphSnapshotCatalog, SnapshotGuidance, TemporalRead,
 };
 use fss_graph_algorithms::steiner;
-use fss_graph_algorithms::submodular::SubmodularProblem;
 use fss_graph_algorithms::temporal::{self, TemporalNetworkBuilder, Transit};
 use fss_graph_algorithms::topo;
 use fss_graph_algorithms::weighted::Orientation;
+use fss_graph_algorithms::{CoverageObservation, SensorCoverageProjection};
 
 fn anchor_at(seq: u64) -> LedgerAnchor {
     let mut a = LedgerAnchor::genesis("site-alpha");
@@ -818,27 +818,82 @@ fn fss_160_set_cover_submodular_steiner_and_interdiction() -> TestResult {
     catalog.publish(proj, &auth, false)?;
     let view = catalog.acquire_view(GraphUniverse::GPhys, &auth, false)?;
 
-    // 1. Set cover with mandatory & privacy-excluded cameras!
-    let sets = vec![
-        CoverSet::new("cam-a", &["z1".to_owned(), "z2".to_owned()])?,
-        CoverSet::new("cam-b", &["z2".to_owned(), "z3".to_owned()])?,
-        CoverSet::new(
-            "cam-private",
-            &["z1".to_owned(), "z2".to_owned(), "z3".to_owned()],
-        )?,
-    ];
-    let sc_prob = SetCoverProblem::new(
+    // Historical coverage belongs to a distinct retained projection.
+    let lab = schedule::Journal::new("family-cover")?;
+    let mut ledger = lab.open()?;
+    let basis = reference_contract_basis();
+    let vis = ProjectionAuthorityScope::active_for(GraphUniverse::HVis, 7, 1);
+    let facts = [
+        ("cam-a", "z1"),
+        ("cam-a", "z2"),
+        ("cam-b", "z2"),
+        ("cam-b", "z3"),
+        ("cam-private", "z1"),
+        ("cam-private", "z2"),
+        ("cam-private", "z3"),
+    ]
+    .map(|(s, z)| CoverageObservation {
+        sensor_id: s.into(),
+        zone_scope: z.into(),
+        witnesses: 1,
+    });
+    let sc_prob = RetainedCoverage::new(
+        SensorCoverageProjection::build("site:graph-time", &facts)?,
         &["z1".to_owned(), "z2".to_owned(), "z3".to_owned()],
-        &sets,
         &[],
         &["cam-private".to_owned()],
         2,
     )?;
+    let batch = schedule::commit_revision(
+        &mut ledger,
+        sc_prob.record_digest(&basis)?,
+        "unit",
+        "object:coverage",
+        "coverage_projection",
+    )?;
+    let head = ledger.authoritative_ledger()?;
+    let read = CommittedGraphRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(15),
+    };
+    assert!(
+        run_set_cover_on_snapshot(
+            &view,
+            &catalog,
+            &auth,
+            read,
+            CoverMethod::Greedy,
+            CoverBudget::default(),
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        run_submodular_on_snapshot(
+            &view,
+            &catalog,
+            &auth,
+            read,
+            CoverBudget::default(),
+            &|| false
+        )
+        .is_err()
+    );
+    catalog.publish_coverage(
+        read,
+        &batch,
+        &batch.deltas[0].object_id,
+        sc_prob.clone(),
+        &vis,
+        &|| false,
+    )?;
+    let unit = catalog.acquire_view(GraphUniverse::HVis, &vis, false)?;
     let sc = run_set_cover_on_snapshot(
-        &view,
+        &unit,
         &catalog,
-        &auth,
-        &sc_prob,
+        &vis,
+        read,
         CoverMethod::ExactSmall,
         CoverBudget::default(),
         &|| false,
@@ -846,10 +901,11 @@ fn fss_160_set_cover_submodular_steiner_and_interdiction() -> TestResult {
     assert!(sc.result.uncovered().is_empty());
     assert!(!sc.result.selected().contains(&"cam-private".to_owned()));
     assert!(!sc.grants_effect_authority);
+    assert!(!sc.absence_boundary.certifies_absence());
+    assert_eq!(sc.result.certificate().len(), 3);
 
     // 2. Submodular active-perception selection under cost ceiling!
-    let sub_prob = SubmodularProblem::new(
-        sc_prob,
+    let sub_prob = sc_prob.with_costs(
         &BTreeMap::from([
             ("z1".to_owned(), 10_u64),
             ("z2".to_owned(), 8),
@@ -862,15 +918,38 @@ fn fss_160_set_cover_submodular_steiner_and_interdiction() -> TestResult {
         ]),
         4,
     )?;
+    let batch = schedule::commit_revision(
+        &mut ledger,
+        sub_prob.record_digest(&basis)?,
+        "weighted",
+        "object:coverage",
+        "coverage_projection",
+    )?;
+    let head = ledger.authoritative_ledger()?;
+    let read = CommittedGraphRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(15),
+    };
+    catalog.publish_coverage(
+        read,
+        &batch,
+        &batch.deltas[0].object_id,
+        sub_prob,
+        &vis,
+        &|| false,
+    )?;
+    let weighted = catalog.acquire_view(GraphUniverse::HVis, &vis, false)?;
     let sub = run_submodular_on_snapshot(
-        &view,
+        &weighted,
         &catalog,
-        &auth,
-        &sub_prob,
+        &vis,
+        read,
         CoverBudget::default(),
         &|| false,
     )?;
     assert_eq!(sub.result.selected(), &["cam-a".to_owned()]);
+    assert_eq!(sub.result.uncovered(), &["z3"]);
 
     // 3. Steiner tree over G_phys terminals!
     let st_b = steiner::bound(4, 4, 2);
@@ -1066,46 +1145,53 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
     ));
 
     // 3. Redacted entity in set-cover, submodular, interdiction, temporal, and dynconn side inputs refused!
-    let sc_red = SetCoverProblem::new(
+    let sc_red = RetainedCoverage::new(
+        SensorCoverageProjection::build(
+            "site:graph-time",
+            &[CoverageObservation {
+                sensor_id: "cam-a".into(),
+                zone_scope: "secret-zone".into(),
+                witnesses: 1,
+            }],
+        )?,
         &["secret-zone".to_owned()],
-        &[CoverSet::new("cam-a", &["secret-zone".to_owned()])?],
         &[],
         &[],
         1,
     )?;
-    assert!(matches!(
-        run_set_cover_on_snapshot(
-            &view_phys,
-            &catalog,
-            &auth_phys,
-            &sc_red,
-            CoverMethod::ExactSmall,
-            CoverBudget::default(),
-            &|| false,
-        ),
-        Err(AuthorizedRunError::Snapshot(
-            fss_graph_algorithms::snapshot_view::SnapshotViewError::AuthorityMismatch(_)
-        ))
-    ));
-    let sub_red = SubmodularProblem::new(
-        sc_red,
+    let sub_red = sc_red.clone().with_costs(
         &BTreeMap::from([("secret-zone".to_owned(), 5_u64)]),
         &BTreeMap::from([("cam-a".to_owned(), 2_u64)]),
         5,
     )?;
-    assert!(matches!(
-        run_submodular_on_snapshot(
-            &view_phys,
-            &catalog,
-            &auth_phys,
-            &sub_red,
-            CoverBudget::default(),
-            &|| false,
-        ),
-        Err(AuthorizedRunError::Snapshot(
-            fss_graph_algorithms::snapshot_view::SnapshotViewError::AuthorityMismatch(_)
-        ))
-    ));
+    let mut vis = ProjectionAuthorityScope::active_for(GraphUniverse::HVis, 7, 1);
+    vis.redacted_node_ids.insert("secret-zone".into());
+    for (name, problem) in [("unit-red", sc_red), ("weighted-red", sub_red)] {
+        let batch = schedule::commit_revision(
+            &mut ledger,
+            problem.record_digest(&basis)?,
+            name,
+            "object:coverage",
+            "coverage_projection",
+        )?;
+        let head = ledger.authoritative_ledger()?;
+        let read = CommittedGraphRead {
+            head: &head,
+            basis: &basis,
+            at: TimestampNs(15),
+        };
+        assert!(matches!(
+            catalog.publish_coverage(
+                read,
+                &batch,
+                &batch.deltas[0].object_id,
+                problem,
+                &vis,
+                &|| false
+            ),
+            Err(fss_graph_algorithms::snapshot_view::SnapshotViewError::AuthorityMismatch(_))
+        ));
+    }
     let iq_red = InterdictionQuery {
         observers: BTreeMap::from([(
             "secret-zone".to_owned(),

@@ -46,10 +46,10 @@ pub const H_VIS_WIRE_MAGIC: [u8; 8] = *b"FSSHVS01";
 pub const H_VIS_ALGORITHM_ID: &str = "ALG-PROJ-VISIBILITY-001";
 /// Implementation generation recorded in `H_vis` witnesses.
 pub const H_VIS_IMPLEMENTATION_ID: &str =
-    "fss-graph-algorithms:proj-visibility-001:h-vis-oracle:v2";
+    "fss-graph-algorithms:proj-visibility-001:h-vis-oracle:v3";
 /// Policy identity recorded in `H_vis` witnesses.
 pub const H_VIS_POLICY_ID: &str =
-    "graph-policy:h-vis:12d-factor-hypergraph:fail-closed-unknown-coverage:v2";
+    "graph-policy:h-vis:12d-factor-hypergraph:positive-lower-bound:lossy-candidates-only:v3";
 
 /// Operational sensor health posture for a visibility factor.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -270,6 +270,20 @@ pub struct VisibilityFactor {
 }
 
 impl VisibilityFactor {
+    // A factor embeds the original camera, cell and shared domain IDs.
+    // Filter before validation or expansion, including for delta updates.
+    fn visible_to(&self, scope: &ProjectionAuthorityScope) -> bool {
+        let hidden = &scope.redacted_node_ids;
+        let denied =
+            |kind: &str, id: &str| hidden.contains(id) || hidden.contains(&format!("{kind}/{id}"));
+        scope.allowed_planes.contains(&self.plane)
+            && scope.allowed_planes.contains(&Plane::Cognition)
+            && !denied("camera", &self.camera_id)
+            && !denied("cell", &self.target_cell_id)
+            && !denied("factor", &self.factor_id)
+            && !self.failure_domains.iter().any(|d| denied("domain", d))
+    }
+
     /// Validates all 12 conditioning dimensions and bounds fail-closed.
     pub fn validate(&self) -> Result<(), TypedUniverseError> {
         validate_clean_label(&self.factor_id, "factor_id")?;
@@ -468,6 +482,9 @@ impl VisibilityFactor {
         if self.detector_degraded {
             defects.push("detector_profile_degraded");
         }
+        if self.detection_probability_bps <= self.uncertainty_bps {
+            defects.push("no_positive_detection_lower_bound");
+        }
         defects
     }
 }
@@ -498,7 +515,7 @@ pub struct CameraCellBipartiteEdge {
     pub max_uncertainty_bps: u16,
     /// Always `true`: marks this bipartite view as a lossy projection of native `H_vis`.
     pub is_lossy_bipartite_projection: bool,
-    /// True ONLY when every underlying factor is clear, current, and unredacted.
+    /// Always false. Lossy camera-cell candidates cannot authorize a negative.
     pub certifies_absence: bool,
 }
 
@@ -507,7 +524,8 @@ pub struct CameraCellBipartiteEdge {
 pub struct CameraCellBipartiteView {
     /// Digest of the parent `H_vis` hypergraph.
     pub parent_h_vis_digest: ContentDigest,
-    /// Preserved absence boundary from `H_vis`.
+    /// Redactions and gaps survive projection. Even a complete parent becomes
+    /// uncertified when class and environment are collapsed.
     pub absence_boundary: AbsenceBoundary,
     /// Sorted canonical bipartite edges.
     pub edges: Vec<CameraCellBipartiteEdge>,
@@ -610,6 +628,9 @@ impl VisibilityHypergraph {
         for factor in factors {
             if is_cancelled() {
                 return Err(TypedUniverseError::Cancelled);
+            }
+            if !factor.visible_to(authority) {
+                continue;
             }
             factor.validate()?;
             if raw_factors.contains_key(&factor.factor_id) {
@@ -743,8 +764,11 @@ impl VisibilityHypergraph {
         authority: &ProjectionAuthorityScope,
         deltas: &[VisibilityDelta],
         requested_absence: AbsenceBoundary,
-        is_cancelled: impl FnMut() -> bool,
+        mut is_cancelled: impl FnMut() -> bool,
     ) -> Result<Self, TypedUniverseError> {
+        if is_cancelled() {
+            return Err(TypedUniverseError::Cancelled);
+        }
         if expected_policy_generation != self.policy_generation {
             return Err(TypedUniverseError::MixedAnchorOrGeneration(format!(
                 "policy generation mismatch: expected {}, active {}",
@@ -759,12 +783,40 @@ impl VisibilityHypergraph {
                     .to_owned(),
             ));
         }
+        // Deltas know only the retained factors. Neither a wider scope nor
+        // an intermediate gap can recover facts omitted by an earlier read.
+        let requested_absence = match self.projection.absence_boundary() {
+            AbsenceBoundary::ScopeLimited { coverage_uncertain } => {
+                if requested_absence.certifies_absence() {
+                    return Err(TypedUniverseError::MixedAnchorOrGeneration(
+                        "complete visibility requires an unfiltered rebuild".into(),
+                    ));
+                }
+                AbsenceBoundary::ScopeLimited {
+                    coverage_uncertain: *coverage_uncertain
+                        || !matches!(
+                            requested_absence,
+                            AbsenceBoundary::ScopeLimited {
+                                coverage_uncertain: false
+                            }
+                        ),
+                }
+            }
+            _ => requested_absence,
+        };
         let mut next = self.visible_factors.clone();
         for delta in deltas {
+            if is_cancelled() {
+                return Err(TypedUniverseError::Cancelled);
+            }
             match delta {
                 VisibilityDelta::UpsertFactor(factor) => {
-                    factor.validate()?;
-                    next.insert(factor.factor_id.clone(), (**factor).clone());
+                    if factor.visible_to(authority) {
+                        factor.validate()?;
+                        next.insert(factor.factor_id.clone(), (**factor).clone());
+                    } else {
+                        next.remove(&factor.factor_id);
+                    }
                 }
                 VisibilityDelta::RemoveFactor(fid) => {
                     next.remove(fid);
@@ -834,6 +886,9 @@ impl VisibilityHypergraph {
 
         let mut edges = Vec::with_capacity(grouped.len());
         let mut path_enc = CanonicalEncoder::new();
+        path_enc.i128(now_ns.0);
+        path_enc.bool(expected_calibration_gen.is_some());
+        path_enc.u64(expected_calibration_gen.map_or(0, |g| g.0));
         for ((camera_id, target_cell_id), factors) in grouped {
             budget.charge(factors.len() as u64, &mut is_cancelled)?;
             let mut source_factor_ids = Vec::with_capacity(factors.len());
@@ -857,6 +912,7 @@ impl VisibilityHypergraph {
             path_enc.text(&camera_id);
             path_enc.text(&target_cell_id);
             path_enc.digest(conditioning_digest);
+            path_enc.bool(all_clear);
             edges.push(CameraCellBipartiteEdge {
                 camera_id,
                 target_cell_id,
@@ -865,7 +921,7 @@ impl VisibilityHypergraph {
                 min_detection_probability_bps: if min_prob == u16::MAX { 0 } else { min_prob },
                 max_uncertainty_bps: max_unc,
                 is_lossy_bipartite_projection: true,
-                certifies_absence: all_clear,
+                certifies_absence: false,
             });
         }
 
@@ -895,9 +951,19 @@ impl VisibilityHypergraph {
             decision_path_digest,
             output_digest,
         )?;
+        budget.charge(0, &mut is_cancelled)?;
         Ok(CameraCellBipartiteView {
             parent_h_vis_digest: self.universe_digest,
-            absence_boundary: self.projection.absence_boundary().clone(),
+            absence_boundary: match self.projection.absence_boundary() {
+                AbsenceBoundary::CertifiedComplete { .. } => {
+                    AbsenceBoundary::UncertifiedOrRedacted {
+                        redacted_node_count: 0,
+                        suppressed_edge_count: 0,
+                        reason: "partial_projection".into(),
+                    }
+                }
+                other => other.clone(),
+            },
             edges,
             witness,
         })
@@ -921,6 +987,7 @@ impl VisibilityHypergraph {
         validate_clean_label(target_class, "target_class")?;
         let mut budget = OpBudget::new(max_operations)?;
 
+        budget.charge(0, &mut is_cancelled)?;
         let mut reasons: BTreeSet<String> = BTreeSet::new();
         let mut inspected_factors = Vec::new();
         let mut certifying_factors = Vec::new();
@@ -933,6 +1000,11 @@ impl VisibilityHypergraph {
         }
 
         let mut path_enc = CanonicalEncoder::new();
+        path_enc.text(target_cell_id);
+        path_enc.text(target_class);
+        path_enc.i128(now_ns.0);
+        path_enc.bool(expected_calibration_gen.is_some());
+        path_enc.u64(expected_calibration_gen.map_or(0, |g| g.0));
         for factor in self.visible_factors.values() {
             budget.charge(1, &mut is_cancelled)?;
             if factor.target_cell_id != target_cell_id || factor.target_class != target_class {
@@ -941,6 +1013,7 @@ impl VisibilityHypergraph {
             inspected_factors.push(factor.factor_id.clone());
             path_enc.text(&factor.factor_id);
             let defects = factor.coverage_defects(now_ns, expected_calibration_gen);
+            path_enc.bool(defects.is_empty());
             if defects.is_empty() && self.projection.absence_boundary().certifies_absence() {
                 certifying_factors.push(factor.factor_id.clone());
                 best_prob = best_prob.max(factor.detection_probability_bps);
@@ -974,6 +1047,8 @@ impl VisibilityHypergraph {
 
         let decision_path_digest = hash_domain_tag(H_VIS_DIGEST_DOMAIN, 8, &path_enc.finish());
         let mut out_enc = CanonicalEncoder::new();
+        out_enc.digest(self.universe_digest);
+        out_enc.digest(decision_path_digest);
         out_enc.text(target_cell_id);
         out_enc.text(target_class);
         out_enc.u8(u8::from(verdict.certifies_absence()));
@@ -1015,6 +1090,7 @@ impl VisibilityHypergraph {
             decision_path_digest,
             output_digest,
         )?;
+        budget.charge(0, &mut is_cancelled)?;
         Ok(VisibilityCoverageAssessment {
             target_cell_id: target_cell_id.to_owned(),
             target_class: target_class.to_owned(),
@@ -1084,7 +1160,9 @@ impl VisibilityHypergraph {
         }
         let proj_bytes = dec.bytes().map_err(map_err)?;
         let projection = ImmutableGraphProjection::from_canonical_bytes(proj_bytes)?;
-        if projection.universe() != GraphUniverse::HVis {
+        if projection.universe() != GraphUniverse::HVis
+            || projection.orientation() != ProjectionOrientation::Directed
+        {
             return Err(TypedUniverseError::MalformedWire(
                 "embedded projection universe is not H_vis".to_owned(),
             ));
@@ -1113,6 +1191,12 @@ impl VisibilityHypergraph {
                 ));
             };
             if projection.node(handle)?.payload_digest != factor.factor_digest()
+                || projection.node(handle)?.plane != factor.plane
+                || factor.failure_domains.iter().any(|d| {
+                    projection
+                        .handle_for_node_id(&format!("domain/{d}"))
+                        .is_none()
+                })
                 || projection.handle_for_node_id(&c_node).is_none()
                 || projection.handle_for_node_id(&cell_node).is_none()
             {

@@ -294,17 +294,14 @@ impl SubmodularProblem {
             if unsupported & flag != 0 {
                 uncoverable.push(element.clone());
             }
-            if covered & flag != 0 {
-                for (index, set) in self.support.sets().iter().enumerate() {
-                    meter.charge(Work::Check, 1)?;
-                    if chosen[index] && self.masks[index] & flag != 0 {
-                        certificate.push(CoveredElement {
-                            element: element.clone(),
-                            set_id: set.id().to_owned(),
-                        });
-                        break;
-                    }
-                }
+            if let Some(row) = self.support.verify_element(
+                element,
+                covered & flag != 0,
+                available & flag != 0,
+                |index| chosen[index],
+                || meter.charge(Work::Check, 1),
+            )? {
+                certificate.push(row);
             }
         }
         meter.counters.check_bound(n as u64, e as u64)?;

@@ -172,6 +172,154 @@ fn h_vis_12d_factors_linked_bipartite_coverage_loss_incremental_parity_and_v1_mi
     assert!(bip.edges.iter().all(|e| e.is_lossy_bipartite_projection));
     assert!(bip.edges.iter().all(|e| !e.source_factor_ids.is_empty()));
     assert_eq!(bip.parent_h_vis_digest, hvis.universe_digest());
+    assert!(!bip.absence_boundary.certifies_absence());
+    assert!(bip.edges.iter().all(|edge| !edge.certifies_absence));
+    assert!(matches!(
+        hvis.derive_camera_cell_bipartite(TimestampNs(5_000), Some(Generation(2)), 6, {
+            let mut polls = 0;
+            move || {
+                polls += 1;
+                polls > 6
+            }
+        }),
+        Err(TypedUniverseError::Cancelled)
+    ));
+    let mut blind = f_clear.clone();
+    blind.detection_probability_bps = 0;
+    let unsupported = VisibilityHypergraph::build(
+        "proj:h-vis-site",
+        Generation(1),
+        anchor(10),
+        ContentDigest::sha256(b"hist:10"),
+        &scope,
+        vec![blind],
+        complete_absence(),
+        || false,
+    )?;
+    let denied = unsupported.assess_cell_coverage(
+        "cell-driveway",
+        "person",
+        TimestampNs(5_000),
+        Some(Generation(2)),
+        30,
+        || false,
+    )?;
+    assert!(
+        !denied.verdict.certifies_absence(),
+        "zero detection opportunity incorrectly certified a negative"
+    );
+    assert!(matches!(
+        denied.verdict,
+        VisibilityCoverageVerdict::UnknownUncertified { ref reasons, .. }
+            if reasons.iter().any(|r| r == "no_positive_detection_lower_bound")
+    ));
+    let mut borderline = f_clear.clone();
+    borderline.uncertainty_bps = borderline.detection_probability_bps;
+    assert!(
+        borderline
+            .coverage_defects(TimestampNs(5_000), Some(Generation(2)))
+            .contains(&"no_positive_detection_lower_bound")
+    );
+    let mut hidden = scope.clone();
+    hidden
+        .redacted_node_ids
+        .insert("domain/power:poe-sw-1".into());
+    let restricted = VisibilityHypergraph::build(
+        "proj:h-vis-site",
+        Generation(1),
+        anchor(10),
+        ContentDigest::sha256(b"hist:10"),
+        &hidden,
+        vec![f_clear.clone()],
+        complete_absence(),
+        || false,
+    )?;
+    assert!(restricted.visible_factors().is_empty());
+    assert!(
+        !restricted
+            .projection()
+            .absence_boundary()
+            .certifies_absence()
+    );
+    assert!(
+        !restricted
+            .to_canonical_bytes()?
+            .windows(b"power:poe-sw-1".len())
+            .any(|s| s == b"power:poe-sw-1")
+    );
+    assert!(
+        restricted
+            .apply_deltas(
+                anchor(11),
+                ContentDigest::sha256(b"hist:11"),
+                Generation(1),
+                &scope,
+                &[],
+                complete_absence(),
+                || false
+            )
+            .is_err()
+    );
+
+    // Even invalid hidden factors must not expose IDs through validation errors.
+    let mut invalid_hidden = f_clear.clone();
+    invalid_hidden.detection_probability_bps = 10_001;
+    let changes = [VisibilityDelta::UpsertFactor(Box::new(invalid_hidden))];
+    let update = |stop: &mut dyn FnMut() -> bool| {
+        hvis.apply_deltas(
+            anchor(11),
+            ContentDigest::sha256(b"hist:11"),
+            Generation(1),
+            &hidden,
+            &changes,
+            complete_absence(),
+            stop,
+        )
+    };
+    assert!(update(&mut || false)?.visible_factors().is_empty());
+    let mut calls = 0;
+    assert!(matches!(
+        update(&mut || {
+            calls += 1;
+            calls >= 2
+        }),
+        Err(TypedUniverseError::Cancelled)
+    ));
+
+    // An intervening gap and wire round trip cannot restore omitted factors.
+    let gap = restricted.apply_deltas(
+        anchor(11),
+        ContentDigest::sha256(b"hist:11"),
+        Generation(1),
+        &scope,
+        &[],
+        AbsenceBoundary::UncertifiedOrRedacted {
+            redacted_node_count: 0,
+            suppressed_edge_count: 0,
+            reason: "coverage_gap".into(),
+        },
+        || false,
+    )?;
+    let (gap, _) = VisibilityHypergraph::from_canonical_bytes(&gap.to_canonical_bytes()?)?;
+    assert!(
+        gap.apply_deltas(
+            anchor(12),
+            ContentDigest::sha256(b"hist:12"),
+            Generation(1),
+            &scope,
+            &[],
+            complete_absence(),
+            || false
+        )
+        .is_err(),
+        "an intermediate gap discarded the restriction on incomplete visibility"
+    );
+    assert!(matches!(
+        gap.projection().absence_boundary(),
+        AbsenceBoundary::ScopeLimited {
+            coverage_uncertain: true
+        }
+    ));
 
     // 3. Differential test: incremental delta update == full rebuild byte-for-byte!
     let mut f_clear_night = f_clear.clone();

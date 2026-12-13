@@ -25,6 +25,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::assignment::{AssignmentProblem, NonAssignment};
+use crate::coverage::{PLANE_PREFIX, SENSOR_PREFIX, ZONE_PREFIX};
+use crate::set_cover::RetainedCoverage;
 use crate::temporal::TemporalNetwork;
 use fss_core::abstraction::AuthoritativeLedger;
 use fss_core::{
@@ -273,6 +275,7 @@ pub type TemporalRead<'a> = CommittedGraphRead<'a>;
 enum RecordInput {
     Schedule(TemporalNetwork),
     Assignment(AssignmentProblem, NonAssignment),
+    Coverage(Box<RetainedCoverage>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -293,7 +296,30 @@ fn valid_at(validity: CaptureInterval, at: TimestampNs) -> bool {
     validity.earliest <= at && at <= validity.latest
 }
 
+fn hidden_coverage_node(id: &str, authority: &ProjectionAuthorityScope) -> bool {
+    let hidden = &authority.redacted_node_ids;
+    if let Some(sensor) = id.strip_prefix(SENSOR_PREFIX) {
+        hidden.contains(sensor) || hidden.contains(&format!("camera/{sensor}"))
+    } else if let Some(zone) = id.strip_prefix(ZONE_PREFIX) {
+        hidden.contains(zone) || hidden.contains(&format!("cell/{zone}"))
+    } else {
+        id.strip_prefix(PLANE_PREFIX)
+            .is_some_and(|site| hidden.contains(site))
+    }
+}
+
 impl GraphSnapshotView {
+    pub(crate) fn coverage(
+        &self,
+        read: CommittedGraphRead<'_>,
+        weighted: bool,
+    ) -> Result<&RetainedCoverage, SnapshotViewError> {
+        match self.current_input(read)? {
+            RecordInput::Coverage(c) if c.weighted().is_some() == weighted => Ok(c),
+            _ => Err(record_mismatch()),
+        }
+    }
+
     fn current_input(
         &self,
         read: CommittedGraphRead<'_>,
@@ -721,6 +747,27 @@ impl GraphSnapshotCatalog {
         )
     }
 
+    /// Publish a retained SensorCoverageGraph and its complete selection objective.
+    /// Historical incidence does not certify live detection or physical absence.
+    pub fn publish_coverage(
+        &mut self,
+        read: CommittedGraphRead<'_>,
+        batch: &EvidenceDeltaBatch,
+        object: &ObjectId,
+        selection: RetainedCoverage,
+        authority: &ProjectionAuthorityScope,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
+        self.publish_record(
+            read,
+            batch,
+            object,
+            RecordInput::Coverage(Box::new(selection)),
+            authority,
+            cancelled,
+        )
+    }
+
     fn publish_record(
         &mut self,
         read: CommittedGraphRead<'_>,
@@ -743,6 +790,11 @@ impl GraphSnapshotCatalog {
                 GraphUniverse::GAssoc,
                 "assignment_projection",
                 "fss.graph.assignment_revision.v1",
+            ),
+            RecordInput::Coverage(_) => (
+                GraphUniverse::HVis,
+                "coverage_projection",
+                "fss.graph.coverage_revision.v1",
             ),
         };
         validate_authority_for_universe(authority, universe)?;
@@ -768,10 +820,31 @@ impl GraphSnapshotCatalog {
         {
             return Err(record_mismatch());
         }
+        let mut unsupported = Vec::new();
         let (first, second, edge_count) = match &input {
             RecordInput::Schedule(net) => (net.ids(), &[][..], net.transits().len()),
             RecordInput::Assignment(problem, _) => {
                 (problem.left(), problem.right(), problem.pairs().len())
+            }
+            RecordInput::Coverage(c) => {
+                let projection = c.projection();
+                if projection.plane.strip_prefix(PLANE_PREFIX)
+                    != Some(read.head.anchor().site_lineage.as_str())
+                {
+                    return Err(record_mismatch());
+                }
+                // A requested zone with no records is still part of the objective.
+                for zone in c.support().elements() {
+                    let id = format!("{ZONE_PREFIX}{zone}");
+                    if projection.graph.index_of(&id).is_none() {
+                        unsupported.push(id);
+                    }
+                }
+                (
+                    projection.graph.ids(),
+                    unsupported.as_slice(),
+                    projection.graph.edge_count(),
+                )
             }
         };
         if (first.is_empty() && second.is_empty()) || edge_count > MAX_PROJECTION_EDGES {
@@ -785,7 +858,9 @@ impl GraphSnapshotCatalog {
             if cancelled() {
                 return Err(SnapshotViewError::Cancelled);
             }
-            if authority.redacted_node_ids.contains(id) {
+            if authority.redacted_node_ids.contains(id)
+                || (universe == GraphUniverse::HVis && hidden_coverage_node(id, authority))
+            {
                 return Err(record_mismatch());
             }
             nodes.push(ProjectionNodeSpec {
@@ -799,6 +874,7 @@ impl GraphSnapshotCatalog {
             RecordInput::Assignment(problem, policy) => {
                 problem.record_digest(read.basis, *policy)?
             }
+            RecordInput::Coverage(c) => c.record_digest(read.basis)?,
         };
         if record.payload_digest != digest {
             return Err(record_mismatch());
@@ -837,13 +913,29 @@ impl GraphSnapshotCatalog {
                     )?;
                 }
             }
+            RecordInput::Coverage(c) => {
+                // The retained graph has a plane root, sensor nodes and positive
+                // sensor-zone memberships. The revision binds the witness counts.
+                for &(a, b) in c.projection().graph.edges() {
+                    add(
+                        &first[a as usize],
+                        &first[b as usize],
+                        "retained_support",
+                        1,
+                    )?;
+                }
+            }
         }
         if cancelled() {
             return Err(SnapshotViewError::Cancelled);
         }
         let projection = ImmutableGraphProjection::build_for_query(
             universe,
-            ProjectionOrientation::Directed,
+            if universe == GraphUniverse::HVis {
+                ProjectionOrientation::Undirected
+            } else {
+                ProjectionOrientation::Directed
+            },
             batch.new_anchor.clone(),
             history,
             authority,

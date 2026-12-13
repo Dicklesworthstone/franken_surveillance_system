@@ -383,6 +383,54 @@ verifier regenerates every decision and checks the algorithm registry,
 policy, work bounds and witness schema. This synthetic proof leaves
 INT-FNX-001, deployment performance and native release gates open.
 
+### GRAPH-INV-006
+
+The coverage planners answer which requested zones have retained support
+from a selected sensor. A positive count supports a sensor–zone pair.
+Zero counts and requested zones without records stay visible as gaps.
+Historical support gives no assurance that a sensor can see the zone now.
+
+To migrate an authorized caller, construct `set_cover::RetainedCoverage`
+from a `SensorCoverageProjection`, the full target list, mandatory and
+excluded sensors and a selection limit. For weighted selection call
+`with_costs` before committing. Commit `record_digest(&basis)` as the
+payload digest of a `coverage_projection` cognition delta. Use
+`GraphSnapshotCatalog::publish_coverage` and acquire the undirected
+`H_vis` view. Both snapshot runners take a fresh `CommittedGraphRead`
+in place of a caller-supplied problem. Reacquire after a head, basis,
+validity or scope change. If a required identity is hidden, rebuild
+under an authorized scope. A priced objective cannot run unpriced.
+The offline solvers retain their explicit inputs.
+
+The witness counts sensors and requested zones as nodes and positive
+memberships within the objective as edges. The publication also binds
+the plane root, sensor links, other observations and the exact object
+revision. After selection the solvers check original memberships,
+including every reported gap, in at most `n × e` membership probes
+for `n` sensors and `e` targets. Each probe consumes work. Cancellation,
+budget exhaustion or disagreement returns no solution. A greedy miss
+leaves the question of feasibility open. Exact enumeration accepts up
+to 20 optional eligible sensors. Neither method grants effect authority.
+
+For present visibility, use the native factors. Policy v3 treats a
+detection probability at or below its uncertainty as having no positive
+lower bound. This conservative check supplements the existing coverage,
+health, calibration and validity requirements. The lossy camera–cell
+view can propose candidates only. Even a complete parent cannot pass an
+absence certificate through that projection. A restricted native view
+retains that restriction across updates, including an intervening gap
+and serialization. To recover full coverage, rebuild from the complete
+authorized factors. Recompute prior decisions under v3 from the original
+factors. The wire format is unchanged.
+
+For WP-170, run `python3 scripts/e2e/graph_coverage.py --verify FILE`
+against `ref-15-graph-coverage.log` from the reference lane. Replay
+checks both greedy paths against all 16 two-sensor, two-zone incidence
+patterns with unit prices and utilities where applicable. In two further
+cases A covers zones 0–3, B covers 0, 1 and 4, and C covers 2, 3 and 5.
+Greedy A+B leaves zone 5 open even though B+C covers all six. This
+synthetic proof leaves field calibration and INT-FNX-001 open.
+
 ## 10. Adversarial graph corpus
 
 Qualification includes:
