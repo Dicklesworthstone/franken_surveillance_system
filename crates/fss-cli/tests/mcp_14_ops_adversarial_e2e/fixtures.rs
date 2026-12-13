@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -466,6 +466,7 @@ type DaemonRunnerResult = Result<(DaemonShutdownReport, Vec<String>), String>;
 pub struct LiveDaemonHandle {
     pub ipc_root: PathBuf,
     pub controls: BTreeMap<String, Arc<SyntheticCameraControl>>,
+    cancel: Arc<AtomicBool>,
     runner: Option<JoinHandle<DaemonRunnerResult>>,
 }
 
@@ -501,7 +502,7 @@ impl LiveDaemonHandle {
         let mut supervisor = DaemonSupervisor::start(cfg)?;
         if seed_compaction_candidates {
             for idx in 0..6_u64 {
-                let _ = supervisor
+                supervisor
                     .storage_mut()
                     .register_retention_candidate(RetentionCandidate {
                         import_id: format!("gop:stress-evict-{idx:03}"),
@@ -515,21 +516,19 @@ impl LiveDaemonHandle {
                         held_by: Vec::new(),
                         active_obligation_ids: Vec::new(),
                         active_event_ids: Vec::new(),
-                    });
+                    })?;
             }
         }
         // Run two warmup ticks synchronously so Stage-1 background models + IPC status are warm.
         let _ = supervisor.step_tick(now_ns + 50_000_000)?;
         let _ = supervisor.step_tick(now_ns + 100_000_000)?;
 
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
         let runner = thread::spawn(move || {
-            let mut telemetry_tail = Vec::new();
             let mut sup = supervisor;
             let mut last_tick_ns = now_ns + 100_000_000;
-            loop {
-                if sup.is_shutdown_requested() {
-                    break;
-                }
+            while !cancelled.load(Ordering::Acquire) && !sup.is_shutdown_requested() {
                 // Warmup advances simulated time ahead of wall time; preserve receive
                 // ordering until the wall clock catches up, including on clock rollback.
                 let tick_ns = wall_now_ns().unwrap_or(last_tick_ns).max(last_tick_ns);
@@ -537,26 +536,28 @@ impl LiveDaemonHandle {
                 if let Err(err) = sup.step_tick(tick_ns) {
                     return Err(format!("daemon step_tick failed: {err}"));
                 }
-                telemetry_tail = sup.telemetry_jsonl().iter().cloned().collect();
                 if sup.is_shutdown_requested() {
                     break;
                 }
                 thread::sleep(tick_interval);
             }
+            let telemetry_tail = sup.telemetry_jsonl().iter().cloned().collect();
             let report = sup
                 .shutdown_graceful()
                 .map_err(|e| format!("daemon shutdown_graceful failed: {e}"))?;
             Ok((report, telemetry_tail))
         });
 
-        // Confirm UDS IPC responds cleanly before returning.
-        let op = PrincipalId::parse(PRINCIPAL)?;
-        let (_desc, _status) = query_live_daemon_status(&ipc_root, Some(SITE_ID), op)?;
-        Ok(Self {
+        // Own the runner before the first fallible IPC operation.
+        let handle = Self {
             ipc_root,
             controls,
+            cancel,
             runner: Some(runner),
-        })
+        };
+        let op = PrincipalId::parse(PRINCIPAL)?;
+        query_live_daemon_status(&handle.ipc_root, Some(SITE_ID), op)?;
+        Ok(handle)
     }
 
     pub fn inject_corroborated_motion(
@@ -590,9 +591,8 @@ impl LiveDaemonHandle {
 impl Drop for LiveDaemonHandle {
     fn drop(&mut self) {
         if let Some(handle) = self.runner.take() {
-            if let Ok(op) = PrincipalId::parse(PRINCIPAL) {
-                let _ = request_live_daemon_stop(&self.ipc_root, Some(SITE_ID), op);
-            }
+            // A refused or failed IPC handshake must not strand the owned test runner.
+            self.cancel.store(true, Ordering::Release);
             let _ = handle.join();
         }
     }

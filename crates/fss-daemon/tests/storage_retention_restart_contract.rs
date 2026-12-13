@@ -462,6 +462,76 @@ fn reopen_rebuilds_occupancy_and_never_reuses_committed_gop_ids() -> TestResult 
 }
 
 #[test]
+fn four_mib_stress_refuses_new_frames_without_losing_either_held_source() -> TestResult {
+    let dir = TempDirGuard::new("stress-pressure")?;
+    let site = manifest(4 * 1024 * 1024)?;
+    let regions = DaemonRegionTree::initialize(&site, "principal:retention-test", TimestampNs(0))?;
+    let cx = regions.storage_ledger_cx();
+    let tree = regions.region_tree();
+    let mut storage = StorageEngine::open(&site, Some(dir.path()))?;
+    let mut held = Vec::new();
+    // Two distinct 2 MiB payloads plus the compulsory record and ledger bytes
+    // overload the same 4 MiB deployment used by the concurrent MCP trial.
+    for (sensor, seq, hold) in [
+        (SENSOR_A, 1, "hold:stress-a"),
+        (SENSOR_B, 2, "hold:stress-b"),
+    ] {
+        let candidate = ingest(
+            &mut storage,
+            &regions,
+            sensor,
+            seq,
+            1_000_000,
+            2 * 1024 * 1024,
+        )?;
+        assert!(storage.set_candidate_hold(&candidate.import_id, hold, true, cx, tree)?);
+        held.push((candidate.import_id.clone(), media_digest(&candidate)?, hold));
+    }
+    assert_ne!(held[0].1, held[1].1);
+    let pressure = storage.run_maintenance_tick(cx, tree, EXPIRED_AT, false)?;
+    assert!(pressure.quota_pinned);
+    assert_eq!(pressure.evicted_imports, 0);
+    let head = storage.head_snapshot()?;
+    assert!(head.ring_used_bytes >= site.ring_cap_bytes);
+    for restart in [false, true] {
+        if restart {
+            storage.shutdown_and_flush()?;
+            storage = StorageEngine::open(&site, Some(dir.path()))?;
+        }
+        assert!(storage.is_quota_pinned());
+        let refused = storage.ingest_frame(
+            frame(SENSOR_A, 3, EXPIRED_AT.0 + 1, 128)?,
+            CameraAdapterKind::Synthetic,
+            1,
+            cx,
+            tree,
+        );
+        assert!(matches!(
+            refused,
+            Err(DaemonError::StorageQuotaPinned { .. })
+        ));
+        assert_eq!(storage.head_snapshot()?.history_root, head.history_root);
+        assert_eq!(storage.retention_candidates().len(), held.len());
+        for (id, digest, hold) in &held {
+            let candidate = &storage.retention_candidates()[id];
+            assert!(candidate.is_pinned());
+            assert_eq!(media_digest(candidate)?, *digest);
+            assert!(
+                storage
+                    .projection()
+                    .snapshot_latest()
+                    .get_hold(hold)
+                    .is_some_and(|row| row.active && row.target_digest == *digest)
+            );
+            storage.pack_store().read_verified(digest)?;
+        }
+    }
+    let summary = storage.shutdown_and_flush()?;
+    assert_eq!(summary.verified_batches, head.commit_sequence);
+    Ok(())
+}
+
+#[test]
 fn durable_hold_blocks_restart_ingest_until_release_and_retirement_rebuilds() -> TestResult {
     let dir = TempDirGuard::new("hold-release")?;
     let manifest = manifest(4096)?;
