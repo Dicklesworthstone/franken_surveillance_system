@@ -131,9 +131,15 @@ fn history_preview_is_pure_before_its_parent_exists_and_keeps_the_same_approval(
         history.to_str().ok_or("history path")?,
     );
     let before = tree(&directory.0)?;
-    let first = campaign_preview(&input)?;
+    let (approved, first) = campaign_approval(&input)?;
     assert_eq!(tree(&directory.0)?, before);
     assert!(!parent.exists(), "planning created the history parent");
+    let denied = run("capture", &approved)?;
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("ERR-CAPTURE-RTSP-ROOT-001"));
+    assert_eq!(tree(&directory.0)?, before);
+    assert!(!parent.exists(), "execution created a missing parent");
+    no_connection(&camera)?;
     fs::create_dir(&parent)?;
     let second = campaign_preview(&input)?;
     assert_eq!(text(&first, "approval")?, text(&second, "approval")?);

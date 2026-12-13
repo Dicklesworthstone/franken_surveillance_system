@@ -475,17 +475,59 @@ fn validate_v2_alert_rule(value: &Value) -> Result<String, SiteError> {
 /// Decode a complete bounded JSON array of probe receipts; duplicate sources are refused.
 /// An empty array is valid: a compiler must report each source's missing evidence explicitly.
 pub fn parse_probe_receipts(bytes: &[u8]) -> Result<Vec<SiteProbeReceipt>, SiteError> {
-    let value = parse(bytes)?;
-    let values = value.array().ok_or(SiteError::Shape)?;
+    parse_receipts(bytes, None).map_err(|(_, error)| error)
+}
+
+impl SiteManifest {
+    /// Parse the same receipt inventory, locating malformed rows in this manifest
+    /// when their identity is intact. A diagnostic index is never admission.
+    /// Callers must still validate the resulting receipts against the selection.
+    pub fn parse_probe_receipts_with_diagnostics(
+        &self,
+        bytes: &[u8],
+    ) -> Result<Vec<SiteProbeReceipt>, (Option<usize>, SiteError)> {
+        parse_receipts(bytes, Some(self))
+    }
+
+    fn diagnostic_source(&self, value: &Value) -> Option<usize> {
+        let fields = value.object()?;
+        schema(fields, SITE_PROBE_RECEIPT_SCHEMA).ok()?;
+        if text(fields, "site_id").ok()? != self.site_id
+            || digest(fields, "manifest_digest").ok()? != self.digest().ok()?
+        {
+            return None;
+        }
+        let id = text(fields, "source_id").ok()?;
+        let generation = integer::<u64>(fields, "source_generation").ok()?;
+        self.sources
+            .iter()
+            .position(|source| source.source_id == id && source.generation == generation)
+    }
+}
+
+fn parse_receipts(
+    bytes: &[u8],
+    manifest: Option<&SiteManifest>,
+) -> Result<Vec<SiteProbeReceipt>, (Option<usize>, SiteError)> {
+    let value = parse(bytes).map_err(|error| (None, error))?;
+    let values = value.array().ok_or((None, SiteError::Shape))?;
     if values.len() > MAX_SITE_SOURCES {
-        return Err(SiteError::Limit);
+        return Err((None, SiteError::Limit));
     }
     let mut identities = BTreeSet::new();
     let mut receipts = Vec::with_capacity(values.len());
     for value in values {
-        let receipt = receipt(value)?;
+        // Receipt ordering is independent of the manifest. Resolve the index
+        // only on the first failure, without parsing the document again.
+        let locate = |error| {
+            (
+                manifest.and_then(|site| site.diagnostic_source(value)),
+                error,
+            )
+        };
+        let receipt = receipt(value).map_err(locate)?;
         if !identities.insert((receipt.site_id.clone(), receipt.source_id.clone())) {
-            return Err(SiteError::DuplicateProbe);
+            return Err(locate(SiteError::DuplicateProbe));
         }
         receipts.push(receipt);
     }

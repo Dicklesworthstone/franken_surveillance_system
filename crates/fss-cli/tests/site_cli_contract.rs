@@ -1103,25 +1103,59 @@ fn mixed_avc_jpeg_fixture_matches_native_capture_with_and_without_unread_credent
 
 #[test]
 fn jpeg_native_limits_refuse_the_complete_site_without_substituting_probe_observations() -> Test {
-    let mut fixture = Fixture::new("jpeg-native-limits", "127.0.0.1:8554")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let mut fixture = Fixture::new("jpeg-native-limits", &listener.local_addr()?.to_string())?;
     select_jpeg(&mut fixture, 1)?;
     let baseline = fixture.probes.clone();
-    for (key, replacement) in [("ssrc", "0"), ("media_index", "16")] {
+    for (key, replacement) in [
+        ("ssrc", None),
+        ("ssrc", Some("4294967296")),
+        ("payload_type", Some("25")),
+        ("rtp_channel", Some("1")),
+        ("rtcp_channel", Some("3")),
+        ("media_index", Some("16")),
+    ] {
         fixture.probes = baseline.clone();
-        set(
-            fixture.probe_mut(1)?,
-            key,
-            Value::Number(replacement.to_owned()),
-        )?;
+        if let Some(number) = replacement {
+            set(fixture.probe_mut(1)?, key, Value::Number(number.into()))?;
+        } else {
+            assert!(object_mut(fixture.probe_mut(1)?)?.remove(key).is_some());
+        }
+        // The diagnostic names a manifest source, never an input array offset.
+        array_mut(&mut fixture.probes)?.reverse();
         fixture.write()?;
-        let diagnostic = refused(run(false, &fixture.args())?, Some("ERR-SITE-PLAN-001"), &[])?;
-        assert_eq!(field(&diagnostic, "source_index")?.integer(), Some(1));
+        let expected = (key == "media_index").then_some("ERR-SITE-PLAN-001");
+        let diagnostic = refused(run(false, &fixture.args())?, expected, &[])?;
+        assert_eq!(
+            field(&diagnostic, "source_index")?.integer(),
+            Some(1),
+            "{key}"
+        );
         assert!(
             !diagnostic
                 .object()
                 .is_some_and(|fields| fields.contains_key("approval"))
         );
         fixture.untouched();
+        no_connection(&listener)?;
+    }
+    for (key, replacement) in [
+        ("source_generation", Value::Number("2".into())),
+        ("source_id", Value::Text("source:foreign".into())),
+        ("site_id", Value::Text("site:other".into())),
+        (
+            "manifest_digest",
+            Value::Text(ContentDigest::sha256(b"other").to_text()),
+        ),
+    ] {
+        fixture.probes = baseline.clone();
+        let probe = fixture.probe_mut(1)?;
+        assert!(object_mut(probe)?.remove("ssrc").is_some());
+        set(probe, key, replacement)?;
+        fixture.write()?;
+        let diagnostic = refused(run(false, &fixture.args())?, None, &[])?;
+        assert_eq!(field(&diagnostic, "source_index")?, &Value::Null);
     }
     fixture.probes = baseline;
     for (key, replacement) in [
@@ -1162,8 +1196,57 @@ fn jpeg_native_limits_refuse_the_complete_site_without_substituting_probe_observ
     )?;
     fixture.rebind_manifest()?;
     fixture.write()?;
-    refused(run(false, &fixture.args())?, Some("ERR-SITE-PLAN-001"), &[])?;
+    let diagnostic = refused(run(false, &fixture.args())?, Some("ERR-SITE-PLAN-001"), &[])?;
+    assert_eq!(field(&diagnostic, "source_index")?.integer(), Some(1));
+    no_connection(&listener)?;
     fixture.untouched();
+    Ok(())
+}
+
+#[test]
+fn mixed_jpeg_zero_pin_survives_timestamp_wrap_and_changes_both_approvals() -> Test {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let mut fixture = Fixture::new("jpeg-zero", &listener.local_addr()?.to_string())?;
+    select_jpeg(&mut fixture, 1)?;
+    let first = u32::MAX - 5000;
+    for (key, value) in [
+        ("first_rtp_timestamp", first),
+        ("last_rtp_timestamp", first.wrapping_add(10_800)),
+    ] {
+        set(fixture.probe_mut(1)?, key, Value::Number(value.to_string()))?;
+    }
+    let mut approvals = Vec::new();
+    for pin in ["0", "1"] {
+        set(fixture.probe_mut(1)?, "ssrc", Value::Number(pin.into()))?;
+        fixture.write()?;
+        let plan = good(run(false, &fixture.args())?)?;
+        let sources = items(&plan, "sources")?;
+        assert_eq!(sources.len(), 2);
+        let jpeg = &sources[1];
+        let args = argv(jpeg)?;
+        assert_eq!(args[0], "jpeg");
+        for (key, expected) in [
+            ("--ssrc", pin),
+            ("--media-index", "0"),
+            ("--payload-type", "26"),
+        ] {
+            assert_eq!(native_value(&args[1..], key)?, expected);
+        }
+        let native = good(run(true, &args)?)?;
+        assert_eq!(field(jpeg, "native_plan")?, &native);
+        assert_eq!(text(jpeg, "native_approval")?, text(&native, "approval")?);
+        approvals.push([
+            text(&plan, "approval")?.to_owned(),
+            text(&native, "approval")?.to_owned(),
+            native_value(&args[1..], "--retention-evidence")?.to_owned(),
+        ]);
+        fixture.untouched();
+        no_connection(&listener)?;
+    }
+    for (zero, one) in approvals[0].iter().zip(&approvals[1]) {
+        assert_ne!(zero, one);
+    }
     Ok(())
 }
 

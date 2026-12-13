@@ -321,6 +321,41 @@ fn duplicate_source_and_receipt_identities_are_refused() -> Test {
 }
 
 #[test]
+fn jpeg_sender_diagnostics_preserve_receipt_identity_and_original_errors() -> Test {
+    let mixed = include_str!("../../../../fixtures/site/probes-avc-jpeg.v1.json");
+    let site = manifest()?;
+    let mut digests = Vec::new();
+    for pin in [0, 1] {
+        let bytes = mixed.replace("\"ssrc\": 43", &format!("\"ssrc\": {pin}"));
+        let receipts = parse_probe_receipts(bytes.as_bytes())?;
+        assert_eq!(
+            site.parse_probe_receipts_with_diagnostics(bytes.as_bytes()),
+            Ok(receipts.clone())
+        );
+        let jpeg = &receipts[1];
+        jpeg.validate_for(&site)?;
+        assert_eq!(jpeg.codec, ProbeCodec::Jpeg);
+        assert_eq!(jpeg.ssrc, pin);
+        digests.push(jpeg.digest()?);
+    }
+    assert_ne!(digests[0], digests[1]);
+    for (bad, index) in [
+        (mixed.replace("\"ssrc\": 43,", ""), Some(1)),
+        (mixed.replace("\"ssrc\": 43", "\"ssrc\": null"), Some(1)),
+        (mixed.replace("\"ssrc\": 43", "\"ssrc\": \"auto\""), Some(1)),
+        (mixed.replace("source:back", "source:front"), Some(0)),
+        ("[".to_owned(), None),
+    ] {
+        let error = parse_probe_receipts(bad.as_bytes()).expect_err("malformed receipt accepted");
+        assert_eq!(
+            site.parse_probe_receipts_with_diagnostics(bad.as_bytes()),
+            Err((index, error))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn probe_generation_and_complete_manifest_changes_invalidate_old_receipts() -> Test {
     let original = manifest()?;
     let receipt = probes()?.remove(0);

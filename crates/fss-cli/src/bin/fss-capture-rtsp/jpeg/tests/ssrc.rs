@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Actual automatic-sender capture, bounded prebinding custody and cold replay.
+//! Pinned and automatic sender capture, bounded prebinding custody and cold replay.
 
 use super::*;
 use fss_packet::StreamKey;
@@ -190,6 +190,64 @@ fn replay_capture(args: &[OsString], captured: &str, pin: DatagramPin, ssrc: u32
         "true",
     );
     Ok(replayed)
+}
+
+#[test]
+fn pinned_zero_and_one_reject_substitution_and_reopen_exact_originals() -> Test {
+    for ssrc in [0u32, 1] {
+        for substitute in [true, false] {
+            let directory = Directory::new()?;
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let mut args = arguments(&directory.source(), listener.local_addr()?)?;
+            set(&mut args, "--ssrc", &ssrc.to_string());
+            let options = approved(&args)?;
+            let other = 1 - ssrc;
+            assert!(
+                options
+                    .resolved_scope(selected_key(&options, other))
+                    .is_err()
+            );
+            let mut frames = originals_for(if substitute { other } else { ssrc })?;
+            if substitute {
+                // Send exactly the RTCP prelude and one complete wrong-sender RTP
+                // datagram. Unread trailing bytes would reset the fixture socket.
+                frames.truncate(2);
+            }
+            let mut output = Vec::new();
+            // No SETUP hint. The first RTP packet cannot override a numeric pin.
+            let mut report = capture(
+                listener,
+                &options,
+                &frames,
+                None,
+                false,
+                &FixtureOwner::new(true),
+                &mut output,
+            )?;
+            if substitute {
+                let text = terminal_failure(&mut report, &mut output, operation::SOURCE)?;
+                contains_field(row(&text, "operation_finished")?, "ssrc", &ssrc.to_string());
+                continue;
+            }
+            assert_eq!(report.result, Ok(()));
+            assert!(report.pending.is_none());
+            let pin = report.pin.ok_or("missing pinned originals")?;
+            exact_archive(&options, ssrc, pin, &frames)?;
+            let captured = finished(&mut report, &mut output)?;
+            let terminal = row(&captured, "operation_finished")?;
+            contains_field(terminal, "ssrc", &ssrc.to_string());
+            contains_field(terminal, "selection", "\"pinned\"");
+            contains_field(terminal, "unacknowledged_datagrams", "0");
+            assert_eq!(pictures(&captured).len(), 1);
+            let replayed = replay_capture(&args, &captured, pin, ssrc)?;
+            contains_field(
+                row(&replayed, "operation_finished")?,
+                "ssrc",
+                &ssrc.to_string(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

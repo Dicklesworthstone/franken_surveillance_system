@@ -45,10 +45,15 @@ captures accept 1 through 256. The same requested count applies to every include
 so a requested inventory containing JPEG also has a 256-picture ceiling. A request above
 any included source's limit refuses the whole plan; it is never silently reduced. The
 native deadline ceiling also applies, and slower cadence can lower the effective
-picture cap. The existing JPEG planner additionally requires a nonzero SSRC and
-media index 0 through 15. A supplied JPEG receipt outside those native limits
-refuses; the compiler does not replace its selected stream. AVC/HEVC retain their
-existing exact-zero SSRC behavior.
+picture cap. The JPEG planner admits media indices 0 through 15. JPEG, AVC
+and HEVC all require an explicit numeric SSRC, including zero. The site
+compiler carries that exact value into the native arguments and approval.
+Omitting it refuses the entire plan. A different sender cannot replace it.
+
+When a malformed receipt still identifies the current site, manifest digest,
+source ID and generation, the diagnostic names the zero-based manifest
+`source_index`, even if the receipt array is reordered. An unresolvable
+identity leaves the index null. Neither refusal yields a partial plan.
 
 For a mixed AVC/JPEG example, keep the same manifest and use the alternate
 synthetic receipt inventory:

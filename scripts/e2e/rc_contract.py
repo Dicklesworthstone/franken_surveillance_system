@@ -170,12 +170,13 @@ def tests(package, target, cases):
     )
 
 
-def retained_contract(name, package, target, cases, *, release=False):
+def retained_contract(name, package, target, cases, *, release=False, binary=False):
     """Require each named Rust assertion, even when a filter matches zero tests."""
     def check():
+        target_flag = "--bin" if binary else "--test"
         return cargo(
             "test", *(["--release"] if release else []), "-p", package,
-            *(["--test", target] if target else ["--lib"]),
+            *([target_flag, target] if target else ["--lib"]),
             "--", *cases, "--test-threads=1", required=cases,
         )
 
@@ -305,6 +306,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t31": "crates/fss-cli/tests/status_real_root.rs",
         "t32": rc_site.AVC,
         "t38": "fixtures/site/manifest.v1.json",
+        "t42": "fixtures/site/probes-avc-jpeg.v1.json",
     }[suite]
     basis = dict(
         source=source,
@@ -326,6 +328,34 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         retained_contract("topology-oracle", "fss-daemon", None, [
             "rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity",
             "rc17_live_dbsp_200_step_randomized_trace_matches_batch_oracle_bit_for_bit",
+        ])
+        sys.exit(0)
+    if suite == "t42":
+        basis["receipt_schema_sha256"] = digest(pathlib.Path("schemas/site_probe_receipt.v1.json").read_bytes())
+        basis["source_generations"] = [item["source_generation"] for item in json.loads(pathlib.Path(fixture).read_bytes())]
+        retained_contract("receipts", "fss-reference", None, [
+            "jpeg_sender_diagnostics_preserve_receipt_identity_and_original_errors",
+            "probe_cadence_wrap_and_selected_media_are_exact",
+            "zero_ssrc_is_an_exact_observation_not_an_automatic_selection_sentinel",
+        ])
+        retained_contract("mixed-site", "fss-cli", "site_cli_contract", [
+            "jpeg_native_limits_refuse_the_complete_site_without_substituting_probe_observations",
+            "mixed_jpeg_zero_pin_survives_timestamp_wrap_and_changes_both_approvals",
+            "mixed_avc_jpeg_fixture_matches_native_capture_with_and_without_unread_credentials",
+            "all_jpeg_site_binds_reserved_pin_parent_and_exact_retention_receipts",
+        ])
+        retained_contract("native", "fss-cli", "fss-capture-rtsp", [
+            "pinned_zero_and_one_reject_substitution_and_reopen_exact_originals",
+            "auto_sender_from_setup_or_first_rtp_including_zero_reopens_exact_originals",
+            "automatic_selection_cannot_reuse_a_pinned_sender_approval_including_zero",
+            "source_resolution_cannot_change_epoch_or_a_pinned_sender",
+            "cold_replay_requires_the_observed_numeric_sender_and_accepts_zero",
+            "prelude_flush_authority_failure_keeps_acknowledged_prefix_and_blocks_media",
+        ], binary=True)
+        retained_contract("custody", "fss-cli", "rtsp_jpeg_import_cli", [
+            "missing_store_wrong_pin_and_nested_alias_never_become_a_successful_import",
+            "intact_reconstructed_jpeg_cannot_replace_lost_retained_original_packets",
+            "complete_original_prefix_imports_retries_and_decodes_after_the_source_archive_is_offline",
         ])
         sys.exit(0)
     if suite == "t38":

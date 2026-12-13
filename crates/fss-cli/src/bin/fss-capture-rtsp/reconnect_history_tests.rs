@@ -119,12 +119,28 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() ->
     let overlap_archive = test_path("fss-reconnect-test-archive.attempt-0002")?;
     let overlap_pins = test_path("fss-reconnect-test-pins.attempt-0001")?;
     let overlap_parent = parent.to_string_lossy().into_owned();
-    let missing_parent = "/nonexistent-fss-history-parent-xyz/history";
+    // The parser binds a future absolute path. Only the approved recorder
+    // resolves the parent (exercised by the process-level history test).
+    let future = parent.join("fss-reconnect-future-parent").join("history");
+    let mut future_args = history_args()?;
+    set(
+        &mut future_args,
+        "--history-root",
+        future.to_str().ok_or("history path")?,
+    );
+    let planned = ReconnectPlan::parse(&future_args)?;
+    assert_eq!(
+        planned.history.as_ref().ok_or("missing grant")?.root,
+        future
+    );
+    assert_ne!(
+        planned.digest()?,
+        ReconnectPlan::parse(&history_args()?)?.digest()?
+    );
     for (key, value) in [
         ("--history-root", "relative"),
         ("--history-root", "/"),
         ("--history-root", traverse.as_str()),
-        ("--history-root", missing_parent),
         ("--history-root", overlap_archive.as_str()),
         ("--history-root", overlap_pins.as_str()),
         ("--history-root", overlap_parent.as_str()),

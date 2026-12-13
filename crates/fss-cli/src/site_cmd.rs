@@ -36,7 +36,7 @@ use fss_reference::site::rights_lease::{
     RightsUseContext, SiteRightsAdmissionReport, evaluate_site_rights_admission,
     parse_rights_verdict_leases, parse_rights_verifying_keyring,
 };
-use fss_reference::site::{MAX_SITE_SOURCES, SiteManifest, parse_manifest, parse_probe_receipts};
+use fss_reference::site::{MAX_SITE_SOURCES, SiteManifest, parse_manifest};
 
 use crate::agent_json::{array, object, string};
 use crate::error::{CliError, ExitIdentity};
@@ -864,9 +864,9 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                     );
                 }
             };
-            let receipts = match parse_probe_receipts(&probe_bytes) {
+            let receipts = match manifest.parse_probe_receipts_with_diagnostics(&probe_bytes) {
                 Ok(receipts) => receipts,
-                Err(error) => return refusal(error.code(), &error.to_string(), None),
+                Err((index, error)) => return refusal(error.code(), &error.to_string(), index),
             };
             let claims = if let Some(path) = vendor_claims {
                 let claim_bytes = match authority.read(path) {
@@ -1029,9 +1029,9 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                     );
                 }
             };
-            let receipts = match parse_probe_receipts(&bytes) {
+            let receipts = match manifest.parse_probe_receipts_with_diagnostics(&bytes) {
                 Ok(receipts) => receipts,
-                Err(error) => return refusal(error.code(), &error.to_string(), None),
+                Err((index, error)) => return refusal(error.code(), &error.to_string(), index),
             };
             let unifi_bytes = if let Some(path) = unifi_bindings {
                 let bytes = match authority.read(path) {
