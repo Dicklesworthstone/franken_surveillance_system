@@ -60,6 +60,7 @@ declare -a STEP_IDS=(
   "ref-11-graph-absence"
   "ref-12-graph-anchor"
   "ref-13-graph-type"
+  "ref-14-graph-choices"
 )
 
 declare -a STEP_PILLARS=(
@@ -73,6 +74,7 @@ declare -a STEP_PILLARS=(
   "event_and_model_oracle"
   "event_and_model_oracle"
   "search_oracle"
+  "graph_oracle"
   "graph_oracle"
   "graph_oracle"
   "graph_oracle"
@@ -148,6 +150,7 @@ FULL_STEP_IDS = [
     "ref-11-graph-absence",
     "ref-12-graph-anchor",
     "ref-13-graph-type",
+    "ref-14-graph-choices",
 ]
 STATIC_STEP_IDS = FULL_STEP_IDS[:3]
 REQUIRED_FULL_PILLARS = {
@@ -231,6 +234,7 @@ if observed_ids == FULL_STEP_IDS:
         "ref-11-graph-absence": "graph_absence.py",
         "ref-12-graph-anchor": "graph_anchor.py",
         "ref-13-graph-type": "graph_type.py",
+        "ref-14-graph-choices": "graph_choices.py",
     }
     for row in step_rows:
         if row["stepId"] in drivers:
@@ -363,8 +367,12 @@ if ((ONLY_STATIC == 0)); then
     env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-graph-algorithms \
       --test fss_151_immutable_projection_contract \
       --test fss_153_canonical_graph_serialization_contract \
+      --test fss_154_160_projection_families_contract \
       --test fss_161_d_separation_failure_domains_contract \
-      --test fss_162_factorized_query_planner_contract
+      --test fss_162_factorized_query_planner_contract \
+      --test fss_167_capability_expansion \
+      --test optimization_certification \
+      --test typed_universes_complete_atlas_contract
   run_step "ref-07-core-contract-oracle" "event_and_model_oracle" \
     env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-core \
       --test contract_property_family \
@@ -383,6 +391,7 @@ if ((ONLY_STATIC == 0)); then
   run_step "ref-11-graph-absence" "graph_oracle" python3 scripts/e2e/graph_absence.py
   run_step "ref-12-graph-anchor" "graph_oracle" python3 scripts/e2e/graph_anchor.py
   run_step "ref-13-graph-type" "graph_oracle" python3 scripts/e2e/graph_type.py
+  run_step "ref-14-graph-choices" "graph_oracle" python3 scripts/e2e/graph_choices.py
 fi
 
 finished_ns="$(python3 -c 'import time; print(time.time_ns())')"

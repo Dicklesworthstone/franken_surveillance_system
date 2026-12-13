@@ -29,7 +29,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use fss_core::{CanonicalEncoder, ContentDigest};
+use fss_core::{CanonicalEncoder, ContentDigest, ContractBasis};
 
 use crate::certified::{
     AlgorithmIdentity, BoundRow, Budget, CertifiedOutput, CertifiedRun, InputShape, Meter,
@@ -235,6 +235,24 @@ pub struct AssignmentProblem {
 }
 
 impl AssignmentProblem {
+    /// Commit the complete candidate domain, cost unit, non-assignment prices
+    /// and producing contract. Querying a shorter prefix cannot change them.
+    pub fn record_digest(
+        &self,
+        basis: &ContractBasis,
+        policy: NonAssignment,
+    ) -> Result<ContentDigest, GraphError> {
+        basis.validate().map_err(|_| {
+            GraphError::PreconditionFailed("invalid assignment contract basis".into())
+        })?;
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.graph.assignment_record.v1");
+        encoder.digest(basis.basis_digest());
+        encoder.digest(self.digest());
+        policy.encode(&mut encoder);
+        Ok(ContentDigest::sha256(&encoder.finish()))
+    }
+
     /// Left items in canonical order.
     #[must_use]
     pub fn left(&self) -> &[String] {

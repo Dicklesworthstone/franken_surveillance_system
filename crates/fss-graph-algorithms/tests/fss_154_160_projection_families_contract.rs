@@ -52,7 +52,9 @@ use fss_graph_algorithms::projection_runner::{
 };
 use fss_graph_algorithms::scc;
 use fss_graph_algorithms::set_cover::{CoverBudget, CoverMethod, CoverSet, SetCoverProblem};
-use fss_graph_algorithms::snapshot_view::{GraphSnapshotCatalog, SnapshotGuidance, TemporalRead};
+use fss_graph_algorithms::snapshot_view::{
+    CommittedGraphRead, GraphSnapshotCatalog, SnapshotGuidance, TemporalRead,
+};
 use fss_graph_algorithms::steiner;
 use fss_graph_algorithms::submodular::SubmodularProblem;
 use fss_graph_algorithms::temporal::{self, TemporalNetworkBuilder, Transit};
@@ -565,12 +567,53 @@ fn fss_157_matching_k_best_ambiguity_and_min_cost_flow() -> TestResult {
         .allow("trk-2", "det-b", 10);
     let prob = ab.build()?;
     let m_b = assignment::match_bound(4, 4);
+    let lab = schedule::Journal::new("matching")?;
+    let mut ledger = lab.open()?;
+    let basis = reference_contract_basis();
+    let policy = NonAssignment::MaximumCardinality;
+    let batch = schedule::commit_revision(
+        &mut ledger,
+        prob.record_digest(&basis, policy)?,
+        "matching",
+        "object:matching",
+        "assignment_projection",
+    )?;
+    let head = ledger.authoritative_ledger()?;
+    let read = CommittedGraphRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(15),
+    };
+    // The flow view has the right universe but no committed assignment input.
+    assert!(matches!(
+        run_optimal_assignment_on_snapshot(
+            &view_costs,
+            &catalog,
+            &auth,
+            read,
+            registered(&m_b),
+            &|| false,
+        ),
+        Err(AuthorizedRunError::Snapshot(_))
+    ));
+    // This fixture uses a second site with a fresh ledger.
+    let mut catalog = GraphSnapshotCatalog::new();
+    catalog.publish_assignment(
+        read,
+        &batch,
+        &batch.deltas[0].object_id,
+        prob,
+        policy,
+        &auth,
+        &|| false,
+    )?;
+    let matching = catalog.acquire_view(GraphUniverse::GAssoc, &auth, false)?;
+    assert!(matching.handle_for_node_id("trk-1").is_some());
     let best1 = run_optimal_assignment_on_snapshot(
-        &view_costs,
+        &matching,
         &catalog,
         &auth,
-        &prob,
-        NonAssignment::MaximumCardinality,
+        read,
         registered(&m_b),
         &|| false,
     )?;
@@ -578,11 +621,10 @@ fn fss_157_matching_k_best_ambiguity_and_min_cost_flow() -> TestResult {
 
     let kb_b = assignment::multimatch_bound(4, 4, 2);
     let kbest = run_k_best_assignments_on_snapshot(
-        &view_costs,
+        &matching,
         &catalog,
         &auth,
-        &prob,
-        NonAssignment::MaximumCardinality,
+        read,
         2,
         registered(&kb_b),
         &|| false,
@@ -590,6 +632,10 @@ fn fss_157_matching_k_best_ambiguity_and_min_cost_flow() -> TestResult {
     assert_eq!(kbest.result.output.assignments.len(), 2);
     assert_eq!(kbest.result.output.assignments[0].objective, 20);
     assert_eq!(kbest.result.output.assignments[1].objective, 22);
+    assert_eq!(
+        best1.result.output.assignment,
+        kbest.result.output.assignments[0]
+    );
 
     println!(
         "CAPLOG {{\"bead\":\"FSS-157\",\"mcf_cost\":3,\"kbest_solutions\":2,\"ambiguity_preserved\":true}}"
@@ -913,13 +959,41 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
         .add_right("det-1")
         .allow("redacted-trk", "det-1", 5);
     let prob_red = ab_red.build()?;
+    let lab = schedule::Journal::new("masked-match")?;
+    let mut ledger = lab.open()?;
+    let basis = reference_contract_basis();
+    let policy = NonAssignment::MaximumCardinality;
+    let batch = schedule::commit_revision(
+        &mut ledger,
+        prob_red.record_digest(&basis, policy)?,
+        "masked",
+        "object:matching",
+        "assignment_projection",
+    )?;
+    let head = ledger.authoritative_ledger()?;
+    let assoc_read = CommittedGraphRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(15),
+    };
+    assert!(matches!(
+        catalog.publish_assignment(
+            assoc_read,
+            &batch,
+            &batch.deltas[0].object_id,
+            prob_red,
+            policy,
+            &auth_assoc,
+            &|| false,
+        ),
+        Err(fss_graph_algorithms::snapshot_view::SnapshotViewError::AuthorityMismatch(_))
+    ));
     let m_b = assignment::match_bound(2, 1);
     let red_match = run_optimal_assignment_on_snapshot(
         &view_assoc,
         &catalog,
         &auth_assoc,
-        &prob_red,
-        NonAssignment::MaximumCardinality,
+        assoc_read,
         registered(&m_b),
         &|| false,
     );
@@ -934,8 +1008,7 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
         &view_assoc,
         &catalog,
         &auth_assoc,
-        &prob_red,
-        NonAssignment::MaximumCardinality,
+        assoc_read,
         1,
         registered(&kb_b),
         &|| false,
@@ -964,19 +1037,12 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
     catalog.publish(proj_phys, &auth_phys, false)?;
     let view_phys = catalog.acquire_view(GraphUniverse::GPhys, &auth_phys, false)?;
 
-    let mut ab_ok = AssignmentProblemBuilder::new("score");
-    ab_ok
-        .add_left("trk-1")
-        .add_right("det-1")
-        .allow("trk-1", "det-1", 5);
-    let prob_ok = ab_ok.build()?;
     assert!(matches!(
         run_optimal_assignment_on_snapshot(
             &view_phys,
             &catalog,
             &auth_phys,
-            &prob_ok,
-            NonAssignment::MaximumCardinality,
+            assoc_read,
             registered(&m_b),
             &|| false,
         ),
@@ -989,8 +1055,7 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
             &view_phys,
             &catalog,
             &auth_phys,
-            &prob_ok,
-            NonAssignment::MaximumCardinality,
+            assoc_read,
             1,
             registered(&kb_b),
             &|| false,

@@ -744,6 +744,26 @@ class TestGraphAlgorithmRegistryConsistency(unittest.TestCase):
             self.assertGreaterEqual(len(proj_findings), 1)
             self.assertTrue(any("NonexistentProjectionGraph" in f.message for f in proj_findings))
 
+    def test_tie_policy_must_be_versioned_and_agree_with_the_witness_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = create_mock_repo(Path(td))
+            target = repo / "architecture/graph_algorithms.json"
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            rows = {row["id"]: row for row in raw["algorithms"]}
+            del rows["ALG-MATCH-001"]["tieBreakPolicyId"]
+            rows["ALG-MULTIMATCH-001"]["tieBreakPolicyId"] = rows["ALG-SP-001"]["tieBreakPolicyId"]
+            rows["ALG-SETCOVER-001"]["tieBreakPolicyId"] = "tie:unspecified"
+            target.unlink()
+            target.write_text(json.dumps(raw), encoding="utf-8")
+
+            valid, findings, _ = validate_consistency(repo)
+            self.assertFalse(valid)
+            self.assertEqual(
+                {f.location for f in findings if f.code == ERR_GRAPH_MISSING_TIE_BREAK},
+                {f"#/algorithms/{aid}/tieBreakPolicyId" for aid in
+                 ("ALG-MATCH-001", "ALG-MULTIMATCH-001", "ALG-SETCOVER-001")},
+            )
+
     def test_planted_missing_graph_tie_break_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = create_mock_repo(Path(td))

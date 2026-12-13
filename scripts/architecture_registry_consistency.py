@@ -496,6 +496,20 @@ def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], d
                     f"algorithm '{aid}' tie-break rule '{tie_break}' lacks deterministic ordering criteria",
                 )
 
+        # GRAPH-INV-003. The graph-policy namespace embeds the versioned
+        # choice rule in the policy carried by each execution witness.
+        tie_id = item.get("tieBreakPolicyId")
+        policy = item.get("policyId")
+        if (not isinstance(tie_id, str) or not re.fullmatch(r"tie:[a-z0-9-]+:v[1-9][0-9]*", tie_id)
+                or not isinstance(policy, str) or not policy.strip()
+                or (policy.startswith("graph-policy:") and not policy.endswith(":" + tie_id))):
+            emit(
+                ERR_GRAPH_MISSING_TIE_BREAK,
+                "architecture/graph_algorithms.json",
+                f"#/algorithms/{aid}/tieBreakPolicyId",
+                f"algorithm '{aid}' requires a versioned tie-break identity consistent with its execution policy",
+            )
+
         # Complexity witness validation
         comp_witness = item.get("complexityWitness")
         if not isinstance(comp_witness, str) or not comp_witness.strip():

@@ -302,6 +302,42 @@ all 64 simple labeled four-node graphs and compares rooted cuts, bridges,
 unreachable nodes and separations to the deletion oracle. Its coverage
 remains uncertified and its results grant no effect authority.
 
+### GRAPH-INV-003
+
+The [canonical choice rule](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) requires an
+explicit order for equal answers. For global assignments, sort both sides
+by stable identifier bytes. Minimize the configured objective, then compare
+right-hand choices in left-hand order with unmatched last. Maximum
+cardinality minimizes missed items before pair cost. Priced matching
+includes both missed-item charges. Costs use checked integer arithmetic.
+
+To migrate an authorized caller, build the complete `AssignmentProblem`
+with disjoint endpoint IDs. Commit its `record_digest(&basis, policy)`
+as an `assignment_projection` cognition delta. Call
+`GraphSnapshotCatalog::publish_assignment` with that batch and object,
+then acquire the directed `G_assoc` view. Both assignment runners now take
+a fresh `CommittedGraphRead` in place of a caller-supplied matrix and policy.
+The raw solvers remain available for offline comparisons. A generic view
+cannot supply the record. If the head, history, basis, validity or scope
+changes, reacquire a current authorized view before retrying. Rebuild from
+authorized inputs if any endpoint is hidden. Never silently delete a row.
+
+The typed association graph ranks individual candidates by simultaneous
+visibility contradiction, integer cost and edge ID. Policy v3 measures
+the margin between the first two viable candidates before taking the
+display prefix. A zero margin stays unresolved at `k=1`. Protected rows
+survive the cutoff. Recompute earlier decisions from their pinned inputs.
+The wire versions are unchanged. A candidate that disagrees with its
+embedded directed edge now fails decoding.
+
+For `n` endpoints the single solver emits at most `n` entries. The
+prefix solver uses at most `1 + k*n` solves and emits at most `k*n`
+entries. The typed ranker scans `m` visible candidates and sorts in
+O(m log m) time. Replay `ref-14-graph-choices.log` with
+`python3 scripts/e2e/graph_choices.py --verify FILE`. This checks both
+solvers against enumeration on all 16 two-by-two domains under both
+policies. The answers carry no absence certificate or effect authority.
+
 ### GRAPH-INV-005
 
 The [graph contract](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) requires an exact

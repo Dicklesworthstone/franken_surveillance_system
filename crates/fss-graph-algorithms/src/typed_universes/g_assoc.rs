@@ -41,10 +41,10 @@ pub const G_ASSOC_WIRE_MAGIC: [u8; 8] = *b"FSSGAS01";
 /// Registered algorithm ID emitted in `G_assoc` witnesses.
 pub const G_ASSOC_ALGORITHM_ID: &str = "ALG-PROJ-ASSOC-001";
 /// Implementation generation recorded in `G_assoc` witnesses.
-pub const G_ASSOC_IMPLEMENTATION_ID: &str = "fss-graph-algorithms:proj-assoc-001:g-assoc-oracle:v2";
+pub const G_ASSOC_IMPLEMENTATION_ID: &str = "fss-graph-algorithms:proj-assoc-001:g-assoc-oracle:v3";
 /// Policy identity recorded in `G_assoc` witnesses.
 pub const G_ASSOC_POLICY_ID: &str =
-    "graph-policy:g-assoc:k-best-decomposed-hypotheses:no-embedding-mix:v2";
+    "graph-policy:g-assoc:viable-cost-edge-id:margin-before-prefix:no-embedding-mix:v3";
 
 /// One within-camera anonymous tracklet observation in `G_assoc`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -413,7 +413,8 @@ pub struct RankedAssocHypothesis {
 pub struct AssocKBestResult {
     /// Deterministic k-best hypotheses plus ALL retained protected alternatives.
     pub retained_hypotheses: Vec<RankedAssocHypothesis>,
-    /// Cost gap between #2 and #1 non-contradicted hypotheses (`0` => unresolved tie!).
+    /// Cost gap between the best two visible, non-contradicted candidates,
+    /// including a runner-up outside the displayed prefix.
     pub ambiguity_margin: Option<u64>,
     /// True iff top hypotheses are tied or protected alternatives remain unresolved.
     pub unresolved_ambiguity: bool,
@@ -666,6 +667,7 @@ impl TrackAssociationGraph {
             ));
         }
         let mut budget = OpBudget::new(max_operations)?;
+        budget.charge(0, &mut is_cancelled)?;
 
         let mut ranked: Vec<RankedAssocHypothesis> = Vec::with_capacity(self.visible_edges.len());
         let mut cheapest_probe: Option<(String, u64)> = None;
@@ -725,42 +727,38 @@ impl TrackAssociationGraph {
                 ))
         });
 
-        // Retain top-k PLUS every protected alternative regardless of k cutoff!
-        let mut retained_hypotheses = Vec::new();
-        for (idx, hyp) in ranked.into_iter().enumerate() {
-            if idx < k || hyp.protected_alternative {
-                retained_hypotheses.push(hyp);
-            }
-        }
-
-        let valid_costs: Vec<u64> = retained_hypotheses
-            .iter()
+        // A stable edge ID settles presentation order only. Viable candidates
+        // sort first, so the second row decides whether a margin exists.
+        budget.charge(0, &mut is_cancelled)?;
+        let ambiguity_margin = ranked
+            .get(1)
             .filter(|h| !h.simultaneous_visibility_contradiction)
-            .map(|h| h.total_cost)
-            .collect();
-        let ambiguity_margin = if valid_costs.len() >= 2 {
-            Some(valid_costs[1].saturating_sub(valid_costs[0]))
-        } else {
-            None
-        };
-        let has_protected_competing = retained_hypotheses
-            .iter()
-            .filter(|h| !h.simultaneous_visibility_contradiction)
-            .any(|h| h.protected_alternative);
-        let unresolved_ambiguity =
-            ambiguity_margin == Some(0) || (has_protected_competing && valid_costs.len() >= 2);
-
+            .map(|second| second.total_cost - ranked[0].total_cost);
         let mut path_enc = CanonicalEncoder::new();
         path_enc.u64(k as u64);
-        for h in &retained_hypotheses {
+        let mut retained_hypotheses = Vec::new();
+        let mut protected_viable = false;
+        for (idx, h) in ranked.into_iter().enumerate() {
+            budget.charge(0, &mut is_cancelled)?;
+            let retain = idx < k || h.protected_alternative;
             path_enc.text(&h.edge_id);
             path_enc.u64(h.total_cost);
-            path_enc.u8(u8::from(h.simultaneous_visibility_contradiction));
+            path_enc.bool(h.simultaneous_visibility_contradiction);
+            path_enc.bool(retain);
+            protected_viable |= h.protected_alternative && !h.simultaneous_visibility_contradiction;
+            if retain {
+                retained_hypotheses.push(h);
+            }
         }
+        let unresolved_ambiguity = ambiguity_margin.is_some_and(|gap| gap == 0 || protected_viable);
         let decision_path_digest = hash_domain_tag(G_ASSOC_DIGEST_DOMAIN, 2, &path_enc.finish());
         let mut out_enc = CanonicalEncoder::new();
         out_enc.digest(self.universe_digest);
         out_enc.digest(decision_path_digest);
+        out_enc.bool(ambiguity_margin.is_some());
+        if let Some(gap) = ambiguity_margin {
+            out_enc.u64(gap);
+        }
         out_enc.u8(u8::from(unresolved_ambiguity));
         let output_digest = hash_domain_tag(G_ASSOC_DIGEST_DOMAIN, 3, &out_enc.finish());
 
@@ -780,6 +778,7 @@ impl TrackAssociationGraph {
             output_digest,
         )?;
 
+        budget.charge(0, &mut is_cancelled)?;
         Ok(AssocKBestResult {
             retained_hypotheses,
             ambiguity_margin,
@@ -853,9 +852,11 @@ impl TrackAssociationGraph {
         }
         let proj_bytes = dec.bytes().map_err(map_err)?;
         let projection = ImmutableGraphProjection::from_canonical_bytes(proj_bytes)?;
-        if projection.universe() != GraphUniverse::GAssoc {
+        if projection.universe() != GraphUniverse::GAssoc
+            || projection.orientation() != ProjectionOrientation::Directed
+        {
             return Err(TypedUniverseError::MalformedWire(
-                "embedded projection universe is not G_assoc".to_owned(),
+                "expected a directed G_assoc projection".to_owned(),
             ));
         }
         let n_len = usize::try_from(dec.u64().map_err(map_err)?)
@@ -878,7 +879,8 @@ impl TrackAssociationGraph {
                     "wire tracklet missing from embedded G_assoc projection".to_owned(),
                 ));
             };
-            if projection.node(handle)?.payload_digest != node.node_digest() {
+            let projected = projection.node(handle)?;
+            if projected.payload_digest != node.node_digest() || projected.plane != node.plane {
                 return Err(TypedUniverseError::MalformedWire(
                     "wire tracklet digest disagrees with embedded projection".to_owned(),
                 ));
@@ -924,6 +926,28 @@ impl TrackAssociationGraph {
             return Err(TypedUniverseError::MalformedWire(
                 "wire G_assoc edge count disagrees with embedded projection".to_owned(),
             ));
+        }
+        // Equal counts cannot establish that the ranking used the published
+        // pairs and weights. Compare both representations before exposing either.
+        for handle in projection.edge_handles() {
+            let projected = projection.edge(handle)?;
+            let candidate = projected
+                .relation
+                .strip_prefix("assoc:")
+                .and_then(|id| visible_edges.get(id));
+            if !candidate.is_some_and(|edge| {
+                projected.weight == edge.components.total_cost()
+                    && projection
+                        .handle_for_node_id(&edge.source_id)
+                        .is_some_and(|node| node.index() == projected.source_index)
+                    && projection
+                        .handle_for_node_id(&edge.target_id)
+                        .is_some_and(|node| node.index() == projected.target_index)
+            }) {
+                return Err(TypedUniverseError::MalformedWire(
+                    "wire candidate disagrees with the directed association projection".into(),
+                ));
+            }
         }
         let (migrated, tombstoned_fields) = if version == LEGACY_UNIVERSE_WIRE_VERSION {
             let _deprecated_flag = dec.u8().map_err(map_err)?;

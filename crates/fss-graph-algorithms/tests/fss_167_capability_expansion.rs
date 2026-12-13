@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! INV-038. Hold the visible input, requesting scope and anchor fixed.
+#[path = "common/temporal_snapshot.rs"]
+pub mod journal;
 use fss_core::{ContentDigest, LedgerAnchor, Plane};
 use fss_graph_algorithms::{
     certified::Budget,
@@ -379,24 +381,59 @@ fn admission_preserves_owner_records_and_independent_coverage_uncertainty() -> R
 #[test]
 fn masked_unknown_and_plane_filtered_side_inputs_have_the_same_refusal() -> Result {
     use fss_graph_algorithms::assignment::{AssignmentProblemBuilder, NonAssignment};
+    use fss_graph_algorithms::snapshot_view::{CommittedGraphRead, SnapshotViewError};
     let (catalog, view) = open(Some(3), false)?;
+    let lab = journal::Journal::new("domain")?;
+    let mut ledger = lab.open()?;
+    let basis = fss_core::reference_contract_basis();
+    let policy = NonAssignment::MaximumCardinality;
+    let mut visible = AssignmentProblemBuilder::new("score");
+    visible.add_left("b").add_right("a").allow("b", "a", 1);
+    let batch = journal::commit_revision(
+        &mut ledger,
+        visible.build()?.record_digest(&basis, policy)?,
+        "domain",
+        "object:matching",
+        "assignment_projection",
+    )?;
+    let head = ledger.authoritative_ledger()?;
+    let read = CommittedGraphRead {
+        head: &head,
+        basis: &basis,
+        at: fss_core::TimestampNs(15),
+    };
+    let mut scope = authority();
+    scope.privacy_epoch = head.anchor().privacy_epoch;
+    let mut publications = GraphSnapshotCatalog::new();
     let mut expected = None;
     for id in [MASKED, "hidden-plane", "not-in-domain"] {
         let mut builder = AssignmentProblemBuilder::new("score");
         builder.add_left(id).add_right("a").allow(id, "a", 1);
-        let err = runner::run_optimal_assignment_on_snapshot(
+        let err = publications
+            .publish_assignment(
+                read,
+                &batch,
+                &batch.deltas[0].object_id,
+                builder.build()?,
+                policy,
+                &scope,
+                &|| false,
+            )
+            .err()
+            .ok_or("out-of-scope assignment expanded")?;
+        assert!(matches!(err, SnapshotViewError::AuthorityMismatch(_)));
+        assert_eq!(&err, expected.get_or_insert_with(|| err.clone()));
+    }
+    assert!(matches!(
+        runner::run_optimal_assignment_on_snapshot(
             &view,
             &catalog,
             &authority(),
-            &builder.build()?,
-            NonAssignment::MaximumCardinality,
+            read,
             Budget::new(0, 0),
-            &|| false,
-        )
-        .err()
-        .ok_or("out-of-scope assignment expanded")?;
-        assert!(matches!(err, AuthorizedRunError::Snapshot(_)));
-        assert_eq!(&err, expected.get_or_insert_with(|| err.clone()));
-    }
+            &|| false
+        ),
+        Err(AuthorizedRunError::Snapshot(_))
+    ));
     Ok(())
 }

@@ -4,6 +4,8 @@ Registry of canonical-digest domain tags used for domain separation in determini
 
 | ID | Domain | Scope | Authority | Invariant rule |
 |---|---|---|---|---|
+| `SCHEMA-DOMAIN-GRAPH-ASSIGNMENT-RECORD-001` | `fss.graph.assignment_record.v1` | fss-graph-algorithms::assignment::AssignmentProblem | derived cognition | Bind the exact ContractBasis, assignment projection digest and non-assignment policy including both prices before committing the candidate set. |
+| `SCHEMA-DOMAIN-GRAPH-ASSIGNMENT-REVISION-001` | `fss.graph.assignment_revision.v1` | fss-graph-algorithms::snapshot_view | derived cognition | Digest the committed EvidenceDelta including object, generation, validity and payload. All assignment endpoints carry the same revision digest. |
 | `SCHEMA-DOMAIN-GRAPH-TEMPORAL-RECORD-001` | `fss.graph.temporal_record.v1` | fss-graph-algorithms::temporal::TemporalNetwork | derived cognition | Bind the exact ContractBasis and temporal projection digest before the owner commits the cognition record. Require the durable head batch and history root on publication and execution. |
 | `SCHEMA-DOMAIN-GRAPH-TEMPORAL-REVISION-001` | `fss.graph.temporal_revision.v1` | fss-graph-algorithms::snapshot_view | derived cognition | Canonical digest of the selected EvidenceDelta, including object, generation, validity and record payload. Each temporal projection node carries this digest. |
 | `SCHEMA-DOMAIN-GRAPH-COVERAGE-DOMAIN-001` | `fss.graph.coverage_domain.v1` | fss-graph-algorithms::projection::ImmutableGraphProjection | derived cognition | Scope, history, authority, anchor and canonical node and edge records. Omit the coverage tag to avoid a circular commitment. |

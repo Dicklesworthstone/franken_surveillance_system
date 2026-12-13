@@ -948,6 +948,98 @@ fn proj_assoc_001_k_best_ambiguity_no_mixed_embeddings_and_no_person_identity() 
     )?;
     assert!(!gassoc.grants_effect_authority());
 
+    let mut tied = edges.clone();
+    tied[1].protected_alternative = false;
+    tied[1].components = tied[0].components;
+    let peers = TrackAssociationGraph::build(
+        "proj:assoc-site",
+        Generation(1),
+        anchor(401),
+        ContentDigest::sha256(b"hist:401"),
+        &scope,
+        nodes.clone(),
+        tied.clone(),
+        complete_absence(),
+        || false,
+    )?;
+    let one = peers.evaluate_k_best_hypotheses(1, 10_000, || false)?;
+    let both = peers.evaluate_k_best_hypotheses(2, 10_000, || false)?;
+    assert_eq!(both.ambiguity_margin, Some(0));
+    assert_eq!(
+        one.ambiguity_margin, both.ambiguity_margin,
+        "k=1 hid an unresolved tie"
+    );
+    assert!(one.unresolved_ambiguity);
+    assert_eq!(one.retained_hypotheses, both.retained_hypotheses[..1]);
+    assert_eq!(one.retained_hypotheses[0].edge_id, "hyp:crawling-intruder");
+    assert!(matches!(
+        peers.evaluate_k_best_hypotheses(1, 2, || false),
+        Err(TypedUniverseError::BudgetExhausted { .. })
+    ));
+    let mut polls = 0;
+    assert!(matches!(
+        peers.evaluate_k_best_hypotheses(1, 3, || {
+            polls += 1;
+            polls > 5
+        }),
+        Err(TypedUniverseError::Cancelled)
+    ));
+
+    // A protected winner competes with an ordinary runner-up outside the prefix.
+    tied[1].protected_alternative = true;
+    tied[0].components.temporal_cost += 1;
+    tied[0].discriminating_probe = Some(("probe:a".into(), 12));
+    let delta = peers.apply_deltas(
+        anchor(402),
+        ContentDigest::sha256(b"hist:402"),
+        Generation(1),
+        &scope,
+        &[
+            AssocDelta::UpsertEdge(Box::new(tied[0].clone())),
+            AssocDelta::UpsertEdge(Box::new(tied[1].clone())),
+        ],
+        complete_absence(),
+        || false,
+    )?;
+    tied.reverse();
+    let rebuilt = TrackAssociationGraph::build(
+        "proj:assoc-site",
+        Generation(1),
+        anchor(402),
+        ContentDigest::sha256(b"hist:402"),
+        &scope,
+        nodes.clone(),
+        tied,
+        complete_absence(),
+        || false,
+    )?;
+    let limited = delta.evaluate_k_best_hypotheses(1, 3, || false)?;
+    assert_eq!(limited, rebuilt.evaluate_k_best_hypotheses(1, 3, || false)?);
+    assert_eq!(limited.ambiguity_margin, Some(1));
+    assert!(limited.unresolved_ambiguity);
+    assert_eq!(
+        limited.cheapest_discriminating_probe,
+        Some(("probe:a".into(), 12))
+    );
+
+    // Reseal a modified cost in the candidate table. Its row count and outer
+    // checksum are valid, but it no longer matches the embedded projection.
+    let mut wire = peers.to_canonical_bytes()?;
+    let label = b"crawling_person_intruder";
+    let pos = wire
+        .windows(label.len())
+        .rposition(|s| s == label)
+        .ok_or("missing label")?;
+    wire[pos + label.len() + 3] ^= 1;
+    let split = wire.len() - 32;
+    let (body, trailer) = wire.split_at_mut(split);
+    let mut hash = fss_core::Sha256Hasher::new();
+    hash.update(fss_graph_algorithms::typed_universes::g_assoc::G_ASSOC_DIGEST_DOMAIN.as_bytes());
+    hash.update(body);
+    trailer.copy_from_slice(&hash.finalize()?);
+    assert!(matches!(TrackAssociationGraph::from_canonical_bytes(&wire),
+        Err(TypedUniverseError::MalformedWire(reason)) if reason.contains("wire candidate")));
+
     // Even with k = 1, the protected crawling-intruder hypothesis MUST survive!
     let k1 = gassoc.evaluate_k_best_hypotheses(1, 10_000, || false)?;
     assert_eq!(k1.retained_hypotheses.len(), 2);

@@ -46,8 +46,8 @@ use crate::projection::{
 use crate::scc::{SccOutput, strongly_connected_components};
 use crate::set_cover::{CoverAnalysis, CoverBudget, CoverError, CoverMethod, SetCoverProblem};
 use crate::snapshot_view::{
-    GraphSnapshotCatalog, GraphSnapshotView, SnapshotGuidance, SnapshotInvalidationReason,
-    SnapshotViewError, TemporalRead,
+    CommittedGraphRead, GraphSnapshotCatalog, GraphSnapshotView, SnapshotGuidance,
+    SnapshotInvalidationReason, SnapshotViewError, TemporalRead,
 };
 use crate::steiner::{SteinerTreeOutput, steiner_tree_approximation};
 use crate::submodular::{SubmodularAnalysis, SubmodularProblem};
@@ -560,10 +560,7 @@ pub fn run_temporal_reachability_on_snapshot(
         ));
     }
     require_visible_id(view, source, authority)?;
-    let network = view.schedule(read).map_err(|error| match error {
-        SnapshotViewError::ViewInvalidated { reason } => AuthorizedRunError::StaleSnapshot(reason),
-        other => other.into(),
-    })?;
+    let network = view.schedule(read).map_err(record_error)?;
     let run = temporal_reachability_with_cancel(
         network,
         source,
@@ -638,59 +635,62 @@ pub fn run_min_cost_flow_on_snapshots(
     ))
 }
 
-/// `FSS-157` — Runs `ALG-MATCH-001` (optimal weighted bipartite assignment) gated by an authorized
-/// `G_assoc` snapshot view.
+fn record_error(error: SnapshotViewError) -> AuthorizedRunError {
+    match error {
+        SnapshotViewError::ViewInvalidated { reason } => AuthorizedRunError::StaleSnapshot(reason),
+        other => other.into(),
+    }
+}
+
+fn assignment_input<'a>(
+    view: &'a GraphSnapshotView,
+    catalog: &GraphSnapshotCatalog,
+    authority: &ProjectionAuthorityScope,
+    read: CommittedGraphRead<'_>,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(&'a AssignmentProblem, NonAssignment), AuthorizedRunError> {
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
+    if view.universe() != GraphUniverse::GAssoc {
+        return Err(AuthorizedRunError::Algorithm(
+            GraphError::PreconditionFailed(format!(
+                "assignment requires G_assoc snapshot, got {}",
+                view.universe().as_str()
+            )),
+        ));
+    }
+    view.assignment(read).map_err(record_error)
+}
+
+/// Run `ALG-MATCH-001` on the current candidate set and pricing policy
+/// installed by [`GraphSnapshotCatalog::publish_assignment`].
 pub fn run_optimal_assignment_on_snapshot(
     view: &GraphSnapshotView,
     catalog: &GraphSnapshotCatalog,
     authority: &ProjectionAuthorityScope,
-    problem: &AssignmentProblem,
-    policy: NonAssignment,
+    read: CommittedGraphRead<'_>,
     budget: Budget,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<MatchOutput>>, AuthorizedRunError> {
-    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    if view.universe() != GraphUniverse::GAssoc {
-        return Err(AuthorizedRunError::Algorithm(
-            GraphError::PreconditionFailed(format!(
-                "optimal assignment requires G_assoc snapshot, got {}",
-                view.universe().as_str()
-            )),
-        ));
-    }
-    for id in problem.left().iter().chain(problem.right().iter()) {
-        require_visible_id(view, id, authority)?;
-    }
+    let (problem, policy) = assignment_input(view, catalog, authority, read, is_cancelled)?;
     let run = optimal_assignment_with_cancel(problem, policy, budget, is_cancelled)?;
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
 }
 
-/// `FSS-157` — Runs `ALG-MULTIMATCH-001` (k-best global assignment preserving ambiguity) gated by
-/// an authorized `G_assoc` snapshot view.
-#[allow(clippy::too_many_arguments)]
+/// Run `ALG-MULTIMATCH-001` on the same committed domain as the single
+/// optimum. The caller can choose the displayed prefix length.
 pub fn run_k_best_assignments_on_snapshot(
     view: &GraphSnapshotView,
     catalog: &GraphSnapshotCatalog,
     authority: &ProjectionAuthorityScope,
-    problem: &AssignmentProblem,
-    policy: NonAssignment,
+    read: CommittedGraphRead<'_>,
     k: u32,
     budget: Budget,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<KBestOutput>>, AuthorizedRunError> {
-    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    if view.universe() != GraphUniverse::GAssoc {
-        return Err(AuthorizedRunError::Algorithm(
-            GraphError::PreconditionFailed(format!(
-                "k-best assignment requires G_assoc snapshot, got {}",
-                view.universe().as_str()
-            )),
-        ));
-    }
-    for id in problem.left().iter().chain(problem.right().iter()) {
-        require_visible_id(view, id, authority)?;
-    }
+    let (problem, policy) = assignment_input(view, catalog, authority, read, is_cancelled)?;
     let run = k_best_assignments_with_cancel(problem, policy, k, budget, is_cancelled)?;
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
 }
 

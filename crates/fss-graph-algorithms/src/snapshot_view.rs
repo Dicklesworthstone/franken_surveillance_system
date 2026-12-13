@@ -24,6 +24,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::assignment::{AssignmentProblem, NonAssignment};
 use crate::temporal::TemporalNetwork;
 use fss_core::abstraction::AuthoritativeLedger;
 use fss_core::{
@@ -250,32 +251,41 @@ pub struct GraphSnapshotView {
     view_generation: u64,
     scope_fingerprint: ContentDigest,
     projection: Arc<ImmutableGraphProjection>,
-    temporal: Option<Arc<PublishedSchedule>>,
+    record: Option<Arc<PublishedRecord>>,
 }
 
-/// The owner's live read context. The evaluation instant is independent
-/// of the network's relative integer time unit.
+/// Live read for a committed graph input. The evaluation instant is
+/// independent of any relative clock within the input.
 #[derive(Clone, Copy)]
-pub struct TemporalRead<'a> {
+pub struct CommittedGraphRead<'a> {
     /// Current durable head, borrowed for the entire operation.
     pub head: &'a AuthoritativeLedger<'a>,
-    /// Exact contract under which the schedule was produced.
+    /// Exact contract under which the record was produced.
     pub basis: &'a ContractBasis,
     /// Instant at which the record must still be valid.
     pub at: TimestampNs,
 }
 
+/// The same live read used for committed temporal schedules.
+pub type TemporalRead<'a> = CommittedGraphRead<'a>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct PublishedSchedule {
-    network: TemporalNetwork,
+enum RecordInput {
+    Schedule(TemporalNetwork),
+    Assignment(AssignmentProblem, NonAssignment),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PublishedRecord {
+    input: RecordInput,
     basis: ContentDigest,
     batch: ContentDigest,
     validity: CaptureInterval,
 }
 
-fn schedule_mismatch() -> SnapshotViewError {
+fn record_mismatch() -> SnapshotViewError {
     SnapshotViewError::AuthorityMismatch(
-        "temporal record outside the current authorized snapshot".into(),
+        "graph record outside the current authorized snapshot".into(),
     )
 }
 
@@ -284,25 +294,45 @@ fn valid_at(validity: CaptureInterval, at: TimestampNs) -> bool {
 }
 
 impl GraphSnapshotView {
-    pub(crate) fn schedule(
+    fn current_input(
         &self,
-        read: TemporalRead<'_>,
-    ) -> Result<&TemporalNetwork, SnapshotViewError> {
-        let schedule = self.temporal.as_ref().ok_or_else(schedule_mismatch)?;
+        read: CommittedGraphRead<'_>,
+    ) -> Result<&RecordInput, SnapshotViewError> {
+        let record = self.record.as_ref().ok_or_else(record_mismatch)?;
         if read.head.anchor() != self.anchor()
-            || read.head.committed_roots() != Some((schedule.batch, self.history_root()))
+            || read.head.committed_roots() != Some((record.batch, self.history_root()))
         {
             return Err(SnapshotViewError::ViewInvalidated {
                 reason: SnapshotInvalidationReason::LineageOrHistoryDiverged,
             });
         }
         if read.basis.validate().is_err()
-            || read.basis.basis_digest() != schedule.basis
-            || !valid_at(schedule.validity, read.at)
+            || read.basis.basis_digest() != record.basis
+            || !valid_at(record.validity, read.at)
         {
-            return Err(schedule_mismatch());
+            return Err(record_mismatch());
         }
-        Ok(&schedule.network)
+        Ok(&record.input)
+    }
+
+    pub(crate) fn schedule(
+        &self,
+        read: TemporalRead<'_>,
+    ) -> Result<&TemporalNetwork, SnapshotViewError> {
+        match self.current_input(read)? {
+            RecordInput::Schedule(network) => Ok(network),
+            _ => Err(record_mismatch()),
+        }
+    }
+
+    pub(crate) fn assignment(
+        &self,
+        read: CommittedGraphRead<'_>,
+    ) -> Result<(&AssignmentProblem, NonAssignment), SnapshotViewError> {
+        match self.current_input(read)? {
+            RecordInput::Assignment(problem, policy) => Ok((problem, *policy)),
+            _ => Err(record_mismatch()),
+        }
     }
 
     /// Monotonic catalog view generation assigned on publication (`>= 1`).
@@ -658,47 +688,105 @@ impl GraphSnapshotCatalog {
         authority: &ProjectionAuthorityScope,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
+        self.publish_record(
+            read,
+            batch,
+            object,
+            RecordInput::Schedule(network),
+            authority,
+            cancelled,
+        )
+    }
+
+    /// Install one committed bipartite assignment domain for both the optimum
+    /// and the k-best prefix. Each item must have a distinct visible node ID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_assignment(
+        &mut self,
+        read: CommittedGraphRead<'_>,
+        batch: &EvidenceDeltaBatch,
+        object: &ObjectId,
+        problem: AssignmentProblem,
+        policy: NonAssignment,
+        authority: &ProjectionAuthorityScope,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
+        self.publish_record(
+            read,
+            batch,
+            object,
+            RecordInput::Assignment(problem, policy),
+            authority,
+            cancelled,
+        )
+    }
+
+    fn publish_record(
+        &mut self,
+        read: CommittedGraphRead<'_>,
+        batch: &EvidenceDeltaBatch,
+        object: &ObjectId,
+        input: RecordInput,
+        authority: &ProjectionAuthorityScope,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
         if cancelled() {
             return Err(SnapshotViewError::Cancelled);
         }
-        validate_authority_for_universe(authority, GraphUniverse::GTime)?;
-        let (batch_digest, history) = read.head.committed_roots().ok_or_else(schedule_mismatch)?;
+        let (universe, family, revision_domain) = match &input {
+            RecordInput::Schedule(_) => (
+                GraphUniverse::GTime,
+                "temporal_projection",
+                "fss.graph.temporal_revision.v1",
+            ),
+            RecordInput::Assignment(..) => (
+                GraphUniverse::GAssoc,
+                "assignment_projection",
+                "fss.graph.assignment_revision.v1",
+            ),
+        };
+        validate_authority_for_universe(authority, universe)?;
+        let (batch_digest, history) = read.head.committed_roots().ok_or_else(record_mismatch)?;
         if authority.privacy_epoch != read.head.anchor().privacy_epoch
             || !authority.allowed_planes.contains(&Plane::Cognition)
             || authority.redacted_node_ids.contains(object.as_str())
             || batch.new_anchor != *read.head.anchor()
             || batch.batch_digest != batch_digest
             || batch.computed_digest() != batch_digest
-            || network.ids().is_empty()
-            || network.transits().len() > MAX_PROJECTION_EDGES
         {
-            return Err(schedule_mismatch());
+            return Err(record_mismatch());
         }
         let mut records = batch
             .deltas
             .iter()
             .filter(|delta| &delta.object_id == object);
-        let record = records.next().ok_or_else(schedule_mismatch)?;
+        let record = records.next().ok_or_else(record_mismatch)?;
         if records.next().is_some()
             || record.plane != Plane::Cognition
-            || record.family != "temporal_projection"
+            || record.family != family
             || !valid_at(record.validity, read.at)
-            || record.payload_digest != network.record_digest(read.basis)?
         {
-            return Err(schedule_mismatch());
+            return Err(record_mismatch());
         }
-        // Two objects in one batch may use identical schedules but expire at
-        // different times. Bind the selected revision into the graph identity.
-        let revision = record.canonical_digest("fss.graph.temporal_revision.v1");
-        // A redacted node would also leak through the whole-network commitment.
-        // Require an already projected record instead of trimming its endpoints.
-        let mut nodes = Vec::with_capacity(network.ids().len());
-        for id in network.ids() {
+        let (first, second, edge_count) = match &input {
+            RecordInput::Schedule(net) => (net.ids(), &[][..], net.transits().len()),
+            RecordInput::Assignment(problem, _) => {
+                (problem.left(), problem.right(), problem.pairs().len())
+            }
+        };
+        if (first.is_empty() && second.is_empty()) || edge_count > MAX_PROJECTION_EDGES {
+            return Err(record_mismatch());
+        }
+        // Bind the exact object revision even when two objects share a payload.
+        // Never trim a hidden candidate after committing the whole input.
+        let revision = record.canonical_digest(revision_domain);
+        let mut nodes = Vec::with_capacity(first.len() + second.len());
+        for id in first.iter().chain(second) {
             if cancelled() {
                 return Err(SnapshotViewError::Cancelled);
             }
             if authority.redacted_node_ids.contains(id) {
-                return Err(schedule_mismatch());
+                return Err(record_mismatch());
             }
             nodes.push(ProjectionNodeSpec {
                 node_id: id.clone(),
@@ -706,23 +794,55 @@ impl GraphSnapshotCatalog {
                 payload_digest: revision,
             });
         }
-        let mut edges = Vec::with_capacity(network.transits().len());
-        for &(from, to, transit) in network.transits() {
+        let digest = match &input {
+            RecordInput::Schedule(net) => net.record_digest(read.basis)?,
+            RecordInput::Assignment(problem, policy) => {
+                problem.record_digest(read.basis, *policy)?
+            }
+        };
+        if record.payload_digest != digest {
+            return Err(record_mismatch());
+        }
+        let mut edges = Vec::with_capacity(edge_count);
+        let mut add = |from: &str, to: &str, relation: &str, weight| {
             if cancelled() {
                 return Err(SnapshotViewError::Cancelled);
             }
             edges.push(ProjectionEdgeSpec {
-                source_id: network.ids()[from as usize].clone(),
-                target_id: network.ids()[to as usize].clone(),
-                relation: "transit".into(),
-                weight: transit.min_travel,
+                source_id: from.to_owned(),
+                target_id: to.to_owned(),
+                relation: relation.to_owned(),
+                weight,
             });
+            Ok(())
+        };
+        match &input {
+            RecordInput::Schedule(net) => {
+                for &(from, to, transit) in net.transits() {
+                    add(
+                        &first[from as usize],
+                        &first[to as usize],
+                        "transit",
+                        transit.min_travel,
+                    )?;
+                }
+            }
+            RecordInput::Assignment(problem, _) => {
+                for &(left, right, cost) in problem.pairs() {
+                    add(
+                        &first[left as usize],
+                        &second[right as usize],
+                        "match",
+                        cost,
+                    )?;
+                }
+            }
         }
         if cancelled() {
             return Err(SnapshotViewError::Cancelled);
         }
         let projection = ImmutableGraphProjection::build_for_query(
-            GraphUniverse::GTime,
+            universe,
             ProjectionOrientation::Directed,
             batch.new_anchor.clone(),
             history,
@@ -736,20 +856,20 @@ impl GraphSnapshotCatalog {
             },
             false,
         )?;
-        let schedule = PublishedSchedule {
-            network,
+        let record = PublishedRecord {
+            input,
             basis: read.basis.basis_digest(),
             batch: batch_digest,
             validity: record.validity,
         };
-        self.publish_inner(projection, authority, Some(Arc::new(schedule)), cancelled)
+        self.publish_inner(projection, authority, Some(Arc::new(record)), cancelled)
     }
 
     fn publish_inner(
         &mut self,
         projection: ImmutableGraphProjection,
         authority: &ProjectionAuthorityScope,
-        temporal: Option<Arc<PublishedSchedule>>,
+        record: Option<Arc<PublishedRecord>>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
         if cancelled() {
@@ -818,7 +938,7 @@ impl GraphSnapshotCatalog {
             view_generation,
             scope_fingerprint,
             projection: Arc::new(projection),
-            temporal,
+            record,
         };
 
         let mut receipt = SnapshotPublicationReceipt {
