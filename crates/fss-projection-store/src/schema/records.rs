@@ -345,6 +345,16 @@ pub struct GraphEdgeKey {
 }
 
 impl GraphEdgeKey {
+    // This is a bipartite incidence projection. Length framing prevents
+    // aliases when both a relation and its source contain delimiters.
+    pub(crate) fn zset_source(relation: &str, source: &str) -> String {
+        format!("src:{}:{relation}{source}", relation.len())
+    }
+
+    pub(crate) fn zset_target(target: &str) -> String {
+        format!("dst:{target}")
+    }
+
     /// Creates a new canonical directed graph edge key.
     #[must_use]
     pub fn new(
@@ -402,8 +412,8 @@ impl FollowCommitSummary {
         let mut arc_deltas = Vec::with_capacity(self.zset_deltas.len());
         let mut node_deltas = Vec::new();
         for delta in &self.zset_deltas {
-            let tail = format!("{}:{}", delta.key.relation, delta.key.source);
-            let head = delta.key.target.clone();
+            let tail = GraphEdgeKey::zset_source(&delta.key.relation, &delta.key.source);
+            let head = GraphEdgeKey::zset_target(&delta.key.target);
             node_deltas.push((tail.clone(), delta.weight));
             node_deltas.push((head.clone(), delta.weight));
             arc_deltas.push(((tail, head), delta.weight));

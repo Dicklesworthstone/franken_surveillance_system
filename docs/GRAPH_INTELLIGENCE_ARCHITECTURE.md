@@ -431,6 +431,58 @@ cases A covers zones 0–3, B covers 0, 1 and 4, and C covers 2, 3 and 5.
 Greedy A+B leaves zone 5 open even though B+C covers all six. This
 synthetic proof leaves field calibration and INT-FNX-001 open.
 
+### GRAPH-INV-007
+
+“Incremental maintenance from observation capsules must be equivalent to a full rebuild at the same anchor.
+Every projection names its source high-water mark and deterministic update order.”
+[GRAPH_ANALYTICS_AND_SENSOR_MESH.md](../GRAPH_ANALYTICS_AND_SENSOR_MESH.md)
+and [its mirror](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) have SHA-256
+`5d81ca5d02e107ed30cd46a8e483af65e2033883587ee0f64bc450f3c11051ef`.
+
+Use `fss_projection_store::snapshot::graph_replay::GraphReplay` with a
+fresh owner-supplied `GraphRead` for each call. It starts at verified
+genesis of a v1 durable reference ledger. Each step applies one FSS-107
+page to a private MVCC snapshot, follows its signed changes, and compares
+the resulting graph with a complete export before advancing the watermark.
+No-op commits advance history too. The witness binds both watermarks, the
+batch, exact ContractBasis and authority generation. A step describes a
+historical prefix. Only `current` at the exact verified head yields the graph.
+The epoch-ledger test also checks the store's last five retained transitions.
+That test does not extend the durable cursor API to v2.
+
+The complete incidence export requires access to all source planes in
+`G_evidence`. Revocation or redaction blocks the read. Reconcile a pending
+append with the ledger owner. For a fork, generation change, missing
+history or divergent state, rebuild from verified genesis. Cancellation,
+invalid bytes, overflow and exhausted budgets leave the prior prefix intact.
+Renew the read before retry. Signed multiplicities are bookkeeping. A zero
+sum conveys no coverage guarantee, negative evidence or effect authority.
+
+`ALG-ZSET-001` v2 groups duplicate signed updates with a wide accumulator
+and checks the final i64 range. It sorts changes by commit then tuple key.
+Source IDs use `src:<relation byte length>:<relation><source>`, targets use
+`dst:<target>`, and arc keys use `arc:<tail byte length>:<tail><head>`.
+Discard cached v1 keys and rebuild from typed edge tables. Existing ledger
+and MVCC bytes remain readable. Recreate standing predicates from their
+original definitions and replay contiguous commits for v2 receipts.
+
+At most twice the raw input tuple count can be emitted for nodes, arcs and
+outgoing degrees. Every insertion and retraction must fit. The algorithm
+charges tuple work and join activations, including matching pairs, which
+can grow quadratically. The owner separately limits canonical page bytes,
+resolved bytes before decoding, and edges for full export. Fetch limits
+belong to the resolver. Full export scans all retained edges and uses
+ordered maps. The owner checks the committed journal tail at the read
+boundary. Full history replay remains a separate check. The algorithm
+witness alone does not measure that I/O or the cost of rebuilding the store.
+
+For WP-170, run `python3 scripts/e2e/graph_rebuild.py --verify FILE` on
+`ref-16-graph-rebuild.log`. The verifier replays all 20 prefixes, checks
+each against genesis replay and independently reconstructs each signed
+change. The cases include weighted incidence, colliding delimiters,
+event revision and a final heartbeat. This synthetic reference proof
+leaves INT-FNX-001 and field qualification open.
+
 ## 10. Adversarial graph corpus
 
 Qualification includes:

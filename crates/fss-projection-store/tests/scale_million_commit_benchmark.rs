@@ -461,11 +461,11 @@ fn measure_milestone(
     waves: u64,
     wave_latencies_us: &[u64],
     amortized_latencies_us: &[u64],
-    ledger: &mut MerkleEpochLedger,
+    mut ledger: MerkleEpochLedger,
     ledger_dir: &Path,
     ledger_cfg: EpochLedgerConfig,
     packs: &PackStore,
-    proj: &MvccProjectionStore,
+    mut proj: MvccProjectionStore,
     proj_dir: &Path,
     proj_cfg: ProjectionStoreConfig,
     scrubber: &mut BackgroundScrubber,
@@ -474,7 +474,7 @@ fn measure_milestone(
     total_roots_published: u64,
     total_events_created: usize,
     now_ns: TimestampNs,
-) -> TestResult<MilestoneRecord> {
+) -> TestResult<(MilestoneRecord, MerkleEpochLedger, MvccProjectionStore)> {
     let adapters = [
         FootageAdapterKind::Rtsp,
         FootageAdapterKind::Http,
@@ -540,6 +540,8 @@ fn measure_milestone(
     let _snap_bytes = proj.compact_snapshot()?;
     let expected_state_digest = proj.snapshot_latest().state_digest();
     let expected_merkle_root = ledger.state_root();
+    let expected_history = ledger.history_root();
+    let expected_batch = ledger.head_batch_digest();
     let resolver = PackStorePayloadResolver::new(packs);
 
     const OPEN_SAMPLES: usize = 5;
@@ -547,37 +549,37 @@ fn measure_milestone(
     let mut mvcc_open_us = Vec::with_capacity(OPEN_SAMPLES);
     let mut total_open_us = Vec::with_capacity(OPEN_SAMPLES);
     for _ in 0..OPEN_SAMPLES {
+        // Release the WAL and exclusive ledger writer before timing recovery.
+        // Continue ingest with the last pair that actually passed verification.
+        drop(proj);
+        drop(ledger);
         let t_all = Instant::now();
         let t_m = Instant::now();
-        let reopened_ledger = MerkleEpochLedger::open(
+        ledger = MerkleEpochLedger::open(
             ledger_dir,
             "site:scale-1m-100cam",
             ledger_cfg,
             IncompleteTailPolicy::Reject,
         )?;
         let m_us = t_m.elapsed().as_micros() as u64;
-        assert_eq!(reopened_ledger.commit_sequence(), waves);
-        assert_eq!(reopened_ledger.state_root(), expected_merkle_root);
-        assert_eq!(reopened_ledger.recovery_summary().replayed_tail_batches, 0);
+        assert_eq!(ledger.commit_sequence(), waves);
+        assert_eq!(ledger.state_root(), expected_merkle_root);
+        assert_eq!(ledger.history_root(), expected_history);
+        assert_eq!(ledger.head_batch_digest(), expected_batch);
+        assert_eq!(ledger.recovery_summary().replayed_tail_batches, 0);
 
         let t_p = Instant::now();
-        let reopened_proj = MvccProjectionStore::open_or_rebuild_with_config(
-            proj_dir,
-            &reopened_ledger,
-            &resolver,
-            proj_cfg,
+        proj = MvccProjectionStore::open_or_rebuild_with_config(
+            proj_dir, &ledger, &resolver, proj_cfg,
         )?;
         let p_us = t_p.elapsed().as_micros() as u64;
         let tot_us = t_all.elapsed().as_micros() as u64;
 
         assert_eq!(
-            reopened_proj.recovery_report().mode,
+            proj.recovery_report().mode,
             ProjectionRecoveryMode::LoadedCurrent
         );
-        assert_eq!(
-            reopened_proj.snapshot_latest().state_digest(),
-            expected_state_digest
-        );
+        assert_eq!(proj.snapshot_latest().state_digest(), expected_state_digest);
         merkle_open_us.push(m_us);
         mvcc_open_us.push(p_us);
         total_open_us.push(tot_us);
@@ -622,7 +624,7 @@ fn measure_milestone(
     let sealed_packs = packs.sealed_pack_ids()?.len();
     let rss_mib = sample_rss_mib();
 
-    Ok(MilestoneRecord {
+    let record = MilestoneRecord {
         commits,
         waves,
         group_commit,
@@ -645,7 +647,8 @@ fn measure_milestone(
         privacy_masks: summary.privacy_masks,
         fd_pool_open: telemetry.fd_pool.open_count,
         fd_pool_evictions: telemetry.fd_pool.evictions,
-    })
+    };
+    Ok((record, ledger, proj))
 }
 
 #[test]
@@ -690,7 +693,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         max_retained_snapshots: 4,
         history_mode: HistoryChainMode::V2MerkleEpoch,
     };
-    let proj = MvccProjectionStore::open_empty(&proj_dir, ledger.genesis_anchor(), proj_cfg)?;
+    let mut proj = MvccProjectionStore::open_empty(&proj_dir, ledger.genesis_anchor(), proj_cfg)?;
 
     let ring_cfg = RetentionRingConfig::new(
         60_000_000_000, // 60s hot retention
@@ -776,6 +779,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
 
     // Hold-safe retention ring tracking for physical GOP media payloads.
     let mut ring_candidates: Vec<RetentionCandidate> = Vec::new();
+    let mut gop_sizes = BTreeMap::new();
     let mut pinned_gop_payloads: BTreeMap<ContentDigest, Vec<u8>> = BTreeMap::new();
     let mut evicted_gop_digests: BTreeSet<ContentDigest> = BTreeSet::new();
     let mut pending_roots: Vec<VirtualRootRecord> = Vec::with_capacity(1_024);
@@ -834,6 +838,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         // + continuous hold-safe ring compaction!).
         let mut wave_gop_digests: Vec<ContentDigest> =
             Vec::with_capacity(profile.gop_chunks_per_wave);
+        let wave_start_idx = ring_candidates.len();
         for g in 0..profile.gop_chunks_per_wave {
             gop_seq += 1;
             let is_held = pinned_gop_payloads.len() < 24 && g == 0 && wave.is_multiple_of(3);
@@ -845,6 +850,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
             };
             let gop_bytes = make_deterministic_gop_bytes(gop_seq, len);
             let gop_digest = ContentDigest::sha256(&gop_bytes);
+            gop_sizes.insert(gop_digest, len as u64);
             if is_held {
                 pinned_gop_payloads.insert(gop_digest, gop_bytes.clone());
             }
@@ -891,8 +897,16 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
             .saturating_sub(profile.gop_chunks_per_wave);
         for r in 0..extra_roots {
             let cam_idx = (wave as usize + r) % CAMERA_COUNT;
-            let backing_digest = wave_gop_digests[r % wave_gop_digests.len()];
+            let chunk = r % wave_gop_digests.len();
+            let backing_digest = wave_gop_digests[chunk];
             let root_id = format!("cam-{cam_idx:03}:seg:w{wave:04}:r{r:03}");
+            // Every independently published name participates in retention.
+            // Carry the backing chunk's holds and proxy classification.
+            let mut alias = ring_candidates[wave_start_idx + chunk].clone();
+            alias.import_id.clone_from(&root_id);
+            alias.sensor_id = format!("sensor:cam-{cam_idx:03}");
+            alias.byte_size = 0;
+            ring_candidates.push(alias);
             pending_roots.push(VirtualRootRecord::new(
                 root_id,
                 backing_digest,
@@ -1263,6 +1277,17 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         // Periodic hold-safe retention ring eviction + tombstone commit + online pack compaction
         // keeping on-disk bytes tightly bounded while preserving 100% of legal holds!
         if wave.is_multiple_of(10) && !ring_candidates.is_empty() {
+            // Charge the shared physical bytes once, even if a prior eviction
+            // retired the first name but left another alias alive.
+            let mut counted = BTreeSet::new();
+            for candidate in &mut ring_candidates {
+                let digest = candidate.object_digests[0];
+                candidate.byte_size = if counted.insert(digest) {
+                    gop_sizes[&digest]
+                } else {
+                    0
+                };
+            }
             let outcome = plan_retention(&ring_cfg, &ring_candidates, now_ns)?;
             if let RetentionPlanOutcome::Evict(evict_batch) = outcome {
                 let proof = packs.commit_eviction_tombstones(&evict_batch, Some(wave))?;
@@ -1281,8 +1306,13 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
                         "pinned held GOP digest must NEVER be reclaimed"
                     );
                     evicted_gop_digests.insert(d);
+                    gop_sizes.remove(&d);
                 }
                 ring_candidates.retain(|c| !evicted_ids.contains(&c.import_id));
+                assert_eq!(
+                    packs.telemetry_snapshot()?.live_roots as usize,
+                    ring_candidates.len()
+                );
 
                 let comp_report = packs.compact_sealed_packs(
                     &proof,
@@ -1303,16 +1333,17 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
 
         // Measure full milestone histograms at 2k, 10k, 100k, 500k, 1M commits.
         if is_milestone {
-            let rec = measure_milestone(
+            let rec;
+            (rec, ledger, proj) = measure_milestone(
                 commits_done,
                 wave,
                 &wave_latencies_since_milestone,
                 &amortized_since_milestone,
-                &mut ledger,
+                ledger,
                 &ledger_dir,
                 ledger_cfg,
                 &packs,
-                &proj,
+                proj,
                 &proj_dir,
                 proj_cfg,
                 &mut scrubber,
@@ -1343,6 +1374,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         assert_eq!(packs.read_verified(digest)?, *expected);
     }
     // Verify evicted unheld GOP payloads return ERR-EVIDENCE-DELETED-001!
+    assert!(!evicted_gop_digests.is_empty());
     for digest in evicted_gop_digests.iter().take(32) {
         let err = packs
             .read_verified(digest)

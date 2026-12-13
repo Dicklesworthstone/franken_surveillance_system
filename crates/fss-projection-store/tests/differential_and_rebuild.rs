@@ -13,7 +13,7 @@ use fss_core::{
     OperationId, Plane, SensorId, StreamId, TimestampNs,
 };
 use fss_graph_algorithms::certified::Budget;
-use fss_graph_algorithms::zset::zset_incremental_maintenance;
+use fss_graph_algorithms::zset::advance_cancellable;
 use fss_ledger::{EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger};
 use fss_pack::{DurabilityMode, PACK_KIND_METADATA, PackConfig, PackObjectInput, PackStore};
 use fss_projection_store::{
@@ -575,16 +575,27 @@ fn differential_200_scenarios_rebuild_and_oracle_exactness() -> TestResult {
         assert!(!page.entries.is_empty(), "missing adapter {adapter:?}");
     }
 
-    // Verify ALG-ZSET-001 bridge directly over exported Z-set state + follow commit delta.
-    let zset_state = inc_snap.to_zset_graph_state()?;
+    // Follow from the actual predecessor and verify every retained epoch prefix.
+    let mut graph = store.snapshot_at(195)?.to_zset_graph_state()?;
     let tail = store.follow_since(195, 10)?;
     assert_eq!(tail.commits.len(), 5);
-    let cert = zset_incremental_maintenance(
-        &zset_state,
-        &tail.commits[4].to_zset_delta_batch(),
-        Budget::new(100_000, 100_000),
-    )?;
-    assert_eq!(cert.identity.algorithm_id, "ALG-ZSET-001");
+    for change in tail.commits {
+        let (next, cert) = advance_cancellable(
+            &graph,
+            &change.to_zset_delta_batch(),
+            Budget::new(100_000, 100_000),
+            &|| false,
+        )?;
+        assert_eq!(cert.identity.algorithm_id, "ALG-ZSET-001");
+        assert_eq!(
+            next,
+            store
+                .snapshot_at(change.commit_sequence)?
+                .to_zset_graph_state()?
+        );
+        graph = next;
+    }
+    assert_eq!(graph, inc_snap.to_zset_graph_state()?);
 
     // (b) Delete projection directory completely and rebuild from canonical ledger + packs.
     drop(store);

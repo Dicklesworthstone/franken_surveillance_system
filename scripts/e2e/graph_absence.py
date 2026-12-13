@@ -97,8 +97,8 @@ def check(row, registry):
             raise ValueError("work exceeds admitted budget")
 
 
-def run_scenarios(target, marker):
-    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-graph-algorithms",
+def run_scenarios(target, marker, package="fss-graph-algorithms"):
+    cmd = ["cargo", "test", "--locked", "--offline", "-p", package,
            "--test", target, "--", "--test-threads=1", "--nocapture"]
     with tempfile.TemporaryDirectory(prefix="graph-proof-") as tmp:
         run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900,

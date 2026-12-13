@@ -3,6 +3,7 @@
 //! and canonical `state_digest()`.
 
 mod codec;
+pub mod graph_replay;
 
 #[cfg(test)]
 mod recent_footage_tests;
@@ -169,20 +170,26 @@ impl ProjectionSnapshot {
     /// Exports `graph_edges_zset` into an [`fss_graph_algorithms::zset::ZSetGraphState`]
     /// directly consumable by `ALG-ZSET-001` (`zset_incremental_maintenance`).
     pub fn to_zset_graph_state(&self) -> Result<ZSetGraphState, ProjectionError> {
-        let mut nodes = ZSet::new();
+        let mut totals = BTreeMap::<String, i128>::new();
         let mut arcs = ZSet::new();
         for ((relation, source), targets) in self.tables.graph_edges_zset.iter() {
-            let tail = format!("{relation}:{source}");
+            let tail = GraphEdgeKey::zset_source(relation, source);
             for (target, &weight) in targets.iter() {
-                nodes
-                    .add_weight(tail.clone(), weight)
-                    .map_err(|_| ProjectionError::ArithmeticOverflow("zset_node_weight"))?;
-                nodes
-                    .add_weight(target.clone(), weight)
-                    .map_err(|_| ProjectionError::ArithmeticOverflow("zset_node_weight"))?;
-                arcs.add_weight((tail.clone(), target.clone()), weight)
+                let head = GraphEdgeKey::zset_target(target);
+                // At most usize::MAX signed i64 contributions on a 64-bit host.
+                *totals.entry(tail.clone()).or_default() += i128::from(weight);
+                *totals.entry(head.clone()).or_default() += i128::from(weight);
+                arcs.add_weight((tail.clone(), head), weight)
                     .map_err(|_| ProjectionError::ArithmeticOverflow("zset_arc_weight"))?;
             }
+        }
+        let mut nodes = ZSet::new();
+        for (node, total) in totals {
+            let weight = i64::try_from(total)
+                .map_err(|_| ProjectionError::ArithmeticOverflow("zset_node_weight"))?;
+            nodes
+                .add_weight(node, weight)
+                .map_err(|_| ProjectionError::ArithmeticOverflow("zset_node_weight"))?;
         }
         Ok(ZSetGraphState { nodes, arcs })
     }
@@ -554,7 +561,7 @@ impl ProjectionSnapshot {
             });
         }
         let mut commits = Vec::with_capacity(max_entries.min(256));
-        let mut has_more = false;
+        let mut next_after_sequence = after_sequence;
         if max_entries > 0 && after_sequence < self.anchor.commit_sequence {
             let start_seq = after_sequence.saturating_add(1);
             let start_chunk = start_seq / COMMIT_LOG_CHUNK_SIZE;
@@ -563,17 +570,37 @@ impl ProjectionSnapshot {
                     if seq > self.anchor.commit_sequence {
                         break 'scan;
                     }
-                    if commits.len() == max_entries {
-                        has_more = true;
-                        break 'scan;
+                    if seq != next_after_sequence + 1
+                        || summary.commit_sequence != seq
+                        || summary
+                            .zset_deltas
+                            .iter()
+                            .any(|d| d.commit_sequence != seq || d.weight == 0)
+                        || summary
+                            .zset_deltas
+                            .windows(2)
+                            .any(|pair| pair[0].key >= pair[1].key)
+                    {
+                        return Err(ProjectionError::CorruptDerivedStore {
+                            artifact: "commit_log_index",
+                            detail: "inconsistent follow sequence or edge order".into(),
+                        });
                     }
                     commits.push(summary.clone());
+                    next_after_sequence = seq;
+                    if commits.len() == max_entries || seq == self.anchor.commit_sequence {
+                        break 'scan;
+                    }
                 }
             }
         }
-        let next_after_sequence = commits
-            .last()
-            .map_or(after_sequence, |summary| summary.commit_sequence);
+        let has_more = next_after_sequence < self.anchor.commit_sequence;
+        if has_more && commits.len() < max_entries {
+            return Err(ProjectionError::CorruptDerivedStore {
+                artifact: "commit_log_index",
+                detail: "missing follow history through projection head".into(),
+            });
+        }
         Ok(FollowDeltaPage {
             head_anchor: self.anchor,
             after_sequence,

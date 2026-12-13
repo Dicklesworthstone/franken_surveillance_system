@@ -1490,6 +1490,7 @@
     "crates/fss-projection-store/src/schema_codec.rs": "support",
     "crates/fss-projection-store/src/snapshot.rs": "ambiguous",
     "crates/fss-projection-store/src/snapshot/codec.rs": "support",
+    "crates/fss-projection-store/src/snapshot/graph_replay.rs": "cognition",
     "crates/fss-projection-store/src/snapshot/recent_footage_tests.rs": "support",
     "crates/fss-projection-store/src/store.rs": "authority",
     "crates/fss-projection-store/src/store/prepared.rs": "authority",

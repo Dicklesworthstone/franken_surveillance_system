@@ -19,15 +19,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use fss_core::{CanonicalEncoder, ContentDigest, LedgerAnchor, Plane};
+use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, LedgerAnchor, Plane};
 
 use crate::certified::Budget;
 use crate::graph::{GraphError, MAX_NODE_ID_LEN};
 use crate::projection::{GraphUniverse, ProjectionAuthorityScope, ProjectionGuidance};
-use crate::zset::{ZSet, ZSetDeltaBatch, ZSetGraphState, zset_equijoin, zset_incremental_equijoin};
+use crate::zset::{
+    ZSet, ZSetDeltaBatch, ZSetGraphState, incremental_join_charged, input_digest, zset_equijoin,
+};
 
 /// Registered digest domain for standing predicate delta receipts (`SCHEMA-DOMAIN-GRAPH-STANDING-PRED-001`).
-pub const STANDING_PREDICATES_RECEIPT_DOMAIN: &str = "fss.graph.standing_predicates_receipt.v1";
+pub const STANDING_PREDICATES_RECEIPT_DOMAIN: &str = "fss.graph.standing_predicates_receipt.v2";
 
 /// Maximum standing predicates registered in one bounded engine instance.
 pub const MAX_STANDING_PREDICATES: usize = 1024;
@@ -78,6 +80,46 @@ pub struct StandingPredicate {
     pub predicate_id: String,
     /// Predicate semantics.
     pub kind: StandingPredicateKind,
+}
+
+impl StandingPredicateKind {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        match self {
+            Self::NodeOutDegreeAtLeast {
+                node_id,
+                min_out_degree,
+            } => {
+                enc.tag(1);
+                enc.text(node_id);
+                enc.u64(*min_out_degree);
+            }
+            Self::NodeInDegreeAtLeast {
+                node_id,
+                min_in_degree,
+            } => {
+                enc.tag(2);
+                enc.text(node_id);
+                enc.u64(*min_in_degree);
+            }
+            Self::DirectedArcActive { tail_id, head_id } => {
+                enc.tag(3);
+                enc.text(tail_id);
+                enc.text(head_id);
+            }
+            Self::TwoHopPathExists {
+                source_id,
+                target_id,
+            } => {
+                enc.tag(4);
+                enc.text(source_id);
+                enc.text(target_id);
+            }
+            Self::ActiveNodeCountAtLeast { min_active_nodes } => {
+                enc.tag(5);
+                enc.u64(*min_active_nodes);
+            }
+        }
+    }
 }
 
 /// Non-collapsed transition of one standing predicate across a delta batch.
@@ -406,8 +448,7 @@ fn validate_predicate(p: &StandingPredicate) -> Result<(), StandingPredicateErro
 #[derive(Clone, Debug)]
 pub struct StandingPredicateEngine {
     universe: GraphUniverse,
-    site_lineage: String,
-    last_commit_sequence: u64,
+    anchor: LedgerAnchor,
     authority_generation: u64,
     privacy_epoch: u64,
     privacy_scope: ContentDigest,
@@ -437,10 +478,11 @@ impl StandingPredicateEngine {
         if !authority.capability_active
             || !authority.privacy_active
             || !authority.allowed_universes.contains(&universe)
-            || authority.allowed_planes.is_empty()
+            || !authority.allowed_planes.contains(&Plane::Cognition)
+            || authority.privacy_epoch != initial_anchor.privacy_epoch
         {
             return Err(StandingPredicateError::AuthorityRevoked(format!(
-                "authority scope does not authorize {} with at least one semantic plane",
+                "authority scope does not authorize {} at the requested cognition and privacy epoch",
                 universe.as_str()
             )));
         }
@@ -490,8 +532,7 @@ impl StandingPredicateEngine {
             .collect();
         Ok(Self {
             universe,
-            site_lineage: initial_anchor.site_lineage,
-            last_commit_sequence: initial_anchor.commit_sequence,
+            anchor: initial_anchor,
             authority_generation: authority.authority_generation,
             privacy_epoch: authority.privacy_epoch,
             privacy_scope: privacy_scope_digest(authority),
@@ -514,7 +555,7 @@ impl StandingPredicateEngine {
     /// Last committed authority sequence.
     #[must_use]
     pub const fn last_commit_sequence(&self) -> u64 {
-        self.last_commit_sequence
+        self.anchor.commit_sequence
     }
 
     /// Registered predicates in canonical `predicate_id` order.
@@ -547,17 +588,37 @@ impl StandingPredicateEngine {
             self.privacy_scope,
             authority,
         )?;
-        if anchor.site_lineage != self.site_lineage
-            || anchor.commit_sequence <= self.last_commit_sequence
+        if anchor.site_lineage != self.anchor.site_lineage
+            || anchor.ledger_epoch != self.anchor.ledger_epoch
+            || anchor.schema_epoch != self.anchor.schema_epoch
+            || anchor.policy_epoch != self.anchor.policy_epoch
+            || anchor.privacy_epoch != self.anchor.privacy_epoch
+            || anchor.adapter_registry_epoch != self.anchor.adapter_registry_epoch
+            || self.anchor.commit_sequence.checked_add(1) != Some(anchor.commit_sequence)
             || batch.commit_sequence != anchor.commit_sequence
         {
             return Err(StandingPredicateError::StaleAnchorSequence {
-                last_committed: self.last_commit_sequence,
+                last_committed: self.anchor.commit_sequence,
                 attempted: batch.commit_sequence,
             });
         }
-        // Validate node IDs and enforce capability/privacy redaction BEFORE consolidating deltas!
+        if batch
+            .node_deltas
+            .len()
+            .saturating_add(batch.arc_deltas.len()) as u64
+            > budget.max_operations
+        {
+            return Err(GraphError::BudgetExhausted {
+                dimension: "standing_predicate_ops",
+                limit: budget.max_operations,
+            }
+            .into());
+        }
+        // Validate node IDs and enforce capability/privacy redaction before consolidation.
         for (nid, _) in &batch.node_deltas {
+            if is_cancelled() {
+                return Err(StandingPredicateError::Cancelled);
+            }
             validate_node_id(nid)?;
             if authority.redacted_node_ids.contains(nid) {
                 return Err(StandingPredicateError::RedactedEntityBlocked {
@@ -566,6 +627,9 @@ impl StandingPredicateEngine {
             }
         }
         for ((u, v), _) in &batch.arc_deltas {
+            if is_cancelled() {
+                return Err(StandingPredicateError::Cancelled);
+            }
             validate_node_id(u)?;
             validate_node_id(v)?;
             if authority.redacted_node_ids.contains(u) {
@@ -577,34 +641,29 @@ impl StandingPredicateEngine {
         }
 
         let mut ops = 0_u64;
-        let charge = |ops: &mut u64| -> Result<(), StandingPredicateError> {
+        let charge = |ops: &mut u64| -> Result<(), GraphError> {
             if is_cancelled() {
-                return Err(StandingPredicateError::Cancelled);
+                return Err(GraphError::Cancelled);
             }
-            *ops = ops.saturating_add(1);
-            if *ops > budget.max_operations {
-                return Err(StandingPredicateError::Graph(GraphError::BudgetExhausted {
+            if *ops >= budget.max_operations {
+                return Err(GraphError::BudgetExhausted {
                     dimension: "standing_predicate_ops",
                     limit: budget.max_operations,
-                }));
+                });
             }
+            *ops += 1;
             Ok(())
         };
-
-        // Stage candidate state updates without mutating `self` until all checks succeed!
-        let mut delta_nodes = ZSet::new();
-        for (n, w) in &batch.node_deltas {
-            charge(&mut ops)?;
-            delta_nodes.add_weight(n.clone(), *w)?;
-        }
-        let mut delta_arcs = ZSet::new();
-        for ((u, v), w) in &batch.arc_deltas {
-            charge(&mut ops)?;
-            delta_arcs.add_weight((u.clone(), v.clone()), *w)?;
-        }
+        let delta = batch.consolidated(|| charge(&mut ops))?;
+        let change_digest = input_digest(&self.state, batch, &delta);
+        let ZSetGraphState {
+            nodes: delta_nodes,
+            arcs: delta_arcs,
+        } = delta;
 
         let next_nodes = self.state.nodes.add(&delta_nodes)?;
         for (n, &w) in next_nodes.iter() {
+            charge(&mut ops)?;
             if w < 0 {
                 return Err(StandingPredicateError::NegativeMultiplicity {
                     tuple: format!("node:{n}"),
@@ -614,6 +673,7 @@ impl StandingPredicateEngine {
         }
         let next_arcs = self.state.arcs.add(&delta_arcs)?;
         for ((u, v), &w) in next_arcs.iter() {
+            charge(&mut ops)?;
             if w < 0 {
                 return Err(StandingPredicateError::NegativeMultiplicity {
                     tuple: format!("arc:{u}->{v}"),
@@ -638,22 +698,13 @@ impl StandingPredicateEngine {
         if is_cancelled() {
             return Err(StandingPredicateError::Cancelled);
         }
-        let estimated_join_ops = (delta_arcs.len() as u64).max(1);
-        if ops.saturating_add(estimated_join_ops) > budget.max_operations {
-            return Err(StandingPredicateError::Graph(GraphError::BudgetExhausted {
-                dimension: "standing_predicate_ops",
-                limit: budget.max_operations,
-            }));
-        }
-        let delta_two_hop = zset_incremental_equijoin(
+        let delta_two_hop = incremental_join_charged(
             &self.state.arcs,
             &delta_arcs,
             &self.state.arcs,
             &delta_arcs,
+            &mut || charge(&mut ops),
         )?;
-        if is_cancelled() {
-            return Err(StandingPredicateError::Cancelled);
-        }
         let mut delta_pairs = ZSet::new();
         for ((u, _mid, w), &mult) in delta_two_hop.iter() {
             charge(&mut ops)?;
@@ -737,15 +788,16 @@ impl StandingPredicateEngine {
         enc.text(STANDING_PREDICATES_RECEIPT_DOMAIN);
         enc.tag(0x52);
         enc.text(self.universe.as_str());
-        enc.text(&anchor.site_lineage);
-        enc.u64(batch.commit_sequence);
+        self.anchor.encode_canonical(&mut enc);
+        anchor.encode_canonical(&mut enc);
+        enc.digest(change_digest);
         enc.u64(self.authority_generation);
         enc.u64(self.privacy_epoch);
         enc.digest(self.privacy_scope);
-        enc.digest(anchor.state_root);
         enc.digest(state_digest);
         enc.u64(transitions.len() as u64);
-        for row in &transitions {
+        for (row, pred) in transitions.iter().zip(&self.predicates) {
+            pred.kind.encode(&mut enc);
             enc.text(&row.predicate_id);
             enc.bool(row.previous_active);
             enc.bool(row.current_active);
@@ -755,7 +807,10 @@ impl StandingPredicateEngine {
         let receipt_digest = ContentDigest::sha256(&enc.finish());
 
         // Atomic commit of staged incremental state!
-        self.last_commit_sequence = batch.commit_sequence;
+        if is_cancelled() {
+            return Err(StandingPredicateError::Cancelled);
+        }
+        self.anchor = anchor.clone();
         self.state = next_state;
         self.out_degree = next_out_degree;
         self.in_degree = next_in_degree;

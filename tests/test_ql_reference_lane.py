@@ -16,13 +16,14 @@ class TestQlReferenceLane(unittest.TestCase):
     def test_list_covers_all_reference_pillars(self) -> None:
         out = subprocess.check_output(["bash", str(SCRIPT), "--list"], text=True)
         lines = [line.split("\t") for line in out.strip().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(len(lines), 16)
         self.assertEqual(lines[9][1:], ["search_oracle", "ref-10-search-oracle"])
         self.assertEqual(lines[10][1:], ["graph_oracle", "ref-11-graph-absence"])
         self.assertEqual(lines[11][1:], ["graph_oracle", "ref-12-graph-anchor"])
         self.assertEqual(lines[12][1:], ["graph_oracle", "ref-13-graph-type"])
         self.assertEqual(lines[13][1:], ["graph_oracle", "ref-14-graph-choices"])
         self.assertEqual(lines[14][1:], ["graph_oracle", "ref-15-graph-coverage"])
+        self.assertEqual(lines[15][1:], ["graph_oracle", "ref-16-graph-rebuild"])
         pillars = {parts[1] for parts in lines}
         self.assertEqual(
             pillars,

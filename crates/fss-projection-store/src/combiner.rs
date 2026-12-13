@@ -468,14 +468,13 @@ impl<S: CommitSink> CommitCombiner<S> {
                 other => CombinerError::SinkFailure(other.to_string()),
             })?;
 
-        if wave_committed
-            && let Ok(mut state) = self.queue.lock()
-        {
+        if wave_committed && let Ok(mut state) = self.queue.lock() {
             let committed_intents = match &outcome {
                 CombiningRoundOutcome::Committed { outcomes, .. } => outcomes
                     .values()
                     .filter(|o| matches!(o, fss_ledger::IntentOutcome::Committed(_)))
-                    .count() as u64,
+                    .count()
+                    as u64,
                 _ => 0,
             };
             state.rounds_executed = state.rounds_executed.saturating_add(1);
@@ -536,7 +535,7 @@ impl<S: CommitSink> CommitCombiner<S> {
                 error
             }
         };
-        proposal.validate().map_err(&before_append)?;
+        proposal.validate().map_err(before_append)?;
         if proposal.deltas.len() > self.config.max_deltas_per_batch {
             return Err(before_append(CombinerError::InvalidProposal(
                 "proposal deltas exceed max_deltas_per_batch",
@@ -888,7 +887,10 @@ impl SinkHistoryConflictView {
             let genesis_anchor = history.selection.batches[0].0.basis_anchor.clone();
             let genesis_root = genesis_history_root_v2(&genesis_anchor)
                 .map_err(|err| CombinerError::SinkFailure(err.to_string()))?;
-            anchors.insert(genesis_anchor.commit_sequence, (genesis_anchor, genesis_root));
+            anchors.insert(
+                genesis_anchor.commit_sequence,
+                (genesis_anchor, genesis_root),
+            );
             for (batch, receipt) in &history.selection.batches {
                 anchors.insert(
                     receipt.sequence,
@@ -963,10 +965,8 @@ mod ssi_combiner_bridge_tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc17-ssi-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc17-ssi-{label}-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1028,7 +1028,8 @@ mod ssi_combiner_bridge_tests {
             )
             .unwrap(),
         );
-        let sink = LedgerPackProjectionSink::new(ledger, Arc::clone(&pack), Arc::clone(&projection));
+        let sink =
+            LedgerPackProjectionSink::new(ledger, Arc::clone(&pack), Arc::clone(&projection));
         let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default()).unwrap();
         let mut ssi = DeterministicCommitCombiner::new();
 
@@ -1196,8 +1197,14 @@ mod ssi_combiner_bridge_tests {
 
         // Step 3: Negative phantom-read protection against an already-committed object
         let phantom_obj = ObjectId::parse("object:phantom-check:pack-02").unwrap();
-        let (pack_p, delta_p) =
-            make_liveness_delta("phantom-p", phantom_obj.clone(), "sensor:cam-p", None, 1, 3_000);
+        let (pack_p, delta_p) = make_liveness_delta(
+            "phantom-p",
+            phantom_obj.clone(),
+            "sensor:cam-p",
+            None,
+            1,
+            3_000,
+        );
         let domain: BTreeSet<String> = ["cam-a".to_owned(), "cam-b".to_owned()]
             .into_iter()
             .collect();
@@ -1255,7 +1262,10 @@ mod ssi_combiner_bridge_tests {
         let dedup_obj = ObjectId::parse("object:dedup-check:pack-03").unwrap();
         let (pack_d, delta_d) =
             make_liveness_delta("dedup-d", dedup_obj, "sensor:cam-d", None, 1, 4_000);
-        let current_head = combiner.verified_history(ReceiptProofBudget::default()).unwrap().unwrap();
+        let current_head = combiner
+            .verified_history(ReceiptProofBudget::default())
+            .unwrap()
+            .unwrap();
         let dedup_intent = CommitIntent {
             intent_id: "intent:dedup-pack".to_owned(),
             basis_anchor: current_head.selection.head_anchor.clone(),
