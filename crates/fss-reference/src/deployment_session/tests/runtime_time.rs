@@ -203,11 +203,11 @@ fn later_open_retries_retain_the_original_lease_workspace_mission_and_narrowed_g
     assert_eq!(after.opening_digest, before_narrowed.opening_digest);
     assert_eq!(after.spent_tokens, before_narrowed.spent_tokens);
     assert_eq!(after.last_observed_at, TimestampNs(START + 50_000));
-    relative_opening_retries_keep_deadlines_and_progress()?;
     Ok(())
 }
 
-fn relative_opening_retries_keep_deadlines_and_progress() -> TestResult {
+#[test]
+fn relative_opening_retries_keep_deadlines_and_pulse_preserves_lapsed_claims() -> TestResult {
     use crate::agent_session::checkpoint::journal::coordination::investigations::{
         InvestigationChange, InvestigationError,
     };
@@ -376,6 +376,36 @@ fn relative_opening_retries_keep_deadlines_and_progress() -> TestResult {
     let changed = publish_feedback(clock.context(), &feedback)?;
     assert_ne!(changed.root, first.root);
     assert_eq!(changed.proposal.created_at_ns, START + 500_000);
+
+    // The evidence head is quiet across the fence. A heartbeat must not report silence
+    // just because the original holder is still listed in the claim inventory.
+    let mut pulse = orient_request(session)?;
+    pulse.view = AgentView::Pulse;
+    clock.set(active.claim().expires_at_ns - 1);
+    let live = orient_session(clock.context(), &pulse)?;
+    clock.set(active.claim().expires_at_ns);
+    let lost = orient_session(clock.context(), &pulse)?;
+    let full = orient_session(clock.context(), &orient_request(session)?)?;
+    assert_eq!(live.orientation.anchor_token, lost.orientation.anchor_token);
+    assert_ne!(
+        live.orientation.capsule().decision_fingerprint()?,
+        lost.orientation.capsule().decision_fingerprint()?
+    );
+    let reclaim = |orientation: &super::super::DeploymentOrientation| {
+        orientation
+            .publication
+            .context_pack
+            .items
+            .iter()
+            .find(|item| {
+                item.content.contains("claim-reclaim")
+                    && item.content.contains(&active.claim().claim_id)
+            })
+            .cloned()
+    };
+    assert!(reclaim(&live.orientation).is_none());
+    assert!(reclaim(&lost.orientation).is_some());
+    assert_eq!(reclaim(&lost.orientation), reclaim(&full.orientation));
     Ok(())
 }
 

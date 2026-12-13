@@ -159,6 +159,155 @@ fn journal_bytes(root: &Path) -> TestResult<Vec<u8>> {
 }
 
 #[test]
+fn pulse_open_and_session_read_enforce_independent_token_ceilings() -> TestResult {
+    use super::OrientError;
+    use super::orient::{OrientSessionRequest, orient_session};
+
+    let fixture = Fixture::new("pulse-budget", SITE)?;
+    let root = &fixture.root;
+    let authority = fixture.authority_digests()?;
+    let mut request = open_request()?;
+    request.view = AgentView::Pulse;
+    let maximum = u64::from(request.view.maximum_tokens());
+    request.token_budget = 1;
+    let initial = tree_snapshot(root)?;
+    assert!(matches!(
+        open_session(root, &request),
+        Err(DeploymentSessionError::Orient(
+            OrientError::ContextBudgetExceeded {
+                view: AgentView::Pulse,
+                budget_tokens: 1,
+            }
+        ))
+    ));
+    assert_eq!(tree_snapshot(root)?, initial);
+    request.token_budget = 800;
+    let control = open_session(root, &request)?;
+    let cost = control.orientation.publication.required_context_tokens()?;
+    assert!((2..maximum).contains(&cost));
+    let original = tree_snapshot(root)?;
+    for allowance in 1..cost {
+        request.token_budget = allowance;
+        match open_session(root, &request) {
+            Err(DeploymentSessionError::Orient(OrientError::ContextBudgetExceeded {
+                view: AgentView::Pulse,
+                budget_tokens,
+            })) => assert_eq!(budget_tokens, allowance),
+            Ok(reply) => {
+                return Err(format!(
+                    "grant {allowance} admitted {} tokens",
+                    reply.orientation.consumed.tokens
+                )
+                .into());
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    assert_eq!(tree_snapshot(root)?, original);
+    for grant in cost..=cost + 1 {
+        request.token_budget = grant;
+        let opened = open_session(root, &request)?;
+        opened.orientation.publication.verify()?;
+        assert_eq!(opened.orientation.consumed.tokens, cost);
+        assert_eq!(
+            opened.orientation.publication.required_context_tokens()?,
+            cost
+        );
+        let worlds = &opened.orientation.capsule().frame.world_envelope;
+        let reference = &control.orientation.capsule().frame.world_envelope;
+        assert_ne!(worlds.envelope_id, reference.envelope_id);
+        assert_eq!(
+            worlds.objective_id,
+            format!("objective:mission:{}", opened.mission.digest())
+        );
+        assert_eq!(worlds.anchor, reference.anchor);
+        assert_eq!(worlds.alternatives, reference.alternatives);
+        assert_eq!(
+            worlds.adversarial_residuals,
+            reference.adversarial_residuals
+        );
+        assert_eq!(
+            worlds.coverage_boundary_handles,
+            reference.coverage_boundary_handles
+        );
+        assert_eq!(worlds.nominal_claim_ids, reference.nominal_claim_ids);
+        assert_eq!(
+            worlds.certified_core_claim_ids,
+            reference.certified_core_claim_ids
+        );
+        assert_eq!(worlds.common_invariants, reference.common_invariants);
+        // Each grant has a distinct mission record digest. Compare the facts and
+        // uncertainty, then verify exact custody within that grant on cold resume.
+        let facts = |reply: &super::OpenedSession| {
+            reply
+                .orientation
+                .capsule()
+                .frame
+                .knowledge_cells
+                .iter()
+                .map(|cell| {
+                    (
+                        cell.claim_id().to_owned(),
+                        cell.knowledge_state(),
+                        cell.statement().to_owned(),
+                        cell.contradictions().to_vec(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(facts(&opened), facts(&control));
+        assert_eq!(opened.session.token_budget, grant);
+        let prepared =
+            prepare_handoff(root, &handoff_request(&opened.session.session_id, "pulse")?)?;
+        let published = prepared.publish(&[])?;
+        let journal = journal_bytes(root)?;
+        assert_eq!(open_session(root, &request)?, opened);
+        let resumed = resume_session(root, &resume_request(&published.record.capsule.handoff_id)?)?;
+        assert_eq!(resumed.result.consumed.tokens, cost);
+        assert_eq!(
+            resumed.result.capsule().frame,
+            opened.orientation.capsule().frame
+        );
+        assert!(!resumed.committed && !resumed.handoff_situation_changed);
+        assert_eq!(journal_bytes(root)?, journal);
+    }
+
+    let mut read = OrientSessionRequest {
+        session_id: control.session.session_id,
+        principal: request.principal,
+        view: AgentView::Pulse,
+        budget_tokens: None,
+    };
+    let journal = journal_bytes(root)?;
+    let measured = orient_session(root, &read)?
+        .orientation
+        .publication
+        .required_context_tokens()?;
+    for allowance in 1..=maximum + 1 {
+        read.budget_tokens = Some(allowance);
+        if (measured..=maximum).contains(&allowance) {
+            let current = orient_session(root, &read)?;
+            current.orientation.publication.verify()?;
+            assert!((measured..=allowance).contains(&current.orientation.consumed.tokens));
+            assert_eq!(
+                current.orientation.publication.required_context_tokens()?,
+                measured
+            );
+        } else {
+            assert!(matches!(
+                orient_session(root, &read),
+                Err(DeploymentSessionError::Orient(OrientError::ContextBudgetExceeded {
+                    view: AgentView::Pulse, budget_tokens,
+                })) if budget_tokens == allowance
+            ));
+        }
+    }
+    assert_eq!(journal_bytes(root)?, journal);
+    assert_eq!(fixture.authority_digests()?, authority);
+    Ok(())
+}
+
+#[test]
 fn open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing() -> TestResult {
     let fixture = Fixture::new("unchanged", SITE)?;
     let authority = fixture.authority_digests()?;

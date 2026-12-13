@@ -331,6 +331,7 @@ struct Reply {
     failed: bool,
     body: String,
     value: Value,
+    wire_bytes: usize,
 }
 
 struct McpHarness {
@@ -365,6 +366,8 @@ impl McpHarness {
         let output = child.wait_with_output()?;
         success(&output);
         assert!(output.stderr.is_empty());
+        // Includes initialization and newline framing for this fresh process.
+        let wire_bytes = output.stdout.len();
         let replies: Vec<Value> = String::from_utf8(output.stdout)?
             .lines()
             .map(|line| parse_mcp_reply(line).map_err(Into::into))
@@ -385,6 +388,7 @@ impl McpHarness {
             failed,
             body,
             value,
+            wire_bytes,
         })
     }
 
@@ -426,6 +430,63 @@ fn operation_of(plan: &Value) -> TestResult<String> {
         .ok_or_else(|| "operation witness missing".into())
 }
 
+fn count(value: &Value, path: &[&str]) -> TestResult<u64> {
+    Ok(field(value, path)?
+        .integer()
+        .ok_or("missing counter")?
+        .try_into()?)
+}
+
+fn pulse_price(reply: &Reply) -> TestResult<u64> {
+    assert!(!reply.failed);
+    assert_eq!(text(&reply.value, &["effectiveViewId"])?, "AVIEW-001");
+    let payload = field(&reply.value, &["payload"])?;
+    let receipt = field(payload, &["compressionReceipt"])?;
+    let cost = count(payload, &["contextPack", "tokenCount"])?;
+    assert_eq!(cost, count(receipt, &["actualTokens"])?);
+    assert_eq!(
+        cost,
+        count(&reply.value, &["budgets", "consumed", "tokens"])?
+    );
+    assert!(cost <= count(receipt, &["targetTokens"])?);
+    assert!(count(receipt, &["targetTokens"])? <= 300);
+    assert_eq!(
+        text(receipt, &["receiptId"])?,
+        text(payload, &["contextPack", "compressionReceiptId"])?
+    );
+    for omission in [
+        "omittedCriticalItems",
+        "omittedInvalidations",
+        "omittedContradictions",
+    ] {
+        assert_eq!(count(receipt, &["criticalPreservation", omission])?, 0);
+    }
+    Ok(cost)
+}
+
+fn assert_incomplete(reply: &Reply) -> TestResult {
+    assert!(reply.failed);
+    assert_eq!(text(&reply.value, &["outcome"])?, "refused");
+    assert_eq!(
+        text(&reply.value, &["errorId"])?,
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+    );
+    assert_eq!(field(&reply.value, &["payload"])?, &Value::Null);
+    Ok(())
+}
+
+fn encoded_len(reply: &Reply, key: &str, next: &str, expected: &Value) -> TestResult<usize> {
+    let (_, suffix) = reply
+        .body
+        .split_once(&format!("\"{key}\":"))
+        .ok_or("missing encoded object")?;
+    let (body, _) = suffix
+        .split_once(&format!(",\"{next}\":"))
+        .ok_or("missing object boundary")?;
+    assert!(&parse(body)? == expected);
+    Ok(body.len())
+}
+
 #[test]
 fn full_14_operation_mcp_rehearsal_and_explain_parity() -> TestResult {
     let (directory, east, west) = import_pair("rehearsal")?;
@@ -436,7 +497,7 @@ fn full_14_operation_mcp_rehearsal_and_explain_parity() -> TestResult {
         ContentDigest::sha256(b"owner approves the plaintext loopback relay").to_text();
 
     // 1. AOP-001: session_open
-    let open = |view| {
+    let open = |view, grant: u64| {
         mcp.call(
             "session_open",
             &object(&[
@@ -449,21 +510,152 @@ fn full_14_operation_mcp_rehearsal_and_explain_parity() -> TestResult {
                     string("Verify every AOP-001..AOP-014 transition over fss-mcp stdio."),
                 ),
                 ("view", string(view)),
-                ("budget_tokens", "20000".to_owned()),
+                ("budget_tokens", grant.to_string()),
             ]),
             Some("AOP-001"),
         )
     };
-    let refused = open("pulse")?;
-    assert!(refused.failed, "{}", refused.body);
-    assert_eq!(text(&refused.value, &["outcome"])?, "refused");
-    assert_eq!(
-        text(&refused.value, &["errorId"])?,
-        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
-    );
-    assert_eq!(field(&refused.value, &["payload"])?, &Value::Null);
-    let opened = open("brief")?;
+    let pulse = open("pulse", 20_000)?;
+    let cost = pulse_price(&pulse)?;
+    assert!((2..300).contains(&cost));
+    assert_incomplete(&open("pulse", 1)?)?;
+    assert_incomplete(&open("pulse", cost - 1)?)?;
+    let exact = open("pulse", cost)?;
+    assert_eq!(pulse_price(&exact)?, cost);
+    assert_eq!(pulse_price(&open("pulse", cost + 1)?)?, cost);
+    let retry = open("pulse", cost)?;
+    assert_eq!(pulse_price(&retry)?, cost);
+    let pulse_id = text(&exact.value, &["sessionId"])?;
+    assert_eq!(text(&retry.value, &["sessionId"])?, pulse_id);
+    // MCP session_orient is stateless. Use the native session-bound grammar to
+    // distinguish a response too small from a request above the retained grant.
+    for (tokens, error_id, refresh) in [
+        ("1", "ERR-AGENT-CONTEXT-INCOMPLETE-001", false),
+        ("300", "ERR-AGENT-SESSION-STALE-001", true),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["session", "orient", "--json", "--root"])
+            .arg(&mcp.root)
+            .args([
+                "--principal",
+                &mcp.principal,
+                "--session",
+                pulse_id,
+                "--view",
+                "pulse",
+                "--budget-tokens",
+                tokens,
+            ])
+            .output()?;
+        assert_eq!(output.status.code(), Some(5));
+        let refusal = parse(std::str::from_utf8(&output.stdout)?.trim())?;
+        assert_eq!(text(&refusal, &["errorId"])?, error_id);
+        assert_eq!(
+            field(&refusal, &["resnapshotRequired"])?,
+            &Value::Bool(refresh)
+        );
+        assert_eq!(field(&refusal, &["payload"])?, &Value::Null);
+    }
+    let handed = mcp.call(
+        "handoff",
+        &object(&[("session", string(pulse_id))]),
+        Some("AOP-012"),
+    )?;
+    assert!(!handed.failed);
+    let resume = mcp.call(
+        "session_resume",
+        &object(&[(
+            "handoff",
+            string(text(&handed.value, &["payload", "handoffId"])?),
+        )]),
+        Some("AOP-002"),
+    )?;
+    assert!(!resume.failed);
+    assert_eq!(text(&resume.value, &["sessionId"])?, pulse_id);
+    let opened = open("brief", 20_000)?;
     assert!(!opened.failed, "{}", opened.body);
+    let payload = field(&pulse.value, &["payload"])?;
+    let full = field(&opened.value, &["payload"])?;
+    for path in [
+        &["anchor"][..],
+        &["obligations"],
+        &["indeterminateEffects"],
+        &["situationFrame", "contradictions"],
+        &["situationFrame", "coverage"],
+    ] {
+        assert!(
+            field(payload, path)? == field(full, path)?,
+            "Pulse drift at {path:?}"
+        );
+    }
+    let receipt = field(payload, &["compressionReceipt"])?;
+    let handles = field(receipt, &["expansionHandles"])?
+        .array()
+        .ok_or("missing hydration quotes")?;
+    let folded = field(
+        payload,
+        &["situationFrame", "worldEnvelope", "adversarialResiduals"],
+    )?
+    .array()
+    .ok_or("missing residuals")?;
+    assert_eq!(folded.len(), 1);
+    assert_eq!(
+        text(&folded[0], &["residualId"])?,
+        "world:site:protected-worlds"
+    );
+    assert_eq!(text(&folded[0], &["protectedLossClass"])?, "critical");
+    let worlds = handles
+        .iter()
+        .find(|entry| text(entry, &["handle"]).is_ok_and(|id| id.ends_with("/worlds")))
+        .ok_or("missing protected-world expansion")?;
+    let mut protected = Vec::new();
+    for (group, id, loss) in [
+        ("materialAlternativeWorlds", "worldId", "consequenceClass"),
+        ("adversarialResiduals", "residualId", "protectedLossClass"),
+    ] {
+        for world in field(full, &["situationFrame", "worldEnvelope", group])?
+            .array()
+            .ok_or("missing authorized worlds")?
+        {
+            if matches!(text(world, &[loss])?, "critical" | "high") {
+                protected.push(text(world, &[id])?);
+            }
+        }
+    }
+    assert_eq!(protected.len(), 3);
+    let purpose = text(worlds, &["purpose"])?;
+    for world in protected {
+        assert!(purpose.split(['(', ')', ',', ' ']).any(|id| id == world));
+    }
+    assert!(
+        count(worlds, &["estimatedCost", "tokens"])?
+            >= count(full, &["contextPack", "tokenCount"])?
+    );
+    let mut quoted = 0;
+    for handle in handles {
+        quoted += count(handle, &["estimatedCost", "tokens"])?;
+    }
+    let receipt_bytes = encoded_len(
+        &pulse,
+        "compressionReceipt",
+        "symbolTableGeneration",
+        receipt,
+    )?;
+    let payload_bytes = encoded_len(&pulse, "payload", "payloadDigest", payload)?;
+    let anchor = field(&pulse.value, &["inputAnchor"])?;
+    assert_eq!(field(anchor, &["modelGeneration"])?, &Value::Null);
+    assert_eq!(field(anchor, &["calibrationGeneration"])?, &Value::Null);
+    println!(
+        "PULSE_COST {cost} {receipt_bytes} {payload_bytes} {} {} {} {quoted} {} {} {} {} {}",
+        pulse.body.len(),
+        pulse.wire_bytes,
+        handles.len(),
+        retry.wire_bytes,
+        resume.wire_bytes,
+        count(full, &["contextPack", "tokenCount"])?,
+        count(anchor, &["schemaEpoch"])?,
+        count(anchor, &["policyEpoch"])?,
+    );
     let session_id = text(&opened.value, &["sessionId"])?.to_owned();
     let opening_anchor = orientation_anchor(&opened.body)?;
     emit_log("AOP-001", "session_open", "ok");

@@ -1595,10 +1595,18 @@ fn orient_bound(
             "the retained mission does not belong to this orientation scope".to_owned(),
         ));
     }
+    // A snapshot is read-only. Hydration and other metered work debit the journal.
+    // The opening preflight has no ledger yet. Once admitted, even an exact retry or
+    // historical handoff uses today's balance, never the original grant alone.
+    let remaining = briefs.remaining_tokens.unwrap_or(mission.token_budget);
+    if remaining == 0 {
+        return Err(DurableSessionError::Session(ReferenceSessionError::BudgetExceeded).into());
+    }
     let request = OrientRequest {
         view,
         principal: principal.clone(),
-        budget_tokens: None,
+        // Preserve target-then-maximum negotiation when the whole view is affordable.
+        budget_tokens: (remaining < u64::from(view.maximum_tokens())).then_some(remaining),
     };
     let binding = OrientSessionBinding {
         mission_id: mission_id.clone(),
@@ -1639,6 +1647,7 @@ fn orient_bound(
 /// The session's own agent-plane state its situation lists: open cases, non-terminal claims,
 /// and active findings.
 struct SessionBriefs {
+    remaining_tokens: Option<u64>,
     mission_progress: Option<crate::agent_orient::OrientMissionProgress>,
     cases: Vec<OrientCaseBrief>,
     claims: Vec<OrientClaimBrief>,
@@ -1654,6 +1663,7 @@ impl Default for SessionBriefs {
     fn default() -> Self {
         // Used only for the opening orientation, before this new identity can own work.
         Self {
+            remaining_tokens: None,
             mission_progress: None,
             cases: Vec::new(),
             claims: Vec::new(),
@@ -1736,6 +1746,7 @@ fn session_briefs(
         None
     };
     Ok(SessionBriefs {
+        remaining_tokens: Some(store.remaining_for_projection(session, now)?),
         mission_progress,
         captured_learning,
         cases: investigation::case_briefs(store, session, anchor),

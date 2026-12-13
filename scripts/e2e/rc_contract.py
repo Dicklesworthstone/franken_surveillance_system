@@ -124,7 +124,7 @@ def cargo(action, *args, required=(), child_umask=-1):
             ),
             "missing passing test " + case,
         )
-    return dict(
+    result = dict(
         command=" ".join(cmd),
         required=required,
         transcript_sha256=digest(proc.stdout),
@@ -132,6 +132,28 @@ def cargo(action, *args, required=(), child_umask=-1):
             int(n) for n in re.findall(r"test result: ok[.] (\d+) passed", transcript)
         ),
     )
+    if suite == "t25" and "mcp_full_rehearsal_contract" in args:
+        # Only numeric prices and registered operation identities leave the child.
+        names = (
+            "pulse_tokens", "receipt_bytes", "payload_bytes", "envelope_bytes",
+            "stdout_bytes", "hydration_handles", "quoted_hydration_tokens",
+            "one_retry_stdout_bytes", "resume_stdout_bytes", "brief_tokens",
+            "schema_epoch", "policy_epoch",
+        )
+        rows = re.findall(r"^PULSE_COST ((?:[0-9]+ ){11}[0-9]+)$", transcript, re.M)
+        require(len(rows) == 1, "missing or ambiguous Pulse measurements")
+        prices = dict(zip(names, map(int, rows[0].split()), strict=True))
+        require(all(prices.values()) and prices["pulse_tokens"] <= 300
+                and prices["receipt_bytes"] < prices["payload_bytes"]
+                < prices["envelope_bytes"] < prices["stdout_bytes"], "invalid prices")
+        operations = sorted(re.findall(
+            r'^.*"aop":"(AOP-[0-9]{3})","tool":"\w+","outcome":"ok","verdict":"valid"\}$',
+            transcript, re.M,
+        ))
+        require(operations == [f"AOP-{i:03}" for i in range(1, 15)], "incomplete rehearsal")
+        result.update(prices, operations=operations, explicit_retries=1,
+                      model_generation=None, calibration_generation=None)
+    return result
 
 
 def build():
@@ -305,6 +327,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t20": "crates/fss-daemon/tests/live_coverage_topology_recovery.rs",
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
         "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
+        "t25": "crates/fss-cli/tests/mcp_full_rehearsal_contract.rs",
         "t27": "tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg",
         "t28": "crates/fss-daemon/tests/real_camera_replay_and_soak_e2e.rs",
         "t30": "crates/fss-cli/tests/agent_effect_cli_contract.rs",
@@ -336,6 +359,44 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity",
             "rc17_live_dbsp_200_step_randomized_trace_matches_batch_oracle_bit_for_bit",
         ])
+        sys.exit(0)
+    if suite == "t25":
+        basis.update(
+            views_sha256=digest(pathlib.Path("architecture/agent_views.json").read_bytes()),
+            campaign_sha256=digest(pathlib.Path(
+                "crates/fss-reference/src/slo_agent_handoff_001.rs"
+            ).read_bytes()),
+            campaign_budget_seed=20261124213,
+        )
+        retained_contract("pulse-boundaries", "fss-reference", None, [
+            "pulse_open_and_session_read_enforce_independent_token_ceilings",
+            "spent_grant_survives_open_retry_handoff_and_cold_resume",
+            "h0_h1_cold_reopen_charges_once_per_delivery_and_never_revives_consumed_cursor",
+            "pulse_preserves_minority_world_and_refuses_unsummarizable_contradiction",
+            "pulse_stays_within_300_token_cap_across_2_10_and_50_cameras_without_omitting_critical_items",
+            "later_open_retries_retain_the_original_lease_workspace_mission_and_narrowed_grants",
+            "relative_opening_retries_keep_deadlines_and_pulse_preserves_lapsed_claims",
+            "quiet_runtime_session_expires_at_its_exact_boundary_and_cold_reopen_cannot_revive_it",
+        ])
+        retained_contract("obligations-and-resnapshot", "fss-reference", "deployment_mission_lifecycle_contract", [
+            "uncertain_dispatched_effect_stays_reconciling_after_explicit_decision_deadline",
+            "current_session_orientation_protects_stale_workspace_without_rebase_or_clock_write",
+            "pinned_mission_follow_preserves_objective_and_replays_effect_progress_before_resnapshot",
+        ])
+        for run in (1, 2):
+            stage(f"handoff-{run}", lambda: tests(
+                "fss-reference", ["--test", "slo_agent_handoff_001_qualification_contract"], [
+                    "slo_agent_handoff_001_registry_provenance_matches_normative_files",
+                    "slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_115",
+                    "gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overclaim_classes",
+                    "slo_agent_handoff_001_never_drops_nominal_failures_from_denominator",
+                ],
+            ))
+        stage("mcp-rehearsal", lambda: cargo(
+            "test", "-p", "fss-cli", "--test", "mcp_full_rehearsal_contract",
+            "--", "--test-threads=1", "--show-output",
+            required=["full_14_operation_mcp_rehearsal_and_explain_parity"],
+        ))
         sys.exit(0)
     if suite == "t28":
         import rc_soak

@@ -196,6 +196,63 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn spent_grant_survives_open_retry_handoff_and_cold_resume() -> Test {
+    use crate::agent_orient::OrientError;
+    use crate::deployment_session::{
+        HandoffRequest, ResumeRequest, prepare_handoff, resume_session,
+    };
+
+    let fixture = Fixture::new("spent-grant")?;
+    let root = &fixture.root;
+    let authority = fixture.authority_digests()?;
+    let mut hydration = fixture.request.clone();
+    let request = OpenSessionRequest {
+        principal: hydration.principal.clone(),
+        mission: "Inspect retained metadata under a finite grant".into(),
+        objective: "Preserve ambiguity across a cold restart".into(),
+        view: AgentView::Brief,
+        token_budget: hydration.budget_tokens + 1,
+    };
+    let opened = open_session(root, &request)?;
+    hydration.session_id = opened.session.session_id.clone();
+    let handoff = HandoffRequest {
+        session_id: hydration.session_id.clone(),
+        principal: hydration.principal.clone(),
+        note: None,
+    };
+    let published = prepare_handoff(root, &handoff)?.publish(&[])?;
+    let resume = ResumeRequest {
+        handoff_id: published.record.capsule.handoff_id,
+        principal: hydration.principal.clone(),
+    };
+    let delivery = hydrate_event_evidence(root, &hydration, &|| false)?;
+    assert_eq!(delivery.charged_tokens, 5_000);
+    assert_eq!(delivery.remaining_tokens, 1);
+    let after = fixture.journal_bytes()?;
+    for refusal in [
+        open_session(root, &request).err(),
+        prepare_handoff(root, &handoff).err(),
+        resume_session(root, &resume).err(),
+    ] {
+        assert!(
+            matches!(
+                refusal,
+                Some(DeploymentSessionError::Orient(
+                    OrientError::ContextBudgetExceeded {
+                        budget_tokens: 1,
+                        ..
+                    }
+                ))
+            ),
+            "unexpected disposition: {refusal:?}"
+        );
+    }
+    assert_eq!(fixture.journal_bytes()?, after);
+    assert_eq!(fixture.authority_digests()?, authority);
+    Ok(())
+}
+
+#[test]
 fn h0_h1_cold_reopen_charges_once_per_delivery_and_never_revives_consumed_cursor() -> Test {
     let fixture = Fixture::new("progressive")?;
     let authority = fixture.authority_digests()?;

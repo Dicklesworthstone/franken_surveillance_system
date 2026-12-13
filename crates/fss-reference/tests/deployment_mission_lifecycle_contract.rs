@@ -680,6 +680,38 @@ fn uncertain_dispatched_effect_stays_reconciling_after_explicit_decision_deadlin
     let facts = assessed.revision.assessment().ok_or("assessment")?;
     assert!(facts.operation.as_ref().ok_or("operation")?.dispatched);
     assert!(facts.episode.is_none());
+    // Delivery is unknown and still owed. A short view must never turn that into
+    // an empty obligation list or a retry recommendation.
+    use fss_reference::agent_orient::OrientError;
+    use fss_reference::deployment_session::{DeploymentSessionError, orient::orient_session};
+    let mut read = read_only_orient_request(&f);
+    let full = orient_session(&f.root, &read)?;
+    full.orientation.publication.verify()?;
+    assert!(
+        full.orientation
+            .indeterminate_effects
+            .iter()
+            .any(|id| id.as_str() == plan.operation_id)
+    );
+    assert!(!full.orientation.open_obligations.is_empty());
+    assert!(
+        full.orientation
+            .publication
+            .context_pack
+            .items
+            .iter()
+            .any(|item| item.content.contains("Never resend"))
+    );
+    read.view = AgentView::Pulse;
+    assert!(matches!(
+        orient_session(&f.root, &read),
+        Err(DeploymentSessionError::Orient(
+            OrientError::ContextBudgetExceeded {
+                view: AgentView::Pulse,
+                budget_tokens: 300,
+            }
+        ))
+    ));
     assert_eq!(before, authority_bytes(&mut dep)?);
     assert!(!f.assess(&plan, enrolled.revision.digest())?.committed);
     Ok(())

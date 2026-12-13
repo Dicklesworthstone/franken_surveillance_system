@@ -307,6 +307,15 @@ struct SessionReplayScope<'a> {
 }
 
 impl SessionProjection for SessionReplayScope<'_> {
+    fn remaining_for_projection(
+        &self,
+        session: &AgentSession,
+        _now: TimestampNs,
+    ) -> Result<u64, DurableSessionError> {
+        self.store
+            .remaining_for_projection(session, self.admission_now)
+    }
+
     fn mission_head_for_projection(
         &self,
         session: &AgentSession,

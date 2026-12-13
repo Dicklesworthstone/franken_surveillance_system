@@ -1141,8 +1141,9 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
         ) => Refusal {
             error_id: ERR_AGENT_CONTEXT_INCOMPLETE,
             reason: orient.to_string(),
-            guidance: "Critical context is never truncated; open the session with --view brief \
-                       or --view epistemic_map.",
+            guidance: "Allow enough response tokens for critical context within the remaining \
+                       grant. Use brief or epistemic_map if the view is too small, or open a \
+                       new session with sufficient budget if the grant is exhausted.",
             recovery_class: "never_unchanged",
             safe_retry: ResponseSafeRetry::No,
         },
@@ -1448,7 +1449,7 @@ pub(crate) fn refusal_response(
         operation.principal.encode_canonical(encoder);
         anchor.encode_canonical(encoder);
     });
-    build_response(ResponseParts {
+    let parts = ResponseParts {
         operation: operation.name,
         request_digest,
         principal: operation.principal.clone(),
@@ -1492,7 +1493,11 @@ pub(crate) fn refusal_response(
         created_at_ns,
         workspace_revision: None,
         idempotency_key: None,
-    })
+    };
+    crate::orient_cmd::build_response_with_resnapshot(
+        parts,
+        refusal.error_id == ERR_AGENT_SESSION_STALE,
+    )
 }
 
 pub(crate) fn refuse(

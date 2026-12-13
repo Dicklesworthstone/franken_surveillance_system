@@ -316,8 +316,8 @@ fn claim_affordance(claim: &OrientClaimBrief) -> Result<ActionAffordance, Contra
     let (rationale, class) = if !claim.lease_live {
         (
             format!(
-                "Claim {} on case {} ({}) lapsed at {} ns on the evidence clock: record its \
-                 expiry or reclaim it (`fss investigate --transition claim-expire|claim-reclaim`).",
+                "Claim {} on case {} ({}) lapsed at {} ns. Record expiry or reclaim it \
+                 (`fss investigate --transition claim-expire|claim-reclaim`).",
                 claim.claim_id, claim.case_id, claim.state, claim.expires_at.0
             ),
             AffordanceClass::Probe,
@@ -457,8 +457,13 @@ pub(super) fn build_capsule_affordances(
         .build(),
     ];
     let heartbeat_degradation = if input.heartbeat {
+        // A lost lease changes what the owner may do even at an unchanged evidence head.
+        // Frame.next makes its recovery step mandatory, so an overloaded Pulse refuses.
+        for claim in input.claims.iter().filter(|claim| !claim.lease_live) {
+            affordances.push(claim_affordance(claim)?);
+        }
         Some(
-            if input.supervision_affordances.is_empty() {
+            if affordances.len() == 1 && input.supervision_affordances.is_empty() && input.indeterminate.is_empty() {
                 "The pulse view lists only the re-orient heartbeat affordance; `--view brief` lists the complete affordance frontier."
             } else {
                 "The pulse view preserves the re-orient heartbeat and durable-work recovery; `--view brief` lists the complete affordance frontier."

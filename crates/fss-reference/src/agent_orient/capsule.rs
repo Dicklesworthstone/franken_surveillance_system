@@ -27,9 +27,8 @@ use super::types::{
     AttentionItem, CLAIM_COVERAGE, CLAIM_EFFECT_JOURNAL, CLAIM_EVENTS, CLAIM_IMPORTS,
     CLAIM_LEDGER_HEAD, DIRECT_EVENT_EXPANSION_LIMIT, DeploymentSnapshot, EpistemicDebtItem,
     EventHydration, OrientError, OrientRequest, OrientSessionBinding, ProjectionPurpose,
-    UNBOUND_SESSION_DEGRADATION, WORLD_EVENTS_PREFIX, WORLD_PROTECTED_SUMMARY,
-    WORLD_UNOBSERVED_ACTIVITY, cell, digest_of, obligation_state_str, plural, read_cost,
-    severity_rank, short_identity,
+    UNBOUND_SESSION_DEGRADATION, WORLD_PROTECTED_SUMMARY, WORLD_UNOBSERVED_ACTIVITY, cell,
+    digest_of, obligation_state_str, plural, read_cost, severity_rank, short_identity,
 };
 use super::{historical_health, learning, liveness, mission, supervision, trauma_guard};
 use crate::deployment_session::trauma_guard::AntiPatternWarning;
@@ -771,6 +770,17 @@ pub(super) fn compile_capsule(
 
     let hydration = event_hydration(snapshot, &planned)?;
     let folded_worlds = if heartbeat && !planned.is_empty() {
+        // Name the protected classes in canonical order. A count and maximum loss alone
+        // cannot reveal that a minority class disappeared or was replaced by another.
+        let protected = std::iter::once(WORLD_UNOBSERVED_ACTIVITY)
+            .chain(
+                world_classes
+                    .iter()
+                    .filter(|(_, class)| class.protected)
+                    .map(|(id, _)| id.as_str()),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
         let cost = BudgetVector::builder()
             .tokens(u64::from(AgentView::Brief.maximum_tokens()))
             .bytes(snapshot.bytes_read)
@@ -780,8 +790,7 @@ pub(super) fn compile_capsule(
         Some(ExpansionHandle {
             handle: format!("{deployment_handle}/worlds"),
             purpose: format!(
-                "Per-kind protected worlds ({WORLD_UNOBSERVED_ACTIVITY} and {WORLD_EVENTS_PREFIX}*) \
-                 via `fss orient --view brief`."
+                "Per-kind protected worlds ({protected}) via `fss orient --view brief` at this anchor."
             ),
             estimated_cost: cost,
         })

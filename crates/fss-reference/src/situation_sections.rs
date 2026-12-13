@@ -105,6 +105,22 @@ pub struct ReferenceSituationPublication {
 }
 
 impl ReferenceSituationPublication {
+    /// Cost of just the protected set, excluding any optional items that fit in this reply.
+    pub(crate) fn required_context_tokens(&self) -> Result<u64, ReferenceError> {
+        let required = required_context_item_ids(&self.situation)?;
+        let items: Vec<_> = self
+            .context_pack
+            .items
+            .iter()
+            .filter(|item| required.contains(&item.item_id))
+            .cloned()
+            .collect();
+        if items.len() != required.len() {
+            return Err(ContractError::BudgetExhausted.into());
+        }
+        Ok(reference_token_count(&items))
+    }
+
     /// Returns the required critical context item identities for the situation, or error if candidates cannot be computed.
     pub fn required_context_item_ids(
         situation: &ReferenceSituation,

@@ -19,6 +19,12 @@ use crate::agent_session::workspace::WorkspaceRevision;
 /// The same authenticated read facets are available to the live owner and a captured projection.
 /// No method grants mutation, renews a lease, acknowledges delivery or advances a clock.
 pub(crate) trait SessionProjection {
+    /// Read the ledger of the exact admitted owner without advancing its clock.
+    fn remaining_for_projection(
+        &self,
+        session: &AgentSession,
+        now: TimestampNs,
+    ) -> Result<u64, DurableSessionError>;
     fn mission_head_for_projection(
         &self,
         session: &AgentSession,
@@ -40,7 +46,43 @@ pub(crate) trait SessionProjection {
     fn work_claim_heads(&self) -> Vec<WorkClaimRevision>;
 }
 
+fn remaining_for_projection(
+    memory: &crate::agent_session::ReferenceSessionStore,
+    session: &AgentSession,
+    now: TimestampNs,
+) -> Result<u64, DurableSessionError> {
+    let entry = memory
+        .sessions
+        .get(&session.session_id)
+        .filter(|entry| entry.session == *session && !entry.closed && now.0 < session.expires_at_ns)
+        .ok_or(DurableSessionError::Session(
+            ReferenceSessionError::Unavailable,
+        ))?;
+    if now < entry.last_observed_at {
+        return Err(DurableSessionError::Session(
+            ReferenceSessionError::ClockRegression,
+        ));
+    }
+    session
+        .token_budget
+        .checked_sub(entry.spent_tokens)
+        .ok_or(DurableSessionError::Session(
+            ReferenceSessionError::BudgetExceeded,
+        ))
+}
+
 impl SessionProjection for DurableSessionStore {
+    fn remaining_for_projection(
+        &self,
+        session: &AgentSession,
+        now: TimestampNs,
+    ) -> Result<u64, DurableSessionError> {
+        if self.fenced {
+            return Err(DurableSessionError::ReconciliationRequired);
+        }
+        remaining_for_projection(&self.memory, session, now)
+    }
+
     fn mission_head_for_projection(
         &self,
         session: &AgentSession,
@@ -178,6 +220,14 @@ impl SessionProjectionSnapshot {
 }
 
 impl SessionProjection for SessionProjectionSnapshot {
+    fn remaining_for_projection(
+        &self,
+        session: &AgentSession,
+        now: TimestampNs,
+    ) -> Result<u64, DurableSessionError> {
+        remaining_for_projection(&self.restored.memory, session, now)
+    }
+
     fn mission_head_for_projection(
         &self,
         session: &AgentSession,

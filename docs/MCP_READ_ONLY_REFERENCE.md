@@ -121,6 +121,21 @@ budget of `session_orient`. If omitted, it defaults to the selected view's
 registered maximum: 300 for pulse, 1600 for brief, or 3000 for epistemic_map. A
 larger session budget does not widen per-response views or native evidence limits.
 
+Open, exact open retry, handoff and resume use the smaller of the view ceiling
+and the remaining grant. The compiler admits mandatory facts first, then fits
+optional items. If the mandatory set cannot fit, the response has a null payload
+and `ERR-AGENT-CONTEXT-INCOMPLETE-001`. A fresh refused opening publishes
+neither a mission nor a workspace. Pulse lists lapsed claim recovery and names
+the protected world classes on its priced Brief expansion.
+
+The response counter prices the context pack. Read-only projections do not
+debit the durable ledger. Metered work such as metadata hydration commits its
+charge before disclosure. Reopening a session does not restore those tokens.
+For an existing session use `fss session orient --session ID` to bind a read.
+An explicit allowance above the remaining grant within the view limit returns
+`ERR-AGENT-SESSION-STALE-001` with `resnapshotRequired`. Refresh the grant
+information before retrying. An unbound MCP `session_orient` has no such ledger.
+
 To retain a continuation graph, call `handoff` with the envelope's session ID
 and, optionally, a nonempty note of at most 4096 UTF-8 bytes. The returned
 `payload.handoffId` identifies the root-last publication. Start another

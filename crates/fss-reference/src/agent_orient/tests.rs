@@ -872,6 +872,64 @@ fn add_synthetic_edge(
 }
 
 #[test]
+fn pulse_preserves_minority_world_and_refuses_unsummarizable_contradiction() -> TestResult {
+    let (root, mut snapshot) = synthetic_catalogue("pulse-minority", 8)?;
+    let limits = OrientLimits::default();
+    let pulse = request(AgentView::Pulse)?;
+    let full = request(AgentView::EpistemicMap)?;
+    // Only one of eight hypotheses is rejected. The residual missed-event world
+    // must remain discoverable even when the other seven dominate the inventory.
+    let last = &mut snapshot.events[7];
+    last.event.state = EventState::Rejected;
+    add_synthetic_edge(last, EvidenceEdgeRelation::DerivedFrom)?;
+    let brief = orient_deployment(&snapshot, &full, &limits)?;
+    let compact = orient_deployment(&snapshot, &pulse, &limits)?;
+    compact.publication.verify()?;
+    let expansion = compact
+        .publication
+        .compression_receipt
+        .expansion_handles
+        .iter()
+        .find(|handle| handle.handle.ends_with("/worlds"))
+        .ok_or("missing folded-world handle")?;
+    let envelope = &brief.capsule().frame.world_envelope;
+    let protected = envelope
+        .alternatives
+        .iter()
+        .chain(&envelope.adversarial_residuals)
+        .filter(|world| world.protected)
+        .collect::<Vec<_>>();
+    assert!(
+        protected
+            .iter()
+            .any(|world| world.description.starts_with("1 of 8"))
+    );
+    for world in protected {
+        assert!(
+            expansion
+                .purpose
+                .split(['(', ')', ',', ' '])
+                .any(|id| id == world.world_id)
+        );
+    }
+    let contradiction =
+        add_synthetic_edge(&mut snapshot.events[7], EvidenceEdgeRelation::Contradicts)?;
+    let full = orient_deployment(&snapshot, &full, &limits)?;
+    assert!(full.publication.context_pack.items.iter().any(
+        |item| item.kind == "contradiction" && item.basis.contains(&contradiction.to_string())
+    ));
+    assert!(matches!(
+        orient_deployment(&snapshot, &pulse, &limits),
+        Err(OrientError::ContextBudgetExceeded {
+            view: AgentView::Pulse,
+            budget_tokens: 300
+        })
+    ));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn late_conflicts_and_tamper_remain_inline_and_never_disappear_into_inventory() -> TestResult {
     use fss_core::EvidenceEdgeRelation;
 

@@ -29,6 +29,7 @@ use super::{
 use crate::agent_session::checkpoint::journal::coordination::investigations::{
     InvestigationError, InvestigationRevision,
 };
+use crate::agent_session::checkpoint::journal::projection::SessionProjection;
 
 mod record;
 pub use record::{AlertRoute, PlanRecord};
@@ -280,7 +281,10 @@ pub fn hold_planning_context(
         &session.mission_id,
         &session.session_id,
         &limits,
-        super::SessionBriefs::default(),
+        super::SessionBriefs {
+            remaining_tokens: Some(journal.store.remaining_for_projection(&session, now)?),
+            ..super::SessionBriefs::default()
+        },
         &super::mission_for_workspace(root, &session, &position.workspace)?,
     )?;
     let context = PlanningContext {

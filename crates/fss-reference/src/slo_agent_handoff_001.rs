@@ -3605,13 +3605,44 @@ fn run_fault_constrained_budget_and_same_anchor_drift_trial()
 -> Result<HandoffTrialRecord, SloAgentHandoffError> {
     let trial_id = "fault_constrained_budget_same_anchor_agent_state_drift";
     let dep = IsolatedDeployment::new(trial_id, SITE_PRIMARY)?;
-    // 1. Over-constrained Pulse session (300-token view ceiling < mission critical context) MUST
-    //    fail closed rather than silently truncating mission-critical state!
-    let pulse_refusal = open_session(
+    // Keep the original 800-token session. Pulse still has its own 300-token ceiling.
+    let pulse = open_session(
         &dep.root,
         &make_open_request(trial_id, AgentView::Pulse, 800, trial_id)?,
+    )
+    .map_err(|e| scenario_err(trial_id, e))?;
+    let publication = &pulse.orientation.publication;
+    publication
+        .verify()
+        .map_err(|e| scenario_err(trial_id, e))?;
+    let cost = publication
+        .required_context_tokens()
+        .map_err(|e| scenario_err(trial_id, e))?;
+    if !(2..=u64::from(AgentView::Pulse.maximum_tokens())).contains(&cost)
+        || publication.context_pack.token_count > u64::from(AgentView::Pulse.maximum_tokens())
+        || publication
+            .compression_receipt
+            .critical_preservation
+            .omitted_critical_items
+            != 0
+    {
+        return Err(scenario_err(
+            trial_id,
+            "invalid Pulse preservation or price",
+        ));
+    }
+    let before = dep.journal_bytes(trial_id)?;
+    let refused = open_session(
+        &dep.root,
+        &make_open_request(trial_id, AgentView::Pulse, cost - 1, trial_id)?,
     );
-    if !matches!(pulse_refusal, Err(DeploymentSessionError::Orient(_))) {
+    if !matches!(
+        refused,
+        Err(DeploymentSessionError::Orient(crate::agent_orient::OrientError::ContextBudgetExceeded {
+            view: AgentView::Pulse, budget_tokens,
+        })) if budget_tokens == cost - 1
+    ) || dep.journal_bytes(trial_id)? != before
+    {
         return Err(scenario_err(
             trial_id,
             "over-constrained Pulse session was not refused fail-closed",
