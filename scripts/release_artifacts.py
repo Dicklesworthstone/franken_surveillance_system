@@ -160,9 +160,11 @@ def add_tar_file(archive: tarfile.TarFile, source: Path, name: str, epoch: int) 
         archive.addfile(info, handle)
 
 
-def deterministic_tar_xz(files: Iterable[tuple[Path, str]], output: Path, epoch: int) -> None:
+def deterministic_tar_xz(
+    files: Iterable[tuple[Path, str]], output: Path, epoch: int, *, preset: int = 9
+) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    with lzma.open(output, "wb", preset=9) as compressed:
+    with lzma.open(output, "wb", preset=preset) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
             for source, name in sorted(files, key=lambda item: item[1]):
                 add_tar_file(archive, source, name, epoch)
@@ -383,10 +385,14 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
     if ctx.common_asset_authority:
         tracked_files = git_files()
         source_archive = ctx.artifacts / f"{ctx.source_base}.tar.xz"
+        # The source corpus includes large media fixtures. Keep every byte
+        # and the canonical PAX stream, using a fixed fast LZMA2 preset here.
+        # Native archives retain their existing compression and checksums.
         deterministic_tar_xz(
             [(path, path.relative_to(ROOT).as_posix()) for path in tracked_files],
             source_archive,
             ctx.source_date_epoch,
+            preset=1,
         )
         source_checksum = write_single_checksum(source_archive)
         source_manifest_path = ctx.artifacts / f"{ctx.source_base}.manifest.json"

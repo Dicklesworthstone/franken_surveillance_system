@@ -150,6 +150,8 @@ fn preview_redacts_capabilities_and_never_claims_historical_http_authentication(
     let plan = prepared(&fixture, &options, &bytes)?;
     let preview = plan.preview()?;
     for canary in [
+        "credential-not-created",
+        "credential_file",
         "PRIVATE_CAPABILITY_CANARY",
         "PRIVATE_QUERY_CANARY",
         "PRIVATE_PROFILE_TOKEN_CANARY",

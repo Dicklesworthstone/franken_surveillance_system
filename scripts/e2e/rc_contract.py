@@ -56,6 +56,9 @@ def stage(name, run):
         record.update(observed="pass", exit=0)
     except subprocess.TimeoutExpired as exc:
         record.update(failure="timeout", timeout_seconds=exc.timeout)
+        if suite == "t38":
+            # TimeoutExpired includes argv, even for deliberate refusal inputs.
+            raise RuntimeError("probe contract timeout") from None
         raise
     except subprocess.CalledProcessError as exc:
         record["exit"] = exc.returncode
@@ -87,7 +90,11 @@ def cargo(action, *args, required=(), child_umask=-1):
     transcript = proc.stdout.decode(errors="replace")
     require(
         "GEMINI_LIVE_KEY_CANARY_987654" not in transcript
-        and "FSS_SECRET_CANARY" not in transcript,
+        and "FSS_SECRET_CANARY" not in transcript
+        and (suite != "t38" or not any(marker in transcript for marker in (
+            "VIT003_CANARY_", "CANARY-WP180-", "PRIVATE_CREDENTIAL_PATH_CANARY",
+            "private-view-179", "private-operator-realm",
+        ))),
         "secret in cargo output",
     )
     if proc.returncode:
@@ -296,6 +303,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         "t33": "crates/fss-model-ir/tests/fixtures/onnx/legacy_add_v1.hex",
         "t31": "crates/fss-cli/tests/status_real_root.rs",
         "t32": rc_site.AVC,
+        "t38": "fixtures/site/manifest.v1.json",
     }[suite]
     basis = dict(
         source=source,
@@ -306,6 +314,36 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         registry_sha256=digest(registry),
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
+    if suite == "t38":
+        basis["projection_sha256"] = digest(pathlib.Path("schemas/site_probe_preview.v1.json").read_bytes())
+        retained_contract("private-review", "fss-cli", None, [
+            "private_review_requires_the_exact_manifest_and_never_changes_public_approval",
+            "approval_binds_every_selection_and_the_complete_manifest",
+            "pure_preview_keeps_exact_approval_and_redacts_the_unread_realm",
+            "preview_redacts_capabilities_and_never_claims_historical_http_authentication",
+        ])
+        retained_contract("command", "fss-cli", "vit_003_site_probe_e2e_contract", [
+            "vit003_preview_and_mismatched_approval_never_contact_camera_or_read_credentials",
+            "vit003_approved_rtsp_probe_avc_hevc_jpeg_and_digest_auth_to_plan",
+            "vit003_fault_matrix_teardown_loss_sender_switch_cadence_and_bad_sdp",
+            "vit003_session_output_and_missing_credential_refusal",
+        ])
+        # Use an access-time-capable filesystem. An approved probe must prove
+        # that a read actually changes the witness before it can support a negative.
+        with tempfile.TemporaryDirectory(prefix="fss-t38-io-", dir="/tmp") as site:
+            stage("io-witnesses", lambda: rc_site.probe_disclosure(bins, pathlib.Path(site)))
+        retained_contract("protected-routes", "fss-cli", "site_probe_cli_contract", [
+            "preview_and_mismatched_approval_do_not_connect_or_resolve_credentials",
+            "approved_missing_credentials_fail_before_connect_without_disclosing_the_path",
+            "private_digest_credentials_sign_exact_requests_without_entering_the_receipt",
+            "credential_revocation_after_play_closes_locally_and_preserves_remote_uncertainty",
+            "onvif_digest_probe_uses_existing_private_credentials_and_leaves_http_untouched",
+            "avc_and_hevc_private_receipts_feed_the_same_bound_site_plan",
+        ])
+        retained_contract("mcp", "fss-cli", "fss_177_180_mcp_control_plane_conformance", [
+            "fss_179_protocol_taint_secret_canary_and_redaction_conformance",
+        ])
+        sys.exit(0)
     if suite == "t24":
         retained_contract("descriptor", "fss-reference", "agent_event_hydration_contract", [
             "native_revision_requires_the_event_ledger_prefix_as_independent_provenance",

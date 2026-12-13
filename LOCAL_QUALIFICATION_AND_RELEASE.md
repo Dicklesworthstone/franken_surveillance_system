@@ -75,6 +75,11 @@ deterministic source archive and source manifest; every other lane publishes onl
 target evidence. DSR therefore never has to guess whether same-named files from different hosts are
 duplicates, and any extra or missing basename remains a hard failure.
 
+The source tarball uses XZ preset 1 to bound compression work on the complete
+tracked corpus, including recorded media. Native tarballs retain preset 9.
+The packager normalizes order, timestamps, ownership and modes. Qualification
+checks every source member against the file inventory and SHA-256 manifest.
+
 ### `REL-INV-008` — publication is root-last
 
 Draft/staged assets may exist. The signed release manifest/root publishes only after all assets are

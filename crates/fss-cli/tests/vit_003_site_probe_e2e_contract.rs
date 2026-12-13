@@ -272,7 +272,7 @@ fn assert_no_canaries(output: &Output, extra: &[&str]) {
     for stream in [&output.stdout, &output.stderr] {
         let s = String::from_utf8_lossy(stream);
         for c in base.iter().chain(extra.iter()) {
-            assert!(!s.contains(c), "probe output leaked canary: {c}");
+            assert!(!s.contains(c), "probe output disclosed private data");
         }
     }
 }
@@ -331,8 +331,19 @@ fn preview_and_approve(
 ) -> TestResult<(Vec<OsString>, String)> {
     let mut args = probe_args(manifest, codec, session_mode);
     let preview_out = run_fss(&args)?;
+    assert_no_canaries(&preview_out, &[]);
     let preview = parse_good_json(&preview_out)?;
-    assert_eq!(text(&preview, "schema")?, "fss.site_probe_plan.v1");
+    let source = parse_manifest(&fs::read(manifest)?)?;
+    let expected = if source.sources[0].authentication.is_some() {
+        assert!(boolean(
+            field(&preview, "authentication")?,
+            "credential_reference_redacted"
+        )?);
+        "fss.site_probe_preview.v1"
+    } else {
+        "fss.site_probe_plan.v1"
+    };
+    assert_eq!(text(&preview, "schema")?, expected);
     let approval = text(&preview, "approval")?.to_owned();
     args.extend(["--approve".into(), approval.clone().into()]);
     Ok((args, approval))
@@ -601,7 +612,10 @@ fn vit003_preview_and_mismatched_approval_never_contact_camera_or_read_credentia
     let preview_out = run_fss(&args)?;
     assert_no_canaries(&preview_out, &[CANARY_CRED_PATH, CANARY_REALM]);
     let preview = parse_good_json(&preview_out)?;
-    assert_eq!(text(&preview, "schema")?, "fss.site_probe_plan.v1");
+    assert_eq!(text(&preview, "schema")?, "fss.site_probe_preview.v1");
+    let auth = field(&preview, "authentication")?;
+    assert!(boolean(auth, "credential_reference_redacted")?);
+    assert!(field(auth, "credential_file").is_err());
     let approval = ContentDigest::parse(text(&preview, "approval")?)?;
 
     // Wrong approval digest fails closed without opening network or credential file or leaking path.

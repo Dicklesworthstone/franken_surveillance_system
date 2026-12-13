@@ -302,8 +302,16 @@ impl Fixture {
     }
     fn approved(&self, codec: Codec) -> Test<Vec<OsString>> {
         let mut args = self.args(codec);
-        let preview = good(run(&args)?)?;
-        assert_eq!(text(&preview, "schema")?, "fss.site_probe_plan.v1");
+        let output = run(&args)?;
+        no_secrets(&output);
+        let preview = good(output)?;
+        let source = &field(&self.manifest, "sources")?.array().ok_or("sources")?[0];
+        let expected = if matches!(field(source, "authentication")?, Value::Null) {
+            "fss.site_probe_plan.v1"
+        } else {
+            "fss.site_probe_preview.v1"
+        };
+        assert_eq!(text(&preview, "schema")?, expected);
         args.extend(["--approve".into(), text(&preview, "approval")?.into()]);
         Ok(args)
     }
@@ -873,6 +881,7 @@ fn no_secrets(output: &Output) {
     for bytes in [&output.stdout, &output.stderr] {
         let text = String::from_utf8_lossy(bytes);
         for canary in [
+            "PRIVATE_CREDENTIAL_PATH_CANARY",
             USERNAME,
             PASSWORD,
             REALM,
@@ -1036,7 +1045,10 @@ fn preview_and_mismatched_approval_do_not_connect_or_resolve_credentials() -> Te
     let original = first.stdout.clone();
     no_secrets(&first);
     let preview = good(first)?;
-    assert_eq!(text(&preview, "schema")?, "fss.site_probe_plan.v1");
+    assert_eq!(text(&preview, "schema")?, "fss.site_probe_preview.v1");
+    let auth = field(&preview, "authentication")?;
+    assert!(boolean(auth, "credential_reference_redacted")?);
+    assert!(field(auth, "credential_file").is_err());
     assert_eq!(text(&preview, "status")?, "requires_approval");
     for name in [
         "device_contacted",

@@ -25,7 +25,7 @@ use crate::orient_cmd::{collect_options, take};
 use crate::token::ArgToken;
 
 pub(crate) use plan::ProbePlan;
-pub use plan::{ProbeOutput, SiteProbeOptions};
+pub use plan::{ProbeOutput, SiteProbeOptions, review_private_probe};
 
 /// Parse the exact operator grammar without opening any path or socket.
 pub fn parse_probe_args(tokens: &[ArgToken]) -> Result<(PathBuf, SiteProbeOptions), CliError> {

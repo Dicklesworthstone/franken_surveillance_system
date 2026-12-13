@@ -316,6 +316,30 @@ class ReleaseArtifactTests(unittest.TestCase):
                 self.assertIn("fss-x86_64-unknown-linux-gnu.sbom.spdx.json", listed, name)
                 self.assertFalse([entry for entry in listed if ".tmp." in entry or entry.startswith(".")], f"{name}: {listed}")
 
+            # Check the decompressed stream against both the Git inventory
+            # and the independently readable source manifest.
+            artifacts = root / "artifacts"
+            manifest = json.loads((artifacts / "fss-source.manifest.json").read_bytes())
+            tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+            names = sorted(os.fsdecode(name) for name in tracked.split(b"\0") if name)
+            rows = {row["path"]: row for row in manifest["files"]}
+            self.assertEqual(manifest["sourceCommit"], COMMIT)
+            self.assertEqual(manifest["sourceDateEpoch"], EPOCH)
+            self.assertEqual(manifest["fileCount"], len(names))
+            self.assertEqual(len(manifest["files"]), len(names))
+            self.assertEqual(sorted(rows), names)
+            with tarfile.open(artifacts / "fss-source.tar.xz", "r|xz") as archive:
+                for name, member in zip(names, archive, strict=True):
+                    self.assertEqual(member.name, name)
+                    self.assertTrue(member.isfile(), name)
+                    row = rows[name]
+                    self.assertEqual(member.size, row["bytes"], name)
+                    self.assertEqual(member.mode, 0o755 if row["executable"] else 0o644, name)
+                    self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, EPOCH), name)
+                    with archive.extractfile(member) as stream:
+                        self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), row["sha256"], name)
+                    self.assertEqual(digest(ROOT / name), row["sha256"], name)
+
     def test_package_refuses_leftover_atomic_writer_temp_file_in_stage(self) -> None:
         """fss-0uofb: a `.<name>.tmp.<suffix>` file left in the stage directory by a killed
         atomic write must make package fail closed, naming the file, and write nothing to artifacts

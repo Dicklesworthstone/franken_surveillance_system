@@ -23,10 +23,22 @@ fss site probe --manifest /etc/fss/site.json \
   --timeout-ms 10000 --json
 ```
 
-The output is a [`fss.site_probe_plan.v1`](../schemas/site_probe_plan.v1.json)
-object containing the route, selected codec/media/channel, credential reference,
-observation budget and exact approval digest. Review those fields, then repeat
-the same command with `--approve sha256:<digest-from-preview>`. For example:
+The preview shows the route, selected codec, media and channel, observation
+budget and exact approval digest. For a source with authentication the command
+returns [`fss.site_probe_preview.v1`](../schemas/site_probe_preview.v1.json).
+Its authentication object contains `credential_reference_redacted: true`,
+the realm digest and legacy flags. Review the credential location in the
+original manifest. For a source without authentication the command keeps
+[`fss.site_probe_plan.v1`](../schemas/site_probe_plan.v1.json) with
+`authentication: null`. Both forms still contain operator routing information.
+
+An operator holding the original direct RTSP/NVR manifest and the exact
+approval can use `fss_cli::site_probe::review_private_probe` in memory to
+inspect the private v1 plan. Keep this result off logs and shared streams.
+The approval binds the original manifest, including the credential path.
+Changing just that path invalidates approval. Neither preview document
+is an executable input. Repeat the original command with the digest from
+the `approval` field.
 
 ```sh
 fss site probe --manifest /etc/fss/site.json \
@@ -163,7 +175,7 @@ console and reads no credentials. The export uses the existing private-file
 checks: a bounded regular file with owner-read permission, no group/other access,
 one hard link, stable identity, and no symlink path.
 
-The `fss.site_probe_plan.v1` preview's `presentation` and `control_root` fields
+The preview's `presentation` and `control_root` fields
 contain SHA-256 digests of the exact selected resource and control subtree.
 Its `unifi` object reports the export digest and file fingerprint, camera
 reference digest, view, quality, transport and private output destination.

@@ -107,6 +107,9 @@ fn pure_preview_keeps_exact_approval_and_redacts_the_unread_realm()
     let plan = ProbePlan::new(&manifest, &options)?;
     let preview = plan.preview()?;
     assert!(!preview.contains(realm));
+    assert!(!preview.contains("private-credential"));
+    assert!(!preview.contains("credential_file"));
+    assert!(preview.contains("\"credential_reference_redacted\":true"));
     assert!(preview.contains(&ContentDigest::sha256(realm.as_bytes()).to_text()));
     let value = fss_core::json_input::parse(&preview)?;
     let fields = value.object().ok_or("preview object")?;
@@ -126,6 +129,67 @@ fn pure_preview_keeps_exact_approval_and_redacts_the_unread_realm()
     let approved = ProbePlan::new(&manifest, &options)?;
     assert_eq!(approved.check_approval(), Ok(true));
     assert_eq!(approved.preview()?, preview);
+    Ok(())
+}
+
+#[test]
+fn private_review_requires_the_exact_manifest_and_never_changes_public_approval()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut manifest = manifest()?;
+    let mut options = options(&manifest);
+    let path = "/fss-site-probe-never-created/owner-only";
+    let realm = "private-operator-realm";
+    manifest.sources[0].authentication = Some(fss_reference::site::SiteAuthentication {
+        credential_file: path.into(),
+        realm: realm.into(),
+        legacy_md5: true,
+        legacy_no_qop: true,
+    });
+    let review = crate::site_probe::review_private_probe;
+    assert_eq!(review(&manifest, &options), Err(APPROVAL_ERROR));
+    let plan = ProbePlan::new(&manifest, &options)?;
+    let public = plan.preview()?;
+    assert!(!public.contains(path) && !public.contains(realm));
+    options.approve = Some(ContentDigest::sha256(public.as_bytes()));
+    assert_eq!(review(&manifest, &options), Err(APPROVAL_ERROR));
+    options.approve = Some(ProbePlan::new(&manifest, &options)?.approval);
+    let private = review(&manifest, &options)?;
+    assert!(private.contains(path) && !private.contains(realm));
+    assert!(!private.contains("credential_reference_redacted"));
+    let mut public = fss_core::json_input::parse(&public)?;
+    let mut private = fss_core::json_input::parse(&private)?;
+    use fss_core::json_input::Value;
+    for (value, schema, key) in [
+        (
+            &mut public,
+            "fss.site_probe_preview.v1",
+            "credential_reference_redacted",
+        ),
+        (&mut private, "fss.site_probe_plan.v1", "credential_file"),
+    ] {
+        let Value::Object(fields) = value else {
+            return Err("preview shape".into());
+        };
+        assert_eq!(fields.remove("schema"), Some(Value::Text(schema.into())));
+        let Some(Value::Object(auth)) = fields.get_mut("authentication") else {
+            return Err("missing authentication".into());
+        };
+        assert!(auth.remove(key).is_some());
+    }
+    assert!(
+        public == private,
+        "selection or approval changed across projections"
+    );
+    manifest.sources[0]
+        .authentication
+        .as_mut()
+        .ok_or("missing auth")?
+        .credential_file = "/fss-site-probe-never-created/other".into();
+    assert_eq!(review(&manifest, &options), Err(APPROVAL_ERROR));
+    assert_eq!(
+        ProbePlan::new(&manifest, &options)?.check_approval(),
+        Err(APPROVAL_ERROR)
+    );
     Ok(())
 }
 

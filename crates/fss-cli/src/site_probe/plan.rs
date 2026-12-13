@@ -153,6 +153,25 @@ impl SiteProbeOptions {
     }
 }
 
+enum PreviewAudience {
+    Command,
+    PrivateOperator,
+}
+
+/// Review a direct RTSP/NVR plan in memory using the operator's own manifest
+/// and its exact approval digest. This never opens the credential or a socket.
+/// The returned v1 plan can contain a private path. Keep it off public streams.
+pub fn review_private_probe(
+    manifest: &SiteManifest,
+    options: &SiteProbeOptions,
+) -> Result<String, &'static str> {
+    let plan = ProbePlan::new(manifest, options)?;
+    if !plan.check_approval()? {
+        return Err(APPROVAL_ERROR);
+    }
+    plan.render_preview(PreviewAudience::PrivateOperator)
+}
+
 pub(crate) struct ProbePlan<'a> {
     pub(super) manifest: &'a SiteManifest,
     pub(super) options: &'a SiteProbeOptions,
@@ -426,15 +445,27 @@ impl<'a> ProbePlan<'a> {
     }
 
     pub(super) fn preview(&self) -> Result<String, &'static str> {
+        self.render_preview(PreviewAudience::Command)
+    }
+
+    fn render_preview(&self, audience: PreviewAudience) -> Result<String, &'static str> {
         let source = &self.manifest.sources[self.source_index];
+        // The canonical manifest already binds the exact credential reference.
+        // Render directly for each audience so no public buffer ever holds it.
+        let redact =
+            source.authentication.is_some() && matches!(audience, PreviewAudience::Command);
         let auth = source.authentication.as_ref().map_or_else(
             || "null".to_owned(),
             |auth| {
                 object(&[
-                    (
-                        "credential_file",
-                        string(auth.credential_file.to_str().unwrap_or("")),
-                    ),
+                    if redact {
+                        ("credential_reference_redacted", "true".to_owned())
+                    } else {
+                        (
+                            "credential_file",
+                            string(auth.credential_file.to_str().unwrap_or("")),
+                        )
+                    },
                     (
                         "realm_digest",
                         string(&ContentDigest::sha256(auth.realm.as_bytes()).to_text()),
@@ -445,7 +476,14 @@ impl<'a> ProbePlan<'a> {
             },
         );
         let mut fields = vec![
-            ("schema", string("fss.site_probe_plan.v1")),
+            (
+                "schema",
+                string(if redact {
+                    "fss.site_probe_preview.v1"
+                } else {
+                    "fss.site_probe_plan.v1"
+                }),
+            ),
             ("status", string("requires_approval")),
             (
                 "policy",

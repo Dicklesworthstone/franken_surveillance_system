@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -41,6 +42,94 @@ def fingerprint(site):
         if child.is_file():
             h.update(hashlib.sha256(child.read_bytes()).digest())
     return h.hexdigest()
+
+
+def probe_disclosure(bins, root):
+    """Observe credential reads and connection attempts outside the probe."""
+    site = root / "private-site"
+    site.mkdir(mode=0o700)
+    manifest = site / "site.json"
+    doc = json.loads(Path("fixtures/site/manifest.v1.json").read_bytes())
+    source = doc["sources"][0]
+    doc["sources"] = [source]
+    keys = [site / f"FSS_SECRET_CANARY_{i}" for i in range(2)]
+    for key in keys:
+        key.write_bytes(b"operator\nFSS_SECRET_CANARY_CONTENT\n")
+        key.chmod(0o600)
+        os.utime(key, ns=(0, key.stat().st_mtime_ns))
+    auth = dict(credential_file=str(keys[0]), realm="FSS_SECRET_CANARY_REALM",
+                legacy_md5=False, legacy_no_qop=False)
+    args = ("site", "probe", "--manifest", manifest, "--source", source["source_id"],
+            "--codec", "avc", "--timeout-ms", "500")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.setblocking(False)
+        port = listener.getsockname()[1]
+        source.update(peer=f"127.0.0.1:{port}", authority=f"camera.test:{port}",
+                      authentication=auth)
+        manifest.write_text(json.dumps(doc))
+        preview = cli(bins, *args)
+        require(preview["schema"] == "fss.site_probe_preview.v1"
+                and preview["authentication"]["credential_reference_redacted"] is True
+                and "credential_file" not in preview["authentication"],
+                "wrong credential audience")
+        approved = (*args, "--approve", preview["approval"])
+        rejected = 0
+        redacted = 0
+        for extra, code in [(("--output", "private"), b"ERR-CLI-MALFORMED-VALUE-001"),
+                            (("private-view-179",), b"ERR-CLI-TRAILING-ARGUMENT-001")]:
+            refused = subprocess.run([bins / "fss", *approved, *extra, "--json"],
+                                     capture_output=True, timeout=10)
+            require(refused.returncode == 2 and code in refused.stderr and not refused.stdout,
+                    "unexpected private output or diagnostic admission")
+            require(b"FSS_SECRET_CANARY" not in refused.stderr
+                    and b"private-view-179" not in refused.stderr, "diagnostic disclosure")
+            rejected += 1
+            if len(extra) == 1:
+                require(b"trailing argument `[redacted]`" in refused.stderr,
+                        "argument redactor not reached")
+                redacted += 1
+        auth["credential_file"] = str(keys[1])
+        manifest.write_text(json.dumps(doc))
+        stale = cli(bins, *approved, success=False)
+        require(stale["error_id"] == "ERR-SITE-PROBE-APPROVAL-001"
+                and not stale["credential_access_attempted"] and not stale["connection_attempted"],
+                "credential substitution did not invalidate approval")
+        rejected += 1
+
+        # Never admit either a projected document or a mixed manifest as input.
+        auth["credential_file"] = str(keys[0])
+        mixed = {**source, "authentication": {**auth, "credential_reference_redacted": True}}
+        for invalid in (preview, {**doc, "schema": "fss.site_camera_manifest.v0"},
+                        {**doc, "sources": [mixed]}):
+            manifest.write_text(json.dumps(invalid))
+            denial = cli(bins, *approved, success=False)
+            require(denial["error_id"] == "ERR-SITE-SCHEMA-001", "wrong schema refusal")
+            rejected += 1
+        require(rejected == 6 and redacted == 1, "incomplete refusal checks")
+        manifest.write_text(json.dumps(doc))
+        require(all(key.stat().st_atime_ns == 0 for key in keys), "unexpected credential read")
+        try:
+            peer, _ = listener.accept()
+        except BlockingIOError:
+            pass
+        else:
+            peer.close()
+            raise RuntimeError("unexpected probe connection")
+
+        # Calibrate both witnesses with an approved connection. This loopback
+        # listener never replies, so no RTSP session or receipt can be created.
+        timeout = cli(bins, *approved, success=False)
+        require(timeout["connection_attempted"] and timeout["credential_access_attempted"]
+                and not timeout["receipt_issued"], "missing positive control")
+        peer, _ = listener.accept()
+        peer.close()
+        require(keys[0].stat().st_atime_ns > 0 and keys[1].stat().st_atime_ns == 0,
+                "credential read witness unavailable or wrong file read")
+    return dict(public_previews=1, rejected_inputs=rejected, redacted_arguments=redacted, premature_reads=0,
+                premature_connections=0, approved_connections=1, selected_credentials_read=1,
+                generation=source["generation"], refusal=stale["error_id"])
 
 
 def snapshot(bins, site):
