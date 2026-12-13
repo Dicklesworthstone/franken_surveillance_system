@@ -257,6 +257,18 @@ pub struct SourceInventory {
     pub metadata_bytes_read: usize,
 }
 
+/// Standing notifications use a separate durable journal. Its digest does not
+/// imply an ordering against the deployment's primary ledger or effect journal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandingInventory {
+    /// SHA-256 of the complete independently replayed journal.
+    pub digest: ContentDigest,
+    /// Bytes per read, including framing. Status checks this journal twice.
+    pub bytes: usize,
+    /// Current receipts in deterministic operation order.
+    pub operations: Vec<fss_core::OperationReceipt>,
+}
+
 /// One operational report; effects and event states retain their existing semantic owners.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeploymentStatus {
@@ -264,6 +276,8 @@ pub struct DeploymentStatus {
     pub snapshot: DeploymentSnapshot,
     /// Whether the authority journal was present on the final bounded read.
     pub ledger_present: bool,
+    /// Separate local standing journal, when present on a native site.
+    pub standing: Option<StandingInventory>,
     /// Source inventory checked against exactly the same authority anchor and root.
     pub sources: SourceInventory,
     /// Published agent handoffs (agent plane, read at status time; never authority).
@@ -316,6 +330,16 @@ pub struct HandoffSummary {
 /// Explicit read boundary for status. Implementations must not write or repair deployment state.
 /// A principal label is not an authorization mechanism; the caller supplies access to the root.
 pub trait StatusReadIo {
+    /// Read the native standing-alert journal without opening a writer or
+    /// creating an absent journal. No implicit host access for other adapters.
+    fn standing_bytes(
+        &self,
+        _root: &Path,
+        _max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, StatusError> {
+        Err(StatusError::Unreadable)
+    }
+
     /// Open a bounded native epoch and pack history. A v1-only adapter must never
     /// fall through to host filesystem access when presented with a v2 root.
     fn native_history(
@@ -371,6 +395,37 @@ pub trait StatusReadIo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostStatusReadIo;
 impl StatusReadIo for HostStatusReadIo {
+    fn standing_bytes(
+        &self,
+        root: &Path,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, StatusError> {
+        let dir = root.join("effects");
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(StatusError::Corrupt),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(StatusError::Unreadable),
+        }
+        let path = dir.join("standing_alerts.fssj");
+        let meta = match HostJournalReadIo.symlink_metadata(&path) {
+            Ok(meta) if meta.is_file && !meta.is_symlink => meta,
+            Ok(_) => return Err(StatusError::Corrupt),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(StatusError::Unreadable),
+        };
+        if meta.len > max_bytes as u64 {
+            return Err(StatusError::OverBudget);
+        }
+        let bytes = HostJournalReadIo
+            .read_bounded(&path, max_bytes.saturating_add(1))
+            .map_err(|_| StatusError::Unreadable)?;
+        if meta.len != bytes.len() as u64 {
+            return Err(StatusError::Changed);
+        }
+        Ok(Some(bytes))
+    }
+
     fn native_history(
         &self,
         root: &Path,
@@ -664,8 +719,51 @@ pub fn inspect_deployment_status_with(
         sources,
         handoffs,
         ledger_present: after.status == fss_ledger::DurableLedgerStatus::Present,
+        standing: None,
         writer_before,
         writer_after,
+    })
+}
+
+fn replay_standing(bytes: &[u8], limits: &StatusLimits) -> Result<StandingInventory, StatusError> {
+    if bytes.len() > limits.snapshot.max_journal_bytes {
+        return Err(StatusError::OverBudget);
+    }
+    let report = fss_ledger::doctor(bytes).map_err(|_| StatusError::Corrupt)?;
+    if report.incomplete_tail().is_some()
+        || report.foreign_range().is_some()
+        || report.committed_len() != bytes.len() as u64
+    {
+        return Err(StatusError::Corrupt);
+    }
+    let recovery = fss_ledger::recover_bytes(bytes).map_err(|_| StatusError::Corrupt)?;
+    let journal = crate::durable_effect::replay_records(recovery.records())
+        .map_err(|_| StatusError::Corrupt)?;
+    let mut operations = Vec::new();
+    for op in journal.operations() {
+        // A bounded status page cannot silently omit older unresolved effects.
+        if operations.len() >= limits.max_objects.min(1024) {
+            return Err(StatusError::OverBudget);
+        }
+        let intent = &op.intent;
+        let Some(key) = intent.operation_id.as_str().strip_prefix("op:standing:") else {
+            return Err(StatusError::Corrupt);
+        };
+        if intent.effect_class != crate::notify::escalation::NOTIFY_EFFECT_CLASS
+            || intent
+                .idempotency_key
+                .as_str()
+                .strip_prefix("idem:standing:")
+                != Some(key)
+        {
+            return Err(StatusError::Corrupt);
+        }
+        operations.push(op.clone());
+    }
+    Ok(StandingInventory {
+        digest: ContentDigest::sha256(bytes),
+        bytes: bytes.len(),
+        operations,
     })
 }
 
@@ -678,6 +776,13 @@ fn inspect_native_status(
     checkpoint: &mut dyn FnMut() -> Result<(), StatusError>,
 ) -> Result<DeploymentStatus, StatusError> {
     let writer_before = io.native_writer_state(root);
+    checkpoint()?;
+    let standing = io
+        .standing_bytes(root, limits.snapshot.max_journal_bytes)?
+        .as_deref()
+        .map(|bytes| replay_standing(bytes, limits))
+        .transpose()?;
+    checkpoint()?;
     let digest = ContentDigest::sha256(layout_bytes);
     let history = io.native_history(root, layout, &limits.snapshot, checkpoint)?;
     if history.metadata_layout_digest() != digest || !history.has_native_packs() {
@@ -722,6 +827,11 @@ fn inspect_native_status(
     }
     let writer_after = io.native_writer_state(root);
     checkpoint()?;
+    let again = io.standing_bytes(root, limits.snapshot.max_journal_bytes)?;
+    if again.as_deref().map(ContentDigest::sha256) != standing.as_ref().map(|s| s.digest) {
+        return Err(StatusError::Changed);
+    }
+    checkpoint()?;
     // The lock-table observation and cancellation checkpoint may yield to a
     // replacing writer. Bind the result to the descriptor after both complete.
     if io.layout(root, limits.snapshot.max_layout_bytes)? != layout_bytes {
@@ -732,6 +842,7 @@ fn inspect_native_status(
         sources,
         handoffs,
         ledger_present: true,
+        standing,
         writer_before,
         writer_after,
     })

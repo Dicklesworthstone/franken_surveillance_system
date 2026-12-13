@@ -596,7 +596,7 @@ impl DaemonSupervisor {
                     continue;
                 }
             };
-            let _ = self
+            let decisions = self
                 .standing_alerts
                 .evaluate_single_sensor_witness_and_enqueue(
                     &event_id,
@@ -607,6 +607,27 @@ impl DaemonSupervisor {
                     self.last_now_ns,
                 );
             self.standing_alerts.bind_single_sensor_source(&event_id, witness_digest, source);
+            if self.first_model_witness.is_none()
+                && frame_visible_count > 0
+                && !frame_receipt.detections.is_empty()
+                && let Some(inference_digest) = frame_receipt.inference_output_digest
+                && decisions.iter().any(|decision| matches!(
+                    decision, crate::standing_alerts::StandingAlertDecision::Dispatch(_)
+                ))
+            {
+                self.first_model_witness = Some(crate::supervisor_types::StandingModelWitness {
+                    stream_generation: frame.stream_generation,
+                    frame_sequence: frame.sequence,
+                    received_ns: frame.host_receive_ns,
+                    source_digest: frame.source_digest,
+                    package_digest: frame_receipt.package_digest,
+                    model_generation_digest: ContentDigest::sha256(frame_receipt.model_generation.as_bytes()),
+                    inference_digest,
+                    frame_receipt: frame_receipt.receipt_digest,
+                    epoch_receipt: outcome.receipt_digest,
+                    witness_digest,
+                });
+            }
         }
         Ok(())
     }

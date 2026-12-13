@@ -634,6 +634,67 @@ pub fn render_status(
     }
 
     let last_manifest_root = snapshot.completed_imports.last().map(|d| d.to_text());
+    // A separate journal cannot be counted under the evidence anchor. Expose
+    // correlation digests only, never the route, operator, capability or body.
+    let standing = if let Some(history) = &status.standing {
+        let mut rows = Vec::new();
+        let mut unresolved = 0;
+        let mut indeterminate = 0;
+        for op in &history.operations {
+            if !op.state.is_terminal() {
+                unresolved += 1;
+            }
+            if op.state == EffectState::Indeterminate {
+                indeterminate += 1;
+            }
+            rows.push(object(&[
+                (
+                    "operation_digest",
+                    string(
+                        &fss_core::ContentDigest::sha256(
+                            op.intent.operation_id.as_str().as_bytes(),
+                        )
+                        .to_text(),
+                    ),
+                ),
+                (
+                    "request_digest",
+                    string(&op.intent.request_digest.to_text()),
+                ),
+                (
+                    "precondition_digest",
+                    string(&op.intent.precondition_digest.to_text()),
+                ),
+                ("state", string(op.state.as_str())),
+                ("receipt_digest", string(&op.receipt_digest().to_text())),
+                (
+                    "result_digest",
+                    optional_string(op.result_digest.map(|v| v.to_text()).as_deref()),
+                ),
+            ]));
+        }
+        if unresolved > 0 {
+            degradations.push(degraded(
+                "unresolved_standing_alerts",
+                None,
+                Some(unresolved),
+            ));
+        }
+        object(&[
+            ("journal_present", "true".to_owned()),
+            ("scope", string("independent_local_journal")),
+            ("journal_digest", string(&history.digest.to_text())),
+            ("journal_bytes_per_read", history.bytes.to_string()),
+            ("unresolved", unresolved.to_string()),
+            ("indeterminate", indeterminate.to_string()),
+            ("operations", array(&rows)),
+        ])
+    } else {
+        object(&[
+            ("journal_present", "false".to_owned()),
+            ("history", string("unknown")),
+        ])
+    };
     let rtpdump_records = snapshot
         .family_counts
         .get("rtpdump_import")
@@ -769,6 +830,7 @@ pub fn render_status(
                 ("provider_identity", string("not_read_by_status")),
             ]),
         ),
+        ("standing_alerts", standing),
         ("situation", situation_json(status)),
         ("capabilities_exercised", array(&exercised)),
         ("other_committed_families", array(&other_families)),

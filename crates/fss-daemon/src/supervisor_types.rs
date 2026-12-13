@@ -115,6 +115,48 @@ pub struct TickReport {
     pub telemetry: DaemonTelemetrySnapshot,
 }
 
+/// Correlation material for the first admitted model-backed, single-camera
+/// standing alert. This carries no delivery claim or authority. It preserves
+/// the existing single_sensor_witness preimage without copying source media,
+/// operator routes, labels, scores or credential handles into the report.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StandingModelWitness {
+    pub(crate) stream_generation: u64,
+    pub(crate) frame_sequence: u64,
+    pub(crate) received_ns: i128,
+    pub(crate) source_digest: ContentDigest,
+    pub(crate) package_digest: ContentDigest,
+    pub(crate) model_generation_digest: ContentDigest,
+    pub(crate) inference_digest: ContentDigest,
+    pub(crate) frame_receipt: ContentDigest,
+    pub(crate) epoch_receipt: ContentDigest,
+    pub(crate) witness_digest: ContentDigest,
+}
+
+impl StandingModelWitness {
+    fn json_field(&self) -> String {
+        format!(
+            concat!(
+                ",\"first_admitted_single_sensor_model_witness\":{{",
+                "\"stream_generation\":{},\"frame_sequence\":{},\"received_ns\":\"{}\",",
+                "\"source_digest\":\"{}\",\"package_digest\":\"{}\",",
+                "\"model_generation_digest\":\"{}\",\"inference_digest\":\"{}\",",
+                "\"frame_receipt\":\"{}\",\"epoch_receipt\":\"{}\",\"witness_digest\":\"{}\"}}"
+            ),
+            self.stream_generation,
+            self.frame_sequence,
+            self.received_ns,
+            self.source_digest,
+            self.package_digest,
+            self.model_generation_digest,
+            self.inference_digest,
+            self.frame_receipt,
+            self.epoch_receipt,
+            self.witness_digest,
+        )
+    }
+}
+
 /// Complete verified shutdown receipt produced by [`crate::supervisor::DaemonSupervisor::shutdown_graceful`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DaemonShutdownReport {
@@ -148,6 +190,9 @@ pub struct DaemonShutdownReport {
     pub shared_domain_held_events: u64,
     /// Cumulative explicit coverage gaps emitted across daemon lifetime.
     pub coverage_gaps: u64,
+    // Optional correlation with the signed alert. The original shutdown
+    // digest still binds only storage and region quiescence.
+    pub(crate) first_model_witness: Option<StandingModelWitness>,
     /// Verified root `QuiescenceProof` summary and storage flush summary.
     pub region_proof: RegionShutdownProof,
     /// Verified storage flush and chain verification summary.
@@ -171,7 +216,7 @@ impl DaemonShutdownReport {
                 "\"head_commit_sequence\":{},\"history_root\":\"{}\",\"state_root\":\"{}\",",
                 "\"verified_epochs\":{},\"verified_batches\":{},\"corroborated_events\":{},",
                 "\"shared_domain_held_events\":{},\"coverage_gaps\":{},",
-                "\"receipt_digest\":\"{}\",\"control_disposition\":{}}}"
+                "\"receipt_digest\":\"{}\",\"control_disposition\":{}{}}}"
             ),
             escape_json(&self.site_id),
             escape_json(&self.daemon_instance_id),
@@ -190,6 +235,9 @@ impl DaemonShutdownReport {
             self.coverage_gaps,
             self.receipt_digest.to_text(),
             self.control_disposition.to_json(),
+            self.first_model_witness
+                .as_ref()
+                .map_or_else(String::new, StandingModelWitness::json_field),
         )
     }
 }

@@ -173,13 +173,14 @@ def snapshot(bins, site, site_id="site:t31"):
     )
 
 
-def start(bins, site, ticks):
+def start(bins, site, ticks, extra=()):
     return subprocess.Popen(
         [
             bins / "fss-daemon",
             "run",
             "--manifest",
             site / "site.json",
+            *extra,
             "--once-ticks",
             str(ticks),
             "--tick-ms",
@@ -333,9 +334,9 @@ def play(peer, url, units):
         )
 
 
-def disconnected(bins, site, sensor):
+def disconnected(bins, site, sensor, extra=()):
     """A bound loopback socket reserves the peer but does not accept connections."""
-    proc = start(bins, site, 100)
+    proc = start(bins, site, 100, extra)
     try:
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline and proc.poll() is None:

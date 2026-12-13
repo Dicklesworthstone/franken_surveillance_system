@@ -228,6 +228,19 @@ sample per sensor and zone at the read anchor. Use its commit sequence, interval
 and digest to investigate a gap. Even a historically covered interval leaves
 current activity unknown. A missing event during a gap cannot establish absence.
 
+Check `standing_alerts` as well as `effects` when reviewing notifications.
+Standing rules keep an independent local journal. Status replays it read-only
+and rechecks its digest before returning. `adapter_accepted` remains unresolved
+until independent evidence verifies the outcome. An absent journal means the
+history is unknown. An incomplete or changing journal causes a refusal.
+
+Run `scripts/e2e/rc_t22_contract.sh HEAD` for the local commissioning check.
+The lab needs a populated offline Cargo cache, Python 3, OpenSSL and FFmpeg
+with libx264. FFmpeg encodes a deterministic synthetic test scene. The daemon
+decodes the stream and runs the pinned detector. The test binds both peers to
+loopback and verifies one signed, explicitly uncorroborated receipt on a fresh
+site. Its sampling options and test keys apply only to that site.
+
 `fss site validate --manifest SITE.json --json` validates a bounded camera inventory
 and reports its canonical identity. `fss site plan` combines that manifest with supplied
 probe receipts to generate exact native RTSP/NVR AVC/HEVC/JPEG capture plans, including

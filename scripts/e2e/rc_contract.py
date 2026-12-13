@@ -132,6 +132,25 @@ def cargo(action, *args, required=(), child_umask=-1):
             int(n) for n in re.findall(r"test result: ok[.] (\d+) passed", transcript)
         ),
     )
+    if suite == "t22" and "commissioning_alert_contract" in args:
+        reports = re.findall(r"(?m)^RC_T22_SITE (\{[^\n]+\})$", transcript)
+        terminal = re.findall(r"(?m)^RC_T22_VERIFIED (\d+) (sha256:[a-f0-9]{64}) "
+                              r"(sha256:[a-f0-9]{64}) (sha256:[a-f0-9]{64})$", transcript)
+        require(len(reports) == len(terminal) == 1, "missing signed site or terminal receipt")
+        site = json.loads(reports[0])
+        require(site["model_sha256"] == basis["model_pin_sha256"]
+                and site["sensor"] == basis["sensor"] and site["frames"] > 0
+                and site["disconnected"]["sequence"] < int(terminal[0][0])
+                <= site["streamed"]["sequence"] < site["restarted"]["sequence"],
+                "event or source outside the tested history")
+        require(not any(word in reports[0] for word in
+                        ("https://", "rtsp://", "passphrase", "signature", "secret", "body")),
+                "unsafe fixture result")
+        sequence, permit, request, verified = terminal[0]
+        result.update(site=site, event_sequence=int(sequence), permit_digest=permit,
+                      request_digest=request, verified_receipt=verified,
+                      same_site_alert_chain=True, corroborated=False,
+                      external_sends=0, local_deliveries=1, outstanding_obligations=0)
     if suite == "t25" and "mcp_full_rehearsal_contract" in args:
         # Only numeric prices and registered operation identities leave the child.
         names = (
@@ -429,15 +448,25 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
     if suite == "t22":
+        # The selected tree owns both lab peers, including when the invoking
+        # checkout has moved on. Do not silently replay a different driver.
+        require(digest(pathlib.Path(rc_site.__file__).read_bytes()) ==
+                digest(pathlib.Path("scripts/e2e/rc_site.py").read_bytes()),
+                "replay this source with its matching rc_site driver")
         basis.update(
             avc_fixture_sha256=digest(pathlib.Path(rc_site.AVC).read_bytes()),
             model_pin_sha256=digest(pathlib.Path("models/yolox-nano/yolox_nano.fmpk").read_bytes()),
             fixture_driver_sha256=digest(pathlib.Path("scripts/e2e/rc_site.py").read_bytes()),
             site_generation=1, sensor="sensor:fixed",
-            # The lost-ACK and grant fixtures are separate local proofs.
+            receiver_sha256=digest(pathlib.Path("scripts/e2e/rc_standing.py").read_bytes()),
+            receiver_contract_sha256=digest(pathlib.Path(
+                "crates/fss-cli/tests/commissioning_alert_contract.rs").read_bytes()),
+            silhouette_sha256=digest(pathlib.Path(
+                "crates/fss-reference/tests/yolox_support/person.rs").read_bytes()),
+            # Only the paired receiver arm proves an end-to-end alert.
             same_site_alert_chain=False,
         )
-        names = ["fss", "fss-daemon"]
+        names = ["fss", "fss-daemon", "fss-mcp"]
         stage("build", build)
         stage("disconnected-then-streaming", lambda: rc_site.geometry(
             bins, root / "commission", "160x128", True, commission=True,
@@ -478,6 +507,14 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "lost_ack_after_cold_preparation_survives_restart_and_cancellation",
             "published_wire_before_journal_observation_survives_restart_without_resend",
         ])
+        stage("witness-to-receipt", lambda: cargo(
+            "test", "-p", "fss-cli", "--test", "commissioning_alert_contract", "--",
+            "--include-ignored", "--test-threads=1", "--show-output",
+            required=[
+                "authenticated_one_camera_receipt_survives_restart_and_reconciles",
+                "status_never_certifies_a_torn_or_replaced_standing_journal",
+            ],
+        ))
         sys.exit(0)
     if suite == "t20":
         retained_contract("topology-recovery", "fss-daemon", "live_coverage_topology_recovery", [
