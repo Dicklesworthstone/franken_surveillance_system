@@ -2,7 +2,9 @@
 
 **Document class:** normative source-to-design audit
 **FSS integration gate:** `INT-FSEARCH-001`
-**Status:** design import; search adapter remains unqualified
+The local reference supports [exact metadata search](#18-running-the-fss-169-reference)
+and [scoped absence review](#19-reviewing-an-empty-result-with-fss-170).
+The external search adapter remains unqualified.
 **Audit basis:** current search architecture and Quill comprehensive plan inspected 2026-08-31
 
 ## 1. The useful abstraction
@@ -222,7 +224,7 @@ It chooses what to inspect next. It cannot suppress a mandatory alert, weaken pr
 
 FSS retrieval becomes a bounded, resumable investigation engine. It can answer quickly, refine when worthwhile, explain every rank change, cite exact evidence, and say honestly when it cannot certify absence—all while the authoritative history remains independent and rebuildable.
 
-## 14. Running the FSS-169 reference
+## 18. Running the FSS-169 reference
 
 `fss-search` implements the first exact filter for `PUB-SEARCH-001`. Run
 `python3 scripts/e2e/fss_169_quill.py` to compare it with a direct scan of
@@ -279,3 +281,39 @@ and O(A) scratch. Ingest sorts one block and copies the bounded latest map and
 block references. Seal rechecks every child and writes only new blocks and the
 root. Restart costs a full prefix replay. These are bounds for the exact stage
 of COST-SEARCH-001. They do not qualify the progressive service or its SLO.
+
+## 19. Reviewing an empty result with FSS-170
+
+Use `Generation::review` for an exact metadata question. For example, a search
+for family `coverage` can establish that none of three named authorized keys has
+a matching latest revision in this ledger. A fourth key outside that scope may
+match. A person or event outside sensor coverage remains unobservable.
+
+The ordinary answer remains unchanged. Its `coverage_predicate()` gives the
+coverage issuer the exact predicate to attest. The issuer must have authority
+over the complete requested domain. Supply `CoverageInput::Restricted` if the
+domain was filtered, even when the excluded set appears empty. With no evidence,
+use `Missing`. Both produce explicit uncertainty on an empty lookup.
+
+For `Attested`, the caller must resolve the approved digest independently of the
+presented witness. The core `CoverageWitness` must cover precisely the sorted
+object IDs of this grant at the exact anchor. Both generations must equal the
+nonzero commit sequence. The predicate binds the history root, schema, privacy,
+authorization, analyzer and query through the watermark and query digests.
+Gaps, exclusions, stopped evaluation, partial results and mismatches cannot
+yield certificates. Reacquire evidence when any input changes.
+
+Only a current sealed prefix qualifies. The reviewer checks the verified
+manifest and every child, then reads each permitted object directly from the
+canonical map. Any disagreement quarantines the result. The proof covers the
+exact family stage. It uses no approximate retrieval, model, time-range,
+zone or physical sensor inference. The additional cost is one verified read
+per block plus the root and up to 4,096 authorized map probes, bounded by the
+caller's spool and key budgets. Closure damage requires recovery or rebuild.
+
+Keep the answer, local root, approved witness and certificate digest together.
+Verify a retained digest by rerunning the review under fresh authority and
+comparing the newly issued commitment. V1 binds the ordered fields in
+`SCHEMA-DOMAIN-SEARCH-ABSENCE-001`. This adds a decision to the reader without
+changing the segment format. Older empty answers stay uncertified.
+The FSS-169 proof command also exercises this path and its refusal cases.

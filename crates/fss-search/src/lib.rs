@@ -6,7 +6,10 @@
 //! Results are cognition and never certify the absence of a physical event.
 
 mod block;
+mod coverage;
 mod seal;
+
+pub use coverage::{AbsenceCertificate, CoverageDecision, CoverageGap, CoverageInput};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{RefUnwindSafe, catch_unwind};
@@ -25,6 +28,7 @@ use fss_ledger::{
 const MAX_BLOCKS: usize = 256;
 const MAX_DELTA_BLOCKS: usize = 32;
 const MAX_DOCS: u32 = 65_536;
+const MAX_KEYS: usize = 4096;
 const MAX_FAMILY: usize = 128;
 const MAX_PAGE_BYTES: u64 = 1 << 20;
 
@@ -89,7 +93,7 @@ impl Projection {
         ids: BTreeSet<ObjectId>,
     ) -> Result<Self, Error> {
         if ids.is_empty()
-            || ids.len() > 4096
+            || ids.len() > MAX_KEYS
             || anchor.site_lineage.is_empty()
             || anchor.site_lineage.len() > 256
         {

@@ -34,6 +34,27 @@ fn write_failure(error: SpoolError) -> Error {
 }
 
 impl Generation {
+    // Review against current bytes even when an older in-memory snapshot survived
+    // a storage fault. Spool reads rehash against each immutable content handle.
+    pub(super) fn verify_closure(
+        &self,
+        access: Access<'_>,
+        spool: &StagingSpool,
+        root: ContentDigest,
+    ) -> Result<(), Error> {
+        access.poll()?;
+        if read_verified(spool, root, MAX_ROOT)? != self.manifest()? {
+            return Err(Error::Quarantined);
+        }
+        for block in &self.blocks {
+            access.poll()?;
+            if read_verified(spool, block.digest, block.wire.len())? != block.wire {
+                return Err(Error::Quarantined);
+            }
+        }
+        Ok(())
+    }
+
     fn manifest(&self) -> Result<Vec<u8>, Error> {
         let mut e = CanonicalEncoder::new();
         e.text(ROOT);

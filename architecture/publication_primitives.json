@@ -42,8 +42,8 @@
       "gate": "GATE-120",
       "status": "reference",
       "reference": {
-        "scope": "FSS-169 exact latest-revision family lookup",
-        "schemas": ["fss.search.family.latest.v1", "fss.search.block.v1", "fss.search.root.v1", "fss.search.query.v1"],
+        "scope": "FSS-169 exact latest-revision family lookup and FSS-170 scoped metadata absence",
+        "schemas": ["fss.search.family.latest.v1", "fss.search.block.v1", "fss.search.root.v1", "fss.search.query.v1", "fss.search.metadata_absence.v1"],
         "cost": "COST-SEARCH-001",
         "proof": "scripts/e2e/fss_169_quill.py",
         "contract": "docs/deep-dives/FRANKENSEARCH.md"

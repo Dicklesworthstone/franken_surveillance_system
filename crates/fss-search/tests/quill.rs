@@ -530,3 +530,274 @@ fn corrupt_reordered_forked_or_unavailable_is_never_empty_success() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn certified_only_for_the_exact_authorized_metadata_predicate() -> Test {
+    use fss_core::{Completeness, CoverageContinuity, CoverageStopReason, CoverageWitness};
+    use fss_search::{CoverageDecision as Decision, CoverageGap as Gap, CoverageInput as Input};
+    let lab = Lab::create("coverage")?;
+    let mut ledger = lab.ledger()?;
+    // An actual match for "coverage" exists outside the authorized domain.
+    append(&mut ledger, &[1, 2, 5], 1)?;
+    let p = grant(&ledger, 3)?;
+    let access = Access {
+        projection: &p,
+        check: &|| Ok(()),
+    };
+    let mut spool = lab.spool()?;
+    let pending = Generation::empty(&ledger, access)?.advance(&ledger, access)?;
+    let (index, root) = pending.seal(&ledger, access, ledger.head_history_root(), &mut spool)?;
+    let query = Query {
+        family: "coverage",
+        ..QUERY
+    };
+    let answer = index.search(&ledger, access, query)?;
+    let domain: std::collections::BTreeSet<_> =
+        (1..=3).map(|i| format!("obj:sample-{i:03}")).collect();
+    let witness = CoverageWitness {
+        anchor: ledger.current().anchor.clone(),
+        authorized_domain: domain.clone(),
+        observed_domain: domain,
+        excluded_domain: Default::default(),
+        continuity: CoverageContinuity::Continuous,
+        completeness: Completeness::Complete,
+        negative_predicate: answer.coverage_predicate(),
+        stop_reason: CoverageStopReason::Complete,
+        authorized_generation: 1,
+        observed_generation: 1,
+    };
+    let approved = witness.witness_digest();
+    let input = Input::Attested {
+        witness: &witness,
+        approved,
+        spool: &spool,
+        max_keys: 3,
+    };
+    let (checked, decision) = index.review(&ledger, access, query, input)?;
+    assert_eq!(checked, answer);
+    let Decision::Certified(cert) = decision else {
+        return Err("expected an exact metadata certificate".into());
+    };
+    assert_eq!(cert.keys_checked(), 3);
+    assert_eq!(cert.witness(), approved);
+    assert_eq!(
+        cert.digest(),
+        ContentDigest::parse(
+            "sha256:b8c843b164272d4072dd2f4fa5119fcc43d8b5e1ffa9642b0dcf0eab2436a26b"
+        )?
+    );
+    assert_eq!(
+        index.review(&ledger, access, QUERY, input)?.1,
+        Decision::Matches
+    );
+    assert_eq!(
+        index.review(&ledger, access, query, Input::Missing)?.1,
+        Decision::Uncertified(Gap::Missing)
+    );
+    assert_eq!(
+        index.review(&ledger, access, query, Input::Restricted)?.1,
+        Decision::Uncertified(Gap::Restricted)
+    );
+    assert_eq!(
+        pending.review(&ledger, access, query, input)?.1,
+        Decision::Uncertified(Gap::Provisional)
+    );
+    for other in [
+        Query {
+            family: "Coverage",
+            ..query
+        },
+        Query { limit: 1, ..query },
+        Query {
+            max_postings: 1,
+            ..query
+        },
+    ] {
+        assert_eq!(
+            index.review(&ledger, access, other, input)?.1,
+            Decision::Uncertified(Gap::Mismatch)
+        );
+    }
+    let mut rejected = 0;
+    for case in 0..12 {
+        let mut bad = witness.clone();
+        match case {
+            0 => bad.continuity = CoverageContinuity::Gapped,
+            1 => bad.completeness = Completeness::Partial,
+            2 => bad.stop_reason = CoverageStopReason::BudgetExhausted,
+            3 => {
+                bad.excluded_domain.insert("obj:sample-001".into());
+            }
+            4 => {
+                bad.observed_domain.pop_last();
+            }
+            5 => {
+                bad.authorized_domain.pop_last();
+                bad.observed_domain.pop_last();
+            }
+            6 => bad.observed_generation += 1,
+            7 => {
+                bad.observed_generation += 1;
+                bad.authorized_generation += 1;
+            }
+            8 => bad.anchor.privacy_epoch += 1,
+            9 => bad.negative_predicate = "physical-absence".into(),
+            10 => bad.completeness = Completeness::NotObservable,
+            _ => bad.continuity = CoverageContinuity::Unknown,
+        }
+        let changed = Input::Attested {
+            witness: &bad,
+            approved: bad.witness_digest(),
+            spool: &spool,
+            max_keys: 3,
+        };
+        let (_, result) = index.review(&ledger, access, query, changed)?;
+        let reason = match case {
+            5..=9 => Gap::Mismatch,
+            _ => Gap::Incomplete {
+                continuity: bad.continuity,
+                completeness: bad.completeness,
+                stop: bad.stop_reason,
+                excluded: case == 3,
+                domain_mismatch: case == 4,
+            },
+        };
+        assert_eq!(result, Decision::Uncertified(reason));
+        rejected += 1;
+    }
+    let forged = Input::Attested {
+        witness: &witness,
+        approved: digest("mismatch"),
+        spool: &spool,
+        max_keys: 3,
+    };
+    assert_eq!(
+        index.review(&ledger, access, query, forged),
+        Err(Error::Unauthorized)
+    );
+    let over = Input::Attested {
+        witness: &witness,
+        approved,
+        spool: &spool,
+        max_keys: 2,
+    };
+    assert_eq!(
+        index.review(&ledger, access, query, over),
+        Err(Error::Budget)
+    );
+    let revoked = Access {
+        check: &|| Err(Stop::Revoked),
+        ..access
+    };
+    assert_eq!(
+        index.review(&ledger, revoked, query, input),
+        Err(Error::Unauthorized)
+    );
+    let narrow = grant(&ledger, 2)?;
+    assert_eq!(
+        index.review(
+            &ledger,
+            Access {
+                projection: &narrow,
+                ..access
+            },
+            query,
+            input
+        ),
+        Err(Error::Unauthorized)
+    );
+    let alternate = Projection::new(
+        &ledger.current().anchor,
+        digest("grant-2"),
+        witness
+            .authorized_domain
+            .iter()
+            .map(|s| ObjectId::parse(s.as_str()))
+            .collect::<Result<_, _>>()?,
+    )?;
+    let alt = Access {
+        projection: &alternate,
+        ..access
+    };
+    let (other, _) = Generation::empty(&ledger, alt)?
+        .advance(&ledger, alt)?
+        .seal(
+            &ledger,
+            alt,
+            ledger.head_history_root(),
+            &mut StagingSpool::open(lab.0.join("alternate"), LIMITS)?,
+        )?;
+    assert_eq!(
+        other.review(&ledger, alt, query, input)?.1,
+        Decision::Uncertified(Gap::Mismatch)
+    );
+    let cancelled = Access {
+        check: &|| Err(Stop::Cancelled),
+        ..access
+    };
+    assert_eq!(
+        index.review(&ledger, cancelled, query, input),
+        Err(Error::Cancelled)
+    );
+    // Sweep through closure reads, per-key checks and the final publication guard.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut checkpoints = 0;
+    for stop in 1..=20 {
+        let calls = AtomicUsize::new(0);
+        let check = || {
+            if calls.fetch_add(1, Ordering::Relaxed) + 1 == stop {
+                Err(Stop::Revoked)
+            } else {
+                Ok(())
+            }
+        };
+        match index.review(
+            &ledger,
+            Access {
+                check: &check,
+                ..access
+            },
+            query,
+            input,
+        ) {
+            Err(Error::Unauthorized) => checkpoints += 1,
+            Ok((_, Decision::Certified(current))) if current == cert => break,
+            _ => return Err("revocation failed to stop the review".into()),
+        }
+    }
+    assert_eq!(checkpoints, 9);
+    drop(spool);
+    drop(ledger);
+    let mut ledger = lab.ledger()?;
+    let spool = lab.spool()?;
+    let recovered = Generation::reopen(&ledger, access, root, &spool)?;
+    let input = Input::Attested {
+        witness: &witness,
+        approved,
+        spool: &spool,
+        max_keys: 3,
+    };
+    assert_eq!(
+        recovered.review(&ledger, access, query, input)?.1,
+        Decision::Certified(cert)
+    );
+    fs::write(spool.object_path(root), b"torn")?;
+    assert_eq!(
+        recovered.review(&ledger, access, query, input),
+        Err(Error::Unavailable)
+    );
+    append(&mut ledger, &[3], 2)?;
+    assert_eq!(
+        recovered.review(&ledger, access, query, input)?.1,
+        Decision::Uncertified(Gap::Lagging)
+    );
+    println!(
+        "QUILL transition=coverage-reopened fixture={} pin={} root={root} witness={approved} query={} certificate={} keys={} rejected={rejected} revocations={checkpoints} physical_absence=false",
+        checked.watermark.cursor().history_root(),
+        checked.watermark.generation().cache_id,
+        checked.query,
+        cert.digest(),
+        cert.keys_checked()
+    );
+    Ok(())
+}
