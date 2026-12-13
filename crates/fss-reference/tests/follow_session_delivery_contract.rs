@@ -184,7 +184,7 @@ struct Control<'a> {
     request: FollowSessionRequest,
     opened: OpenedSession,
     deny: Option<FollowSessionBoundary>,
-    revoke_at_ack: bool,
+    deny_at_ack: Option<ReplayDenial>,
     boundaries: Vec<FollowSessionBoundary>,
     before_revalidate: Option<Box<dyn FnMut() -> TestResult + 'a>>,
 }
@@ -196,7 +196,7 @@ impl<'a> Control<'a> {
             request: request.clone(),
             opened: opened.clone(),
             deny: None,
-            revoke_at_ack: false,
+            deny_at_ack: None,
             boundaries: Vec::new(),
             before_revalidate: None,
         }
@@ -233,8 +233,10 @@ impl FollowSessionControl for Control<'_> {
             return Err(ReplayDenial::Unauthorized);
         }
         self.boundaries.push(boundary);
-        if self.revoke_at_ack && boundary == FollowSessionBoundary::Acknowledge {
-            return Err(ReplayDenial::Unauthorized);
+        if boundary == FollowSessionBoundary::Acknowledge
+            && let Some(denial) = self.deny_at_ack
+        {
+            return Err(denial);
         }
         if self.deny == Some(boundary) {
             return Err(ReplayDenial::Cancelled);
@@ -398,26 +400,28 @@ fn revoked_ack_authority_leaves_the_original_page_available_once_reauthorized() 
     let first = fixture.follow(&request)?;
     let pending = first.delivery_receipt;
     let before = fixture.inspect()?.follows;
-    request.acknowledge = Some(pending);
-    let mut control = Control::new(&fixture.root, &request, &fixture.opened);
-    control.revoke_at_ack = true;
-    let failure = follow_session(
-        &fixture.root,
-        &fixture.opened.session.principal_id,
-        &request,
-        &OrientLimits::default(),
-        &mut control,
-    )
-    .err()
-    .ok_or("revoked grant accepted")?;
-    assert!(matches!(
-        failure.error,
-        FollowSessionError::Denied(ReplayDenial::Unauthorized)
-    ));
-    assert_eq!(failure.acknowledged, None);
-    assert_eq!(fixture.inspect()?.follows, before);
-    request.acknowledge = None;
-    assert_eq!(fixture.follow(&request)?.delivery_receipt, pending);
+    for denial in [ReplayDenial::Budget, ReplayDenial::Unauthorized] {
+        request.acknowledge = Some(pending);
+        let mut control = Control::new(&fixture.root, &request, &fixture.opened);
+        control.deny_at_ack = Some(denial);
+        let failure = follow_session(
+            &fixture.root,
+            &fixture.opened.session.principal_id,
+            &request,
+            &OrientLimits::default(),
+            &mut control,
+        )
+        .err()
+        .ok_or("denied ACK consumed a page")?;
+        assert!(matches!(
+            failure.error,
+            FollowSessionError::Denied(reason) if reason == denial
+        ));
+        assert_eq!(failure.acknowledged, None);
+        assert_eq!(fixture.inspect()?.follows, before);
+        request.acknowledge = None;
+        assert_eq!(fixture.follow(&request)?.delivery_receipt, pending);
+    }
     request.acknowledge = Some(pending);
     let next = fixture.follow(&request)?;
     assert_ne!(next.delivery_receipt, pending);

@@ -1615,6 +1615,7 @@ fn adopted_receipts(adoption: &Json) -> TestResult<Vec<(u64, String)>> {
 // investigation, effect, or handoff operations behind the other views.
 fn assert_adopted_pack_boundaries(
     snapshot: &fss_reference::agent_orient::DeploymentSnapshot,
+    root: &Path,
 ) -> TestResult {
     use fss_core::{
         AgentView, BudgetVector, ContractError, PrincipalId, ResourcePressure,
@@ -1622,7 +1623,8 @@ fn assert_adopted_pack_boundaries(
     };
     use fss_reference::{
         ReferenceError, ReferenceProjectionSpec, ReferenceSituationPublication,
-        agent_orient::{OrientLimits, OrientRequest, orient_deployment},
+        agent_orient::{OrientError, OrientLimits, OrientRequest, orient_deployment},
+        ingest::recorded_coverage::{CoverageRecord, MAX_COVERAGE_RECORD_BYTES},
         project_reference_situation,
     };
 
@@ -1646,6 +1648,15 @@ fn assert_adopted_pack_boundaries(
     assert_eq!(protected.len(), critical.len());
     let assessment = orientation.coverage.as_ref().ok_or("missing coverage")?;
     for retained in &snapshot.coverage {
+        let bytes = fss_publication::read_verified(
+            root.join("objects"),
+            retained.payload_digest,
+            MAX_COVERAGE_RECORD_BYTES,
+        )?;
+        assert_eq!(
+            CoverageRecord::from_bytes(&bytes, retained.payload_digest)?,
+            retained.record
+        );
         let source = retained.record.pose_provenance.as_ref().ok_or("pose")?;
         assert!(
             assessment
@@ -1668,6 +1679,57 @@ fn assert_adopted_pack_boundaries(
             .iter()
             .any(|h| { h.handle.ends_with("/coverage") && h.estimated_cost.tokens > 0 })
     );
+    // Exercise authorized orientations separately from the packing limits.
+    for view in AgentView::ALL_VIEWS {
+        let maximum = u64::from(view.maximum_tokens());
+        let direct = OrientRequest {
+            view,
+            principal: request.principal.clone(),
+            budget_tokens: Some(maximum),
+        };
+        let read = orient_deployment(snapshot, &direct, &OrientLimits::default());
+        if !matches!(
+            view,
+            AgentView::Pulse | AgentView::Brief | AgentView::EpistemicMap
+        ) {
+            assert!(
+                matches!(read, Err(OrientError::UnsupportedView(rejected)) if rejected == view)
+            );
+            continue;
+        }
+        let projected = match read {
+            Ok(projected) => projected,
+            Err(OrientError::ContextBudgetExceeded {
+                view: AgentView::Pulse,
+                budget_tokens,
+            }) if view == AgentView::Pulse && budget_tokens == maximum => {
+                println!("POSE_DIRECT {} refused {maximum}", view.id());
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        assert_eq!(projected.coverage.as_ref(), Some(assessment));
+        let basis = projected.publication;
+        basis.verify()?;
+        assert_eq!(basis.context_pack.view_id, view.id());
+        assert_eq!(basis.compression_receipt.source_anchor, snapshot.anchor);
+        assert!(basis.context_pack.token_count <= maximum);
+        println!(
+            "POSE_DIRECT {} admitted {}",
+            view.id(),
+            basis.context_pack.token_count
+        );
+        for retained in &snapshot.coverage {
+            let source = retained.record.pose_provenance.as_ref().ok_or("pose")?;
+            assert!(
+                basis
+                    .context_pack
+                    .items
+                    .iter()
+                    .any(|item| item.kind == "at_risk" && item.content.contains(&source.summary()))
+            );
+        }
+    }
     let minimum = reference_token_count(&protected);
     assert!(minimum > 1);
     for view in AgentView::ALL_VIEWS {
@@ -1832,7 +1894,7 @@ fn an_adopted_calibration_is_recorded_adopted_current_and_reopens_cold() -> Test
         );
     }
 
-    assert_adopted_pack_boundaries(&snapshot)?;
+    assert_adopted_pack_boundaries(&snapshot, &root)?;
     // Orient names the adoption in the posed zone cells; `calibration show` lists both cameras.
     let orient = Command::new(env!("CARGO_BIN_EXE_fss"))
         .args(["orient", "--json", "--root"])
@@ -2187,8 +2249,51 @@ fn owner_invalidation_withdraws_retained_coverage_and_requires_fresh_newer_recov
             .all(|record| record.calibration_invalidation.is_none())
     );
 
+    // Pin an independent workspace to the same pre-withdrawal prefix.
+    let transfer = agent(&[
+        "session",
+        "open",
+        "--mission",
+        "Review calibrated handoff",
+        "--objective",
+        "Revalidate moved cameras",
+        "--budget-tokens",
+        "100000",
+    ])?;
+    let handoff = agent(&[
+        "session",
+        "handoff",
+        "--session",
+        transfer.get("sessionId")?.text()?,
+        "--note",
+        "Revalidate prior pose",
+    ])?;
+    let handoff_id = handoff.path(&["payload", "handoffId"])?.text()?;
     let original = agent(&watch).map_err(|e| format!("original delivery: {e}"))?;
     let pending = original.get("continuation")?.text()?;
+    let refused = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args([
+            "orient",
+            "--session",
+            session,
+            "--view",
+            "brief",
+            "--budget-tokens",
+            "1",
+            "--json",
+            "--principal",
+            "principal:calibration-reader",
+            "--root",
+        ])
+        .arg(&root)
+        .output()?;
+    assert_eq!(refused.status.code(), Some(5));
+    let denial = Json::parse(std::str::from_utf8(&refused.stdout)?.trim())?;
+    assert_eq!(
+        denial.get("errorId")?.text()?,
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+    );
+    assert_eq!(agent(&watch)?.get("continuation")?.text()?, pending);
     let receipt = pending
         .strip_prefix("continuation:follow-ack:")
         .ok_or("missing ACK")?;
@@ -2313,6 +2418,27 @@ fn owner_invalidation_withdraws_retained_coverage_and_requires_fresh_newer_recov
             .and_then(Json::texts)
             .is_ok_and(|digests| digests.contains(&withdrawal_digest.as_str()))
     }));
+    let resumed = agent(&["session", "resume", "--handoff", handoff_id])?;
+    assert_eq!(resumed.get("workspaceRevision")?.number()?, 1);
+    let state = resumed.get("payload")?;
+    assert_eq!(
+        state.get("previousAnchor")?,
+        transfer.path(&["payload", "anchor"])?
+    );
+    assert_eq!(
+        state.path(&["anchor", "capsuleSequence"])?.number()?,
+        after_withdrawal.anchor.commit_sequence
+    );
+    assert!(
+        state
+            .path(&["contextPack", "items"])?
+            .items()?
+            .iter()
+            .any(|item| item
+                .get("content")
+                .and_then(Json::text)
+                .is_ok_and(|v| v.contains(&withdrawal_digest)))
+    );
     // A cold graph read must keep both sensors and remove only the withdrawn witness edges.
     let analysis = Command::new(env!("CARGO_BIN_EXE_fss-event"))
         .args(["graph", "analyze", "--root"])

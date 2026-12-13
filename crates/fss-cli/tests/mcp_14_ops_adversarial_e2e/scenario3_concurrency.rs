@@ -139,7 +139,7 @@ fn four_readers_observe_eight_cameras_across_held_capacity_boundary() -> TestRes
             let ws = TempWorkspace::new("held")?;
             let root = init_empty_deployment(&ws)?;
             let site = build_site_manifest(&ws.v2_root, &root, 8, 4_194_304, 65_536)?;
-            let mut regions = DaemonRegionTree::initialize(&site, PRINCIPAL, TimestampNs(0))?;
+            let regions = DaemonRegionTree::initialize(&site, PRINCIPAL, TimestampNs(0))?;
             let mut store = StorageEngine::open(&site, Some(&ws.v2_root))?;
             // Ten held keyframes per camera. Each fits the same 64 KiB camera
             // budget as scenario 3. Only the load changes between schedules.

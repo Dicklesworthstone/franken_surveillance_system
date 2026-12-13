@@ -168,6 +168,19 @@ def cargo(action, *args, required=(), child_umask=-1):
             prices.append(dict(view=name, minimum=int(cost), maximum=int(maximum),
                                fits=int(cost) <= int(maximum)))
         result["adopted_brief_reprojection"] = prices
+        direct = re.findall(r"^POSE_DIRECT (AVIEW-\d{3}) (admitted|refused) (\d+)$", transcript, re.M)
+        allowed = [v for v in views if v["name"] in {"pulse", "brief", "epistemic_map"}]
+        require(len(direct) == len(allowed) == 3, "missing direct orientation")
+        responses = []
+        for (name, decision, count), view in zip(direct, allowed, strict=True):
+            require(name == view["id"] and 0 < int(count) <= view["maximumTokens"],
+                    "invalid direct view or token count")
+            if decision == "refused":
+                require(view["name"] == "pulse" and int(count) == view["maximumTokens"],
+                        "unexpected orientation refusal")
+            metric = "budget_tokens" if decision == "refused" else "context_tokens"
+            responses.append({"view": name, "decision": decision, metric: int(count)})
+        result["direct_orientation"] = responses
     return result
 
 
