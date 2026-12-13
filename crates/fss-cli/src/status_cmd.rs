@@ -399,6 +399,28 @@ pub fn render_status(
         })
         .collect();
 
+    // A native transport observation is neither a retained source capsule
+    // nor evidence of current activity. Do not synthesize a stream row.
+    let native_coverage: Vec<_> = snapshot
+        .native_coverage
+        .iter()
+        .map(|sample| {
+            let record = &sample.record;
+            object(&[
+                ("sensor_id", string(record.sensor_id.as_str())),
+                ("zone_id", string(&sample.zone_label())),
+                ("commit_sequence", sample.committed_sequence.to_string()),
+                ("payload_digest", string(&sample.payload_digest.to_text())),
+                ("earliest_ns", string(&record.window.earliest.0.to_string())),
+                ("latest_ns", string(&record.window.latest.0.to_string())),
+                ("historical_status", string(record.status.as_str())),
+                ("active_gaps", record.active_gaps.to_string()),
+                ("health_conflicts", record.health_conflicts.to_string()),
+                ("current_activity", string("unknown")),
+            ])
+        })
+        .collect();
+
     let mut events_by_state: BTreeMap<&str, usize> = BTreeMap::new();
     for retained in &snapshot.events {
         *events_by_state
@@ -672,6 +694,7 @@ pub fn render_status(
         ("doctor_verdict", string(snapshot.doctor_verdict.as_str())),
         ("sensors", array(&sensor_rows)),
         ("coverage_witness_sources", array(&coverage_rows)),
+        ("native_coverage", array(&native_coverage)),
         (
             "capsules",
             object(&[

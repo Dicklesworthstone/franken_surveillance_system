@@ -205,10 +205,28 @@ registration is unverified. If a decoded frame differs from the registration, th
 daemon records a coverage gap and reconnects that camera. Verify the source size
 and correct its registration and mask coordinates before relying on coverage.
 
+Quickstart publishes `LAYOUT` after the requested vault entries, service files,
+`site.json` and storage initialization. Its `commissioning` response separates
+configuration from streaming, decode, retention, observation and verification.
+Those five stages remain unknown at setup. An optional TCP probe cannot prove them.
+
+After an interrupted setup, preserve the root and run `fss doctor`. If it reports
+pending commissioning, repeat the original command with the same inputs and
+`--force`. The retry checks existing vault entries without rotating them. A
+different manifest on a complete site is an explicit replacement, so check the
+camera identity before using `--force`. Stop the writer before replacing it.
+If layout, custody or manifest lineage is incomplete, restore the complete site
+from one backup or commission a separate empty root. Keep the original journals.
+
 `fss status` reads committed inventory even when the daemon is stopped. For a
 current observation while the daemon runs, use `fss site status --root ./lab-site
 --camera sensor:front --json`. An empty retained inventory says nothing about
 activity during a gap.
+
+For a daemon recording, `native_coverage` shows the latest retained transport
+sample per sensor and zone at the read anchor. Use its commit sequence, interval
+and digest to investigate a gap. Even a historically covered interval leaves
+current activity unknown. A missing event during a gap cannot establish absence.
 
 `fss site validate --manifest SITE.json --json` validates a bounded camera inventory
 and reports its canonical identity. `fss site plan` combines that manifest with supplied

@@ -85,9 +85,14 @@ pub(super) fn append_coverage_zones(
             || (!zone.calibration_invalidations.is_empty()
                 && (ctx.heartbeat || zone.state == ZoneCoverageState::Covered))
     });
+    let has_native = assessment
+        .zones
+        .iter()
+        .any(|zone| zone.native_sample.is_some());
     let compact_multi_zone = !has_zone_conflicts
-        && ((ctx.heartbeat && assessment.zones.len() > 1)
-            || (assessment.zones.len() > 5 && (total_zone_witnesses > 16 || total_zone_gaps > 8)));
+        && ((ctx.heartbeat && (assessment.zones.len() > 1 || has_native))
+            || (assessment.zones.len() > 5
+                && (total_zone_witnesses > 16 || total_zone_gaps > 8 || has_native)));
     if compact_multi_zone {
         let mut stale_count = 0_usize;
         let mut not_observable_count = 0_usize;

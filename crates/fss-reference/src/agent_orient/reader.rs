@@ -303,7 +303,10 @@ impl DeploymentHistory {
                 reason: format!("LAYOUT: {error}"),
             })?
             .ok_or_else(|| DeploymentReadError::NotADeployment {
-                reason: "missing LAYOUT".to_owned(),
+                reason: crate::doctor::missing_layout_reason(|name| {
+                    reader.admit().is_ok() && fs::symlink_metadata(root.join(name)).is_ok()
+                })
+                .to_owned(),
             })?;
         let layout_len = layout_bytes.len() as u64;
         let layout_digest = ContentDigest::sha256(&layout_bytes);

@@ -239,6 +239,8 @@ pub struct DeploymentSnapshot {
     pub historical_health: Vec<RetainedHistoricalHealth>,
     /// Latest verified network observations, each pinned to its retained sweep window.
     pub sensor_liveness: Vec<crate::discovery::retained_liveness::RetainedSensorLiveness>,
+    /// Most recent retained daemon observation per sensor and zone at this exact prefix.
+    pub native_coverage: Vec<super::coverage::NativeCoverage>,
     /// Retained coverage records in commit order.
     pub coverage: Vec<RetainedCoverage>,
     /// Retained source coverage records (live or virtual sources, fss-tch7u) in commit order,

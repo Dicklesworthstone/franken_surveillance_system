@@ -23,6 +23,38 @@ use crate::reference_deployment::{
     FAMILY_SENSOR_CAPSULE,
 };
 
+fn verify_native_sample(
+    id: &fss_core::ObjectId,
+    validity: fss_core::CaptureInterval,
+    plane: fss_core::Plane,
+    record: &fss_projection_store::CoverageWitnessPayload,
+) -> Result<(), DeploymentReadError> {
+    let expected =
+        crate::retained_source::native::coverage_object_id(&record.sensor_id, &record.zone_id)
+            .map_err(|_| corrupt("invalid native coverage identity"))?;
+    if id != &expected || validity != record.window || plane != fss_core::Plane::Authority {
+        return Err(corrupt(
+            "native coverage identity, window or plane mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn coverage_retraction(
+    target: fss_projection_store::DeletionTarget,
+) -> Result<Option<fss_core::ObjectId>, DeploymentReadError> {
+    use fss_projection_store::DeletionTarget;
+    match target {
+        DeletionTarget::Object(id) => Ok(Some(id)),
+        DeletionTarget::Coverage { sensor_id, zone_id } => {
+            crate::retained_source::native::coverage_object_id(&sensor_id, &zone_id)
+                .map(Some)
+                .map_err(|_| corrupt("invalid native coverage retraction"))
+        }
+        DeletionTarget::Event(_) | DeletionTarget::FootageImport(_) => Ok(None),
+    }
+}
+
 impl DeploymentHistory {
     /// Compiles the snapshot of one committed `position` from the records inside it.
     ///
@@ -113,7 +145,7 @@ impl DeploymentHistory {
         // object id -> (generation -> (payload root, witnessed revision digest, commit sequence))
         let mut event_deltas: BTreeMap<String, BTreeMap<u64, (ContentDigest, ContentDigest, u64)>> =
             BTreeMap::new();
-        let mut coverage_deltas: Vec<(ContentDigest, u64)> = Vec::new();
+        let mut coverage_deltas = Vec::new();
         let mut capsule_deltas: Vec<(ContentDigest, TimestampNs)> = Vec::new();
         let mut event_ledger_root = None;
         let mut evidence_ledger_root = None;
@@ -150,8 +182,11 @@ impl DeploymentHistory {
                 legacy_timing.index(batch);
             }
             for delta in &batch.deltas {
-                if delta.family == FAMILY_COVERAGE_WITNESS {
-                    coverage_deltas.push((delta.payload_digest, batch.new_anchor.commit_sequence));
+                if delta.family == FAMILY_COVERAGE_WITNESS
+                    || (self.has_native_packs()
+                        && delta.family == crate::reference_deployment::FAMILY_DELETION_TOMBSTONE)
+                {
+                    coverage_deltas.push((delta, batch.new_anchor.commit_sequence));
                 }
                 if delta.family == FAMILY_SENSOR_CAPSULE {
                     capsule_deltas.push((delta.payload_digest, delta.validity.latest));
@@ -391,7 +426,37 @@ impl DeploymentHistory {
             })
         })?;
         let invalidated_calibrations = coverage::InvalidatedCalibrations::from_adoptions(adoptions);
-        for (digest, committed_sequence) in coverage_deltas {
+        let mut native_coverage = BTreeMap::new();
+        for (delta, committed_sequence) in coverage_deltas {
+            let digest = delta.payload_digest;
+            // Preserve delta order even for a write and a retraction within
+            // one batch. A reference plan needs its verified deletion proof.
+            if delta.family == crate::reference_deployment::FAMILY_DELETION_TOMBSTONE {
+                if native_coverage.is_empty() {
+                    continue;
+                }
+                let target = if let Some(target) = deletions.native_projection_tombstone(delta) {
+                    target
+                } else {
+                    if deletions.object(digest).is_some() {
+                        return Err(corrupt("coverage retraction authority is unavailable"));
+                    }
+                    let bytes = reader.read_object(objects, digest, limits.max_object_bytes)?;
+                    let Ok(ProjectionRecordPayload::DeletionTombstone(tombstone)) =
+                        ProjectionRecordPayload::decode_bytes(&bytes)
+                    else {
+                        return Err(corrupt("invalid coverage retraction authority"));
+                    };
+                    tombstone.target
+                };
+                if let Some(id) = coverage_retraction(target)? {
+                    native_coverage.remove(&id);
+                }
+                continue;
+            }
+            // A deleted or superseded revision must never unmask an older
+            // observation for the same object, even on a historical read.
+            native_coverage.remove(&delta.object_id);
             if deletions.object(digest).is_some() {
                 continue;
             }
@@ -400,10 +465,22 @@ impl DeploymentHistory {
                 let payload = ProjectionRecordPayload::decode_bytes(&bytes).map_err(|error| {
                     corrupt(format!("v2 coverage projection payload {digest}: {error}"))
                 })?;
-                if !matches!(payload, ProjectionRecordPayload::CoverageWitness(_)) {
+                let ProjectionRecordPayload::CoverageWitness(record) = payload else {
                     return Err(corrupt(format!(
                         "v2 coverage delta {digest} carries non-coverage projection payload"
                     )));
+                };
+                if self.has_native_packs() && delta.object_id.as_str().starts_with("obj:coverage:")
+                {
+                    verify_native_sample(&delta.object_id, delta.validity, delta.plane, &record)?;
+                    native_coverage.insert(
+                        delta.object_id.clone(),
+                        coverage::NativeCoverage {
+                            record,
+                            payload_digest: digest,
+                            committed_sequence,
+                        },
+                    );
                 }
                 continue;
             }
@@ -619,6 +696,7 @@ impl DeploymentHistory {
             events,
             historical_health,
             sensor_liveness,
+            native_coverage: native_coverage.into_values().collect(),
             coverage,
             source_coverage,
             retained_absences,
@@ -639,4 +717,44 @@ impl DeploymentHistory {
             bytes_read: reader.bytes_read,
         })
     }
+}
+
+#[test]
+fn native_coverage_binding_and_retraction_require_the_same_pair()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::retained_source::native::coverage_object_id;
+    use fss_core::{CaptureInterval, Plane, SensorId};
+    use fss_projection_store::{CoverageStatus, CoverageWitnessPayload, DeletionTarget};
+
+    let sensor = SensorId::parse("sensor:door")?;
+    let zone = "zone:entry";
+    let window = CaptureInterval::new(TimestampNs(7), TimestampNs(9))?;
+    let record = CoverageWitnessPayload {
+        sensor_id: sensor.clone(),
+        zone_id: zone.into(),
+        window,
+        status: CoverageStatus::NotObservable,
+        active_gaps: 1,
+        health_conflicts: 0,
+    };
+    let id = coverage_object_id(&sensor, zone)?;
+    let other_sensor = coverage_object_id(&SensorId::parse("sensor:other")?, zone)?;
+    let other_zone = coverage_object_id(&sensor, "zone:side")?;
+    assert!(verify_native_sample(&id, window, Plane::Authority, &record).is_ok());
+    for other in [&other_sensor, &other_zone] {
+        assert!(verify_native_sample(other, window, Plane::Authority, &record).is_err());
+    }
+    let shifted = CaptureInterval::new(TimestampNs(7), TimestampNs(10))?;
+    assert!(verify_native_sample(&id, shifted, Plane::Authority, &record).is_err());
+    assert!(verify_native_sample(&id, window, Plane::Cognition, &record).is_err());
+    for target in [
+        DeletionTarget::Object(id.clone()),
+        DeletionTarget::Coverage {
+            sensor_id: sensor,
+            zone_id: zone.to_owned(),
+        },
+    ] {
+        assert_eq!(coverage_retraction(target).ok().flatten(), Some(id.clone()));
+    }
+    Ok(())
 }

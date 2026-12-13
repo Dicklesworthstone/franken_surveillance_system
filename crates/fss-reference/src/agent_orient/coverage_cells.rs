@@ -25,7 +25,7 @@ pub(super) fn assess_coverage(
         .iter()
         .map(|retained| retained.event.event_id.as_str().to_owned())
         .collect();
-    coverage::assess(
+    let mut result = coverage::assess(
         &snapshot.coverage,
         &snapshot.source_coverage,
         &snapshot.sensor_newest_evidence,
@@ -33,7 +33,48 @@ pub(super) fn assess_coverage(
         &event_zones,
         &published,
         &snapshot.historical_health,
-    )
+    )?;
+    if snapshot.native_coverage.is_empty() {
+        return Ok(result);
+    }
+    let assessment = result.get_or_insert_with(|| CoverageAssessment {
+        zones: Vec::new(),
+        record_count: 0,
+    });
+    for sample in &snapshot.native_coverage {
+        let record = &sample.record;
+        // Keep transport history separate from independently certified
+        // source or analysis intervals. A frame is no observation of absence.
+        let zone = ContentDigest::sha256(record.zone_id.as_bytes()).to_text();
+        assessment.zones.push(ZoneAssessment {
+            sensor_id: Some(record.sensor_id.as_str().to_owned()),
+            scope: format!("daemon-zone:{}", &zone[7..23]),
+            native_sample: Some(sample.payload_digest),
+            zone_id: sample.zone_label(),
+            state: ZoneCoverageState::NotObservable,
+            window: None,
+            pipeline_generation: None,
+            witnesses: Vec::new(),
+            health_conflicts: Vec::new(),
+            calibration_invalidations: Vec::new(),
+            basis: None,
+            gaps: vec![format!(
+                "{} {} daemon sample at commit {} [{}..{} ns] was {} with {} active gaps and {} health conflicts. Current activity unknown. Evidence {}.",
+                record.sensor_id.as_str(), sample.zone_label(), sample.committed_sequence,
+                record.window.earliest.0, record.window.latest.0, record.status.as_str(),
+                record.active_gaps, record.health_conflicts, sample.payload_digest,
+            )],
+            visibility: None,
+            pose_provenance: None,
+            pose_uncertainty: None,
+            pose_robustness: None,
+        });
+    }
+    assessment.record_count += snapshot.native_coverage.len();
+    assessment
+        .zones
+        .sort_by(|a, b| (&a.sensor_id, &a.scope).cmp(&(&b.sensor_id, &b.scope)));
+    Ok(result)
 }
 
 /// Maximum inline gap statements or byte span in a single coverage knowledge cell before
@@ -144,7 +185,14 @@ pub(super) fn site_coverage_cell(
         String::new()
     };
     let statement = if heartbeat {
-        if complete {
+        if let [zone] = assessment.zones.as_slice()
+            && zone.native_sample.is_some()
+        {
+            format!(
+                "{} daemon coverage not_observable (not absence).",
+                zone.sensor_id.as_deref().unwrap_or("Site")
+            )
+        } else if complete {
             format!(
                 "CoverageWitness covers {total} zone(s); activity elsewhere remains unobserved."
             )
@@ -319,7 +367,12 @@ pub(super) fn zone_coverage_cell(
         knowledge_state,
         provenance: ProvenanceClass::Derived,
         hypothesis: None,
-        evidence: zone.witnesses.clone(),
+        evidence: zone
+            .witnesses
+            .iter()
+            .copied()
+            .chain(zone.native_sample)
+            .collect(),
         contradictions: if zone.state == ZoneCoverageState::Covered {
             Vec::new()
         } else {

@@ -26,9 +26,8 @@ use fss_daemon::{SITE_MANIFEST_V2_SCHEMA, SiteManifest, StorageEngine, escape_js
 use fss_reference::notify::webhook::ValidatedHttpsUrl;
 use fss_reference::notify::x509::MAX_PEM_BUNDLE_BYTES;
 use fss_vault::{
-    AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_ROTATE_001, CAP_SECRET_WRITE_001,
-    MAX_SECRET_BYTES, SecretBytes, SecretId, SecretScope, SecretStore, VAULT_FILENAME,
-    VaultBackendPolicy,
+    AdapterFamily, CAP_SECRET_READ_001, CAP_SECRET_WRITE_001, MAX_SECRET_BYTES, SecretBytes,
+    SecretId, SecretScope, SecretStore, VAULT_FILENAME, VaultBackendPolicy,
 };
 
 use crate::error::ExitIdentity;
@@ -186,7 +185,8 @@ OPTIONS:\n  \
   --allow-loopback                Permit loopback addresses (127.0.0.0/8, ::1) during --probe\n  \
   --systemd                       Write hardened non-root <root>/fss-daemon.service\n  \
   --launchd                       Write hardened non-root <root>/com.fss.daemon.plist\n  \
-  --force                         Atomically overwrite existing regular <root>/site.json\n  \
+  --force                         Resume matching setup or replace a verified site's manifest.\n  \
+                                  Never rotates vault credentials or rebuilds missing custody.\n  \
   --json                          Emit structured JSON summary\n  \
   -h, --help                      Show this help text\n\n\
 SECURITY:\n  \
@@ -255,7 +255,9 @@ pub fn expand_webhook_shorthand(raw: &str) -> Result<String, &'static str> {
     let (host_port, topic) = match rest.split_once('/') {
         Some((hp, t)) => {
             if hp.is_empty() || t.contains('/') {
-                return Err("ntfy:// URL must be `ntfy://<topic>` or `ntfy://<host>[:port]/<topic>`");
+                return Err(
+                    "ntfy:// URL must be `ntfy://<topic>` or `ntfy://<host>[:port]/<topic>`",
+                );
             }
             (hp, t)
         }
@@ -338,7 +340,9 @@ impl QuickstartParseError {
 }
 
 /// Parses `fss quickstart ...` tokens (`tokens[0]` is `"quickstart"`).
-pub fn parse_quickstart_args(tokens: &[ArgToken]) -> Result<QuickstartArgs, (String, ExitIdentity)> {
+pub fn parse_quickstart_args(
+    tokens: &[ArgToken],
+) -> Result<QuickstartArgs, (String, ExitIdentity)> {
     let rest = tokens.get(1..).unwrap_or(&[]);
     let json = has_standalone_json(rest);
     parse_quickstart_args_structured(tokens)
@@ -827,7 +831,8 @@ fn is_probe_ip_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
                 return allow_loopback;
             }
             let [a, b, _, _] = v4.octets();
-            let is_rfc1918 = a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168);
+            let is_rfc1918 =
+                a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168);
             let is_cgnat = a == 100 && (64..=127).contains(&b);
             is_rfc1918 || is_cgnat
         }
@@ -847,7 +852,10 @@ fn is_probe_ip_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
     }
 }
 
-fn run_ssrf_safe_probe(parsed: &ParsedCameraUrl, allow_loopback: bool) -> (bool, Option<u64>, String) {
+fn run_ssrf_safe_probe(
+    parsed: &ParsedCameraUrl,
+    allow_loopback: bool,
+) -> (bool, Option<u64>, String) {
     if parsed.port == 0 {
         return (false, None, "probe_refused_port_zero".to_owned());
     }
@@ -933,7 +941,10 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File, std::io::Error> {
     Ok(file)
 }
 
-fn sha256_file_streaming(path: &Path, max_bytes: u64) -> Result<(ContentDigest, u64), std::io::Error> {
+fn sha256_file_streaming(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(ContentDigest, u64), std::io::Error> {
     let file = open_regular_nofollow(path)?;
     let meta = file.metadata()?;
     if meta.len() > max_bytes {
@@ -994,7 +1005,9 @@ fn read_mode_0600_secret_file(
         return Err(err_out(
             json,
             "ERR-SECRET-PERMISSION-DENIED-001",
-            &format!("{label} must have owner-only 0600 permissions without execute or special bits (chmod 0600)"),
+            &format!(
+                "{label} must have owner-only 0600 permissions without execute or special bits (chmod 0600)"
+            ),
             ExitIdentity::RUNTIME_FAILURE,
         ));
     }
@@ -1007,8 +1020,8 @@ fn read_mode_0600_secret_file(
             ExitIdentity::MALFORMED_VALUE,
         ));
     }
-    let (mut buf, total) =
-        crate::vault_cmd::read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| {
+    let (mut buf, total) = crate::vault_cmd::read_bounded_into_zeroizing(&mut file, max_read)
+        .map_err(|err| {
             err_out(
                 json,
                 "ERR-SECRET-INVALID-INPUT-001",
@@ -1119,8 +1132,8 @@ fn detect_default_model_in(
                 ));
             }
             Ok(meta) if meta.file_type().is_file() => {
-                let (digest, bytes) =
-                    sha256_file_streaming(&candidate, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
+                let (digest, bytes) = sha256_file_streaming(&candidate, MAX_MODEL_PACKAGE_BYTES)
+                    .map_err(|err| {
                         err_out(
                             json,
                             "ERR-QUICKSTART-MODEL-001",
@@ -1159,7 +1172,10 @@ fn check_output_path_writable(
                 return Err(err_out(
                     json,
                     "ERR-QUICKSTART-EXISTS-001",
-                    &format!("{} already exists (pass --force to overwrite)", path.display()),
+                    &format!(
+                        "{} already exists (pass --force to overwrite)",
+                        path.display()
+                    ),
                     ExitIdentity::RUNTIME_FAILURE,
                 ));
             }
@@ -1175,7 +1191,11 @@ fn check_output_path_writable(
     }
 }
 
-fn write_file_atomic_nofollow(path: &Path, bytes: &[u8], force: bool) -> Result<(), std::io::Error> {
+fn write_file_atomic_nofollow(
+    path: &Path,
+    bytes: &[u8],
+    force: bool,
+) -> Result<(), std::io::Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -1195,20 +1215,6 @@ fn write_file_atomic_nofollow(path: &Path, bytes: &[u8], force: bool) -> Result<
         Err(err) => return Err(err),
     }
 
-    if !force {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
-        }
-        let mut file = opts.open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        return Ok(());
-    }
-
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1222,68 +1228,277 @@ fn write_file_atomic_nofollow(path: &Path, bytes: &[u8], force: bool) -> Result<
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
     }
+    // A failed create_new never transfers ownership of an existing temporary name.
+    let mut file = opts.open(&tmp_path)?;
     let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = opts.open(&tmp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        Ok(())
+        drop(file);
+        if force {
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                _ => {
+                    return Err(std::io::Error::other(
+                        "destination changed before publication",
+                    ));
+                }
+            }
+            fs::rename(&tmp_path, path)?;
+        } else {
+            fs::hard_link(&tmp_path, path)?;
+            fs::remove_file(&tmp_path)?;
+        }
+        sync_root(
+            path.parent()
+                .ok_or_else(|| std::io::Error::other("missing parent"))?,
+        )
     })();
-    if let Err(err) = write_res {
+    if write_res.is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return Err(err);
     }
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            "destination became a symlink or non-regular file",
-        ));
-    }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    write_res
+}
+/// Pending first-run intent. No secret material, secret hash or probe result
+/// enters this marker. Its absence is normal for every published deployment.
+const PENDING: &str = fss_reference::doctor::QUICKSTART_PENDING_FILENAME;
+
+type SetupResult<T> = Result<T, (String, ExitIdentity)>;
+
+fn setup_error(json: bool, message: &str) -> (String, ExitIdentity) {
+    err_out(
+        json,
+        "ERR-QUICKSTART-IO-001",
+        message,
+        ExitIdentity::RUNTIME_FAILURE,
+    )
 }
 
-fn store_or_rotate_vault_secret(
+fn artifact_exists(path: &Path, json: bool) -> SetupResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(setup_error(
+            json,
+            "cannot inspect commissioning artifacts; verify root permissions",
+        )),
+    }
+}
+
+fn same_file(path: &Path, expected: &[u8]) -> bool {
+    let Ok(file) = open_regular_nofollow(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == expected
+}
+
+fn sync_root(root: &Path) -> std::io::Result<()> {
+    fss_pack::format::sync_dir(root, fss_pack::DurabilityMode::FullSync)
+        .map_err(std::io::Error::other)
+}
+
+// The guard lives through publication. It never shares the daemon's LOCK,
+// which is itself owned by the storage engine.
+fn lock_setup(root: &Path, json: bool) -> SetupResult<fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+            .open(root)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let lock = root.join(".quickstart.lock");
+        check_output_path_writable(&lock, true, json)?;
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock)
+    };
+    let file = file.map_err(|_| setup_error(json, "cannot open the commissioning lock"))?;
+    file.try_lock().map_err(|_| {
+        setup_error(
+            json,
+            "cannot acquire commissioning ownership; retry after the owner finishes",
+        )
+    })?;
+    Ok(file)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Publication {
+    Fresh,
+    Resume,
+    Existing,
+    Replace,
+}
+
+impl Publication {
+    fn initializing(self) -> bool {
+        matches!(self, Self::Fresh | Self::Resume)
+    }
+}
+
+fn preflight(
+    args: &QuickstartArgs,
+    root: &Path,
+    manifest: &[u8],
+    intent: &[u8],
+) -> SetupResult<Publication> {
+    let json = args.json;
+    let fail = |msg| setup_error(json, msg);
+    let path = root.join("site.json");
+    let layout = root.join("LAYOUT");
+    let pending = root.join(PENDING);
+    let exists = |name: &str| artifact_exists(&root.join(name), json);
+    if exists(fss_reference::deployment_backup::RESTORE_INCOMPLETE_FILENAME)? {
+        return Err(fail(
+            "incomplete restore; complete or quarantine the restore before commissioning",
+        ));
+    }
+    if exists(fss_reference::migration::MIGRATE_INCOMPLETE_FILENAME)? {
+        return Err(fail(
+            "incomplete migration; finish or quarantine the migration before commissioning",
+        ));
+    }
+    let staged = exists(PENDING)?;
+    let published = exists("site.json")?;
+    if exists("LAYOUT")? {
+        if !published || staged {
+            return Err(fail(
+                "LAYOUT without a confirmed manifest; preserve the root and restore the original site.json and custody from the same backup",
+            ));
+        }
+        if !args.force {
+            return Err(err_out(
+                json,
+                "ERR-QUICKSTART-EXISTS-001",
+                "deployment already exists",
+                ExitIdentity::RUNTIME_FAILURE,
+            ));
+        }
+        let mut text = String::new();
+        open_regular_nofollow(&layout)
+            .and_then(|file| {
+                file.take(fss_reference::doctor::MAX_LAYOUT_BYTES as u64 + 1)
+                    .read_to_string(&mut text)
+            })
+            .map_err(|_| fail("cannot read existing regular LAYOUT"))?;
+        let existing = fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&text)
+            .map_err(|_| fail("expected a canonical v2 LAYOUT; inspect with fss doctor"))?;
+        if existing.site_lineage != args.site_id {
+            return Err(err_out(
+                json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "existing LAYOUT site_lineage does not match --site",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        let prior = SiteManifest::from_file(&path).map_err(|_| {
+            fail("invalid site.json; restore the saved manifest before commissioning")
+        })?;
+        if prior.site_id != args.site_id
+            || !fss_reference::doctor::inspect_deployment(root).is_healthy()
+        {
+            return Err(fail(
+                "existing custody or lineage is unverified; stop the daemon and inspect fss doctor before retrying",
+            ));
+        }
+        return Ok(if same_file(&path, manifest) {
+            Publication::Existing
+        } else {
+            Publication::Replace
+        });
+    }
+    for name in [
+        "LOCK",
+        "objects",
+        "ledger",
+        "effects",
+        "projections",
+        "forwarded-requests",
+    ] {
+        if exists(name)? {
+            return Err(fail(
+                "storage exists without LAYOUT; preserve all journals and restore the complete deployment or commission a separate empty root",
+            ));
+        }
+    }
+    if published && !staged {
+        return Err(fail(
+            "site.json without LAYOUT; restore the complete deployment or preserve this root and commission a separate empty root",
+        ));
+    }
+    if staged {
+        if !args.force || !same_file(&pending, intent) || (published && !same_file(&path, manifest))
+        {
+            return Err(fail(
+                "incomplete commissioning; retry the original inputs with --force or preserve this root and commission a separate empty root",
+            ));
+        }
+        return Ok(Publication::Resume);
+    }
+    if (args.camera_secret_file.is_some() || args.notify_secret_file.is_some()) && exists("vault")?
+    {
+        return Err(fail(
+            "an existing vault has no commissioning intent; preserve it and use existing handles or a separate empty root",
+        ));
+    }
+    Ok(Publication::Fresh)
+}
+
+fn store_or_verify_secret(
     vault: &mut dyn SecretStore,
     secret_id: &SecretId,
     scope: SecretScope,
     secret_bytes: SecretBytes,
     op_id: &str,
-    force: bool,
+    publication: Publication,
     json: bool,
-) -> Result<(), (String, ExitIdentity)> {
-    let caps: &[&str] = if force {
-        &[
-            CAP_SECRET_READ_001,
-            CAP_SECRET_WRITE_001,
-            CAP_SECRET_ROTATE_001,
-        ]
-    } else {
-        &[CAP_SECRET_WRITE_001]
+) -> SetupResult<bool> {
+    let caps: &[&str] = match publication {
+        Publication::Fresh => &[CAP_SECRET_WRITE_001],
+        Publication::Resume => &[CAP_SECRET_READ_001, CAP_SECRET_WRITE_001],
+        Publication::Existing | Publication::Replace => &[CAP_SECRET_READ_001],
     };
     let cx = build_secret_cx("principal:local-operator", op_id, caps, scope)?;
-    let exists = force
-        && vault
-            .list_handles(&cx)
-            .is_ok_and(|items| items.iter().any(|h| h.secret_id == *secret_id));
-    let res = if exists {
-        vault.rotate(&cx, secret_id, secret_bytes)
-    } else {
-        vault.store(&cx, secret_id, secret_bytes)
-    };
-    res.map(|_| ()).map_err(|err| {
-        err_out(
-            json,
-            err.error_id(),
-            &err.to_string(),
-            ExitIdentity::RUNTIME_FAILURE,
-        )
-    })
+    if publication != Publication::Fresh {
+        match vault.fetch(&cx, secret_id) {
+            Ok(found) if found.secret().ct_eq(&secret_bytes) => return Ok(false),
+            Err(fss_vault::SecretError::NotFound { .. }) if publication == Publication::Resume => {}
+            _ => {
+                return Err(setup_error(
+                    json,
+                    "vault input differs, is absent or out of scope; verify the original files and use the explicit vault operation for a rotation",
+                ));
+            }
+        }
+    }
+    vault
+        .store(&cx, secret_id, secret_bytes)
+        .map(|_| true)
+        .map_err(|err| {
+            err_out(
+                json,
+                err.error_id(),
+                &err.to_string(),
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+        })
+}
+#[cfg(test)]
+fn commissioning_cut(stage: &str) {
+    if std::env::var("FSS_TEST_QUICKSTART_STOP").as_deref() == Ok(stage) {
+        std::process::exit(86);
+    }
 }
 
 fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, ExitIdentity)> {
@@ -1457,17 +1672,15 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                                 ExitIdentity::MALFORMED_VALUE,
                             ));
                         }
-                        let (digest, _) =
-                            sha256_file_streaming(p, MAX_PEM_BUNDLE_BYTES as u64).map_err(
-                                |err| {
-                                    err_out(
-                                        args.json,
-                                        "ERR-CLI-MALFORMED-VALUE-001",
-                                        &format!("failed reading --ca-pem: {err}"),
-                                        ExitIdentity::MALFORMED_VALUE,
-                                    )
-                                },
-                            )?;
+                        let (digest, _) = sha256_file_streaming(p, MAX_PEM_BUNDLE_BYTES as u64)
+                            .map_err(|err| {
+                                err_out(
+                                    args.json,
+                                    "ERR-CLI-MALFORMED-VALUE-001",
+                                    &format!("failed reading --ca-pem: {err}"),
+                                    ExitIdentity::MALFORMED_VALUE,
+                                )
+                            })?;
                         let canonical = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
                         (Some(canonical), Some(digest))
                     }
@@ -1539,61 +1752,47 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
 
     // Read and verify any mode-0600 secret files strictly BEFORE touching `<root>` on disk.
     let vault_passphrase = match &args.vault_passphrase_file {
-        Some(p) if args.notify_secret_file.is_some() || args.camera_secret_file.is_some() => {
-            Some(read_mode_0600_secret_file(p, "--vault-passphrase-file", args.json)?)
-        }
+        Some(p) if args.notify_secret_file.is_some() || args.camera_secret_file.is_some() => Some(
+            read_mode_0600_secret_file(p, "--vault-passphrase-file", args.json)?,
+        ),
         _ => None,
     };
     let notify_secret_bytes = match &args.notify_secret_file {
-        Some(p) => Some(read_mode_0600_secret_file(p, "--notify-secret-file", args.json)?),
+        Some(p) => Some(read_mode_0600_secret_file(
+            p,
+            "--notify-secret-file",
+            args.json,
+        )?),
         None => None,
     };
     let camera_secret_bytes = match &args.camera_secret_file {
-        Some(p) => Some(read_mode_0600_secret_file(p, "--camera-secret-file", args.json)?),
+        Some(p) => Some(read_mode_0600_secret_file(
+            p,
+            "--camera-secret-file",
+            args.json,
+        )?),
         None => None,
     };
 
     // Optional `.fmpk` detector digest pin (explicit `--model` or auto-detected shipped model path).
-    let pinned_model: Option<(PathBuf, ContentDigest, u64)> = if let Some(ref explicit) =
-        args.model_path
-    {
-        let (digest, bytes) =
-            sha256_file_streaming(explicit, MAX_MODEL_PACKAGE_BYTES).map_err(|err| {
-                err_out(
-                    args.json,
-                    "ERR-QUICKSTART-MODEL-001",
-                    &format!("failed reading --model {}: {err}", explicit.display()),
-                    ExitIdentity::RUNTIME_FAILURE,
-                )
-            })?;
-        let canonical = fs::canonicalize(explicit).unwrap_or_else(|_| explicit.clone());
-        Some((canonical, digest, bytes))
-    } else if !args.no_model {
-        detect_default_model_in(Path::new(""), args.json)?
-    } else {
-        None
-    };
-
-    // Optional SSRF-hardened bounded TCP reachability probe.
-    let probe_result: Option<(bool, Option<u64>, String)> = if args.probe {
-        Some(run_ssrf_safe_probe(&parsed, args.allow_loopback))
-    } else {
-        None
-    };
-
-    // Check output file paths via symlink_metadata before creating or modifying anything.
-    let manifest_path_pre = args.root.join("site.json");
-    check_output_path_writable(&manifest_path_pre, args.force, args.json)?;
-    if args.render_systemd {
-        check_output_path_writable(&args.root.join("fss-daemon.service"), args.force, args.json)?;
-    }
-    if args.render_launchd {
-        check_output_path_writable(
-            &args.root.join("com.fss.daemon.plist"),
-            args.force,
-            args.json,
-        )?;
-    }
+    let pinned_model: Option<(PathBuf, ContentDigest, u64)> =
+        if let Some(ref explicit) = args.model_path {
+            let (digest, bytes) = sha256_file_streaming(explicit, MAX_MODEL_PACKAGE_BYTES)
+                .map_err(|err| {
+                    err_out(
+                        args.json,
+                        "ERR-QUICKSTART-MODEL-001",
+                        &format!("failed reading --model {}: {err}", explicit.display()),
+                        ExitIdentity::RUNTIME_FAILURE,
+                    )
+                })?;
+            let canonical = fs::canonicalize(explicit).unwrap_or_else(|_| explicit.clone());
+            Some((canonical, digest, bytes))
+        } else if !args.no_model {
+            detect_default_model_in(Path::new(""), args.json)?
+        } else {
+            None
+        };
 
     // Build unified `fss.site_manifest.v2` JSON:
     // - Always emits `generation: 1` and `network_route: "lan"` so `fss site validate` accepts
@@ -1860,72 +2059,99 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         ));
     }
 
-    // Fail closed BEFORE touching `<root>/vault` or storage if `!args.force` and any
-    // deployment artifact already exists under `<root>`, or if `--force` targets an
-    // existing deployment with a mismatched `site_lineage` (`RC-16` / `RC-T02`).
-    if !args.force {
-        for existing_name in ["site.json", "LAYOUT", "ledger", "objects"] {
-            let existing_path = abs_root.join(existing_name);
-            if fs::symlink_metadata(&existing_path).is_ok() {
-                return Err(err_out(
-                    args.json,
-                    "ERR-QUICKSTART-EXISTS-001",
-                    &format!(
-                        "refusing to overwrite existing deployment artifact {} without --force",
-                        existing_path.display()
-                    ),
-                    ExitIdentity::RUNTIME_FAILURE,
-                ));
-            }
-        }
+    let _setup_lock = lock_setup(&abs_root, args.json)?;
+    let abs_manifest_path = abs_root.join("site.json");
+    let manifest_path = args.root.join("site.json");
+    let layout_path = args.root.join("LAYOUT");
+    let pending_path = abs_root.join(PENDING);
+    let roles = [
+        args.render_systemd,
+        args.render_launchd,
+        args.notify_secret_file.is_some(),
+        args.camera_secret_file.is_some(),
+    ]
+    .map(u8::from);
+    let intent =
+        ContentDigest::sha256(&[roles.as_slice(), manifest_json.as_bytes()].concat()).to_text();
+    let publication = preflight(args, &abs_root, manifest_json.as_bytes(), intent.as_bytes())?;
+    // Doctor is a read, not a lease. Hold the same exclusive writer lock
+    // used by PackStore through a change to an existing site's manifest.
+    let _writer_lock = if publication == Publication::Replace {
+        let lock = open_regular_nofollow(&abs_root.join("LOCK")).map_err(|_| {
+            setup_error(
+                args.json,
+                "cannot verify the storage lock. Inspect fss doctor",
+            )
+        })?;
+        lock.try_lock().map_err(|_| {
+            setup_error(
+                args.json,
+                "storage is in use. Stop the daemon before changing the manifest",
+            )
+        })?;
+        Some(lock)
     } else {
-        let existing_layout = abs_root.join("LAYOUT");
-        if let Ok(meta) = fs::symlink_metadata(&existing_layout) {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(err_out(
-                    args.json,
-                    "ERR-QUICKSTART-IO-001",
-                    "refusing to overwrite symlinked or non-regular <root>/LAYOUT",
-                    ExitIdentity::RUNTIME_FAILURE,
-                ));
-            }
-            let text = fs::read_to_string(&existing_layout).map_err(|err| {
-                err_out(
-                    args.json,
-                    "ERR-QUICKSTART-IO-001",
-                    &format!("failed reading existing {}: {err}", existing_layout.display()),
-                    ExitIdentity::RUNTIME_FAILURE,
-                )
-            })?;
-            let parsed_layout =
-                fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&text)
-                    .map_err(|err| {
-                        err_out(
-                            args.json,
-                            "ERR-QUICKSTART-IO-001",
-                            &format!(
-                                "existing {} is not a valid canonical v2 layout: {err}",
-                                existing_layout.display()
-                            ),
-                            ExitIdentity::RUNTIME_FAILURE,
-                        )
-                    })?;
-            if parsed_layout.site_lineage != validated_daemon.site_id {
-                return Err(err_out(
-                    args.json,
-                    "ERR-CLI-MALFORMED-VALUE-001",
-                    &format!(
-                        "existing LAYOUT site_lineage `{}` does not match requested --site `{}`",
-                        parsed_layout.site_lineage, validated_daemon.site_id
-                    ),
-                    ExitIdentity::MALFORMED_VALUE,
-                ));
-            }
+        None
+    };
+    let use_optical_health = args
+        .dimensions
+        .is_some_and(|[w, h]| w >= MIN_OPTICAL_HEALTH_DIM && h >= MIN_OPTICAL_HEALTH_DIM);
+    let systemd_path = args
+        .render_systemd
+        .then(|| args.root.join("fss-daemon.service"));
+    let launchd_path = args
+        .render_launchd
+        .then(|| args.root.join("com.fss.daemon.plist"));
+    let outputs = [
+        systemd_path.as_ref().map(|p| {
+            (
+                p,
+                render_systemd_unit(&abs_root, &abs_manifest_path, use_optical_health),
+            )
+        }),
+        launchd_path.as_ref().map(|p| {
+            (
+                p,
+                render_launchd_plist(&abs_root, &abs_manifest_path, use_optical_health),
+            )
+        }),
+    ];
+    check_output_path_writable(&abs_manifest_path, args.force, args.json)?;
+    for (path, text) in outputs.iter().flatten() {
+        check_output_path_writable(path, args.force, args.json)?;
+        if publication.initializing()
+            && artifact_exists(path, args.json)?
+            && (publication == Publication::Fresh || !same_file(path, text.as_bytes()))
+        {
+            return Err(setup_error(
+                args.json,
+                "service file cannot be attributed to this attempt; preserve it and use a different root",
+            ));
         }
     }
-
+    if alert_rule
+        .as_ref()
+        .is_some_and(|rule| Some(&rule.secret_id) == cam_secret.as_ref())
+    {
+        return Err(setup_error(
+            args.json,
+            "camera and webhook require separate vault handles",
+        ));
+    }
+    if publication == Publication::Fresh {
+        write_file_atomic_nofollow(&pending_path, intent.as_bytes(), false).map_err(|_| {
+            setup_error(
+                args.json,
+                "cannot stage commissioning intent; check permissions and available space",
+            )
+        })?;
+    }
+    #[cfg(test)]
+    commissioning_cut("intent");
     // Store optional mode-0600 secrets into `<root>/vault` (zeroized automatically on drop).
     let mut stored_secret_ids: Vec<String> = Vec::new();
+    let mut verified_secret_ids: Vec<String> = Vec::new();
+    let _vault_lock;
     if let Some(passphrase) = vault_passphrase {
         let vault_dir = abs_root.join("vault");
         if let Ok(vmeta) = fs::symlink_metadata(&vault_dir)
@@ -1938,8 +2164,9 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                 ExitIdentity::RUNTIME_FAILURE,
             ));
         }
-        let _vault_lock = crate::vault_cmd::acquire_vault_write_lock(&vault_dir, true)
-            .map_err(|err| err_out(args.json, err.code, &err.message, err.exit))?;
+        _vault_lock =
+            crate::vault_cmd::acquire_vault_write_lock(&vault_dir, publication.initializing())
+                .map_err(|err| err_out(args.json, err.code, &err.message, err.exit))?;
         let vault_path = vault_dir.join(VAULT_FILENAME);
         match fs::symlink_metadata(&vault_path) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
@@ -1965,7 +2192,7 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             &vault_dir,
             VaultBackendPolicy::LocalEncrypted,
             Some(&passphrase),
-            true,
+            publication.initializing(),
         )
         .map_err(|err| {
             err_out(
@@ -1991,19 +2218,24 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                             ExitIdentity::MALFORMED_VALUE,
                         )
                     })?;
-            if let Err(err) = store_or_rotate_vault_secret(
+            let wrote = store_or_verify_secret(
                 &mut vault,
                 &rule.secret_id,
                 scope,
                 bytes,
                 "op:quickstart:vault:notify",
-                args.force,
+                publication,
                 args.json,
-            ) {
-                vault.lock();
-                return Err(err);
-            }
-            stored_secret_ids.push(rule.secret_id.as_str().to_owned());
+            )
+            .inspect_err(|_| vault.lock())?;
+            let ids = if wrote {
+                &mut stored_secret_ids
+            } else {
+                &mut verified_secret_ids
+            };
+            ids.push(rule.secret_id.as_str().to_owned());
+            #[cfg(test)]
+            commissioning_cut("notify");
         }
         if let (Some(bytes), Some(sid)) = (camera_secret_bytes, cam_secret.as_ref()) {
             let family = if parsed.scheme == "http" {
@@ -2020,90 +2252,107 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
                     ExitIdentity::MALFORMED_VALUE,
                 )
             })?;
-            if let Err(err) = store_or_rotate_vault_secret(
+            let wrote = store_or_verify_secret(
                 &mut vault,
                 sid,
                 scope,
                 bytes,
                 "op:quickstart:vault:camera",
-                args.force,
+                publication,
                 args.json,
-            ) {
-                vault.lock();
-                return Err(err);
-            }
-            stored_secret_ids.push(sid.as_str().to_owned());
+            )
+            .inspect_err(|_| vault.lock())?;
+            let ids = if wrote {
+                &mut stored_secret_ids
+            } else {
+                &mut verified_secret_ids
+            };
+            ids.push(sid.as_str().to_owned());
+            #[cfg(test)]
+            commissioning_cut("camera");
         }
         vault.lock();
     }
 
-    // Atomically initialize canonical v2 deployment storage (`objects/`, `ledger/`,
-    // `projections/mvcc/`, `effects/`, and root-last v2 `LAYOUT`) so `fss doctor --root`,
-    // `fss session open --root`, and `fss session orient --root` work immediately after
-    // `fss quickstart` without returning `ERR-DOCTOR-NOT-A-DEPLOYMENT-001` (`RC-16`).
-    let initialized_storage = StorageEngine::open(&validated_daemon, Some(&abs_root)).map_err(|err| {
-        err_out(
-            args.json,
-            err.error_id(),
-            &format!("failed initializing v2 deployment layout under {}: {err}", abs_root.display()),
-            ExitIdentity::RUNTIME_FAILURE,
+    for (path, text) in outputs.iter().flatten() {
+        if !same_file(path, text.as_bytes()) {
+            write_file_atomic_nofollow(path, text.as_bytes(), !publication.initializing())
+                .map_err(|_| {
+                    setup_error(
+                        args.json,
+                        "service publication failed. Preserve the root and check the service inputs",
+                    )
+                })?;
+        }
+        #[cfg(test)]
+        commissioning_cut(if Some(*path) == systemd_path.as_ref() {
+            "systemd"
+        } else {
+            "launchd"
+        });
+    }
+    if publication != Publication::Existing
+        && !same_file(&abs_manifest_path, manifest_json.as_bytes())
+    {
+        write_file_atomic_nofollow(
+            &abs_manifest_path,
+            manifest_json.as_bytes(),
+            publication == Publication::Replace,
         )
-    })?;
-    drop(initialized_storage);
-    let layout_path = args.root.join("LAYOUT");
-
-    let manifest_path = args.root.join("site.json");
-    let abs_manifest_path = abs_root.join("site.json");
-    write_file_atomic_nofollow(&manifest_path, manifest_json.as_bytes(), args.force).map_err(
-        |err| {
-            let code = if err.kind() == ErrorKind::AlreadyExists {
-                "ERR-QUICKSTART-EXISTS-001"
-            } else {
-                "ERR-QUICKSTART-IO-001"
-            };
-            err_out(
+        .map_err(|_| {
+            setup_error(
                 args.json,
-                code,
-                &format!("failed writing {}: {err}", manifest_path.display()),
-                ExitIdentity::RUNTIME_FAILURE,
+                "site.json publication failed. Preserve the root and inspect the manifest",
             )
-        },
-    )?;
-
-    let use_optical_health = args
-        .dimensions
-        .is_some_and(|[w, h]| w >= MIN_OPTICAL_HEALTH_DIM && h >= MIN_OPTICAL_HEALTH_DIM);
-
-    let mut systemd_path: Option<PathBuf> = None;
-    if args.render_systemd {
-        let p = args.root.join("fss-daemon.service");
-        let unit = render_systemd_unit(&abs_root, &abs_manifest_path, use_optical_health);
-        write_file_atomic_nofollow(&p, unit.as_bytes(), args.force).map_err(|err| {
+        })?;
+    }
+    #[cfg(test)]
+    commissioning_cut("manifest");
+    if publication.initializing() {
+        // A pending intent can only resume before storage is touched. A partial
+        // journal or lost descriptor always requires explicit owner recovery.
+        fs::remove_file(&pending_path)
+            .and_then(|()| sync_root(&abs_root))
+            .map_err(|_| {
+                setup_error(
+                    args.json,
+                    "cannot confirm commissioning completion. Preserve the root and inspect site.json",
+                )
+            })?;
+        #[cfg(test)]
+        commissioning_cut("before_storage");
+        let initialized = StorageEngine::open(&validated_daemon, Some(&abs_root)).map_err(|err| {
             err_out(
                 args.json,
-                "ERR-QUICKSTART-IO-001",
-                &format!("failed writing {}: {err}", p.display()),
+                err.error_id(),
+                "storage initialization interrupted. Preserve this root and restore a complete backup or commission a separate empty root",
                 ExitIdentity::RUNTIME_FAILURE,
             )
         })?;
-        systemd_path = Some(p);
+        drop(initialized);
+        #[cfg(test)]
+        commissioning_cut("layout");
     }
-
-    let mut launchd_path: Option<PathBuf> = None;
-    if args.render_launchd {
-        let p = args.root.join("com.fss.daemon.plist");
-        let plist = render_launchd_plist(&abs_root, &abs_manifest_path, use_optical_health);
-        write_file_atomic_nofollow(&p, plist.as_bytes(), args.force).map_err(|err| {
-            err_out(
-                args.json,
-                "ERR-QUICKSTART-IO-001",
-                &format!("failed writing {}: {err}", p.display()),
-                ExitIdentity::RUNTIME_FAILURE,
-            )
-        })?;
-        launchd_path = Some(p);
-    }
-
+    // Only an explicitly requested TCP probe may contact the configured peer.
+    let probe_result = args
+        .probe
+        .then(|| run_ssrf_safe_probe(&parsed, args.allow_loopback));
+    let publication_label = match publication {
+        Publication::Fresh => "initialized",
+        Publication::Resume => "resumed",
+        Publication::Existing => "verified_existing",
+        Publication::Replace => "replaced_manifest",
+    };
+    let model_stage = if pinned_model.is_some() {
+        "pinned"
+    } else {
+        "disabled"
+    };
+    let alert_stage = if alert_rule.is_some() {
+        "configured"
+    } else {
+        "disabled"
+    };
     if args.json {
         let model_json = pinned_model.as_ref().map_or_else(
             || "null".to_owned(),
@@ -2150,18 +2399,19 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             || "null".to_owned(),
             |p| format!("\"{}\"", escape_json(&p.to_string_lossy())),
         );
-        let onboarding_digest_json = onboarding_manifest_digest.map_or_else(
-            || "null".to_owned(),
-            |d| format!("\"{}\"", d.to_text()),
-        );
-        let stored_json = format!(
-            "[{}]",
-            stored_secret_ids
-                .iter()
-                .map(|id| format!("\"{}\"", escape_json(id)))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
+        let onboarding_digest_json = onboarding_manifest_digest
+            .map_or_else(|| "null".to_owned(), |d| format!("\"{}\"", d.to_text()));
+        let ids_json = |ids: &[String]| {
+            format!(
+                "[{}]",
+                ids.iter()
+                    .map(|id| format!("\"{}\"", escape_json(id)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        let stored_json = ids_json(&stored_secret_ids);
+        let verified_json = ids_json(&verified_secret_ids);
         let primary_manifest_digest = onboarding_manifest_digest.unwrap_or(daemon_manifest_digest);
         return Ok(format!(
             "{{\"schema\":\"{QUICKSTART_RESPONSE_SCHEMA}\",\"manifest_schema\":\"{SITE_MANIFEST_V2_SCHEMA}\",\
@@ -2171,9 +2421,14 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
              \"sensor_id\":\"{}\",\"registered_dimensions\":[{width},{height}],\
              \"dimension_basis\":\"{dimension_basis}\",\"dimension_guidance\":\"{dimension_guidance}\",\
              \"deployment_layout_initialized\":true,\"layout_path\":\"{}\",\
+             \"commissioning\":{{\"publication\":\"{publication_label}\",\"generation\":1,\
+             \"configuration\":\"configured\",\"streaming\":\"unknown\",\"decoded\":\"unknown\",\
+             \"retained\":\"unknown\",\"observed\":\"unknown\",\"verified\":\"unknown\",\
+             \"model\":\"{model_stage}\",\"alert\":\"{alert_stage}\",\"dispatch_attempted\":false}},\
              \"unified_site_and_daemon_valid\":{uses_onboarding_sources},\
              \"detector_model\":{model_json},\"standing_alert_rule\":{rule_json},\
              \"vault_secrets_stored\":{stored_json},\
+             \"vault_secrets_verified\":{verified_json},\
              \"probe\":{probe_json},\"systemd_unit\":{sd_json},\"launchd_plist\":{ld_json}}}",
             escape_json(&manifest_path.to_string_lossy()),
             primary_manifest_digest.to_text(),
@@ -2185,18 +2440,29 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
     }
 
     let mut lines = vec![
-        format!("Wrote unified manifest: {}", manifest_path.display()),
+        format!(
+            "Site manifest ({publication_label}): {}",
+            manifest_path.display()
+        ),
+        format!(
+            "  configured only. Model {model_stage}, alert {alert_stage}. No delivery attempted."
+        ),
+        "  Streaming, decoding, retention, observation and verification remain unknown.".to_owned(),
         format!("  schema:             {SITE_MANIFEST_V2_SCHEMA}"),
         format!("  daemon_digest:      {}", daemon_manifest_digest.to_text()),
         format!(
             "  onboarding_digest:  {}",
-            onboarding_manifest_digest.map_or_else(|| "none (cameras mode)".to_owned(), |d| d.to_text())
+            onboarding_manifest_digest
+                .map_or_else(|| "none (cameras mode)".to_owned(), |d| d.to_text())
         ),
         format!("  site_id:            {}", args.site_id),
         format!("  sensor_id:          {}", camera.sensor_id.as_str()),
         format!("  registered size:    {width}x{height} ({dimension_basis})"),
         format!("  {dimension_guidance}"),
-        format!("  layout:             {} (canonical v2)", layout_path.display()),
+        format!(
+            "  layout:             {} (canonical v2)",
+            layout_path.display()
+        ),
     ];
     if let Some((ref p, digest, bytes)) = pinned_model {
         lines.push(format!(
@@ -2456,6 +2722,254 @@ mod tests {
     }
 
     #[test]
+    fn commissioning_does_not_adopt_a_stranded_layout() -> Result<(), Box<dyn std::error::Error>> {
+        let root = fresh_dir("stranded")?;
+        let mut args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://127.0.0.1:1/idle",
+            "--root",
+            &root.to_string_lossy(),
+            "--no-model",
+            "--json",
+        ]))
+        .map_err(|(msg, _)| msg)?;
+        let (created, code) = execute_quickstart(&args);
+        assert_eq!(code, ExitIdentity::SUCCESS);
+        let manifest = root.join("site.json");
+        let withheld = root.join("withheld");
+        let layout = fs::read(root.join("LAYOUT"))?;
+        fs::rename(&manifest, &withheld)?;
+        args.force = true;
+        args.camera_url = "rtsp://127.0.0.1:2/other".to_owned();
+        let (err, code) = execute_quickstart(&args);
+        assert_ne!(
+            code,
+            ExitIdentity::SUCCESS,
+            "forced retry adopted an unrelated camera"
+        );
+        assert!(err.contains("restore") && err.contains("site.json"));
+        assert_eq!(fs::read(root.join("LAYOUT"))?, layout);
+        assert!(!manifest.exists());
+        fs::rename(&withheld, &manifest)?;
+        args.camera_url = "rtsp://127.0.0.1:1/idle".to_owned();
+        let (retry, code) = execute_quickstart(&args);
+        assert_eq!(code, ExitIdentity::SUCCESS);
+        assert!(created.contains("\"streaming\":\"unknown\""));
+        assert!(retry.contains("\"publication\":\"verified_existing\""));
+        assert!(retry.contains("\"model\":\"disabled\""));
+        assert!(retry.contains("\"alert\":\"disabled\""));
+        let lock = open_regular_nofollow(&root.join("LOCK"))?;
+        lock.try_lock()?;
+        args.camera_url = "rtsp://127.0.0.1:2/replacement".to_owned();
+        let previous = fs::read(&manifest)?;
+        assert_ne!(execute_quickstart(&args).1, ExitIdentity::SUCCESS);
+        assert_eq!(fs::read(&manifest)?, previous);
+        drop(lock);
+        assert_eq!(execute_quickstart(&args).1, ExitIdentity::SUCCESS);
+        assert_ne!(fs::read(&manifest)?, previous);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn commissioning_refuses_concurrent_setup_and_staged_storage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = fresh_dir("contended")?;
+        let args = parse_quickstart_args(&toks(&[
+            "quickstart",
+            "rtsp://127.0.0.1:1/idle",
+            "--root",
+            &dir.to_string_lossy(),
+            "--no-model",
+            "--json",
+            "--force",
+        ]))
+        .map_err(|(msg, _)| msg)?;
+        let lock = lock_setup(&dir, true).map_err(|(msg, _)| msg)?;
+        assert_ne!(execute_quickstart(&args).1, ExitIdentity::SUCCESS);
+        drop(lock);
+        for name in [
+            fss_reference::deployment_backup::RESTORE_INCOMPLETE_FILENAME,
+            fss_reference::migration::MIGRATE_INCOMPLETE_FILENAME,
+            "ledger",
+        ] {
+            let held = dir.join(name);
+            fs::write(&held, b"protected")?;
+            assert_ne!(execute_quickstart(&args).1, ExitIdentity::SUCCESS);
+            assert_eq!(fs::read(&held)?, b"protected");
+            for filename in ["LAYOUT", "site.json", PENDING] {
+                assert!(!dir.join(filename).exists());
+            }
+            fs::remove_file(held)?;
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn commissioning_restart_after_each_published_step() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let inputs = |dir: &Path| {
+            parse_quickstart_args(&toks(&[
+                "quickstart",
+                "rtsp://127.0.0.1:1/idle",
+                "--root",
+                &dir.join("root").to_string_lossy(),
+                "--site",
+                "site:cuts",
+                "--camera-id",
+                "sensor:fixed",
+                "--dimensions",
+                "160x128",
+                "--model",
+                &dir.join("pin.fmpk").to_string_lossy(),
+                "--notify",
+                "https://example.invalid/lab",
+                "--single-camera-alerts",
+                "--notify-secret-file",
+                &dir.join("notify").to_string_lossy(),
+                "--camera-secret-file",
+                &dir.join("camera").to_string_lossy(),
+                "--vault-passphrase-file",
+                &dir.join("pass").to_string_lossy(),
+                "--systemd",
+                "--launchd",
+                "--json",
+            ]))
+            .map_err(|(m, _)| m)
+        };
+        if let Some(dir) = std::env::var_os("FSS_TEST_QUICKSTART_CHILD") {
+            let args = inputs(Path::new(&dir))?;
+            let (_, code) = execute_quickstart(&args);
+            return Err(format!("cut was not reached ({code:?})").into());
+        }
+        for stage in [
+            "intent",
+            "notify",
+            "camera",
+            "systemd",
+            "launchd",
+            "manifest",
+            "before_storage",
+            "layout",
+        ] {
+            let dir = fresh_dir(stage)?;
+            for name in ["notify", "camera", "pass"] {
+                let mut f = {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(dir.join(name))?
+                };
+                writeln!(f, "FSS_SECRET_CANARY_{name}_only_for_local_test")?;
+            }
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../models/yolox-nano/yolox_nano.fmpk"),
+                dir.join("pin.fmpk"),
+            )?;
+            let mut args = inputs(&dir)?;
+            let root = &args.root;
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "quickstart_cmd::tests::commissioning_restart_after_each_published_step",
+                    "--test-threads=1",
+                ])
+                .env("FSS_TEST_QUICKSTART_CHILD", &dir)
+                .env("FSS_TEST_QUICKSTART_STOP", stage)
+                .output()?;
+            for stream in [&child.stdout, &child.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains("FSS_SECRET_CANARY"));
+            }
+            assert_eq!(child.status.code(), Some(86), "cut {stage}");
+            assert_eq!(root.join("LAYOUT").exists(), stage == "layout");
+            let doctor = fss_reference::doctor::inspect_deployment(root);
+            if stage == "manifest" {
+                let staged = SiteManifest::from_file(&root.join("site.json"))?;
+                assert!(StorageEngine::open(&staged, Some(root)).is_err());
+                assert!(!root.join("LOCK").exists());
+            }
+            assert_eq!(doctor.is_healthy(), stage == "layout");
+            if stage != "layout" {
+                assert!(
+                    doctor.to_json().contains("commissioning")
+                        || doctor.to_json().contains("site.json without LAYOUT")
+                );
+            }
+            args.force = true;
+            let vault = root.join("vault").join(VAULT_FILENAME);
+            let original = fs::read(&vault).ok();
+            if stage != "layout" {
+                let mut wrong = args.clone();
+                wrong.camera_url = "rtsp://127.0.0.1:2/other".to_owned();
+                assert_ne!(execute_quickstart(&wrong).1, ExitIdentity::SUCCESS);
+                assert!(fs::read(&vault).ok() == original);
+                assert!(!root.join("LAYOUT").exists());
+            }
+            let (out, code) = execute_quickstart(&args);
+            assert!(!out.contains("FSS_SECRET_CANARY"));
+            if stage == "before_storage" {
+                assert_ne!(code, ExitIdentity::SUCCESS);
+                assert!(out.contains("restore") && !root.join("ledger").exists());
+                assert!(fs::read(&vault).ok() == original);
+                fs::remove_dir_all(&dir)?;
+                continue;
+            }
+            assert_eq!(code, ExitIdentity::SUCCESS, "cut {stage}");
+            assert!(!root.join(PENDING).exists());
+            assert!(fss_reference::doctor::inspect_deployment(root).is_healthy());
+            for command in [
+                vec!["doctor"],
+                vec!["status"],
+                vec!["query", "--target", "events"],
+            ] {
+                let root_arg = root.to_string_lossy();
+                let request = crate::fss_cmd::parse_fss_args(
+                    command
+                        .into_iter()
+                        .chain(["--root", root_arg.as_ref(), "--json"])
+                        .map(std::ffi::OsString::from),
+                )
+                .map_err(|err| format!("offline inventory parse: {err:?}"))?;
+                let (response, exit) = crate::fss_cmd::execute_fss_with_exit(request);
+                assert_eq!(
+                    exit,
+                    ExitIdentity::SUCCESS,
+                    "offline inventory after {stage}"
+                );
+                assert!(response.contains("site:cuts"));
+                assert!(!response.contains("FSS_SECRET_CANARY"));
+            }
+            let saved = fs::read_to_string(root.join("site.json"))?;
+            assert!(!saved.contains("FSS_SECRET_CANARY"));
+            let manifest = SiteManifest::parse_json(&saved)?;
+            assert_eq!(manifest.site_id, "site:cuts");
+            assert_eq!(manifest.cameras[0].sensor_id.as_str(), "sensor:fixed");
+            assert!(manifest.alert_rules[0].has_valid_approval());
+            assert!(manifest.detector_package_digest.is_some());
+            let sealed = fs::read(&vault)?;
+            if stage != "notify"
+                && let Some(old) = original
+            {
+                assert!(sealed == old);
+            }
+            let (duplicate, exit) = execute_quickstart(&args);
+            assert_eq!(exit, ExitIdentity::SUCCESS);
+            assert!(duplicate.contains("\"vault_secrets_stored\":[]"));
+            assert!(duplicate.contains("\"vault_secrets_verified\":[\""));
+            assert!(fs::read(&vault)? == sealed);
+            assert_eq!(fs::read(&root.join("site.json"))?, saved.as_bytes());
+            assert_eq!(fs::metadata(&vault)?.permissions().mode() & 0o777, 0o600);
+            fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn quickstart_writes_unified_v2_manifest_valid_in_both_parsers_with_signed_single_cam_rule()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = fresh_dir("ok")?;
@@ -2482,9 +2996,18 @@ mod tests {
         .map_err(|(m, _)| m)?;
         let (out, exit) = execute_quickstart(&args);
         assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
-        assert!(out.contains("\"unified_site_and_daemon_valid\":true"), "{out}");
-        assert!(out.contains("\"onboarding_manifest_digest\":\"sha256:"), "{out}");
-        assert!(out.contains("\"daemon_manifest_digest\":\"sha256:"), "{out}");
+        assert!(
+            out.contains("\"unified_site_and_daemon_valid\":true"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"onboarding_manifest_digest\":\"sha256:"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"daemon_manifest_digest\":\"sha256:"),
+            "{out}"
+        );
         assert!(
             out.contains("operator_standing_single_sensor_rule"),
             "{out}"
@@ -2638,7 +3161,10 @@ mod tests {
         assert!(is_probe_ip_allowed("192.168.1.50".parse()?, false));
         assert!(is_probe_ip_allowed("100.64.1.2".parse()?, false));
         assert!(is_probe_ip_allowed("fd00::1".parse()?, false));
-        assert!(!is_probe_ip_allowed("::ffff:169.254.169.254".parse()?, true));
+        assert!(!is_probe_ip_allowed(
+            "::ffff:169.254.169.254".parse()?,
+            true
+        ));
 
         // Reject `=val` on bool flags, unbracketed IPv6, and parse `?` without `/`.
         assert!(
@@ -2706,7 +3232,10 @@ mod tests {
         .map_err(|(m, _)| m)?;
         let (bad_out, bad_code) = execute_quickstart(&args);
         assert_ne!(bad_code, ExitIdentity::SUCCESS);
-        assert!(bad_out.contains("ERR-SECRET-PERMISSION-DENIED-001"), "{bad_out}");
+        assert!(
+            bad_out.contains("ERR-SECRET-PERMISSION-DENIED-001"),
+            "{bad_out}"
+        );
         assert!(!root.join("site.json").exists());
 
         // Fix mode to 0600 -> succeeds, stores secret in <root>/vault under :443 scope, never leaks.
@@ -2714,7 +3243,10 @@ mod tests {
         let (ok_out, ok_code) = execute_quickstart(&args);
         assert_eq!(ok_code, ExitIdentity::SUCCESS, "{ok_out}");
         assert!(!ok_out.contains(canary));
-        assert!(ok_out.contains("https://ntfy.sh/home-alert-topic"), "{ok_out}");
+        assert!(
+            ok_out.contains("https://ntfy.sh/home-alert-topic"),
+            "{ok_out}"
+        );
         assert!(ok_out.contains("secret:webhook:home"), "{ok_out}");
 
         let manifest_raw = fs::read_to_string(root.join("site.json"))?;
@@ -2741,6 +3273,14 @@ mod tests {
         let fetched = vault.fetch(&read_cx, &SecretId::parse("secret:webhook:home")?)?;
         assert_eq!(fetched.secret().as_slice(), canary.as_bytes());
         vault.lock();
+        let original = fs::read(root.join("vault").join(VAULT_FILENAME))?;
+        let mut retry = args.clone();
+        retry.force = true;
+        assert_eq!(execute_quickstart(&retry).1, ExitIdentity::SUCCESS);
+        assert!(fs::read(root.join("vault").join(VAULT_FILENAME))? == original);
+        fs::write(&hook_secret, b"changed-local-input")?;
+        assert_ne!(execute_quickstart(&retry).1, ExitIdentity::SUCCESS);
+        assert!(fs::read(root.join("vault").join(VAULT_FILENAME))? == original);
 
         // Human output prints explicit :443 endpoint hint when secret file is not provided.
         let root2 = dir.join("deploy2");
@@ -2757,7 +3297,10 @@ mod tests {
         .map_err(|(m, _)| m)?;
         let (hint_out, hint_code) = execute_quickstart(&hint_args);
         assert_eq!(hint_code, ExitIdentity::SUCCESS, "{hint_out}");
-        assert!(hint_out.contains("https://ntfy.sh:443/doorbell"), "{hint_out}");
+        assert!(
+            hint_out.contains("https://ntfy.sh:443/doorbell"),
+            "{hint_out}"
+        );
         // DNS cameras manifest MUST also pass `fss site validate`!
         let val_cmd = crate::site_cmd::parse_site_args(&toks(&[
             "site",
@@ -2823,12 +3366,20 @@ mod tests {
             ]))
             .map_err(|(m, _)| m)?;
             let (_, code) = execute_quickstart(&bad_args);
-            assert_ne!(code, ExitIdentity::SUCCESS, "expected refusal for {bad_root:?}");
+            assert_ne!(
+                code,
+                ExitIdentity::SUCCESS,
+                "expected refusal for {bad_root:?}"
+            );
         }
 
         // Auto-detect prefers `models/yolox-nano/yolox_nano.fmpk` over legacy `models/yolox_nano.fmpk`.
         let dir = fresh_dir("model-detect")?;
-        assert!(detect_default_model_in(&dir, true).map_err(|(m, _)| m)?.is_none());
+        assert!(
+            detect_default_model_in(&dir, true)
+                .map_err(|(m, _)| m)?
+                .is_none()
+        );
         let models_dir = dir.join("models");
         fs::create_dir_all(&models_dir)?;
         let legacy = models_dir.join("yolox_nano.fmpk");
@@ -2927,10 +3478,8 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "fss-qs-symlink-gp-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-qs-symlink-gp-{}-{nanos}", std::process::id()));
         let real_models = dir.join("real-models");
         let shipped_dir = real_models.join("yolox-nano");
         fs::create_dir_all(&shipped_dir)?;
@@ -3008,13 +3557,17 @@ mod tests {
         .map_err(|(m, _)| m)?;
         let (out, exit) = execute_quickstart(&args);
         assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
-        assert!(out.contains("\"deployment_layout_initialized\":true"), "{out}");
+        assert!(
+            out.contains("\"deployment_layout_initialized\":true"),
+            "{out}"
+        );
 
         // Canonical v2 LAYOUT and v2 storage directories must exist immediately.
         let layout_path = root.join("LAYOUT");
         assert!(layout_path.is_file(), "canonical v2 LAYOUT missing");
         let layout_text = fs::read_to_string(&layout_path)?;
-        let parsed_layout = fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&layout_text)?;
+        let parsed_layout =
+            fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(&layout_text)?;
         assert_eq!(parsed_layout.site_lineage, "site:home");
 
         // `fss doctor --root <dir> --json` must NOT return `not_a_deployment`!

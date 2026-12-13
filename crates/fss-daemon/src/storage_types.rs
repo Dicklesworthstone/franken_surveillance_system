@@ -520,30 +520,7 @@ pub(crate) fn sanitize_object_part(raw: &str) -> String {
     }
 }
 
-/// Preserve unambiguous historical coverage names; otherwise bind the full ordered
-/// pair once. Hashing components independently would exceed the stable-ID ceiling
-/// for two long names, while joining raw strings could alias colon-separated pairs.
-pub(crate) fn coverage_object_id(
-    sensor: &fss_core::SensorId,
-    zone: &str,
-) -> Result<ObjectId, fss_core::ContractError> {
-    let sensor_part = fss_reference::retained_source::native::native_sensor_component(sensor);
-    if !sensor_part.contains(':')
-        && !zone.is_empty()
-        && zone.len() <= 48
-        && zone
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        return ObjectId::parse(format!("obj:coverage:{sensor_part}:{zone}"));
-    }
-    let mut identity = CanonicalEncoder::new();
-    identity.text(sensor.as_str());
-    identity.text(zone);
-    let digest = ContentDigest::sha256(&identity.finish()).to_text();
-    ObjectId::parse(format!("obj:coverage:exact:{}", &digest["sha256:".len()..]))
-}
-
+pub(crate) use fss_reference::retained_source::native::coverage_object_id;
 #[cfg(test)]
 mod source_identity_tests {
     use std::collections::BTreeSet;

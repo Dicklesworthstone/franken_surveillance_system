@@ -91,6 +91,30 @@ pub(crate) use health::{HealthWithdrawals, WitnessSelection};
 /// reported as unattributed (every zone stale), never skipped.
 pub const MAX_COVERAGE_CAPSULE_READS: usize = 4096;
 
+/// Last committed daemon transport and health sample for a sensor/zone.
+/// This cannot certify the absence of an event, even for a covered sample.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCoverage {
+    /// Exact historical status, active gaps, conflicts and window.
+    pub record: fss_projection_store::CoverageWitnessPayload,
+    /// Digest verified by the native reader.
+    pub payload_digest: ContentDigest,
+    /// Position of this sample within the requested prefix.
+    pub committed_sequence: u64,
+}
+
+impl NativeCoverage {
+    /// Do not interpolate arbitrary archived zone text into agent instructions.
+    #[must_use]
+    pub fn zone_label(&self) -> String {
+        if fss_core::validate_id(&self.record.zone_id).is_ok() {
+            self.record.zone_id.clone()
+        } else {
+            ContentDigest::sha256(self.record.zone_id.as_bytes()).to_text()
+        }
+    }
+}
+
 /// One committed coverage record read back from the spool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedCoverage {
@@ -284,8 +308,10 @@ impl ZoneCoverageState {
 pub struct ZoneAssessment {
     /// Sensor, or `None` for a zone named only by a published event.
     pub sensor_id: Option<String>,
-    /// Zone scope (`zone:<id>`, `ground-zone:<id>`, or `event-zone:<id>`).
+    /// Zone scope, including a distinct `daemon-zone:<digest>` for historical transport.
     pub scope: String,
+    /// Historical daemon sample digest, kept separate from negative-read witnesses.
+    pub native_sample: Option<ContentDigest>,
     /// Zone identifier.
     pub zone_id: String,
     /// State.
@@ -396,7 +422,9 @@ impl ZoneAssessment {
     /// virtual sources, or analysis of a recorded file import.
     #[must_use]
     pub fn provenance(&self) -> &'static str {
-        if self.scope.starts_with("source-domain:") {
+        if self.scope.starts_with("daemon-zone:") {
+            "historical daemon sample, no current observation or physical absence proof"
+        } else if self.scope.starts_with("source-domain:") {
             SOURCE_COVERAGE_PROVENANCE
         } else {
             RECORDED_COVERAGE_PROVENANCE
@@ -675,6 +703,7 @@ pub(super) fn assess(
         let mut assessment = ZoneAssessment {
             sensor_id: Some(sensor.clone()),
             scope: scope.clone(),
+            native_sample: None,
             zone_id,
             state: ZoneCoverageState::Stale,
             window: None,
@@ -836,6 +865,7 @@ pub(super) fn assess(
         zones.push(ZoneAssessment {
             sensor_id: None,
             scope: format!("event-zone:{zone_id}"),
+            native_sample: None,
             zone_id: zone_id.clone(),
             state: ZoneCoverageState::NotObservable,
             window: None,
@@ -886,6 +916,7 @@ fn assess_source_domains(source_records: &[RetainedSourceCoverage]) -> Vec<ZoneA
             let mut assessment = ZoneAssessment {
                 sensor_id: None,
                 scope,
+                native_sample: None,
                 zone_id: domain.to_owned(),
                 state: ZoneCoverageState::NotObservable,
                 window: None,

@@ -39,6 +39,7 @@ fn snapshot() -> DeploymentSnapshot {
         events: Vec::new(),
         historical_health: Vec::new(),
         sensor_liveness: Vec::new(),
+        native_coverage: Vec::new(),
         coverage: Vec::new(),
         source_coverage: Vec::new(),
         retained_absences: BTreeMap::new(),

@@ -403,6 +403,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     fixture = {
         "t17": "crates/fss-reference/tests/onvif_snapshot_contract.rs",
         "t20": "crates/fss-daemon/tests/live_coverage_topology_recovery.rs",
+        "t22": "crates/fss-cli/src/quickstart_cmd.rs",
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
         "t24": "crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/fixtures.rs",
         "t25": "crates/fss-cli/tests/mcp_full_rehearsal_contract.rs",
@@ -427,6 +428,57 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         registry_sha256=digest(registry),
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
+    if suite == "t22":
+        basis.update(
+            avc_fixture_sha256=digest(pathlib.Path(rc_site.AVC).read_bytes()),
+            model_pin_sha256=digest(pathlib.Path("models/yolox-nano/yolox_nano.fmpk").read_bytes()),
+            fixture_driver_sha256=digest(pathlib.Path("scripts/e2e/rc_site.py").read_bytes()),
+            site_generation=1, sensor="sensor:fixed",
+            # The lost-ACK and grant fixtures are separate local proofs.
+            same_site_alert_chain=False,
+        )
+        names = ["fss", "fss-daemon"]
+        stage("build", build)
+        stage("disconnected-then-streaming", lambda: rc_site.geometry(
+            bins, root / "commission", "160x128", True, commission=True,
+        ))
+        cuts = [
+            "commissioning_does_not_adopt_a_stranded_layout",
+            "commissioning_refuses_concurrent_setup_and_staged_storage",
+            "commissioning_restart_after_each_published_step",
+            "quickstart_imports_0600_secret_files_into_vault_and_rejects_loose_perms",
+            "rc16_quickstart_initializes_v2_layout_so_doctor_and_session_open_succeed_immediately",
+            "quickstart_writes_unified_v2_manifest_valid_in_both_parsers_with_signed_single_cam_rule",
+            "quickstart_refuses_inline_credentials_and_plaintext_webhook",
+        ]
+        stage("publication-cuts", lambda: cargo(
+            "test", "-p", "fss-cli", "-p", "fss-daemon", "--lib", "--",
+            "quickstart_cmd::tests", "--test-threads=1", required=cuts,
+        ))
+        retained_contract("readiness", "fss-daemon", "camera_readiness_contract", [
+            "accepted_idle_session_is_not_covered_and_first_frame_watchdog_still_runs",
+            "source_gap_includes_both_clock_envelopes_without_fabricating_arrival_time",
+            "source_end_reconnect_requires_two_fresh_frames_and_preserves_the_coverage_gap",
+            "an_idle_restarted_session_and_its_retry_never_advance_last_seen",
+            "every_source_gap_in_a_burst_survives_recovery_and_canonical_rebuild",
+            "readiness_requires_two_retained_samples_and_reconnect_proves_it_again",
+        ])
+        retained_contract("clock-and-loss", "fss-daemon", "sensor_health_contract", [
+            "stalled_rtp_clock_with_changing_images_withdraws_coverage_and_keeps_recording",
+            "same_poll_clear_screen_then_terminal_loss_cannot_emit_coverage_recovery",
+        ])
+        retained_contract("permit", "fss-daemon", None, [
+            "coverage_identity_binds_the_complete_sensor_zone_pair_with_bounded_ids",
+            "single_sensor_dispatch_requires_exact_privacy_receipt_and_current_generation",
+            "retained_single_sensor_dispatch_keeps_explicit_policy_and_exact_witness_binding",
+            "standing_dispatch_refuses_source_loss_corruption_deletion_and_changed_privacy",
+        ])
+        retained_contract("coverage-and-lost-ack", "fss-reference", None, [
+            "native_coverage_binding_and_retraction_require_the_same_pair",
+            "lost_ack_after_cold_preparation_survives_restart_and_cancellation",
+            "published_wire_before_journal_observation_survives_restart_without_resend",
+        ])
+        sys.exit(0)
     if suite == "t20":
         retained_contract("topology-recovery", "fss-daemon", "live_coverage_topology_recovery", [
             "rc27_failed_candidate_never_publishes_or_becomes_a_false_noop",

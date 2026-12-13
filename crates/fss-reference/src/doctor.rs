@@ -65,6 +65,22 @@ pub const MAX_LISTED_IDS: usize = 32;
 /// Default bound on the bytes read from the `LAYOUT` descriptor. The canonical descriptor is a
 /// few hundred bytes.
 pub const MAX_LAYOUT_BYTES: usize = 4096;
+
+/// Transient digest of the requested first-run configuration. This is
+/// never a deployment descriptor or a grant to read the pending manifest.
+pub const QUICKSTART_PENDING_FILENAME: &str = ".quickstart.v1.pending";
+
+/// Give readers the same bounded repair guidance without opening the
+/// manifest or vault. An arbitrary site manifest alone cannot prove custody.
+pub(crate) fn missing_layout_reason(mut present: impl FnMut(&str) -> bool) -> &'static str {
+    if present(QUICKSTART_PENDING_FILENAME) {
+        "incomplete commissioning, missing LAYOUT. Verify the original inputs before retrying quickstart with --force"
+    } else if present("site.json") {
+        "site.json without LAYOUT. Preserve this root and restore the complete deployment or commission a separate empty root"
+    } else {
+        "missing LAYOUT file"
+    }
+}
 /// Default bound on the entries listed from one journal directory while scanning for repair
 /// sidecars.
 pub const MAX_SIDECAR_ENTRIES: usize = 4096;
@@ -982,7 +998,9 @@ fn read_layout(io: DoctorIo<'_>, root: &Path, limits: DoctorLimits) -> LayoutOut
     let meta = match io.files.symlink_metadata(&path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            check.field("reason", text("missing LAYOUT file"));
+            let reason =
+                missing_layout_reason(|name| io.files.symlink_metadata(&root.join(name)).is_ok());
+            check.field("reason", text(reason));
             check.find(
                 "missing",
                 DoctorSeverity::Attention,

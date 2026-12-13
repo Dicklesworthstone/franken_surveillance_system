@@ -222,6 +222,24 @@ impl StorageEngine {
             .to_path_buf();
         fs::create_dir_all(&root_dir).map_err(|err| DaemonError::io("create_deploy_root", err))?;
 
+        // A service unit may be visible before commissioning is complete.
+        // Never let a service start adopt a partial vault or a staged manifest.
+        for marker in [
+            fss_reference::doctor::QUICKSTART_PENDING_FILENAME,
+            fss_reference::deployment_backup::RESTORE_INCOMPLETE_FILENAME,
+        ] {
+            match fs::symlink_metadata(root_dir.join(marker)) {
+                Ok(_) => {
+                    return Err(DaemonError::InvalidConfig {
+                        detail: format!(
+                            "deployment has an incomplete commissioning or restore marker {marker}"
+                        ),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(DaemonError::io("stat_deployment_marker", error)),
+            }
+        }
         // Migration activation is root-last. A present sentinel must remain a refusal even
         // when its interrupted destination already contains a syntactically valid LAYOUT.
         match fs::symlink_metadata(root_dir.join(MIGRATE_INCOMPLETE_FILENAME)) {
@@ -357,15 +375,6 @@ impl StorageEngine {
         .map_err(|err| DaemonError::InvalidConfig {
             detail: format!("failed to open v2 effects journal: {err}"),
         })?;
-        if needs_layout_write {
-            let limits_digest = DeploymentLimits::standard()
-                .canonical_digest()
-                .map_err(|err| DaemonError::InvalidConfig {
-                    detail: format!("deployment limits canonical digest failed: {err}"),
-                })?;
-            let layout_v2 = DeploymentLayoutV2::new(&manifest.site_id, limits_digest);
-            write_layout_v2_atomic(&root_dir, &layout_v2)?;
-        }
         let sink =
             LedgerPackProjectionSink::new(ledger, Arc::clone(&pack_store), Arc::clone(&projection));
         let combiner = Arc::new(CommitCombiner::new(sink, CommitCombinerConfig::default())?);
@@ -425,6 +434,17 @@ impl StorageEngine {
         }
         let current = engine.retention_plan_candidates()?;
         engine.assess_retention_pressure(&current);
+        // This is the discovery point for offline readers. Even the forward
+        // journal and retention recovery must be usable before it appears.
+        if needs_layout_write {
+            let limits_digest = DeploymentLimits::standard()
+                .canonical_digest()
+                .map_err(|err| DaemonError::InvalidConfig {
+                    detail: format!("deployment limits canonical digest failed: {err}"),
+                })?;
+            let layout_v2 = DeploymentLayoutV2::new(&manifest.site_id, limits_digest);
+            write_layout_v2_atomic(&engine.root_dir, &layout_v2)?;
+        }
         Ok(engine)
     }
 
@@ -1396,13 +1416,25 @@ fn write_layout_v2_atomic(root_dir: &Path, layout: &DeploymentLayoutV2) -> Resul
         "{DEPLOYMENT_LAYOUT_FILENAME}.tmp.{}",
         std::process::id()
     ));
-    let mut file =
-        File::create(&tmp_path).map_err(|err| DaemonError::io("create_layout_tmp", err))?;
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&tmp_path)
+        .map_err(|err| DaemonError::io("create_layout_tmp", err))?;
     file.write_all(text.as_bytes())
         .map_err(|err| DaemonError::io("write_layout_tmp", err))?;
     file.sync_all()
         .map_err(|err| DaemonError::io("sync_layout_tmp", err))?;
     drop(file);
-    fs::rename(&tmp_path, &final_path).map_err(|err| DaemonError::io("rename_layout", err))?;
+    // Never replace an intervening descriptor. A stale temporary name is
+    // recoverable and must not permit truncation of another writer's file.
+    fs::hard_link(&tmp_path, &final_path).map_err(|err| DaemonError::io("publish_layout", err))?;
+    fs::remove_file(&tmp_path).map_err(|err| DaemonError::io("unlink_layout_tmp", err))?;
+    fss_pack::format::sync_dir(root_dir, fss_pack::DurabilityMode::FullSync)?;
     Ok(())
 }

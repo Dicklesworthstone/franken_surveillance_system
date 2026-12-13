@@ -132,7 +132,7 @@ def probe_disclosure(bins, root):
                 generation=source["generation"], refusal=stale["error_id"])
 
 
-def snapshot(bins, site):
+def snapshot(bins, site, site_id="site:t31"):
     before = fingerprint(site)
     previous = None
     for _ in range(3):
@@ -150,7 +150,7 @@ def snapshot(bins, site):
             and layout["site_lineage"]
             == a["site_lineage"]
             == b["deploymentId"]
-            == "site:t31",
+            == site_id,
             "identity drift",
         )
         require(
@@ -333,7 +333,121 @@ def play(peer, url, units):
         )
 
 
-def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False):
+def disconnected(bins, site, sensor):
+    """A bound loopback socket reserves the peer but does not accept connections."""
+    proc = start(bins, site, 100)
+    try:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and proc.poll() is None:
+            live = subprocess.run(
+                [bins / "fss", "site", "status", "--root", site, "--json"],
+                capture_output=True, timeout=5,
+            )
+            if live.returncode == 0:
+                status = checked(live.stdout)
+                (camera,) = status["cameras"]
+                require(status["pid"] == proc.pid and camera["camera_id"] == sensor,
+                        "wrong disconnected sensor")
+                require(camera["frames_ingested"] == 0, "disconnected camera admitted a frame")
+                if camera["reconnect_count"] > 0:
+                    break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("missing disconnected sample")
+        health = cli(bins, "site", "status", "--root", site, "--camera", sensor)
+        require(health["transport_state"] != "streaming", "connection called streaming")
+        stop = drain(proc)
+    finally:
+        stop_child(proc)
+    require(stop["coverage_gaps"] > 0 and stop["corroborated_events"] == 0,
+            "missing disconnect gap or false corroboration")
+    return stop
+
+
+def commission_snapshot(bins, site, stop=None):
+    state = snapshot(bins, site, "site:t32")
+    status = cli(bins, "status", "--root", site)
+    require(status["readiness"]["live_streaming"] == "not_claimed"
+            and status["effects"]["operations"] == 0, "offline readiness or effect drift")
+    samples = status["native_coverage"]
+    if stop:
+        require(state["state_root"] == stop["state_root"]
+                and state["sequence"] == stop["head_commit_sequence"],
+                "drain and offline inventory disagree")
+        state.update(coverage_gaps=stop["coverage_gaps"], receipt=stop["receipt_digest"])
+        require(len(samples) == 1, "missing or ambiguous historical transport sample")
+        sample = samples[0]
+        require(sample["sensor_id"] == "sensor:fixed" and sample["zone_id"] == "zone:entry"
+                and sample["historical_status"] == "not_observable" and sample["active_gaps"] > 0
+                and 0 < sample["commit_sequence"] <= state["sequence"]
+                and sample["current_activity"] == "unknown", "historical gap or sensor drift")
+        state["coverage_digest"] = sample["payload_digest"]
+        for view in ("pulse", "brief"):
+            page = cli(bins, "orient", "--root", site, "--view", view)
+            check_gap(page, state, view == "pulse")
+    else:
+        require(not samples, "unobserved source has a transport sample")
+    state.update(events=status["events"]["count"], operations=status["effects"]["operations"])
+    return state
+
+
+def check_gap(page, state, pulse=False):
+    items = page["payload"]["contextPack"]["items"]
+    require(any(item["kind"] == "epistemic_boundary" and "sensor:fixed" in item["content"]
+                and "not_observable" in item["content"]
+                and (pulse or state["coverage_digest"] in item["content"])
+                for item in items), "bounded view lost historical gap")
+
+
+def commissioning_watch(bins, site):
+    def agent(*args):
+        return cli(bins, *args, "--principal", "principal:commission", "--root", site)
+
+    def opened():
+        return agent("session", "open", "--mission", "Review commissioning",
+                     "--objective", "Check retained gaps", "--budget-tokens", "100000")
+
+    watch = opened()
+    since = next(p for p in watch["proofPointers"] if p.startswith("anchor:"))
+    transfer = opened()
+    handoff = agent("session", "handoff", "--session", transfer["sessionId"],
+                    "--note", "Check the camera after restart")
+    args = ("follow", "--session", watch["sessionId"], "--since", since,
+            "--view", "brief", "--subscription", "commission", "--max-entries", "64")
+    pending = agent(*args)
+    token = pending["continuation"]
+    require(token.startswith("continuation:follow-ack:"), "missing subscription receipt")
+
+    def check(state):
+        retry = agent(*args)
+        require(retry["continuation"] == token and retry["payload"] == pending["payload"],
+                "unacknowledged page changed")
+        previous = watch["payload"]["anchor"]["capsuleSequence"]
+        for position in range(previous + 1, state["sequence"] + 1):
+            receipt = retry["continuation"].removeprefix("continuation:follow-ack:")
+            retry = agent(*args, "--acknowledge", receipt)
+            page = retry["payload"]
+            require(page["resultAnchor"]["capsuleSequence"] == position,
+                    "follow skipped an adjacent transition")
+        require(any(state["coverage_digest"] in cell["value"]
+                    and state["coverage_digest"] in cell["supportingEvidence"]
+                    and cell["knowledgeState"] == "not_observable"
+                    for cell in page["changedCells"]), "follow lost gap")
+        state["follow_steps"] = state["sequence"] - previous
+        state["follow_digest"] = state["coverage_digest"]
+
+        resume = agent("session", "resume", "--handoff", handoff["payload"]["handoffId"])
+        payload = resume["payload"]
+        require(payload["previousAnchor"] == transfer["payload"]["anchor"]
+                and payload["anchor"]["capsuleSequence"] == state["sequence"]
+                and payload["anchor"]["authorityRoot"] == state["state_root"],
+                "handoff failed to revalidate the exact anchor")
+        check_gap(resume, state)
+        state["handoff_sequence"] = payload["anchor"]["capsuleSequence"]
+    return check
+
+
+def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False, commission=False):
     units = pictures(square)
     expected = [32, 32] if square else [160, 128]
     declared = list(map(int, dimensions.split("x"))) if dimensions else [32, 32]
@@ -341,11 +455,9 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False)
     model_path = Path("models/yolox-nano/yolox_nano.fmpk").resolve()
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
-        server.listen(1)
         server.settimeout(12)
         url = f"rtsp://127.0.0.1:{server.getsockname()[1]}/live"
-        quick = cli(
-            bins,
+        request = (
             "quickstart",
             url,
             "--root",
@@ -357,6 +469,7 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False)
             *(["--dimensions", dimensions] if dimensions else []),
             *(["--model", model_path] if model else ["--no-model"]),
         )
+        quick = cli(bins, *request)
         require(
             quick["sensor_id"] == sensor
             and quick["registered_dimensions"] == declared
@@ -365,6 +478,29 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False)
             "binding drift",
         )
         cli(bins, "site", "validate", "--manifest", site / "site.json")
+        proof = {}
+        if commission:
+            stages = quick["commissioning"]
+            require(stages["publication"] == "initialized" and stages["model"] == "pinned"
+                    and stages["alert"] == "disabled" and not stages["dispatch_attempted"]
+                    and all(stages[k] == "unknown" for k in
+                            ("streaming", "decoded", "retained", "observed", "verified")),
+                    "commissioning promoted a configuration")
+            require(quick["detector_model"]["sha256"] == "sha256:" +
+                    hashlib.sha256(model_path.read_bytes()).hexdigest(), "detector pin drift")
+            initial = commission_snapshot(bins, site)
+            retry = cli(bins, *request, "--force")
+            require(retry["commissioning"]["publication"] == "verified_existing"
+                    and retry["daemon_manifest_digest"] == quick["daemon_manifest_digest"]
+                    and fingerprint(site) == initial["children_sha256"], "duplicate changed site")
+            review = commissioning_watch(bins, site)
+            stopped = disconnected(bins, site, sensor)
+            offline = commission_snapshot(bins, site, stopped)
+            require(offline["events"] == 0, "false event from disconnected camera")
+            review(offline)
+            review = commissioning_watch(bins, site)
+            proof.update(initial=initial, disconnected=offline, generation=stages["generation"])
+        server.listen(1)
         proc = start(bins, site, 100)
         try:
             peer, _ = server.accept()
@@ -436,7 +572,14 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False)
         finally:
             stop_child(proc)
     require(stop["coverage_gaps"] > 0, "missing disconnect gap")
+    if commission:
+        final = commission_snapshot(bins, site, stop)
+        review(final)
+        require(final["sequence"] > proof["disconnected"]["sequence"] > proof["initial"]["sequence"],
+                "missing independent ledger transitions")
+        proof["after_stream"] = final
     return dict(
+        **proof,
         sensor=sensor,
         stream_generation=health["stream_generation"],
         stale_selector_error=stale["error_id"],
