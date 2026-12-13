@@ -2,10 +2,10 @@
 
 **Document class:** normative source-to-design audit
 **FSS integration gate:** `INT-FSEARCH-001`
-The local reference supports [exact metadata search](#18-running-the-fss-169-reference)
-and [scoped absence review](#19-reviewing-an-empty-result-with-fss-170).
-The external search adapter remains unqualified.
 **Audit basis:** current search architecture and Quill comprehensive plan inspected 2026-08-31
+
+The local reference supports exact metadata search (section 18) and scoped
+absence review (section 19). The external search adapter remains unqualified.
 
 ## 1. The useful abstraction
 
