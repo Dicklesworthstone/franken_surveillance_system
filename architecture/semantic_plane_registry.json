@@ -1330,6 +1330,7 @@
     "crates/fss-graph-algorithms/src/ppr.rs": "cognition",
     "crates/fss-graph-algorithms/src/projection.rs": "support",
     "crates/fss-graph-algorithms/src/projection_runner.rs": "cognition",
+    "crates/fss-graph-algorithms/src/projection_runner/absence.rs": "cognition",
     "crates/fss-graph-algorithms/src/reference.rs": "cognition",
     "crates/fss-graph-algorithms/src/registry.rs": "support",
     "crates/fss-graph-algorithms/src/reliability.rs": "cognition",

@@ -290,13 +290,26 @@ pub fn shortest_paths(
     target: Option<&str>,
     budget: Budget,
 ) -> Result<CertifiedRun<ShortestPathOutput>, GraphError> {
+    shortest_paths_with_cancel(graph, source, target, budget, &|| false)
+}
+
+/// The same exact path semantics with cooperative cancellation during the search.
+pub fn shortest_paths_with_cancel(
+    graph: &WeightedGraph,
+    source: &str,
+    target: Option<&str>,
+    budget: Budget,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<CertifiedRun<ShortestPathOutput>, GraphError> {
+    let mut meter = Meter::new_cancellable(&SP_IDENTITY, budget, is_cancelled);
+    meter.checkpoint()?;
     let source_index = graph.require(source)?;
     let target_index = target.map(|id| graph.require(id)).transpose()?;
     let n = graph.node_count();
-    let mut meter = Meter::new(&SP_IDENTITY, budget);
     let keys = lexicographic_dijkstra(graph, &[source_index], &mut meter)?;
     let mut parent = vec![None::<u32>; n];
     for node in 0..n as u32 {
+        meter.checkpoint()?;
         let Some(key) = keys[node as usize] else {
             continue;
         };

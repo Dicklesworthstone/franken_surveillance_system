@@ -4,6 +4,9 @@ Registry of canonical-digest domain tags used for domain separation in determini
 
 | ID | Domain | Scope | Authority | Invariant rule |
 |---|---|---|---|---|
+| `SCHEMA-DOMAIN-GRAPH-COVERAGE-DOMAIN-001` | `fss.graph.coverage_domain.v1` | fss-graph-algorithms::projection::ImmutableGraphProjection | derived cognition | Scope, history, authority, anchor and canonical node and edge records. Omit the coverage tag to avoid a circular commitment. |
+| `SCHEMA-DOMAIN-GRAPH-ABSENCE-PREDICATE-001` | `fss.graph.absence_predicate.v1` | fss-graph-algorithms::projection_runner::absence::GraphQuestion | derived cognition | One registered predicate per universe, exact ContractBasis, publication number and ordered endpoints. |
+| `SCHEMA-DOMAIN-GRAPH-ABSENCE-REVIEW-001` | `fss.graph.absence_review.v1` | fss-graph-algorithms::projection_runner::absence::GraphReview | derived cognition | Projection, predicate, algorithm witness, budget and decision. Only a verified negative binds an approved coverage digest as its result. |
 | `SCHEMA-DOMAIN-SEARCH-FAMILY-001` | `fss.search.family.latest.v1` | fss-search::Projection | derived metadata | Bind site lineage, ledger epoch, grant digest and the ordered object allowlist before indexing. |
 | `SCHEMA-DOMAIN-SEARCH-EMPTY-001` | `fss.search.blocks.v1` | fss-search::Generation | derived metadata | SHA-256 of the domain bytes initializes the empty prefix under the FSS-107 generation pin. |
 | `SCHEMA-DOMAIN-SEARCH-BLOCK-001` | `fss.search.block.v1` | fss-search::block | derived metadata | One canonical batch binds the prior watermark, batch digest, absolute ordinal range, records and sorted postings. Rebuild and compare all bytes on recovery. |

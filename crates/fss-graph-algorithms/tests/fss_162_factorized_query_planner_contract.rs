@@ -146,14 +146,29 @@ fn factorized_planner_matches_reference_oracle_is_order_invariant_and_honors_red
     assert_eq!(exec_a.receipt, exec_b.receipt);
     assert_eq!(exec_a.canonical_tuples, oracle_tuples);
     assert_eq!(exec_a.canonical_tuples.len(), 2);
-    assert!(exec_a.receipt.certifies_absence());
+    assert!(
+        !exec_a.receipt.is_exhaustive_empty(),
+        "two matches cannot certify absence"
+    );
+    let mut altered = exec_a.receipt.clone();
+    altered.complete_bindings = 0;
+    assert!(
+        !altered.is_exhaustive_empty(),
+        "a modified count invalidates the receipt"
+    );
+    let mut empty = q_a.clone();
+    empty.predicates[0].relation_filter = Some("no-such-relation".to_owned());
+    let no_matches =
+        FactorizedQueryPlanner::plan_and_execute(view.projection(), &empty, budget, false)?;
+    assert!(no_matches.canonical_tuples.is_empty());
+    assert!(no_matches.receipt.is_exhaustive_empty());
     assert_eq!(
         GRAPH_FACTORIZED_QUERY_PLAN_DOMAIN,
         "fss.graph.factorized_query_plan.v1"
     );
 
     // 2. Capability/redaction projection BEFORE search expansion: redact `zone-secret` and
-    //    verify zero leaked tuples AND non-inflated `certifies_absence() == false`!
+    //    verify zero leaked tuples and preserve the scope limitation.
     let mut restricted_scope = ProjectionAuthorityScope::active_for(GraphUniverse::GEvidence, 1, 1);
     restricted_scope
         .redacted_node_ids
@@ -185,7 +200,7 @@ fn factorized_planner_matches_reference_oracle_is_order_invariant_and_honors_red
         ]]
     );
     assert!(
-        !exec_redacted.receipt.certifies_absence(),
+        !exec_redacted.receipt.is_exhaustive_empty(),
         "redacted projection MUST NOT claim certified absence"
     );
 

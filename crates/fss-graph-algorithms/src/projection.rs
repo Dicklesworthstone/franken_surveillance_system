@@ -370,7 +370,8 @@ pub enum AbsenceBoundary {
 }
 
 impl AbsenceBoundary {
-    /// True iff this projection certifies negative absence queries.
+    /// Whether the projection declares complete coverage. This tests only the
+    /// boundary tag. Negative answers also require a current exact-domain review.
     #[must_use]
     pub const fn certifies_absence(&self) -> bool {
         matches!(self, Self::CertifiedComplete { .. })
@@ -1042,6 +1043,29 @@ impl ImmutableGraphProjection {
     }
 
     fn encode_body(&self, enc: &mut CanonicalEncoder) {
+        self.encode_scope(enc);
+        self.absence_boundary.encode_canonical(enc);
+        self.encode_graph(enc);
+    }
+
+    /// Canonical input to a coverage statement. Excludes the assertion itself
+    /// to avoid committing a witness digest to its own preimage.
+    pub fn coverage_domain(&self) -> Result<String, ProjectionError> {
+        let mut enc = CanonicalEncoder::new();
+        enc.text("fss.graph.coverage_domain.v1");
+        self.encode_scope(&mut enc);
+        self.encode_graph(&mut enc);
+        let bytes = enc
+            .finish_checked()
+            .map_err(|e| ProjectionError::Encoding(e.to_string()))?;
+        Ok(format!(
+            "{}:{}",
+            self.universe.as_str(),
+            ContentDigest::sha256(&bytes)
+        ))
+    }
+
+    fn encode_scope(&self, enc: &mut CanonicalEncoder) {
         enc.u32(self.format_version);
         enc.u8(self.universe.tag());
         enc.u8(self.orientation.tag());
@@ -1049,7 +1073,9 @@ impl ImmutableGraphProjection {
         enc.digest(self.history_root);
         enc.u64(self.authority_generation);
         enc.u64(self.privacy_epoch);
-        self.absence_boundary.encode_canonical(enc);
+    }
+
+    fn encode_graph(&self, enc: &mut CanonicalEncoder) {
         enc.u64(self.nodes.len() as u64);
         for node in &self.nodes {
             enc.text(&node.node_id);

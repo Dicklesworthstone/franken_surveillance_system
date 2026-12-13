@@ -37,7 +37,9 @@ use crate::graph::GraphError;
 use crate::interdiction::{InterdictionOutput, InterdictionQuery, interdiction};
 use crate::ksp::{KspOutput, k_shortest_paths};
 use crate::min_cost_flow::{MinCostFlowOutput, min_cost_flow_with_cancel};
-use crate::paths::{MultiSourceOutput, ShortestPathOutput, multi_source_distances, shortest_paths};
+use crate::paths::{
+    MultiSourceOutput, ShortestPathOutput, multi_source_distances, shortest_paths_with_cancel,
+};
 use crate::projection::{
     AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope, ProjectionGeneration,
 };
@@ -51,6 +53,8 @@ use crate::steiner::{SteinerTreeOutput, steiner_tree_approximation};
 use crate::submodular::{SubmodularAnalysis, SubmodularProblem};
 use crate::temporal::{TemporalNetwork, TemporalOutput, temporal_reachability};
 use crate::topo::{TopoOutput, topological_schedule};
+
+pub mod absence;
 
 /// Typed failure returned by authorized snapshot graph-algorithm execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -440,7 +444,7 @@ pub fn run_shortest_paths_on_snapshot(
         require_visible_id(view, target_id, authority)?;
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
-    let run = shortest_paths(&graph, source, target, budget)?;
+    let run = shortest_paths_with_cancel(&graph, source, target, budget, is_cancelled)?;
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }

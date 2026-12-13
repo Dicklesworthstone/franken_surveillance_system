@@ -235,6 +235,51 @@ registered work and output counters. This proof covers graph-relational
 search only. The separate FrankenSearch import remains subject to its own
 admission and retrieval tests.
 
+### GRAPH-INV-005
+
+The [graph contract](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) requires an exact
+coverage witness for each negative. Use
+`projection_runner::absence::review_on_snapshot` on a current catalog view.
+It answers one structural question at a time.
+
+| Directed graph | Question | Independent check before certifying a negative |
+|---|---|---|
+| `G_phys` | Can any directed path connect the endpoints, including zero hops? | Breadth-first reachability over adjacency |
+| `H_vis` | Does a visibility factor point to this `cell/` node via `covers_cell`? | Incoming edge scan |
+| `G_assoc` | Does this tracklet participate in any candidate association? | Scan both endpoints, including ambiguous candidates |
+| `G_evidence` | Does any direct `supports` edge point to this hypothesis? | Incoming support scan |
+
+The publisher computes `coverage_domain()` over canonical graph content before
+attaching coverage. The predicate binds the exact `ContractBasis`, question
+and publication number. The issuer must establish continuous complete
+coverage of that singleton domain at the exact anchor and authority
+generation. Only then may the publisher commit the witness digest.
+The review checks the supplied witness against that commitment. A new
+publication, changed scope, history or contract requires fresh review.
+Withhold the negative if any input is missing or the search is partial.
+Reauthorize after withdrawal and retry cancelled work from a current view.
+
+`Match` preserves the submitted coverage boundary. A candidate path says
+nothing about current access, and a visibility factor says nothing about
+actual detection. A negative is local to the projected predicate. Every
+result leaves other possible worlds and all effect decisions open.
+The v1 plan and publication bytes remain unchanged. Migrate callers of
+the old `certifies_absence` helpers to `is_exhaustive_empty()` on the plan
+and `coverage_declared_complete` on publication for structural checks only.
+
+The review reserves `4 × (nodes + edges) + 1` visible record operations
+outside the registered solver. Ordered sets keep additional work within
+`O((n + m) log(n + m))` time and linear space. The route solver uses checked
+integer lengths and refuses parallel arcs. Relational existence coalesces
+duplicate pairs while preserving every edge in the domain digest.
+
+For WP-170, run `python3 scripts/e2e/graph_absence.py` to emit the ordered
+JSONL evidence or use the reference lane's `ref-11-graph-absence.log`.
+Run the same command with `--verify FILE` against matching sources. The
+verifier regenerates every decision and checks the algorithm registry,
+policy, work bounds and witness schema. This synthetic proof leaves
+INT-FNX-001, deployment performance and native release gates open.
+
 ## 10. Adversarial graph corpus
 
 Qualification includes:

@@ -57,6 +57,7 @@ declare -a STEP_IDS=(
   "ref-08-model-reference-oracle"
   "ref-09-container-golden-oracle"
   "ref-10-search-oracle"
+  "ref-11-graph-absence"
 )
 
 declare -a STEP_PILLARS=(
@@ -70,6 +71,7 @@ declare -a STEP_PILLARS=(
   "event_and_model_oracle"
   "event_and_model_oracle"
   "search_oracle"
+  "graph_oracle"
 )
 
 if [[ "$MODE" == "list" ]]; then
@@ -80,10 +82,11 @@ if [[ "$MODE" == "list" ]]; then
 fi
 
 if [[ "$MODE" == "verify" ]]; then
-  exec python3 - "$VERIFY_TARGET" "$ALLOW_STATIC_ONLY" <<'PY'
+  exec python3 - "$VERIFY_TARGET" "$ALLOW_STATIC_ONLY" "$ROOT" <<'PY'
 import hashlib
 import json
 import pathlib
+import subprocess
 import sys
 
 receipt_path = pathlib.Path(sys.argv[1])
@@ -138,6 +141,7 @@ FULL_STEP_IDS = [
     "ref-08-model-reference-oracle",
     "ref-09-container-golden-oracle",
     "ref-10-search-oracle",
+    "ref-11-graph-absence",
 ]
 STATIC_STEP_IDS = FULL_STEP_IDS[:3]
 REQUIRED_FULL_PILLARS = {
@@ -214,6 +218,12 @@ for idx, (cmd, row) in enumerate(zip(commands, step_rows), start=1):
         sys.exit(1)
     if cmd.get("outputDigest") != row.get("outputDigest"):
         print(f"[FAIL] command {idx} outputDigest disagrees with reference-steps.jsonl", file=sys.stderr)
+        sys.exit(2)
+
+if observed_ids == FULL_STEP_IDS:
+    proof = run_dir / step_rows[-1]["logFile"]
+    driver = pathlib.Path(sys.argv[3]) / "scripts/e2e/graph_absence.py"
+    if subprocess.run([sys.executable, str(driver), "--verify", str(proof)]).returncode:
         sys.exit(2)
 
 mode_label = "static-only" if observed_ids == STATIC_STEP_IDS else "full-single-threaded-oracle"
@@ -357,6 +367,7 @@ if ((ONLY_STATIC == 0)); then
       --test fss_115_fragmented_mp4_cmaf_contract
   run_step "ref-10-search-oracle" "search_oracle" \
     env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-search -- --nocapture
+  run_step "ref-11-graph-absence" "graph_oracle" python3 scripts/e2e/graph_absence.py
 fi
 
 finished_ns="$(python3 -c 'import time; print(time.time_ns())')"

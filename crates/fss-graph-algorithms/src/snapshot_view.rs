@@ -358,8 +358,8 @@ pub struct SnapshotPublicationReceipt {
     pub projection_digest: ContentDigest,
     /// Digest of the superseded projection, if any.
     pub superseded_projection_digest: Option<ContentDigest>,
-    /// True iff this snapshot's absence boundary certifies absence.
-    pub certifies_absence: bool,
+    /// A coverage commitment was declared. Publication alone proves no negative query.
+    pub coverage_declared_complete: bool,
     /// Domain-separated SHA-256 commitment (`fss.graph.snapshot_publication_receipt.v1`).
     pub receipt_digest: ContentDigest,
 }
@@ -416,7 +416,7 @@ impl SnapshotPublicationReceipt {
             }
             None => enc.u8(0),
         }
-        enc.bool(self.certifies_absence);
+        enc.bool(self.coverage_declared_complete);
     }
 
     /// Encodes this publication receipt into bounded checksummed binary bytes (`FSSGSV01` v1).
@@ -508,7 +508,7 @@ impl SnapshotPublicationReceipt {
                 )));
             }
         };
-        let certifies_absence = dec
+        let coverage_declared_complete = dec
             .bool()
             .map_err(|e| SnapshotViewError::MalformedWire(e.to_string()))?;
         let stored_digest = dec
@@ -528,7 +528,7 @@ impl SnapshotPublicationReceipt {
             privacy_epoch,
             projection_digest,
             superseded_projection_digest,
-            certifies_absence,
+            coverage_declared_complete,
             receipt_digest: stored_digest,
         };
         receipt.verify_self()?;
@@ -638,7 +638,7 @@ impl GraphSnapshotCatalog {
 
         let view_generation = slot.next_generation;
         slot.next_generation = slot.next_generation.saturating_add(1);
-        let certifies_absence = projection.absence_boundary().certifies_absence();
+        let coverage_declared_complete = projection.absence_boundary().certifies_absence();
         let anchor_sequence = projection.anchor().commit_sequence;
         let site_lineage = projection.anchor().site_lineage.clone();
         let projection_digest = p_gen.projection_digest;
@@ -662,7 +662,7 @@ impl GraphSnapshotCatalog {
             privacy_epoch: p_gen.privacy_epoch,
             projection_digest,
             superseded_projection_digest,
-            certifies_absence,
+            coverage_declared_complete,
             receipt_digest: ContentDigest::sha256(b"unsealed-snapshot-receipt"),
         };
         receipt.receipt_digest = receipt.compute_digest()?;

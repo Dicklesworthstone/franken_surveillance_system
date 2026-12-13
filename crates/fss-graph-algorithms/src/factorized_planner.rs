@@ -235,13 +235,17 @@ pub struct FactorizedQueryPlanReceipt {
 }
 
 impl FactorizedQueryPlanReceipt {
-    /// True iff an empty result can be honestly interpreted as certified absence (`CertifiedComplete` and `!capped`).
+    /// Structural candidate for negative review. This v1 receipt does not
+    /// include a CoverageWitness and cannot itself establish absence.
     #[must_use]
-    pub const fn certifies_absence(&self) -> bool {
-        matches!(
-            self.absence_boundary,
-            AbsenceBoundary::CertifiedComplete { .. }
-        ) && !self.capped
+    pub fn is_exhaustive_empty(&self) -> bool {
+        self.complete_bindings == 0
+            && !self.capped
+            && matches!(
+                self.absence_boundary,
+                AbsenceBoundary::CertifiedComplete { .. }
+            )
+            && self.verify_self().is_ok()
     }
 
     /// Recomputes the domain-separated SHA-256 commitment (`fss.graph.factorized_query_plan.v1`).

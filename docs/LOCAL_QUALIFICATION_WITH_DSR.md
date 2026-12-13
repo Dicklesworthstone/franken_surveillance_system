@@ -54,8 +54,11 @@ Parses JSON/TOML/YAML, validates schemas, stable IDs, registry cross-links, depe
 
 The full local lane runs deterministic single-threaded ledger, object, graph, event, model,
 container and [exact search](deep-dives/FRANKENSEARCH.md) oracles and golden traces.
-Full receipts require all ten steps, including `ref-10-search-oracle`. Earlier nine-step
-receipts predate the search check. Static-only runs still cover the first three checks.
+Full receipts require all eleven steps, including `ref-10-search-oracle` and
+[`ref-11-graph-absence`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-005).
+Verification replays the graph proof offline with the pinned toolchain and matching
+sources. Earlier receipts retain their historical scope. Static-only runs still cover
+the first three checks.
 
 ### `QL-RUST-001` — Rust static and unit
 

@@ -199,7 +199,7 @@ fn search_and_receipts_are_independent_of_hidden_topology() -> Result {
             FactorizedQueryPlanner::execute_reference_oracle(view.projection(), &q, 256, false)?;
         assert_eq!(result.canonical_tuples, reference);
         assert_eq!(result.canonical_tuples, vec![vec!["a", "b", "c"]]);
-        assert!(!result.receipt.certifies_absence());
+        assert!(!result.receipt.is_exhaustive_empty());
         let bytes = result.receipt.to_canonical_bytes()?;
         assert_eq!(
             FactorizedQueryPlanReceipt::from_canonical_bytes(&bytes)?,
