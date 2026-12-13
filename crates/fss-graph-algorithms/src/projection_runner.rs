@@ -15,7 +15,7 @@
 use std::error::Error;
 use std::fmt;
 
-use fss_core::LedgerAnchor;
+use fss_core::{ContentDigest, ContractError, GraphAlgorithmWitness, LedgerAnchor};
 
 use crate::assignment::{
     AssignmentProblem, KBestOutput, MatchOutput, NonAssignment, k_best_assignments_with_cancel,
@@ -47,11 +47,11 @@ use crate::scc::{SccOutput, strongly_connected_components};
 use crate::set_cover::{CoverAnalysis, CoverBudget, CoverError, CoverMethod, SetCoverProblem};
 use crate::snapshot_view::{
     GraphSnapshotCatalog, GraphSnapshotView, SnapshotGuidance, SnapshotInvalidationReason,
-    SnapshotViewError,
+    SnapshotViewError, TemporalRead,
 };
 use crate::steiner::{SteinerTreeOutput, steiner_tree_approximation};
 use crate::submodular::{SubmodularAnalysis, SubmodularProblem};
-use crate::temporal::{TemporalNetwork, TemporalOutput, temporal_reachability};
+use crate::temporal::{TemporalOutput, temporal_reachability_with_cancel};
 use crate::topo::{TopoOutput, topological_schedule};
 
 pub mod absence;
@@ -151,6 +151,10 @@ pub struct AuthorizedRunReceipt<T> {
     pub universe: GraphUniverse,
     /// Exact pinned ledger anchor.
     pub anchor: LedgerAnchor,
+    /// Canonical history root. Equal materialized states can have different histories.
+    pub history_root: ContentDigest,
+    /// Monotonic publication number, even across identical graph bytes.
+    pub view_generation: u64,
     /// Exact cryptographic projection generation stamp.
     pub projection_generation: ProjectionGeneration,
     /// Non-collapsed absence boundary (redacted/omitted nodes never laundered into certified absence!).
@@ -161,16 +165,35 @@ pub struct AuthorizedRunReceipt<T> {
     pub grants_effect_authority: bool,
 }
 
+impl<O> AuthorizedRunReceipt<CertifiedRun<O>> {
+    /// Use the executed snapshot identity and ledger anchor for the algorithm witness.
+    /// The projection digest covers history, plane, authority and privacy.
+    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.result
+            .witness(&self.projection_id(), self.anchor.clone())
+    }
+}
+
+impl AuthorizedRunReceipt<BridgeAnalysis> {
+    /// A bridge witness must name the projection whose simple topology was checked.
+    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.result
+            .witness(&self.projection_id(), self.anchor.clone())
+    }
+}
+
 impl<T> AuthorizedRunReceipt<T> {
+    fn projection_id(&self) -> String {
+        format!(
+            "{}:{}:view-{}",
+            self.universe.as_str(),
+            self.projection_generation.projection_digest,
+            self.view_generation
+        )
+    }
+
     fn wrap(view: &GraphSnapshotView, result: T) -> Self {
-        Self {
-            universe: view.universe(),
-            anchor: view.anchor().clone(),
-            projection_generation: view.generation(),
-            absence_boundary: view.absence_boundary().clone(),
-            result,
-            grants_effect_authority: false,
-        }
+        Self::wrap_with_boundary(view, view.absence_boundary().clone(), result)
     }
 
     fn wrap_with_boundary(
@@ -181,6 +204,8 @@ impl<T> AuthorizedRunReceipt<T> {
         Self {
             universe: view.universe(),
             anchor: view.anchor().clone(),
+            history_root: view.history_root(),
+            view_generation: view.view_generation(),
             projection_generation: view.generation(),
             absence_boundary,
             result,
@@ -510,13 +535,15 @@ pub fn run_k_shortest_paths_on_snapshot(
     Ok(AuthorizedRunReceipt::wrap(view, run))
 }
 
-/// `FSS-156` — Runs `ALG-TREACH-001` (temporal reachability) gated by an authorized `G_time` snapshot view.
+/// `FSS-156` — Runs `ALG-TREACH-001` on the exact schedule installed by
+/// [`GraphSnapshotCatalog::publish_temporal`]. Bare graph bytes cannot supply
+/// a departure window. The current durable head and contract must still match.
 #[allow(clippy::too_many_arguments)]
 pub fn run_temporal_reachability_on_snapshot(
     view: &GraphSnapshotView,
     catalog: &GraphSnapshotCatalog,
     authority: &ProjectionAuthorityScope,
-    network: &TemporalNetwork,
+    read: TemporalRead<'_>,
     source: &str,
     start: (u64, u64),
     max_intervals: u32,
@@ -533,13 +560,19 @@ pub fn run_temporal_reachability_on_snapshot(
         ));
     }
     require_visible_id(view, source, authority)?;
-    for id in network.ids() {
-        require_visible_id(view, id, authority)?;
-    }
-    let run = temporal_reachability(network, source, start, max_intervals, budget)?;
-    if is_cancelled() {
-        return Err(AuthorizedRunError::Cancelled);
-    }
+    let network = view.schedule(read).map_err(|error| match error {
+        SnapshotViewError::ViewInvalidated { reason } => AuthorizedRunError::StaleSnapshot(reason),
+        other => other.into(),
+    })?;
+    let run = temporal_reachability_with_cancel(
+        network,
+        source,
+        start,
+        max_intervals,
+        budget,
+        is_cancelled,
+    )?;
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
 }
 

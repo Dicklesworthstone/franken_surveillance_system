@@ -235,6 +235,73 @@ registered work and output counters. This proof covers graph-relational
 search only. The separate FrankenSearch import remains subject to its own
 admission and retrieval tests.
 
+### GRAPH-INV-001
+
+The [one-anchor rule](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) applies even when
+two histories have identical state roots. An authorized execution receipt
+carries the anchor, history root, projection generation and catalog publication
+number. For a certified run, use `receipt.witness()` to retain those bindings
+in the witness projection identity. A new publication invalidates earlier
+views even if the projection bytes match.
+
+For temporal reachability, the owner first commits
+`TemporalNetwork::record_digest(&basis)` as a cognition object in the
+`temporal_projection` family. It covers the full directed schedule and
+contract. Each projected node commits to the selected object revision, so
+identical schedules with different validity windows yield distinct witnesses
+even within one batch. A minimum edge weight cannot
+reconstruct the waits, horizon, departure windows or upper travel bounds.
+
+1. Verify the durable journal head under the owner's storage authority.
+   Hold its borrowed `authoritative_ledger()` handle for the operation.
+   Supply that handle, the exact contract and evaluation instant in
+   `TemporalRead`. A pending append requires reconciliation.
+2. Call `GraphSnapshotCatalog::publish_temporal` with the head batch, object
+   ID and the already authorized schedule. The object must appear exactly
+   once in this batch and remain valid at the evaluation instant. If scope
+   hides any endpoint, publish an independently approved narrower record.
+3. Acquire the current `G_time` view. Pass a fresh `TemporalRead` in place
+   of the old network argument to `run_temporal_reachability_on_snapshot`.
+   Reacquire and republish after any head change. Reopening a generic
+   projection alone cannot restore a schedule. The direct algorithm remains
+   available for reference calculations outside the authorized boundary.
+
+Publication hashes the batch and schedule, then orders visible records in
+`O((n + m) log(n + m))` time and linear space. Each view shares the network.
+Execution compares the current roots and validity before the registered
+integer interval fixpoint runs. Its budget covers propagation, interval
+composition, pruning, structural scans and output. A no-path classification
+describes this schedule only. Coverage remains uncertified.
+
+WP-170 can replay `ref-12-graph-anchor.log` with
+`python3 scripts/e2e/graph_anchor.py --verify FILE`. Twelve committed
+revisions exercise journal reopen, rebuild and an independent integer
+oracle. This proof covers derived schedules in local journals. It confers
+no world-fact, effect, deployment or release authority.
+
+### GRAPH-INV-002
+
+The [graph type rule](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) applies before
+the solver runs. A temporal edge weight alone omits departure windows and
+wait bounds. Both static conversions refuse `G_time`. Use the committed
+temporal path above for these queries.
+
+For `ALG-BRIDGE-001` each undirected pair must have exactly one relation
+if present. Earlier conversions silently merged parallel relations, which
+could turn two independent links into one apparent bridge. Recompute
+affected results. The strict builder now reports `GraphError::ParallelEdge`
+and returns no analysis. A caller needing a single relation must obtain a
+new authorized projection with that explicit scope. An unweighted bridge
+answer says nothing about capacity or elapsed time.
+
+The builder sorts at most the admitted node and edge counts and rejects
+duplicates before the linear traversal. The receipt's `witness()` preserves
+the actual projection identity. Replay `ref-13-graph-type.log` with
+`python3 scripts/e2e/graph_type.py --verify FILE`. The fixture enumerates
+all 64 simple labeled four-node graphs and compares rooted cuts, bridges,
+unreachable nodes and separations to the deletion oracle. Its coverage
+remains uncertified and its results grant no effect authority.
+
 ### GRAPH-INV-005
 
 The [graph contract](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) requires an exact

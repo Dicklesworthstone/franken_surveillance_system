@@ -4,6 +4,8 @@ Registry of canonical-digest domain tags used for domain separation in determini
 
 | ID | Domain | Scope | Authority | Invariant rule |
 |---|---|---|---|---|
+| `SCHEMA-DOMAIN-GRAPH-TEMPORAL-RECORD-001` | `fss.graph.temporal_record.v1` | fss-graph-algorithms::temporal::TemporalNetwork | derived cognition | Bind the exact ContractBasis and temporal projection digest before the owner commits the cognition record. Require the durable head batch and history root on publication and execution. |
+| `SCHEMA-DOMAIN-GRAPH-TEMPORAL-REVISION-001` | `fss.graph.temporal_revision.v1` | fss-graph-algorithms::snapshot_view | derived cognition | Canonical digest of the selected EvidenceDelta, including object, generation, validity and record payload. Each temporal projection node carries this digest. |
 | `SCHEMA-DOMAIN-GRAPH-COVERAGE-DOMAIN-001` | `fss.graph.coverage_domain.v1` | fss-graph-algorithms::projection::ImmutableGraphProjection | derived cognition | Scope, history, authority, anchor and canonical node and edge records. Omit the coverage tag to avoid a circular commitment. |
 | `SCHEMA-DOMAIN-GRAPH-ABSENCE-PREDICATE-001` | `fss.graph.absence_predicate.v1` | fss-graph-algorithms::projection_runner::absence::GraphQuestion | derived cognition | One registered predicate per universe, exact ContractBasis, publication number and ordered endpoints. |
 | `SCHEMA-DOMAIN-GRAPH-ABSENCE-REVIEW-001` | `fss.graph.absence_review.v1` | fss-graph-algorithms::projection_runner::absence::GraphReview | derived cognition | Projection, predicate, algorithm witness, budget and decision. Only a verified negative binds an approved coverage digest as its result. |

@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use fss_core::{CanonicalEncoder, ContentDigest};
+use fss_core::{CanonicalEncoder, ContentDigest, ContractBasis};
 
 use crate::certified::{
     AlgorithmIdentity, BoundRow, Budget, CertifiedOutput, CertifiedRun, InputShape, Meter,
@@ -213,6 +213,19 @@ pub struct TemporalNetwork {
 }
 
 impl TemporalNetwork {
+    /// Commitment for a derived temporal record. The existing projection digest
+    /// includes unit, horizon, wait bounds, topology and every transit window.
+    pub fn record_digest(&self, basis: &ContractBasis) -> Result<ContentDigest, GraphError> {
+        basis.validate().map_err(|_| {
+            GraphError::PreconditionFailed("invalid temporal contract basis".into())
+        })?;
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.graph.temporal_record.v1");
+        encoder.digest(basis.basis_digest());
+        encoder.digest(self.digest());
+        Ok(ContentDigest::sha256(&encoder.finish()))
+    }
+
     /// Node identities in canonical order.
     #[must_use]
     pub fn ids(&self) -> &[String] {
@@ -392,6 +405,21 @@ pub fn temporal_reachability(
     max_intervals: u32,
     budget: Budget,
 ) -> Result<CertifiedRun<TemporalOutput>, GraphError> {
+    temporal_reachability_with_cancel(network, source, start, max_intervals, budget, &|| false)
+}
+
+/// Exact temporal fixpoint with cooperative cancellation, including interval
+/// composition, structural reachability and the final output pass.
+pub fn temporal_reachability_with_cancel(
+    network: &TemporalNetwork,
+    source: &str,
+    start: (u64, u64),
+    max_intervals: u32,
+    budget: Budget,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<CertifiedRun<TemporalOutput>, GraphError> {
+    let mut meter = Meter::new_cancellable(&IDENTITY, budget, is_cancelled);
+    meter.checkpoint()?;
     let s = network
         .index_of(source)
         .ok_or_else(|| GraphError::UnknownNode(source.to_owned()))?;
@@ -407,7 +435,6 @@ pub fn temporal_reachability(
     }
     let n = network.ids.len();
     let horizon = network.horizon;
-    let mut meter = Meter::new(&IDENTITY, budget);
     let mut presence: Vec<Vec<(u64, u64)>> = vec![Vec::new(); n];
     if start.0 <= horizon {
         let clipped = vec![(start.0, start.1.min(horizon))];
@@ -477,8 +504,10 @@ pub fn temporal_reachability(
             }
         }
     }
-    let rows = (0..n)
-        .map(|node| PresenceRow {
+    let mut rows = Vec::with_capacity(n);
+    for node in 0..n {
+        meter.checkpoint()?;
+        rows.push(PresenceRow {
             node: network.ids[node].clone(),
             reachability: if !presence[node].is_empty() {
                 Reachability::Reachable
@@ -488,8 +517,8 @@ pub fn temporal_reachability(
                 Reachability::NoPath
             },
             presence: presence[node].clone(),
-        })
-        .collect();
+        });
+    }
     let output = TemporalOutput {
         source: source.to_owned(),
         start,

@@ -18,11 +18,13 @@
 //! - `FSS-160`: Set-cover, submodular selection, Steiner tree, & network interdiction.
 
 mod common;
+#[path = "common/temporal_snapshot.rs"]
+mod schedule;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{TestResult, registered};
-use fss_core::{ContentDigest, LedgerAnchor, Plane};
+use fss_core::{ContentDigest, LedgerAnchor, Plane, TimestampNs, reference_contract_basis};
 use fss_graph_algorithms::assignment::{self, AssignmentProblemBuilder, NonAssignment};
 use fss_graph_algorithms::bridges::GraphBudget;
 use fss_graph_algorithms::dominators::{self, DominanceDirection};
@@ -50,7 +52,7 @@ use fss_graph_algorithms::projection_runner::{
 };
 use fss_graph_algorithms::scc;
 use fss_graph_algorithms::set_cover::{CoverBudget, CoverMethod, CoverSet, SetCoverProblem};
-use fss_graph_algorithms::snapshot_view::{GraphSnapshotCatalog, SnapshotGuidance};
+use fss_graph_algorithms::snapshot_view::{GraphSnapshotCatalog, SnapshotGuidance, TemporalRead};
 use fss_graph_algorithms::steiner;
 use fss_graph_algorithms::submodular::SubmodularProblem;
 use fss_graph_algorithms::temporal::{self, TemporalNetworkBuilder, Transit};
@@ -427,13 +429,23 @@ fn fss_156_shortest_multi_source_ksp_and_temporal_reachability() -> TestResult {
     );
     let net = tb.build()?;
     let tr_b = temporal::bound(2, 1, 20, 8);
+    let journal = schedule::Journal::new("family")?;
+    let mut ledger = journal.open()?;
+    let basis = reference_contract_basis();
+    let batch = schedule::record(&mut ledger, net.record_digest(&basis)?, "schedule")?;
+    let head = ledger.authoritative_ledger()?;
+    let read = TemporalRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(10),
+    };
 
     // Refuses G_phys snapshot for temporal reachability (universe is semantic — GRAPH-INV-002!).
     let wrong_u = run_temporal_reachability_on_snapshot(
         &view_p,
         &catalog,
         &auth_p,
-        &net,
+        read,
         "entry",
         (0, 2),
         8,
@@ -448,24 +460,20 @@ fn fss_156_shortest_multi_source_ksp_and_temporal_reachability() -> TestResult {
     ));
 
     let auth_t = ProjectionAuthorityScope::active_for(GraphUniverse::GTime, 3, 1);
-    let proj_t = ImmutableGraphProjection::build(
-        GraphUniverse::GTime,
-        ProjectionOrientation::Directed,
-        anchor_at(31),
-        history_at(31),
+    catalog.publish_temporal(
+        read,
+        &batch,
+        &batch.deltas[0].object_id,
+        net,
         &auth_t,
-        vec![node("entry"), node("door")],
-        vec![edge("entry", "door", "transit", 3)],
-        complete_absence("cov:31"),
-        false,
+        &|| false,
     )?;
-    catalog.publish(proj_t, &auth_t, false)?;
     let view_t = catalog.acquire_view(GraphUniverse::GTime, &auth_t, false)?;
     let tr = run_temporal_reachability_on_snapshot(
         &view_t,
         &catalog,
         &auth_t,
-        &net,
+        read,
         "entry",
         (0, 2),
         8,
@@ -474,6 +482,31 @@ fn fss_156_shortest_multi_source_ksp_and_temporal_reachability() -> TestResult {
     )?;
     assert!(!tr.grants_effect_authority);
     assert!(tr.result.output.row("door").is_some());
+    let mut changed = TemporalNetworkBuilder::new("seconds", 20);
+    changed.add_node("entry", 5).add_node("door", 5);
+    changed.add_transit(
+        "entry",
+        "door",
+        Transit {
+            open: 17,
+            close: 18,
+            min_travel: 3,
+            max_travel: 5,
+        },
+    );
+    let substituted = catalog.publish_temporal(
+        read,
+        &batch,
+        &batch.deltas[0].object_id,
+        changed.build()?,
+        &auth_t,
+        &|| false,
+    );
+    assert!(
+        substituted.is_err(),
+        "an unrelated departure window inherited the published anchor"
+    );
+    catalog.require_current(&view_t, &auth_t)?;
 
     println!(
         "CAPLOG {{\"bead\":\"FSS-156\",\"sp_cost\":4,\"ksp_paths\":{},\"temporal_ok\":true}}",
@@ -1074,13 +1107,34 @@ fn fresh_eyes_side_input_privacy_universe_single_anchor_and_early_cancel_guards(
     let mut tb_red = TemporalNetworkBuilder::new("seconds", 10);
     tb_red.add_node("entry", 2).add_node("secret-zone", 2);
     let net_red = tb_red.build()?;
+    let journal = schedule::Journal::new("denied")?;
+    let mut ledger = journal.open()?;
+    let basis = reference_contract_basis();
+    let batch = schedule::record(&mut ledger, net_red.record_digest(&basis)?, "hidden")?;
+    let head = ledger.authoritative_ledger()?;
+    let read = TemporalRead {
+        head: &head,
+        basis: &basis,
+        at: TimestampNs(11),
+    };
+    assert!(matches!(
+        catalog.publish_temporal(
+            read,
+            &batch,
+            &batch.deltas[0].object_id,
+            net_red,
+            &auth_t,
+            &|| false
+        ),
+        Err(fss_graph_algorithms::snapshot_view::SnapshotViewError::AuthorityMismatch(_))
+    ));
     let tr_b = temporal::bound(2, 0, 10, 4);
     assert!(matches!(
         run_temporal_reachability_on_snapshot(
             &view_t,
             &catalog,
             &auth_t,
-            &net_red,
+            read,
             "entry",
             (0, 1),
             4,

@@ -59,8 +59,13 @@
       "implementedProjections": [
         "SensorCoverageGraph"
       ],
-      "qualification": "not_qualified: FSS-166 compares unrooted undirected cuts on small synthetic snapshots against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
+      "projectionBinding": "GRAPH-INV-002 rejects temporal and directed inputs and parallel relations before unweighted simple bridge analysis. The witness names the executed projection and publication.",
+      "qualification": "not_qualified: QL-REFERENCE-001 checks rooted cuts against deletion on all four-node simple topologies. FSS-166 compares small unrooted cases against ordered Rust and pinned NetworkX. INT-FNX-001 admission and full projection qualification remain open.",
       "evidence": [
+        "crates/fss-graph-algorithms/src/projection.rs",
+        "crates/fss-graph-algorithms/src/projection_runner.rs",
+        "crates/fss-graph-algorithms/tests/graph_type.rs",
+        "scripts/e2e/graph_type.py",
         "scripts/e2e/fss_166_networkx.py",
         "crates/fss-graph-algorithms/tests/fss_166_networkx.rs",
         "crates/fss-graph-algorithms/src/bridges.rs",
@@ -251,9 +256,13 @@
       "tieBreakPolicyId": "tie:ascending-node-identity-worklist-sorted-disjoint-intervals:v1",
       "policyId": "graph-policy:directed:simple-strict:departure-window-travel-bounds-node-linger:integer-time:checked:horizon-clipped:v1:tie:ascending-node-identity-worklist-sorted-disjoint-intervals:v1",
       "complexityBoundId": "bound:alg-treach-001:n-times-horizon-node-updates:v1",
-      "projectionBinding": "caller-built canonical TemporalNetwork (fss.graph.temporal_projection.v1: integer time unit, horizon, per-node linger bound, per-transit departure window and travel bounds); the witness bound depends on the horizon and interval cap bound into its inputDigest; no retained-record projection builder yet",
-      "qualification": "not_qualified: certified only against the in-tree brute-force oracle (crates/fss-graph-algorithms/src/oracles.rs) on seeded small graphs; the INT-FNX-001 FrankenNetworkX differential, snapshot invalidation, capability noninterference and incremental/full lanes do not exist",
+      "projectionBinding": "GRAPH-INV-001 uses publish_temporal to bind the head batch, history and ContractBasis to an immutable directed G_time schedule. fss.graph.temporal_record.v1 commits the basis and fss.graph.temporal_projection.v1 digest covering units, horizon, waits, departure windows and travel bounds. The authorized witness identifies the exact projection and publication.",
+      "qualification": "not_qualified: bounded durable replay, stale-input refusal and independent integer-time oracle in QL-REFERENCE-001. INT-FNX-001 admission and field validation remain open.",
       "evidence": [
+        "crates/fss-graph-algorithms/src/snapshot_view.rs",
+        "crates/fss-graph-algorithms/src/projection_runner.rs",
+        "crates/fss-graph-algorithms/tests/graph_anchor.rs",
+        "scripts/e2e/graph_anchor.py",
         "crates/fss-graph-algorithms/src/temporal.rs",
         "crates/fss-graph-algorithms/src/certified.rs",
         "crates/fss-graph-algorithms/src/oracles.rs",

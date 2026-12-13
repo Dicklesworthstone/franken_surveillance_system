@@ -963,9 +963,20 @@ impl ImmutableGraphProjection {
             .collect())
     }
 
-    /// Projects an undirected projection directly into [`UndirectedGraph`] for certified
-    /// `fss-graph-algorithms` execution (`bridges`, `flow`, `paths`, etc.).
+    fn require_static_topology(&self) -> Result<(), GraphError> {
+        if self.universe == GraphUniverse::GTime {
+            return Err(GraphError::PreconditionFailed(
+                "G_time requires temporal execution with departure windows and wait bounds".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Convert a static, simple, undirected topology for unweighted analysis.
+    /// Distinct relations on the same pair must reach the strict builder.
+    /// Merging them would turn redundant links into a spurious bridge.
     pub fn to_undirected_simple_graph(&self) -> Result<UndirectedGraph, GraphError> {
+        self.require_static_topology()?;
         if self.orientation != ProjectionOrientation::Undirected {
             return Err(GraphError::PreconditionFailed(
                 "cannot project a directed ImmutableGraphProjection into UndirectedGraph"
@@ -976,20 +987,16 @@ impl ImmutableGraphProjection {
         for node in &self.nodes {
             builder.add_node(node.node_id.clone());
         }
-        let mut seen_pairs = BTreeSet::new();
         for edge in &self.edges {
-            let pair = (edge.source_index, edge.target_index);
-            if seen_pairs.insert(pair) {
-                builder.add_edge(
-                    self.nodes[edge.source_index as usize].node_id.clone(),
-                    self.nodes[edge.target_index as usize].node_id.clone(),
-                );
-            }
+            builder.add_edge(
+                self.nodes[edge.source_index as usize].node_id.clone(),
+                self.nodes[edge.target_index as usize].node_id.clone(),
+            );
         }
         builder.build()
     }
 
-    /// Projects this authorized immutable projection into a canonical [`WeightedGraph`] with
+    /// Converts a static projection into a canonical [`WeightedGraph`] with
     /// explicit numeric `unit`, preserving orientation (`Undirected` or `Directed`) and node/edge
     /// weights. If `relation_filter` is `Some(rel)`, only edges matching `rel` are projected;
     /// otherwise all edges are projected and duplicate simple endpoints across relations fail
@@ -999,6 +1006,7 @@ impl ImmutableGraphProjection {
         unit: &str,
         relation_filter: Option<&str>,
     ) -> Result<WeightedGraph, GraphError> {
+        self.require_static_topology()?;
         let mut builder = match self.orientation {
             ProjectionOrientation::Undirected => WeightedGraphBuilder::undirected(unit),
             ProjectionOrientation::Directed => WeightedGraphBuilder::directed(unit),

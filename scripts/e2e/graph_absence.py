@@ -4,9 +4,11 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -49,17 +51,18 @@ FIELDS = {
 ROW = {"type": "object", "required": list(FIELDS), "properties": FIELDS, "additionalProperties": False}
 
 
-def inputs():
+def inputs(extra_files=(), extra_crates=()):
     for source in (ROOT / SPEC, ROOT / "docs" / SPEC):
         if hashlib.sha256(source.read_bytes()).hexdigest() != SOURCE:
             raise ValueError(f"normative source drift in {source.name}")
     files = [
+        *extra_files,
         "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "architecture/graph_algorithms.json",
         "registries/DIGEST_DOMAINS.md", "scripts/e2e/graph_absence.py", "scripts/json_instance_validate.py",
         "schemas/graph_algorithm_witness.v1.json", "schemas/evidence_anchor.v1.json",
         "crates/fss-graph-algorithms/tests/graph_absence.rs",
     ]
-    for name in ("fss-core", "fss-graph-algorithms"):
+    for name in ("fss-core", "fss-graph-algorithms", *extra_crates):
         crate = ROOT / "crates" / name
         files.append(f"crates/{name}/Cargo.toml")
         files.extend(str(path.relative_to(ROOT)) for path in (crate / "src").rglob("*.rs"))
@@ -94,28 +97,32 @@ def check(row, registry):
             raise ValueError("work exceeds admitted budget")
 
 
+def run_scenarios(target, marker):
+    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-graph-algorithms",
+           "--test", target, "--", "--test-threads=1", "--nocapture"]
+    with tempfile.TemporaryDirectory(prefix="graph-proof-") as tmp:
+        run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900,
+                             env={**os.environ, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp})
+        if any(Path(tmp).glob("graph-anchor-*")):
+            raise ValueError("journal left behind after replay")
+    if run.returncode:
+        sys.stderr.write((run.stderr + run.stdout)[-8192:])
+        raise SystemExit(run.returncode)
+    return [parse_strict_json(line.partition(marker)[2]) for line in run.stdout.splitlines() if marker in line]
+
+
 def replay():
     source = inputs()
     registry = {entry["id"]: entry for entry in
                 parse_strict_json((ROOT / "architecture/graph_algorithms.json").read_text())["algorithms"]}
-    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-graph-algorithms",
-           "--test", "graph_absence", "--", "--test-threads=1", "--nocapture"]
-    run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900)
-    if run.returncode:
-        sys.stderr.write((run.stderr + run.stdout)[-8192:])
-        raise SystemExit(run.returncode)
     validator = InstanceValidator(ROOT / "schemas")
-    records = []
-    for line in run.stdout.splitlines():
-        if "INV5 " not in line:
-            continue
-        row = parse_strict_json(line.partition("INV5 ")[2])
+    records = run_scenarios("graph_absence", "INV5 ")
+    for row in records:
         row.update(invariant="GRAPH-INV-005", sourceDigest="sha256:" + SOURCE, inputs=source, seed=0,
                    effectAuthority=False, cleanup="in_memory_fixture_dropped",
                    expires="basis_scope_coverage_or_publication_change", repair=REPAIR[row["scenario"]])
         validator.validate(ROW, row, "graph_absence.json")
         check(row, registry)
-        records.append(row)
     if [(r["universe"], r["scenario"]) for r in records] != [(g, s) for g in GRAPHS for s in REPAIR]:
         raise ValueError("incomplete, duplicated or reordered scenario matrix")
     if inputs() != source:
@@ -123,8 +130,8 @@ def replay():
     return b"".join((json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n").encode() for r in records)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def emit_or_verify(replay, description, invariant, summary):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--verify", type=Path, help="rebuild and compare all retained JSONL bytes")
     proof = parser.parse_args().verify
     if proof is None:
@@ -135,9 +142,9 @@ def main():
     with proof.open("rb") as stream:
         retained = stream.read(256 * 1024 + 1)
     if retained != replay():
-        raise SystemExit("GRAPH-INV-005 proof differs from current replay")
-    print("GRAPH-INV-005 verified 28 ordered decisions over four registered projections")
+        raise SystemExit(f"{invariant} proof differs from current replay")
+    print(f"{invariant} verified {summary}")
 
 
 if __name__ == "__main__":
-    main()
+    emit_or_verify(replay, __doc__, "GRAPH-INV-005", "28 ordered decisions over four registered projections")

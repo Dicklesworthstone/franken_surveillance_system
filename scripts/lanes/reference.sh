@@ -58,6 +58,8 @@ declare -a STEP_IDS=(
   "ref-09-container-golden-oracle"
   "ref-10-search-oracle"
   "ref-11-graph-absence"
+  "ref-12-graph-anchor"
+  "ref-13-graph-type"
 )
 
 declare -a STEP_PILLARS=(
@@ -71,6 +73,8 @@ declare -a STEP_PILLARS=(
   "event_and_model_oracle"
   "event_and_model_oracle"
   "search_oracle"
+  "graph_oracle"
+  "graph_oracle"
   "graph_oracle"
 )
 
@@ -142,6 +146,8 @@ FULL_STEP_IDS = [
     "ref-09-container-golden-oracle",
     "ref-10-search-oracle",
     "ref-11-graph-absence",
+    "ref-12-graph-anchor",
+    "ref-13-graph-type",
 ]
 STATIC_STEP_IDS = FULL_STEP_IDS[:3]
 REQUIRED_FULL_PILLARS = {
@@ -221,10 +227,17 @@ for idx, (cmd, row) in enumerate(zip(commands, step_rows), start=1):
         sys.exit(2)
 
 if observed_ids == FULL_STEP_IDS:
-    proof = run_dir / step_rows[-1]["logFile"]
-    driver = pathlib.Path(sys.argv[3]) / "scripts/e2e/graph_absence.py"
-    if subprocess.run([sys.executable, str(driver), "--verify", str(proof)]).returncode:
-        sys.exit(2)
+    drivers = {
+        "ref-11-graph-absence": "graph_absence.py",
+        "ref-12-graph-anchor": "graph_anchor.py",
+        "ref-13-graph-type": "graph_type.py",
+    }
+    for row in step_rows:
+        if row["stepId"] in drivers:
+            proof = run_dir / row["logFile"]
+            driver = pathlib.Path(sys.argv[3]) / "scripts/e2e" / drivers[row["stepId"]]
+            if subprocess.run([sys.executable, str(driver), "--verify", str(proof)]).returncode:
+                sys.exit(2)
 
 mode_label = "static-only" if observed_ids == STATIC_STEP_IDS else "full-single-threaded-oracle"
 print(f"[PASS] QL-REFERENCE-001 standalone verifier ({mode_label}): {len(step_rows)} steps, 0 secret leaks, all digests verified")
@@ -368,6 +381,8 @@ if ((ONLY_STATIC == 0)); then
   run_step "ref-10-search-oracle" "search_oracle" \
     env RUST_TEST_THREADS=1 "${CARGO_CMD[@]}" test --locked -p fss-search -- --nocapture
   run_step "ref-11-graph-absence" "graph_oracle" python3 scripts/e2e/graph_absence.py
+  run_step "ref-12-graph-anchor" "graph_oracle" python3 scripts/e2e/graph_anchor.py
+  run_step "ref-13-graph-type" "graph_oracle" python3 scripts/e2e/graph_type.py
 fi
 
 finished_ns="$(python3 -c 'import time; print(time.time_ns())')"

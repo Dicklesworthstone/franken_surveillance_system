@@ -346,6 +346,7 @@ pub trait CurrentAnchorSource: sealed::Sealed {
 #[derive(Debug, Eq, PartialEq)]
 pub struct AuthoritativeLedger<'a> {
     anchor: LedgerAnchor,
+    committed_roots: Option<(ContentDigest, ContentDigest)>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -354,6 +355,14 @@ impl<'a> AuthoritativeLedger<'a> {
     #[must_use]
     pub const fn anchor(&self) -> &LedgerAnchor {
         &self.anchor
+    }
+
+    /// Latest committed batch digest and canonical history root, in that order.
+    /// Genesis has no batch. An observation anchor alone cannot distinguish
+    /// different histories that happen to materialize the same state.
+    #[must_use]
+    pub const fn committed_roots(&self) -> Option<(ContentDigest, ContentDigest)> {
+        self.committed_roots
     }
 
     /// Constructs an authoritative ledger handle witnessing the committed head.
@@ -365,6 +374,7 @@ impl<'a> AuthoritativeLedger<'a> {
         }
         Ok(Self {
             anchor,
+            committed_roots: None,
             _marker: std::marker::PhantomData,
         })
     }
@@ -386,8 +396,15 @@ impl<'a> AuthoritativeLedger<'a> {
     #[doc(hidden)]
     pub fn __durable_ledger_only_from_committed_anchor(
         anchor: LedgerAnchor,
+        batch_digest: Option<ContentDigest>,
+        history_root: ContentDigest,
     ) -> Result<Self, ContractError> {
-        Self::from_authority(anchor)
+        if (anchor.commit_sequence == 0) != batch_digest.is_none() {
+            return Err(ContractError::StaleAnchor);
+        }
+        let mut handle = Self::from_authority(anchor)?;
+        handle.committed_roots = batch_digest.map(|batch| (batch, history_root));
+        Ok(handle)
     }
 
     /// Test helper for constructing an authoritative handle from an in-memory ledger in tests.

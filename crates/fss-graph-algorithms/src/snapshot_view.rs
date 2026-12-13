@@ -24,14 +24,19 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use fss_core::{CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest, LedgerAnchor};
+use crate::temporal::TemporalNetwork;
+use fss_core::abstraction::AuthoritativeLedger;
+use fss_core::{
+    CanonicalDecoder, CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest,
+    ContractBasis, EvidenceDeltaBatch, LedgerAnchor, ObjectId, Plane, TimestampNs,
+};
 
 use crate::bridges::{BridgeAnalysis, GraphBudget, analyse_bridges};
 use crate::graph::GraphError;
 use crate::projection::{
-    AbsenceBoundary, EdgeHandle, GraphUniverse, ImmutableGraphProjection, NodeHandle,
-    ProjectionAuthorityScope, ProjectionEdge, ProjectionError, ProjectionGeneration,
-    ProjectionNode,
+    AbsenceBoundary, EdgeHandle, GraphUniverse, ImmutableGraphProjection, MAX_PROJECTION_EDGES,
+    NodeHandle, ProjectionAuthorityScope, ProjectionEdge, ProjectionEdgeSpec, ProjectionError,
+    ProjectionGeneration, ProjectionNode, ProjectionNodeSpec, ProjectionOrientation,
 };
 
 /// Registered digest domain for [`SnapshotPublicationReceipt`] commitments (`FSS-152`).
@@ -245,9 +250,61 @@ pub struct GraphSnapshotView {
     view_generation: u64,
     scope_fingerprint: ContentDigest,
     projection: Arc<ImmutableGraphProjection>,
+    temporal: Option<Arc<PublishedSchedule>>,
+}
+
+/// The owner's live read context. The evaluation instant is independent
+/// of the network's relative integer time unit.
+#[derive(Clone, Copy)]
+pub struct TemporalRead<'a> {
+    /// Current durable head, borrowed for the entire operation.
+    pub head: &'a AuthoritativeLedger<'a>,
+    /// Exact contract under which the schedule was produced.
+    pub basis: &'a ContractBasis,
+    /// Instant at which the record must still be valid.
+    pub at: TimestampNs,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PublishedSchedule {
+    network: TemporalNetwork,
+    basis: ContentDigest,
+    batch: ContentDigest,
+    validity: CaptureInterval,
+}
+
+fn schedule_mismatch() -> SnapshotViewError {
+    SnapshotViewError::AuthorityMismatch(
+        "temporal record outside the current authorized snapshot".into(),
+    )
+}
+
+fn valid_at(validity: CaptureInterval, at: TimestampNs) -> bool {
+    validity.earliest <= at && at <= validity.latest
 }
 
 impl GraphSnapshotView {
+    pub(crate) fn schedule(
+        &self,
+        read: TemporalRead<'_>,
+    ) -> Result<&TemporalNetwork, SnapshotViewError> {
+        let schedule = self.temporal.as_ref().ok_or_else(schedule_mismatch)?;
+        if read.head.anchor() != self.anchor()
+            || read.head.committed_roots() != Some((schedule.batch, self.history_root()))
+        {
+            return Err(SnapshotViewError::ViewInvalidated {
+                reason: SnapshotInvalidationReason::LineageOrHistoryDiverged,
+            });
+        }
+        if read.basis.validate().is_err()
+            || read.basis.basis_digest() != schedule.basis
+            || !valid_at(schedule.validity, read.at)
+        {
+            return Err(schedule_mismatch());
+        }
+        Ok(&schedule.network)
+    }
+
     /// Monotonic catalog view generation assigned on publication (`>= 1`).
     #[must_use]
     pub const fn view_generation(&self) -> u64 {
@@ -586,7 +643,116 @@ impl GraphSnapshotCatalog {
         authority: &ProjectionAuthorityScope,
         cancelled: bool,
     ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
-        if cancelled {
+        self.publish_inner(projection, authority, None, &|| cancelled)
+    }
+
+    /// Publish the complete schedule committed by one cognition object in the
+    /// head batch. A generic G_time projection omits waits and departure windows,
+    /// so only this path installs a network for temporal execution.
+    pub fn publish_temporal(
+        &mut self,
+        read: TemporalRead<'_>,
+        batch: &EvidenceDeltaBatch,
+        object: &ObjectId,
+        network: TemporalNetwork,
+        authority: &ProjectionAuthorityScope,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
+        if cancelled() {
+            return Err(SnapshotViewError::Cancelled);
+        }
+        validate_authority_for_universe(authority, GraphUniverse::GTime)?;
+        let (batch_digest, history) = read.head.committed_roots().ok_or_else(schedule_mismatch)?;
+        if authority.privacy_epoch != read.head.anchor().privacy_epoch
+            || !authority.allowed_planes.contains(&Plane::Cognition)
+            || authority.redacted_node_ids.contains(object.as_str())
+            || batch.new_anchor != *read.head.anchor()
+            || batch.batch_digest != batch_digest
+            || batch.computed_digest() != batch_digest
+            || network.ids().is_empty()
+            || network.transits().len() > MAX_PROJECTION_EDGES
+        {
+            return Err(schedule_mismatch());
+        }
+        let mut records = batch
+            .deltas
+            .iter()
+            .filter(|delta| &delta.object_id == object);
+        let record = records.next().ok_or_else(schedule_mismatch)?;
+        if records.next().is_some()
+            || record.plane != Plane::Cognition
+            || record.family != "temporal_projection"
+            || !valid_at(record.validity, read.at)
+            || record.payload_digest != network.record_digest(read.basis)?
+        {
+            return Err(schedule_mismatch());
+        }
+        // Two objects in one batch may use identical schedules but expire at
+        // different times. Bind the selected revision into the graph identity.
+        let revision = record.canonical_digest("fss.graph.temporal_revision.v1");
+        // A redacted node would also leak through the whole-network commitment.
+        // Require an already projected record instead of trimming its endpoints.
+        let mut nodes = Vec::with_capacity(network.ids().len());
+        for id in network.ids() {
+            if cancelled() {
+                return Err(SnapshotViewError::Cancelled);
+            }
+            if authority.redacted_node_ids.contains(id) {
+                return Err(schedule_mismatch());
+            }
+            nodes.push(ProjectionNodeSpec {
+                node_id: id.clone(),
+                plane: Plane::Cognition,
+                payload_digest: revision,
+            });
+        }
+        let mut edges = Vec::with_capacity(network.transits().len());
+        for &(from, to, transit) in network.transits() {
+            if cancelled() {
+                return Err(SnapshotViewError::Cancelled);
+            }
+            edges.push(ProjectionEdgeSpec {
+                source_id: network.ids()[from as usize].clone(),
+                target_id: network.ids()[to as usize].clone(),
+                relation: "transit".into(),
+                weight: transit.min_travel,
+            });
+        }
+        if cancelled() {
+            return Err(SnapshotViewError::Cancelled);
+        }
+        let projection = ImmutableGraphProjection::build_for_query(
+            GraphUniverse::GTime,
+            ProjectionOrientation::Directed,
+            batch.new_anchor.clone(),
+            history,
+            authority,
+            nodes,
+            edges,
+            AbsenceBoundary::UncertifiedOrRedacted {
+                redacted_node_count: 0,
+                suppressed_edge_count: 0,
+                reason: "coverage_gap".into(),
+            },
+            false,
+        )?;
+        let schedule = PublishedSchedule {
+            network,
+            basis: read.basis.basis_digest(),
+            batch: batch_digest,
+            validity: record.validity,
+        };
+        self.publish_inner(projection, authority, Some(Arc::new(schedule)), cancelled)
+    }
+
+    fn publish_inner(
+        &mut self,
+        projection: ImmutableGraphProjection,
+        authority: &ProjectionAuthorityScope,
+        temporal: Option<Arc<PublishedSchedule>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SnapshotPublicationReceipt, SnapshotViewError> {
+        if cancelled() {
             return Err(SnapshotViewError::Cancelled);
         }
         validate_authority_for_universe(authority, projection.universe())?;
@@ -604,6 +770,9 @@ impl GraphSnapshotCatalog {
         }
         // Verify projection itself contains zero nodes violating `authority` planes or redactions!
         for h in projection.node_handles() {
+            if cancelled() {
+                return Err(SnapshotViewError::Cancelled);
+            }
             let n = projection.node(h)?;
             if !authority.allowed_planes.contains(&n.plane)
                 || authority.redacted_node_ids.contains(&n.node_id)
@@ -637,7 +806,9 @@ impl GraphSnapshotCatalog {
         };
 
         let view_generation = slot.next_generation;
-        slot.next_generation = slot.next_generation.saturating_add(1);
+        let next_generation = view_generation.checked_add(1).ok_or_else(|| {
+            SnapshotViewError::InvalidInput("snapshot generation exhausted".into())
+        })?;
         let coverage_declared_complete = projection.absence_boundary().certifies_absence();
         let anchor_sequence = projection.anchor().commit_sequence;
         let site_lineage = projection.anchor().site_lineage.clone();
@@ -647,10 +818,8 @@ impl GraphSnapshotCatalog {
             view_generation,
             scope_fingerprint,
             projection: Arc::new(projection),
+            temporal,
         };
-        slot.last_published_anchor = Some((site_lineage, anchor_sequence));
-        slot.active = Some(new_view);
-        slot.revocation_reason = None;
 
         let mut receipt = SnapshotPublicationReceipt {
             format_version: SNAPSHOT_RECEIPT_VERSION,
@@ -666,6 +835,13 @@ impl GraphSnapshotCatalog {
             receipt_digest: ContentDigest::sha256(b"unsealed-snapshot-receipt"),
         };
         receipt.receipt_digest = receipt.compute_digest()?;
+        if cancelled() {
+            return Err(SnapshotViewError::Cancelled);
+        }
+        slot.next_generation = next_generation;
+        slot.last_published_anchor = Some((site_lineage, anchor_sequence));
+        slot.active = Some(new_view);
+        slot.revocation_reason = None;
         if slot.history.len() >= MAX_RETAINED_SNAPSHOT_HISTORY {
             slot.history.pop_front();
         }

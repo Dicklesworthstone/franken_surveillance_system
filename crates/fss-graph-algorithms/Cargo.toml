@@ -18,6 +18,7 @@ fss-core = { path = "../fss-core" }
 networkx-lab = []
 
 [dev-dependencies]
+fss-ledger = { path = "../fss-ledger" }
 fss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }
 
 [[test]]

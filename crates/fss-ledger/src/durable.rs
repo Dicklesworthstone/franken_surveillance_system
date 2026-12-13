@@ -467,6 +467,8 @@ impl DurableReferenceLedger {
         }
         AuthoritativeLedger::__durable_ledger_only_from_committed_anchor(
             self.current().anchor.clone(),
+            self.batches().last().map(|batch| batch.batch_digest),
+            self.head_history_root(),
         )
     }
 
