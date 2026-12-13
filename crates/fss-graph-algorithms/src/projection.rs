@@ -361,6 +361,12 @@ pub enum AbsenceBoundary {
         /// Machine-readable reason (`privacy_redaction`, `coverage_gap`, `partial_projection`).
         reason: String,
     },
+    /// The caller cannot inspect the full domain. No assertion about the
+    /// existence, number or degree of excluded nodes is permitted.
+    ScopeLimited {
+        /// Coverage was already uncertified independently of this scope.
+        coverage_uncertain: bool,
+    },
 }
 
 impl AbsenceBoundary {
@@ -387,6 +393,10 @@ impl AbsenceBoundary {
                 enc.u64(*redacted_node_count);
                 enc.u64(*suppressed_edge_count);
                 enc.text(reason);
+            }
+            Self::ScopeLimited { coverage_uncertain } => {
+                enc.u8(3);
+                enc.bool(*coverage_uncertain);
             }
         }
     }
@@ -420,6 +430,11 @@ impl AbsenceBoundary {
                     reason: reason.to_owned(),
                 })
             }
+            3 => Ok(Self::ScopeLimited {
+                coverage_uncertain: dec
+                    .bool()
+                    .map_err(|e| ProjectionError::MalformedWire(e.to_string()))?,
+            }),
             other => Err(ProjectionError::MalformedWire(format!(
                 "unknown absence boundary tag {other}"
             ))),
@@ -702,25 +717,23 @@ impl ImmutableGraphProjection {
         }
 
         // Downgrade absence boundary whenever capability/privacy filtering omitted any node/edge!
-        let absence_boundary = if redacted_node_count > 0 || suppressed_edge_count > 0 {
-            let (prior_redacted, prior_suppressed, reason) = match requested_absence {
-                AbsenceBoundary::CertifiedComplete { .. } => (0, 0, "privacy_or_plane_redaction"),
-                AbsenceBoundary::UncertifiedOrRedacted {
-                    redacted_node_count: r,
-                    suppressed_edge_count: s,
-                    ..
-                } => (r, s, "privacy_redaction_and_coverage_gap"),
-            };
+        let absence_boundary = match requested_absence {
+            boundary if redacted_node_count == 0 && suppressed_edge_count == 0 => boundary,
+            scoped @ AbsenceBoundary::ScopeLimited { .. } => scoped,
+            AbsenceBoundary::CertifiedComplete { .. } => AbsenceBoundary::UncertifiedOrRedacted {
+                redacted_node_count,
+                suppressed_edge_count,
+                reason: "privacy_or_plane_redaction".to_owned(),
+            },
             AbsenceBoundary::UncertifiedOrRedacted {
+                redacted_node_count: prior_redacted,
+                suppressed_edge_count: prior_suppressed,
+                ..
+            } => AbsenceBoundary::UncertifiedOrRedacted {
                 redacted_node_count: prior_redacted.saturating_add(redacted_node_count),
                 suppressed_edge_count: prior_suppressed.saturating_add(suppressed_edge_count),
-                reason: reason.to_owned(),
-            }
-        } else {
-            if let AbsenceBoundary::UncertifiedOrRedacted { ref reason, .. } = requested_absence {
-                validate_label(reason, MAX_RELATION_LABEL_BYTES, "absence_reason")?;
-            }
-            requested_absence
+                reason: "privacy_redaction_and_coverage_gap".to_owned(),
+            },
         };
 
         let (offsets, adjacency) = build_csr(nodes.len(), &edges, orientation)?;
@@ -741,6 +754,62 @@ impl ImmutableGraphProjection {
         };
         projection.projection_digest = projection.compute_digest()?;
         Ok(projection)
+    }
+
+    /// Build a derived view for search or graph consumers. Unlike the owner
+    /// build, this never exports hidden counts to a narrower scope.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_for_query(
+        universe: GraphUniverse,
+        orientation: ProjectionOrientation,
+        anchor: LedgerAnchor,
+        history_root: ContentDigest,
+        authority: &ProjectionAuthorityScope,
+        raw_nodes: Vec<ProjectionNodeSpec>,
+        raw_edges: Vec<ProjectionEdgeSpec>,
+        requested_absence: AbsenceBoundary,
+        cancelled: bool,
+    ) -> Result<Self, ProjectionError> {
+        Self::build(
+            universe,
+            orientation,
+            anchor,
+            history_root,
+            authority,
+            raw_nodes,
+            raw_edges,
+            requested_absence,
+            cancelled,
+        )?
+        .for_publication(authority)
+    }
+
+    /// Keep omission counts at the owner boundary. A restricted view of an
+    /// empty hidden set must have the same bytes as one with hidden edges.
+    /// Rebind the digest before issuing any handles or publication receipts.
+    pub(crate) fn for_publication(
+        mut self,
+        scope: &ProjectionAuthorityScope,
+    ) -> Result<Self, ProjectionError> {
+        if matches!(self.absence_boundary, AbsenceBoundary::ScopeLimited { .. }) {
+            return Ok(self);
+        }
+        if !scope.redacted_node_ids.is_empty()
+            || [Plane::Authority, Plane::Cognition, Plane::Effect]
+                .iter()
+                .any(|p| !scope.allowed_planes.contains(p))
+        {
+            let coverage_uncertain = match &self.absence_boundary {
+                AbsenceBoundary::CertifiedComplete { .. } => false,
+                AbsenceBoundary::ScopeLimited { coverage_uncertain } => *coverage_uncertain,
+                AbsenceBoundary::UncertifiedOrRedacted { reason, .. } => {
+                    reason != "privacy_or_plane_redaction"
+                }
+            };
+            self.absence_boundary = AbsenceBoundary::ScopeLimited { coverage_uncertain };
+            self.projection_digest = self.compute_digest()?;
+        }
+        Ok(self)
     }
 
     /// Typed graph universe of this projection.

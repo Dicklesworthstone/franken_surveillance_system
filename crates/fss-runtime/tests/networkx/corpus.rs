@@ -519,11 +519,17 @@ pub(super) fn faults() -> Result {
         public.projection().to_weighted_graph(UNIT, None)?.digest()
     );
     assert!(matches!(
-        view.absence_boundary(),
+        case.projection(false)?.absence_boundary(),
         AbsenceBoundary::UncertifiedOrRedacted {
             redacted_node_count: 1,
             suppressed_edge_count: 2,
             ..
+        }
+    ));
+    assert!(matches!(
+        view.absence_boundary(),
+        AbsenceBoundary::ScopeLimited {
+            coverage_uncertain: true
         }
     ));
     assert!(matches!(

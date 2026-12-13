@@ -32,7 +32,7 @@ use fss_core::{
 
 use crate::certified::{Budget, CertifiedRun};
 use crate::factorized_join::{
-    FactorJoinOutput, FactorJoinProblem, PatternRelation, factorized_free_join,
+    FactorJoinOutput, FactorJoinProblem, PatternRelation, factorized_free_join_with_cancel,
 };
 use crate::projection::{
     AbsenceBoundary, GraphUniverse, ImmutableGraphProjection, ProjectionOrientation,
@@ -472,7 +472,15 @@ impl FactorizedQueryPlanner {
         query: &GraphRelationalQuery,
         cancelled: bool,
     ) -> Result<FactorizedQueryPlan, PlannerError> {
-        if cancelled {
+        Self::plan_with_cancel(projection, query, &|| cancelled)
+    }
+
+    fn plan_with_cancel(
+        projection: &ImmutableGraphProjection,
+        query: &GraphRelationalQuery,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<FactorizedQueryPlan, PlannerError> {
+        if is_cancelled() {
             return Err(PlannerError::Cancelled);
         }
         validate_query(query)?;
@@ -481,6 +489,9 @@ impl FactorizedQueryPlanner {
             .node_handles()
             .into_iter()
             .map(|h| {
+                if is_cancelled() {
+                    return Err(PlannerError::Cancelled);
+                }
                 projection
                     .node(h)
                     .map(|n| n.node_id.clone())
@@ -503,6 +514,9 @@ impl FactorizedQueryPlanner {
         for pred in &query.predicates {
             let mut pairs = Vec::new();
             for handle in projection.edge_handles() {
+                if is_cancelled() {
+                    return Err(PlannerError::Cancelled);
+                }
                 let edge = projection
                     .edge(handle)
                     .map_err(|e| PlannerError::Execution(e.to_string()))?;
@@ -652,12 +666,24 @@ impl FactorizedQueryPlanner {
         budget: Budget,
         cancelled: bool,
     ) -> Result<ExecutedFactorizedQuery, PlannerError> {
-        let plan = Self::plan(projection, query, cancelled)?;
-        if cancelled {
+        Self::execute_with_cancel(projection, query, budget, &|| cancelled)
+    }
+
+    pub(crate) fn execute_with_cancel(
+        projection: &ImmutableGraphProjection,
+        query: &GraphRelationalQuery,
+        budget: Budget,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<ExecutedFactorizedQuery, PlannerError> {
+        let plan = Self::plan_with_cancel(projection, query, is_cancelled)?;
+        let certified_run = factorized_free_join_with_cancel(&plan.problem, budget, is_cancelled)
+            .map_err(|e| match e {
+            crate::GraphError::Cancelled => PlannerError::Cancelled,
+            other => PlannerError::Execution(other.to_string()),
+        })?;
+        if is_cancelled() {
             return Err(PlannerError::Cancelled);
         }
-        let certified_run = factorized_free_join(&plan.problem, budget)
-            .map_err(|e| PlannerError::Execution(e.to_string()))?;
 
         // Project materialized tuples from `plan.elimination_order` back to `query.variables` order.
         let elim_pos: BTreeMap<&str, usize> = plan

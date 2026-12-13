@@ -397,7 +397,7 @@ impl TimeExpandedTransitGraph {
             })
             .collect();
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::GTime,
             ProjectionOrientation::Directed,
             anchor,

@@ -445,7 +445,7 @@ impl ArchiveObjectGraph {
             })
             .collect();
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::GObject,
             ProjectionOrientation::Directed,
             anchor,

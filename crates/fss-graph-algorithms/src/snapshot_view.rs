@@ -608,12 +608,13 @@ impl GraphSnapshotCatalog {
             if !authority.allowed_planes.contains(&n.plane)
                 || authority.redacted_node_ids.contains(&n.node_id)
             {
-                return Err(SnapshotViewError::AuthorityMismatch(format!(
-                    "projection contains node '{}' disallowed by active authority scope",
-                    n.node_id
-                )));
+                return Err(SnapshotViewError::AuthorityMismatch(
+                    "projection contains an entity outside the active scope".to_owned(),
+                ));
             }
         }
+        let projection = projection.for_publication(authority)?;
+        let p_gen = projection.generation();
         let scope_fingerprint = authority_scope_fingerprint(authority)?;
 
         let universe = projection.universe();
@@ -764,6 +765,8 @@ impl GraphSnapshotCatalog {
         };
         if active.view_generation == view.view_generation
             && active.generation() == view.generation()
+            && active.scope_fingerprint == view.scope_fingerprint
+            && active.shares_backing_projection(view)
         {
             return SnapshotFreshness::Current;
         }

@@ -294,11 +294,22 @@ pub fn factorized_free_join(
     problem: &FactorJoinProblem,
     budget: Budget,
 ) -> Result<CertifiedRun<FactorJoinOutput>, GraphError> {
+    factorized_free_join_with_cancel(problem, budget, &|| false)
+}
+
+/// Poll the request owner during indexing and iterator work without
+/// changing the certified charge schedule or the successful result.
+pub fn factorized_free_join_with_cancel(
+    problem: &FactorJoinProblem,
+    budget: Budget,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<CertifiedRun<FactorJoinOutput>, GraphError> {
+    let mut meter = Meter::new_cancellable(&IDENTITY, budget, is_cancelled);
+    meter.checkpoint()?;
     let v_count = problem.domain.len();
     let r_count = problem.relations.len();
     let m_count: usize = problem.relations.iter().map(|r| r.pairs.len()).sum();
     let input_digest = query_digest(query_encoder(&IDENTITY, problem.digest()));
-    let mut meter = Meter::new(&IDENTITY, budget);
     let bound_rows = bound(v_count as u64, m_count as u64, r_count as u64);
 
     if v_count == 0 || problem.variables.is_empty() || r_count == 0 {
@@ -317,6 +328,7 @@ pub fn factorized_free_join(
 
     let mut val_to_idx: BTreeMap<&str, u32> = BTreeMap::new();
     for (idx, val) in problem.domain.iter().enumerate() {
+        meter.checkpoint()?;
         if val_to_idx.insert(val.as_str(), idx as u32).is_some() {
             return Err(GraphError::DuplicateNode(val.clone()));
         }

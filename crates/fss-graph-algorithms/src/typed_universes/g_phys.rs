@@ -525,7 +525,7 @@ impl PhysicalTopologyGraph {
             })
             .collect();
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::GPhys,
             ProjectionOrientation::Directed,
             anchor,

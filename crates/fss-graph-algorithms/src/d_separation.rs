@@ -881,7 +881,7 @@ impl CausalDag {
                 maximum: MAX_CAUSAL_EDGES,
             });
         }
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             universe,
             ProjectionOrientation::Directed,
             anchor,
@@ -1550,8 +1550,7 @@ impl CausalDag {
         for pair in sorted.windows(2) {
             if pair[0] == pair[1] {
                 return Err(DSeparationError::InvalidInput(format!(
-                    "duplicate node '{}' in query set {label}",
-                    pair[0]
+                    "duplicate node in query set {label}"
                 )));
             }
         }
@@ -1560,7 +1559,7 @@ impl CausalDag {
             validate_label(id, MAX_D_SEP_LABEL_BYTES, label)?;
             let idx = self.node_index(id).ok_or_else(|| {
                 DSeparationError::InvalidInput(format!(
-                    "unknown or redacted node '{id}' in query set {label}"
+                    "unknown or redacted node in query set {label}"
                 ))
             })?;
             indices.push(idx);

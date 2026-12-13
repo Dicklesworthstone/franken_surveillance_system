@@ -474,7 +474,7 @@ impl SensorDependencyGraph {
             })
             .collect();
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::GSensor,
             ProjectionOrientation::Directed,
             anchor,

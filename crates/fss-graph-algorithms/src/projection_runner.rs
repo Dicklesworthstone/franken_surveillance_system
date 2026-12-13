@@ -5,7 +5,7 @@
 //! Every execution enforces BEFORE expanding graph state into any algorithm:
 //! 1. Cooperative cancellation (`Cancelled` with [`SnapshotGuidance::RetryWhenReady`]);
 //! 2. Active capability, privacy-epoch, and authority-generation equality via
-//!    [`GraphSnapshotCatalog::acquire_view`] (`ReauthorizeSnapshot` on drift/revocation);
+//!    [`GraphSnapshotCatalog::require_current`] before inspecting freshness;
 //! 3. Exact snapshot freshness via [`GraphSnapshotCatalog::check_freshness`] (`StaleSnapshot` with
 //!    [`SnapshotGuidance::ReacquireCurrentSnapshot`] whenever the anchor, authority, privacy
 //!    epoch, or projection changed);
@@ -28,6 +28,9 @@ use crate::dynconn::{
     DynamicConnectivityLane, DynamicConnectivityOutput, EdgeUpdate,
     dynamic_connectivity_reference_with_cancel, dynamic_connectivity_with_cancel,
 };
+use crate::factorized_planner::{
+    ExecutedFactorizedQuery, FactorizedQueryPlanner, GraphRelationalQuery, PlannerError,
+};
 use crate::flow::{CutMode, FlowOutput, max_flow_min_cut_with_cancel};
 use crate::gomory_hu::{GomoryHuOutput, gomory_hu_tree};
 use crate::graph::GraphError;
@@ -41,8 +44,8 @@ use crate::projection::{
 use crate::scc::{SccOutput, strongly_connected_components};
 use crate::set_cover::{CoverAnalysis, CoverBudget, CoverError, CoverMethod, SetCoverProblem};
 use crate::snapshot_view::{
-    GraphSnapshotCatalog, GraphSnapshotView, SnapshotFreshness, SnapshotGuidance,
-    SnapshotInvalidationReason, SnapshotViewError,
+    GraphSnapshotCatalog, GraphSnapshotView, SnapshotGuidance, SnapshotInvalidationReason,
+    SnapshotViewError,
 };
 use crate::steiner::{SteinerTreeOutput, steiner_tree_approximation};
 use crate::submodular::{SubmodularAnalysis, SubmodularProblem};
@@ -62,6 +65,8 @@ pub enum AuthorizedRunError {
     Algorithm(GraphError),
     /// Underlying set-cover or submodular active-perception algorithm failed closed.
     Cover(CoverError),
+    /// The authorized graph-relational search could not complete.
+    Planner(PlannerError),
 }
 
 impl AuthorizedRunError {
@@ -73,6 +78,7 @@ impl AuthorizedRunError {
                 "ERR-GRAPH-AUTHORIZED-CANCELLED-001"
             }
             Self::Snapshot(err) => err.code(),
+            Self::Planner(err) => err.code(),
             Self::StaleSnapshot(_) => "ERR-GRAPH-AUTHORIZED-STALE-SNAPSHOT-001",
             Self::Algorithm(_) => "ERR-GRAPH-AUTHORIZED-ALGORITHM-001",
             Self::Cover(_) => "ERR-GRAPH-AUTHORIZED-COVER-001",
@@ -87,6 +93,8 @@ impl AuthorizedRunError {
                 SnapshotGuidance::RetryWhenReady
             }
             Self::Snapshot(err) => err.guidance(),
+            Self::Planner(PlannerError::Cancelled) => SnapshotGuidance::RetryWhenReady,
+            Self::Planner(_) => SnapshotGuidance::RepairSnapshotInput,
             Self::StaleSnapshot(_) => SnapshotGuidance::ReacquireCurrentSnapshot,
             Self::Algorithm(_) | Self::Cover(_) => SnapshotGuidance::RepairSnapshotInput,
         }
@@ -98,6 +106,7 @@ impl fmt::Display for AuthorizedRunError {
         match self {
             Self::Cancelled => write!(f, "authorized graph execution cancelled cooperatively"),
             Self::Snapshot(err) => write!(f, "snapshot authorization failed: {err}"),
+            Self::Planner(err) => write!(f, "graph search failed: {err}"),
             Self::StaleSnapshot(reason) => write!(f, "stale snapshot view: {reason:?}"),
             Self::Algorithm(err) => write!(f, "certified algorithm failed: {err}"),
             Self::Cover(err) => write!(f, "cover/submodular algorithm failed: {err}"),
@@ -180,6 +189,18 @@ impl<T> AuthorizedRunReceipt<T> {
 /// uncertified or redacted view can NEVER be laundered into [`AbsenceBoundary::CertifiedComplete`].
 fn combine_absence_boundaries(a: &AbsenceBoundary, b: &AbsenceBoundary) -> AbsenceBoundary {
     match (a, b) {
+        (AbsenceBoundary::ScopeLimited { .. }, _) | (_, AbsenceBoundary::ScopeLimited { .. }) => {
+            AbsenceBoundary::ScopeLimited {
+                coverage_uncertain: [a, b].iter().any(|boundary| {
+                    matches!(
+                        boundary,
+                        AbsenceBoundary::ScopeLimited {
+                            coverage_uncertain: true
+                        } | AbsenceBoundary::UncertifiedOrRedacted { .. }
+                    )
+                }),
+            }
+        }
         (AbsenceBoundary::CertifiedComplete { .. }, AbsenceBoundary::CertifiedComplete { .. }) => {
             a.clone()
         }
@@ -219,17 +240,17 @@ pub fn authorize_snapshot_execution(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    match catalog.check_freshness(view) {
-        SnapshotFreshness::Current => {}
-        SnapshotFreshness::Invalidated { reason, .. } => {
+    // Check authority before returning catalog information. A withdrawn
+    // reader must not learn what replaced or revoked its last view.
+    match catalog.require_current(view, authority) {
+        Ok(()) => {}
+        Err(SnapshotViewError::ViewInvalidated { reason })
+            if view.generation().privacy_epoch == authority.privacy_epoch
+                && view.generation().authority_generation == authority.authority_generation =>
+        {
             return Err(AuthorizedRunError::StaleSnapshot(reason));
         }
-    }
-    let active = catalog.acquire_view(view.universe(), authority, false)?;
-    if active.generation() != view.generation() {
-        return Err(AuthorizedRunError::StaleSnapshot(
-            SnapshotInvalidationReason::ProjectionReplaced,
-        ));
+        Err(error) => return Err(error.into()),
     }
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
@@ -237,31 +258,73 @@ pub fn authorize_snapshot_execution(
     Ok(())
 }
 
-fn reject_redacted_id(
+/// Graph-relational search over one currently authorized snapshot. Validate
+/// the grant before looking at any predicates, cardinalities or neighbors.
+pub fn run_factorized_query_on_snapshot(
+    view: &GraphSnapshotView,
+    catalog: &GraphSnapshotCatalog,
+    authority: &ProjectionAuthorityScope,
+    query: &GraphRelationalQuery,
+    budget: Budget,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<AuthorizedRunReceipt<ExecutedFactorizedQuery>, AuthorizedRunError> {
+    authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
+    if !matches!(
+        view.universe(),
+        GraphUniverse::GEvidence | GraphUniverse::GTime | GraphUniverse::GAssoc
+    ) {
+        return Err(AuthorizedRunError::Algorithm(
+            GraphError::PreconditionFailed(
+                "factorized search requires an evidence or spatiotemporal track projection"
+                    .to_owned(),
+            ),
+        ));
+    }
+    let result =
+        FactorizedQueryPlanner::execute_with_cancel(view.projection(), query, budget, is_cancelled)
+            .map_err(|error| match error {
+                PlannerError::Cancelled => AuthorizedRunError::Cancelled,
+                other => AuthorizedRunError::Planner(other),
+            })?;
+    if is_cancelled() {
+        return Err(AuthorizedRunError::Cancelled);
+    }
+    Ok(AuthorizedRunReceipt::wrap(view, result))
+}
+
+fn require_visible_id(
+    view: &GraphSnapshotView,
     id: &str,
     authority: &ProjectionAuthorityScope,
 ) -> Result<(), AuthorizedRunError> {
-    if authority.redacted_node_ids.contains(id) {
+    // A denied plane will not necessarily have a per-node redaction entry.
+    // On a restricted view, side inputs must come from the visible domain.
+    if authority.redacted_node_ids.contains(id)
+        || (matches!(
+            view.absence_boundary(),
+            AbsenceBoundary::ScopeLimited { .. }
+        ) && view.projection().handle_for_node_id(id).is_none())
+    {
         return Err(AuthorizedRunError::Snapshot(
-            SnapshotViewError::AuthorityMismatch(format!(
-                "redacted entity '{id}' blocked before graph expansion"
-            )),
+            SnapshotViewError::AuthorityMismatch(
+                "entity outside the authorized graph scope".to_owned(),
+            ),
         ));
     }
     Ok(())
 }
 
 fn reject_redacted_set_cover(
+    view: &GraphSnapshotView,
     problem: &SetCoverProblem,
     authority: &ProjectionAuthorityScope,
 ) -> Result<(), AuthorizedRunError> {
     for element in problem.elements() {
-        reject_redacted_id(element, authority)?;
+        require_visible_id(view, element, authority)?;
     }
     for set in problem.sets() {
-        if !problem.excluded().contains(set.id()) {
-            reject_redacted_id(set.id(), authority)?;
-        }
+        // Excluded sets still affect the certified problem digest and work.
+        require_visible_id(view, set.id(), authority)?;
     }
     Ok(())
 }
@@ -286,15 +349,15 @@ pub fn run_dynamic_connectivity_on_snapshot(
         for update in batch {
             match update {
                 EdgeUpdate::Insert(a, b) | EdgeUpdate::Delete(a, b) => {
-                    reject_redacted_id(a, authority)?;
-                    reject_redacted_id(b, authority)?;
+                    require_visible_id(view, a, authority)?;
+                    require_visible_id(view, b, authority)?;
                 }
             }
         }
     }
     for &(_, a, b) in queries {
-        reject_redacted_id(a, authority)?;
-        reject_redacted_id(b, authority)?;
+        require_visible_id(view, a, authority)?;
+        require_visible_id(view, b, authority)?;
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = match lane {
@@ -325,7 +388,7 @@ pub fn run_bridges_on_snapshot(
 ) -> Result<AuthorizedRunReceipt<BridgeAnalysis>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     if let Some(root_id) = root {
-        reject_redacted_id(root_id, authority)?;
+        require_visible_id(view, root_id, authority)?;
     }
     let simple = view.projection().to_undirected_simple_graph()?;
     let analysis = analyse_bridges(&simple, root, budget)?;
@@ -349,7 +412,7 @@ pub fn run_dominators_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<DominanceOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_id(root, authority)?;
+    require_visible_id(view, root, authority)?;
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = dominators(&graph, root, direction, budget)?;
     if is_cancelled() {
@@ -372,9 +435,9 @@ pub fn run_shortest_paths_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<ShortestPathOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_id(source, authority)?;
+    require_visible_id(view, source, authority)?;
     if let Some(target_id) = target {
-        reject_redacted_id(target_id, authority)?;
+        require_visible_id(view, target_id, authority)?;
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = shortest_paths(&graph, source, target, budget)?;
@@ -398,7 +461,7 @@ pub fn run_multi_source_distances_on_snapshot(
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<MultiSourceOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     for source in sources {
-        reject_redacted_id(source, authority)?;
+        require_visible_id(view, source, authority)?;
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = multi_source_distances(&graph, sources, budget)?;
@@ -425,8 +488,8 @@ pub fn run_k_shortest_paths_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<KspOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_id(source, authority)?;
-    reject_redacted_id(target, authority)?;
+    require_visible_id(view, source, authority)?;
+    require_visible_id(view, target, authority)?;
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = k_shortest_paths(
         &graph,
@@ -465,9 +528,9 @@ pub fn run_temporal_reachability_on_snapshot(
             )),
         ));
     }
-    reject_redacted_id(source, authority)?;
+    require_visible_id(view, source, authority)?;
     for id in network.ids() {
-        reject_redacted_id(id, authority)?;
+        require_visible_id(view, id, authority)?;
     }
     let run = temporal_reachability(network, source, start, max_intervals, budget)?;
     if is_cancelled() {
@@ -492,9 +555,8 @@ pub fn run_min_cost_flow_on_snapshots(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<MinCostFlowOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(costs_view, catalog, authority, is_cancelled)?;
-    if costs_view.generation() != capacities_view.generation() {
-        authorize_snapshot_execution(capacities_view, catalog, authority, is_cancelled)?;
-    }
+    // Identical projection bytes may have been revoked and published again.
+    authorize_snapshot_execution(capacities_view, catalog, authority, is_cancelled)?;
     // GRAPH-INV-001 / GRAPH-INV-002: both views must share one pinned anchor and one typed universe.
     if costs_view.anchor() != capacities_view.anchor() {
         return Err(AuthorizedRunError::Algorithm(
@@ -513,8 +575,8 @@ pub fn run_min_cost_flow_on_snapshots(
             )),
         ));
     }
-    reject_redacted_id(source, authority)?;
-    reject_redacted_id(sink, authority)?;
+    require_visible_id(costs_view, source, authority)?;
+    require_visible_id(costs_view, sink, authority)?;
     let costs = costs_view.projection().to_weighted_graph(cost_unit, None)?;
     let capacities = capacities_view
         .projection()
@@ -560,7 +622,7 @@ pub fn run_optimal_assignment_on_snapshot(
         ));
     }
     for id in problem.left().iter().chain(problem.right().iter()) {
-        reject_redacted_id(id, authority)?;
+        require_visible_id(view, id, authority)?;
     }
     let run = optimal_assignment_with_cancel(problem, policy, budget, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
@@ -589,7 +651,7 @@ pub fn run_k_best_assignments_on_snapshot(
         ));
     }
     for id in problem.left().iter().chain(problem.right().iter()) {
-        reject_redacted_id(id, authority)?;
+        require_visible_id(view, id, authority)?;
     }
     let run = k_best_assignments_with_cancel(problem, policy, k, budget, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
@@ -610,8 +672,8 @@ pub fn run_max_flow_min_cut_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<FlowOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_id(source, authority)?;
-    reject_redacted_id(sink, authority)?;
+    require_visible_id(view, source, authority)?;
+    require_visible_id(view, sink, authority)?;
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = max_flow_min_cut_with_cancel(&graph, source, sink, mode, budget, is_cancelled)?;
     Ok(AuthorizedRunReceipt::wrap(view, run))
@@ -688,7 +750,7 @@ pub fn run_set_cover_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<CoverAnalysis>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_set_cover(problem, authority)?;
+    reject_redacted_set_cover(view, problem, authority)?;
     let analysis = problem.solve_cancellable(method, budget, &|| is_cancelled())?;
     Ok(AuthorizedRunReceipt::wrap(view, analysis))
 }
@@ -703,7 +765,7 @@ pub fn run_submodular_on_snapshot(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<AuthorizedRunReceipt<SubmodularAnalysis>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    reject_redacted_set_cover(problem.support(), authority)?;
+    reject_redacted_set_cover(view, problem.support(), authority)?;
     let analysis = problem.solve_cancellable(budget, &|| is_cancelled())?;
     Ok(AuthorizedRunReceipt::wrap(view, analysis))
 }
@@ -722,7 +784,7 @@ pub fn run_steiner_on_snapshot(
 ) -> Result<AuthorizedRunReceipt<CertifiedRun<SteinerTreeOutput>>, AuthorizedRunError> {
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
     for terminal in terminals {
-        reject_redacted_id(terminal, authority)?;
+        require_visible_id(view, terminal, authority)?;
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = steiner_tree_approximation(&graph, terminals, budget)?;
@@ -753,11 +815,11 @@ pub fn run_interdiction_on_snapshot(
         .chain(query.observers.keys())
         .chain(query.costs.keys())
     {
-        reject_redacted_id(id, authority)?;
+        require_visible_id(view, id, authority)?;
     }
     for sensors in query.observers.values() {
         for sensor in sensors {
-            reject_redacted_id(sensor, authority)?;
+            require_visible_id(view, sensor, authority)?;
         }
     }
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;

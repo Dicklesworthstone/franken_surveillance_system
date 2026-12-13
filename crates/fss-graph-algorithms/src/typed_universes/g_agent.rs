@@ -500,7 +500,7 @@ impl AgentControlGraph {
             })
             .collect();
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::GAgent,
             ProjectionOrientation::Directed,
             anchor,

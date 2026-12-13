@@ -690,7 +690,7 @@ impl VisibilityHypergraph {
             }
         }
 
-        let projection = ImmutableGraphProjection::build(
+        let projection = ImmutableGraphProjection::build_for_query(
             GraphUniverse::HVis,
             ProjectionOrientation::Directed,
             anchor,

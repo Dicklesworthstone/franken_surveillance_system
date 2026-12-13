@@ -202,6 +202,39 @@ Centrality, community, link prediction, and learned graph signals remain advisor
 attention or suggest a probe, but cannot turn an `estimated` proposition into `known`, certify
 absence, or authorize an effect.
 
+### Request-owned graph search (FSS-167)
+
+Build the caller's projection with `ImmutableGraphProjection::build_for_query`.
+The lower-level `build` retains owner audit counts. Keep those records in
+custody. The snapshot catalog applies the visibility boundary again before
+publication. Acquire a current view and use `run_factorized_query_on_snapshot`
+for evidence or spatiotemporal pattern searches. The planner's direct
+projection methods are for owner-side reference and replay. They cannot
+check whether a catalog has since withdrawn a grant.
+
+Restricted readers get `ScopeLimited` even when no entity matched the
+restriction. This prevents an empty hidden set from becoming an absence
+oracle. The independent coverage uncertainty flag survives projection and
+restart. Hidden counts are withheld. Side inputs outside the visible
+domain are refused before solving. Reacquire a view after republication,
+even if its content digest is unchanged. Reauthorize after scope drift.
+Retries after cancellation start from the same pinned inputs.
+
+The canonical absence field retains tags 1 and 2 unchanged. Tag 3 carries
+one canonical boolean for independent coverage uncertainty. Older readers
+reject this tag. Upgrade readers before exchanging restricted projections
+or receipts and rebuild derived views from the authorized anchor. Never
+downgrade tag 3 to a complete view or a numeric zero.
+
+Run `scripts/e2e/fss_167_capability_expansion.sh` to compare a reference
+join with authorized search, vary hidden topology, withdraw grants and
+cancel at every observed checkpoint. Visible membership checks use binary
+search per supplied identity. Sealing an owner projection for a narrower
+view recomputes its digest over the visible graph. The join retains its
+registered work and output counters. This proof covers graph-relational
+search only. The separate FrankenSearch import remains subject to its own
+admission and retrieval tests.
+
 ## 10. Adversarial graph corpus
 
 Qualification includes:

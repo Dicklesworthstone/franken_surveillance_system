@@ -15,8 +15,7 @@ if [[ "${1:-}" == "--list" ]]; then
     exit 0
 fi
 
-e2e_init "fss_162_factorized_query_planner"
-for s in "${SCENARIOS[@]}"; do
-    e2e_cargo_test "${s}" -p fss-graph-algorithms --test fss_162_factorized_query_planner_contract -- "${s}" --exact --nocapture
-done
-e2e_finish
+_E2E_SCRIPT_PATH="scripts/e2e/fss_162_factorized_query_planner.sh"
+e2e_init "fss_162_factorized_query_planner" "fss-x4a.23.12" "$@"
+e2e_cargo_test "fss-graph-algorithms" "fss_162_factorized_query_planner_contract"
+e2e_summary
