@@ -43,6 +43,30 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<Option<SnapshotSourceObservation>, DaemonError> {
+        let pack_budget = PackReadBudget::new(MAX_SNAPSHOT_PACK_READ_BYTES);
+        let mut history_budget = ReceiptProofBudget::default();
+        self.verify_snapshot_source_with_budget(
+            frame,
+            adapter,
+            &pack_budget,
+            &mut history_budget,
+            cx,
+            tree,
+        )
+    }
+
+    /// Uses the caller's cumulative pack and history allowances. Observer admission shares
+    /// its pack allowance with privacy proof reads and never refills it per source candidate.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_snapshot_source_with_budget(
+        &self,
+        frame: &CameraFrame,
+        adapter: CameraAdapterKind,
+        pack_budget: &PackReadBudget,
+        history_budget: &mut ReceiptProofBudget,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<Option<SnapshotSourceObservation>, DaemonError> {
         check_authority(cx, tree)?;
         if frame.stream_generation == 0
             || frame.sequence == 0
@@ -61,6 +85,12 @@ impl StorageEngine {
                 component: "retention_gate",
             })?;
         check_authority(cx, tree)?;
+        if !_retention.is_verified()
+            || !_retention.is_available(frame.source_digest)
+            || self.pack_store.object_tombstone(&frame.source_digest)?.is_some()
+        {
+            return Err(invalid("snapshot source is denied by deletion authority"));
+        }
         let snapshot = self.projection.try_snapshot_latest()?;
         let anchor = snapshot.anchor();
         let (candidates, truncated) = snapshot.recent_footage_candidates(
@@ -69,8 +99,6 @@ impl StorageEngine {
             frame.host_receive_ns,
             MAX_SNAPSHOT_IMPORTS,
         )?;
-        let pack_budget = PackReadBudget::new(MAX_SNAPSHOT_PACK_READ_BYTES);
-        let mut history_budget = ReceiptProofBudget::default();
         for projected in candidates {
             check_authority(cx, tree)?;
             if projected.sensor_id != frame.sensor_id
@@ -84,15 +112,35 @@ impl StorageEngine {
             {
                 continue;
             }
-            let publication = self
+            let publication = match self
                 .combiner
-                .verified_batch_at(projected.committed_sequence, history_budget)?
-                .ok_or_else(|| invalid("snapshot import lacks canonical publication"))?;
+                .verified_batch_at(projected.committed_sequence, *history_budget)
+            {
+                Ok(Some(publication)) => publication,
+                Ok(None) => {
+                    *history_budget = ReceiptProofBudget {
+                        max_epochs: 0,
+                        max_records: 0,
+                        max_bytes: 0,
+                    };
+                    return Err(invalid("snapshot import lacks canonical publication"));
+                }
+                Err(error) => {
+                    // An error may follow partial scanning. Do not refill that unreported
+                    // work when another observer candidate uses the same tick allowance.
+                    *history_budget = ReceiptProofBudget {
+                        max_epochs: 0,
+                        max_records: 0,
+                        max_bytes: 0,
+                    };
+                    return Err(error.into());
+                }
+            };
             if publication.anchor != anchor {
                 return Err(invalid("snapshot canonical and query anchors differ"));
             }
             let usage = publication.proof.usage;
-            history_budget = ReceiptProofBudget {
+            *history_budget = ReceiptProofBudget {
                 max_epochs: history_budget
                     .max_epochs
                     .checked_sub(usage.epochs_scanned)
@@ -121,6 +169,13 @@ impl StorageEngine {
                 {
                     continue;
                 }
+                if !_retention.is_available(projected.import_id)
+                    || !_retention.is_available(delta.payload_digest)
+                    || self.pack_store.object_tombstone(&projected.import_id)?.is_some()
+                    || self.pack_store.object_tombstone(&delta.payload_digest)?.is_some()
+                {
+                    return Err(invalid("snapshot source closure is denied by deletion authority"));
+                }
                 let observed = self.pack_store.inspect_live_root(root_id, |root| {
                     if root.generation != delta.new_generation {
                         return Err(invalid(
@@ -132,7 +187,7 @@ impl StorageEngine {
                         delta.payload_digest,
                         &projected,
                         frame,
-                        &pack_budget,
+                        pack_budget,
                         cx,
                         tree,
                     )?;

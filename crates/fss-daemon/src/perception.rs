@@ -40,11 +40,14 @@ use fss_reference::ingest::model_pool::{
     StreamRegistration, TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
 };
 use fss_reference::ingest::privacy_mask::MaskBinding;
+use fss_reference::observer_cognition::local_fmpk::{LOCAL_FMPK_DRIVER_ID, LocalFmpkObserver};
 use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 
 use crate::calibration::{DetectorCalibrationProfile, calibrated_epoch_bytes};
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
+use crate::observer_manifest::ObserverSiteConfig;
+use crate::observer_supervisor::LiveObserverBackendConfig;
 use crate::sensor::CameraFrame;
 
 #[path = "perception/tracking.rs"]
@@ -59,6 +62,9 @@ mod privacy;
 pub(crate) use evidence::{DecisionAccumulator, MAX_PERCEPTION_EVIDENCE_BYTES, PreparedPerceptionEvidence};
 pub use fss_reference::ingest::model_pool::MotionSamplingPolicy;
 pub use privacy::PerceptionPrivacyReceipt;
+pub(crate) use privacy::{
+    MAX_OBSERVER_HANDOFF_BYTES, MAX_OBSERVER_HANDOFF_FRAMES, PrivacyMaskedFrame,
+};
 
 /// Continuous-v1 runs this many decoded frames after foreground motion ceases.
 const CONTINUOUS_MOTION_HOLD_FRAMES: u32 = 2;
@@ -212,7 +218,7 @@ pub struct PerceptionEngine {
     calibration_manifest: SiteManifest,
     calibration_active: bool,
     config: PerceptionConfig,
-    pool: ResidentModelPool,
+    pool: Arc<ResidentModelPool>,
     model_key: ResidentModelKey,
     rgb_detector_active: bool,
     model_engine: ModelPoolEngine,
@@ -243,7 +249,7 @@ impl PerceptionEngine {
             });
         }
         let scalar_cx = ScalarExecCx::new();
-        let pool = ResidentModelPool::default_bounded();
+        let pool = Arc::new(ResidentModelPool::default_bounded());
         let (model_key, rgb_detector_active) =
             resolve_resident_model(&pool, manifest, &config, &scalar_cx)?;
         if let Some(calibration) = &manifest.detector_calibration {
@@ -271,6 +277,42 @@ impl PerceptionEngine {
             epoch_id: 0,
             next_track_id: 1,
         })
+    }
+
+    /// Registers only explicitly pinned, verified local observers using the resident
+    /// detector already loaded for perception. No package is reloaded and unsuitable
+    /// packages remain unavailable to observer admission without stopping recording.
+    #[must_use]
+    pub(crate) fn configure_local_observers(
+        &self,
+        mut backend: LiveObserverBackendConfig,
+        config: Option<&ObserverSiteConfig>,
+    ) -> LiveObserverBackendConfig {
+        let Some(config) = config else {
+            return backend;
+        };
+        let Ok(model) = self.pool.inspect(&self.model_key) else {
+            return backend;
+        };
+        let pinned_digest = model.key().package_digest.to_string();
+        for provider in &config.providers {
+            if provider.revoked
+                || provider.driver_id != LOCAL_FMPK_DRIVER_ID
+                || provider.tier
+                    != fss_core::semantic_observer::ObserverExecutionTier::LocalPureRustFmpk
+                || provider.model != pinned_digest
+            {
+                continue;
+            }
+            if let Ok(observer) = LocalFmpkObserver::from_verified_resident(
+                Arc::clone(&self.pool),
+                Arc::clone(&model),
+                &provider.provider_id,
+            ) {
+                backend = backend.with_local_fmpk_observer(&provider.provider_id, observer);
+            }
+        }
+        backend
     }
 
     /// Returns `true` when an offline verified RGB detector `.fmpk` (e.g. YOLOX-Nano) is active.
@@ -395,7 +437,7 @@ impl PerceptionEngine {
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         // Epoch identity distinguishes a new inference over retained evidence. The
         // source sequence and random-access flag must still describe the real frame.
-        self.process_frames_inner(frames, true)
+        self.process_frames_inner(frames, true, None)
     }
 
     /// Runs one multi-camera perception epoch: Stage-1 OSD-masked motion watch -> `FairShareScheduler`
@@ -404,13 +446,29 @@ impl PerceptionEngine {
         &mut self,
         frames: &[Arc<CameraFrame>],
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
-        self.process_frames_inner(frames, false)
+        self.process_frames_inner(frames, false, None)
+    }
+
+    /// Moves selected inputs from the successful privacy/inference pass into a bounded
+    /// zeroizing handoff. The public perception/probe paths allocate no observer buffers.
+    pub(crate) fn process_frames_with_observer_handoff(
+        &mut self,
+        frames: &[Arc<CameraFrame>],
+        selected: &BTreeSet<(SensorId, u64)>,
+    ) -> Result<(Option<PerceptionTickOutcome>, Vec<PrivacyMaskedFrame>), DaemonError> {
+        let mut handoff = Vec::new();
+        let outcome = self.process_frames_inner(frames, false, Some((selected, &mut handoff)))?;
+        Ok((outcome, handoff))
     }
 
     fn process_frames_inner(
         &mut self,
         frames: &[Arc<CameraFrame>],
         force_stage2_probe: bool,
+        observer_handoff: Option<(
+            &BTreeSet<(SensorId, u64)>,
+            &mut Vec<PrivacyMaskedFrame>,
+        )>,
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         if frames.is_empty() {
             return Ok(None);
@@ -584,6 +642,9 @@ impl PerceptionEngine {
                     self.calibration_active,
                 ))
             });
+        if let Some((selected, handoff)) = observer_handoff {
+            *handoff = privacy::take_observer_handoff(inputs, &privacy_receipts, selected);
+        }
         Ok(Some(PerceptionTickOutcome {
             sampling_receipt,
             detector_calibration,

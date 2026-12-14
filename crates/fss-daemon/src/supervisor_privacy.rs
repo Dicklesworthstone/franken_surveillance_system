@@ -70,10 +70,18 @@ impl DaemonSupervisor {
                     }
                 }
             }
-            let outcome = if forced_probe {
-                self.perception.probe_frames(frames)?
+            let observer_candidates = if forced_probe {
+                Default::default()
             } else {
-                self.perception.process_frames(frames)?
+                self.observer_frame_candidates(frames, &bindings)
+            };
+            let (outcome, observer_handoff) = if forced_probe {
+                (self.perception.probe_frames(frames)?, Vec::new())
+            } else if observer_candidates.is_empty() {
+                (self.perception.process_frames(frames)?, Vec::new())
+            } else {
+                let selected = observer_candidates.keys().cloned().collect();
+                self.perception.process_frames_with_observer_handoff(frames, &selected)?
             };
             let Some(outcome) = outcome else {
                 return Ok(None);
@@ -199,12 +207,18 @@ impl DaemonSupervisor {
                     }
                 }
             }
+            if !forced_probe {
+                self.submit_admitted_observer_frames(
+                    frames, &outcome, &bindings, observer_candidates, observer_handoff,
+                );
+            }
             Ok(Some(outcome))
         })();
         self.finish_perception_attempt(result)
     }
 
     fn notify_observer_privacy_refusal(&mut self, sensors: &[SensorId]) {
+        self.observer_inputs.clear_sensors(sensors);
         self.observer_manager
             .on_privacy_refusal(sensors, self.last_now_ns);
     }

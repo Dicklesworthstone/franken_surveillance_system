@@ -32,6 +32,7 @@ pub mod storage;
 mod storage_types;
 pub mod supervisor;
 mod supervisor_notifications;
+mod supervisor_observer_input;
 mod supervisor_tick;
 mod supervisor_types;
 pub mod telemetry;

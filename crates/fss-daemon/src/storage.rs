@@ -16,6 +16,7 @@ pub(crate) mod notification_cancellation;
 pub(crate) mod notification_candidates;
 pub(crate) mod notification_reconciliation;
 mod observer_events;
+mod observer_source;
 pub(crate) mod privacy;
 pub(crate) mod reference_deletions;
 mod retention;

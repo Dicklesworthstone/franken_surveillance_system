@@ -4,9 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use fss_core::{CanonicalEncoder, ContentDigest, ContractError, SensorId, StreamId};
 use fss_reference::ingest::live_corroborate::LiveObservation;
-use fss_reference::ingest::model_pool::{FramePixelInput, ModelDetectionSummary, ModelPoolError};
+use fss_reference::ingest::model_pool::{
+    FramePixelInput, ModelDetectionSummary, ModelPoolError, StreamFrameInput,
+};
 use fss_reference::ingest::privacy_mask::{
     MaskBinding, PrivacyMaskError, lineage_bytes, lineage_digest,
 };
@@ -23,6 +27,71 @@ pub const PRIVACY_PERCEPTION_DOMAIN: &str = "fss.daemon.privacy_perception.v1";
 // Native polling admits at most 128 frames from each of 64 registered cameras. Bound
 // proof metadata as well as pixels before allocating or performing privacy work.
 const MAX_PRIVACY_FRAMES_PER_EPOCH: usize = 8_192;
+
+/// A tick cannot retain more than this many extra masked derivatives for observers.
+pub(crate) const MAX_OBSERVER_HANDOFF_FRAMES: usize = 16;
+/// Includes retained inputs and temporary luma-to-RGB expansion at the observer gate.
+pub(crate) const MAX_OBSERVER_HANDOFF_BYTES: usize = 16 * 1024 * 1024;
+
+/// Exact model input and proof moved out of one completed perception epoch.
+/// It is never a raw source reader, and every failure/drop scrubs the pixel bytes.
+pub(crate) struct PrivacyMaskedFrame {
+    pub(crate) receipt: PerceptionPrivacyReceipt,
+    pub(crate) pixels: Zeroizing<Vec<u8>>,
+}
+
+pub(super) fn take_observer_handoff(
+    inputs: Vec<StreamFrameInput>,
+    receipts: &[PerceptionPrivacyReceipt],
+    selected: &BTreeSet<(SensorId, u64)>,
+) -> Vec<PrivacyMaskedFrame> {
+    let mut handoff = Vec::new();
+    let mut rgb_bytes = 0_usize;
+    for input in inputs {
+        if handoff.len() >= MAX_OBSERVER_HANDOFF_FRAMES
+            || !selected.contains(&(input.sensor_id.clone(), input.frame_sequence))
+        {
+            continue;
+        }
+        let Some(receipt) = receipts.iter().find(|receipt| {
+            receipt.sensor_id == input.sensor_id
+                && receipt.frame_sequence == input.frame_sequence
+                && receipt.source_digest == input.source_digest
+                && receipt.dimensions == input.dimensions
+        }) else {
+            // NoPolicy has no proof and can never supply observer pixels.
+            continue;
+        };
+        let Some(expanded_bytes) = (input.dimensions[0] as usize)
+            .checked_mul(input.dimensions[1] as usize)
+            .and_then(|pixels| pixels.checked_mul(3))
+        else {
+            continue;
+        };
+        let input_bytes = if input.pixels.channels() == 1 {
+            input.pixels.as_bytes().len()
+        } else {
+            0
+        };
+        let Some(next_bytes) = expanded_bytes.checked_add(input_bytes)
+            .and_then(|bytes| rgb_bytes.checked_add(bytes))
+        else {
+            continue;
+        };
+        if next_bytes > MAX_OBSERVER_HANDOFF_BYTES {
+            continue;
+        }
+        let pixels = match input.pixels {
+            FramePixelInput::Luma { pixels } | FramePixelInput::Rgb { pixels } => pixels,
+        };
+        handoff.push(PrivacyMaskedFrame {
+            receipt: receipt.clone(),
+            pixels: Zeroizing::new(pixels),
+        });
+        rgb_bytes = next_bytes;
+    }
+    handoff
+}
 
 /// A privacy derivative consumed by the cascade, never a replacement source capsule.
 /// Its canonical bytes are sufficient to reconstruct its digest without source pixels.

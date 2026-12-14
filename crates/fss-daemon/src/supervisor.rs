@@ -94,6 +94,7 @@ pub struct DaemonSupervisor {
     pub(crate) first_model_witness: Option<crate::supervisor_types::StandingModelWitness>,
     pub(crate) observer_manager: ObserverSessionManager,
     pub(crate) observer_retention: ObserverRetentionState,
+    pub(crate) observer_inputs: crate::supervisor_observer_input::ObserverInputQueue,
     pub(crate) perception: PerceptionEngine,
     pub(crate) coverage_topology: LiveCoverageTopologyTracker,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
@@ -162,7 +163,10 @@ impl DaemonSupervisor {
             root_dir.clone(),
             config.manifest.semantic_observer.clone(),
             now_ns,
-            LiveObserverBackendConfig::for_clock(now_ns),
+            perception.configure_local_observers(
+                LiveObserverBackendConfig::for_clock(now_ns),
+                config.manifest.semantic_observer.as_ref(),
+            ),
         )?;
         stage_observer_provider_leases_from_vault(
             &mut observer_manager,
@@ -361,6 +365,7 @@ impl DaemonSupervisor {
             first_model_witness: None,
             observer_manager,
             observer_retention,
+            observer_inputs: Default::default(),
             perception,
             coverage_topology,
             perception_privacy_refusal: None,
@@ -492,6 +497,7 @@ impl DaemonSupervisor {
             .saturating_add(fanout_frames_committed);
         let (tick_corroborated, tick_shared_held, decisions) =
             self.run_perception_step(&perception_batch)?;
+        self.retry_pending_observer_frames();
         let _ = self.observer_manager.try_step_nonblocking(now_ns);
         let _ = self.retain_observer_events(now_ns);
         let _ = self.flush_observer_retention();
@@ -648,6 +654,8 @@ impl DaemonSupervisor {
         // Close control admission before draining. Storage authority stays live until every
         // already admitted source frame has been handed off and its GOP flush attempted.
         self.request_shutdown();
+        // The terminal observer continuity gap accounts for canceled pending input.
+        self.observer_inputs.clear();
         let drain_start = Instant::now();
         let now = TimestampNs(self.last_now_ns.saturating_add(1_000));
 
