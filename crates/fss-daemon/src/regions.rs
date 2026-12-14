@@ -13,7 +13,7 @@
 //! via `request -> drain -> finalize`, producing a verified root [`QuiescenceProof`] with
 //! `active_tasks == 0` and zero leaked obligations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{
     BudgetVector, ContentDigest, MAX_SENSOR_REGIONS, ObligationId, OperationId, QuiescenceProof,
@@ -22,7 +22,9 @@ use fss_core::{
 };
 use fss_reference::retained_source::native::native_sensor_component;
 use fss_runtime::authority::AuthorityCx;
+use fss_runtime::grant::GrantSet;
 use fss_runtime::obligation::{ObligationTerminal, new_obligation, tree_report};
+use fss_vault::scope::canonicalize_observer_endpoint_scope;
 
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
@@ -236,7 +238,7 @@ impl DaemonRegionTree {
             &ctx,
         )?;
         let observer_budget = make_budget(1_u64 << 40, 50_000, 1_u64 << 32, 10_000)?;
-        let observer_cx = scope_child(
+        let mut observer_cx = scope_child(
             &mut perception_event_cx,
             &mut tree,
             "region:perception:observer",
@@ -246,6 +248,13 @@ impl DaemonRegionTree {
             observer_budget,
             &ctx,
         )?;
+        // Startup fixes the exact sensors, models and endpoints this owner may use.
+        // A reload can revoke access, but cannot widen this startup ceiling.
+        observer_cx
+            .narrow_grants(observer_admission_grants(manifest, now)?)
+            .map_err(|_| DaemonError::InvalidConfig {
+                detail: "observer admission grants must narrow perception authority".to_owned(),
+            })?;
         let (observer_task_id, observer_obligation_id) = if manifest
             .semantic_observer
             .as_ref()
@@ -535,6 +544,13 @@ impl DaemonRegionTree {
     #[must_use]
     pub fn observer_region_id(&self) -> &RegionId {
         self.observer_cx.region()
+    }
+
+    /// Exact startup sensor/model scopes for admitted observer derivatives.
+    /// The caller must also check cancellation against [`Self::region_tree`].
+    #[must_use]
+    pub const fn observer_cx(&self) -> &AuthorityCx {
+        &self.observer_cx
     }
 
     /// Returns the active region ID for `sensor_id`, if currently active.
@@ -857,6 +873,65 @@ fn perception_capabilities() -> Vec<String> {
     ])
 }
 
+fn observer_admission_grants(
+    manifest: &SiteManifest,
+    now: TimestampNs,
+) -> Result<GrantSet, DaemonError> {
+    use fss_core::semantic_observer::ObserverExecutionTier;
+
+    use crate::observer_manifest::ObserverOperatingMode;
+
+    let Some(config) = &manifest.semantic_observer else {
+        return Ok(GrantSet::empty());
+    };
+    let mut sensors = BTreeSet::new();
+    let mut models = BTreeSet::new();
+    for contract in &config.watch_contracts {
+        if contract.revoked
+            || !contract
+                .rights_lease_expires_at_ns
+                .is_some_and(|expiry| now.0 >= 0 && now.0 < i128::from(expiry))
+            || !manifest
+                .cameras
+                .iter()
+                .any(|camera| camera.sensor_id.as_str() == contract.sensor_id)
+        {
+            continue;
+        }
+        for provider_id in &contract.provider_chain {
+            let Some(provider) = config.provider(provider_id) else {
+                continue;
+            };
+            if provider.revoked {
+                continue;
+            }
+            let scope = match provider.tier {
+                ObserverExecutionTier::LocalPureRustFmpk => provider.model.clone(),
+                ObserverExecutionTier::OwnerHostedLanSidecar
+                    if contract.mode != ObserverOperatingMode::LocalOnly =>
+                {
+                    canonicalize_observer_endpoint_scope(&provider.endpoint).map_err(|_| {
+                        DaemonError::InvalidConfig {
+                            detail: "observer provider endpoint has no canonical resource scope".to_owned(),
+                        }
+                    })?
+                }
+                // Cloud needs a separately admitted dated price contract. A
+                // LocalOnly watch never receives any network endpoint grant.
+                _ => continue,
+            };
+            models.insert(scope);
+            sensors.insert(contract.sensor_id.clone());
+        }
+    }
+    if sensors.is_empty() || models.is_empty() {
+        return Ok(GrantSet::empty());
+    }
+    Ok(GrantSet::empty()
+        .with_scope(RuntimeGrant::ReadMedia, sensors)
+        .with_scope(RuntimeGrant::ModelInfer, models))
+}
+
 fn sensor_capabilities() -> Vec<String> {
     grants(&[
         RuntimeGrant::AdapterAuth,
@@ -887,6 +962,110 @@ fn sanitize_id_part(raw: &str) -> String {
     }
     let digest = ContentDigest::sha256(raw.as_bytes()).to_text();
     format!("exact:{}", &digest["sha256:".len()..])
+}
+
+#[cfg(test)]
+mod observer_authority_tests {
+    use super::*;
+    use crate::observer_manifest::ObserverOperatingMode;
+
+    fn manifest() -> Result<SiteManifest, DaemonError> {
+        SiteManifest::parse_json(
+            r#"{
+                "schema":"fss.site_manifest.v1","site_id":"site-observer-scope",
+                "deployment_root":"/tmp/fss-observer-scope",
+                "cameras":[{"sensor_id":"sensor:a","adapter":"synthetic",
+                    "endpoint":"synthetic://a","zone_id":"yard","dimensions":[32,32],
+                    "failure_domains":["power:a"]}],
+                "semantic_observers":[{"provider_id":"lan",
+                    "driver_id":"lan.systemone.v1",
+                    "endpoint":"https://127.0.0.1:9443/v1/eval",
+                    "model":"owner-model-2026","tier":"owner_hosted_lan_sidecar"}],
+                "watch_contracts":[{"contract_id":"wc:a","sensor_id":"sensor:a",
+                    "provider_chain":["lan"],"mode":"continuous_always_on",
+                    "rights_lease_expires_at_ns":1000}]
+            }"#,
+        )
+    }
+
+    #[test]
+    fn observer_authority_is_exactly_sensor_and_endpoint_scoped_and_cancellable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manifest = manifest()?;
+        let mut regions = DaemonRegionTree::initialize(
+            &manifest, "principal:observer-scope", TimestampNs(100),
+        )?;
+        let cx = regions.observer_cx();
+        cx.require_grant_for(RuntimeGrant::ReadMedia, "sensor:a")?;
+        cx.require_grant_for(RuntimeGrant::ModelInfer, "https://127.0.0.1:9443/v1/eval")?;
+        assert!(cx.require_grant_for(RuntimeGrant::ReadMedia, "sensor:b").is_err());
+        assert!(cx.require_grant_for(RuntimeGrant::ModelInfer, "https://127.0.0.1:9443/v1/other").is_err());
+        for grant in [RuntimeGrant::MediaDecode, RuntimeGrant::AdapterNet,
+            RuntimeGrant::AdapterAuth, RuntimeGrant::AlertCommit] {
+            assert!(cx.require_grant(grant).is_err());
+        }
+        assert!(!cx.is_cancel_requested(regions.region_tree())?);
+        regions.request_shutdown(TimestampNs(101))?;
+        assert!(regions.observer_cx().is_cancel_requested(regions.region_tree())?);
+        let proof = regions.drain_and_finalize(TimestampNs(102))?;
+        assert_eq!(proof.active_tasks, 0);
+        assert_eq!(proof.leaked_obligations, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn local_only_observer_authority_names_the_model_without_network_endpoints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut manifest = manifest()?;
+        let model = ContentDigest::sha256(b"pinned-resident-observer-model").to_text();
+        let config = manifest.semantic_observer.as_mut().ok_or("observer config missing")?;
+        config.watch_contracts[0].mode = ObserverOperatingMode::LocalOnly;
+        config.providers[0].tier =
+            fss_core::semantic_observer::ObserverExecutionTier::LocalPureRustFmpk;
+        config.providers[0].driver_id = "local.fmpk.v1".to_owned();
+        config.providers[0].endpoint = "local://fmpk".to_owned();
+        config.providers[0].model = model.clone();
+        let mut regions = DaemonRegionTree::initialize(
+            &manifest, "principal:observer-scope", TimestampNs(100),
+        )?;
+        regions.observer_cx().require_grant_for(RuntimeGrant::ReadMedia, "sensor:a")?;
+        regions.observer_cx().require_grant_for(RuntimeGrant::ModelInfer, &model)?;
+        assert!(regions.observer_cx().require_grant_for(
+            RuntimeGrant::ModelInfer, "https://127.0.0.1:9443/v1/eval",
+        ).is_err());
+        assert!(regions.observer_cx().require_grant_for(
+            RuntimeGrant::ModelInfer, &ContentDigest::sha256(b"other-model").to_text(),
+        ).is_err());
+        regions.request_shutdown(TimestampNs(101))?;
+        regions.drain_and_finalize(TimestampNs(102))?;
+        Ok(())
+    }
+
+    #[test]
+    fn absent_local_only_expired_and_revoked_observers_hold_no_media_or_model_grants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for case in 0..5 {
+            let mut manifest = manifest()?;
+            if case == 0 {
+                manifest.semantic_observer = None;
+            } else if let Some(config) = &mut manifest.semantic_observer {
+                match case {
+                    1 => config.watch_contracts[0].mode = ObserverOperatingMode::LocalOnly,
+                    2 => config.watch_contracts[0].rights_lease_expires_at_ns = Some(100),
+                    3 => config.watch_contracts[0].rights_lease_expires_at_ns = None,
+                    4 => config.providers[0].revoked = true,
+                    _ => return Err("unknown authority test case".into()),
+                }
+            }
+            let mut regions = DaemonRegionTree::initialize(
+                &manifest, "principal:observer-scope", TimestampNs(100),
+            )?;
+            assert!(regions.observer_cx().grants().is_empty(), "case {case}");
+            regions.request_shutdown(TimestampNs(101))?;
+            regions.drain_and_finalize(TimestampNs(102))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,6 @@ use fss_ledger::ReceiptProofBudget;
 use fss_pack::{PACK_KIND_METADATA, PACK_RECORD_OVERHEAD_LEN, PackReadBudget};
 use fss_projection_store::{
     CombinerError, CommitProposal, HistoryChainMode, OwnedPackObject, ProjectionAnchor,
-    ProjectionStore,
 };
 use fss_reference::observer_cognition::retained::{OBSERVER_EVENT_FAMILY, RetainedObserverEvent};
 use fss_runtime::authority::AuthorityCx;

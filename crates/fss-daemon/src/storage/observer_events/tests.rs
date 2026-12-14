@@ -13,7 +13,7 @@ use fss_core::{
     RootAuthoritySpec, RuntimeGrant, SensorId, TimestampNs,
 };
 use fss_pack::{PACK_KIND_RAW_PAYLOAD, PACK_RECORD_HEADER_LEN};
-use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
+use fss_projection_store::{CoverageStatus, ProjectionStore, SensorLivenessStatus};
 use fss_reference::ReplayCx;
 use fss_reference::agent_report_catalog::{
     ObserverCatalogCurrentness, ObserverCatalogGap, ReportCatalogFamily, ReportCatalogFilter,
