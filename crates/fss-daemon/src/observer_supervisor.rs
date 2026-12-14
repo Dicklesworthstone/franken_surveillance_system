@@ -88,6 +88,12 @@ use crate::observer_manifest::{
 };
 use crate::sensor::BackoffSchedule;
 
+#[path = "observer_producer.rs"]
+mod producer;
+pub use producer::{ObserverProducerDisposition, ObserverProducerStatus};
+pub(crate) use producer::ProductionObserverTicket;
+use producer::ObserverProducerState;
+
 /// Bounded command queue capacity between [`ObserverSessionManager`] callers and the worker core.
 pub const DEFAULT_CMD_CHANNEL_BOUND: usize = 32;
 /// Bounded outbound event queue capacity drained non-blockingly per supervisor tick.
@@ -577,8 +583,10 @@ impl PreRollSlotKey {
 }
 
 /// Unencoded masked downscaled RGB frame retained inside [`PreRollFrameRing`] until burst wake.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct PreRollRawSlot {
+    // Present only for the production masked-perception handoff.
+    production_ticket: Option<ProductionObserverTicket>,
     /// Mask, geometry, generation, and exact source frame identity.
     pub key: PreRollSlotKey,
     /// Host-monotonic source custody timestamp in nanoseconds (the legacy field name is kept).
@@ -665,9 +673,22 @@ impl PreRollFrameRing {
     /// Returns `false` (zeroizing `slot`) when `slot.pts_ns` duplicates the newest retained
     /// frame timestamp, `max_frames == 0`, or `slot` alone exceeds `max_bytes`.
     pub fn push(&mut self, slot: PreRollRawSlot) -> bool {
+        // Keep one ticketed idle frame: the second camera reservation remains available
+        // for a fresh sample or motion wake. Half the site budget stays available for wakes.
+        if let Some(ticket) = &slot.production_ticket {
+            if !ticket.may_retain_preroll() { ticket.note_shed(); return false; }
+            while let Some(index) = self.slots.iter().position(|old| old.production_ticket.is_some()) {
+                if let Some(mut old) = self.slots.remove(index) {
+                    self.current_bytes = self.current_bytes.saturating_sub(old.masked_downscaled_rgb.len());
+                    if let Some(ticket) = &old.production_ticket { ticket.note_shed(); }
+                    old.masked_downscaled_rgb.zeroize();
+                }
+            }
+        }
         match self.push_checked(slot) {
             Ok(()) => true,
             Err(PreRollPushReject::DuplicatePts(mut rejected) | PreRollPushReject::OverCapacity(mut rejected)) => {
+                if let Some(ticket) = &rejected.production_ticket { ticket.note_shed(); }
                 rejected.masked_downscaled_rgb.zeroize();
                 false
             }
@@ -1456,7 +1477,9 @@ impl ObserverLazyEncoder for LiveObserverLazyEncoder {
             .registry
             .get(sensor_id)
             .ok_or_else(|| ERR_OBSERVER_MASK_REQUIRED_001.to_owned())?;
-        if binding.mask_binding.digest() != slot.key.mask_binding_digest
+        if slot.production_ticket.as_ref().is_some_and(|ticket|
+            !ticket.is_current_now() || !ticket.redaction_matches(&binding))
+            || binding.mask_binding.digest() != slot.key.mask_binding_digest
             || binding.policy.egress_extra_mask_digest() != slot.key.egress_extra_mask_digest
             || binding.policy.osd_ignore_digest() != slot.key.osd_ignore_digest
         {
@@ -2229,11 +2252,12 @@ impl ObserverBackendSession for StatelessObserverSessionAdapter {
             question_epoch: 1,
             beat_seq: self.next_beat_seq,
         };
-        let cancel_probe = || mask_barrier.load_epoch() != expected_epoch;
+        let cancel_probe = || mask_barrier.load_epoch() != expected_epoch
+            || slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current_now());
         let beat_res = self.driver.evaluate(&req, &cancel_probe);
         payload.zeroize_payload();
         let mut beat_receipt = beat_res.map_err(map_transport_error)?;
-        if mask_barrier.load_epoch() != expected_epoch {
+        if cancel_probe() {
             return Err(ObserverBackendError::StaleMaskEpoch);
         }
         // This adapter submitted exactly one source to a stateless driver. Verify that
@@ -3016,6 +3040,8 @@ pub struct ObserverFrameAdmission {
     pub estimated_cost_micro_usd: u64,
     /// Effective bounded request deadline.
     pub deadline_ms: u32,
+    /// Credential expiry sampled from the same current admission snapshot, when required.
+    pub credential_expires_at_ns: Option<i128>,
 }
 
 /// Secret-free lifecycle and beat events pushed over a bounded channel to `DaemonSupervisor`.
@@ -3094,6 +3120,7 @@ pub enum ObserverSupervisorEvent {
 
 enum ObserverCommand {
     Frame(ObserverFrameInput),
+    ProductionFrame(ObserverFrameInput, ProductionObserverTicket),
     Adjudication(ObserverAdjudicationRequest),
     Shutdown,
 }
@@ -3342,7 +3369,7 @@ fn effective_provider_chain(
     }).cloned().collect()
 }
 
-fn has_observer_work(config: &ObserverSiteConfig) -> bool {
+pub(crate) fn has_observer_work(config: &ObserverSiteConfig) -> bool {
     config.has_any_remote_camera()
         || config.watch_contracts.iter().any(|contract| {
             !contract.revoked && contract.provider_chain.iter().any(|id| {
@@ -3683,11 +3710,18 @@ impl ObserverWorkerCore {
         let mut work = 0_usize;
         work = work.saturating_add(self.drain_priority_updates(now_ns));
         work = work.saturating_add(self.run_housekeeping(now_ns));
+        work = work.saturating_add(self.discard_stale_production_slots(
+            now_ns.max(self.shared.current_clock_ns()),
+        ));
 
         for _ in 0..MAX_COMMANDS_PER_STEP {
             match self.cmd_rx.try_recv() {
                 Ok(ObserverCommand::Frame(input)) => {
-                    self.handle_frame_input(input, now_ns);
+                    self.handle_frame_input(input, None, now_ns);
+                    work = work.saturating_add(1);
+                }
+                Ok(ObserverCommand::ProductionFrame(input, ticket)) => {
+                    self.handle_frame_input(input, Some(ticket), now_ns.max(self.shared.current_clock_ns()));
                     work = work.saturating_add(1);
                 }
                 Ok(ObserverCommand::Adjudication(req)) => {
@@ -4265,7 +4299,43 @@ impl ObserverWorkerCore {
         work
     }
 
-    fn handle_frame_input(&mut self, mut input: ObserverFrameInput, now_ns: i128) {
+    fn discard_stale_production_slots(&mut self, now_ns: i128) -> usize {
+        let mut events = Vec::new();
+        let mut discarded = 0_usize;
+        for camera in self.cameras.values_mut() {
+            let before = camera.pre_roll.slots.len();
+            camera.pre_roll.slots.retain(|slot| {
+                let expired = slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current(now_ns));
+                if expired {
+                    if let Some(ticket) = &slot.production_ticket { ticket.note_expired(); ticket.note_shed(); }
+                }
+                !expired
+            });
+            let dropped = before.saturating_sub(camera.pre_roll.slots.len());
+            if dropped == 0 { continue; }
+            discarded = discarded.saturating_add(dropped);
+            camera.pre_roll.current_bytes = camera.pre_roll.slots.iter().map(|slot| slot.masked_downscaled_rgb.len()).sum();
+            camera.pre_roll.last_pts_ns = camera.pre_roll.slots.back().map(|slot| slot.pts_ns);
+            if camera.pre_roll.slots.is_empty() { camera.pre_roll.active_invariants = None; }
+            camera.last_error_id = Some("observer_source_no_longer_current".to_owned());
+            events.push(ObserverSupervisorEvent::FrameRefused {
+                sensor_id: camera.contract.sensor_id.clone(),
+                error_id: "observer_source_no_longer_current",
+                memory_epoch: camera.memory_epoch,
+                mask_epoch: camera.barrier.load_epoch(),
+            });
+        }
+        for event in events { self.emit_event(event); }
+        discarded
+    }
+
+    fn handle_frame_input(&mut self, mut input: ObserverFrameInput,
+        production_ticket: Option<ProductionObserverTicket>, now_ns: i128) {
+        if production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current(now_ns)) {
+            if let Some(ticket) = &production_ticket { ticket.note_expired(); }
+            input.masked_downscaled_rgb.zeroize();
+            return;
+        }
         let sensor_id = input.sensor_id.as_str().to_owned();
         if self.config.is_none() || !self.cameras.contains_key(&sensor_id) {
             input.masked_downscaled_rgb.zeroize();
@@ -4363,6 +4433,7 @@ impl ObserverWorkerCore {
         cam.current_stream_generation = Some(input.key.stream_generation);
 
         let slot = PreRollRawSlot {
+            production_ticket,
             key: input.key,
             pts_ns: input.pts_ns,
             mask_epoch: input.mask_epoch,
@@ -4549,6 +4620,24 @@ impl ObserverWorkerCore {
         };
         let mut work = 0_usize;
         loop {
+            let now_ns = now_ns.max(self.shared.current_clock_ns());
+            let boundary = self.cameras.get(sensor_id).and_then(|cam| {
+                if rights_lease_expired(&cam.contract, now_ns) {
+                    Some(ObserverResetReason::FootageRightsExpired)
+                } else if !schedule_permits(&cam.contract, now_ns) {
+                    Some(ObserverResetReason::SessionClosed)
+                } else { None }
+            });
+            if let Some(reason) = boundary {
+                let has_live_state = self.cameras.get(sensor_id).is_some_and(|camera|
+                    camera.session.is_some() || !camera.pre_roll.is_empty()
+                        || !camera.pending_flush.is_empty());
+                if has_live_state {
+                    self.apply_reset_for_sensor(sensor_id, reason, None);
+                    return work.saturating_add(1);
+                }
+                return work;
+            }
             let inspect = {
                 let Some(cam) = self.cameras.get_mut(sensor_id) else {
                     return work;
@@ -4563,6 +4652,15 @@ impl ObserverWorkerCore {
                 let Some(front) = cam.pending_flush.front() else {
                     return work;
                 };
+                if front.slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current(now_ns)) {
+                    if let Some(mut expired) = cam.pending_flush.pop_front() {
+                        if let Some(ticket) = &expired.slot.production_ticket { ticket.note_expired(); }
+                        expired.zeroize_pixels();
+                    }
+                    cam.last_error_id = Some("observer_source_deadline_expired".to_owned());
+                    work = work.saturating_add(1);
+                    continue;
+                }
                 if front.slot.mask_epoch != cam.barrier.load_epoch() {
                     if let Some(mut stale) = cam.pending_flush.pop_front() {
                         stale.zeroize_pixels();
@@ -4608,6 +4706,17 @@ impl ObserverWorkerCore {
             else {
                 return work;
             };
+            if self.cameras.get(sensor_id).and_then(|camera| camera.pending_flush.front())
+                .and_then(|item| item.slot.production_ticket.as_ref())
+                .is_some_and(|ticket| !ticket.permits_provider(&provider, self.shared.current_clock_ns().max(now_ns)))
+            {
+                if let Some(camera) = self.cameras.get_mut(sensor_id) {
+                    if let Some(mut denied) = camera.pending_flush.pop_front() { denied.zeroize_pixels(); }
+                    camera.last_error_id = Some("observer_source_provider_changed".to_owned());
+                }
+                work = work.saturating_add(1);
+                continue;
+            }
             let is_local = provider.tier == ObserverExecutionTier::LocalPureRustFmpk;
             let estimated_cost = match self.factory.frame_cost_bound(&provider) {
                 Ok(bound) => {
@@ -4767,6 +4876,12 @@ impl ObserverWorkerCore {
                 return work;
             };
             let expected_epoch = item.slot.mask_epoch;
+            if item.slot.production_ticket.as_ref().is_some_and(|ticket|
+                !ticket.permits_provider(&provider, self.shared.current_clock_ns().max(now_ns))) {
+                if let Some(ticket) = &item.slot.production_ticket { ticket.note_expired(); }
+                item.zeroize_pixels();
+                return work.saturating_add(1);
+            }
 
             if needs_open
                 && !self.ensure_session_open(
@@ -4789,7 +4904,8 @@ impl ObserverWorkerCore {
                     return work;
                 }
             };
-            if expected_epoch != barrier.load_epoch() {
+            if expected_epoch != barrier.load_epoch()
+                || item.slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current_now()) {
                 item.zeroize_pixels();
                 if let Some(cam) = self.cameras.get_mut(sensor_id) {
                     cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
@@ -4819,7 +4935,8 @@ impl ObserverWorkerCore {
                 work = work.saturating_add(1);
                 continue;
             }
-            if expected_epoch != barrier.load_epoch() {
+            if expected_epoch != barrier.load_epoch()
+                || item.slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current_now()) {
                 payload.zeroize_payload();
                 item.zeroize_pixels();
                 if let Some(cam) = self.cameras.get_mut(sensor_id) {
@@ -4845,7 +4962,8 @@ impl ObserverWorkerCore {
             {
                 Some(session) => {
                     let _io_guard = io_flag.as_ref().map(IoInFlightGuard::enter);
-                    if barrier.load_epoch() != expected_epoch {
+                    if barrier.load_epoch() != expected_epoch
+                        || item.slot.production_ticket.as_ref().is_some_and(|ticket| !ticket.is_current_now()) {
                         payload.zeroize_payload();
                         Err(ObserverBackendError::StaleMaskEpoch)
                     } else {
@@ -5765,6 +5883,8 @@ impl ObserverResetHandle {
 
 /// Non-blocking daemon-facing facade owning optional Asupersync-scoped observer execution.
 pub struct ObserverSessionManager {
+    producer: ObserverProducerState,
+    source_cancel: Option<Arc<AtomicBool>>,
     deployment_root: PathBuf,
     current_config: Option<ObserverSiteConfig>,
     last_mask_bindings: BTreeMap<String, ContentDigest>,
@@ -5789,6 +5909,8 @@ impl ObserverSessionManager {
             live_redaction_registry: None,
             live_backend_config: None,
             last_frame_refusal: BTreeMap::new(),
+            producer: ObserverProducerState::default(),
+            source_cancel: None,
             cmd_tx: None,
             event_rx: None,
             shared: Arc::new(SharedControlState::new(None, 0)),
@@ -5831,6 +5953,8 @@ impl ObserverSessionManager {
             live_redaction_registry: None,
             live_backend_config: None,
             last_frame_refusal: BTreeMap::new(),
+            producer: ObserverProducerState::default(),
+            source_cancel: None,
             cmd_tx: Some(cmd_tx),
             event_rx: Some(event_rx),
             shared,
@@ -6126,18 +6250,21 @@ impl ObserverSessionManager {
                 .map_err(|_| "observer_backend_unavailable")?
                 .ok_or("observer_backend_unavailable")?,
         };
-        if provider.tier == ObserverExecutionTier::ExternalCloudApi || provider.secret_ref.is_some() {
+        let credential_expires_at_ns = if provider.tier == ObserverExecutionTier::ExternalCloudApi
+            || provider.secret_ref.is_some() {
             let expires = camera.and_then(|camera| camera.lease_expires_at_ns);
             if expires.is_none_or(|expiry| now_ns >= expiry) {
                 return Err(ERR_OBSERVER_LEASE_EXPIRED_001);
             }
-        }
+            expires
+        } else { None };
         Ok(ObserverFrameAdmission {
             mask_epoch: control.barrier.load_epoch(),
             watch_contract: watch.clone(),
             provider_id: provider.provider_id.clone(),
             estimated_cost_micro_usd,
             deadline_ms: provider.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS),
+            credential_expires_at_ns,
         })
     }
 
@@ -8256,7 +8383,7 @@ mod tests {
 
         // Direct 5-invariant + gap invalidation and dedup check.
         let mut ring = PreRollFrameRing::new(4, 128, 10 * NS_PER_SEC);
-        assert!(ring.push(PreRollRawSlot {
+        assert!(ring.push(PreRollRawSlot { production_ticket: None,
             key: sample_key(m1, extra, osd, 1),
             pts_ns: NS_PER_SEC,
             mask_epoch: 1,
@@ -8264,7 +8391,7 @@ mod tests {
             opt_out_requested: true,
             estimated_cost_micro_usd: 0,
         }));
-        assert!(ring.push(PreRollRawSlot {
+        assert!(ring.push(PreRollRawSlot { production_ticket: None,
             key: sample_key(m2, extra, osd, 2),
             pts_ns: 2 * NS_PER_SEC,
             mask_epoch: 2,
@@ -8273,7 +8400,7 @@ mod tests {
             estimated_cost_micro_usd: 0,
         }));
         assert_eq!(ring.len(), 1);
-        assert!(ring.push(PreRollRawSlot {
+        assert!(ring.push(PreRollRawSlot { production_ticket: None,
             key: sample_key(m2, extra, osd, 3),
             pts_ns: 20 * NS_PER_SEC,
             mask_epoch: 2,
@@ -8351,9 +8478,9 @@ mod tests {
         let e = ContentDigest::sha256(b"e");
         let o = ObserverWatchContractEntry::empty_osd_ignore_digest();
         let mut q = VecDeque::from([
-            PreRollRawSlot { key: sample_key(m, e, o, 1), pts_ns: 1, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![1; 500]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
-            PreRollRawSlot { key: sample_key(m, e, o, 2), pts_ns: 2, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![2; 400]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
-            PreRollRawSlot { key: sample_key(m, e, o, 3), pts_ns: 3, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![3; 150]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
+            PreRollRawSlot { production_ticket: None, key: sample_key(m, e, o, 1), pts_ns: 1, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![1; 500]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
+            PreRollRawSlot { production_ticket: None, key: sample_key(m, e, o, 2), pts_ns: 2, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![2; 400]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
+            PreRollRawSlot { production_ticket: None, key: sample_key(m, e, o, 3), pts_ns: 3, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![3; 150]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
         ]);
         let dropped = bucket.decimate_oldest_preroll(&mut q, BASE_UNIX_NS, |s| s.masked_downscaled_rgb.len() as u64);
         assert_eq!(dropped, 2);
@@ -9047,7 +9174,7 @@ mod tests {
 
         // MED-5: duplicate PTS rejected, oversized invariant change clears prior ring, reconfigure prunes pre-gap prefix.
         let mut ring = PreRollFrameRing::new(4, 64, 20);
-        let mk_slot = |mask, pts, len| PreRollRawSlot {
+        let mk_slot = |mask, pts, len| PreRollRawSlot { production_ticket: None,
             key: sample_key(mask, extra, osd, pts as u64),
             pts_ns: pts,
             mask_epoch: 1,
@@ -9207,7 +9334,7 @@ mod tests {
         let registry = LiveCameraRedactionRegistry::new();
         let mut encoder = LiveObserverLazyEncoder::new(registry.clone());
 
-        let slot = PreRollRawSlot {
+        let slot = PreRollRawSlot { production_ticket: None,
             key: PreRollSlotKey {
                 mask_binding_digest: binding.digest(),
                 egress_extra_mask_digest: fw_policy.egress_extra_mask_digest(),
@@ -9251,7 +9378,11 @@ mod tests {
         assert!(encoded.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
 
         // 4. Stale mask_binding_digest fails closed immediately.
-        let mut stale_slot = slot.clone();
+        let mut stale_slot = PreRollRawSlot {
+            production_ticket: None, key: slot.key, pts_ns: slot.pts_ns, mask_epoch: slot.mask_epoch,
+            masked_downscaled_rgb: slot.masked_downscaled_rgb.clone(),
+            opt_out_requested: slot.opt_out_requested, estimated_cost_micro_usd: slot.estimated_cost_micro_usd,
+        };
         stale_slot.key.mask_binding_digest = ContentDigest::sha256(b"superseded-mask");
         assert_eq!(
             encoder

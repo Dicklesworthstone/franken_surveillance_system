@@ -14,6 +14,8 @@
 //! `active_tasks == 0` and zero leaked obligations.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fss_core::{
     BudgetVector, ContentDigest, MAX_SENSOR_REGIONS, ObligationId, OperationId, QuiescenceProof,
@@ -83,6 +85,7 @@ pub struct DaemonRegionTree {
     perception_task_id: Option<TaskId>,
     perception_obligation_id: Option<ObligationId>,
     observer_cx: AuthorityCx,
+    observer_cancel_signal: Arc<AtomicBool>,
     observer_task_id: Option<TaskId>,
     observer_obligation_id: Option<ObligationId>,
     control_plane_cx: AuthorityCx,
@@ -258,7 +261,7 @@ impl DaemonRegionTree {
         let (observer_task_id, observer_obligation_id) = if manifest
             .semantic_observer
             .as_ref()
-            .is_some_and(crate::observer_manifest::ObserverSiteConfig::has_any_remote_camera)
+            .is_some_and(crate::observer_supervisor::has_observer_work)
         {
             let (task_id, ob_id) = register_task_and_obligation(
                 &observer_cx,
@@ -326,6 +329,7 @@ impl DaemonRegionTree {
             perception_task_id: Some(perception_task_id),
             perception_obligation_id: Some(perception_obligation_id),
             observer_cx,
+            observer_cancel_signal: Arc::new(AtomicBool::new(false)),
             observer_task_id,
             observer_obligation_id,
             control_plane_cx,
@@ -553,6 +557,11 @@ impl DaemonRegionTree {
         &self.observer_cx
     }
 
+    /// Shared revocation fence for queued/in-flight optional observer derivatives.
+    pub(crate) fn observer_cancel_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.observer_cancel_signal)
+    }
+
     /// Returns the active region ID for `sensor_id`, if currently active.
     #[must_use]
     pub fn sensor_region_id(&self, sensor_id: &SensorId) -> Option<&RegionId> {
@@ -567,6 +576,7 @@ impl DaemonRegionTree {
 
     /// Phase 1 (`request`): propagates cancellation from `ProcessRegion` to all live descendants.
     pub fn request_shutdown(&mut self, now: TimestampNs) -> Result<(), DaemonError> {
+        self.observer_cancel_signal.store(true, Ordering::Release);
         if !self.drain_requested {
             self.process_cx.request_cancellation(&mut self.tree, now)?;
             self.drain_requested = true;
@@ -715,6 +725,12 @@ impl DaemonRegionTree {
             leaked_obligations,
             closed_regions,
         })
+    }
+}
+
+impl Drop for DaemonRegionTree {
+    fn drop(&mut self) {
+        self.observer_cancel_signal.store(true, Ordering::Release);
     }
 }
 
@@ -996,6 +1012,8 @@ mod observer_authority_tests {
             &manifest, "principal:observer-scope", TimestampNs(100),
         )?;
         let cx = regions.observer_cx();
+        let source_cancellation = regions.observer_cancel_signal();
+        assert!(!source_cancellation.load(Ordering::Acquire));
         cx.require_grant_for(RuntimeGrant::ReadMedia, "sensor:a")?;
         cx.require_grant_for(RuntimeGrant::ModelInfer, "https://127.0.0.1:9443/v1/eval")?;
         assert!(cx.require_grant_for(RuntimeGrant::ReadMedia, "sensor:b").is_err());
@@ -1006,6 +1024,7 @@ mod observer_authority_tests {
         }
         assert!(!cx.is_cancel_requested(regions.region_tree())?);
         regions.request_shutdown(TimestampNs(101))?;
+        assert!(source_cancellation.load(Ordering::Acquire));
         assert!(regions.observer_cx().is_cancel_requested(regions.region_tree())?);
         let proof = regions.drain_and_finalize(TimestampNs(102))?;
         assert_eq!(proof.active_tasks, 0);

@@ -17,7 +17,9 @@ use fss_vault::scope::canonicalize_observer_endpoint_scope;
 use zeroize::Zeroizing;
 
 use crate::observer_manifest::{ObserverOperatingMode, ObserverWatchContractEntry};
-use crate::observer_supervisor::{ObserverFrameAdmission, ObserverFrameInput, PreRollSlotKey};
+use crate::observer_supervisor::{
+    ObserverFrameAdmission, ObserverFrameInput, ObserverProducerDisposition, PreRollSlotKey,
+};
 use crate::perception::{
     MAX_OBSERVER_HANDOFF_BYTES, MAX_OBSERVER_HANDOFF_FRAMES, PerceptionTickOutcome,
     PrivacyMaskedFrame,
@@ -418,6 +420,25 @@ impl DaemonSupervisor {
                 self.observer_manager.record_frame_admission_refusal(sensor, reason);
                 continue;
             }
+            // Custody has been proved for this exact source and masked derivative.
+            // Reserve the worker's independent byte/frame allowance before allocating
+            // an RGB expansion, and carry that reservation through its final sink.
+            let ticket = match self.observer_manager.reserve_retained_frame(
+                frame,
+                binding,
+                &active,
+                self.last_now_ns,
+                self.regions.observer_cx(),
+                self.regions.region_tree(),
+            ) {
+                Ok(ticket) => ticket,
+                Err(reason) => {
+                    if !matches!(reason, "observer_source_not_due" | "observer_disabled") {
+                        self.observer_manager.record_frame_admission_refusal(sensor, reason);
+                    }
+                    continue;
+                }
+            };
             let input = match prepare_observer_input(
                 pending.masked, &pending.source, binding, &active, pending.wake,
             ) {
@@ -443,10 +464,20 @@ impl DaemonSupervisor {
                 self.observer_manager.record_frame_admission_refusal(sensor, reason);
                 continue;
             }
-            if !self.observer_manager.submit_frame_nonblocking(input) {
-                self.observer_manager.record_frame_admission_refusal(
-                    sensor, "observer_frame_queue_full",
-                );
+            let disposition = self.observer_manager.submit_retained_frame_nonblocking(
+                input,
+                ticket,
+                self.last_now_ns,
+                self.regions.observer_cx(),
+                self.regions.region_tree(),
+            );
+            if !matches!(
+                disposition,
+                ObserverProducerDisposition::Submitted
+                    | ObserverProducerDisposition::NotDue
+                    | ObserverProducerDisposition::Disabled
+            ) {
+                self.observer_manager.record_frame_admission_refusal(sensor, disposition.reason());
             }
         }
     }
@@ -458,6 +489,7 @@ fn same_admission(before: &ObserverFrameAdmission, after: &ObserverFrameAdmissio
         && before.watch_contract == after.watch_contract
         && before.estimated_cost_micro_usd == after.estimated_cost_micro_usd
         && before.deadline_ms == after.deadline_ms
+        && before.credential_expires_at_ns == after.credential_expires_at_ns
 }
 
 fn validate_supported_contract(admission: &ObserverFrameAdmission) -> Result<(), &'static str> {

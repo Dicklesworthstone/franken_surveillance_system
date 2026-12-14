@@ -1,0 +1,114 @@
+{
+  "type": "development_handoff",
+  "format_version": 1,
+  "as_of": "2026-12-14",
+  "mission": "Bound retained masked supervisor input through exact observer authority, queues, pre-roll and provider submission.",
+  "status": "implemented_source_reviewed_execution_unqualified",
+  "situation_roots": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "integration_base_commit": "94bfc6a7f895f8f535a364a7f8b23b40775c721a",
+    "startup_authority_commit": "b0bc88e14495bd6958293287d3b6b8bdec9e43ed",
+    "source_producer_origin": "Concurrent main commit 94bfc6a; preserved as sole producer.",
+    "changed_file_sha256": {
+      "architecture/semantic_plane_registry.json": "a21d07c1384e2d78e0d55da1600f29b16de11ddd5be1b0771631f2cafb4d7053",
+      "crates/fss-daemon/src/lib.rs": "c05a1f040d5d44c076b56e643d3920d58767acae2ff8f4cc879a98f7024f8bbb",
+      "crates/fss-daemon/src/observer_producer.rs": "3e8654bb6431b7419721c94bb85e4a7979dfed1967e9ea9548d1c351d4bd8d20",
+      "crates/fss-daemon/src/observer_supervisor.rs": "4a0647bd6cad3dbab1bc582c6e57f2ffd30ea8fd8d3529a79d8d24a906f0f3e6",
+      "crates/fss-daemon/src/regions.rs": "c62107f3a927b9c4e760cac609cbd8a4b9fac0c2a3dc00f9badfa6dd3403b35d",
+      "crates/fss-daemon/src/supervisor.rs": "f18fcd1498a3741eb46208fa613ea70f709dd98a10ead51e86d5d684d1a2b793",
+      "crates/fss-daemon/src/supervisor_observer_input.rs": "4b4bb0fad906664b1cc52dae52a3ae9d62975493611d1ba5242d4b8e8f4e31a0",
+      "crates/fss-daemon/src/supervisor_observer_input_tests.rs": "eec5e417f98c1bfc69931955663257133ffaa3cdefe9501e1727fd42343a2d93",
+      "crates/fss-daemon/src/supervisor_observer_tests.rs": "5038ba91de94cd12f6ca786c8fa5ef09c434de927de6672e248dcf02e717ec87",
+      "docs/NATIVE_OBSERVER_PRODUCER.md": "463e0a60107eb0f5ab6b7fe4c48988f598a03d5297326c731c96d45c98d802f8",
+      "scripts/e2e/rc_contract.py": "b65b25f7bbee2e3099c264eb30926a218c38f7d1b933a48802e007a88e63d08c",
+      "scripts/e2e/rc_t18_contract.sh": "976b3650eb0cf81759a8b4c2b92347196ff47cd7aaec9cd9aa7a896190b45abc"
+    }
+  },
+  "findings": [
+    "Startup grants name only explicitly leased sensors and exact eligible models/endpoints.",
+    "Production tickets reserve capacity after retained-source proof and before RGB allocation.",
+    "Tickets preserve exact source, provider, watch, privacy, lease, deadline and canonical cancellation bindings through the worker.",
+    "Quiet pre-roll survives wake admission; empty expired cameras stop repeatedly resetting.",
+    "Normal retention deletion after admission does not invalidate tickets; custody is proved at admission only."
+  ],
+  "cases": {
+    "rust_tests_executed": false,
+    "source_syntax_check": {
+      "parser": "tree-sitter-rust",
+      "files": 8,
+      "syntax_errors": 0,
+      "type_checking": false
+    },
+    "semantic_registry_check": {
+      "status": "pass",
+      "errors": 0,
+      "warnings": 0,
+      "types_mapped": 242,
+      "doctests_skipped": true
+    },
+    "named_runner": "scripts/e2e/rc_t18_contract.sh",
+    "runner_required_rust_assertions": 20,
+    "python_runner_syntax": "pass",
+    "shell_runner_syntax": "pass",
+    "git_diff_check": "pass"
+  },
+  "budgets": {
+    "source_pending_bytes": 16777216,
+    "worker_reserved_bytes": 16777216,
+    "worker_reserved_frames": 32,
+    "worker_frames_per_camera": 2,
+    "rgb_bytes_per_frame": 6291456,
+    "idle_preroll_worker_bytes_threshold": 8388608,
+    "source_age_max_ns": 10000000000,
+    "shared_source_pack_read_bytes_per_tick": 67108864
+  },
+  "authority": {
+    "startup_scope": "ReadMedia exact sensor; ModelInfer exact pinned local model or canonical eligible owner-hosted endpoint",
+    "cloud_background_grant": false,
+    "investigation_background_grant": false,
+    "effect_authority": false,
+    "source_custody": "verified at worker admission only",
+    "cancellation": "region-owned monotonic signal plus current mask and reload barriers"
+  },
+  "obligations": [
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.30",
+      "state": "open",
+      "reason": "Source implementation complete; pinned Rust execution and native qualification unverified."
+    },
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.31",
+      "state": "open",
+      "reason": "Focused tests and named runner authored; execution and full independent cross-process proof remain outstanding."
+    }
+  ],
+  "unknowns": [
+    "Pinned-nightly compilation, formatting, clippy and Rust test outcomes.",
+    "Native LocalOnly execution through the verified resident RGB model.",
+    "Consumption-time source deletion invalidation.",
+    "Bounded catalog behavior beyond the current 4096-report complete-index ceiling."
+  ],
+  "continuations": {
+    "review_document": "docs/NATIVE_OBSERVER_PRODUCER.md",
+    "runner": "scripts/e2e/rc_t18_contract.sh <immutable commit>",
+    "focus_paths": [
+      "crates/fss-daemon/src/observer_producer.rs",
+      "crates/fss-daemon/src/observer_supervisor.rs",
+      "crates/fss-daemon/src/supervisor_observer_input.rs",
+      "crates/fss-daemon/src/storage/observer_source.rs"
+    ]
+  },
+  "valid_next_affordances": [
+    "Run the named fixture contract with exact pinned nightly and dependencies.",
+    "Qualify actual LocalOnly inference independently of backend witnesses.",
+    "Design a storage-owned deletion fence sampled before custody proof and advanced before any possibly committed deletion, including ambiguous commits.",
+    "Replace whole-catalog scans with pinned bounded indexed reads."
+  ],
+  "execution_limits": {
+    "rust_toolchain": "nightly-2026-12-07 unavailable after resource-limited installation failure",
+    "rust_tests": false,
+    "rustfmt": false,
+    "clippy": false,
+    "live_devices_or_accounts_used": false
+  }
+}

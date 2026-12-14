@@ -18,6 +18,8 @@ mod observation_freshness;
 pub mod observer_manifest;
 mod observer_retention;
 pub mod observer_supervisor;
+#[cfg(test)]
+mod supervisor_observer_tests;
 pub mod perception;
 pub mod regions;
 pub mod ring;

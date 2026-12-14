@@ -168,6 +168,11 @@ impl DaemonSupervisor {
                 config.manifest.semantic_observer.as_ref(),
             ),
         )?;
+        if !observer_manager.bind_source_cancellation(regions.observer_cancel_signal()) {
+            return Err(DaemonError::InvalidConfig {
+                detail: "observer source cancellation owner could not be bound".to_owned(),
+            });
+        }
         stage_observer_provider_leases_from_vault(
             &mut observer_manager,
             config.manifest.semantic_observer.as_ref(),
@@ -867,6 +872,9 @@ impl DaemonSupervisor {
 
     /// Requests graceful shutdown programmatically (equivalent to `SIGINT`/`SIGTERM` or IPC stop).
     pub fn request_shutdown(&self) {
+        self.regions
+            .observer_cancel_signal()
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(shared) = &self.control_shared {
             shared.request_shutdown();
         }
@@ -983,6 +991,13 @@ impl DaemonSupervisor {
     #[must_use]
     pub fn observer_retention_status(&self) -> ObserverRetentionStatus {
         self.observer_retention.status()
+    }
+
+    /// Process-local admission and refusal counts for retained masked observer input.
+    /// Submission counts describe bounded queue admission, not provider acceptance.
+    #[must_use]
+    pub fn observer_producer_status(&self) -> crate::observer_supervisor::ObserverProducerStatus {
+        self.observer_manager.producer_status()
     }
 
     fn retain_observer_events(&mut self, now_ns: i128) -> usize {

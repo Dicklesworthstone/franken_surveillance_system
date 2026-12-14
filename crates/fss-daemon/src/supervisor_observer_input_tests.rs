@@ -153,6 +153,7 @@ fn admission() -> ObserverFrameAdmission {
         provider_id: "local-input-test".to_owned(),
         estimated_cost_micro_usd: 0,
         deadline_ms: 1_000,
+        credential_expires_at_ns: None,
     }
 }
 
@@ -459,6 +460,9 @@ fn supervisor_with_startup_observers(
         Box::new(LocalTestFactory { pushes: Arc::clone(&pushes) }),
         encoder, None,
     )?;
+    assert!(supervisor.observer_manager.bind_source_cancellation(
+        supervisor.regions.observer_cancel_signal(),
+    ));
     Ok((supervisor, captures, pushes, controls))
 }
 
@@ -651,6 +655,44 @@ fn an_idle_tick_retries_published_pending_source_without_a_new_perception_epoch(
     assert_eq!(pushes.load(Ordering::Acquire), 1);
     assert_eq!(captures.lock().map_err(|_| "capture lock")?.len(), 1);
     assert!(supervisor.observer_inputs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn gop_custody_wait_can_exceed_request_deadline_before_a_fresh_request_is_admitted() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, captures, pushes, controls) = supervisor(&dir, true)?;
+    let sensor = SensorId::parse("sensor:a")?;
+    supervisor.sensors.get_mut(&sensor).ok_or("sensor")?.entry.gop_frames = 3;
+    let captured_at = START_NS + 200_000_000;
+    supervisor.step_tick(captured_at)?;
+    assert_eq!(pushes.load(Ordering::Acquire), 0);
+    let pending = supervisor.observer_inputs.pending.get(&sensor).ok_or("pending source")?;
+    let expected_sequence = pending.source.sequence;
+    let expected_digest = pending.source.source_digest;
+    let request_ns = i128::from(pending.admission.deadline_ms) * 1_000_000;
+    let publish_at = captured_at + request_ns + 300_000_000;
+    assert!(publish_at - captured_at < MAX_OBSERVER_PENDING_AGE_NS);
+    assert!(publish_at - captured_at < pending.admission.watch_contract.max_gap_for_memory_ns);
+
+    // Ordinary non-keyframe capture closes [2,3,4] and starts [5]. No observer
+    // request existed during the wait, so its deadline starts after source proof.
+    for _ in 0..3 {
+        controls[0].push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: false });
+    }
+    let tick = supervisor.step_tick(publish_at)?;
+    assert!(tick.frames_committed >= 3);
+    assert!(tick.perception_privacy_refusal.is_none());
+    assert_eq!(pushes.load(Ordering::Acquire), 1);
+    assert!(supervisor.observer_inputs.is_empty());
+    let captured = captures.lock().map_err(|_| "capture lock")?;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].0.source_frame_sequence, expected_sequence);
+    assert_eq!(captured[0].0.source_frame_digest, expected_digest);
+    let latest = supervisor.sensors.get(&sensor).ok_or("sensor")?
+        .ring.latest().ok_or("latest source")?;
+    assert!(latest.sequence > expected_sequence);
+    assert_ne!(latest.source_digest, expected_digest);
     Ok(())
 }
 

@@ -55,6 +55,7 @@
     "crates/fss-core/src/familiarity.rs",
     "crates/fss-core/src/region.rs",
     "crates/fss-daemon/src/camera_control.rs",
+    "crates/fss-daemon/src/observer_producer.rs",
     "crates/fss-daemon/src/observer_retention.rs",
     "crates/fss-daemon/src/perception.rs",
     "crates/fss-daemon/src/storage/event_review.rs",
@@ -1183,6 +1184,7 @@
     "crates/fss-daemon/src/notification_outbox/tests.rs": "support",
     "crates/fss-daemon/src/observation_freshness.rs": "support",
     "crates/fss-daemon/src/observer_manifest.rs": "authority",
+    "crates/fss-daemon/src/observer_producer.rs": "authority",
     "crates/fss-daemon/src/observer_retention.rs": "authority",
     "crates/fss-daemon/src/observer_supervisor.rs": "authority",
     "crates/fss-daemon/src/perception.rs": "cognition",
@@ -1276,6 +1278,7 @@
     "crates/fss-daemon/src/supervisor_notifications/tests.rs": "support",
     "crates/fss-daemon/src/supervisor_observer_input.rs": "authority",
     "crates/fss-daemon/src/supervisor_observer_input_tests.rs": "support",
+    "crates/fss-daemon/src/supervisor_observer_tests.rs": "authority",
     "crates/fss-daemon/src/supervisor_privacy.rs": "authority",
     "crates/fss-daemon/src/supervisor_privacy_tests.rs": "support",
     "crates/fss-daemon/src/supervisor_scrub.rs": "authority",
@@ -3185,6 +3188,16 @@
       "plane": "cognition",
       "description": "Metadata-only historical read projection preserving currentness, custody, privacy, deletion and lifecycle limitations."
     },
+    "ObserverProducerDisposition": {
+      "file": "crates/fss-daemon/src/observer_producer.rs",
+      "plane": "support",
+      "description": "Typed optional-frame admission or refusal; submission does not claim inference or delivery."
+    },
+    "ObserverProducerStatus": {
+      "file": "crates/fss-daemon/src/observer_producer.rs",
+      "plane": "support",
+      "description": "Bounded process-local retained-source admission, refusal and worker reservation counters."
+    },
     "ObserverRetentionContext": {
       "file": "crates/fss-daemon/src/observer_retention.rs",
       "plane": "authority",
@@ -3369,6 +3382,11 @@
       "file": "crates/fss-reference/src/deployment_session/probe.rs",
       "plane": "cognition",
       "description": "Explicit existing-subscription AOP006 action under exact session/principal and authority."
+    },
+    "ProductionObserverTicket": {
+      "file": "crates/fss-daemon/src/observer_producer.rs",
+      "plane": "authority",
+      "description": "Private source, retained privacy, exact provider, deadline and cancellation envelope with an owned bounded pixel reservation; cannot grant effects."
     },
     "ProviderFailureReceipt": {
       "file": "crates/fss-core/src/effect.rs",

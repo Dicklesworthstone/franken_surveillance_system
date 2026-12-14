@@ -421,6 +421,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     registry = pathlib.Path("architecture/agent_operations.json").read_bytes()
     fixture = {
         "t17": "crates/fss-reference/tests/onvif_snapshot_contract.rs",
+        "t18": "crates/fss-daemon/src/supervisor_observer_tests.rs",
         "t20": "crates/fss-daemon/tests/live_coverage_topology_recovery.rs",
         "t22": "crates/fss-cli/src/quickstart_cmd.rs",
         "t23": "crates/fss-reference/src/alert_recovery_tests/backup_restore.rs",
@@ -447,6 +448,34 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         registry_sha256=digest(registry),
         fixture_sha256=digest(pathlib.Path(fixture).read_bytes()),
     )
+    if suite == "t18":
+        retained_contract("source-and-privacy-custody", "fss-daemon", None, [
+            "only_the_exact_committed_source_admits_and_unfinished_gops_are_not_forced",
+            "privacy_proof_binding_and_current_generation_are_required",
+            "missing_receipt_and_exhausted_shared_pack_allowance_refuse_without_writes",
+            "retired_source_never_reenters_observer_input_and_cancellation_does_not_read",
+            "historical_source_proofs_share_the_tick_allowance_and_failed_scans_cannot_refill",
+        ])
+        retained_contract("same-pass-admission", "fss-daemon", None, [
+            "observer_handoff_reuses_both_masked_input_formats_without_changing_perception",
+            "no_policy_never_produces_an_observer_derivative",
+            "changed_pixels_source_or_mask_generation_refuse_before_enqueue",
+            "ordinary_tick_cannot_enable_observers_outside_the_startup_sensor_or_model_scope",
+            "pending_inputs_erase_before_custody_reads_after_observer_cancellation",
+            "pending_source_survives_gop_closure_while_the_newest_frame_is_still_unretained",
+            "an_idle_tick_retries_published_pending_source_without_a_new_perception_epoch",
+            "gop_custody_wait_can_exceed_request_deadline_before_a_fresh_request_is_admitted",
+        ])
+        retained_contract("bounded-worker-lifecycle", "fss-daemon", None, [
+            "ordinary_tick_submits_the_exact_masked_input_and_keeps_source_pixels_unchanged",
+            "source_sampling_is_bounded_before_encoding_and_capture_still_advances",
+            "noisy_failing_camera_does_not_starve_another_camera_or_grow_source_queue",
+            "shutdown_request_prevents_another_source_tick_or_observer_payload",
+            "canonical_cancellation_drops_idle_production_preroll_before_encoding",
+            "ordinary_motion_wake_preserves_quiet_preroll_then_sends_the_fresh_source_frame",
+            "expired_rights_or_closed_schedule_reset_live_work_once_then_empty_steps_are_idle",
+        ])
+        sys.exit(0)
     if suite == "t22":
         # The selected tree owns both lab peers, including when the invoking
         # checkout has moved on. Do not silently replay a different driver.
