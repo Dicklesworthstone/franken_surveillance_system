@@ -168,6 +168,8 @@ impl PackStore {
         // PreparedEviction still holds the mutation fence. Upgrade from read-only checks
         // to the catalog write lock only after canonical metadata appends are complete.
         let mut catalog_guard = self.catalog.write().map_err(|_| PackError::LockPoisoned)?;
+        let deletion = (!batch.tombstones.is_empty() || !digest_reasons.is_empty())
+            .then(|| self.deletion_epoch.begin());
         for tomb in &batch.tombstones {
             if catalog_guard.get_root(&tomb.import_id).is_some() {
                 let _ = catalog_guard.tombstone_root(&tomb.import_id, tomb.reason_digest)?;
@@ -194,13 +196,17 @@ impl PackStore {
 
         let committed_digests: BTreeSet<ContentDigest> =
             digest_reasons.into_iter().map(|(d, _)| d).collect();
-        TombstoneCommitProof::build(
+        let proof = TombstoneCommitProof::build(
             batch,
             committed_import_ids,
             committed_digests,
             batch.evaluated_at_ns,
             ledger_commit_seq,
-        )
+        )?;
+        if let Some(deletion) = deletion {
+            deletion.complete();
+        }
+        Ok(proof)
     }
 
     /// Completes object deletion interrupted after a root catalog tombstone was committed.
@@ -290,6 +296,7 @@ impl PackStore {
             cursor = Some(next);
         }
 
+        let deletion = self.deletion_epoch.begin();
         let written = {
             let mut tombstones = self
                 .tombstones
@@ -300,6 +307,7 @@ impl PackStore {
         // Even an already durable tombstone may precede an interrupted index removal.
         let mut index = self.index.write().map_err(|_| PackError::LockPoisoned)?;
         let _ = index.remove_sha256(&expected_digest.bytes());
+        deletion.complete();
         Ok(written != 0)
     }
 

@@ -2,6 +2,7 @@
 //! Coordinated [`PackStore`] facade uniting sealed packfiles, derived index, bounded FD pool,
 //! and the unbounded virtual root catalog under the root-last publication invariant.
 
+mod deletion_snapshot;
 mod maintenance;
 mod publication;
 mod reader;
@@ -31,6 +32,7 @@ use crate::packfile::{
 };
 use crate::retention::ObjectTombstoneLog;
 
+pub use deletion_snapshot::PackDeletionSnapshot;
 pub use maintenance::PreparedEviction;
 pub use reader::{PackReadBudget, PackReader};
 pub use replica::PackReplicaReceipt;
@@ -80,6 +82,8 @@ pub struct PackTelemetrySnapshot {
 
 /// Append-only sealed packfile object store and unbounded virtual root catalog.
 pub struct PackStore {
+    // Invalidate observers before releasing the exclusive owner file lock on drop.
+    deletion_epoch: deletion_snapshot::PackDeletionEpoch,
     root_dir: PathBuf,
     packs_dir: PathBuf,
     index_dir: PathBuf,
@@ -171,6 +175,7 @@ impl PackStore {
             fd_pool,
             reader_epochs,
             tombstones,
+            deletion_epoch: deletion_snapshot::PackDeletionEpoch::default(),
             writer: Mutex::new(writer),
             catalog_mutation: Mutex::new(()),
             catalog: RwLock::new(catalog),
@@ -186,6 +191,13 @@ impl PackStore {
     #[must_use]
     pub fn root_dir(&self) -> &Path {
         &self.root_dir
+    }
+
+    /// Samples deletion stability without pinning bytes or delaying retention.
+    /// Capture before verifying custody and recheck after proof and at consumption.
+    #[must_use]
+    pub fn deletion_snapshot(&self) -> PackDeletionSnapshot {
+        self.deletion_epoch.snapshot()
     }
 
     /// Returns the recovery summary captured when this store was opened.
@@ -416,7 +428,10 @@ impl PackStore {
         let mut catalog_guard = self.catalog.write().map_err(|_| PackError::LockPoisoned)?;
         let custody = publication::PublicationCustody::new(self)?;
         custody.verify_root(&new_record)?;
-        catalog_guard.supersede_root(old_id, new_record)
+        let deletion = self.deletion_epoch.begin();
+        let receipt = catalog_guard.supersede_root(old_id, new_record)?;
+        deletion.complete();
+        Ok(receipt)
     }
 
     /// Permanently tombstones `root_id` with an explicit reason/authority digest.
@@ -430,7 +445,10 @@ impl PackStore {
             .lock()
             .map_err(|_| PackError::LockPoisoned)?;
         let mut catalog_guard = self.catalog.write().map_err(|_| PackError::LockPoisoned)?;
-        catalog_guard.tombstone_root(root_id, reason_digest)
+        let deletion = self.deletion_epoch.begin();
+        let entry = catalog_guard.tombstone_root(root_id, reason_digest)?;
+        deletion.complete();
+        Ok(entry)
     }
 
     /// Looks up a root entry in O(1) time.

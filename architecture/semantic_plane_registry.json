@@ -65,6 +65,7 @@
     "crates/fss-daemon/src/storage/observer_events.rs",
     "crates/fss-daemon/src/storage/reference_deletions.rs",
     "crates/fss-daemon/src/storage_types.rs",
+    "crates/fss-pack/src/store/deletion_snapshot.rs",
     "crates/fss-projection-store/src/agent_index/learning_store.rs",
     "crates/fss-projection-store/src/combiner.rs",
     "crates/fss-projection-store/src/combiner/types.rs",
@@ -1437,6 +1438,7 @@
     "crates/fss-object/src/uploader/observation.rs": "effect",
     "crates/fss-object/src/uploader/retrieval.rs": "effect",
     "crates/fss-object/src/uploader/retrieval/receipt.rs": "effect",
+    "crates/fss-pack/src/store/deletion_snapshot.rs": "authority",
     "crates/fss-packet/src/access_unit.rs": "support",
     "crates/fss-packet/src/avc/assembly.rs": "support",
     "crates/fss-packet/src/avc/bits.rs": "support",
@@ -3217,6 +3219,11 @@
       "file": "crates/fss-core/src/effect.rs",
       "plane": "authority",
       "description": "Authoritative receipt proving an operation completed"
+    },
+    "PackDeletionSnapshot": {
+      "file": "crates/fss-pack/src/store/deletion_snapshot.rs",
+      "plane": "authority",
+      "description": "Opaque process-local deletion generation, checked before and after custody proof and at consumption; does not grant retention or effect authority."
     },
     "PackageZone": {
       "file": "crates/fss-reference/src/ingest/package_zones.rs",

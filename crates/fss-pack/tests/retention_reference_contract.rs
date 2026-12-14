@@ -103,11 +103,13 @@ fn assert_refused_without_mutation(
         .map(|digest| store.object_tombstone(digest))
         .collect::<Result<Vec<_>, _>>()?;
     let telemetry_before = store.telemetry_snapshot()?;
+    let deletion_before = store.deletion_snapshot();
     let Err(error) = store.commit_eviction_tombstones(batch, Some(1)) else {
         return Err("eviction unexpectedly destroyed referenced bytes".into());
     };
     assert!(expected(&error), "unexpected refusal: {error}");
     assert_eq!(store.telemetry_snapshot()?, telemetry_before);
+    assert!(deletion_before.is_current(), "read-only preflight refusal must preserve custody");
     for (id, before) in roots.iter().zip(catalog_before) {
         assert_eq!(store.get_root(id)?, before);
     }
@@ -120,6 +122,82 @@ fn assert_refused_without_mutation(
 
 fn reference_conflict(error: &PackError) -> bool {
     matches!(error, PackError::RetentionPolicyViolation { .. })
+}
+
+#[test]
+fn deletion_snapshots_follow_root_supersession_retirement_and_owner_lifetime() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let initial = store.deletion_snapshot();
+    let first = append(&store, b"first source")?;
+    let second = append(&store, b"replacement source")?;
+    store.publish_root(root("first", first, None)?)?;
+    assert!(initial.is_current(), "ordinary append/publication cannot revoke existing work");
+
+    store.supersede_root("first", root("second", second, None)?)?;
+    assert!(!initial.is_current());
+    let after_supersession = store.deletion_snapshot();
+    assert!(after_supersession.is_current());
+    store.tombstone_root("second", ContentDigest::sha256(b"authorized retirement"))?;
+    assert!(!after_supersession.is_current());
+    let before_cleanup = store.deletion_snapshot();
+    assert!(before_cleanup.is_current());
+    assert!(store.resume_root_object_deletion("second", second)?);
+    assert!(!before_cleanup.is_current());
+    assert!(store.object_tombstone(&second)?.is_some());
+
+    let before_close = store.deletion_snapshot();
+    assert!(before_close.is_current());
+    drop(store);
+    assert!(!before_close.is_current());
+    let reopened = PackStore::open(&dir.0, PackConfig::default())?;
+    assert!(reopened.deletion_snapshot().is_current());
+    assert!(!before_close.is_current(), "reopen cannot revive an earlier owner's snapshot");
+    assert_ne!(reopened.deletion_snapshot(), initial);
+    Ok(())
+}
+
+#[test]
+fn prepared_eviction_revokes_snapshots_only_when_destructive_work_begins() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let source = append(&store, b"prepared source")?;
+    store.publish_root(root("retiring", source, None)?)?;
+    let batch = eviction(&[candidate("retiring", &[source])])?;
+    let before = store.deletion_snapshot();
+    let prepared = store.prepare_eviction(&batch)?;
+    assert!(before.is_current());
+    drop(prepared);
+    assert!(before.is_current(), "an abandoned read-only preparation is not deletion");
+    store.prepare_eviction(&batch)?.commit(Some(1))?;
+    assert!(!before.is_current());
+    assert!(store.deletion_snapshot().is_current());
+    assert!(store.object_tombstone(&source)?.is_some());
+    assert!(store.lookup(&source)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn failed_destructive_attempt_cannot_certify_new_snapshots_until_reopen() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let before = store.deletion_snapshot();
+    assert!(matches!(
+        store.tombstone_root("absent", ContentDigest::sha256(b"retire absent root")),
+        Err(PackError::RootNotFound(_))
+    ));
+    assert!(!before.is_current());
+    assert!(!store.deletion_snapshot().is_current());
+    // Uncertainty in optional readers does not stop the primary source owner.
+    let source = append(&store, b"capture after a refused retirement")?;
+    store.publish_root(root("still-recording", source, None)?)?;
+    assert_eq!(store.read_verified(&source)?, b"capture after a refused retirement");
+    assert!(!store.deletion_snapshot().is_current());
+    drop(store);
+    let reopened = PackStore::open(&dir.0, PackConfig::default())?;
+    assert!(reopened.deletion_snapshot().is_current());
+    assert!(!before.is_current());
+    Ok(())
 }
 
 #[test]
