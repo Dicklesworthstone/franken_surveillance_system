@@ -483,6 +483,65 @@ change. The cases include weighted incidence, colliding delimiters,
 event revision and a final heartbeat. This synthetic reference proof
 leaves INT-FNX-001 and field qualification open.
 
+### GRAPH-INV-008
+
+“Every planning-relevant execution emits a `GraphAlgorithmWitness` naming inputs, policy, observed
+work, stop reason, output digest, and decision-path digest. An answer without a witness is advisory
+at most.”
+[GRAPH_ANALYTICS_AND_SENSOR_MESH.md](../GRAPH_ANALYTICS_AND_SENSOR_MESH.md)
+and [its mirror](GRAPH_ANALYTICS_AND_SENSOR_MESH.md) have SHA-256
+`5d81ca5d02e107ed30cd46a8e483af65e2033883587ee0f64bc450f3c11051ef`.
+
+Borrow `receipt.witness` alongside `receipt.result` on every authorized
+snapshot run. The proof names the universe, projection digest and publication.
+The factorized planner also retains its plan receipt. A route or join that
+finds nothing still needs the separate coverage check in GRAPH-INV-005.
+
+To reuse an external proof, rerun the query on the current authorized view
+and pass the proof to `verify_for_planning` on the new receipt. This checks
+the scope, publication, history, committed batch, contract basis and validity
+at the owner's read time. The complete witness must match, including work,
+decisions, input and output. Consume the local answer returned by
+`WitnessUse::Witnessed`. Missing proof yields `AdvisoryOnly`. A bare projection
+cannot establish committed record provenance. On mismatch, expiration or
+cancellation, reacquire the view and run again within budget. No outcome
+grants effect authority, changes the underlying evidence or certifies absence.
+
+The v1 witness codec and algorithm IDs are unchanged. The graph CLI emits
+the core JSON encoding, including `errorBound`. Reissue older CLI payloads
+that omitted this field and older absence proofs that named only a universe.
+
+The agent graph target accepts bridge analysis on undirected sensor coverage
+and device failure incidence. It accepts strongly connected components (SCC)
+on directed evidence claims and plan obligations. `fss graph claims` now
+defaults to SCC. For `query --target graph`, envelope and MCP requests over
+directed data, supply `ALG-SCC-001` explicitly. A bridge request there is
+refused. Only bridges consume a root. The weighted community diagnostic
+remains approximate and advisory.
+
+Rebuild failure queries with the `failure-incidence:v2` projection. A
+site and a failure domain, or a sensor and a zone, have a symmetric
+membership relation. Repeated observations contribute weight to that
+membership. They cannot establish independent physical links. The earlier
+directed coupling view cannot be reused as an undirected bridge proof.
+
+Read fields through the receipt and borrow or clone nested results. Standalone
+metered and bridge runs still allow moving the answer out, while the solver
+owns its measurements. Issuance checks the original answer by re-encoding it,
+which costs one pass and a temporary buffer proportional to the encoded answer.
+The attached witness retains a copy of the bounded counter map. Algorithm
+peak bytes describe solver work and exclude this serialization.
+
+Counter validation checks the declared work dimensions and completed run.
+The general meter charges the sum of the counters. Bridge DFS charges only
+node visits and adjacency scans. A successful bounds check alone cannot
+authenticate a result. Run `python3 scripts/e2e/graph_witness.py --verify PATH`
+against the reference lane's `ref-17-graph-witness.log`. It reopens a
+synthetic journal at twelve prefixes, compares with the independent temporal
+oracle, and exercises twelve proof substitutions per prefix, expired reads,
+stale publications, missing proof and insufficient budgets. This evidence
+covers the reference path and makes no field or release claim.
+
 ## 10. Adversarial graph corpus
 
 Qualification includes:

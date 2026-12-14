@@ -145,6 +145,7 @@ impl Budget {
 /// Charges dominant operations against a budget and records the decision path.
 #[derive(Debug)]
 pub struct Meter<'a> {
+    identity: AlgorithmIdentity,
     budget: Budget,
     operations: u64,
     counters: BTreeMap<&'static str, u64>,
@@ -168,6 +169,7 @@ impl<'a> Meter<'a> {
         path.text(identity.decision_path_domain);
         path.text(identity.tie_break_policy_id);
         Self {
+            identity: *identity,
             budget,
             operations: 0,
             counters: BTreeMap::new(),
@@ -214,14 +216,19 @@ impl<'a> Meter<'a> {
     /// [`GraphError::BudgetExhausted`] when the operation budget is spent.
     pub fn tick_n(&mut self, counter: &'static str, count: u64) -> Result<(), GraphError> {
         self.checkpoint()?;
-        *self.counters.entry(counter).or_insert(0) += count;
-        self.operations = self.operations.saturating_add(count);
-        if self.operations > self.budget.max_operations {
+        let total = self
+            .operations
+            .checked_add(count)
+            .ok_or(GraphError::ArithmeticOverflow("dominant operations"))?;
+        if total > self.budget.max_operations {
             return Err(GraphError::BudgetExhausted {
                 dimension: "operations",
                 limit: self.budget.max_operations,
             });
         }
+        // Each individual count is bounded by the checked sum. Commit both together.
+        *self.counters.entry(counter).or_insert(0) += count;
+        self.operations = total;
         Ok(())
     }
 
@@ -259,6 +266,12 @@ impl<'a> Meter<'a> {
         peak_working_bytes: u64,
     ) -> Result<CertifiedRun<O>, GraphError> {
         self.checkpoint()?;
+        if self.identity != *identity || self.path.has_error() {
+            return Err(GraphError::Inconsistent(
+                "invalid decision path or meter identity".into(),
+            ));
+        }
+        validate_bound(bound)?;
         let output_entries = output.entries();
         if output_entries > self.budget.max_output_entries {
             return Err(GraphError::BudgetExhausted {
@@ -307,17 +320,19 @@ impl<'a> Meter<'a> {
         let output_digest = ContentDigest::sha256(&encoder.finish());
         self.checkpoint()?;
         Ok(CertifiedRun {
-            identity,
-            node_count: shape.node_count,
-            edge_count: shape.edge_count,
-            input_digest: shape.input_digest,
             output,
-            counters,
-            operations: self.operations,
-            output_entries,
-            peak_working_bytes,
-            decision_path_digest: ContentDigest::sha256(&self.path.finish()),
-            output_digest,
+            record: RunRecord {
+                identity,
+                node_count: shape.node_count,
+                edge_count: shape.edge_count,
+                input_digest: shape.input_digest,
+                counters,
+                operations: self.operations,
+                output_entries,
+                peak_working_bytes,
+                decision_path_digest: ContentDigest::sha256(&self.path.finish()),
+                output_digest,
+            },
         })
     }
 }
@@ -349,9 +364,32 @@ pub fn encode_ids(encoder: &mut CanonicalEncoder, values: &[String]) {
     }
 }
 
-/// One complete, bound-checked run of a registered algorithm.
+/// One complete, bound-checked run. Callers may take ownership of the answer,
+/// but cannot change its measurements and issue a witness for a different execution.
+///
+/// ```compile_fail
+/// fn change(run: &mut fss_graph_algorithms::certified::CertifiedRun<()>) {
+///     run.input_digest = run.decision_path_digest;
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CertifiedRun<O> {
+    /// The answer. Issuance checks its canonical bytes against the sealed record.
+    pub output: O,
+    record: RunRecord,
+}
+
+impl<O> std::ops::Deref for CertifiedRun<O> {
+    type Target = RunRecord;
+
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+
+/// Read-only execution measurements from the meter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunRecord {
     /// Registered identity.
     pub identity: &'static AlgorithmIdentity,
     /// Nodes of the input.
@@ -360,8 +398,6 @@ pub struct CertifiedRun<O> {
     pub edge_count: u64,
     /// Canonical input digest.
     pub input_digest: ContentDigest,
-    /// The answer.
-    pub output: O,
     /// Observed dominant operation counts (every bounded counter, zero when unused).
     pub counters: BTreeMap<String, u64>,
     /// Operations charged against the budget.
@@ -372,21 +408,31 @@ pub struct CertifiedRun<O> {
     pub peak_working_bytes: u64,
     /// Digest of every tie-relevant decision in order.
     pub decision_path_digest: ContentDigest,
-    /// Domain-separated digest of [`Self::output`].
+    /// Domain-separated digest of the original answer.
     pub output_digest: ContentDigest,
 }
 
-impl<O> CertifiedRun<O> {
+impl<O: CertifiedOutput> CertifiedRun<O> {
     /// The registered witness of this run over `projection_id` pinned at `anchor`.
     ///
     /// # Errors
     ///
     /// [`ContractError::InvalidIdentifier`] when `projection_id` is malformed.
+    /// [`ContractError::InvalidDigest`] when the answer no longer matches the record.
     pub fn witness(
         &self,
         projection_id: &str,
         anchor: LedgerAnchor,
     ) -> Result<GraphAlgorithmWitness, ContractError> {
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text(self.identity.output_domain);
+        self.output.encode(&mut encoder);
+        if encoder.has_error()
+            || self.output.entries() != self.output_entries
+            || ContentDigest::sha256(&encoder.finish()) != self.output_digest
+        {
+            return Err(ContractError::InvalidDigest);
+        }
         GraphAlgorithmWitness::new(GraphAlgorithmWitnessParams {
             algorithm_id: self.identity.algorithm_id.to_owned(),
             implementation_id: self.identity.implementation_id.to_owned(),
@@ -411,7 +457,22 @@ impl<O> CertifiedRun<O> {
     }
 }
 
-/// Re-checks a stored witness of `identity` against `bound` recomputed for its own size.
+fn validate_bound(bound: &[BoundRow]) -> Result<(), GraphError> {
+    if !bound.iter().any(|row| row.0 == OUTPUT_ENTRIES)
+        || bound
+            .iter()
+            .enumerate()
+            .any(|(i, row)| bound[..i].iter().any(|prev| prev.0 == row.0))
+    {
+        return Err(GraphError::Inconsistent(
+            "missing output bound or duplicate dimension".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Re-checks a stored witness against the registered bound for its size.
+/// This checks accounting only. Use the authorized receipt to compare a full replay.
 ///
 /// # Errors
 ///
@@ -423,9 +484,13 @@ pub fn check_witness(
     identity: &AlgorithmIdentity,
     bound: &[BoundRow],
 ) -> Result<(), GraphError> {
+    validate_bound(bound)?;
     if witness.algorithm_id() != identity.algorithm_id
         || witness.implementation_id() != identity.implementation_id
         || witness.policy_id() != identity.policy_id
+        || witness.exactness() != identity.exactness
+        || witness.stop_reason() != GraphAlgorithmWitness::STOP_COMPLETED
+        || witness.error_bound().is_some()
     {
         return Err(GraphError::Inconsistent(format!(
             "witness of {} ({}) is not {} ({})",
@@ -437,7 +502,7 @@ pub fn check_witness(
     }
     let counts = witness.dominant_operation_counts();
     for (counter, &observed) in counts {
-        if !bound.iter().any(|&(name, _)| name == counter) {
+        if counter == OUTPUT_ENTRIES || !bound.iter().any(|&(name, _)| name == counter) {
             return Err(GraphError::Inconsistent(format!(
                 "witness carries unregistered counter {counter} = {observed}"
             )));
@@ -464,6 +529,16 @@ pub fn check_witness(
                 bound: limit,
             });
         }
+    }
+    let total = counts
+        .values()
+        .try_fold(0_u64, |sum, c| sum.checked_add(*c))
+        .ok_or(GraphError::ArithmeticOverflow("witness operations"))?;
+    let budget = witness.budget_consumed();
+    if budget.len() != 2 || budget.get("operations") != Some(&total) {
+        return Err(GraphError::Inconsistent(
+            "witness charge does not match measured work".into(),
+        ));
     }
     Ok(())
 }

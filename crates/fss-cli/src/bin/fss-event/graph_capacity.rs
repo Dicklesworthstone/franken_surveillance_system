@@ -307,7 +307,7 @@ fn endpoint(value: &stream_capacity::Endpoint) -> String {
     ])
 }
 
-fn proof<O>(
+fn proof<O: fss_graph_algorithms::certified::CertifiedOutput>(
     run: &CertifiedRun<O>,
     source: &CoverageGraphReport,
     projection: &str,

@@ -268,7 +268,7 @@ fn check<T>(view: &GraphSnapshotView, run: &AuthorizedRunReceipt<T>) {
     assert!(!run.grants_effect_authority);
 }
 
-fn certified_row<T>(
+fn certified_row<T: certified::CertifiedOutput>(
     case: &Case,
     view: &GraphSnapshotView,
     run: &CertifiedRun<T>,
@@ -300,7 +300,7 @@ fn exercise(case: &Case, rows: &mut Vec<Row>) -> Result {
         let b = GraphBudget::registered(&g);
         let result = runner::run_bridges_on_snapshot(&view, &catalog, &auth, None, b, &|| false)?;
         check(&view, &result);
-        let run = result.result;
+        let run = &result.result;
         let out = &run.output;
         assert_eq!(out, &reference::reference_bridges(&g, None)?);
         let w = run.witness(

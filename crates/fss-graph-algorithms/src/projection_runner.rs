@@ -145,8 +145,25 @@ impl From<CoverError> for AuthorizedRunError {
 }
 
 /// Authority-, anchor-, and absence-pinned output wrapper for every authorized snapshot execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AuthorizedRunReceipt<T> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthorizedRunReceipt<T>(SnapshotAnswer<T>);
+
+// Keep field reads ergonomic while preventing callers from swapping the result,
+// proof, absence boundary or generation on a receipt after authorization.
+impl<T> std::ops::Deref for AuthorizedRunReceipt<T> {
+    type Target = SnapshotAnswer<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Fields of a derived graph answer. Only the runner constructs a verified receipt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotAnswer<T> {
+    scope_fingerprint: ContentDigest,
+    /// Completed work and result commitments, issued before returning the answer.
+    pub witness: GraphAlgorithmWitness,
     /// Typed graph universe executed over.
     pub universe: GraphUniverse,
     /// Exact pinned ledger anchor.
@@ -165,59 +182,140 @@ pub struct AuthorizedRunReceipt<T> {
     pub grants_effect_authority: bool,
 }
 
-impl<O> AuthorizedRunReceipt<CertifiedRun<O>> {
-    /// Use the executed snapshot identity and ledger anchor for the algorithm witness.
-    /// The projection digest covers history, plane, authority and privacy.
-    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
-        self.result
-            .witness(&self.projection_id(), self.anchor.clone())
+/// What a consumer can recover from a replay. Neither case grants effect
+/// authority or changes the absence boundary.
+#[derive(Debug, PartialEq)]
+pub enum WitnessUse<'a, T> {
+    /// No proof was supplied. The answer must stay out of the planning path.
+    AdvisoryOnly,
+    /// The supplied proof exactly matches this execution at the current committed read.
+    Witnessed(&'a SnapshotAnswer<T>),
+}
+
+fn projection_id(view: &GraphSnapshotView) -> String {
+    format!(
+        "{}:{}:view-{}",
+        view.universe().as_str(),
+        view.generation().projection_digest,
+        view.view_generation()
+    )
+}
+
+trait SnapshotResult {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError>;
+}
+
+impl<O: crate::certified::CertifiedOutput> SnapshotResult for CertifiedRun<O> {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.witness(&projection_id(view), view.anchor().clone())
     }
 }
 
-impl AuthorizedRunReceipt<CoverAnalysis> {
-    /// Bind the solver witness to the exact historical support revision.
-    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
-        self.result
-            .witness(&self.projection_id(), self.anchor.clone())
+impl SnapshotResult for ExecutedFactorizedQuery {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.certified_run.issue(view)
     }
 }
 
-impl AuthorizedRunReceipt<SubmodularAnalysis> {
-    /// Bind the weighted solver witness to the executed publication.
-    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
-        self.result
-            .witness(&self.projection_id(), self.anchor.clone())
+impl SnapshotResult for CoverAnalysis {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.witness(&projection_id(view), view.anchor().clone())
     }
 }
 
-impl AuthorizedRunReceipt<BridgeAnalysis> {
-    /// A bridge witness must name the projection whose simple topology was checked.
-    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
-        self.result
-            .witness(&self.projection_id(), self.anchor.clone())
+impl SnapshotResult for SubmodularAnalysis {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.witness(&projection_id(view), view.anchor().clone())
+    }
+}
+
+impl SnapshotResult for BridgeAnalysis {
+    fn issue(&self, view: &GraphSnapshotView) -> Result<GraphAlgorithmWitness, ContractError> {
+        self.witness(&projection_id(view), view.anchor().clone())
     }
 }
 
 impl<T> AuthorizedRunReceipt<T> {
-    fn projection_id(&self) -> String {
-        format!(
-            "{}:{}:view-{}",
-            self.universe.as_str(),
-            self.projection_generation.projection_digest,
-            self.view_generation
-        )
+    /// Compatibility accessor for consumers that need an owned proof.
+    /// New callers can borrow the attached `witness` field without allocation.
+    pub fn witness(&self) -> Result<GraphAlgorithmWitness, ContractError> {
+        Ok(self.0.witness.clone())
     }
 
-    fn wrap(view: &GraphSnapshotView, result: T) -> Self {
-        Self::wrap_with_boundary(view, view.absence_boundary().clone(), result)
+    /// Compare an external proof to the complete authorized execution. Recheck
+    /// scope before looking at the supplied proof. Bare topology views lack
+    /// committed record provenance and cannot qualify for planning here.
+    pub fn verify_for_planning(
+        &self,
+        view: &GraphSnapshotView,
+        catalog: &GraphSnapshotCatalog,
+        authority: &ProjectionAuthorityScope,
+        read: CommittedGraphRead<'_>,
+        supplied: Option<&GraphAlgorithmWitness>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<WitnessUse<'_, T>, AuthorizedRunError> {
+        authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
+        if self.scope_fingerprint != view.scope_fingerprint() {
+            return Err(
+                SnapshotViewError::AuthorityMismatch("execution scope changed".into()).into(),
+            );
+        }
+        if self.universe != view.universe()
+            || &self.anchor != view.anchor()
+            || self.history_root != view.history_root()
+            || self.view_generation != view.view_generation()
+            || self.projection_generation != view.generation()
+            || &self.absence_boundary != view.absence_boundary()
+        {
+            return Err(AuthorizedRunError::StaleSnapshot(
+                SnapshotInvalidationReason::LineageOrHistoryDiverged,
+            ));
+        }
+        let Some(proof) = supplied else {
+            return Ok(WitnessUse::AdvisoryOnly);
+        };
+        view.check_committed_read(read).map_err(record_error)?;
+        if proof != &self.witness {
+            return Err(GraphError::Inconsistent(
+                "witness differs from the authorized execution".into(),
+            )
+            .into());
+        }
+        if is_cancelled() {
+            return Err(AuthorizedRunError::Cancelled);
+        }
+        Ok(WitnessUse::Witnessed(&self.0))
+    }
+
+    fn wrap(
+        view: &GraphSnapshotView,
+        result: T,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, AuthorizedRunError>
+    where
+        T: SnapshotResult,
+    {
+        Self::wrap_with_boundary(view, view.absence_boundary().clone(), result, cancelled)
     }
 
     fn wrap_with_boundary(
         view: &GraphSnapshotView,
         absence_boundary: AbsenceBoundary,
         result: T,
-    ) -> Self {
-        Self {
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, AuthorizedRunError>
+    where
+        T: SnapshotResult,
+    {
+        let witness = result
+            .issue(view)
+            .map_err(|_| GraphError::Inconsistent("cannot certify snapshot answer".into()))?;
+        if cancelled() {
+            return Err(AuthorizedRunError::Cancelled);
+        }
+        Ok(Self(SnapshotAnswer {
+            scope_fingerprint: view.scope_fingerprint(),
+            witness,
             universe: view.universe(),
             anchor: view.anchor().clone(),
             history_root: view.history_root(),
@@ -226,7 +324,7 @@ impl<T> AuthorizedRunReceipt<T> {
             absence_boundary,
             result,
             grants_effect_authority: false,
-        }
+        }))
     }
 }
 
@@ -334,7 +432,7 @@ pub fn run_factorized_query_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, result))
+    AuthorizedRunReceipt::wrap(view, result, is_cancelled)
 }
 
 fn require_visible_id(
@@ -404,7 +502,7 @@ pub fn run_dynamic_connectivity_on_snapshot(
             dynamic_connectivity_with_cancel(&graph, batches, queries, budget, is_cancelled)?
         }
     };
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-155` — Runs `ALG-BRIDGE-001` (articulation points & bridges) over an authorized snapshot view.
@@ -425,7 +523,7 @@ pub fn run_bridges_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, analysis))
+    AuthorizedRunReceipt::wrap(view, analysis, is_cancelled)
 }
 
 /// `FSS-155` — Runs `ALG-DOM-001` (dominators / postdominators) over an authorized snapshot view.
@@ -448,7 +546,7 @@ pub fn run_dominators_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-156` — Runs `ALG-SP-001` (lexicographic shortest paths) over an authorized snapshot view.
@@ -474,7 +572,7 @@ pub fn run_shortest_paths_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-156` — Runs `ALG-MSD-001` (multi-source Voronoi distances) over an authorized snapshot view.
@@ -498,7 +596,7 @@ pub fn run_multi_source_distances_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-156` — Runs `ALG-KSP-001` (k-shortest diverse paths) over an authorized snapshot view.
@@ -533,7 +631,7 @@ pub fn run_k_shortest_paths_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-156` — Runs `ALG-TREACH-001` on the exact schedule installed by
@@ -571,7 +669,7 @@ pub fn run_temporal_reachability_on_snapshot(
         is_cancelled,
     )?;
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-157` — Runs `ALG-MCF-001` (min-cost flow) over authorized cost and capacity snapshots.
@@ -629,11 +727,7 @@ pub fn run_min_cost_flow_on_snapshots(
         costs_view.absence_boundary(),
         capacities_view.absence_boundary(),
     );
-    Ok(AuthorizedRunReceipt::wrap_with_boundary(
-        costs_view,
-        combined_boundary,
-        run,
-    ))
+    AuthorizedRunReceipt::wrap_with_boundary(costs_view, combined_boundary, run, is_cancelled)
 }
 
 fn record_error(error: SnapshotViewError) -> AuthorizedRunError {
@@ -675,7 +769,7 @@ pub fn run_optimal_assignment_on_snapshot(
     let (problem, policy) = assignment_input(view, catalog, authority, read, is_cancelled)?;
     let run = optimal_assignment_with_cancel(problem, policy, budget, is_cancelled)?;
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// Run `ALG-MULTIMATCH-001` on the same committed domain as the single
@@ -692,7 +786,7 @@ pub fn run_k_best_assignments_on_snapshot(
     let (problem, policy) = assignment_input(view, catalog, authority, read, is_cancelled)?;
     let run = k_best_assignments_with_cancel(problem, policy, k, budget, is_cancelled)?;
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-158` — Runs `ALG-FLOW-001` (max-flow / min-cut) over an authorized snapshot view.
@@ -714,7 +808,7 @@ pub fn run_max_flow_min_cut_on_snapshot(
     require_visible_id(view, sink, authority)?;
     let graph = view.projection().to_weighted_graph(unit, relation_filter)?;
     let run = max_flow_min_cut_with_cancel(&graph, source, sink, mode, budget, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-158` — Runs `ALG-GH-001` (Gomory-Hu all-pairs min-cut tree) over an authorized snapshot view.
@@ -733,7 +827,7 @@ pub fn run_gomory_hu_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-159` — Runs `ALG-SCC-001` (strongly connected components & condensation DAG) over an
@@ -753,7 +847,7 @@ pub fn run_scc_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-159` — Runs `ALG-TOPO-001` (lexicographic topological order, parallel frontiers, and
@@ -773,7 +867,7 @@ pub fn run_topological_schedule_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-160` — Runs `ALG-SETCOVER-001` gated by an authorized visibility/coverage snapshot view.
@@ -791,7 +885,7 @@ pub fn run_set_cover_on_snapshot(
     let problem = view.coverage(read, false).map_err(record_error)?.support();
     let analysis = problem.solve_cancellable(method, budget, &|| is_cancelled())?;
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, analysis))
+    AuthorizedRunReceipt::wrap(view, analysis, is_cancelled)
 }
 
 /// `FSS-160` — Runs `ALG-SUBMOD-001` gated by an authorized visibility/coverage snapshot view.
@@ -813,7 +907,7 @@ pub fn run_submodular_on_snapshot(
         })?;
     let analysis = problem.solve_cancellable(budget, &|| is_cancelled())?;
     authorize_snapshot_execution(view, catalog, authority, is_cancelled)?;
-    Ok(AuthorizedRunReceipt::wrap(view, analysis))
+    AuthorizedRunReceipt::wrap(view, analysis, is_cancelled)
 }
 
 /// `FSS-160` — Runs `ALG-STEINER-001` (Steiner tree approximation) over an authorized snapshot view.
@@ -837,7 +931,7 @@ pub fn run_steiner_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }
 
 /// `FSS-160` — Runs `ALG-INTERDICT-001` (network interdiction / robust placement) over an
@@ -873,5 +967,5 @@ pub fn run_interdiction_on_snapshot(
     if is_cancelled() {
         return Err(AuthorizedRunError::Cancelled);
     }
-    Ok(AuthorizedRunReceipt::wrap(view, run))
+    AuthorizedRunReceipt::wrap(view, run, is_cancelled)
 }

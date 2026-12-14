@@ -63,6 +63,7 @@ declare -a STEP_IDS=(
   "ref-14-graph-choices"
   "ref-15-graph-coverage"
   "ref-16-graph-rebuild"
+  "ref-17-graph-witness"
 )
 
 declare -a STEP_PILLARS=(
@@ -76,6 +77,7 @@ declare -a STEP_PILLARS=(
   "event_and_model_oracle"
   "event_and_model_oracle"
   "search_oracle"
+  "graph_oracle"
   "graph_oracle"
   "graph_oracle"
   "graph_oracle"
@@ -157,6 +159,7 @@ FULL_STEP_IDS = [
     "ref-14-graph-choices",
     "ref-15-graph-coverage",
     "ref-16-graph-rebuild",
+    "ref-17-graph-witness",
 ]
 STATIC_STEP_IDS = FULL_STEP_IDS[:3]
 REQUIRED_FULL_PILLARS = {
@@ -243,6 +246,7 @@ if observed_ids == FULL_STEP_IDS:
         "ref-14-graph-choices": "graph_choices.py",
         "ref-15-graph-coverage": "graph_coverage.py",
         "ref-16-graph-rebuild": "graph_rebuild.py",
+        "ref-17-graph-witness": "graph_witness.py",
     }
     for row in step_rows:
         if row["stepId"] in drivers:
@@ -386,6 +390,7 @@ if ((ONLY_STATIC == 0)); then
       --test fss_163_standing_predicates_contract \
       --test fss_164_incremental_equivalence_fuzzer \
       --test fss_167_capability_expansion \
+      --test graph_witness \
       --test optimization_certification \
       --test typed_universes_complete_atlas_contract
   run_step "ref-07-core-contract-oracle" "event_and_model_oracle" \
@@ -409,6 +414,7 @@ if ((ONLY_STATIC == 0)); then
   run_step "ref-14-graph-choices" "graph_oracle" python3 scripts/e2e/graph_choices.py
   run_step "ref-15-graph-coverage" "graph_oracle" python3 scripts/e2e/graph_coverage.py
   run_step "ref-16-graph-rebuild" "graph_oracle" python3 scripts/e2e/graph_rebuild.py
+  run_step "ref-17-graph-witness" "graph_oracle" python3 scripts/e2e/graph_witness.py
 fi
 
 finished_ns="$(python3 -c 'import time; print(time.time_ns())')"

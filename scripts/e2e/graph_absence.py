@@ -86,7 +86,8 @@ def check(row, registry):
         registered = registry["ALG-SP-001" if graph == "G_phys" else "ALG-FACTOR-001"]
         anchor = witness["anchor"]
         if (witness["algorithmId"] != registered["id"] or witness["exactness"] != "exact"
-                or witness["projectionId"] != graph or witness["stopReason"] != "completed"
+                or witness["projectionId"] != f"{graph}:{row['projection']}:view-{row['publication']}"
+                or witness["stopReason"] != "completed"
                 or any(witness[k] != registered[k] for k in ("policyId", "implementationId"))
                 or anchor["authorityRoot"] != row["stateRoot"] or anchor["capsuleSequence"] != row["sequence"]
                 or anchor["privacyEpoch"] != row["privacyEpoch"] or anchor["policyEpoch"] != row["policyEpoch"]):

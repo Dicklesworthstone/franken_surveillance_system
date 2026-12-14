@@ -398,7 +398,7 @@ pub fn review_on_snapshot(
             (
                 run.result.output.distance(target).is_some(),
                 false,
-                run.result.witness(universe.as_str(), view.anchor().clone()),
+                run.witness(),
             )
         }),
         question => {
@@ -408,7 +408,7 @@ pub fn review_on_snapshot(
                     (
                         run.output.complete_bindings > 0,
                         run.output.capped,
-                        run.witness(universe.as_str(), view.anchor().clone()),
+                        run.witness(&super::projection_id(view), view.anchor().clone()),
                     )
                 })
                 .map_err(AuthorizedRunError::from)

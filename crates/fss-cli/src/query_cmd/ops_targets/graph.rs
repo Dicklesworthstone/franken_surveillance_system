@@ -18,7 +18,7 @@ use fss_graph_algorithms::community::{self, CommunityOutput};
 use fss_graph_algorithms::evidence;
 use fss_graph_algorithms::graph::{GraphBuilder, GraphError, UndirectedGraph};
 use fss_graph_algorithms::scc::{self, SccOutput};
-use fss_graph_algorithms::weighted::{WeightedGraph, WeightedGraphBuilder};
+use fss_graph_algorithms::weighted::{Orientation, WeightedGraph, WeightedGraphBuilder};
 use fss_reference::agent_orient::{DeploymentSnapshot, OrientLimits, read_deployment_cancellable};
 use fss_reference::coverage_graph::{coverage_single_points, weighted_historical_coverage};
 use fss_reference::evidence_claim_graph::retained_evidence_projection;
@@ -27,7 +27,7 @@ use super::{
     CAP_AGENT_QUERY, OpsEnvelopeParams, OpsError, ensure_deployment_root, render_ok_envelope,
     render_refusal_envelope, require_capabilities, resolve_effective_capabilities,
 };
-use crate::agent_json::evidence_anchor;
+use crate::agent_json::{DEPLOYMENT_SCOPE_ANCHOR, not_applicable_sentinel};
 use crate::error::ExitIdentity;
 use crate::json_output::{array, object, string, strings};
 
@@ -35,7 +35,8 @@ use crate::json_output::{array, object, string, strings};
 pub const GRAPH_PAYLOAD_SCHEMA: &str = "fss.agent_ops_graph.v1";
 
 /// Operational metadata domains disclosed by this target.
-pub(crate) const GRAPH_DISCLOSED_DOMAINS: &[&str] = &["certified-graph-projections", "graph-algorithm-witnesses"];
+pub(crate) const GRAPH_DISCLOSED_DOMAINS: &[&str] =
+    &["certified-graph-projections", "graph-algorithm-witnesses"];
 /// Canonical digest domain for `query --target graph`.
 pub const GRAPH_DIGEST_DOMAIN: &str = "fss.ops_targets.graph.v1";
 
@@ -164,6 +165,13 @@ fn run<'a>(
         &req.granted_capabilities,
     )?;
     require_capabilities(&effective, &[CAP_AGENT_QUERY], "query --target graph")?;
+    match (req.projection, req.algorithm) {
+        (GraphProjectionKind::EvidenceClaimGraph | GraphProjectionKind::PlanObligationGraph, GraphAlgorithmKind::Bridges) =>
+            return Err(OpsError::InvalidRequest("a directed graph cannot be used for bridge analysis. Use ALG-SCC-001".into())),
+        (GraphProjectionKind::SensorCoverageGraph | GraphProjectionKind::DeviceFailureGraph, GraphAlgorithmKind::Scc) =>
+            return Err(OpsError::InvalidRequest("an undirected graph cannot be used for strongly connected components. Use ALG-BRIDGE-001".into())),
+        _ => {}
+    }
     ensure_deployment_root(&req.root)?;
     if cancelled() {
         return Err(OpsError::Cancelled);
@@ -172,6 +180,12 @@ fn run<'a>(
         .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
     if cancelled() {
         return Err(OpsError::Cancelled);
+    }
+
+    if req.root_node.is_some() && req.algorithm != GraphAlgorithmKind::Bridges {
+        return Err(OpsError::InvalidRequest(
+            "a root node applies only to ALG-BRIDGE-001".into(),
+        ));
     }
 
     let (projection_id, witness, analysis_json) = match (req.projection, req.algorithm) {
@@ -189,17 +203,7 @@ fn run<'a>(
             let undirected = to_undirected(&weighted).map_err(|err| {
                 OpsError::OperationFailed(format!("undirected projection failed: {err}"))
             })?;
-            let root = req.root_node.as_deref().or_else(|| {
-                if undirected.index_of("plane:site").is_some() {
-                    Some("plane:site")
-                } else if undirected.index_of("root:control").is_some() {
-                    Some("root:control")
-                } else {
-                    (0..undirected.node_count() as u32)
-                        .next()
-                        .map(|i| undirected.id(i))
-                }
-            });
+            let root = req.root_node.as_deref().or(Some("plane:site"));
             let budget = GraphBudget::registered(&undirected);
             let analysis = analyse_bridges(&undirected, root, budget).map_err(|err| {
                 OpsError::OperationFailed(format!("ALG-BRIDGE-001 failed: {err}"))
@@ -215,7 +219,7 @@ fn run<'a>(
             let bound = scc::bound(weighted.node_count() as u64, weighted.arc_count() as u64);
             let run = scc::strongly_connected_components(&weighted, Budget::registered(&bound))
                 .map_err(|err| OpsError::OperationFailed(format!("ALG-SCC-001 failed: {err}")))?;
-            let witness = build_certified_witness(&proj_id, &snapshot, &run)?;
+            let witness = build_certified_witness(&proj_id, &snapshot, &run, &bound)?;
             let body = render_scc_output(&run.output);
             (proj_id, witness, body)
         }
@@ -233,12 +237,34 @@ fn run<'a>(
                 Budget::registered(&bound),
             )
             .map_err(|err| OpsError::OperationFailed(format!("ALG-COMM-001 failed: {err}")))?;
-            let witness = build_certified_witness(&proj_id, &snapshot, &run)?;
+            let witness = build_certified_witness(&proj_id, &snapshot, &run, &bound)?;
             let body = render_community_output(&run.output);
             (proj_id, witness, body)
         }
     };
 
+    if witness.anchor() != &snapshot.anchor
+        || witness.projection_id() != projection_id
+        || witness.algorithm_id() != req.algorithm.as_str()
+    {
+        return Err(OpsError::OperationFailed(
+            "graph witness context mismatch".into(),
+        ));
+    }
+    if req.algorithm == GraphAlgorithmKind::Bridges {
+        fss_graph_algorithms::bridges::check_witness_bound(&witness).map_err(witness_error)?;
+    }
+    let generation =
+        |field| not_applicable_sentinel("fss.evidence_anchor.v1", field, DEPLOYMENT_SCOPE_ANCHOR);
+    let wire = witness
+        .to_canonical_json(
+            &generation("deviceGeneration"),
+            &generation("streamGeneration"),
+        )
+        .map_err(witness_error)?;
+    if cancelled() {
+        return Err(OpsError::Cancelled);
+    }
     let witness_digest = witness.digest();
     let mut fp_enc = CanonicalEncoder::new();
     fp_enc.text(GRAPH_DIGEST_DOMAIN);
@@ -254,11 +280,19 @@ fn run<'a>(
         ("projectionId", string(&projection_id)),
         ("algorithmId", string(req.algorithm.as_str())),
         ("witnessDigest", string(&witness_digest.to_text())),
-        ("witness", render_witness_json(&witness)),
+        ("witness", wire),
         ("analysis", analysis_json),
         ("effectsAuthorized", "false".to_owned()),
     ]);
 
+    let mut warnings = vec![
+        "Graph analysis describes committed history. Structural resilience cannot establish live sensor health or physical absence.".to_owned(),
+    ];
+    if req.algorithm == GraphAlgorithmKind::Community {
+        warnings.push(
+            "Community detection is approximate and advisory only. Clusters are hypotheses.".into(),
+        );
+    }
     Ok(OpsEnvelopeParams {
         operation: "query",
         principal: &req.principal,
@@ -273,9 +307,7 @@ fn run<'a>(
         payload_json,
         epistemic_state: KnowledgeState::Known,
         completeness: Completeness::Bounded,
-        warnings: vec![
-            "Graph analysis is derived cognition over committed history; structural resilience does not prove live sensor health or physical absence.".to_owned(),
-        ],
+        warnings,
         proof_pointers: vec![
             snapshot.anchor.state_root.to_text(),
             witness.input_digest().to_text(),
@@ -298,7 +330,7 @@ fn run<'a>(
             ],
             possibly_occurred: Vec::new(),
             preserved_truth: vec![
-                "Every complexity bound and CGSE tie-break policy was verified before emitting output."
+                "Verified the registered work bounds and preserved the solver's decision-path digest."
                     .to_owned(),
             ],
             invalidated: Vec::new(),
@@ -362,9 +394,15 @@ fn compile_weighted_projection(
                     *edges.entry((dom, ev_node.clone())).or_default() += 1;
                 }
             }
-            let graph = build_directed_weighted("failure-coupling:v1", nodes, edges)
-                .map_err(|err| OpsError::OperationFailed(format!("failure graph failed: {err}")))?;
-            Ok((format!("{base_id}:retained-witnesses:v1"), graph))
+            // Membership is symmetric. Repeated observations of the same
+            // membership contribute weight, never distinct physical links.
+            let graph = build_weighted(
+                WeightedGraphBuilder::undirected("failure-incidence:v2"),
+                nodes,
+                edges,
+            )
+            .map_err(|err| OpsError::OperationFailed(format!("failure graph failed: {err}")))?;
+            Ok((format!("{base_id}:failure-incidence:v2"), graph))
         }
         GraphProjectionKind::PlanObligationGraph => {
             let mut nodes = BTreeSet::new();
@@ -389,92 +427,57 @@ fn compile_weighted_projection(
                         .or_default() += 1;
                 }
             }
-            let graph = build_directed_weighted("steps", nodes, edges).map_err(|err| {
-                OpsError::OperationFailed(format!("obligation graph failed: {err}"))
-            })?;
+            let graph = build_weighted(WeightedGraphBuilder::directed("steps"), nodes, edges)
+                .map_err(|err| {
+                    OpsError::OperationFailed(format!("obligation graph failed: {err}"))
+                })?;
             Ok((base_id, graph))
         }
     }
 }
 
-fn build_directed_weighted(
-    unit: &str,
+fn build_weighted(
+    mut builder: WeightedGraphBuilder,
     nodes: BTreeSet<String>,
     edges: BTreeMap<(String, String), u64>,
 ) -> Result<WeightedGraph, GraphError> {
-    let mut builder = WeightedGraphBuilder::directed(unit);
     for node in nodes {
         builder.add_weighted_node(node, 1);
     }
     for ((from, to), weight) in edges {
-        if from != to {
-            builder.add_arc(from, to, weight.max(1));
-        }
+        builder.add_arc(from, to, weight);
     }
     builder.build()
 }
 
 fn to_undirected(weighted: &WeightedGraph) -> Result<UndirectedGraph, GraphError> {
+    weighted.require_orientation(Orientation::Undirected)?;
     let mut builder = GraphBuilder::new();
     for idx in 0..weighted.node_count() as u32 {
         builder.add_node(weighted.id(idx).to_owned());
     }
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for arc in weighted.arcs() {
-        let u = weighted.id(arc.tail).to_owned();
-        let v = weighted.id(arc.head).to_owned();
-        if u == v {
-            continue;
-        }
-        let pair = if u < v { (u, v) } else { (v, u) };
-        if seen.insert(pair.clone()) {
-            builder.add_edge(pair.0, pair.1);
-        }
+        builder.add_edge(weighted.id(arc.tail), weighted.id(arc.head));
     }
     builder.build()
 }
 
-fn build_certified_witness<T>(
+fn witness_error(err: impl std::fmt::Display) -> OpsError {
+    OpsError::OperationFailed(format!("graph witness validation failed: {err}"))
+}
+
+fn build_certified_witness<T: fss_graph_algorithms::certified::CertifiedOutput>(
     projection_id: &str,
     snapshot: &DeploymentSnapshot,
     run: &CertifiedRun<T>,
+    bound: &[fss_graph_algorithms::certified::BoundRow],
 ) -> Result<GraphAlgorithmWitness, OpsError> {
-    run.witness(projection_id, snapshot.anchor.clone())
-        .map_err(|err| OpsError::OperationFailed(format!("witness validation failed: {err:?}")))
-}
-
-fn render_witness_json(witness: &GraphAlgorithmWitness) -> String {
-    let map_json = |entries: &BTreeMap<String, u64>| -> String {
-        let fields: Vec<(&str, String)> = entries
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.to_string()))
-            .collect();
-        object(&fields)
-    };
-    object(&[
-        ("schema", string(GraphAlgorithmWitness::SCHEMA)),
-        ("algorithmId", string(witness.algorithm_id())),
-        ("implementationId", string(witness.implementation_id())),
-        ("projectionId", string(witness.projection_id())),
-        ("anchor", evidence_anchor(witness.anchor())),
-        ("nodeCount", witness.node_count().to_string()),
-        ("edgeCount", witness.edge_count().to_string()),
-        ("inputDigest", string(&witness.input_digest().to_text())),
-        ("policyId", string(witness.policy_id())),
-        (
-            "dominantOperationCounts",
-            map_json(witness.dominant_operation_counts()),
-        ),
-        ("peakWorkingBytes", witness.peak_working_bytes().to_string()),
-        ("budgetConsumed", map_json(witness.budget_consumed())),
-        ("exactness", string(witness.exactness())),
-        ("stopReason", string(witness.stop_reason())),
-        (
-            "decisionPathDigest",
-            string(&witness.decision_path_digest().to_text()),
-        ),
-        ("outputDigest", string(&witness.output_digest().to_text())),
-    ])
+    let witness = run
+        .witness(projection_id, snapshot.anchor.clone())
+        .map_err(witness_error)?;
+    fss_graph_algorithms::certified::check_witness(&witness, run.identity, bound)
+        .map_err(witness_error)?;
+    Ok(witness)
 }
 
 fn render_coverage_single_points(

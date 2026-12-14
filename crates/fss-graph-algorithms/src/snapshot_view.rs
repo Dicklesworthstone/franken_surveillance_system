@@ -309,6 +309,10 @@ fn hidden_coverage_node(id: &str, authority: &ProjectionAuthorityScope) -> bool 
 }
 
 impl GraphSnapshotView {
+    pub(crate) fn scope_fingerprint(&self) -> ContentDigest {
+        self.scope_fingerprint
+    }
+
     pub(crate) fn coverage(
         &self,
         read: CommittedGraphRead<'_>,
@@ -318,6 +322,13 @@ impl GraphSnapshotView {
             RecordInput::Coverage(c) if c.weighted().is_some() == weighted => Ok(c),
             _ => Err(record_mismatch()),
         }
+    }
+
+    pub(crate) fn check_committed_read(
+        &self,
+        read: CommittedGraphRead<'_>,
+    ) -> Result<(), SnapshotViewError> {
+        self.current_input(read).map(|_| ())
     }
 
     fn current_input(

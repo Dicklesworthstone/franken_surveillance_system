@@ -708,19 +708,21 @@ fn every_declaration_including_failed_unused_topology_and_units_binds_the_input(
     let mut encoded = CanonicalEncoder::new();
     encoded.text(stream_capacity::OUTPUT_DOMAIN);
     run.output.encode(&mut encoded);
-    assert_eq!(
-        run.output_digest,
-        ContentDigest::sha256(&encoded.finish_checked()?)
-    );
-    let mut tampered = run.output.clone();
-    tampered.minimum_cost.operations += 1;
-    let mut encoded = CanonicalEncoder::new();
-    encoded.text(stream_capacity::OUTPUT_DOMAIN);
-    tampered.encode(&mut encoded);
-    assert_ne!(
-        run.output_digest,
-        ContentDigest::sha256(&encoded.finish_checked()?)
-    );
+    let mut wire = encoded.finish_checked()?;
+    assert_eq!(run.output_digest, ContentDigest::sha256(&wire));
+    // Measurements cannot be changed in memory. Locate the nested charge
+    // immediately after its decision digest and corrupt that wire field.
+    let proof = &run.output.minimum_cost;
+    let mut field = CanonicalEncoder::new();
+    field.digest(proof.decision_path_digest);
+    field.u64(proof.operations);
+    let field = field.finish_checked()?;
+    let offset = wire
+        .windows(field.len())
+        .position(|v| v == field)
+        .ok_or("missing minimum-cost charge in the capacity proof")?;
+    wire[offset + field.len() - 1] ^= 1;
+    assert_ne!(run.output_digest, ContentDigest::sha256(&wire));
     Ok(())
 }
 

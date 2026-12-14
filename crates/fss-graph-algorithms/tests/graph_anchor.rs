@@ -11,7 +11,9 @@ use fss_graph_algorithms::{
     certified::Budget,
     oracles,
     projection::{GraphUniverse, ImmutableGraphProjection, ProjectionAuthorityScope},
-    projection_runner::{AuthorizedRunError, run_temporal_reachability_on_snapshot as run},
+    projection_runner::{
+        AuthorizedRunError, WitnessUse, run_temporal_reachability_on_snapshot as run,
+    },
     snapshot_view::{
         GraphSnapshotCatalog, GraphSnapshotView, SnapshotPublicationReceipt, SnapshotViewError,
         TemporalRead,
@@ -168,6 +170,29 @@ fn matching_anchor_and_last_batch_still_require_identical_history() -> Test {
     assert_eq!(first.result, again.result);
     assert_ne!(first.view_generation, again.view_generation);
     assert_ne!(first.witness()?.digest(), again.witness()?.digest());
+    assert!(matches!(
+        first.verify_for_planning(
+            &new,
+            &catalog,
+            &scope(),
+            read,
+            Some(&first.witness),
+            &|| false
+        ),
+        Err(AuthorizedRunError::StaleSnapshot(_))
+    ));
+    assert!(
+        again
+            .verify_for_planning(
+                &new,
+                &catalog,
+                &scope(),
+                read,
+                Some(&first.witness),
+                &|| false
+            )
+            .is_err()
+    );
     let bytes = new.projection().to_canonical_bytes()?;
     catalog.publish(
         ImmutableGraphProjection::from_canonical_bytes(&bytes)?,
@@ -426,9 +451,110 @@ fn journal_replay_matches_full_rebuild_and_independent_integer_oracle() -> Test 
         wire[end] ^= 1;
         assert!(GraphAlgorithmWitness::from_canonical_bytes(&wire).is_err());
         let json = witness.to_canonical_json("generation:clock-1", "generation:transit-1")?;
-        assert_eq!(GraphAlgorithmWitness::from_json(&json)?, witness);
+        let decoded = GraphAlgorithmWitness::from_json(&json)?;
+        assert_eq!(decoded, receipt.witness);
+        let verify =
+            |proof| receipt.verify_for_planning(&view, &catalog, &scope(), read, proof, &|| false);
+        assert!(matches!(verify(None)?, WitnessUse::AdvisoryOnly));
+        let WitnessUse::Witnessed(answer) = verify(Some(&decoded))? else {
+            return Err("complete replay did not return the original answer".into());
+        };
+        assert_eq!(answer.result, receipt.result);
+        assert!(!answer.grants_effect_authority);
+        assert!(!answer.absence_boundary.certifies_absence());
+        // Each substitution parses as a valid witness in isolation. Compare to
+        // this execution, including fields the migration compatibility check omits.
+        let wrong = ContentDigest::sha256(b"other run").to_text();
+        let changes = [
+            (witness.input_digest().to_text(), wrong.clone()),
+            (witness.output_digest().to_text(), wrong.clone()),
+            (witness.decision_path_digest().to_text(), wrong.clone()),
+            (witness.policy_id().to_owned(), "policy:other".into()),
+            (witness.implementation_id().to_owned(), "impl:other".into()),
+            (witness.projection_id().to_owned(), "view:other".into()),
+            ("completed".into(), "cancelled".into()),
+            (
+                format!(r#""operations":{}"#, receipt.result.operations),
+                r#""operations":0"#.into(),
+            ),
+            (
+                format!(
+                    r#""peakWorkingBytes":{}"#,
+                    receipt.result.peak_working_bytes
+                ),
+                r#""peakWorkingBytes":0"#.into(),
+            ),
+            (
+                format!(r#""capsuleSequence":{}"#, receipt.anchor.commit_sequence),
+                r#""capsuleSequence":789"#.into(),
+            ),
+            (r#""errorBound":null"#.into(), r#""errorBound":0.5"#.into()),
+            (
+                r#""dominantOperationCounts":{"#.into(),
+                r#""dominantOperationCounts":{"extra":0,"#.into(),
+            ),
+        ];
+        for (old, new) in &changes {
+            let substituted = GraphAlgorithmWitness::from_json(&json.replacen(old, new, 1))?;
+            assert_ne!(substituted, witness);
+            assert!(matches!(
+                receipt.verify_for_planning(
+                    &view,
+                    &catalog,
+                    &scope(),
+                    read,
+                    Some(&substituted),
+                    &|| false
+                ),
+                Err(AuthorizedRunError::Algorithm(GraphError::Inconsistent(_)))
+            ));
+        }
+        assert!(matches!(
+            receipt.verify_for_planning(&view, &catalog, &scope(), read, Some(&witness), &|| true),
+            Err(AuthorizedRunError::Cancelled)
+        ));
+        assert!(
+            receipt
+                .verify_for_planning(
+                    &view,
+                    &catalog,
+                    &scope(),
+                    TemporalRead {
+                        at: TimestampNs(21),
+                        ..read
+                    },
+                    Some(&witness),
+                    &|| false
+                )
+                .is_err()
+        );
+        for budget in [
+            Budget::new(receipt.result.operations - 1, LIMIT.max_output_entries),
+            Budget::new(LIMIT.max_operations, receipt.result.output_entries - 1),
+        ] {
+            assert!(matches!(
+                run(
+                    &view,
+                    &catalog,
+                    &scope(),
+                    read,
+                    "a",
+                    (0, 1),
+                    8,
+                    budget,
+                    &|| false
+                ),
+                Err(AuthorizedRunError::Algorithm(
+                    GraphError::BudgetExhausted { .. }
+                ))
+            ));
+        }
         let mut bad = scope();
         bad.privacy_epoch += 1;
+        assert!(matches!(
+            receipt.verify_for_planning(&view, &catalog, &bad, read, None, &|| false),
+            Err(AuthorizedRunError::Snapshot(_))
+        ));
         assert!(matches!(
             run(&view, &catalog, &bad, read, "a", (0, 1), 8, LIMIT, &|| {
                 false
@@ -437,6 +563,21 @@ fn journal_replay_matches_full_rebuild_and_independent_integer_oracle() -> Test 
         ));
         let mut changed = basis.clone();
         changed.cost_registry_digest = ContentDigest::sha256(b"alternative");
+        assert!(
+            receipt
+                .verify_for_planning(
+                    &view,
+                    &catalog,
+                    &scope(),
+                    TemporalRead {
+                        basis: &changed,
+                        ..read
+                    },
+                    Some(&witness),
+                    &|| false
+                )
+                .is_err()
+        );
         let stale = run(
             &view,
             &catalog,
@@ -484,6 +625,23 @@ fn journal_replay_matches_full_rebuild_and_independent_integer_oracle() -> Test 
         assert_eq!(full.result, receipt.result);
         assert_eq!(full.projection_generation, receipt.projection_generation);
         assert_eq!(full.history_root, receipt.history_root);
+        // A fresh catalog starts numbering at one. Only equal publications
+        // may consume the previous proof, even for byte-identical results.
+        assert_eq!(
+            full.verify_for_planning(&rebuilt, &fresh, &scope(), replay, Some(&decoded), &|| {
+                false
+            })
+            .is_ok(),
+            full.view_generation == receipt.view_generation
+        );
+        println!(
+            r#"CARRY {{"seed":{},"proof":"{}","mutationsRejected":{},"reopenedPublication":{},"reopenedProof":"{}"}}"#,
+            seed,
+            witness.digest(),
+            changes.len(),
+            full.view_generation,
+            full.witness.digest()
+        );
         let generation = receipt.projection_generation;
         println!(
             concat!(

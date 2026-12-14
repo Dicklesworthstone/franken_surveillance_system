@@ -935,12 +935,27 @@ fn composition_and_child_witnesses_bind_complete_outputs_and_registered_mode() -
         &assignment::MULTIMATCH_IDENTITY,
         &assignment::multimatch_bound(matching.node_count, matching.edge_count, u64::from(query.k)),
     )?;
-    let mut changed = run.output.clone();
-    changed.matching.operations += 1;
     let mut encoder = CanonicalEncoder::new();
     encoder.text(continuity::OUTPUT_DOMAIN);
-    changed.encode(&mut encoder);
-    assert_ne!(ContentDigest::sha256(&encoder.finish()), run.output_digest);
+    run.output.encode(&mut encoder);
+    let mut wire = encoder.finish_checked()?;
+    assert_eq!(ContentDigest::sha256(&wire), run.output_digest);
+    // The nested run is immutable. Corrupt its serialized charge instead.
+    let mut field = CanonicalEncoder::new();
+    for n in [
+        matching.node_count,
+        matching.edge_count,
+        matching.operations,
+    ] {
+        field.u64(n);
+    }
+    let field = field.finish_checked()?;
+    let at = wire
+        .windows(field.len())
+        .rposition(|bytes| bytes == field)
+        .ok_or("missing nested assignment charge")?;
+    wire[at + field.len() - 1] ^= 1;
+    assert_ne!(ContentDigest::sha256(&wire), run.output_digest);
     let mode = include_str!("../../../architecture/continuity_reference.json");
     for (field, value) in continuity::IDENTITY.registry_fields() {
         assert!(

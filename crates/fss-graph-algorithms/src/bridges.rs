@@ -163,7 +163,13 @@ impl ComplexityBound {
 /// [`GraphError::ComplexityBoundViolated`] for a counter above its bound or a missing counter;
 /// [`GraphError::Inconsistent`] for a witness of another algorithm.
 pub fn check_witness_bound(witness: &GraphAlgorithmWitness) -> Result<(), GraphError> {
-    if witness.algorithm_id() != ALGORITHM_ID {
+    if witness.algorithm_id() != ALGORITHM_ID
+        || witness.implementation_id() != IMPLEMENTATION_ID
+        || witness.policy_id() != POLICY_ID
+        || witness.exactness() != EXACTNESS
+        || witness.stop_reason() != GraphAlgorithmWitness::STOP_COMPLETED
+        || witness.error_bound().is_some()
+    {
         return Err(GraphError::Inconsistent(format!(
             "witness of {} is not {ALGORITHM_ID}",
             witness.algorithm_id()
@@ -192,6 +198,29 @@ pub fn check_witness_bound(witness: &GraphAlgorithmWitness) -> Result<(), GraphE
             });
         }
     }
+    let budget = witness.budget_consumed();
+    let registered = GraphBudget::for_size(n, m);
+    // A completed DFS scans each undirected edge twice, including parallel edges.
+    // Low-link updates and tree edges are observations, not additional charges.
+    let scans = m
+        .checked_mul(2)
+        .ok_or(GraphError::ArithmeticOverflow("bridge scans"))?;
+    let work = n
+        .checked_add(scans)
+        .ok_or(GraphError::ArithmeticOverflow("bridge work"))?;
+    if counts.len() != rows.len()
+        || budget.len() != 2
+        || counts["dfs_node_visits"] != n
+        || counts["adjacency_scans"] != scans
+        || budget.get("operations") != Some(&work)
+        || !budget.get("output_entries").is_some_and(|entries| {
+            (counts["separation_entries"]..=registered.max_output_entries).contains(entries)
+        })
+    {
+        return Err(GraphError::Inconsistent(
+            "invalid bridge witness accounting".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -208,7 +237,10 @@ impl GraphBudget {
     /// The registered bound for `graph`: an exact run never exceeds it.
     #[must_use]
     pub fn registered(graph: &UndirectedGraph) -> Self {
-        let (n, m) = (graph.node_count() as u64, graph.edge_count() as u64);
+        Self::for_size(graph.node_count() as u64, graph.edge_count() as u64)
+    }
+
+    fn for_size(n: u64, m: u64) -> Self {
         let bound = ComplexityBound::for_size(n, m);
         Self {
             max_operations: bound.operations(),
@@ -320,14 +352,28 @@ impl BridgeOutput {
 /// One complete, bound-checked `ALG-BRIDGE-001` run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BridgeAnalysis {
+    /// The answer, checked against its original digest at issuance.
+    pub output: BridgeOutput,
+    record: BridgeRecord,
+}
+
+impl std::ops::Deref for BridgeAnalysis {
+    type Target = BridgeRecord;
+
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+
+/// Measurements of the original traversal. Only the bridge solver can attach them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BridgeRecord {
     /// Nodes of the input.
     pub node_count: u64,
     /// Edges of the input.
     pub edge_count: u64,
     /// Canonical input projection digest.
     pub input_digest: ContentDigest,
-    /// The answer.
-    pub output: BridgeOutput,
     /// Observed counters.
     pub counters: BridgeCounters,
     /// The registered bound they were checked against.
@@ -341,7 +387,7 @@ pub struct BridgeAnalysis {
     pub peak_working_bytes: u64,
     /// Digest of the search's decisions (start nodes and tree edges in discovery order).
     pub decision_path_digest: ContentDigest,
-    /// Digest of [`Self::output`].
+    /// Digest of the original answer.
     pub output_digest: ContentDigest,
 }
 
@@ -357,6 +403,11 @@ impl BridgeAnalysis {
         projection_id: &str,
         anchor: LedgerAnchor,
     ) -> Result<GraphAlgorithmWitness, ContractError> {
+        if self.output.entries() != self.output_entries
+            || self.output.digest() != self.output_digest
+        {
+            return Err(ContractError::InvalidDigest);
+        }
         GraphAlgorithmWitness::new(GraphAlgorithmWitnessParams {
             algorithm_id: ALGORITHM_ID.to_owned(),
             implementation_id: IMPLEMENTATION_ID.to_owned(),
@@ -607,16 +658,18 @@ pub fn analyse_bridges(
         + 4 * max_separation as u64;
     let output_digest = output.digest();
     Ok(BridgeAnalysis {
-        node_count: n64,
-        edge_count: m64,
-        input_digest: graph.digest(),
         output,
-        counters,
-        bound,
-        operations,
-        output_entries,
-        peak_working_bytes,
-        decision_path_digest: ContentDigest::sha256(&path.finish()),
-        output_digest,
+        record: BridgeRecord {
+            node_count: n64,
+            edge_count: m64,
+            input_digest: graph.digest(),
+            counters,
+            bound,
+            operations,
+            output_entries,
+            peak_working_bytes,
+            decision_path_digest: ContentDigest::sha256(&path.finish()),
+            output_digest,
+        },
     })
 }

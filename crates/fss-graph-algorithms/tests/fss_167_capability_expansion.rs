@@ -196,7 +196,12 @@ fn search_and_receipts_are_independent_of_hidden_topology() -> Result {
                 coverage_uncertain: false
             }
         ));
-        let result = run.result;
+        let result = &run.result;
+        assert_eq!(run.witness.anchor(), view.anchor());
+        assert_eq!(
+            run.witness.output_digest(),
+            result.certified_run.output_digest
+        );
         let reference =
             FactorizedQueryPlanner::execute_reference_oracle(view.projection(), &q, 256, false)?;
         assert_eq!(result.canonical_tuples, reference);
@@ -212,8 +217,8 @@ fn search_and_receipts_are_independent_of_hidden_topology() -> Result {
         );
         let signature = (
             bytes,
-            result.plan.estimated_cardinalities,
-            result.certified_run.counters,
+            result.plan.estimated_cardinalities.clone(),
+            result.certified_run.counters.clone(),
         );
         assert_eq!(&signature, first.get_or_insert_with(|| signature.clone()));
         println!(

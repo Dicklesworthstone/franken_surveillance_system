@@ -816,7 +816,7 @@ const GRAPH_VERBS: &[VerbSpec] = &[
         domain: "graph",
         verb: "coverage",
         summary: "Analyze SensorCoverageGraph single points of failure with ALG-BRIDGE-001",
-        usage: "fss graph coverage --root <deployment-dir> [--algorithm ALG-BRIDGE-001|ALG-SCC-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
+        usage: "fss graph coverage --root <deployment-dir> [--algorithm ALG-BRIDGE-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
         backend: UnifiedBackend::InProcessGraph {
             default_projection: "SensorCoverageGraph",
             default_algorithm: "ALG-BRIDGE-001",
@@ -831,10 +831,10 @@ const GRAPH_VERBS: &[VerbSpec] = &[
         domain: "graph",
         verb: "claims",
         summary: "Analyze EvidenceClaimGraph support and contradiction structure",
-        usage: "fss graph claims --root <deployment-dir> [--algorithm ALG-BRIDGE-001|ALG-SCC-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
+        usage: "fss graph claims --root <deployment-dir> [--algorithm ALG-SCC-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
         backend: UnifiedBackend::InProcessGraph {
             default_projection: "EvidenceClaimGraph",
-            default_algorithm: "ALG-BRIDGE-001",
+            default_algorithm: "ALG-SCC-001",
         },
         mutating: false,
         normalizes_preview: false,
@@ -846,7 +846,7 @@ const GRAPH_VERBS: &[VerbSpec] = &[
         domain: "graph",
         verb: "failures",
         summary: "Analyze DeviceFailureGraph shared failure-domain coupling",
-        usage: "fss graph failures --root <deployment-dir> [--algorithm ALG-COMM-001|ALG-BRIDGE-001|ALG-SCC-001] [--principal <id>] [--json] [--help]",
+        usage: "fss graph failures --root <deployment-dir> [--algorithm ALG-COMM-001|ALG-BRIDGE-001] [--principal <id>] [--json] [--help]",
         backend: UnifiedBackend::InProcessGraph {
             default_projection: "DeviceFailureGraph",
             default_algorithm: "ALG-COMM-001",
@@ -861,7 +861,7 @@ const GRAPH_VERBS: &[VerbSpec] = &[
         domain: "graph",
         verb: "obligations",
         summary: "Analyze PlanObligationGraph active effect and obligation dependencies",
-        usage: "fss graph obligations --root <deployment-dir> [--algorithm ALG-SCC-001|ALG-BRIDGE-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
+        usage: "fss graph obligations --root <deployment-dir> [--algorithm ALG-SCC-001|ALG-COMM-001] [--principal <id>] [--json] [--help]",
         backend: UnifiedBackend::InProcessGraph {
             default_projection: "PlanObligationGraph",
             default_algorithm: "ALG-SCC-001",

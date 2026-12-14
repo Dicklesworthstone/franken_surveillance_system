@@ -236,6 +236,89 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
 }
 
 #[test]
+fn graph_queries_emit_decodable_witnesses_for_every_algorithm() -> TestResult {
+    let ws = TempWorkspace::new("graph-witness")?;
+    let root = ws.init_deployment("deploy")?;
+    let query = |verb: &str, algorithm: &str| {
+        let mut command = Command::new(FSS);
+        command
+            .args(["graph", verb, "--root"])
+            .arg(&root)
+            .arg("--json");
+        if !algorithm.is_empty() {
+            command.args(["--algorithm", algorithm]);
+        }
+        command
+    };
+    for (verb, algorithm) in [
+        ("coverage", "ALG-BRIDGE-001"),
+        ("failures", "ALG-BRIDGE-001"),
+        ("claims", "ALG-SCC-001"),
+        ("obligations", "ALG-SCC-001"),
+        ("failures", "ALG-COMM-001"),
+    ] {
+        let stdout = require_success(query(verb, algorithm).output()?, algorithm)?;
+        if verb == "claims" {
+            assert_eq!(require_success(query(verb, "").output()?, verb)?, stdout);
+        }
+        let envelope = parse_json(stdout.trim())?;
+        let payload = envelope
+            .object()
+            .and_then(|o| o.get("payload"))
+            .and_then(Value::object)
+            .ok_or("missing graph payload")?;
+        let wire = fss_cli::unified::normalize::render_json_value(
+            payload.get("witness").ok_or("missing witness")?,
+        );
+        let witness = fss_core::GraphAlgorithmWitness::from_json(&wire)?;
+        assert_eq!(witness.algorithm_id(), algorithm);
+        if verb == "failures" {
+            assert!(witness.projection_id().ends_with(":failure-incidence:v2"));
+        }
+        if algorithm == "ALG-COMM-001" {
+            assert_eq!(witness.exactness(), "approximate_advisory");
+            assert!(stdout.contains("approximate and advisory only"));
+        }
+        assert_eq!(witness.stop_reason(), "completed");
+        assert_eq!(
+            payload.get("projectionId").and_then(Value::text),
+            Some(witness.projection_id())
+        );
+        assert_eq!(
+            payload.get("witnessDigest"),
+            Some(&Value::Text(witness.digest().to_text()))
+        );
+        assert_eq!(payload.get("effectsAuthorized"), Some(&Value::Bool(false)));
+    }
+    for (verb, algorithm, root_arg) in [
+        ("claims", "ALG-BRIDGE-001", false),
+        ("obligations", "ALG-BRIDGE-001", false),
+        ("coverage", "ALG-SCC-001", false),
+        ("failures", "ALG-SCC-001", false),
+        ("claims", "ALG-SCC-001", true),
+    ] {
+        let mut command = query(verb, algorithm);
+        if root_arg {
+            command.args(["--root-node", "plane:site"]);
+        }
+        let invalid = command.output()?;
+        assert!(
+            !invalid.status.success(),
+            "{verb} {algorithm} root={root_arg}"
+        );
+        let refusal = parse_json(std::str::from_utf8(&invalid.stdout)?.trim())?;
+        assert_eq!(
+            refusal
+                .object()
+                .and_then(|o| o.get("outcome"))
+                .and_then(Value::text),
+            Some("refused")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn live_unified_read_commands_execute_in_process_and_return_valid_envelopes() -> TestResult {
     let ws = TempWorkspace::new("live-reads")?;
     let root = ws.init_deployment("deploy")?;

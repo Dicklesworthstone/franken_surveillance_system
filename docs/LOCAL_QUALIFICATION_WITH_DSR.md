@@ -54,14 +54,15 @@ Parses JSON/TOML/YAML, validates schemas, stable IDs, registry cross-links, depe
 
 The full local lane runs deterministic single-threaded ledger, object, graph, event, model,
 container and [exact search](deep-dives/FRANKENSEARCH.md) oracles and golden traces.
-Full receipts require all sixteen steps, including `ref-10-search-oracle`,
+Full receipts require all seventeen steps, including `ref-10-search-oracle`,
 [`ref-11-graph-absence`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-005),
 [`ref-12-graph-anchor`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-001),
 [`ref-13-graph-type`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-002),
 [`ref-14-graph-choices`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-003),
-[`ref-15-graph-coverage`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-006) and
-[`ref-16-graph-rebuild`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-007).
-Verification replays all six graph proofs offline with the pinned toolchain and matching
+[`ref-15-graph-coverage`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-006),
+[`ref-16-graph-rebuild`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-007) and
+[`ref-17-graph-witness`](GRAPH_INTELLIGENCE_ARCHITECTURE.md#graph-inv-008).
+Verification replays all seven graph proofs offline with the pinned toolchain and matching
 sources. Earlier receipts retain their historical scope. Static-only runs still cover
 the first three checks.
 

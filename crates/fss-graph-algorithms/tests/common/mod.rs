@@ -195,7 +195,7 @@ pub fn anchor() -> LedgerAnchor {
 }
 
 /// Bound, witness re-check, tamper refusal and the budget-one-short refusal for one run.
-pub fn certify<O, F>(
+pub fn certify<O: fss_graph_algorithms::certified::CertifiedOutput, F>(
     run: &CertifiedRun<O>,
     identity: &AlgorithmIdentity,
     bound: &[(&'static str, u64)],
