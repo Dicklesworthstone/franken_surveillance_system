@@ -452,7 +452,9 @@ impl ObserverMonetaryBudget {
         Ok(rung)
     }
 
-    /// Records a monotonic billable charge and updates `budget_vector` using exact integer math.
+    /// Records a monotonic charge or committed request maximum and updates `budget_vector`.
+    /// Ambiguous request reservations remain debited; these counters are conservative budget
+    /// consumption, not a claim that a provider confirmed billing.
     ///
     /// `reasoning_tokens_unbilled` is tracked separately for observability and **never** billed
     /// to any micro-USD pool or `budget_vector.tokens`.
@@ -1965,7 +1967,7 @@ impl LiveObserverBackendConfig {
         }
     }
 
-    fn frame_cost_for(&self, provider: &ObserverProviderEntry) -> Result<u64, &'static str> {
+    fn frame_cost_for(&self, provider: &ObserverProviderEntry, now_ns: i128) -> Result<u64, &'static str> {
         if provider.tier == ObserverExecutionTier::LocalPureRustFmpk {
             if provider.driver_id != LOCAL_FMPK_DRIVER_ID {
                 return Err("local_fmpk_driver_required");
@@ -1979,14 +1981,54 @@ impl LiveObserverBackendConfig {
             }
             return Ok(0);
         }
-        let rate = self.rate_cards.get(&provider.provider_id).ok_or("observer_remote_price_missing")?;
-        rate.validate().map_err(|_| "observer_remote_price_invalid")?;
-        match *rate {
+        let rate = self.rate_card_for_provider(provider, now_ns)?;
+        match rate {
             RateCard::FreeLocal if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar => Ok(0),
             RateCard::FreeLocal => Err("observer_cloud_price_required"),
             RateCard::PerFrame { micro_usd_per_frame, min_billable_session_secs: 0 } => Ok(micro_usd_per_frame),
             _ => Err("observer_cost_bound_required"),
         }
+    }
+
+    fn rate_card_for_provider(
+        &self,
+        provider: &ObserverProviderEntry,
+        now_ns: i128,
+    ) -> Result<RateCard, &'static str> {
+        let rate = self.rate_cards.get(&provider.provider_id).copied()
+            .ok_or("observer_remote_price_missing")?;
+        rate.validate().map_err(|_| "observer_remote_price_invalid")?;
+        if let Some(pricing) = &provider.pricing {
+            if provider.tier != ObserverExecutionTier::OwnerHostedLanSidecar {
+                return Err("observer_price_tier_unsupported");
+            }
+            pricing.request_cost_bound(now_ns)?;
+            if pricing.rate_card != rate {
+                return Err("observer_remote_price_binding_mismatch");
+            }
+        }
+        if rate == RateCard::FreeLocal
+            && provider.tier == ObserverExecutionTier::ExternalCloudApi
+        {
+            return Err("observer_cloud_price_required");
+        }
+        Ok(rate)
+    }
+
+    /// Copies explicitly declared LAN rates into the live factory. Dates and exact provider
+    /// binding are revalidated at admission and request time; no provider price is inferred.
+    #[must_use]
+    pub fn with_manifest_pricing(mut self, config: Option<&ObserverSiteConfig>) -> Self {
+        if let Some(config) = config {
+            for provider in &config.providers {
+                if provider.tier == ObserverExecutionTier::OwnerHostedLanSidecar
+                    && let Some(pricing) = &provider.pricing
+                {
+                    self.rate_cards.insert(provider.provider_id.clone(), pricing.rate_card);
+                }
+            }
+        }
+        self
     }
 
     /// Registers a per-sensor validated [`QuestionContract`].
@@ -2185,19 +2227,8 @@ impl LiveObserverBackendFactory {
         &self,
         provider: &ObserverProviderEntry,
     ) -> Result<RateCard, ObserverBackendError> {
-        let rate = self.config.rate_cards.get(&provider.provider_id).copied()
-            .ok_or_else(|| ObserverBackendError::Fatal("observer_remote_price_missing".to_owned()))?;
-        rate.validate().map_err(|_| {
-            ObserverBackendError::Fatal("observer_remote_price_invalid".to_owned())
-        })?;
-        if rate == RateCard::FreeLocal
-            && provider.tier == ObserverExecutionTier::ExternalCloudApi
-        {
-            return Err(ObserverBackendError::Fatal(
-                "observer_cloud_price_required".to_owned(),
-            ));
-        }
-        Ok(rate)
+        self.config.rate_card_for_provider(provider, self.host_clock.now()?.0)
+            .map_err(|reason| ObserverBackendError::Fatal(reason.to_owned()))
     }
 }
 
@@ -2454,7 +2485,7 @@ impl ObserverBackendFactory for LiveObserverBackendFactory {
         &self,
         provider: &ObserverProviderEntry,
     ) -> Result<Option<u64>, ObserverBackendError> {
-        self.config.frame_cost_for(provider).map(Some)
+        self.config.frame_cost_for(provider, self.host_clock.now()?.0).map(Some)
             .map_err(|reason| ObserverBackendError::Fatal(reason.to_owned()))
     }
 
@@ -5019,6 +5050,45 @@ impl ObserverWorkerCore {
                 continue;
             }
 
+            if let Some(pricing) = &provider.pricing
+                && let Err(reason) = pricing.request_cost_bound(self.shared.current_clock_ns().max(now_ns))
+            {
+                payload.zeroize_payload();
+                item.zeroize_pixels();
+                self.handle_backend_error(
+                    sensor_id, &provider.provider_id,
+                    ObserverBackendError::Fatal(reason.to_owned()), now_ns,
+                );
+                return work.saturating_add(1);
+            }
+
+            // Commit the admitted maximum before the request can become billable.
+            // An ambiguous send/response failure never refunds this reservation: a retry
+            // must obtain fresh budget. Persistence failure refuses I/O even if a rename
+            // may already have committed the conservative debit.
+            if !is_local && item.estimated_cost_micro_usd > 0 {
+                self.budget.record_charge(
+                    &cfg.budget,
+                    self.shared.current_clock_ns().max(now_ns),
+                    sensor_id,
+                    ObserverChargeKind::StreamBeat,
+                    item.estimated_cost_micro_usd,
+                    0,
+                    0,
+                    0,
+                );
+                if self.budget.save_atomic(&self.state_dir).is_err() {
+                    payload.zeroize_payload();
+                    item.zeroize_pixels();
+                    self.handle_backend_error(
+                        sensor_id, &provider.provider_id,
+                        ObserverBackendError::Fatal("observer_budget_reservation_failed".to_owned()),
+                        now_ns,
+                    );
+                    return work.saturating_add(1);
+                }
+            }
+
             let opt_out = item.opt_out_requested
                 || payload.opt_out_requested
                 || !provider.allow_provider_logging;
@@ -5083,26 +5153,15 @@ impl ObserverWorkerCore {
                     };
                     if !is_local {
                         self.budget.record_egress_frame(bytes_sent, masked, opt_out);
-                        if item.estimated_cost_micro_usd > 0 {
-                            self.budget.record_charge(
-                                &cfg.budget,
-                                now_ns,
-                                sensor_id,
-                                ObserverChargeKind::StreamBeat,
-                                item.estimated_cost_micro_usd,
-                                0,
-                                0,
-                                bytes_sent,
-                            );
-                        } else {
-                            self.budget.budget_vector.network_bytes = self
-                                .budget
-                                .budget_vector
-                                .network_bytes
-                                .saturating_add(bytes_sent);
-                            self.budget.budget_vector.bytes =
-                                self.budget.budget_vector.bytes.saturating_add(bytes_sent);
-                        }
+                        // The maximum monetary charge was already reserved before push.
+                        // Successful delivery adds measured egress, without a second debit.
+                        self.budget.budget_vector.network_bytes = self
+                            .budget
+                            .budget_vector
+                            .network_bytes
+                            .saturating_add(bytes_sent);
+                        self.budget.budget_vector.bytes =
+                            self.budget.budget_vector.bytes.saturating_add(bytes_sent);
                         while self.audit_records.len() >= MAX_IPC_OBSERVER_AUDIT_RECORDS {
                             let _ = self.audit_records.pop_front();
                         }
@@ -6319,7 +6378,7 @@ impl ObserverSessionManager {
             return Err("observer_local_only");
         }
         let estimated_cost_micro_usd = match self.live_backend_config.as_ref() {
-            Some(backend) => backend.frame_cost_for(provider)?,
+            Some(backend) => backend.frame_cost_for(provider, now_ns)?,
             None => self.sync_core.as_ref().ok_or("observer_backend_unavailable")?
                 .factory.frame_cost_bound(provider)
                 .map_err(|_| "observer_backend_unavailable")?
@@ -7491,7 +7550,7 @@ mod tests {
 
     use super::*;
     use crate::observer_manifest::{
-        DailyScheduleWindow, check_manifest_file_permissions,
+        DailyScheduleWindow, ObserverProviderPricing, check_manifest_file_permissions,
         parse_observer_site_config_from_object, restart_required_observer_field,
     };
 
@@ -7551,6 +7610,7 @@ mod tests {
             deadline_ms: 4_000,
             reasoning_budget_ms: 2_000,
             revoked: false,
+            pricing: None,
         }
     }
 
@@ -10188,12 +10248,12 @@ mod tests {
             .with_rate_card("lan-unpriced", RateCard::PerFrame {
                 micro_usd_per_frame: 27, min_billable_session_secs: 0,
             });
-        assert_eq!(explicit.frame_cost_for(&remote), Ok(27));
+        assert_eq!(explicit.frame_cost_for(&remote, BASE_UNIX_NS), Ok(27));
         let free = LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
             .with_rate_card("lan-unpriced", RateCard::FreeLocal);
-        assert_eq!(free.frame_cost_for(&remote), Ok(0));
+        assert_eq!(free.frame_cost_for(&remote, BASE_UNIX_NS), Ok(0));
         remote.tier = ObserverExecutionTier::ExternalCloudApi;
-        assert_eq!(free.frame_cost_for(&remote), Err("observer_cloud_price_required"));
+        assert_eq!(free.frame_cost_for(&remote, BASE_UNIX_NS), Err("observer_cloud_price_required"));
 
         let mut local = sample_provider(
             "local-fmpk", "local://fmpk", ObserverExecutionTier::LocalPureRustFmpk,
@@ -10602,6 +10662,263 @@ mod tests {
         assert_eq!(tail.len(), 16);
         assert!(manager.drain_events_nonblocking().is_empty());
         assert_eq!(manager.dropped_event_count(), 0);
+        Ok(())
+    }
+
+    fn priced_lan_config(cost: u64) -> ObserverSiteConfig {
+        let mut provider = sample_provider(
+            "priced-lan", "https://127.0.0.1:9443/v1/eval",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        provider.driver_id = SYSTEMONE_LAN_DRIVER_ID.to_owned();
+        provider.pricing = Some(ObserverProviderPricing {
+            pricing_id: "owner-2026-12".to_owned(),
+            valid_from_ns: BASE_UNIX_NS as u64,
+            valid_until_ns: (BASE_UNIX_NS + 60 * NS_PER_SEC) as u64,
+            rate_card: RateCard::PerFrame {
+                micro_usd_per_frame: cost,
+                min_billable_session_secs: 0,
+            },
+        });
+        let mut watch = sample_contract(
+            "wc:priced-lan", "sensor:a", ObserverOperatingMode::ContinuousAlwaysOn,
+            &["priced-lan"], false,
+        );
+        watch.rights_lease_expires_at_ns = Some((BASE_UNIX_NS + 60 * NS_PER_SEC) as u64);
+        ObserverSiteConfig {
+            providers: vec![provider],
+            budget: ObserverBudgetConfig {
+                session_cap_micro_usd: cost,
+                daily_cap_micro_usd: cost,
+                monthly_cap_micro_usd: cost,
+                high_loss_reserve_pct: 0,
+                ..ObserverBudgetConfig::default()
+            },
+            watch_contracts: vec![watch],
+        }
+    }
+
+    #[test]
+    fn manifest_pricing_populates_live_admission_with_exact_expiring_bounds() -> TestResult {
+        let config = priced_lan_config(27);
+        config.validate()?;
+        let provider = &config.providers[0];
+        let absent = LiveObserverBackendConfig::for_clock(BASE_UNIX_NS);
+        assert_eq!(absent.frame_cost_for(provider, BASE_UNIX_NS), Err("observer_remote_price_missing"));
+        let live = absent.with_manifest_pricing(Some(&config));
+        assert_eq!(live.frame_cost_for(provider, BASE_UNIX_NS), Ok(27));
+        assert_eq!(
+            live.frame_cost_for(provider, BASE_UNIX_NS - 1),
+            Err("observer_price_not_yet_valid"),
+        );
+        assert_eq!(
+            live.frame_cost_for(provider, BASE_UNIX_NS + 60 * NS_PER_SEC),
+            Err("observer_price_expired"),
+        );
+        let conflicting = live.clone().with_rate_card("priced-lan", RateCard::FreeLocal);
+        assert_eq!(
+            conflicting.frame_cost_for(provider, BASE_UNIX_NS),
+            Err("observer_remote_price_binding_mismatch"),
+        );
+        let mut free = config.clone();
+        free.providers[0].pricing.as_mut().ok_or("price")?.rate_card = RateCard::FreeLocal;
+        assert_eq!(
+            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
+                .with_manifest_pricing(Some(&free))
+                .frame_cost_for(&free.providers[0], BASE_UNIX_NS),
+            Ok(0),
+        );
+        let mut factory = LiveObserverBackendFactory::new(live);
+        assert_eq!(factory.frame_cost_bound(provider)?, Some(27));
+        factory.advance_clock(BASE_UNIX_NS + 60 * NS_PER_SEC);
+        assert!(matches!(
+            factory.frame_cost_bound(provider),
+            Err(ObserverBackendError::Fatal(reason)) if reason == "observer_price_expired",
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_startup_loads_declared_lan_pricing_under_existing_scoped_authority() -> TestResult {
+        let dir = TempDirGuard::new("observer-price-startup")?;
+        let mut manifest = crate::SiteManifest::parse_json(r#"{
+            "schema":"fss.site_manifest.v1", "site_id":"observer-price-startup",
+            "cameras":[{
+                "sensor_id":"sensor:a", "adapter":"synthetic", "endpoint":"synthetic://a",
+                "zone_id":"entry", "dimensions":[32,32], "failure_domains":["power:a"]
+            }]
+        }"#)?;
+        manifest.deployment_root = dir.path().to_path_buf();
+        manifest.semantic_observer = Some(priced_lan_config(27));
+        let mut start = crate::DaemonStartConfig::new(manifest);
+        start.started_at_ns = BASE_UNIX_NS;
+        start.enable_ipc = false;
+        let supervisor = crate::DaemonSupervisor::start(start)?;
+        let configured = supervisor.manifest.semantic_observer.as_ref().ok_or("config")?;
+        let live = supervisor.observer_manager.live_backend_config.as_ref().ok_or("live factory")?;
+        assert_eq!(live.frame_cost_for(&configured.providers[0], BASE_UNIX_NS), Ok(27));
+        let cx = supervisor.regions.observer_cx();
+        cx.require_grant_for(fss_core::RuntimeGrant::ReadMedia, "sensor:a")?;
+        cx.require_grant_for(
+            fss_core::RuntimeGrant::ModelInfer, "https://127.0.0.1:9443/v1/eval",
+        )?;
+        assert!(cx.require_grant_for(
+            fss_core::RuntimeGrant::ModelInfer, "https://cloud.example/v1/eval",
+        ).is_err());
+        assert!(cx.require_grant_for(fss_core::RuntimeGrant::ReadMedia, "sensor:unleased").is_err());
+        assert_eq!(supervisor.observer_manager.status_snapshot(1, false, None).total_frames_sent, 0);
+        supervisor.shutdown_graceful()?;
+        Ok(())
+    }
+
+    struct PricingAttemptFactory {
+        state_dir: PathBuf,
+        cost: u64,
+        attempts: Arc<AtomicUsize>,
+        seen_durable_debit: Arc<AtomicU64>,
+        lose_response: bool,
+    }
+
+    struct PricingAttemptSession {
+        session_id: String,
+        state_dir: PathBuf,
+        attempts: Arc<AtomicUsize>,
+        seen_durable_debit: Arc<AtomicU64>,
+        lose_response: bool,
+    }
+
+    impl ObserverBackendFactory for PricingAttemptFactory {
+        fn frame_cost_bound(
+            &self, _provider: &ObserverProviderEntry,
+        ) -> Result<Option<u64>, ObserverBackendError> {
+            Ok(Some(self.cost))
+        }
+
+        fn open_session(
+            &mut self, _provider: &ObserverProviderEntry, _sensor_id: &str,
+            session_id: &str, _memory_epoch: u64, _lease: Option<&ObserverWorkerLease>,
+            _deadline_ms: u32, _cancel: &dyn Fn() -> bool,
+        ) -> Result<Box<dyn ObserverBackendSession>, ObserverBackendError> {
+            Ok(Box::new(PricingAttemptSession {
+                session_id: session_id.to_owned(),
+                state_dir: self.state_dir.clone(),
+                attempts: Arc::clone(&self.attempts),
+                seen_durable_debit: Arc::clone(&self.seen_durable_debit),
+                lose_response: self.lose_response,
+            }))
+        }
+    }
+
+    impl ObserverBackendSession for PricingAttemptSession {
+        fn session_id(&self) -> &str { &self.session_id }
+        fn abort_handle(&self) -> Option<TcpStream> { None }
+
+        fn push_encoded(
+            &mut self, _slot: &PreRollRawSlot, mut payload: ObserverEncodedPayload,
+            barrier: &MaskEpochBarrier, expected_epoch: u64, _deadline_ms: u32,
+        ) -> Result<u64, ObserverBackendError> {
+            if barrier.load_epoch() != expected_epoch {
+                return Err(ObserverBackendError::StaleMaskEpoch);
+            }
+            self.attempts.fetch_add(1, Ordering::AcqRel);
+            let persisted = read_persisted_budget_file(&self.state_dir.join(OBSERVER_BUDGET_FILENAME))
+                .map_err(|_| ObserverBackendError::Fatal("test_budget_read_failed".to_owned()))?
+                .ok_or_else(|| ObserverBackendError::Fatal("test_missing_reservation".to_owned()))?;
+            self.seen_durable_debit.store(persisted.daily_spend_micro_usd, Ordering::Release);
+            let bytes = payload.encoded_byte_len() as u64;
+            payload.zeroize_payload();
+            if self.lose_response {
+                // The effect may have happened; an absent response cannot refund its maximum.
+                Err(ObserverBackendError::Transient("test_response_lost".to_owned()))
+            } else {
+                Ok(bytes)
+            }
+        }
+
+        fn poll_beat(&mut self) -> Result<Option<ObserverInboundBeat>, ObserverBackendError> {
+            Ok(None)
+        }
+        fn close_graceful(&mut self, _reason: ObserverResetReason, _drain_ms: u64) {}
+    }
+
+    #[test]
+    fn paid_request_is_reserved_before_send_and_ambiguous_failure_cannot_refund_on_restart() -> TestResult {
+        for lose_response in [false, true] {
+            let dir = TempDirGuard::new("observer-paid-reservation")?;
+            let state_dir = dir.path().join(STATE_SUBDIR);
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let durable = Arc::new(AtomicU64::new(0));
+            let config = priced_lan_config(27);
+            let factory = || Box::new(PricingAttemptFactory {
+                state_dir: state_dir.clone(), cost: 27,
+                attempts: Arc::clone(&attempts), seen_durable_debit: Arc::clone(&durable),
+                lose_response,
+            }) as Box<dyn ObserverBackendFactory>;
+            let mut manager = ObserverSessionManager::new_sync(
+                dir.path().to_path_buf(), Some(config.clone()), BASE_UNIX_NS,
+                factory(), stub_encoder(Arc::new(AtomicUsize::new(0)), 32), None,
+            )?;
+            let key = sample_key(
+                ContentDigest::sha256(b"price-mask"), ContentDigest::sha256(b"price-extra"),
+                ContentDigest::sha256(b"price-osd"), 1,
+            );
+            assert!(manager.submit_frame_nonblocking(sample_frame(
+                "sensor:a", BASE_UNIX_NS, 1, key, true, 1,
+            )?));
+            let _ = manager.try_step_nonblocking(BASE_UNIX_NS);
+            assert_eq!(attempts.load(Ordering::Acquire), 1);
+            assert_eq!(durable.load(Ordering::Acquire), 27, "debit must precede the backend boundary");
+            let status = manager.status_snapshot(1, false, None);
+            assert_eq!(status.daily_spend_micro_usd, 27, "success must not debit the bound twice");
+            assert_eq!(status.total_frames_sent, if lose_response { 0 } else { 1 });
+            manager.shutdown();
+            drop(manager);
+
+            let restored = ObserverMonetaryBudget::load_or_init(&state_dir, BASE_UNIX_NS + NS_PER_SEC)?;
+            assert_eq!(restored.daily_spend_micro_usd, 27);
+            let mut restarted = ObserverSessionManager::new_sync(
+                dir.path().to_path_buf(), Some(config), BASE_UNIX_NS + NS_PER_SEC,
+                factory(), stub_encoder(Arc::new(AtomicUsize::new(0)), 32), None,
+            )?;
+            assert!(restarted.submit_frame_nonblocking(sample_frame(
+                "sensor:a", BASE_UNIX_NS + NS_PER_SEC, 1, key, true, 1,
+            )?));
+            let _ = restarted.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
+            assert_eq!(attempts.load(Ordering::Acquire), 1, "a lost response cannot mint retry budget");
+            restarted.shutdown();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paid_request_refuses_backend_when_budget_reservation_cannot_be_persisted() -> TestResult {
+        let dir = TempDirGuard::new("observer-price-disk-failure")?;
+        let state_dir = dir.path().join(STATE_SUBDIR);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut manager = ObserverSessionManager::new_sync(
+            dir.path().to_path_buf(), Some(priced_lan_config(27)), BASE_UNIX_NS,
+            Box::new(PricingAttemptFactory {
+                state_dir: state_dir.clone(), cost: 27, attempts: Arc::clone(&attempts),
+                seen_durable_debit: Arc::new(AtomicU64::new(0)), lose_response: false,
+            }),
+            stub_encoder(Arc::new(AtomicUsize::new(0)), 32), None,
+        )?;
+        fs::create_dir_all(&state_dir)?;
+        fs::create_dir(state_dir.join(OBSERVER_BUDGET_FILENAME))?;
+        let key = sample_key(
+            ContentDigest::sha256(b"price-mask"), ContentDigest::sha256(b"price-extra"),
+            ContentDigest::sha256(b"price-osd"), 1,
+        );
+        assert!(manager.submit_frame_nonblocking(sample_frame(
+            "sensor:a", BASE_UNIX_NS, 1, key, true, 0,
+        )?));
+        let _ = manager.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(attempts.load(Ordering::Acquire), 0);
+        assert_eq!(
+            manager.status_snapshot(1, false, None).cameras[0].last_error_id.as_deref(),
+            Some("observer_budget_reservation_failed"),
+        );
+        manager.shutdown();
         Ok(())
     }
 

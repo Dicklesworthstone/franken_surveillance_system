@@ -3204,6 +3204,11 @@
       "plane": "support",
       "description": "Bounded process-local retained-source admission, refusal and worker reservation counters."
     },
+    "ObserverProviderPricing": {
+      "file": "crates/fss-daemon/src/observer_manifest.rs",
+      "plane": "authority",
+      "description": "Operator-declared dated marginal price bound for an exact owner-hosted LAN provider. Finite terms bind manifest identity and pre-dispatch admission; price declaration grants no network, budget or effect authority."
+    },
     "ObserverResultCustody": {
       "file": "crates/fss-daemon/src/observer_supervisor.rs",
       "plane": "authority",

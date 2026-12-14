@@ -372,6 +372,7 @@ fn observer_config() -> ObserverSiteConfig {
             deadline_ms: 1_000,
             reasoning_budget_ms: 0,
             revoked: false,
+            pricing: None,
         }],
         budget: ObserverBudgetConfig::default(),
         watch_contracts: vec![contract()],

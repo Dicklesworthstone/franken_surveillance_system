@@ -164,7 +164,8 @@ impl DaemonSupervisor {
             config.manifest.semantic_observer.clone(),
             now_ns,
             perception.configure_local_observers(
-                LiveObserverBackendConfig::for_clock(now_ns),
+                LiveObserverBackendConfig::for_clock(now_ns)
+                    .with_manifest_pricing(config.manifest.semantic_observer.as_ref()),
                 config.manifest.semantic_observer.as_ref(),
             ),
         )?;

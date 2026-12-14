@@ -231,7 +231,10 @@ fn readiness_disposition(reason: &'static str) -> ObserverProducerDisposition {
         "observer_disabled" | "observer_watch_missing" | "observer_watch_revoked" | "observer_local_only" => D::Disabled,
         "observer_shutdown" => D::Cancelled,
         "observer_rights_expired" | ERR_OBSERVER_LEASE_EXPIRED_001 => D::LeaseExpired,
-        "observer_remote_price_missing" | "observer_cloud_price_required" | "observer_cost_bound_required" => D::UnpricedProvider,
+        "observer_remote_price_missing" | "observer_remote_price_invalid"
+        | "observer_remote_price_binding_mismatch" | "observer_price_not_yet_valid"
+        | "observer_price_expired" | "observer_cloud_price_required"
+        | "observer_cost_bound_required" => D::UnpricedProvider,
         "observer_reload_pending" | "observer_reset_pending" | "observer_status_busy" => D::StaleBinding,
         "observer_outside_schedule" => D::Held,
         _ => D::UnsupportedProvider,
@@ -353,7 +356,11 @@ impl ObserverSessionManager {
         let source_max_age = watch.max_gap_for_memory_ns.min(10 * NS_PER_SEC);
         let expires_at_ns = frame.host_receive_ns.saturating_add(source_max_age)
             .min(now_ns.saturating_add(i128::from(readiness.deadline_ms) * NS_PER_MS))
-            .min(rights_expiry).min(readiness.credential_expires_at_ns.unwrap_or(i128::MAX));
+            .min(rights_expiry).min(readiness.credential_expires_at_ns.unwrap_or(i128::MAX))
+            .min(provider.pricing.as_ref().map_or(
+                i128::MAX,
+                |pricing| i128::from(pricing.valid_until_ns),
+            ));
         if frame.host_receive_ns > now_ns || now_ns >= expires_at_ns { return Err(D::DeadlineExpired); }
         let reserved_bytes = if frame.pixels.channels() == 1 { rgb_bytes + rgb_bytes / 3 } else { rgb_bytes };
         let reservation = self.producer.reserve(frame.sensor_id.as_str(), reserved_bytes).ok_or(D::Backpressure)?;

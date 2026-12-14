@@ -29,9 +29,10 @@ RGB detector already resident in perception, with the exact configured package d
 existing license checks. Unsupported activity-only models and mismatched packages remain
 unavailable without stopping source recording. The observer does not reload model weights.
 
-Owner-hosted LAN providers need an explicit admitted rate card; startup does not assume they are
-free. Cloud and investigation-on-demand background observation remain unavailable through this
-producer. Existing endpoint and egress-firewall checks remain in force.
+Owner-hosted LAN providers use the explicit manifest pricing declaration described below. Startup
+loads only the supplied rate; it does not infer a vendor price. Cloud and investigation-on-demand
+background observation remain unavailable through this producer. Existing endpoint and
+egress-firewall checks remain in force.
 
 ## Queue ownership and cancellation
 
@@ -51,8 +52,8 @@ allowance, leaving room for a wake frame. Quiet-to-wake delivery preserves the e
 pre-roll before the new frame. Dropped or expired buffers release their reservations.
 
 Source freshness is bounded by the watch's memory gap and a ten-second maximum. The ticket's
-expiry is also bounded by footage and credential leases and the admission time plus the provider
-request deadline. Waiting for GOP publication does not consume a newly admitted request's entire
+expiry is also bounded by footage and credential leases, the declared price's expiration, and
+the admission time plus the provider request deadline. Waiting for GOP publication does not consume a newly admitted request's entire
 provider deadline, and the source timestamp remains unchanged so that delay is still visible.
 
 Workers check current time before each camera, provider selection, encoding and submission.
@@ -98,13 +99,67 @@ optional work, and a later camera tick can establish fresh custody. The fence ca
 a provider already received. Historical scalar metadata still requires the catalog's current
 privacy/deletion projection.
 
+## Explicit owner-hosted LAN pricing
+
+An entry in `semantic_observers` with tier `owner_hosted_lan_sidecar` may declare `pricing`.
+The ordinary daemon startup copies that rate into its live backend configuration. Admission,
+session opening and each request check the exact provider's terms against the current host clock.
+An absent, invalid, future, expired or conflicting price makes the provider unavailable.
+
+For an owner-operated endpoint with a declared zero marginal API charge, add this provider field:
+
+```json
+"pricing": {
+  "pricing_id": "owner-sidecar-2026-12",
+  "valid_from_ns": 1797206400000000000,
+  "valid_until_ns": 1799884800000000000,
+  "rate_card": { "kind": "free_local" }
+}
+```
+
+These example dates are 2026-12-14 00:00:00 UTC inclusive through 2027-01-14 00:00:00 UTC
+exclusive. Set them to the actual validity of the operator's terms. `free_local` declares a zero
+marginal API charge; it does not imply that compute, power, storage or network resources are free.
+
+For an explicit one-frame charge, replace the rate card with:
+
+```json
+{
+  "kind": "per_frame",
+  "micro_usd_per_frame": 27,
+  "min_billable_session_secs": 0
+}
+```
+
+The value 27 is an illustrative operator-supplied rate, not a vendor quote. Token-based, hourly and
+nonzero minimum-session cards are refused because this producer cannot establish their exact
+single-request maximum. Unknown fields and malformed or unbounded terms are also refused.
+The pricing ID, dates and rate are part of the manifest commitment. Changing or removing a price
+requires a drained restart; configurations without pricing keep their historical canonical bytes.
+
+Before a paid frame can reach the backend, the worker checks its admitted maximum against the
+session, daily, monthly and per-camera caps and persists that maximum through the existing atomic
+budget writer. A persistence failure prevents backend submission. Successful dispatch records
+egress without charging the same maximum twice. A timeout, cancellation, stale result or lost
+response does not refund potentially consumed budget; another attempt must fit the remaining cap.
+The ledger therefore records conservative budget consumption, including uncertain attempts,
+rather than confirmed provider invoices. Declared zero-cost requests still obey egress limits.
+
+A production ticket expires no later than its price. Quiet pre-roll cannot wait beyond the
+declared price interval and later use it for a request. The price does not grant source access,
+network scope or footage rights: exact retained-source custody, privacy policy, finite rights,
+pinned provider identity, TLS trust and the existing scoped grants remain required.
+
 ## Validation boundary
 
 The Rust contracts use ordinary supervisor ticks, synthetic sources, native stored privacy policy
 and the real redaction gate. Deterministic backend witnesses observe the final handoff without
 external endpoints. They cover source and derivative identity, source-publication delay, missing
 or invalid policy, exact scope refusal, expiry, sampling, queue pressure, cancellation and another
-camera's progress. Storage proof tests separately cover retained source and privacy mismatches.
+camera's progress. Storage proof tests separately cover retained source and privacy mismatches,
+canonical and physical deletion, policy changes and ambiguous publication. Pricing tests cover
+strict parsing, validity boundaries, startup wiring, canonical identity, conservative pre-send
+budget persistence, lost responses, restart recovery and failure before backend submission.
 
 Rust compilation and execution require the exact pinned nightly and dependency closure. Syntax
 parsing and semantic registry checks do not substitute for those runs. The authored tests have

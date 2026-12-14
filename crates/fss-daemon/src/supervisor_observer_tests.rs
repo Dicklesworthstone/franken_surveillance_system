@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fss_core::semantic_observer::{ObserverExecutionTier, ObserverResetReason};
+use fss_core::semantic_observer::{ObserverExecutionTier, ObserverResetReason, RateCard};
 use fss_core::{ContentDigest, RuntimeGrant, SensorId, TimestampNs};
 use fss_pack::{PACK_KIND_METADATA, PackObjectInput, PackReadBudget};
 use fss_reference::ingest::osd_mask::ImageRect;
@@ -21,7 +21,8 @@ use fss_reference::ingest::privacy_mask::{MASK_FILL_LUMA, PrivacyMaskPolicy};
 use fss_reference::observer_net::firewall::{EgressFirewallPolicy, PreEgressRedactionReceipt};
 
 use crate::observer_manifest::{
-    DailyScheduleWindow, ObserverOperatingMode, ObserverProviderEntry, ObserverSiteConfig,
+    DailyScheduleWindow, ObserverOperatingMode, ObserverProviderEntry, ObserverProviderPricing,
+    ObserverSiteConfig,
 };
 use crate::observer_supervisor::{
     LiveCameraRedactionBinding, LiveCameraRedactionRegistry, LiveObserverLazyEncoder,
@@ -748,5 +749,83 @@ fn native_retention_revokes_idle_observer_source_before_encoding_and_new_sources
     assert_eq!(recovered.frames_submitted, before.frames_submitted + 1);
     assert_eq!(recovered.pending_frames, 1);
     assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+    rig.finish()
+}
+
+#[test]
+fn manifest_price_expiry_discards_quiet_production_preroll_before_encoding() -> TestResult {
+    let sensor = SensorId::parse("sensor:a")?;
+    let price_until = START_NS + 500_000_000;
+    let mut config = manifest(&["a"])?;
+    let observers = config.semantic_observer.as_mut().ok_or("observer config missing")?;
+    observers.watch_contracts[0].mode = ObserverOperatingMode::MotionTriggeredBurst;
+    observers.providers[0].deadline_ms = 5_000;
+    // The declared zero marginal price matches this owner-LAN witness factory.
+    // Its finite validity must still bound a real production ticket.
+    observers.providers[0].pricing = Some(ObserverProviderPricing {
+        pricing_id: "owner-lan-price-expiry".to_owned(),
+        valid_from_ns: START_NS as u64,
+        valid_until_ns: price_until as u64,
+        rate_card: RateCard::FreeLocal,
+    });
+    let rights_until = observers.watch_contracts[0].rights_lease_expires_at_ns
+        .ok_or("footage rights expiry missing")?;
+    let operation_deadline_ms = observers.providers[0].deadline_ms;
+    let mut rig = Rig::new(config)?;
+    let policy = PrivacyMaskPolicy::new(sensor.clone(), [32, 32], &[[0, 0, 32, 32]])?;
+    rig.install_exact_policy(&sensor, &policy)?;
+
+    // Build the baseline and retained source through ordinary camera ticks. A
+    // constant fully masked image remains in quiet pre-roll without a motion wake.
+    ready_tick(&mut rig, std::slice::from_ref(&sensor), START_NS + 50_000_000, 1)?;
+    let admitted_at = admit_latest(&mut rig, std::slice::from_ref(&sensor))?;
+    assert!(admitted_at < price_until);
+    assert!(price_until < i128::from(rights_until));
+    assert!(price_until < admitted_at + i128::from(operation_deadline_ms) * 1_000_000);
+    let source = rig.supervisor.sensors.get(&sensor).ok_or("camera missing")?
+        .ring.latest().ok_or("retained source missing")?;
+    let before = rig.supervisor.observer_producer_status();
+    assert_eq!(before.frames_submitted, 1);
+    assert_eq!(before.retained_source_submissions, 1);
+    assert_eq!(before.pending_frames, 1);
+    assert_eq!(before.pending_bytes, RESERVED_FRAME_BYTES as u64);
+    assert!(rig.supervisor.observer_inputs.is_empty(),
+        "the expiry must exercise worker pre-roll after native source custody completed");
+    assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+
+    rig.supervisor.observer_manager.try_step_nonblocking(price_until - 1);
+    let still_valid = rig.supervisor.observer_producer_status();
+    assert_eq!(still_valid.pending_frames, 1,
+        "a current price must preserve the quiet production frame until its boundary");
+    assert_eq!(still_valid.pending_bytes, before.pending_bytes);
+    assert_eq!(still_valid.frames_expired, before.frames_expired);
+    assert!(!rig.supervisor.regions.observer_cx()
+        .is_cancel_requested(rig.supervisor.regions.region_tree())?);
+    assert!(rig.supervisor.storage.verify_snapshot_source(
+        &source,
+        crate::CameraAdapterKind::Synthetic,
+        rig.supervisor.regions.storage_pack_cx(),
+        rig.supervisor.regions.region_tree(),
+    )?.is_some(), "the exact native source must remain retained at price expiry");
+
+    // Advance only the worker clock: no replacement frame, source deletion,
+    // privacy reset, raw observer input, or synthetic motion releases this slot.
+    rig.supervisor.observer_manager.try_step_nonblocking(price_until);
+    let expired = rig.supervisor.observer_producer_status();
+    assert_eq!(expired.frames_submitted, before.frames_submitted);
+    assert_eq!(expired.pending_frames, 0);
+    assert_eq!(expired.pending_bytes, 0);
+    assert_eq!(expired.frames_expired, before.frames_expired + 1,
+        "the manifest price boundary must expire the ticket before its operation deadline");
+    assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+    let witness = rig.witness.lock().map_err(|_| "witness poisoned")?;
+    assert!(witness.opened_sensors.is_empty());
+    assert!(witness.attempted_sensors.is_empty());
+    assert!(witness.frames.is_empty());
+    drop(witness);
+    assert!(rig.supervisor.observer_manager.drain_events_nonblocking().iter().any(|event| {
+        matches!(event, ObserverSupervisorEvent::FrameRefused { sensor_id, .. }
+            if sensor_id == sensor.as_str())
+    }));
     rig.finish()
 }

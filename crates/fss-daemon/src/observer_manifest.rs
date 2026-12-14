@@ -10,7 +10,7 @@ use std::fs::{File, Metadata};
 use std::path::Path;
 
 use fss_core::json_input::Value;
-use fss_core::semantic_observer::{ObserverExecutionTier, is_unpinned_model_alias};
+use fss_core::semantic_observer::{ObserverExecutionTier, RateCard, is_unpinned_model_alias};
 use fss_core::text_sanitize::is_forbidden_control_or_format;
 use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, SensorId, validate_id};
 use fss_vault::SecretId;
@@ -75,6 +75,7 @@ const NS_PER_MINUTE: i128 = 60_i128 * 1_000_000_000;
 const OBSERVER_CONFIG_CANONICAL_TAG: &str = "observer_site_config_v1";
 const EXTRA_MASK_DIGESTS_TAG: &str = "fss-internal-observer-extra-mask-digests-v1";
 const EMPTY_OSD_IGNORE_TAG: &str = "fss-internal-observer-osd-ignore-empty-v1";
+const PROVIDER_PRICING_TAG: &str = "observer_provider_pricing_v1";
 
 const PROVIDER_ALLOWED_KEYS: &[&str] = &[
     "provider_id",
@@ -90,6 +91,14 @@ const PROVIDER_ALLOWED_KEYS: &[&str] = &[
     "deadline_ms",
     "reasoning_budget_ms",
     "revoked",
+    "pricing",
+];
+
+const PRICING_ALLOWED_KEYS: &[&str] = &[
+    "pricing_id",
+    "valid_from_ns",
+    "valid_until_ns",
+    "rate_card",
 ];
 
 const BUDGET_ALLOWED_KEYS: &[&str] = &[
@@ -288,6 +297,70 @@ impl DailyScheduleWindow {
     }
 }
 
+/// Operator-declared marginal request price, bound to the containing provider and a finite
+/// validity interval. This identifies the supplied terms; it does not discover vendor prices.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObserverProviderPricing {
+    /// Stable identifier for the operator's dated pricing declaration.
+    pub pricing_id: String,
+    /// Inclusive UTC/host-clock lower bound in nanoseconds.
+    pub valid_from_ns: u64,
+    /// Exclusive UTC/host-clock upper bound in nanoseconds.
+    pub valid_until_ns: u64,
+    /// Exact one-frame request charge. Token, hourly and session-floor cards remain unsupported.
+    pub rate_card: RateCard,
+}
+
+impl ObserverProviderPricing {
+    /// Validates finite dates and a rate whose single-frame maximum is knowable before I/O.
+    pub fn validate(&self, location: &str) -> Result<(), DaemonError> {
+        validate_ascii_graphic(
+            &self.pricing_id,
+            MAX_FIELD_IDENTIFIER_BYTES,
+            &format!("{location}.pricing_id"),
+        )?;
+        if self.valid_from_ns >= self.valid_until_ns {
+            return Err(DaemonError::InvalidManifest {
+                detail: format!("{location} requires valid_from_ns < valid_until_ns"),
+            });
+        }
+        match self.rate_card {
+            RateCard::FreeLocal
+            | RateCard::PerFrame { min_billable_session_secs: 0, .. } => Ok(()),
+            _ => Err(DaemonError::InvalidManifest {
+                detail: format!(
+                    "{location}.rate_card requires free_local or per_frame with a zero session minimum; token and hourly cards have no admitted request bound"
+                ),
+            }),
+        }
+    }
+
+    /// Exact upper bound for the single-frame stateless request admitted by the live producer.
+    pub fn request_cost_bound(&self, now_ns: i128) -> Result<u64, &'static str> {
+        self.validate("observer pricing").map_err(|_| "observer_remote_price_invalid")?;
+        if now_ns < i128::from(self.valid_from_ns) {
+            return Err("observer_price_not_yet_valid");
+        }
+        if now_ns >= i128::from(self.valid_until_ns) {
+            return Err("observer_price_expired");
+        }
+        match self.rate_card {
+            RateCard::FreeLocal => Ok(0),
+            RateCard::PerFrame { micro_usd_per_frame, min_billable_session_secs: 0 } => {
+                Ok(micro_usd_per_frame)
+            }
+            _ => Err("observer_cost_bound_required"),
+        }
+    }
+
+    fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
+        encoder.text(&self.pricing_id);
+        encoder.u64(self.valid_from_ns);
+        encoder.u64(self.valid_until_ns);
+        self.rate_card.encode_canonical(encoder);
+    }
+}
+
 /// Secret-free manifest declaration for one semantic observer provider backend.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ObserverProviderEntry {
@@ -317,6 +390,8 @@ pub struct ObserverProviderEntry {
     pub reasoning_budget_ms: u32,
     /// Revocation tombstone; once `true`, hot reload refuses flipping back to `false`.
     pub revoked: bool,
+    /// Optional dated operator price for an owner-hosted LAN provider. Missing means unpriced.
+    pub pricing: Option<ObserverProviderPricing>,
 }
 
 impl fmt::Debug for ObserverProviderEntry {
@@ -336,6 +411,7 @@ impl fmt::Debug for ObserverProviderEntry {
             .field("deadline_ms", &self.deadline_ms)
             .field("reasoning_budget_ms", &self.reasoning_budget_ms)
             .field("revoked", &self.revoked)
+            .field("pricing", &self.pricing)
             .finish()
     }
 }
@@ -406,6 +482,14 @@ impl ObserverProviderEntry {
                     "{location}.deadline_ms must be in 1..={MAX_DAEMON_OBSERVER_DEADLINE_MS}"
                 ),
             });
+        }
+        if let Some(pricing) = &self.pricing {
+            if self.tier != ObserverExecutionTier::OwnerHostedLanSidecar {
+                return Err(DaemonError::InvalidManifest {
+                    detail: format!("{location}.pricing is supported only for owner_hosted_lan_sidecar"),
+                });
+            }
+            pricing.validate(&format!("{location}.pricing"))?;
         }
         if self.reasoning_budget_ms > MAX_DAEMON_REASONING_BUDGET_MS {
             return Err(DaemonError::InvalidManifest {
@@ -813,6 +897,19 @@ impl ObserverSiteConfig {
                 None => encoder.bool(false),
             }
         }
+        // Preserve historical manifest digests when no price extension is declared.
+        // A priced provider binds its exact dated terms into the manifest identity.
+        let priced = self.providers.iter().filter(|provider| provider.pricing.is_some()).count();
+        if priced > 0 {
+            encoder.text(PROVIDER_PRICING_TAG);
+            encoder.u64(priced as u64);
+            for provider in &self.providers {
+                if let Some(pricing) = &provider.pricing {
+                    encoder.text(&provider.provider_id);
+                    pricing.encode_canonical(encoder);
+                }
+            }
+        }
     }
 
     /// Returns `true` iff at least one active, non-`LocalOnly` watch contract can reach a
@@ -1061,6 +1158,7 @@ fn restart_required_providers(
             (prev.driver_id != next.driver_id, "semantic_observers.driver_id"),
             (prev.endpoint != next.endpoint, "semantic_observers.endpoint"),
             (prev.model != next.model, "semantic_observers.model"),
+            (prev.pricing != next.pricing, "semantic_observers.pricing"),
             (prev.tier != next.tier, "semantic_observers.tier"),
             (prev.secret_ref != next.secret_ref, "semantic_observers.secret_ref"),
             (
@@ -1262,6 +1360,9 @@ fn parse_provider_entry(value: &Value, idx: usize) -> Result<ObserverProviderEnt
     let deadline_ms = opt_u32(obj, "deadline_ms")?.unwrap_or(DEFAULT_DAEMON_OBSERVER_DEADLINE_MS);
     let reasoning_budget_ms = opt_u32(obj, "reasoning_budget_ms")?.unwrap_or(0);
     let revoked = opt_bool(obj, "revoked")?.unwrap_or(false);
+    let pricing = obj.get("pricing").filter(|value| !matches!(value, Value::Null))
+        .map(|value| parse_provider_pricing(value, &format!("{loc}.pricing")))
+        .transpose()?;
 
     let entry = ObserverProviderEntry {
         provider_id,
@@ -1277,9 +1378,61 @@ fn parse_provider_entry(value: &Value, idx: usize) -> Result<ObserverProviderEnt
         deadline_ms,
         reasoning_budget_ms,
         revoked,
+        pricing,
     };
     entry.validate(&loc)?;
     Ok(entry)
+}
+
+fn parse_provider_pricing(value: &Value, location: &str) -> Result<ObserverProviderPricing, DaemonError> {
+    let obj = value.object().ok_or_else(|| DaemonError::InvalidManifest {
+        detail: format!("{location} must be a JSON object"),
+    })?;
+    reject_forbidden_secret_keys(obj, location)?;
+    reject_unknown_keys(obj, PRICING_ALLOWED_KEYS, location)?;
+    let required_u64 = |fields: &BTreeMap<String, Value>, key: &str| {
+        opt_u64(fields, key)?.ok_or_else(|| DaemonError::InvalidManifest {
+            detail: format!("{location}.{key} is required"),
+        })
+    };
+    let rate = obj.get("rate_card").and_then(Value::object)
+        .ok_or_else(|| DaemonError::InvalidManifest {
+            detail: format!("{location}.rate_card must be a JSON object"),
+        })?;
+    reject_forbidden_secret_keys(rate, &format!("{location}.rate_card"))?;
+    let rate_card = match req_text(rate, "kind")? {
+        "free_local" => {
+            reject_unknown_keys(rate, &["kind"], &format!("{location}.rate_card"))?;
+            RateCard::FreeLocal
+        }
+        "per_frame" => {
+            reject_unknown_keys(
+                rate,
+                &["kind", "micro_usd_per_frame", "min_billable_session_secs"],
+                &format!("{location}.rate_card"),
+            )?;
+            let minimum = required_u64(rate, "min_billable_session_secs")?;
+            let min_billable_session_secs = u32::try_from(minimum)
+                .map_err(|_| DaemonError::InvalidManifest {
+                    detail: format!("{location}.rate_card.min_billable_session_secs exceeds u32"),
+                })?;
+            RateCard::PerFrame {
+                micro_usd_per_frame: required_u64(rate, "micro_usd_per_frame")?,
+                min_billable_session_secs,
+            }
+        }
+        _ => return Err(DaemonError::InvalidManifest {
+            detail: format!("{location}.rate_card.kind has no supported exact request bound"),
+        }),
+    };
+    let pricing = ObserverProviderPricing {
+        pricing_id: req_text(obj, "pricing_id")?.to_owned(),
+        valid_from_ns: required_u64(obj, "valid_from_ns")?,
+        valid_until_ns: required_u64(obj, "valid_until_ns")?,
+        rate_card,
+    };
+    pricing.validate(location)?;
+    Ok(pricing)
 }
 
 fn parse_budget_config(value: &Value) -> Result<ObserverBudgetConfig, DaemonError> {
@@ -1632,5 +1785,126 @@ fn opt_i128(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<i128>, Da
             .ok_or_else(|| DaemonError::InvalidManifest {
                 detail: format!("field `{key}` must be a canonical integer"),
             }),
+    }
+}
+
+
+#[cfg(test)]
+mod pricing_tests {
+    use super::*;
+    use fss_core::json_input;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn parse_pricing(pricing: &str) -> TestResult<ObserverSiteConfig> {
+        let json = format!(r#"{{
+            "semantic_observers": [{{
+                "provider_id":"priced-lan", "driver_id":"lan.systemone.v1",
+                "endpoint":"https://127.0.0.1:9443/v1/eval",
+                "model":"owner-model-2026-12", "tier":"owner_hosted_lan_sidecar",
+                "pricing":{pricing}
+            }}]
+        }}"#);
+        let value = json_input::parse(&json)?;
+        parse_observer_site_config_from_object(value.object().ok_or("object")?)?
+            .ok_or_else(|| "observer config missing".into())
+    }
+
+    fn canonical(config: &ObserverSiteConfig) -> Vec<u8> {
+        let mut encoder = CanonicalEncoder::new();
+        config.encode_canonical(&mut encoder);
+        encoder.finish()
+    }
+
+    #[test]
+    fn observer_pricing_requires_exact_dated_terms_and_preserves_unpriced_encoding() -> TestResult {
+        let unpriced = parse_pricing("null")?;
+        let base_bytes = canonical(&unpriced);
+        let priced = parse_pricing(r#"{
+            "pricing_id":"owner-2026-12","valid_from_ns":10,"valid_until_ns":20,
+            "rate_card":{"kind":"per_frame","micro_usd_per_frame":27,"min_billable_session_secs":0}
+        }"#)?;
+        let price = priced.providers[0].pricing.as_ref().ok_or("price")?;
+        assert_eq!(price.request_cost_bound(9), Err("observer_price_not_yet_valid"));
+        assert_eq!(price.request_cost_bound(10), Ok(27));
+        assert_eq!(price.request_cost_bound(19), Ok(27));
+        assert_eq!(price.request_cost_bound(20), Err("observer_price_expired"));
+        let priced_bytes = canonical(&priced);
+        assert!(priced_bytes.starts_with(&base_bytes));
+        assert_ne!(priced_bytes, base_bytes);
+        assert_eq!(
+            restart_required_observer_field(Some(&unpriced), Some(&priced)),
+            Some("semantic_observers.pricing"),
+        );
+        for change in 0..4 {
+            let mut changed = priced.clone();
+            let price = changed.providers[0].pricing.as_mut().ok_or("price")?;
+            match change {
+                0 => price.pricing_id = "different-terms".to_owned(),
+                1 => price.valid_from_ns += 1,
+                2 => price.valid_until_ns -= 1,
+                _ => price.rate_card = RateCard::FreeLocal,
+            }
+            assert_ne!(canonical(&changed), priced_bytes);
+            assert_eq!(
+                restart_required_observer_field(Some(&priced), Some(&changed)),
+                Some("semantic_observers.pricing"),
+            );
+        }
+        let mut removed = priced.clone();
+        removed.providers[0].pricing = None;
+        assert_eq!(canonical(&removed), base_bytes);
+        assert_eq!(
+            restart_required_observer_field(Some(&priced), Some(&removed)),
+            Some("semantic_observers.pricing"),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn observer_pricing_refuses_unbounded_rates_unknown_fields_and_wrong_tiers() -> TestResult {
+        for rate in [
+            r#"{"kind":"per_token","input_micro_usd_per_1m":1,"output_micro_usd_per_1m":1}"#,
+            r#"{"kind":"per_stream_hour","micro_usd_per_hour":1,"reference_fps_milli":1000}"#,
+            r#"{"kind":"per_frame","micro_usd_per_frame":27,"min_billable_session_secs":1}"#,
+            r#"{"kind":"per_frame","micro_usd_per_frame":27}"#,
+            r#"{"kind":"per_frame","micro_usd_per_frame":-1,"min_billable_session_secs":0}"#,
+            r#"{"kind":"per_frame","micro_usd_per_frame":27.5,"min_billable_session_secs":0}"#,
+            r#"{"kind":"per_frame","micro_usd_per_frame":18446744073709551616,"min_billable_session_secs":0}"#,
+            r#"{"kind":"free_local","inferred_discount":true}"#,
+        ] {
+            let pricing = format!(r#"{{
+                "pricing_id":"owner","valid_from_ns":10,"valid_until_ns":20,"rate_card":{rate}
+            }}"#);
+            assert!(parse_pricing(&pricing).is_err(), "{rate}");
+        }
+        for pricing in [
+            r#"{"pricing_id":"owner","valid_from_ns":20,"valid_until_ns":20,"rate_card":{"kind":"free_local"}}"#,
+            r#"{"pricing_id":"owner","valid_from_ns":21,"valid_until_ns":20,"rate_card":{"kind":"free_local"}}"#,
+            r#"{"pricing_id":"owner","valid_from_ns":10,"rate_card":{"kind":"free_local"}}"#,
+            r#"{"pricing_id":"","valid_from_ns":10,"valid_until_ns":20,"rate_card":{"kind":"free_local"}}"#,
+            r#"{"pricing_id":"owner","valid_from_ns":-1,"valid_until_ns":20,"rate_card":{"kind":"free_local"}}"#,
+            r#"{"pricing_id":"owner","valid_from_ns":10,"valid_until_ns":20,"rate_card":{"kind":"free_local"},"api_key":"refused"}"#,
+        ] {
+            assert!(parse_pricing(pricing).is_err());
+        }
+        let valid = parse_pricing(r#"{
+            "pricing_id":"owner","valid_from_ns":10,"valid_until_ns":20,
+            "rate_card":{"kind":"free_local"}
+        }"#)?;
+        assert_eq!(
+            valid.providers[0].pricing.as_ref().ok_or("price")?.request_cost_bound(10),
+            Ok(0),
+        );
+        for tier in [
+            ObserverExecutionTier::LocalPureRustFmpk,
+            ObserverExecutionTier::ExternalCloudApi,
+        ] {
+            let mut invalid = valid.clone();
+            invalid.providers[0].tier = tier;
+            invalid.providers[0].secret_ref = Some("secret:observer:pricing-test".to_owned());
+            assert!(invalid.validate().is_err());
+        }
+        Ok(())
     }
 }
