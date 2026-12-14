@@ -78,6 +78,9 @@ fn stale_valid_reference_header_preserves_authority_and_unrelated_live_publicati
         [controls.root],
     )?;
     forward(&fixture, &mut oracle, &newer)?;
+    let custody_before = fixture.storage.source_custody
+        .sample(fixture.storage.pack_store.deletion_snapshot())
+        .ok_or("reference fixture custody unavailable")?;
     let before = fixture.storage.projection().head_anchor();
     let error = rejected_before_append(
         fixture
@@ -91,6 +94,10 @@ fn stale_valid_reference_header_preserves_authority_and_unrelated_live_publicati
             if matches!(source.as_ref(), CombinerError::Projection(_))
     ));
     assert_eq!(fixture.storage.projection().head_anchor(), before);
+    assert!(!custody_before.is_current(), "attempted canonical append revokes old work");
+    assert!(fixture.storage.source_custody
+        .sample(fixture.storage.pack_store.deletion_snapshot()).is_some(),
+        "phase-certified refusal permits a newly proved source");
     assert!(
         fixture
             .storage

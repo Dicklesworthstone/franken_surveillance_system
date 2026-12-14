@@ -57,6 +57,7 @@
     "crates/fss-daemon/src/camera_control.rs",
     "crates/fss-daemon/src/observer_producer.rs",
     "crates/fss-daemon/src/observer_retention.rs",
+    "crates/fss-daemon/src/observer_supervisor.rs",
     "crates/fss-daemon/src/perception.rs",
     "crates/fss-daemon/src/storage/event_review.rs",
     "crates/fss-daemon/src/storage/integrity.rs",
@@ -64,6 +65,7 @@
     "crates/fss-daemon/src/storage/notification_authority/history.rs",
     "crates/fss-daemon/src/storage/observer_events.rs",
     "crates/fss-daemon/src/storage/reference_deletions.rs",
+    "crates/fss-daemon/src/storage/source_custody.rs",
     "crates/fss-daemon/src/storage_types.rs",
     "crates/fss-pack/src/store/deletion_snapshot.rs",
     "crates/fss-projection-store/src/agent_index/learning_store.rs",
@@ -1269,6 +1271,8 @@
     "crates/fss-daemon/src/storage/retention/tests.rs": "support",
     "crates/fss-daemon/src/storage/snapshot.rs": "authority",
     "crates/fss-daemon/src/storage/snapshot/tests.rs": "support",
+    "crates/fss-daemon/src/storage/source_custody.rs": "authority",
+    "crates/fss-daemon/src/storage/source_custody/tests.rs": "support",
     "crates/fss-daemon/src/storage_types.rs": "authority",
     "crates/fss-daemon/src/storage_types/scrub_tests.rs": "support",
     "crates/fss-daemon/src/supervisor.rs": "authority",
@@ -3200,6 +3204,11 @@
       "plane": "support",
       "description": "Bounded process-local retained-source admission, refusal and worker reservation counters."
     },
+    "ObserverResultCustody": {
+      "file": "crates/fss-daemon/src/observer_supervisor.rs",
+      "plane": "authority",
+      "description": "Opaque process-local source custody attached to an observer result, binding its exact stream key and capture time. Worker, drain and retention admission recheck revocation; derived cognition gains no effect authority."
+    },
     "ObserverRetentionContext": {
       "file": "crates/fss-daemon/src/observer_retention.rs",
       "plane": "authority",
@@ -3784,6 +3793,11 @@
       "file": "crates/fss-reference/src/onvif/metadata.rs",
       "plane": "support",
       "description": "Explicit owner-declared sensor, device/profile generations and receive interval; no authenticated camera origin."
+    },
+    "SourceCustodyToken": {
+      "file": "crates/fss-daemon/src/storage/source_custody.rs",
+      "plane": "authority",
+      "description": "Opaque exact source and retained privacy binding composed with canonical and native pack invalidation generations. Revocation prevents queued or in-flight consumption; it grants no retention hold or effect authority."
     },
     "SpoolReadBudgetUsage": {
       "file": "crates/fss-object/src/spool/read_budget.rs",

@@ -391,7 +391,7 @@ impl DaemonSupervisor {
                 continue;
             }
 
-            match self.storage.observer_source_is_retained(
+            let source_custody = match self.storage.observer_source_custody(
                 frame,
                 adapter,
                 &pending.masked.receipt,
@@ -401,8 +401,8 @@ impl DaemonSupervisor {
                 self.regions.storage_pack_cx(),
                 self.regions.region_tree(),
             ) {
-                Ok(true) => {}
-                Ok(false) => {
+                Ok(Some(custody)) => custody,
+                Ok(None) => {
                     self.observer_manager.record_frame_admission_refusal(
                         sensor, "observer_source_pending",
                     );
@@ -415,7 +415,7 @@ impl DaemonSupervisor {
                     );
                     continue;
                 }
-            }
+            };
             if let Err(reason) = self.require_observer_authority(&sensor_id, &active) {
                 self.observer_manager.record_frame_admission_refusal(sensor, reason);
                 continue;
@@ -427,6 +427,7 @@ impl DaemonSupervisor {
                 frame,
                 binding,
                 &active,
+                source_custody,
                 self.last_now_ns,
                 self.regions.observer_cx(),
                 self.regions.region_tree(),

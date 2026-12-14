@@ -12,7 +12,7 @@ use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_runtime::authority::AuthorityCx;
 
-use super::StorageEngine;
+use super::{SourceCustodyToken, StorageEngine};
 use fss_projection_store::CombinerError;
 use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
@@ -20,6 +20,55 @@ use crate::perception::PerceptionPrivacyReceipt;
 use crate::sensor::CameraFrame;
 
 impl StorageEngine {
+    /// Verify exact source/privacy custody and return a revocable process-local observation.
+    /// Both canonical authority and native pack deletion generations are sampled before
+    /// the bounded proof and checked again afterward. Nothing is pinned or revived.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn observer_source_custody(
+        &self,
+        frame: &CameraFrame,
+        adapter: CameraAdapterKind,
+        receipt: &PerceptionPrivacyReceipt,
+        binding: &MaskBinding,
+        budget: &PackReadBudget,
+        history_budget: &mut ReceiptProofBudget,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<Option<SourceCustodyToken>, DaemonError> {
+        checkpoint(cx, tree)?;
+        let token = self.source_custody.sample(self.pack_store.deletion_snapshot())
+            .ok_or_else(|| invalid("observer source custody is unavailable until storage reopens"))?;
+        if !self.observer_source_is_retained_at_cut(
+            frame, adapter, receipt, binding, budget, history_budget, cx, tree,
+        )? {
+            return Ok(None);
+        }
+        checkpoint(cx, tree)?;
+        if !token.is_current() {
+            return Err(invalid("observer source or privacy custody changed during admission"));
+        }
+        Ok(Some(token.bind(frame, receipt)))
+    }
+
+    /// Compatibility predicate for immediate test consumers; asynchronous work carries the token.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn observer_source_is_retained(
+        &self,
+        frame: &CameraFrame,
+        adapter: CameraAdapterKind,
+        receipt: &PerceptionPrivacyReceipt,
+        binding: &MaskBinding,
+        budget: &PackReadBudget,
+        history_budget: &mut ReceiptProofBudget,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<bool, DaemonError> {
+        self.observer_source_custody(
+            frame, adapter, receipt, binding, budget, history_budget, cx, tree,
+        ).map(|token| token.is_some())
+    }
+
     /// Admit only the exact committed original and the retained derivative proof at one
     /// current privacy/deletion cut. No source is flushed, held, republished or revived.
     /// A still-buffered GOP returns false; a digest alone is never source custody.
@@ -27,7 +76,7 @@ impl StorageEngine {
     /// The caller shares non-refillable pack and history budgets across all candidates in
     /// the tick. Failed historical proofs consume the remaining history allowance.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn observer_source_is_retained(
+    fn observer_source_is_retained_at_cut(
         &self,
         frame: &CameraFrame,
         adapter: CameraAdapterKind,

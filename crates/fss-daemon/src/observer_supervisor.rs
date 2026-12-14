@@ -87,6 +87,7 @@ use crate::observer_manifest::{
     ObserverWatchContractEntry,
 };
 use crate::sensor::BackoffSchedule;
+use crate::storage::SourceCustodyToken;
 
 #[path = "observer_producer.rs"]
 mod producer;
@@ -1506,6 +1507,53 @@ impl ObserverLazyEncoder for LiveObserverLazyEncoder {
     }
 }
 
+/// Process-local retained-source custody accompanying a stateless observer result.
+///
+/// The private storage token stays revocable while a result waits in a backend, worker
+/// event queue or retention drain. It is never encoded into an observer receipt or archive.
+/// Only an admitted production ticket can supply this envelope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObserverResultCustody {
+    token: SourceCustodyToken,
+    sensor_id: SensorId,
+    key: PreRollSlotKey,
+    captured_at_ns: i128,
+}
+
+impl ObserverResultCustody {
+    fn from_slot(sensor_id: SensorId, slot: &PreRollRawSlot) -> Option<Self> {
+        let ticket = slot.production_ticket.as_ref()?;
+        Some(Self {
+            token: ticket.source_custody(),
+            sensor_id,
+            key: slot.key,
+            captured_at_ns: slot.pts_ns,
+        })
+    }
+
+    /// Whether the originating storage owner's source/privacy fence is still current.
+    /// This does not independently establish receipt identity or grant media access.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.token.is_current()
+    }
+
+    fn matches_receipt(&self, receipt: &ObserverBeatReceipt) -> bool {
+        self.is_current()
+            && receipt.sensor_id == self.sensor_id
+            && receipt.source_frame_digest == self.key.source_frame_digest
+            && receipt.frame_anchor_start == self.key.source_frame_sequence
+            && receipt.frame_anchor_end == self.key.source_frame_sequence
+            && receipt.mask_binding_digest == self.key.mask_binding_digest
+            && receipt.egress_extra_mask_digest == self.key.egress_extra_mask_digest
+            && receipt.osd_ignore_digest == self.key.osd_ignore_digest
+            && receipt.capture_monotonic_ns.0 == self.captured_at_ns
+            && receipt.clock_basis == ClockBasis::HostMonotonic
+            && !receipt.stateful_memory_active
+            && receipt.frames_in_memory_epoch == 1
+    }
+}
+
 /// Inbound beat envelope polled from an [`ObserverBackendSession`] prior to 5-tuple verification.
 ///
 /// Any positive `billable_micro_usd` is recorded monotonically when the beat passes epoch filtering;
@@ -1530,6 +1578,19 @@ pub struct ObserverInboundBeat {
     pub reasoning_tokens_unbilled: u64,
     /// Optional validated canonical [`ObserverBeatReceipt`].
     pub receipt: Option<ObserverBeatReceipt>,
+    /// Process-local revocable source custody; required for production-admitted input.
+    /// None denotes the explicit nonproduction/raw test API, never retained-source authority.
+    pub source_custody: Option<ObserverResultCustody>,
+}
+
+impl ObserverInboundBeat {
+    fn source_custody_is_current(&self, required: bool) -> bool {
+        match &self.source_custody {
+            Some(custody) => self.receipt.as_ref()
+                .is_some_and(|receipt| custody.matches_receipt(receipt)),
+            None => !required,
+        }
+    }
 }
 
 /// Typed, secret-free transport failure surface returned by [`ObserverBackendSession`] and
@@ -1797,6 +1858,7 @@ impl<C: Span03WireCodec + Send + 'static> ObserverBackendSession for Span03Sessi
             billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
             reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
             receipt: Some(receipt),
+            source_custody: None,
         }))
     }
 
@@ -2290,6 +2352,10 @@ impl ObserverBackendSession for StatelessObserverSessionAdapter {
         })?;
         self.next_beat_seq = self.next_beat_seq.saturating_add(1);
         let mut beat = receipt_to_inbound_beat(beat_receipt);
+        beat.source_custody = ObserverResultCustody::from_slot(self.sensor_id.clone(), slot);
+        if !beat.source_custody_is_current(slot.production_ticket.is_some()) {
+            return Err(ObserverBackendError::StaleMaskEpoch);
+        }
         // Successful sends already account the admitted estimate. Only an excess is additional.
         beat.billable_micro_usd = beat.billable_micro_usd.saturating_sub(slot.estimated_cost_micro_usd);
         self.pending_beats.push_back(beat);
@@ -2787,6 +2853,7 @@ fn receipt_to_inbound_beat(receipt: ObserverBeatReceipt) -> ObserverInboundBeat 
         billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
         reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
         receipt: Some(receipt),
+        source_custody: None,
     }
 }
 
@@ -3271,6 +3338,8 @@ struct SharedControlState {
     pending_config_reload: Mutex<Option<PendingConfigReload>>,
     reload_pending: Arc<AtomicBool>,
     worker_cancel_requested: Arc<AtomicBool>,
+    // Monotonic: binding the native producer forbids unscoped raw-result envelopes.
+    source_custody_required: AtomicBool,
     pending_leases: Mutex<BTreeMap<String, PendingLeaseInstall>>,
     priority_events: Mutex<VecDeque<ObserverSupervisorEvent>>,
     dropped_events: AtomicU64,
@@ -3305,6 +3374,7 @@ impl SharedControlState {
             pending_config_reload: Mutex::new(None),
             reload_pending: Arc::new(AtomicBool::new(false)),
             worker_cancel_requested: Arc::new(AtomicBool::new(false)),
+            source_custody_required: AtomicBool::new(false),
             pending_leases: Mutex::new(BTreeMap::new()),
             priority_events: Mutex::new(VecDeque::new()),
             dropped_events: AtomicU64::new(0),
@@ -3582,6 +3652,9 @@ impl CameraSessionState {
     }
 
     fn matches_beat(&self, beat: &ObserverInboundBeat) -> bool {
+        if !beat.source_custody_is_current(false) {
+            return false;
+        }
         let Some(active) = &self.active_tuple else {
             return false;
         };
@@ -5090,8 +5163,10 @@ impl ObserverWorkerCore {
                 Ok(None) => break,
                 Ok(Some(beat)) => {
                     work = work.saturating_add(1);
+                    let custody_required = self.shared.source_custody_required.load(Ordering::Acquire);
                     let (accepted, expected_epoch) = match self.cameras.get_mut(sensor_id) {
-                        Some(cam) if cam.matches_beat(&beat) => {
+                        Some(cam) if (!custody_required || beat.source_custody.is_some())
+                            && cam.matches_beat(&beat) => {
                             cam.beats_received = cam.beats_received.saturating_add(1);
                             cam.backoff.reset();
                             (true, cam.memory_epoch)
@@ -6306,6 +6381,14 @@ impl ObserverSessionManager {
         }
     }
 
+    fn result_source_custody_is_current(&self, beat: &ObserverInboundBeat) -> bool {
+        !self.source_cancel.as_ref().is_some_and(|signal| signal.load(Ordering::Acquire))
+            && beat.source_custody_is_current(
+                self.source_cancel.is_some()
+                    || self.shared.source_custody_required.load(Ordering::Acquire),
+            )
+    }
+
     /// Rechecks authority after asynchronous inference and immediately before durable publication.
     /// Only complete receipts from the exact still-current session/privacy/provider tuple pass.
     pub(crate) fn retained_beat_is_current(
@@ -6316,6 +6399,7 @@ impl ObserverSessionManager {
     ) -> bool {
         if self.shared.reload_pending.load(Ordering::Acquire)
             || self.shared.worker_cancel_requested.load(Ordering::Acquire)
+            || !self.result_source_custody_is_current(beat)
         {
             return false;
         }
@@ -6383,6 +6467,7 @@ impl ObserverSessionManager {
             && control.shared_memory_epoch.load(Ordering::Acquire) == active.memory_epoch
             && !self.shared.reload_pending.load(Ordering::Acquire)
             && !self.shared.worker_cancel_requested.load(Ordering::Acquire)
+            && self.result_source_custody_is_current(beat)
     }
 
     /// Submits one masked downscaled frame without blocking.
@@ -6458,6 +6543,25 @@ impl ObserverSessionManager {
                     None => break,
                 }
             }
+        }
+        // A successful evaluation can wait in the worker channel while deletion or
+        // privacy withdrawal advances. Preserve an explicit stale outcome, never an
+        // accepted current result, when the process-local custody token is revoked.
+        for event in &mut out {
+            let ObserverSupervisorEvent::BeatAccepted { sensor_id, beat } = event else {
+                continue;
+            };
+            if self.result_source_custody_is_current(beat) {
+                continue;
+            }
+            let expected_memory_epoch = self.shared.cameras.get(sensor_id)
+                .map_or(0, |control| control.shared_memory_epoch.load(Ordering::Acquire));
+            *event = ObserverSupervisorEvent::StaleBeatDropped {
+                sensor_id: sensor_id.clone(),
+                beat_session_id: beat.session_id.clone(),
+                beat_memory_epoch: beat.memory_epoch,
+                expected_memory_epoch,
+            };
         }
         out
     }
@@ -8935,6 +9039,7 @@ mod tests {
             billable_tokens: 10,
             reasoning_tokens_unbilled: 20,
             receipt: None,
+            source_custody: None,
         };
         assert!(cam.matches_beat(&beat));
         let _ = ctrl.barrier.bump_and_abort();
@@ -10173,6 +10278,299 @@ mod tests {
         let _ = manager.try_step_nonblocking(BASE_UNIX_NS + 2 * NS_PER_SEC);
         let _ = manager.try_step_nonblocking(BASE_UNIX_NS + 3 * NS_PER_SEC);
         assert_eq!(opens.load(Ordering::Acquire), 1, "LocalOnly must never open the remote fallback");
+        Ok(())
+    }
+
+    fn source_custody_beat_fixture() -> Result<
+        (ObserverInboundBeat, crate::storage::SourceCustodyTestOwner),
+        Box<dyn std::error::Error>,
+    > {
+        use fss_core::semantic_observer::{ObserverPlaneLocks, ProviderRetentionClass};
+
+        let (token, owner) = crate::storage::source_custody_test_token()?;
+        let receipt = ObserverBeatReceipt {
+            session_id: "obs:source-custody".to_owned(),
+            memory_epoch: 1,
+            question_epoch: 1,
+            beat_seq: 1,
+            sensor_id: SensorId::parse("sensor:source-custody")?,
+            frame_anchor_start: 17,
+            frame_anchor_end: 17,
+            source_frame_digest: ContentDigest::sha256(b"retained-source-custody"),
+            redaction_receipt_digest: ContentDigest::sha256(b"redaction-source-custody"),
+            mask_binding_digest: ContentDigest::sha256(b"mask-source-custody"),
+            egress_extra_mask_digest: ContentDigest::sha256(b"extra-source-custody"),
+            osd_ignore_digest: ContentDigest::sha256(b"osd-source-custody"),
+            question_contract_digest: ContentDigest::sha256(b"question-source-custody"),
+            lineage: ObserverLineage {
+                tier: ObserverExecutionTier::OwnerHostedLanSidecar,
+                provider_id: "custody-lan".to_owned(),
+                requested_model: "fixture-model-v1".to_owned(),
+                resolved_model: "fixture-model-v1".to_owned(),
+                model_family: "fixture-family".to_owned(),
+                backbone_family: "fixture-backbone".to_owned(),
+                training_lineage: "fixture-training".to_owned(),
+                preprocess_id: "fixture-preprocess".to_owned(),
+                license_id: "fixture-terms".to_owned(),
+                license_approved: true,
+                commercial_use_allowed: true,
+                terms_digest: ContentDigest::sha256(b"fixture-terms"),
+                unpinned_lab_alias: false,
+            },
+            provenance: ProvenanceClass::VendorClaimed,
+            knowledge_state: fss_core::KnowledgeState::Estimated,
+            stateful_memory_active: false,
+            frames_in_memory_epoch: 1,
+            capture: CaptureInterval::new(TimestampNs(BASE_UNIX_NS), TimestampNs(BASE_UNIX_NS))?,
+            clock_basis: ClockBasis::HostMonotonic,
+            source_media_pts_ns: None,
+            capture_monotonic_ns: TimestampNs(BASE_UNIX_NS),
+            answered_monotonic_ns: TimestampNs(BASE_UNIX_NS + 10),
+            observation_lag_ns: 10,
+            reasoning_budget_ms: None,
+            provider_latency_ms: None,
+            provider_log_id: None,
+            provider_logging_opt_out_requested: true,
+            provider_cache_opt_out_requested: true,
+            provider_retention_contract: ProviderRetentionClass::OwnerLanNoThirdParty,
+            cost_micro_usd: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            reasoning_tokens: None,
+            answers: Vec::new(),
+            transcript_capsule_digest: None,
+            plane_locks: ObserverPlaneLocks::all_locked(),
+        };
+        receipt.validate()?;
+        let custody = ObserverResultCustody {
+            token,
+            sensor_id: receipt.sensor_id.clone(),
+            key: PreRollSlotKey {
+                mask_binding_digest: receipt.mask_binding_digest,
+                egress_extra_mask_digest: receipt.egress_extra_mask_digest,
+                osd_ignore_digest: receipt.osd_ignore_digest,
+                source_dims: (32, 32),
+                stream_generation: 1,
+                source_frame_sequence: receipt.frame_anchor_start,
+                source_frame_digest: receipt.source_frame_digest,
+            },
+            captured_at_ns: receipt.capture_monotonic_ns.0,
+        };
+        let mut beat = receipt_to_inbound_beat(receipt);
+        beat.source_custody = Some(custody);
+        Ok((beat, owner))
+    }
+
+    struct PendingCustodySession {
+        session_id: String,
+        beats: VecDeque<ObserverInboundBeat>,
+    }
+
+    impl ObserverBackendSession for PendingCustodySession {
+        fn session_id(&self) -> &str {
+            &self.session_id
+        }
+
+        fn abort_handle(&self) -> Option<TcpStream> {
+            None
+        }
+
+        fn push_encoded(
+            &mut self,
+            _slot: &PreRollRawSlot,
+            _payload: ObserverEncodedPayload,
+            _barrier: &MaskEpochBarrier,
+            _expected_epoch: u64,
+            _deadline_ms: u32,
+        ) -> Result<u64, ObserverBackendError> {
+            Err(ObserverBackendError::Fatal("fixture_unexpected_frame".to_owned()))
+        }
+
+        fn poll_beat(&mut self) -> Result<Option<ObserverInboundBeat>, ObserverBackendError> {
+            Ok(self.beats.pop_front())
+        }
+
+        fn close_graceful(&mut self, _reason: ObserverResetReason, _drain_ms: u64) {
+            self.beats.clear();
+        }
+    }
+
+    fn manager_with_pending_custody(
+        root: &Path,
+        beat: ObserverInboundBeat,
+    ) -> Result<ObserverSessionManager, Box<dyn std::error::Error>> {
+        let receipt = beat.receipt.as_ref().ok_or("fixture receipt missing")?;
+        let sensor = receipt.sensor_id.as_str().to_owned();
+        let mut provider = sample_provider(
+            "custody-lan", "https://127.0.0.1:9443/v1/eval",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        provider.driver_id = SYSTEMONE_LAN_DRIVER_ID.to_owned();
+        provider.model = "fixture-model-v1".to_owned();
+        let mut contract = sample_contract(
+            "wc:source-custody", &sensor, ObserverOperatingMode::ContinuousAlwaysOn,
+            &["custody-lan"], false,
+        );
+        contract.rights_lease_expires_at_ns =
+            Some((BASE_UNIX_NS + 60 * NS_PER_SEC) as u64);
+        let config = ObserverSiteConfig {
+            providers: vec![provider],
+            budget: ObserverBudgetConfig::default(),
+            watch_contracts: vec![contract],
+        };
+        let mut manager = ObserverSessionManager::new_sync(
+            root.to_path_buf(), Some(config), BASE_UNIX_NS,
+            Box::new(DefaultObserverBackendFactory), Box::new(DefaultFailClosedLazyEncoder), None,
+        )?;
+        assert!(manager.bind_source_cancellation(Arc::new(AtomicBool::new(false))));
+        manager.last_mask_bindings.insert(sensor.clone(), beat.mask_binding_digest);
+        let core = manager.sync_core.as_mut().ok_or("fixture sync core missing")?;
+        let camera = core.cameras.get_mut(&sensor).ok_or("fixture camera missing")?;
+        let active = ActiveEpochTuple {
+            session_id: beat.session_id.clone(),
+            memory_epoch: beat.memory_epoch,
+            mask_epoch: camera.barrier.load_epoch(),
+            mask_binding_digest: beat.mask_binding_digest,
+            egress_extra_mask_digest: beat.egress_extra_mask_digest,
+            osd_ignore_digest: beat.osd_ignore_digest,
+        };
+        camera.active_tuple = Some(active.clone());
+        camera.session_open.store(true, Ordering::Release);
+        *camera.retained_anchor.lock().map_err(|_| "fixture anchor poisoned")? =
+            Some(RetainedBeatAnchor {
+                active,
+                provider_id: "custody-lan".to_owned(),
+                lease_expires_at_ns: None,
+            });
+        camera.session = Some(Box::new(PendingCustodySession {
+            session_id: beat.session_id.clone(),
+            beats: VecDeque::from([beat]),
+        }));
+        Ok(manager)
+    }
+
+    #[test]
+    fn source_deletion_rejects_a_successful_result_waiting_in_backend_queue() -> TestResult {
+        let (beat, owner) = source_custody_beat_fixture()?;
+        let sensor = beat.receipt.as_ref().ok_or("receipt")?.sensor_id.as_str().to_owned();
+        let dir = TempDirGuard::new("custody-backend-pending")?;
+        let mut manager = manager_with_pending_custody(dir.path(), beat.clone())?;
+        assert!(manager.retained_beat_is_current(&sensor, &beat, BASE_UNIX_NS));
+        owner.invalidate();
+        assert!(!beat.source_custody_is_current(true));
+        let core = manager.sync_core.as_mut().ok_or("sync core")?;
+        assert_eq!(core.poll_camera_beats(&sensor, BASE_UNIX_NS), 1);
+        assert_eq!(core.cameras[&sensor].beats_received, 0);
+        assert_eq!(core.cameras[&sensor].beats_dropped_stale, 1);
+        let events = manager.drain_events_nonblocking();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], ObserverSupervisorEvent::StaleBeatDropped { .. }));
+        assert!(!manager.retained_beat_is_current(&sensor, &beat, BASE_UNIX_NS));
+        Ok(())
+    }
+
+    #[test]
+    fn source_deletion_after_worker_acceptance_is_rechecked_at_drain_and_consumption() -> TestResult {
+        let (beat, owner) = source_custody_beat_fixture()?;
+        let receipt = beat.receipt.as_ref().ok_or("receipt")?;
+        let original_digest = receipt.receipt_digest();
+        let sensor = receipt.sensor_id.as_str().to_owned();
+        let dir = TempDirGuard::new("custody-manager-pending")?;
+        let mut manager = manager_with_pending_custody(dir.path(), beat.clone())?;
+        assert!(manager.retained_beat_is_current(&sensor, &beat, BASE_UNIX_NS));
+        let core = manager.sync_core.as_mut().ok_or("sync core")?;
+        assert_eq!(core.poll_camera_beats(&sensor, BASE_UNIX_NS), 1);
+        assert_eq!(core.cameras[&sensor].beats_received, 1);
+        owner.invalidate();
+        assert!(!manager.retained_beat_is_current(&sensor, &beat, BASE_UNIX_NS));
+        let events = manager.drain_events_nonblocking();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], ObserverSupervisorEvent::StaleBeatDropped { .. }));
+        // The process fence never changes the original canonical receipt or its commitment.
+        assert_eq!(beat.receipt.as_ref().ok_or("receipt")?.receipt_digest(), original_digest);
+        assert_eq!(manager.dropped_event_count(), 0, "refusal must stay explicit");
+        // A consumer that already held an accepted envelope must recheck its live
+        // token and retain a scoped gap, without serializing process-local custody.
+        let context = crate::observer_retention::ObserverRetentionContext {
+            site_id: "site:source-custody",
+            daemon_id: "daemon:source-custody",
+            evidence_basis: fss_projection_store::ProjectionAnchor::genesis(
+                &fss_core::LedgerAnchor::genesis("site:source-custody"),
+                fss_projection_store::HistoryChainMode::V2MerkleEpoch,
+            )?,
+            recorded_at_ns: TimestampNs(BASE_UNIX_NS + 10),
+        };
+        let mut retention = crate::observer_retention::ObserverRetentionState::default();
+        retention.retain_drain_checked(
+            &context,
+            vec![ObserverSupervisorEvent::BeatAccepted {
+                sensor_id: sensor.clone(), beat: beat.clone(),
+            }],
+            0,
+            |sensor, beat| manager.retained_beat_is_current(sensor, beat, BASE_UNIX_NS),
+        );
+        let mut scoped_gap = false;
+        assert!(retention.flush_one(|records| {
+            scoped_gap = records.len() == 1 && matches!(
+                &records[0].event,
+                fss_reference::observer_cognition::retained::RetainedObserverEventKind::Gap {
+                    sensor_id: Some(id), reason, dropped_count: 1,
+                } if id.as_str() == sensor && reason == "observer_beat_currentness_refused"
+            );
+            Ok::<(), ()>(())
+        }));
+        assert!(scoped_gap);
+        Ok(())
+    }
+
+    #[test]
+    fn production_results_require_exact_source_custody_while_raw_fixtures_stay_explicit()
+    -> TestResult {
+        for mutation in ["missing", "digest", "sequence", "capture", "sensor"] {
+            let (mut beat, _owner) = source_custody_beat_fixture()?;
+            let sensor = beat.receipt.as_ref().ok_or("receipt")?.sensor_id.as_str().to_owned();
+            let dir = TempDirGuard::new("custody-exact-source")?;
+            // Construct the active session from the original source before mutating the result.
+            let mut manager = manager_with_pending_custody(dir.path(), beat.clone())?;
+            match mutation {
+                "missing" => beat.source_custody = None,
+                "digest" => {
+                    beat.receipt.as_mut().ok_or("receipt")?.source_frame_digest =
+                        ContentDigest::sha256(b"unrelated-source");
+                }
+                "sequence" => {
+                    let receipt = beat.receipt.as_mut().ok_or("receipt")?;
+                    receipt.frame_anchor_start += 1;
+                    receipt.frame_anchor_end += 1;
+                }
+                "capture" => {
+                    let receipt = beat.receipt.as_mut().ok_or("receipt")?;
+                    receipt.capture_monotonic_ns.0 += 1;
+                    receipt.observation_lag_ns -= 1;
+                }
+                _ => {
+                    beat.receipt.as_mut().ok_or("receipt")?.sensor_id =
+                        SensorId::parse("sensor:unrelated")?;
+                }
+            }
+            beat.receipt.as_ref().ok_or("receipt")?.validate()?;
+            assert!(!beat.source_custody_is_current(true), "{mutation}");
+            assert!(!manager.retained_beat_is_current(&sensor, &beat, BASE_UNIX_NS), "{mutation}");
+            let core = manager.sync_core.as_mut().ok_or("sync core")?;
+            core.cameras.get_mut(&sensor).ok_or("camera")?.session =
+                Some(Box::new(PendingCustodySession {
+                    session_id: beat.session_id.clone(),
+                    beats: VecDeque::from([beat.clone()]),
+                }));
+            assert_eq!(core.poll_camera_beats(&sensor, BASE_UNIX_NS), 1);
+            let events = manager.drain_events_nonblocking();
+            assert_eq!(events.len(), 1);
+            assert!(matches!(&events[0], ObserverSupervisorEvent::StaleBeatDropped { .. }), "{mutation}");
+            if mutation == "missing" {
+                assert!(beat.source_custody_is_current(false),
+                    "only an explicitly nonproduction raw fixture may omit custody");
+            }
+        }
         Ok(())
     }
 

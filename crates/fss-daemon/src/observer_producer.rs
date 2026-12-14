@@ -5,6 +5,7 @@ use super::*;
 use fss_core::{RegionTree, RuntimeGrant};
 use fss_runtime::authority::AuthorityCx;
 use crate::sensor::CameraFrame;
+use crate::storage::SourceCustodyToken;
 
 const MAX_FRAME_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_CAMERA_BYTES: u64 = 16 * 1024 * 1024;
@@ -143,6 +144,7 @@ pub(crate) struct ProductionObserverTicket {
     dimensions: [u32; 2],
     rgb_bytes: u64,
     source_cancel: Arc<AtomicBool>,
+    source_custody: SourceCustodyToken,
     captured_at_ns: i128,
     mask_binding: MaskBinding,
     policy: EgressFirewallPolicy,
@@ -158,7 +160,7 @@ impl fmt::Debug for ProductionObserverTicket {
         f.debug_struct("ProductionObserverTicket").field("sensor_id", &self.sensor_id)
             .field("stream_generation", &self.stream_generation).field("sequence", &self.sequence)
             .field("source_digest", &self.source_digest)
-            .field("source_custody", &"verified_at_admission")
+            .field("source_custody_current", &self.source_custody.is_current())
             .field("mask_epoch", &self.readiness.mask_epoch)
             .field("expires_at_ns", &self.expires_at_ns).finish()
     }
@@ -170,6 +172,7 @@ impl PartialEq for ProductionObserverTicket {
             && self.readiness.mask_epoch == other.readiness.mask_epoch
             && self.expires_at_ns == other.expires_at_ns && self.mask_binding == other.mask_binding
             && self.provider == other.provider
+            && self.source_custody == other.source_custody
     }
 }
 impl Eq for ProductionObserverTicket {}
@@ -177,6 +180,7 @@ impl ProductionObserverTicket {
     pub(super) fn is_current(&self, now_ns: i128) -> bool {
         now_ns >= self.admitted_at_ns && now_ns < self.expires_at_ns
             && !self.source_cancel.load(Ordering::Acquire)
+            && self.source_custody.is_current()
             && schedule_permits(&self.readiness.watch_contract, now_ns)
             && (self.provider.secret_ref.is_none() || self.shared.snapshot.try_lock().ok()
                 .and_then(|snapshot| snapshot.cameras.iter().find(|camera|
@@ -188,6 +192,9 @@ impl ProductionObserverTicket {
                 ctrl.barrier.load_epoch() == self.readiness.mask_epoch)
     }
     pub(super) fn is_current_now(&self) -> bool { self.is_current(self.shared.current_clock_ns()) }
+    /// Carries the same storage-owned deletion fence with a derived result.
+    /// Cloning this token cannot extend source custody or the inference reservation.
+    pub(super) fn source_custody(&self) -> SourceCustodyToken { self.source_custody.clone() }
     pub(super) fn permits_provider(&self, provider: &ObserverProviderEntry, now_ns: i128) -> bool {
         self.is_current(now_ns) && self.provider == *provider
     }
@@ -246,6 +253,7 @@ impl ObserverSessionManager {
         if let Some(current) = &self.source_cancel { return Arc::ptr_eq(current, &signal); }
         if self.producer.status.frames_considered > 0 { return false; }
         self.source_cancel = Some(signal);
+        self.shared.source_custody_required.store(true, Ordering::Release);
         true
     }
     /// Process-local progress. Queued work is never reported as delivered or retained footage.
@@ -275,10 +283,11 @@ impl ObserverSessionManager {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reserve_retained_frame(
         &mut self, frame: &CameraFrame, binding: &MaskBinding,
-        active: &ObserverFrameAdmission, now_ns: i128, cx: &AuthorityCx, tree: &RegionTree,
+        active: &ObserverFrameAdmission, source_custody: SourceCustodyToken,
+        now_ns: i128, cx: &AuthorityCx, tree: &RegionTree,
     ) -> Result<ProductionObserverTicket, &'static str> {
         self.producer.status.frames_considered = self.producer.status.frames_considered.saturating_add(1);
-        self.reserve_retained_inner(frame, binding, active, now_ns, cx, tree).map_err(|disposition| {
+        self.reserve_retained_inner(frame, binding, active, source_custody, now_ns, cx, tree).map_err(|disposition| {
             self.record_producer_result(disposition);
             disposition.reason()
         })
@@ -287,9 +296,15 @@ impl ObserverSessionManager {
     #[allow(clippy::too_many_arguments)]
     fn reserve_retained_inner(
         &mut self, frame: &CameraFrame, binding: &MaskBinding,
-        active: &ObserverFrameAdmission, now_ns: i128, cx: &AuthorityCx, tree: &RegionTree,
+        active: &ObserverFrameAdmission, source_custody: SourceCustodyToken,
+        now_ns: i128, cx: &AuthorityCx, tree: &RegionTree,
     ) -> Result<ProductionObserverTicket, ObserverProducerDisposition> {
         use ObserverProducerDisposition as D;
+        // The token was sampled before the exact retained-source proof. A deletion
+        // between proof and reservation must not mint a fresh admission epoch.
+        if !source_custody.is_current() || !source_custody.matches_source(frame, binding) {
+            return Err(D::StaleBinding);
+        }
         let source_cancel = self.source_cancel.as_ref().ok_or(D::GrantDenied)?.clone();
         if source_cancel.load(Ordering::Acquire) || cx.is_cancel_requested(tree).unwrap_or(true) {
             return Err(D::Cancelled);
@@ -345,7 +360,7 @@ impl ObserverSessionManager {
         Ok(ProductionObserverTicket {
             sensor_id: frame.sensor_id.clone(), stream_generation: frame.stream_generation,
             sequence: frame.sequence, source_digest: frame.source_digest, dimensions: frame.dimensions,
-            rgb_bytes, source_cancel, captured_at_ns: frame.host_receive_ns,
+            rgb_bytes, source_cancel, source_custody, captured_at_ns: frame.host_receive_ns,
             mask_binding: binding.clone(), policy, readiness, provider, admitted_at_ns: now_ns,
             expires_at_ns, shared: self.shared.clone(), reservation,
         })

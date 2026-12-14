@@ -21,6 +21,7 @@ pub(crate) mod privacy;
 pub(crate) mod reference_deletions;
 mod retention;
 mod snapshot;
+mod source_custody;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -82,6 +83,10 @@ pub use event_review::{
     NativeEventReviewReport,
 };
 pub(crate) use live_evidence::RetainedPerceptionEvidence;
+pub(crate) use source_custody::{SourceCustodyHandle, SourceCustodyToken};
+#[cfg(test)]
+pub(crate) use source_custody::{SourceCustodyTestOwner, source_custody_test_token};
+use source_custody::SourceCustodyFence;
 pub use notification_authority::NativeNotificationAuthority;
 pub use notification_reconciliation::NativeNotificationReconciliationBasis;
 pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
@@ -100,6 +105,8 @@ pub struct StorageEngine {
     // The existing publication gate also owns the verified reference deletion closure.
     // Native pack tombstones remain an independent, mandatory denial authority.
     retention_gate: Arc<Mutex<ReferenceDeletionAuthority>>,
+    // Canonical deletion/privacy revocation, composed with PackStore's native epoch.
+    source_custody: SourceCustodyFence,
     // Immutable compatibility is shared separately so privacy reads under the publication
     // gate never need to relock it merely to verify an original metadata kind.
     migration_basis: Option<Arc<VerifiedMigrationBasis>>,
@@ -401,6 +408,7 @@ impl StorageEngine {
             forward_requests,
             object_generations: Arc::new(Mutex::new(initial_gens)),
             retention_gate: Arc::new(Mutex::new(reference_deletions)),
+            source_custody: SourceCustodyFence::new(),
             migration_basis: migration,
             quota_pinned: Arc::new(AtomicBool::new(false)),
             pinned_bytes: Arc::new(AtomicU64::new(0)),
@@ -462,6 +470,7 @@ impl StorageEngine {
             projection: Arc::clone(&self.projection),
             object_generations: Arc::clone(&self.object_generations),
             retention_gate: Arc::clone(&self.retention_gate),
+            source_custody: self.source_custody.handle(),
             pack_store: Arc::clone(&self.pack_store),
             quota_pinned: Arc::clone(&self.quota_pinned),
             pinned_bytes: Arc::clone(&self.pinned_bytes),

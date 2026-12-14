@@ -20,6 +20,7 @@ use crate::control::{ForwardBatchReceipt, ForwardBatchWriter};
 use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
 use crate::storage::forward_requests::{ForwardRequestReservation, ForwardRequestStore};
+use crate::storage::SourceCustodyHandle;
 use fss_reference::deletion::{ReferenceDeletionAuthority, ReferenceDeletionPayloadResolver};
 
 #[cfg(test)]
@@ -119,6 +120,7 @@ pub(crate) struct CombinerForwardWriter {
     pub(crate) projection: Arc<MvccProjectionStore>,
     pub(crate) object_generations: Arc<Mutex<BTreeMap<ObjectId, u64>>>,
     pub(crate) retention_gate: Arc<Mutex<ReferenceDeletionAuthority>>,
+    pub(crate) source_custody: SourceCustodyHandle,
     pub(crate) pack_store: Arc<PackStore>,
     pub(crate) quota_pinned: Arc<AtomicBool>,
     pub(crate) pinned_bytes: Arc<AtomicU64>,
@@ -385,6 +387,8 @@ impl CombinerForwardWriter {
             {
                 return Err(ForwardBatchFailure::before_submission(quota_refusal()));
             }
+            // Revoke already admitted work before canonical deletion can become durable.
+            let custody_mutation = self.source_custody.begin();
             let submission = if prepared.is_reference_control() {
                 let native = crate::storage::reference_deletions::ForwardDeletionPayloads::new(
                     &self.pack_store,
@@ -406,6 +410,7 @@ impl CombinerForwardWriter {
                                 .to_owned(),
                         )))
                     })?;
+                    custody_mutation.settle();
                     receipt
                 }
                 Err(error) => {
@@ -413,6 +418,7 @@ impl CombinerForwardWriter {
                         // A phase-proven refusal leaves committed deletion authority intact.
                         // Dropping the prospective token cannot expose any candidate state.
                         drop(prepared);
+                        custody_mutation.settle();
                     } else {
                         // Every other failure may follow canonical append. Keep the gate
                         // held while latching refusal, so publication cannot miss denial.
@@ -425,9 +431,30 @@ impl CombinerForwardWriter {
             if self.quota_pinned.load(Ordering::Acquire) && !native_retention_control {
                 return Err(ForwardBatchFailure::before_submission(quota_refusal()));
             }
-            self.combiner
-                .submit_exact_batch(batch.clone())
-                .map_err(ForwardBatchFailure::from_combiner)?
+            // The producer's cached mask barrier may advance on a later tick. Revoke its
+            // exact privacy proof at canonical submission, before that cache can lag.
+            let custody_mutation = batch.deltas.iter().any(|delta| {
+                delta.family == fss_projection_store::FAMILY_PRIVACY_MASK_POLICY
+                    || delta.family == fss_projection_store::FAMILY_DELETION_TOMBSTONE
+            }).then(|| self.source_custody.begin());
+            match self.combiner.submit_exact_batch(batch.clone()) {
+                Ok(receipt) => {
+                    if let Some(mutation) = custody_mutation {
+                        mutation.settle();
+                    }
+                    receipt
+                }
+                Err(error) => {
+                    if error.is_definitely_not_appended()
+                        && let Some(mutation) = custody_mutation
+                    {
+                        mutation.settle();
+                    }
+                    // An unresolved append poisons on drop, even if its error is retryable
+                    // elsewhere. Reconciliation never revives this owner's old tokens.
+                    return Err(ForwardBatchFailure::from_combiner(error));
+                }
+            }
         };
         // The gate covers preparation, append, projection and installation of deletion
         // authority. Ordinary epochs allocate no prospective deletion history.

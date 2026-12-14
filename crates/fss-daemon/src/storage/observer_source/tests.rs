@@ -144,6 +144,22 @@ fn admit(
     )
 }
 
+fn custody(
+    storage: &StorageEngine,
+    regions: &DaemonRegionTree,
+    frame: &CameraFrame,
+    receipt: &PerceptionPrivacyReceipt,
+    bindings: &BTreeMap<SensorId, MaskBinding>,
+) -> TestResult<SourceCustodyToken> {
+    storage.observer_source_custody(
+        frame, CameraAdapterKind::Synthetic, receipt,
+        bindings.get(&frame.sensor_id).ok_or("policy binding missing")?,
+        &PackReadBudget::new(64 * 1024 * 1024),
+        &mut ReceiptProofBudget::default(),
+        regions.storage_pack_cx(), regions.region_tree(),
+    )?.ok_or_else(|| "exact committed source custody missing".into())
+}
+
 fn ingest(storage: &mut StorageEngine, regions: &DaemonRegionTree, frame: &CameraFrame)
 -> TestResult {
     let _ = storage.ingest_frame(
@@ -207,9 +223,12 @@ fn privacy_proof_binding_and_current_generation_are_required() -> TestResult {
     );
     assert_eq!(storage.projection.head_anchor(), head);
 
+    let before_policy = custody(&storage, &regions, &original, &receipt, &bindings)?;
+    assert!(before_policy.is_current());
     storage.declare_privacy_policy_for_test(
         &regions, &original.sensor_id, receipt.policy_digest,
     )?;
+    assert!(!before_policy.is_current(), "canonical privacy change revokes queued work");
     let advanced = storage.projection.head_anchor();
     assert!(admit(&storage, &regions, &original, &receipt, &bindings, &budget).is_err());
     assert_eq!(storage.projection.head_anchor(), advanced);
@@ -254,9 +273,11 @@ fn retired_source_never_reenters_observer_input_and_cancellation_does_not_read()
         &original, CameraAdapterKind::Synthetic,
         regions.storage_pack_cx(), regions.region_tree(),
     )?.ok_or("committed source missing")?;
+    let before_delete = custody(&storage, &regions, &original, &receipt, &bindings)?;
     storage.pack_store.tombstone_root(
         &observed.source.root_id, ContentDigest::sha256(b"observer source retirement"),
     )?;
+    assert!(!before_delete.is_current(), "raw PackStore deletion also revokes an issued token");
     let head = storage.projection.head_anchor();
     assert!(!admit(
         &storage, &regions, &original, &receipt, &bindings,
@@ -314,5 +335,99 @@ fn historical_source_proofs_share_the_tick_allowance_and_failed_scans_cannot_ref
         &mut history, regions.storage_pack_cx(), regions.region_tree(),
     ).is_err());
     assert_eq!(storage.projection.head_anchor(), head);
+    Ok(())
+}
+
+#[test]
+fn source_token_is_bound_to_exact_frame_and_privacy_generation() -> TestResult {
+    let (_directory, manifest, regions, mut storage, bindings) = fixture()?;
+    let original = frame(1)?;
+    let receipt = privacy(&storage, &regions, &manifest, &bindings, &original, true)?;
+    ingest(&mut storage, &regions, &original)?;
+    flush(&mut storage, &regions, &original)?;
+    let token = custody(&storage, &regions, &original, &receipt, &bindings)?;
+    let binding = bindings.get(&original.sensor_id).ok_or("policy binding missing")?;
+    assert!(token.matches_source(&original, binding));
+    assert!(!token.matches_source(&frame(2)?, binding), "same digest cannot replace sequence");
+    let mut changed = original.clone();
+    changed.stream_generation += 1;
+    assert!(!token.matches_source(&changed, binding));
+    changed = original.clone();
+    changed.host_receive_ns += 1;
+    assert!(!token.matches_source(&changed, binding), "custody time cannot be relabeled");
+    assert!(!token.matches_source(&original, &MaskBinding::NoPolicy));
+    let mut changed_binding = binding.clone();
+    if let MaskBinding::Policy(policy) = &mut changed_binding {
+        policy.generation += 1;
+    }
+    assert!(!token.matches_source(&original, &changed_binding));
+    Ok(())
+}
+
+#[test]
+fn canonical_retirement_revokes_before_physical_deletion_without_pinning_source() -> TestResult {
+    let (directory, manifest, regions, mut storage, bindings) = fixture()?;
+    let original = frame(1)?;
+    let receipt = privacy(&storage, &regions, &manifest, &bindings, &original, true)?;
+    ingest(&mut storage, &regions, &original)?;
+    flush(&mut storage, &regions, &original)?;
+    let token = custody(&storage, &regions, &original, &receipt, &bindings)?;
+    let source = storage.verify_snapshot_source(
+        &original, CameraAdapterKind::Synthetic,
+        regions.storage_pack_cx(), regions.region_tree(),
+    )?.ok_or("committed source missing")?;
+    let batch = match fss_pack::plan_retention(
+        &storage.retention_config,
+        &storage.retention_plan_candidates_for_eviction()?,
+        TimestampNs(1_000_000_000),
+    )? {
+        fss_pack::RetentionPlanOutcome::Evict(batch) => batch,
+        fss_pack::RetentionPlanOutcome::QuotaPinned { partial_eviction: Some(batch), .. } => batch,
+        _ => return Err("source token unexpectedly prevented source retirement".into()),
+    };
+    {
+        let gate = Arc::clone(&storage.retention_gate);
+        let _guard = gate.lock().map_err(|_| "retention gate poisoned")?;
+        storage.commit_retention_deletions(
+            &batch, regions.storage_ledger_cx(), regions.region_tree(),
+        )?;
+    }
+    assert!(!token.is_current());
+    assert!(storage.pack_store.object_tombstone(&source.source.media_chunk_digest)?.is_none(),
+        "canonical invalidation precedes physical deletion");
+    assert!(!admit(
+        &storage, &regions, &original, &receipt, &bindings,
+        &PackReadBudget::new(64 * 1024 * 1024),
+    )?);
+    storage.shutdown_and_flush()?;
+    let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
+    assert!(!token.is_current(), "reopen never revives an old owner's token");
+    assert!(reopened.pack_store.object_tombstone(&source.source.media_chunk_digest)?.is_some());
+    reopened.shutdown_and_flush()?;
+    Ok(())
+}
+
+#[test]
+fn unrelated_canonical_progress_preserves_a_verified_token() -> TestResult {
+    let (_directory, manifest, regions, mut storage, bindings) = fixture()?;
+    let original = frame(1)?;
+    let receipt = privacy(&storage, &regions, &manifest, &bindings, &original, true)?;
+    ingest(&mut storage, &regions, &original)?;
+    flush(&mut storage, &regions, &original)?;
+    let token = custody(&storage, &regions, &original, &receipt, &bindings)?;
+    storage.commit_coverage_and_liveness(
+        &original.sensor_id, &original.zone_id,
+        fss_projection_store::CoverageStatus::Covered,
+        fss_projection_store::SensorLivenessStatus::Online,
+        0, TimestampNs(original.host_receive_ns), TimestampNs(original.host_receive_ns),
+        regions.storage_ledger_cx(), regions.region_tree(),
+    )?;
+    assert!(token.is_current());
+    storage.run_maintenance_tick(
+        regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(0), false,
+    )?;
+    assert!(token.is_current(), "maintenance without deletion must not starve observer work");
+    storage.shutdown_and_flush()?;
+    assert!(!token.is_current());
     Ok(())
 }

@@ -156,6 +156,8 @@ fn publish_authority_payload(
         sensor.as_str(),
         payload_digest.to_text()
     );
+    let custody_mutation = (family == FAMILY_PRIVACY_MASK_POLICY)
+        .then(|| storage.source_custody.begin());
     storage.combiner.submit_with_authority(
         regions.storage_ledger_cx(),
         regions.region_tree(),
@@ -183,6 +185,9 @@ fn publish_authority_payload(
             batch_id_prefix: "privacy-test".to_owned(),
         },
     )?;
+    if let Some(mutation) = custody_mutation {
+        mutation.settle();
+    }
     storage.record_object_generation(object_id, generation)?;
     Ok(generation)
 }

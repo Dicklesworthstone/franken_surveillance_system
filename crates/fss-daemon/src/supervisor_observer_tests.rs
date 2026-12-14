@@ -684,3 +684,69 @@ fn expired_rights_or_closed_schedule_reset_live_work_once_then_empty_steps_are_i
     }
     Ok(())
 }
+
+#[test]
+fn native_retention_revokes_idle_observer_source_before_encoding_and_new_sources_recover() -> TestResult {
+    let sensor = SensorId::parse("sensor:a")?;
+    let mut config = manifest(&["a"])?;
+    config.retain_hot_ns = 1_000_000_000;
+    let observers = config.semantic_observer.as_mut().ok_or("observer config missing")?;
+    observers.watch_contracts[0].mode = ObserverOperatingMode::MotionTriggeredBurst;
+    observers.providers[0].deadline_ms = 5_000;
+    let mut rig = Rig::new(config)?;
+    let policy = PrivacyMaskPolicy::new(sensor.clone(), [32, 32], &[[0, 0, 32, 32]])?;
+    rig.install_exact_policy(&sensor, &policy)?;
+
+    // Ordinary camera polling, masking, privacy publication and exact source proof
+    // put a quiet derivative in the worker's pre-roll. It is not a raw test input.
+    ready_tick(&mut rig, std::slice::from_ref(&sensor), START_NS + 50_000_000, 1)?;
+    let admitted_at = admit_latest(&mut rig, std::slice::from_ref(&sensor))?;
+    let source = rig.supervisor.sensors.get(&sensor).ok_or("camera missing")?
+        .ring.latest().ok_or("retained source missing")?;
+    let before = rig.supervisor.observer_producer_status();
+    assert_eq!(before.frames_submitted, 1);
+    assert_eq!(before.pending_frames, 1);
+    assert!(rig.supervisor.observer_inputs.is_empty());
+    assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+
+    // Deletion happens inside the native storage owner while the request deadline,
+    // source age, watch, credentials and canonical observer region are still valid.
+    let retired_at = admitted_at + 2_000_000_000;
+    let maintenance = rig.supervisor.storage.run_maintenance_tick(
+        rig.supervisor.regions.storage_pack_cx(),
+        rig.supervisor.regions.region_tree(),
+        TimestampNs(retired_at),
+        false,
+    )?;
+    assert!(maintenance.evicted_imports > 0, "the source must actually be retired");
+    assert!(rig.supervisor.storage.verify_snapshot_source(
+        &source,
+        crate::CameraAdapterKind::Synthetic,
+        rig.supervisor.regions.storage_pack_cx(),
+        rig.supervisor.regions.region_tree(),
+    )?.is_none());
+    assert!(!rig.supervisor.regions.observer_cx()
+        .is_cancel_requested(rig.supervisor.regions.region_tree())?);
+
+    rig.supervisor.observer_manager.try_step_nonblocking(retired_at);
+    let after = rig.supervisor.observer_producer_status();
+    assert_eq!(after.pending_frames, 0);
+    assert_eq!(after.pending_bytes, 0);
+    assert_eq!(after.frames_expired, before.frames_expired,
+        "source deletion, rather than the request deadline, must revoke the ticket");
+    assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+    assert!(rig.witness.lock().map_err(|_| "witness poisoned")?.frames.is_empty());
+    assert!(rig.supervisor.observer_manager.drain_events_nonblocking().iter().any(|event| {
+        matches!(event, ObserverSupervisorEvent::FrameRefused { sensor_id, .. }
+            if sensor_id == sensor.as_str())
+    }));
+
+    // The deletion fence is not a permanent camera hold. A new retained source can
+    // obtain a new token, without reusing the retired frame or its old proof.
+    ready_tick(&mut rig, std::slice::from_ref(&sensor), retired_at + 100_000_000, 1)?;
+    let recovered = rig.supervisor.observer_producer_status();
+    assert_eq!(recovered.frames_submitted, before.frames_submitted + 1);
+    assert_eq!(recovered.pending_frames, 1);
+    assert_eq!(rig.encoder_calls.load(Ordering::Relaxed), 0);
+    rig.finish()
+}

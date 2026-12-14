@@ -515,6 +515,7 @@ mod tests {
                 billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
                 reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
                 receipt: Some(receipt),
+                source_custody: None,
             },
         }
     }

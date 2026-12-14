@@ -288,6 +288,9 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
     let controls = setup(&fixture, &mut oracle, deleted)?;
     let offered = header(&oracle, &controls)?;
     let before = fixture.storage.projection().head_anchor();
+    let custody_before = fixture.storage.source_custody
+        .sample(fixture.storage.pack_store.deletion_snapshot())
+        .ok_or("reference fixture custody unavailable")?;
     fixture.storage.quota_pinned.store(true, Ordering::Release);
     fixture.storage.pinned_bytes.store(123, Ordering::Release);
     let ordinary = EvidenceDelta {
@@ -322,7 +325,11 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
     assert!(fixture.storage.retention_gate.lock()
         .map_err(|_| "retention gate poisoned")?.is_available(deleted));
 
+    assert!(custody_before.is_current(), "pre-submission proof/quota refusal preserves custody");
     forward(&fixture, &mut oracle, &offered)?;
+    assert!(!custody_before.is_current(), "reference header revokes before physical deletion");
+    assert!(fixture.storage.source_custody
+        .sample(fixture.storage.pack_store.deletion_snapshot()).is_some());
     assert!(fixture.storage.projection().snapshot_latest().get_hold(HOLD).is_some());
     assert!(!fixture.storage.retention_gate.lock()
         .map_err(|_| "retention gate poisoned")?.is_available(deleted));

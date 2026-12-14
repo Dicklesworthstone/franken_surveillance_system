@@ -727,6 +727,9 @@ fn lost_retirement_receipt_fences_running_owner_until_canonical_replay() -> Test
         regions.storage_ledger_cx(),
         regions.region_tree(),
     )?;
+    let before_ambiguity = storage.source_custody
+        .sample(storage.pack_store.deletion_snapshot())
+        .ok_or("settled canonical retirement has no new custody cut")?;
     let head = storage.projection.head_anchor();
     // Model lost acknowledgement after the real canonical commit: discard only volatile
     // receipt bookkeeping, then deliver an uncertain outcome at the submission boundary.
@@ -742,6 +745,8 @@ fn lost_retirement_receipt_fences_running_owner_until_canonical_replay() -> Test
             .is_err()
     );
     assert!(storage.retention_reopen_required);
+    assert!(!before_ambiguity.is_current());
+    assert!(storage.source_custody.sample(storage.pack_store.deletion_snapshot()).is_none());
     assert!(storage.resume_committed_retention_intents().is_err());
     assert!(
         storage
@@ -758,6 +763,8 @@ fn lost_retirement_receipt_fences_running_owner_until_canonical_replay() -> Test
     storage.shutdown_and_flush()?;
     let reopened = StorageEngine::open(&config, Some(&dir.0))?;
     assert_eq!(reopened.projection.head_anchor(), head);
+    assert!(!before_ambiguity.is_current());
+    assert!(reopened.source_custody.sample(reopened.pack_store.deletion_snapshot()).is_some());
     assert!(
         reopened
             .pack_store

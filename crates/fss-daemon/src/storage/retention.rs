@@ -1035,6 +1035,12 @@ impl StorageEngine {
             request.digest(delta.payload_digest);
         }
         let request_digest = ContentDigest::sha256(&request.finish_checked()?);
+        if cx.is_cancel_requested(tree)? {
+            return Err(CombinerError::Cancelled.into());
+        }
+        // The canonical row disappears before native pack deletion begins. Revoke source
+        // consumers at this earlier authority boundary, even if the later I/O fails.
+        let custody_mutation = self.source_custody.begin();
         let result = self.combiner.submit_with_authority(
             cx,
             tree,
@@ -1046,6 +1052,11 @@ impl StorageEngine {
                 batch_id_prefix: "retention-delete".to_owned(),
             },
         );
+        match &result {
+            Ok(_) => custody_mutation.settle(),
+            Err(error) if retention_definitely_precommit(error) => custody_mutation.settle(),
+            Err(_) => drop(custody_mutation),
+        }
         self.accept_retention_intent_result(chunk, result)
     }
 
@@ -1061,6 +1072,7 @@ impl StorageEngine {
                 // Projection publication or the receipt may have failed after durable
                 // authority. No further deletion/replanning is permitted until replay.
                 self.retention_reopen_required = true;
+                self.source_custody.poison();
             }
             return Err(error.into());
         }
@@ -1077,14 +1089,6 @@ impl StorageEngine {
 }
 
 fn retention_definitely_precommit(error: &CombinerError) -> bool {
-    matches!(
-        error,
-        CombinerError::InvalidConfig(_)
-            | CombinerError::InvalidProposal(_)
-            | CombinerError::QueueFull { .. }
-            | CombinerError::DuplicateObjectInProposal { .. }
-            | CombinerError::GenerationConflict { .. }
-            | CombinerError::Cancelled
-            | CombinerError::Shutdown
-    )
+    // Error kind alone cannot prove that canonical append did not occur.
+    error.is_definitely_not_appended()
 }

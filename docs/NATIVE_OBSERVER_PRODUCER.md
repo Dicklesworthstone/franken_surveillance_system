@@ -65,8 +65,9 @@ they do not repeatedly create reset events or keep worker stepping alive.
 
 The source digest always names the original CameraFrame bytes. The masked-pixel digest is a
 separate field in the exact perception privacy receipt. Admission proves retained source custody
-at that storage snapshot. The ticket does not reread the source store during inference and cannot
-promise future retention or replace consumption-time source revalidation in a later reader.
+at that storage snapshot and carries a process-local source/privacy token through consumption.
+The token does not hold footage past retention policy or replace current source revalidation in a
+later historical reader.
 
 ObserverProducerStatus exposes process-local considered, submitted, refused, pending, expired and
 peak-byte counts. Submission means ownership passed to the bounded queue; it does not establish
@@ -74,6 +75,28 @@ provider delivery, accepted inference or a durable observer result. Genuine refu
 existing coalesced retained-observer event path. Routine sampling decisions do not manufacture
 source-coverage gaps. Observer cognition grants no effect authority and is not evidence of
 physical absence.
+
+## Consumption-time source and privacy invalidation
+
+Storage samples its authority generation and the pack store's deletion snapshot before proving
+the exact source and privacy receipt. Both must remain current after proof. Worker reservations
+carry that same token; an invalidated source requires a new proof, not a refreshed generation.
+
+Canonical deletion and privacy-policy publication invalidate old tokens before a possibly
+committed append. Pack retirement and root replacement independently invalidate snapshots before
+destructive writes. Known completion permits new proofs in a new generation. Ambiguous outcomes,
+interrupted mutations, exhausted generations and owner drop remain unavailable until a verified
+owner is reopened. Consumption adds no lock or retention hold.
+
+Workers check the token before encoding and submission and through stateless inference's existing
+cancellation probe. Derived results carry an opaque copy through pending output, worker acceptance
+and supervisor retention admission. Missing or invalid production custody cannot become a current
+accepted result. Process tokens never enter the canonical receipt format.
+
+Invalidation is conservative at storage-owner scope: a deletion can discard otherwise unrelated
+optional work, and a later camera tick can establish fresh custody. The fence cannot retract bytes
+a provider already received. Historical scalar metadata still requires the catalog's current
+privacy/deletion projection.
 
 ## Validation boundary
 
