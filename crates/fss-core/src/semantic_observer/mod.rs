@@ -576,6 +576,25 @@ impl ObserverLineage {
         other_backbone_family: &str,
         other_training_lineage: &str,
     ) -> VerifierIndependenceClass {
+        // Missing model metadata is no evidence of independent training or failure domains.
+        let unspecified = |value: &str| {
+            let value = value.trim();
+            value.is_empty()
+                || value.eq_ignore_ascii_case("unknown")
+                || value.eq_ignore_ascii_case("unspecified")
+                || value.eq_ignore_ascii_case("unspecified-by-package")
+                || value.eq_ignore_ascii_case("unreported")
+        };
+        if [
+            self.model_family.as_str(),
+            self.backbone_family.as_str(),
+            self.training_lineage.as_str(),
+            other_model_family,
+            other_backbone_family,
+            other_training_lineage,
+        ].into_iter().any(unspecified) {
+            return VerifierIndependenceClass::CorrelatedSharedFailureDomain;
+        }
         let same_family = self
             .model_family
             .trim()
@@ -1698,4 +1717,28 @@ mod tests {
         assert_eq!(receipt.validate(), Ok(()));
         Ok(())
     }
+    #[test]
+    fn unknown_lineage_cannot_claim_independent_corroboration() {
+        let mut lineage = sample_lineage(ObserverExecutionTier::LocalPureRustFmpk);
+        for unknown in ["", "unknown", "UNSPECIFIED", "unspecified-by-package", "unreported"] {
+            assert_eq!(
+                lineage.independence_against(unknown, "different-backbone", "different-training"),
+                VerifierIndependenceClass::CorrelatedSharedFailureDomain,
+            );
+            assert_eq!(
+                lineage.independence_against("different-family", unknown, "different-training"),
+                VerifierIndependenceClass::CorrelatedSharedFailureDomain,
+            );
+            assert_eq!(
+                lineage.independence_against("different-family", "different-backbone", unknown),
+                VerifierIndependenceClass::CorrelatedSharedFailureDomain,
+            );
+        }
+        lineage.training_lineage = "unspecified-by-package".to_owned();
+        assert_eq!(
+            lineage.independence_against("different-family", "different-backbone", "different-training"),
+            VerifierIndependenceClass::CorrelatedSharedFailureDomain,
+        );
+    }
+
 }

@@ -379,6 +379,74 @@ impl LocalFmpkObserver {
                 scalar_cx,
             )
             .map_err(map_model_pool_error)?;
+        Self::build_from_resident(pool, model, config, DEFAULT_LOCAL_FMPK_PROVIDER_ID)
+    }
+
+    /// Reuses an already verified RGB detector from the active perception pool without
+    /// reparsing its archive, copying weights, or changing its detection contract.
+    ///
+    /// The package must be admitted for surveillance and commercial use, with pinned legal
+    /// terms. Missing or unsupported metadata is refused rather than filled with model claims.
+    pub fn from_verified_resident(
+        pool: Arc<ResidentModelPool>,
+        model: Arc<VerifiedResidentModel>,
+        provider_id: &str,
+    ) -> Result<Self, ObserverTransportError> {
+        let resident = pool.inspect(model.key()).map_err(map_model_pool_error)?;
+        if !Arc::ptr_eq(&resident, &model)
+            || !model.is_rgb_detector()
+            || model.key().package_digest.algorithm() != DigestAlgorithm::Sha256
+            || model.key().package_digest.is_laboratory()
+        {
+            return Err(ObserverTransportError::InvalidInput {
+                detail: "local observer requires the verified RGB model resident in this pool"
+                    .to_owned(),
+            });
+        }
+        let manifest = model.manifest();
+        for profile in [
+            fss_object::ModelUseProfile::SurveillanceMonitoring,
+            fss_object::ModelUseProfile::CommercialProduction,
+        ] {
+            let mut policy = fss_object::ModelLicensePolicy::default_for_profile(profile);
+            policy.set_require_text_digest(true);
+            policy.check_manifest(manifest).map_err(|_| {
+                ObserverTransportError::InvalidInput {
+                    detail: "resident model license does not admit local observer deployment"
+                        .to_owned(),
+                }
+            })?;
+        }
+        let terms_digest = manifest.license().text_digest().ok_or_else(|| {
+            ObserverTransportError::InvalidInput {
+                detail: "resident model license has no pinned terms digest".to_owned(),
+            }
+        })?;
+        let config = LocalFmpkObserverConfig {
+            expected_package_digest: model.key().package_digest,
+            backend: model.backend(),
+            minimum_score_ppm: None,
+            import_work: 0,
+            rgb_run_limits: default_local_rgb_run_limits(),
+            detection_work_units: DEFAULT_FMPK_DETECTION_WORK_UNITS,
+            model_family: "unspecified-by-package".to_owned(),
+            backbone_family: "unspecified-by-package".to_owned(),
+            training_lineage: "unspecified-by-package".to_owned(),
+            preprocess_id: model.key().execution_profile_digest.to_string(),
+            license_id: manifest.license().spdx_or_identity().to_owned(),
+            terms_digest,
+            concept_map: BTreeMap::new(),
+            answered_monotonic_ns: None,
+        };
+        Self::build_from_resident(pool, model, config, provider_id)
+    }
+
+    fn build_from_resident(
+        pool: Arc<ResidentModelPool>,
+        model: Arc<VerifiedResidentModel>,
+        config: LocalFmpkObserverConfig,
+        provider_id: &str,
+    ) -> Result<Self, ObserverTransportError> {
         let contract =
             model
                 .rgb_detection_contract()
@@ -415,7 +483,7 @@ impl LocalFmpkObserver {
         };
         let lineage = ObserverLineage {
             tier: ObserverExecutionTier::LocalPureRustFmpk,
-            provider_id: DEFAULT_LOCAL_FMPK_PROVIDER_ID.to_owned(),
+            provider_id: provider_id.to_owned(),
             requested_model,
             resolved_model,
             model_family: config.model_family,
@@ -1480,4 +1548,44 @@ mod tests {
         ));
         Ok(())
     }
+    #[test]
+    fn verified_resident_registration_reuses_weights_and_binds_provider() -> TestResult {
+        let existing = load_real_yolox_observer()?;
+        let before = existing.pool.metrics_snapshot();
+        let observer = LocalFmpkObserver::from_verified_resident(
+            Arc::clone(&existing.pool),
+            Arc::clone(&existing.model),
+            "local-front",
+        )?;
+        assert!(Arc::ptr_eq(&existing.pool, &observer.pool));
+        assert!(Arc::ptr_eq(&existing.model, &observer.model));
+        assert_eq!(observer.pool.metrics_snapshot(), before);
+        assert_eq!(observer.lineage.provider_id, "local-front");
+        assert_eq!(
+            observer.model.rgb_detection_contract().map(|contract| contract.digest()),
+            existing.model.rgb_detection_contract().map(|contract| contract.digest()),
+        );
+        assert_eq!(observer.lineage.license_id, existing.model.manifest().license().spdx_or_identity());
+        assert_eq!(observer.lineage.model_family, "unspecified-by-package");
+        assert_eq!(observer.lineage.terms_digest, existing.lineage.terms_digest);
+        assert!(LocalFmpkObserver::from_verified_resident(
+            Arc::new(ResidentModelPool::default_bounded()),
+            Arc::clone(&existing.model),
+            "wrong-pool",
+        ).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn activity_model_cannot_be_registered_as_an_rgb_observer() -> TestResult {
+        let pool = Arc::new(ResidentModelPool::default_bounded());
+        let scalar = ScalarExecCx::new();
+        let activity = pool.load_or_get_activity_committed(KernelBackend::ScalarReference, &scalar)?;
+        assert!(LocalFmpkObserver::from_verified_resident(
+            Arc::clone(&pool), activity, "local-activity",
+        ).is_err());
+        scalar.drain_and_finalize();
+        Ok(())
+    }
+
 }

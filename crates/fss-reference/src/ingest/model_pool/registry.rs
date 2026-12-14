@@ -142,6 +142,16 @@ impl VerifiedResidentModel {
         &self.key
     }
 
+    /// Verified package manifest, including the license approved during model admission.
+    /// Exposes metadata only; model weights remain resident and immutable.
+    #[must_use]
+    pub fn manifest(&self) -> &fss_object::ModelManifestV1 {
+        match &self.artifact {
+            ResidentModelArtifact::Activity { package, .. } => package.manifest(),
+            ResidentModelArtifact::RgbDetector { package, .. } => package.manifest(),
+        }
+    }
+
     /// Canonical manifest digest of the underlying `.fmpk` archive.
     #[must_use]
     pub const fn manifest_digest(&self) -> ContentDigest {
