@@ -13,7 +13,9 @@ use fss_reference::observer_cognition::retained::{
     RetainedObserverBeatMetadata, RetainedObserverEvent, RetainedObserverEventKind,
 };
 
-use crate::observer_supervisor::{MAX_OBSERVER_EVENTS_PER_TICK, ObserverSupervisorEvent};
+use crate::observer_supervisor::{
+    MAX_OBSERVER_EVENTS_PER_TICK, ObserverInboundBeat, ObserverSupervisorEvent,
+};
 
 /// Admission reserves two groups for process boundaries, independent of ordinary saturation.
 pub(crate) const MAX_PENDING_OBSERVER_GROUPS: usize = 8;
@@ -32,6 +34,7 @@ const INVALID_SENSOR_GAP: &str = "observer_sensor_invalid";
 const MISSING_RECEIPT_GAP: &str = "observer_beat_receipt_missing";
 const RECEIPT_MISMATCH_GAP: &str = "observer_beat_receipt_mismatch";
 const INVALID_RECEIPT_GAP: &str = "observer_beat_receipt_invalid";
+const CURRENTNESS_GAP: &str = "observer_beat_currentness_refused";
 
 /// Inspectable process-local observer retention progress, separate from source recording.
 /// Publication acknowledges scalar metadata only, never answer, transcript or source custody.
@@ -178,12 +181,26 @@ impl ObserverRetentionState {
         // a distinct future group can admit it; an unknown-extent boundary is still honest.
     }
 
-    /// Retains one entire bounded drain. Lifecycle and accepted metadata must not be split.
+    /// Scalar-admission fixture entrypoint. Production always supplies its live epoch fence.
+    #[cfg(test)]
     pub(crate) fn retain_drain(
         &mut self,
         context: &ObserverRetentionContext<'_>,
         events: Vec<ObserverSupervisorEvent>,
         manager_dropped: u64,
+    ) {
+        self.retain_drain_checked(context, events, manager_dropped, |_, _| true);
+    }
+
+    /// Retains one entire bounded drain after checking accepted beats at consumption.
+    /// Lifecycle and accepted metadata stay in the same immutable group; a stale beat becomes
+    /// a scoped gap without weakening the queue-order uncertainty or retry rules.
+    pub(crate) fn retain_drain_checked(
+        &mut self,
+        context: &ObserverRetentionContext<'_>,
+        events: Vec<ObserverSupervisorEvent>,
+        manager_dropped: u64,
+        mut beat_is_current: impl FnMut(&str, &ObserverInboundBeat) -> bool,
     ) {
         let newly_dropped = manager_dropped.saturating_sub(self.last_manager_dropped);
         self.last_manager_dropped = manager_dropped;
@@ -215,7 +232,15 @@ impl ObserverRetentionState {
         let mut records = Vec::with_capacity(admitted_count + 2);
         let mut malformed = 0_u64;
         for event in events.into_iter().take(MAX_OBSERVER_EVENTS_PER_TICK) {
-            let (record, replaced) = retain_event(context, event);
+            let (record, replaced) =
+                if let ObserverSupervisorEvent::BeatAccepted { sensor_id, beat } = &event
+                    && !beat_is_current(sensor_id, beat)
+                {
+                    let sensor = SensorId::parse(sensor_id.as_str()).ok();
+                    (context.record(gap(sensor, CURRENTNESS_GAP, 1)), true)
+                } else {
+                    retain_event(context, event)
+                };
             malformed = malformed.saturating_add(u64::from(replaced));
             records.push(record);
         }
@@ -366,7 +391,8 @@ fn retain_event(
         | ObserverSupervisorEvent::BeatAccepted { sensor_id, .. }
         | ObserverSupervisorEvent::StaleBeatDropped { sensor_id, .. }
         | ObserverSupervisorEvent::BudgetExceeded { sensor_id, .. }
-        | ObserverSupervisorEvent::ProviderSwitched { sensor_id, .. } => sensor_id,
+        | ObserverSupervisorEvent::ProviderSwitched { sensor_id, .. }
+        | ObserverSupervisorEvent::FrameRefused { sensor_id, .. } => sensor_id,
         ObserverSupervisorEvent::AdjudicationCompleted(result) => &result.sensor_id,
     };
     let Ok(sensor_id) = SensorId::parse(sensor_text.as_str()) else {
@@ -391,7 +417,9 @@ fn retain_event(
                 || receipt.mask_binding_digest != beat.mask_binding_digest
                 || receipt.egress_extra_mask_digest != beat.egress_extra_mask_digest
                 || receipt.osd_ignore_digest != beat.osd_ignore_digest
-                || receipt.cost_micro_usd != beat.billable_micro_usd
+                // The worker may already have charged the admitted send estimate. The
+                // envelope carries only the additional amount; metadata preserves total cost.
+                || beat.billable_micro_usd > receipt.cost_micro_usd
                 || receipt.input_tokens.saturating_add(receipt.output_tokens) != beat.billable_tokens
                 || receipt.reasoning_tokens.unwrap_or(0) != beat.reasoning_tokens_unbilled
             {
@@ -419,6 +447,10 @@ fn retain_event(
         ObserverSupervisorEvent::ProviderSwitched { provider_id, .. } => (
             RetainedObserverEventKind::ProviderSwitched { sensor_id, provider_id },
             false,
+        ),
+        ObserverSupervisorEvent::FrameRefused { error_id, .. } => (
+            gap(Some(sensor_id), error_id, 1),
+            true,
         ),
         ObserverSupervisorEvent::AdjudicationCompleted(result) => (
             // The live result has no witnessed recommendation receipt, even when accepted=true.
@@ -867,4 +899,75 @@ mod tests {
         assert!(!state.status().to_json().contains("invalid\nidentity"));
         Ok(())
     }
+    #[test]
+    fn checked_drain_keeps_refusals_and_current_beats_in_one_immutable_group() -> TestResult {
+        let mut state = ObserverRetentionState::default();
+        let stale = beat()?;
+        let mut current = stale.clone();
+        current.session_id = "session:current".to_owned();
+        current.memory_epoch = 2;
+        let current_digest = current.receipt_digest();
+        let mut checks = 0_usize;
+        state.retain_drain_checked(
+            &context(7, 30),
+            vec![
+                ObserverSupervisorEvent::FrameRefused {
+                    sensor_id: "sensor:front".to_owned(),
+                    error_id: "local_fmpk_model_not_loaded",
+                    memory_epoch: 1,
+                    mask_epoch: 1,
+                },
+                accepted(stale),
+                accepted(current),
+            ],
+            0,
+            |sensor_id, inbound| {
+                checks += 1;
+                sensor_id == "sensor:front" && inbound.session_id == "session:current"
+            },
+        );
+        assert_eq!(checks, 2);
+        assert_eq!(state.status().pending_groups, 1);
+        assert_eq!(state.status().dropped_events, 2);
+        let records = &state.pending.front().ok_or("pending checked group")?.records;
+        assert!(contains_gap(records, "local_fmpk_model_not_loaded", 1));
+        assert!(contains_gap(records, CURRENTNESS_GAP, 1));
+        assert_eq!(records.iter().filter_map(|record| record.event.receipt()).count(), 1);
+        assert_eq!(
+            records.iter().find_map(|record| record.event.receipt()).ok_or("current metadata")?.receipt_digest(),
+            current_digest,
+        );
+        let original = encoded(records)?;
+        assert!(!state.flush_one(|records| {
+            assert_eq!(encoded(records).ok(), Some(original.clone()));
+            Err("uncertain publication")
+        }));
+        assert!(state.flush_one(|records| {
+            assert_eq!(encoded(records).ok(), Some(original.clone()));
+            Ok::<(), ()>(())
+        }));
+        assert_eq!(state.status().published_records, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn prepaid_envelope_keeps_total_receipt_cost_and_rejects_an_excess_charge() -> TestResult {
+        let mut prepaid = accepted(beat()?);
+        if let ObserverSupervisorEvent::BeatAccepted { beat, .. } = &mut prepaid {
+            beat.billable_micro_usd = 23;
+        }
+        let (record, replaced) = retain_event(&context(7, 30), prepaid);
+        assert!(!replaced);
+        assert_eq!(record.event.receipt().ok_or("prepaid metadata")?.cost_micro_usd, 123);
+
+        let mut excess = accepted(beat()?);
+        if let ObserverSupervisorEvent::BeatAccepted { beat, .. } = &mut excess {
+            beat.billable_micro_usd = 124;
+        }
+        let (record, replaced) = retain_event(&context(7, 30), excess);
+        assert!(replaced);
+        assert!(contains_gap(&[record], RECEIPT_MISMATCH_GAP, 1));
+        Ok(())
+    }
+
 }

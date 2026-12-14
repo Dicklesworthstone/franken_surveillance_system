@@ -717,9 +717,8 @@ impl DaemonSupervisor {
                 self.coverage_gaps = self.coverage_gaps.saturating_add(1);
             }
         }
-        // Drain bounded observer metadata while storage authority is still live. The manager's
-        // consuming shutdown can race a final outcome, so the following site gap reports an
-        // unknown tail instead of claiming every provider completion reached durable custody.
+        // Drain current observer metadata before cancellation. The following site gap
+        // reports unknown input continuity, including any frame canceled before inference.
         let mut observer_publication_ready = true;
         for _ in 0..MAX_PENDING_OBSERVER_GROUPS {
             if self.observer_retention_status().pending_groups == 0 {
@@ -739,6 +738,21 @@ impl DaemonSupervisor {
                 || drained < MAX_OBSERVER_EVENTS_PER_TICK
             {
                 break;
+            }
+        }
+        // Stop the worker before taking its final bounded output tail. The consumption
+        // fence converts post-cancellation beats to gaps; no old session becomes current.
+        let mut terminal_events = self.observer_manager.shutdown_and_drain().into_iter();
+        loop {
+            let events: Vec<_> = terminal_events.by_ref()
+                .take(MAX_OBSERVER_EVENTS_PER_TICK)
+                .collect();
+            if events.is_empty() {
+                break;
+            }
+            self.retain_observer_event_group(events, now.0);
+            if observer_publication_ready && !self.flush_observer_retention() {
+                observer_publication_ready = false;
             }
         }
         let observer_root = self.observer_manager.deployment_root().to_path_buf();
@@ -965,8 +979,17 @@ impl DaemonSupervisor {
 
     fn retain_observer_events(&mut self, now_ns: i128) -> usize {
         let events = self.observer_manager.drain_events_nonblocking();
+        self.retain_observer_event_group(events, now_ns)
+    }
+
+    fn retain_observer_event_group(
+        &mut self,
+        events: Vec<crate::observer_supervisor::ObserverSupervisorEvent>,
+        now_ns: i128,
+    ) -> usize {
         let drained = events.len();
-        self.observer_retention.retain_drain(
+        let manager = &self.observer_manager;
+        self.observer_retention.retain_drain_checked(
             &ObserverRetentionContext {
                 site_id: &self.manifest.site_id,
                 daemon_id: &self.daemon_instance_id,
@@ -974,7 +997,8 @@ impl DaemonSupervisor {
                 recorded_at_ns: TimestampNs(now_ns),
             },
             events,
-            self.observer_manager.dropped_event_count(),
+            manager.dropped_event_count(),
+            |sensor_id, beat| manager.retained_beat_is_current(sensor_id, beat, now_ns),
         );
         drained
     }
