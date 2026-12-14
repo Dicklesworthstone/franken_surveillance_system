@@ -60,6 +60,7 @@
     "crates/fss-daemon/src/storage/integrity.rs",
     "crates/fss-daemon/src/storage/live_evidence.rs",
     "crates/fss-daemon/src/storage/notification_authority/history.rs",
+    "crates/fss-daemon/src/storage/observer_events.rs",
     "crates/fss-daemon/src/storage/reference_deletions.rs",
     "crates/fss-daemon/src/storage_types.rs",
     "crates/fss-projection-store/src/agent_index/learning_store.rs",
@@ -81,6 +82,7 @@
     "crates/fss-reference/src/agent_query.rs",
     "crates/fss-reference/src/agent_recording_context/replay.rs",
     "crates/fss-reference/src/agent_recording_context/replay/retained.rs",
+    "crates/fss-reference/src/agent_report_catalog/observer.rs",
     "crates/fss-reference/src/agent_session/checkpoint/journal/coordination/investigations/journal/probe_citation.rs",
     "crates/fss-reference/src/agent_session/checkpoint/journal/coordination/investigations/mod.rs",
     "crates/fss-reference/src/alert.rs",
@@ -112,6 +114,7 @@
     "crates/fss-reference/src/notify/relays.rs",
     "crates/fss-reference/src/notify/smtp.rs",
     "crates/fss-reference/src/notify/webhook.rs",
+    "crates/fss-reference/src/observer_cognition/retained.rs",
     "crates/fss-reference/src/onvif/capture_operation.rs",
     "crates/fss-reference/src/onvif/capture_operation/reconciliation.rs",
     "crates/fss-reference/src/onvif/control.rs",
@@ -1245,6 +1248,8 @@
     "crates/fss-daemon/src/storage/notification_reconciliation.rs": "authority",
     "crates/fss-daemon/src/storage/notification_reconciliation/publication.rs": "authority",
     "crates/fss-daemon/src/storage/notification_reconciliation/tests.rs": "support",
+    "crates/fss-daemon/src/storage/observer_events.rs": "authority",
+    "crates/fss-daemon/src/storage/observer_events/tests.rs": "support",
     "crates/fss-daemon/src/storage/privacy.rs": "authority",
     "crates/fss-daemon/src/storage/privacy/tests.rs": "support",
     "crates/fss-daemon/src/storage/reference_deletions.rs": "authority",
@@ -1595,6 +1600,7 @@
     "crates/fss-reference/src/agent_recordings/utc_sessions.rs": "cognition",
     "crates/fss-reference/src/agent_recordings/utc_set.rs": "cognition",
     "crates/fss-reference/src/agent_report_catalog.rs": "cognition",
+    "crates/fss-reference/src/agent_report_catalog/observer.rs": "cognition",
     "crates/fss-reference/src/agent_report_catalog/read.rs": "cognition",
     "crates/fss-reference/src/agent_report_catalog/result.rs": "cognition",
     "crates/fss-reference/src/agent_session.rs": "authority",
@@ -2267,6 +2273,7 @@
     "crates/fss-reference/src/observer_cognition/local_fmpk.rs": "cognition",
     "crates/fss-reference/src/observer_cognition/loopback.rs": "cognition",
     "crates/fss-reference/src/observer_cognition/mod.rs": "cognition",
+    "crates/fss-reference/src/observer_cognition/retained.rs": "cognition",
     "crates/fss-reference/src/observer_cognition/span02_adjudicator.rs": "cognition",
     "crates/fss-reference/src/observer_net/anthropic.rs": "authority",
     "crates/fss-reference/src/observer_net/dns.rs": "authority",
@@ -2696,6 +2703,7 @@
     "crates/fss-reference/tests/deployment_supervision_orientation_contract/guarded.rs": "support",
     "crates/fss-reference/tests/immutable_retained_localization_contract.rs": "support",
     "crates/fss-reference/tests/migration_v1_to_v2_contract/mixed_native_deletion.rs": "support",
+    "crates/fss-reference/tests/observer_event_catalog_contract.rs": "support",
     "crates/fss-reference/tests/onvif_metadata_lifecycle_custody.rs": "support",
     "crates/fss-reference/tests/onvif_metadata_tracks_custody.rs": "support",
     "crates/fss-reference/tests/onvif_metadata_zones_custody.rs": "support",
@@ -3165,6 +3173,11 @@
       "plane": "effect",
       "description": "Lifecycle state of an obligation"
     },
+    "ObserverCatalogMetadata": {
+      "file": "crates/fss-reference/src/agent_report_catalog/observer.rs",
+      "plane": "cognition",
+      "description": "Metadata-only historical read projection preserving currentness, custody, privacy, deletion and lifecycle limitations."
+    },
     "OperationReceipt": {
       "file": "crates/fss-core/src/effect.rs",
       "plane": "authority",
@@ -3229,6 +3242,11 @@
       "file": "crates/fss-core/src/effect.rs",
       "plane": "effect",
       "description": "Staged, capability-bound mutation waiting for reconciliation or dispatch"
+    },
+    "PreparedObserverRecord": {
+      "file": "crates/fss-daemon/src/storage/observer_events.rs",
+      "plane": "authority",
+      "description": "Bounded canonical metadata and its immutable cognition delta, admitted through the native publication owner; grants no source or effect authority."
     },
     "PreparedOperation": {
       "file": "crates/fss-core/src/effect.rs",
@@ -3524,6 +3542,26 @@
       "file": "crates/fss-reference/src/onvif/metadata.rs",
       "plane": "cognition",
       "description": "Vendor-claimed event projection with exact source custody; the retained anchor authenticates storage only and grants no truth, coverage or effects."
+    },
+    "RetainedObserverBeatMetadata": {
+      "file": "crates/fss-reference/src/observer_cognition/retained.rs",
+      "plane": "cognition",
+      "description": "Original observer receipt commitment with bounded scalar metadata; excludes answer bodies, coordinates, logs and transcripts."
+    },
+    "RetainedObserverEvent": {
+      "file": "crates/fss-reference/src/observer_cognition/retained.rs",
+      "plane": "cognition",
+      "description": "Historical observer outcome with a prior native projection basis; publication does not establish current source custody, privacy or physical absence."
+    },
+    "RetainedObserverEventError": {
+      "file": "crates/fss-reference/src/observer_cognition/retained.rs",
+      "plane": "support",
+      "description": "Bounded canonical observer metadata validation error without untrusted provider values."
+    },
+    "RetainedObserverEventKind": {
+      "file": "crates/fss-reference/src/observer_cognition/retained.rs",
+      "plane": "cognition",
+      "description": "Typed lifecycle, accepted receipt metadata, refusal and explicit loss outcomes; never effect authority."
     },
     "RetainedPerceptionEvidence": {
       "file": "crates/fss-daemon/src/storage/live_evidence.rs",

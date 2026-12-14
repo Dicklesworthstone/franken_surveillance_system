@@ -15,6 +15,7 @@ pub(crate) mod notification_authority;
 pub(crate) mod notification_cancellation;
 pub(crate) mod notification_candidates;
 pub(crate) mod notification_reconciliation;
+mod observer_events;
 pub(crate) mod privacy;
 pub(crate) mod reference_deletions;
 mod retention;
@@ -117,6 +118,8 @@ pub struct StorageEngine {
     gop_adapters: BTreeMap<SensorId, CameraAdapterKind>,
     pending_gop_publications: BTreeMap<SensorId, PendingGopPublication>,
     indeterminate_gop_commits: BTreeSet<SensorId>,
+    // Exact observer request whose canonical append outcome still requires proof.
+    pending_observer_request: Option<ContentDigest>,
     scrubber: BackgroundScrubber,
     scrub_budget_bytes: u64,
     last_scrub_status: ActiveScrubStatus,
@@ -418,6 +421,7 @@ impl StorageEngine {
             gop_adapters: BTreeMap::new(),
             pending_gop_publications: BTreeMap::new(),
             indeterminate_gop_commits: BTreeSet::new(),
+            pending_observer_request: None,
             scrubber: BackgroundScrubber::new(),
             scrub_budget_bytes: manifest.scrub_budget_bytes_per_tick,
             last_scrub_status: ActiveScrubStatus::Idle,
