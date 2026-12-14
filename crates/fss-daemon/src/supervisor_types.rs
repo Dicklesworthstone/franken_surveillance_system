@@ -79,6 +79,8 @@ impl DaemonStartConfig {
 /// Complete output of one supervision tick.
 #[derive(Clone, Debug)]
 pub struct TickReport {
+    /// Process-local scalar observer metadata publication progress, independent of source custody.
+    pub observer_retention: crate::ObserverRetentionStatus,
     /// Durable notification review backlog and independent canonical recovery progress.
     /// A refusal here does not retract published events or claim external delivery.
     pub notification_outbox: crate::NotificationOutboxStatus,
@@ -190,6 +192,9 @@ pub struct DaemonShutdownReport {
     pub shared_domain_held_events: u64,
     /// Cumulative explicit coverage gaps emitted across daemon lifetime.
     pub coverage_gaps: u64,
+    /// Process-local observer metadata backlog and omissions at shutdown. This diagnostic is
+    /// not authenticated by receipt_digest and does not assert transcript or source custody.
+    pub observer_retention: crate::ObserverRetentionStatus,
     // Optional correlation with the signed alert. The original shutdown
     // digest still binds only storage and region quiescence.
     pub(crate) first_model_witness: Option<StandingModelWitness>,
@@ -216,6 +221,7 @@ impl DaemonShutdownReport {
                 "\"head_commit_sequence\":{},\"history_root\":\"{}\",\"state_root\":\"{}\",",
                 "\"verified_epochs\":{},\"verified_batches\":{},\"corroborated_events\":{},",
                 "\"shared_domain_held_events\":{},\"coverage_gaps\":{},",
+                "\"observer_retention\":{},",
                 "\"receipt_digest\":\"{}\",\"control_disposition\":{}{}}}"
             ),
             escape_json(&self.site_id),
@@ -233,6 +239,7 @@ impl DaemonShutdownReport {
             self.corroborated_events,
             self.shared_domain_held_events,
             self.coverage_gaps,
+            self.observer_retention.to_json(),
             self.receipt_digest.to_text(),
             self.control_disposition.to_json(),
             self.first_model_witness

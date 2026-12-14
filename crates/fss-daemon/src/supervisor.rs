@@ -16,7 +16,7 @@ use fss_core::{
     MeaningfulDeltaClass, OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
 use fss_pack::ERR_STORAGE_QUOTA_PINNED_001;
-use fss_projection_store::SensorLivenessStatus;
+use fss_projection_store::{ProjectionStore, SensorLivenessStatus};
 use fss_runtime::effect_journal::EffectPersistenceError;
 use fss_vault::{
     AdapterFamily, CAP_SECRET_READ_001, HostOsKekCustodian, KdfParams, MAX_SECRET_BYTES, OsEntropy,
@@ -30,8 +30,13 @@ use crate::control::{ControlPlaneServer, ControlPlaneShared};
 use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
 use crate::notification_outbox::DurableNotificationOutbox;
+use crate::observer_retention::{
+    MAX_PENDING_OBSERVER_GROUPS, ObserverRetentionContext, ObserverRetentionState,
+    ObserverRetentionStatus,
+};
 use crate::observer_supervisor::{
-    LiveObserverBackendConfig, MAX_OBSERVER_LEASE_TTL_NS, ObserverSessionManager,
+    LiveObserverBackendConfig, MAX_OBSERVER_EVENTS_PER_TICK, MAX_OBSERVER_LEASE_TTL_NS,
+    ObserverSessionManager,
 };
 use crate::perception::{
     LiveCoverageTopologySnapshot, LiveCoverageTopologyStatus, LiveCoverageTopologyTracker,
@@ -88,6 +93,7 @@ pub struct DaemonSupervisor {
     pub(crate) standing_alerts: crate::standing_alerts::StandingAlertEngine,
     pub(crate) first_model_witness: Option<crate::supervisor_types::StandingModelWitness>,
     pub(crate) observer_manager: ObserverSessionManager,
+    pub(crate) observer_retention: ObserverRetentionState,
     pub(crate) perception: PerceptionEngine,
     pub(crate) coverage_topology: LiveCoverageTopologyTracker,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
@@ -274,6 +280,25 @@ impl DaemonSupervisor {
             );
         }
 
+        // Process boundaries invalidate old observer context even when this manifest disables
+        // every observer. Metadata failure remains independent of already admitted source custody.
+        let mut observer_retention = ObserverRetentionState::default();
+        observer_retention.retain_startup(&ObserverRetentionContext {
+            site_id: &config.manifest.site_id,
+            daemon_id: &daemon_instance_id,
+            evidence_basis: storage.projection().head_anchor(),
+            recorded_at_ns: now,
+        });
+        let _ = observer_retention.flush_one(|events| {
+            storage
+                .publish_observer_events_with_authority(
+                    events,
+                    regions.storage_ledger_cx(),
+                    regions.region_tree(),
+                )
+                .map(|_| ())
+        });
+
         let head = storage.head_snapshot()?;
         let initial_status = build_control_status(&head, &sensors, now_ns);
         let ipc_root = config
@@ -335,6 +360,7 @@ impl DaemonSupervisor {
             standing_alerts,
             first_model_witness: None,
             observer_manager,
+            observer_retention,
             perception,
             coverage_topology,
             perception_privacy_refusal: None,
@@ -356,6 +382,7 @@ impl DaemonSupervisor {
         let _ = supervisor.catch_up_notification_outbox();
         supervisor.publish_notification_outbox_view();
         supervisor.refresh_live_coverage_topology();
+        supervisor.push_jsonl(supervisor.observer_retention_status().to_json());
         Ok(supervisor)
     }
 
@@ -466,7 +493,9 @@ impl DaemonSupervisor {
         let (tick_corroborated, tick_shared_held, decisions) =
             self.run_perception_step(&perception_batch)?;
         let _ = self.observer_manager.try_step_nonblocking(now_ns);
-        let _ = self.observer_manager.drain_events_nonblocking();
+        let _ = self.retain_observer_events(now_ns);
+        let _ = self.flush_observer_retention();
+        self.push_jsonl(self.observer_retention_status().to_json());
         self.refresh_live_coverage_topology();
 
         let coverage_gaps_emitted = cmd_gaps.saturating_add(poll.coverage_gaps_emitted);
@@ -527,6 +556,7 @@ impl DaemonSupervisor {
         self.record_telemetry_lines(&telemetry);
 
         Ok(TickReport {
+            observer_retention: self.observer_retention_status(),
             notification_outbox: self.notification_outbox_status(),
             perception_privacy_refusal: self.perception_privacy_refusal.map(str::to_owned),
             perception_event_history_refusal: self
@@ -687,10 +717,30 @@ impl DaemonSupervisor {
                 self.coverage_gaps = self.coverage_gaps.saturating_add(1);
             }
         }
-        if let Err(err) = self.regions.request_shutdown(now) {
-            first_error.get_or_insert(err);
+        // Drain bounded observer metadata while storage authority is still live. The manager's
+        // consuming shutdown can race a final outcome, so the following site gap reports an
+        // unknown tail instead of claiming every provider completion reached durable custody.
+        let mut observer_publication_ready = true;
+        for _ in 0..MAX_PENDING_OBSERVER_GROUPS {
+            if self.observer_retention_status().pending_groups == 0 {
+                break;
+            }
+            if !self.flush_observer_retention() {
+                observer_publication_ready = false;
+                break;
+            }
         }
-        self.perception.request_cancellation();
+        for _ in 0..MAX_PENDING_OBSERVER_GROUPS {
+            let drained = self.retain_observer_events(now.0);
+            // Publish each fresh group before sampling the next basis. Identical order-gap
+            // metadata from separate drains must not become a mixed committed/new retry set.
+            if !observer_publication_ready
+                || !self.flush_observer_retention()
+                || drained < MAX_OBSERVER_EVENTS_PER_TICK
+            {
+                break;
+            }
+        }
         let observer_root = self.observer_manager.deployment_root().to_path_buf();
         let previous_observer = std::mem::replace(
             &mut self.observer_manager,
@@ -701,6 +751,24 @@ impl DaemonSupervisor {
         }
         self.publish_observer_status_view();
         previous_observer.shutdown();
+        self.observer_retention.retain_shutdown(&ObserverRetentionContext {
+            site_id: &self.manifest.site_id,
+            daemon_id: &self.daemon_instance_id,
+            evidence_basis: self.storage.projection().head_anchor(),
+            recorded_at_ns: now,
+        });
+        for _ in 0..MAX_PENDING_OBSERVER_GROUPS {
+            if !self.flush_observer_retention() {
+                break;
+            }
+        }
+        let observer_retention = self.observer_retention_status();
+        self.push_jsonl(observer_retention.to_json());
+
+        if let Err(err) = self.regions.request_shutdown(now) {
+            first_error.get_or_insert(err);
+        }
+        self.perception.request_cancellation();
 
         if let Some(server) = self.control.take()
             && let Err(err) = server.shutdown()
@@ -766,6 +834,7 @@ impl DaemonSupervisor {
             corroborated_events: self.corroborated_events,
             shared_domain_held_events: self.shared_domain_held_events,
             coverage_gaps: self.coverage_gaps,
+            observer_retention,
             first_model_witness: self.first_model_witness,
             region_proof,
             storage_summary,
@@ -885,6 +954,43 @@ impl DaemonSupervisor {
     ) -> fss_ipc::ObserverStatusSnapshot {
         self.observer_manager
             .status_snapshot(request_id, include_audit, since_unix_ns)
+    }
+
+    /// Returns process-local observer publication progress and fixed failure diagnostics.
+    /// Pending metadata and known omissions never imply answer or source-media custody.
+    #[must_use]
+    pub fn observer_retention_status(&self) -> ObserverRetentionStatus {
+        self.observer_retention.status()
+    }
+
+    fn retain_observer_events(&mut self, now_ns: i128) -> usize {
+        let events = self.observer_manager.drain_events_nonblocking();
+        let drained = events.len();
+        self.observer_retention.retain_drain(
+            &ObserverRetentionContext {
+                site_id: &self.manifest.site_id,
+                daemon_id: &self.daemon_instance_id,
+                evidence_basis: self.storage.projection().head_anchor(),
+                recorded_at_ns: TimestampNs(now_ns),
+            },
+            events,
+            self.observer_manager.dropped_event_count(),
+        );
+        drained
+    }
+
+    fn flush_observer_retention(&mut self) -> bool {
+        let storage = &mut self.storage;
+        let regions = &self.regions;
+        self.observer_retention.flush_one(|events| {
+            storage
+                .publish_observer_events_with_authority(
+                    events,
+                    regions.storage_ledger_cx(),
+                    regions.region_tree(),
+                )
+                .map(|_| ())
+        })
     }
 
     /// Synchronously advances the mask-epoch abort barrier and queues a non-droppable reset for

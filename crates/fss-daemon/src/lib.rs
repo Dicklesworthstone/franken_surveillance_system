@@ -16,6 +16,7 @@ pub mod notification_delivery;
 pub mod notification_outbox;
 mod observation_freshness;
 pub mod observer_manifest;
+mod observer_retention;
 pub mod observer_supervisor;
 pub mod perception;
 pub mod regions;
@@ -36,6 +37,7 @@ mod supervisor_types;
 pub mod telemetry;
 
 pub use calibration::DetectorCalibrationProfile;
+pub use observer_retention::ObserverRetentionStatus;
 pub use control::{
     ControlPlaneServer, ControlPlaneShared, ControlStatusSnapshot,
     DAEMON_RUNTIME_DESCRIPTOR_DOMAIN, DAEMON_RUNTIME_DESCRIPTOR_SCHEMA,

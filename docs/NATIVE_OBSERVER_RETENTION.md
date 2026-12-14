@@ -1,6 +1,7 @@
 # Native observer metadata retention
 
-Status: native storage publication implemented; supervisor admission is the next integration step.
+Status: native storage publication and bounded supervisor admission implemented; native execution
+and the full RC-T19 cross-process qualification remain outstanding.
 Scope: RC-26 / `fss-rc-bridge-epic-tzu2o.32` and RC-T19 / `fss-rc-bridge-epic-tzu2o.33`.
 These beads remain open. This change is not a production qualification or a live-provider result.
 
@@ -41,6 +42,42 @@ retain their existing complete-index bound: 4,096 reports before filtering by ti
 Long-running deployments need a separately qualified bounded indexing/retention strategy;
 this change does not claim unbounded readback.
 
+## Supervisor lifecycle and loss handling
+
+The supervisor now admits each bounded manager drain instead of discarding it. It validates the
+outer sensor/session/epoch/mask and billing tuple before converting a witnessed accepted beat
+to scalar metadata. Missing or inconsistent receipts become fixed-code scoped gaps.
+Adjudication results without a witnessed recommendation remain explicit refusals, including
+results whose provider-side boolean says accepted.
+
+Pending admission is bounded by eight groups and 4 MiB of encoded metadata, with two group
+slots and 8 KiB reserved for process boundaries. An ordinary drain has at most 32 outcomes plus
+two site gap records and at most 1 MiB encoded bytes. Duplicate generated gap reasons are
+coalesced with their known omission counts before content identities are computed.
+
+The first failed group stays frozen. Admission detects records that overlap another pending
+group so equal tick times cannot form a later mixed committed/new request. The complete new
+group is omitted with explicit loss accounting. No failed group is partially published, no
+observation time is invented, and no retry silently selects a newer evidence basis.
+
+Priority resets and provider switches can overtake ordinary beats. An ordering-uncertainty
+gap invalidates every affected atomic group through the first short drain, including a tail
+spanning several full drains. Queue drops and malformed outcomes retain known counts; an
+unknown extent remains zero under the retained codec's explicit unknown-extent contract.
+
+A site-wide process-start gap is attempted even with observers disabled. It is added after
+camera stream generations and opening source boundaries have been selected, preserving their
+existing identities. Shutdown drains a bounded amount of observer work, joins the manager and
+attempts a final site-wide unknown-tail gap while storage authority is still live. A colliding
+known-loss detail cannot prevent the standalone terminal invalidation from being admitted;
+the exact count stays visibly unreported when it cannot yet be retained.
+
+Camera recording continues through observer publication refusals. Tick and shutdown reports,
+the public status accessor and fixed-code JSONL diagnostics expose pending records/bytes,
+published records, known losses and failed attempts. These process-local counters are not
+authenticated by the existing shutdown v1 digest and are not a durable spool. A crash can lose
+pending work; a later startup records unknown continuity instead of claiming a complete tail.
+
 ## Validation and handoff
 
 Nine native storage regression tests cover original receipts across restart, reordered and
@@ -53,7 +90,17 @@ Source and existing API contracts were independently reviewed. The provided exec
 unavailable, so Rust compilation, rustfmt, clippy and tests have not been executed in this
 session. Native DSR qualification remains required; source review is not a test receipt.
 
-Next required integration: replace the supervisor's discarded observer drains with bounded
-immutable admission, conservative ordering/loss gaps and explicit startup/shutdown boundaries.
-Keep source recording independent of observer publication failures. Preserve native camera
-stream generation selection before adding a startup metadata commit.
+Eleven admission tests cover immutable retry bytes, bounded saturation, repeated identities,
+terminal-boundary reserves, cross-drain ordering, missing receipts, mismatched outer sensors,
+unwitnessed adjudication and invalid process identities. Three native supervisor integration
+tests cover disabled-observer source recording, zero-tick shutdown and startup invalidation
+of an older retained beat even when a query hides the startup gap. The accepted beat in that
+integration fixture is seeded through native storage; it is not a live-provider observation.
+
+The existing camera-readiness contract now checks that paired source-offline evidence precedes
+the terminal observer boundary and that the final projection anchor equals the shutdown head.
+
+Remaining obligations are live masked-frame admission qualification (RC-25/RC-T18), the named
+RC-T19 bounded runner and full CLI/MCP query/follow matrix, late-output/privacy/deletion cases,
+witnessed adjudication, transcript disposition and independent DSR execution. The 4,096-report
+catalog ceiling remains an operational constraint. No bead is closed by this source-only work.

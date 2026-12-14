@@ -388,7 +388,9 @@ fn one_tick_run_closes_coverage_and_restart_witnesses_only_the_offline_interval(
     assert_eq!(loss.status, CoverageStatus::NotObservable);
     assert_eq!(loss.active_gaps, 1);
     assert_eq!(loss.committed_sequence, offline.committed_sequence);
-    assert_eq!(loss.committed_sequence, shutdown.head_commit_sequence);
+    // The terminal observer continuity gap follows the paired offline source boundary.
+    assert!(loss.committed_sequence < shutdown.head_commit_sequence);
+    assert_eq!(snapshot.anchor().commit_sequence, shutdown.head_commit_sequence);
     let stopped_at = offline.observed_at_ns;
     let frame_at = offline.last_seen_ns;
     assert!(frame_at > TimestampNs(START_NS) && frame_at < stopped_at);

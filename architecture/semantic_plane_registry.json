@@ -55,6 +55,7 @@
     "crates/fss-core/src/familiarity.rs",
     "crates/fss-core/src/region.rs",
     "crates/fss-daemon/src/camera_control.rs",
+    "crates/fss-daemon/src/observer_retention.rs",
     "crates/fss-daemon/src/perception.rs",
     "crates/fss-daemon/src/storage/event_review.rs",
     "crates/fss-daemon/src/storage/integrity.rs",
@@ -1182,6 +1183,7 @@
     "crates/fss-daemon/src/notification_outbox/tests.rs": "support",
     "crates/fss-daemon/src/observation_freshness.rs": "support",
     "crates/fss-daemon/src/observer_manifest.rs": "authority",
+    "crates/fss-daemon/src/observer_retention.rs": "authority",
     "crates/fss-daemon/src/observer_supervisor.rs": "authority",
     "crates/fss-daemon/src/perception.rs": "cognition",
     "crates/fss-daemon/src/perception/calibration_fixture.rs": "support",
@@ -1276,6 +1278,7 @@
     "crates/fss-daemon/src/supervisor_tick.rs": "authority",
     "crates/fss-daemon/src/supervisor_types.rs": "authority",
     "crates/fss-daemon/src/telemetry.rs": "support",
+    "crates/fss-daemon/tests/observer_retention_contract.rs": "support",
     "crates/fss-fusion/src/ablation.rs": "cognition",
     "crates/fss-fusion/src/calibration.rs": "cognition",
     "crates/fss-fusion/src/conformal.rs": "cognition",
@@ -3178,6 +3181,21 @@
       "plane": "cognition",
       "description": "Metadata-only historical read projection preserving currentness, custody, privacy, deletion and lifecycle limitations."
     },
+    "ObserverRetentionContext": {
+      "file": "crates/fss-daemon/src/observer_retention.rs",
+      "plane": "authority",
+      "description": "Original daemon identity, record time and native evidence basis frozen at observer admission; retries cannot rebase the event."
+    },
+    "ObserverRetentionState": {
+      "file": "crates/fss-daemon/src/observer_retention.rs",
+      "plane": "authority",
+      "description": "Bounded immutable observer admission owner; preserves failed groups, reports omissions and never grants effect authority."
+    },
+    "ObserverRetentionStatus": {
+      "file": "crates/fss-daemon/src/observer_retention.rs",
+      "plane": "support",
+      "description": "Bounded process-local publication diagnostics; not part of the authenticated shutdown receipt and not a claim of answer, source or transcript custody."
+    },
     "OperationReceipt": {
       "file": "crates/fss-core/src/effect.rs",
       "plane": "authority",
@@ -3232,6 +3250,11 @@
       "file": "crates/fss-reference/src/ingest/package_zones.rs",
       "plane": "cognition",
       "description": "Bounded source-verified image-zone cognition; actual class-selected assignments and uncertainty confer no event, absence or effect authority."
+    },
+    "PendingGroup": {
+      "file": "crates/fss-daemon/src/observer_retention.rs",
+      "plane": "authority",
+      "description": "One atomic observer metadata group with encoded-byte accounting and overlap detection; it remains immutable after admission."
     },
     "PendingSupervisionDelivery": {
       "file": "crates/fss-reference/src/agent_session/checkpoint/journal/supervision.rs",

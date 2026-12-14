@@ -1,0 +1,109 @@
+{
+  "type": "development_handoff",
+  "format_version": 1,
+  "as_of": "2026-12-14",
+  "mission": "Retain native daemon observer outcomes and explicit uncertainty through canonical metadata readback.",
+  "status": "implemented_source_reviewed_execution_unqualified",
+  "situation_roots": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "base_commit": "4eaf53da1f2e1b71c7ca9ea5620051f67dc77389",
+    "native_storage_commit": "f5f4ba424602d4fd0f4d686bfd4201ff5d667678",
+    "changed_file_sha256": {
+      "crates/fss-daemon/src/observer_retention.rs": "ec1c826f5a84b47131a59f80af81adb51c00e8c0ddce6e37c31138f6fb02baf2",
+      "crates/fss-daemon/src/supervisor.rs": "fdf69dfb01cbba83d1aa4d90917a072320cfa856047877c765ae15dbd67700e3",
+      "crates/fss-daemon/src/supervisor_types.rs": "99122730579a7ab0c7e1dde4a01d42dac71ade3db5d810ff832af0c6372eca8e",
+      "crates/fss-daemon/src/lib.rs": "a661438928e36d534cf51d6c018cd85a2c6d0c19a7f6a46c36f242d75a83575e",
+      "crates/fss-daemon/tests/observer_retention_contract.rs": "4d2c5bb42a3e9de8057b0629fedbaa3f18eb4074818d3b3a1451256eadda11dc",
+      "crates/fss-daemon/tests/camera_readiness_contract.rs": "c4f6d56f96e6a90c328c41436439e26c0936638e780663be38ba819a427c0ee4",
+      "architecture/semantic_plane_registry.json": "c015f050dc55e0b5b05587a23fbf56b9754dfae2ba9b2bc3c1bbc01b66f66db1",
+      "docs/NATIVE_OBSERVER_RETENTION.md": "f4895fb989dd2a4091eef71dd2049185151ee07550074f77c46344b38365589c"
+    }
+  },
+  "cases": {
+    "native_storage_tests": 9,
+    "admission_tests": 11,
+    "native_supervisor_tests": 3,
+    "existing_camera_readiness_contract_updated": true,
+    "tests_executed": false,
+    "live_provider_fixture": false
+  },
+  "findings": [
+    "Native supervisor drains previously discarded every observer outcome.",
+    "Exact native retry reconciliation now proves the complete original observer group, original pack kind and bytes, and canonical evidence basis.",
+    "Priority lifecycle drains can overtake accepted beats across several full drains.",
+    "Equal basis and record time can create overlapping pending identities; admission now reports whole-group loss rather than queuing a mixed committed/new request.",
+    "Terminal observer invalidation follows the paired source-offline boundary and precedes region cancellation."
+  ],
+  "plans": [
+    "Run pinned-nightly formatting, compilation and focused Rust contracts in a functioning executor.",
+    "Run native DSR qualification from an immutable archive.",
+    "Complete RC-T18 and the full RC-T19 transport, privacy, deletion and crash matrix."
+  ],
+  "obligations": [
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.32",
+      "state": "open",
+      "reason": "Witnessed adjudication, transcript disposition, consumption-time invalidation and qualification remain incomplete."
+    },
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.33",
+      "state": "open",
+      "reason": "Named bounded runner and complete CLI/MCP query/follow matrix remain outstanding; authored tests have not run."
+    }
+  ],
+  "unknowns": [
+    "Rust compilation, formatting and test outcomes.",
+    "Native DSR qualification outcome.",
+    "Live provider delivery through actual supervisor frame admission.",
+    "Long-running observer catalog behavior after its existing complete-index budget is exhausted."
+  ],
+  "invalidations": [
+    "Any source change invalidates the recorded source hashes.",
+    "A healthy process-local status is not an authenticated shutdown claim or a durable spool.",
+    "A restart or uncertain queue order invalidates historical currentness without proving physical absence."
+  ],
+  "budgets": {
+    "native_publication_input_events": 256,
+    "native_publication_bytes": 1048576,
+    "manager_drain_events": 32,
+    "pending_groups": 8,
+    "pending_encoded_bytes": 4194304,
+    "reserved_boundary_groups": 2,
+    "reserved_boundary_bytes": 8192,
+    "observer_catalog_max_reports_before_filter": 4096
+  },
+  "authority": {
+    "publication": "Existing explicit AuthorityCx and native storage owner.",
+    "record_plane": "cognition",
+    "effect_authority": false,
+    "source_custody_revalidated": false,
+    "current_privacy_revalidated": false,
+    "raw_answers_retained": false,
+    "transcript_references_retained": false
+  },
+  "continuations": {
+    "focus_paths": [
+      "crates/fss-daemon/src/observer_retention.rs",
+      "crates/fss-daemon/src/supervisor.rs",
+      "crates/fss-daemon/src/supervisor_types.rs",
+      "crates/fss-daemon/src/lib.rs",
+      "crates/fss-daemon/tests/observer_retention_contract.rs",
+      "crates/fss-daemon/tests/camera_readiness_contract.rs"
+    ],
+    "review_document": "docs/NATIVE_OBSERVER_RETENTION.md",
+    "required_runner": "scripts/e2e/rc_t19_contract.sh"
+  },
+  "valid_next_affordances": [
+    "Execute the authored native storage, admission and supervisor tests.",
+    "Inspect fixed-code observer retention status when publication refuses.",
+    "Qualify bounded native metadata readback independently of live observer inference.",
+    "Extend missing production behavior with source-anchored negative cases; keep the owning beads open until proven."
+  ],
+  "execution_limits": {
+    "executor": "Selected execution environment unavailable (connection failed with HTTP503).",
+    "cargo": false,
+    "rustfmt": false,
+    "clippy": false,
+    "github_actions": "Push checks were queued at the time of this handoff; no passing result claimed."
+  }
+}
