@@ -40,12 +40,12 @@ pub(super) fn arguments(
             .filter(|value| {
                 matches!(
                     *value,
-                    "package_detection_record" | "package_zone_report" | "model_invocation_receipt"
+                    "package_detection_record" | "package_zone_report" | "model_invocation_receipt" | "observer_event"
                 )
             })
             .ok_or((
                 -32602,
-                "Expected an existing package detection, package-zone or model-invocation report family",
+                "Expected package detection, package-zone, model-invocation or observer-event report family",
             ))?;
         argv.push(format!("--family={family}").into());
     }
@@ -141,6 +141,7 @@ mod tests {
             "package_detection_record",
             "package_zone_report",
             "model_invocation_receipt",
+            "observer_event",
         ] {
             let fields = BTreeMap::from([
                 ("target".into(), Value::Text("reports".into())),

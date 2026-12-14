@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Bounded discovery of retained detection, zone-report and scalar model-run metadata.
+//! Bounded discovery of retained detection, zone, model-run and observer outcome metadata.
 //!
 //! This metadata-only read verifies current cognition declarations, their exact publication
 //! roots and retained report bytes. It does not reconstruct source media, rerun inference,
@@ -8,6 +8,7 @@
 //! Verification is a bounded sequence of observations with live admission, not an atomic
 //! filesystem snapshot or a read lease preventing concurrent mutation.
 
+mod observer;
 mod read;
 mod result;
 
@@ -25,12 +26,14 @@ use crate::ingest::FileIngestError;
 use crate::ingest::inference::RecordedInferenceMetadata;
 use crate::ingest::package_event::PACKAGE_DETECTION_FAMILY;
 use crate::ingest::package_zones::PACKAGE_ZONE_FAMILY;
+use crate::observer_cognition::retained::OBSERVER_EVENT_FAMILY;
 use crate::reference_deployment::FAMILY_MODEL_INVOCATION_RECEIPT;
 use crate::retained_source::ImmutableRetainedReadLimits;
 
+pub use observer::{ObserverCatalogCurrentness, ObserverCatalogGap, ObserverCatalogMetadata};
 pub use result::DeploymentReportCatalogQuery;
 
-/// Maximum complete report index, before any filter or pagination is applied.
+/// Maximum complete selected catalog-group index, before interval filtering or pagination.
 pub const MAX_REPORT_CATALOG_REPORTS: usize = 4096;
 /// Maximum returned report handles per page.
 pub const MAX_REPORT_CATALOG_ENTRIES: u32 = 32;
@@ -47,6 +50,8 @@ pub enum ReportCatalogFamily {
     /// A native RecordedInference (`object:model-run`) receipt. Other model receipt producers
     /// are outside this view; model and tensor payloads are not inspected.
     ModelInvocationReceipt,
+    /// Native daemon observer outcome metadata; answer bodies and transcripts are withheld.
+    ObserverEvent,
 }
 
 impl ReportCatalogFamily {
@@ -56,6 +61,7 @@ impl ReportCatalogFamily {
             Self::PackageDetectionRecord => PACKAGE_DETECTION_FAMILY,
             Self::PackageZoneReport => PACKAGE_ZONE_FAMILY,
             Self::ModelInvocationReceipt => FAMILY_MODEL_INVOCATION_RECEIPT,
+            Self::ObserverEvent => OBSERVER_EVENT_FAMILY,
         }
     }
 
@@ -66,6 +72,7 @@ impl ReportCatalogFamily {
             PACKAGE_DETECTION_FAMILY => Ok(Self::PackageDetectionRecord),
             PACKAGE_ZONE_FAMILY => Ok(Self::PackageZoneReport),
             FAMILY_MODEL_INVOCATION_RECEIPT => Ok(Self::ModelInvocationReceipt),
+            OBSERVER_EVENT_FAMILY => Ok(Self::ObserverEvent),
             _ => Err(ReportCatalogError::InvalidRequest("unknown report family")),
         }
     }
@@ -74,7 +81,8 @@ impl ReportCatalogFamily {
 /// Conjunctive predicates over the family and interval declared by retained cognition.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReportCatalogFilter {
-    /// Exact existing cognition family, or all supported families.
+    /// Exact cognition family. Observer events require an explicit selection; omission scans
+    /// the existing detection, zone and native model-run families only.
     pub family: Option<ReportCatalogFamily>,
     /// Inclusive lower endpoint in the declared source-native time domain.
     pub from_ns: Option<i128>,
@@ -112,7 +120,7 @@ impl ReportCatalogFilter {
     /// Literal, bounded interpretation of these structured predicates.
     pub fn description(&self) -> String {
         format!(
-            "Retained report metadata; family={}; model receipts are limited to native object:model-run declarations; closed declared source-native overlap [{},{}]; source availability, reconstruction and QSR eligibility remain unknown",
+            "Retained report metadata; family={}; observer history requires explicit observer_event selection and a separate complete index of at most 4096 records; model receipts are limited to native object:model-run declarations; closed declared source-native overlap [{},{}]; observer answer content is withheld; source availability, reconstruction and QSR eligibility remain unknown",
             self.family.map_or("any", ReportCatalogFamily::as_str),
             self.from_ns
                 .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
@@ -281,6 +289,9 @@ pub struct ReportCatalogRow {
     /// Exact scalar-run selectors and retained runtime provenance. Absent for package reports.
     /// These verified metadata declarations do not establish tensor or source availability.
     pub model_run: Option<RecordedInferenceMetadata>,
+    /// Bounded observer lifecycle/accounting metadata and typed currentness gaps. Never contains
+    /// answer values, spatial coordinates, provider logs, transcripts, or recurrent state.
+    pub observer_event: Option<ObserverCatalogMetadata>,
 }
 
 impl ReportCatalogRow {
@@ -307,6 +318,9 @@ impl ReportCatalogRow {
                 crate::ingest::recorded_decode::ComponentInterpretation::Grayscale => 0,
                 crate::ingest::recorded_decode::ComponentInterpretation::YCbCr => 1,
             });
+        }
+        if let Some(observer) = &self.observer_event {
+            encoder.text(&observer.to_json());
         }
         ContentDigest::sha256(&encoder.finish())
     }

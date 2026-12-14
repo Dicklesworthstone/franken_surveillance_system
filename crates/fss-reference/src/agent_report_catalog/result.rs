@@ -61,7 +61,7 @@ impl DeploymentReportCatalogQuery {
             EnvelopeProposition {
                 id: "claim:report-catalog:selection".to_owned(),
                 statement: format!(
-                    "Verified {} current retained detection, zone and native RecordedInference model-run metadata declarations; {} match the requested family and declared interval; this page returns {} from position {}; {} remain. Metadata handles, canonical publications and retained metadata bytes are verified. Source availability remains unknown; source reconstruction, tensor payload verification and model execution are not performed.",
+                    "Verified {} current retained metadata declarations in the selected catalog group; {} match the requested family and declared interval; this page returns {} from position {}; {} remain. Metadata handles, native committed custody and retained metadata bytes are verified. Observer records expose lifecycle/accounting metadata and typed gaps; answer bodies, coordinates, provider logs and transcript references are not retained by the observer metadata format. Source availability remains unknown; source reconstruction, tensor payload verification and model execution are not performed.",
                     self.scanned_reports, self.matched_reports, self.rows.len(),
                     self.cursor.position, self.remaining_reports(),
                 ),
@@ -105,6 +105,8 @@ impl DeploymentReportCatalogQuery {
                 "The principal is an audit label, not authentication. This metadata read grants no source-media disclosure, inference or effect authority.".to_owned(),
                 "A native v2 zone-report schema is a retained declaration; QSR eligibility still requires the separate native source-verified query.".to_owned(),
                 "Model-run discovery covers native RecordedInference declarations only; executor_activity receipts and other model-invocation producers are not interpreted by this catalog.".to_owned(),
+                "Observer beat metadata retains original derived/vendor-claimed provenance, declared knowledge state and an original-receipt commitment. Answer content is not retained and that commitment is not a hydratable receipt handle. Current privacy/source custody is not established; lifecycle changes and deletion produce explicit metadata gaps, never evidence of absence.".to_owned(),
+                "Observer history requires explicit family=observer_event and has its own complete index of at most 4096 retained records. Default and legacy-family discovery do not enumerate observer payloads. Larger selected indexes refuse before filtering or pagination.".to_owned(),
                 "Verification is a bounded sequence of metadata observations with live admission, not an atomic filesystem snapshot or a read lease.".to_owned(),
             ],
             invalidators: vec![
@@ -118,11 +120,15 @@ impl DeploymentReportCatalogQuery {
     pub fn coverage(&self) -> EnvelopeCoverage {
         let remaining = self.remaining_reports();
         EnvelopeCoverage {
-            authorized_domain: vec!["current retained package_detection_record, package_zone_report and native object:model-run model_invocation_receipt metadata".to_owned()],
-            observed_domain: vec!["exact supported native report declarations, publication manifests and retained metadata bytes; native model-run frame/import metadata linkage".to_owned()],
+            authorized_domain: vec![if self.filter.family == Some(ReportCatalogFamily::ObserverEvent) {
+                "explicitly selected current retained observer_event metadata".to_owned()
+            } else {
+                "current retained package_detection_record, package_zone_report and native object:model-run model_invocation_receipt metadata; observer_event excluded".to_owned()
+            }],
+            observed_domain: vec!["exact supported native report declarations and retained metadata bytes; native model-run frame/import metadata linkage; observer ledger-prefix, lifecycle and currentness metadata".to_owned()],
             not_observable_domain: vec![
                 "other report families and model-invocation producers, source media, current source availability, model/input/output payloads, report semantic reconstruction and QSR eligibility".to_owned(),
-                "physical identity, presence, absence, live coverage, trusted UTC and precise occurrence time".to_owned(),
+                "physical identity, presence, absence, live coverage, trusted UTC, precise occurrence time, observer answer values, spatial coordinates, provider transcripts and recurrent state".to_owned(),
             ],
             omitted_count: remaining as u64,
             omission_reasons: if remaining == 0 { Vec::new() } else {
@@ -133,7 +139,7 @@ impl DeploymentReportCatalogQuery {
     }
 }
 
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     let mut encoded = String::new();
     encoded.push('"');
     for character in value.chars() {
@@ -156,7 +162,7 @@ fn quote(value: &str) -> String {
 /// Exact native row fields inside the existing statement, without a second outer envelope.
 /// Times and commit sequences are decimal strings so JSON consumers preserve all i128/u64 bits.
 fn row_json(row: &ReportCatalogRow) -> String {
-    let details = match &row.model_run {
+    let mut details = match &row.model_run {
         None => ",\"qsr_eligibility\":\"unknown\"".to_owned(),
         Some(run) => format!(
             concat!(
@@ -177,6 +183,9 @@ fn row_json(row: &ReportCatalogRow) -> String {
             }),
         ),
     };
+    if let Some(observer) = &row.observer_event {
+        details = format!(",\"observer_event\":{}", observer.to_json());
+    }
     format!(
         concat!(
             "{{\"family\":{},\"report_digest\":{},\"record_digest\":{},",

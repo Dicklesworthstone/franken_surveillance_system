@@ -14,6 +14,8 @@
 pub mod local_fmpk;
 /// Deterministic RFC 8446 TLS 1.3 + RFC 6455 WebSocket `span-03` laboratory simulator (`SSO-08`).
 pub mod loopback;
+/// Canonical bounded observer outcomes retained in the existing evidence ledger (RC26).
+pub mod retained;
 /// Pixel-free dual-tier `span-02` anytime `budget_ms` adjudicator and hard `INV-116`
 /// `WorldEnvelope` invariant guard (`SSO-11`).
 pub mod span02_adjudicator;
@@ -25,11 +27,10 @@ pub use span02_adjudicator::{
     DEFAULT_REALTIME_BUDGET_MS, DriftVerdictFlag, INCONCLUSIVE_ABSTAIN_KEY, KnownSafeSignals,
     MAX_ADJUDICATION_BEATS, MAX_ADJUDICATION_HYPOTHESES, MAX_ADJUDICATION_STATE_JSON_BYTES,
     MAX_ADJUDICATION_TRACKS, MAX_ADJUDICATION_ZONES, MAX_AUDIT_JSONL_BYTES, MAX_DAEMON_BUDGET_MS,
-    MAX_OPAQUE_TOKEN_LEN, ObserverBeatSummary, OpticalHealthFlag,
-    QUESTION_ID_LEADING_HYPOTHESIS, QUESTION_ID_LIKELY_BENIGN_FALSE_ALARM,
-    QUESTION_ID_RECOMMENDED_WAIT_BUCKET, QUESTION_ID_URGENCY_TIER, ResolvedAdjudicationBudget,
-    Span02Adjudicator, Span02AdvisoryReport, TimeOfDayBucket, TrackKinematicsSummary,
-    URGENCY_TIER_LEVELS, WAIT_BUCKET_KEYS, annotate_world_envelope_invariantly,
-    build_adjudication_question_contract, resolve_budget_ms, span02_default_capabilities,
-    validate_opaque_token,
+    MAX_OPAQUE_TOKEN_LEN, ObserverBeatSummary, OpticalHealthFlag, QUESTION_ID_LEADING_HYPOTHESIS,
+    QUESTION_ID_LIKELY_BENIGN_FALSE_ALARM, QUESTION_ID_RECOMMENDED_WAIT_BUCKET,
+    QUESTION_ID_URGENCY_TIER, ResolvedAdjudicationBudget, Span02Adjudicator, Span02AdvisoryReport,
+    TimeOfDayBucket, TrackKinematicsSummary, URGENCY_TIER_LEVELS, WAIT_BUCKET_KEYS,
+    annotate_world_envelope_invariantly, build_adjudication_question_contract, resolve_budget_ms,
+    span02_default_capabilities, validate_opaque_token,
 };

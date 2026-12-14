@@ -110,7 +110,7 @@ pub fn parse_report_catalog_query_args(
             ReportCatalogFamily::parse(text).map_err(|_| {
                 malformed(
                     "--family",
-                    "expected package_detection_record, package_zone_report or model_invocation_receipt",
+                    "expected package_detection_record, package_zone_report, model_invocation_receipt or observer_event",
                     *index,
                 )
             })
