@@ -37,10 +37,12 @@ referenced source media or redaction proofs. Catalog results therefore continue 
 source custody, current privacy and redaction proof validity have not been revalidated.
 
 Historical prefix proofs and cold reconciliation use the existing bounded ledger proof budget.
-Exhaustion is a refusal, never evidence that an outcome is absent. Observer catalog reads also
-retain their existing complete-index bound: 4,096 reports before filtering by time or page.
-Long-running deployments need a separately qualified bounded indexing/retention strategy;
-this change does not claim unbounded readback.
+Exhaustion is a refusal, never evidence that an outcome is absent. Default observer catalog reads
+retain their complete-index bound of 4,096 reports before filtering. The explicit
+`--observer-history windowed` traversal verifies complete bounded observer history and lifecycle
+invalidators while materializing one page, so larger histories can fit the same row allowance.
+Total authority-history and aggregate I/O limits remain unchanged; each page still scans history.
+See [windowed observer discovery](AGENT_REPORT_CATALOG.md#windowed-observer-history).
 
 ## Supervisor lifecycle and loss handling
 
@@ -102,5 +104,7 @@ the terminal observer boundary and that the final projection anchor equals the s
 
 Remaining obligations are live masked-frame admission qualification (RC-25/RC-T18), the named
 RC-T19 bounded runner and full CLI/MCP query/follow matrix, late-output/privacy/deletion cases,
-witnessed adjudication, transcript disposition and independent DSR execution. The 4,096-report
-catalog ceiling remains an operational constraint. No bead is closed by this source-only work.
+witnessed adjudication, transcript disposition and independent DSR execution. A persistent
+anchor-bound index remains necessary for reads whose I/O scales only with the page. The windowed
+reader removes the full-row materialization ceiling while retaining bounded complete-history
+verification. No bead is closed by source-only work.

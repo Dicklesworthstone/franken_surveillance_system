@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use fss_core::{
-    ContentDigest, EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor, Plane, SensorId, TimestampNs,
+    CanonicalEncode, CanonicalEncoder, ContentDigest, EvidenceDelta, EvidenceDeltaBatch,
+    LedgerAnchor, Plane, SensorId, TimestampNs,
 };
 use fss_projection_store::{HistoryChainMode, ProjectionAnchor};
 
@@ -221,16 +222,30 @@ pub(super) fn read(
     delta: &EvidenceDelta,
     prefixes: &BTreeMap<u64, ProjectionAnchor>,
 ) -> Result<ReportCatalogRow, ReportCatalogError> {
+    let record = read_record(source, batch, delta, prefixes)?;
+    Ok(project_record(source, batch, delta, &record))
+}
+
+/// Verify one canonical record without constructing its rendered metadata row. The windowed
+/// reader uses this during the complete lifecycle scan, retaining only declaration references.
+#[allow(clippy::result_large_err)]
+pub(super) fn read_record(
+    source: &ImmutableRetainedSource<'_>,
+    batch: &EvidenceDeltaBatch,
+    delta: &EvidenceDelta,
+    prefixes: &BTreeMap<u64, ProjectionAnchor>,
+) -> Result<RetainedObserverEvent, ReportCatalogError> {
     let digest = delta.payload_digest;
     let identity = digest.to_text();
     if delta.family != OBSERVER_EVENT_FAMILY
         || delta.object_id.as_str() != format!("obj:observer-event:{identity}")
         || delta.delta_id != format!("delta:observer-event:{identity}")
         || delta.witness_digest != Some(digest)
-        || !batch.children.contains(&digest)
+        || batch.children.binary_search(&digest).is_err()
     {
         return Err(ReportCatalogError::InvalidRecord);
     }
+
     let bytes = source
         .read_object_bounded(digest, MAX_OBSERVER_EVENT_BYTES)
         .map_err(ReportCatalogError::Source)?;
@@ -248,6 +263,18 @@ pub(super) fn read(
     {
         return Err(ReportCatalogError::InvalidRecord);
     }
+
+    Ok(record)
+}
+
+fn project_record(
+    source: &ImmutableRetainedSource<'_>,
+    batch: &EvidenceDeltaBatch,
+    delta: &EvidenceDelta,
+    record: &RetainedObserverEvent,
+) -> ReportCatalogRow {
+    let digest = delta.payload_digest;
+    let identity = digest.to_text();
 
     // These are authority-declaration comparisons only. We do not open source pixels or
     // claim complete privacy proof custody. Even an unchanged declaration never releases
@@ -278,8 +305,8 @@ pub(super) fn read(
         .flatten()
         .any(|reference| source.snapshot().deletions.object(reference).is_some())
     });
-    let metadata = summarize(&record, declared_binding, deleted);
-    Ok(ReportCatalogRow {
+    let metadata = summarize(record, declared_binding, deleted);
+    ReportCatalogRow {
         family: ReportCatalogFamily::ObserverEvent,
         report_digest: digest,
         record_digest: digest,
@@ -292,7 +319,7 @@ pub(super) fn read(
         committed_sequence: batch.new_anchor.commit_sequence,
         model_run: None,
         observer_event: Some(metadata),
-    })
+    }
 }
 
 fn summarize(
@@ -450,43 +477,82 @@ fn summarize(
 /// process boundary invalidates prior beats across this verified site history, including
 /// those produced by a daemon identity that changed on restart.
 pub(super) fn mark_superseded(rows: &mut [ReportCatalogRow]) {
-    let mut sensor_invalidators = BTreeMap::<SensorId, u64>::new();
-    let mut site_invalidator: Option<u64> = None;
+    let mut index = LifecycleIndex::default();
     for row in rows.iter() {
         let Some(metadata) = &row.observer_event else {
             continue;
         };
-        if !matches!(
+        if matches!(
             metadata.event_kind,
             "session_opened" | "camera_reset" | "provider_switched" | "gap"
         ) {
-            continue;
-        }
-        if let Some(sensor) = &metadata.sensor_id {
-            sensor_invalidators
-                .entry(sensor.clone())
-                .and_modify(|sequence| *sequence = (*sequence).max(row.committed_sequence))
-                .or_insert(row.committed_sequence);
-        } else {
-            site_invalidator = Some(site_invalidator.map_or(row.committed_sequence, |sequence| {
-                sequence.max(row.committed_sequence)
-            }));
+            index.observe_scope(metadata.sensor_id.as_ref(), row.committed_sequence);
         }
     }
     for row in rows {
+        index.mark(row);
+    }
+}
+
+/// Complete latest lifecycle invalidator per sensor plus the latest site-wide gap. It is
+/// reconstructed from verified records at one immutable authority anchor, never persisted.
+#[derive(Default)]
+pub(super) struct LifecycleIndex {
+    sensors: BTreeMap<SensorId, u64>,
+    site: Option<u64>,
+}
+
+impl LifecycleIndex {
+    pub(super) fn observe(&mut self, record: &RetainedObserverEvent, sequence: u64) {
+        if matches!(
+            &record.event,
+            RetainedObserverEventKind::SessionOpened { .. }
+                | RetainedObserverEventKind::CameraReset { .. }
+                | RetainedObserverEventKind::ProviderSwitched { .. }
+                | RetainedObserverEventKind::Gap { .. }
+        ) {
+            self.observe_scope(record.sensor_id(), sequence);
+        }
+    }
+
+    fn observe_scope(&mut self, sensor: Option<&SensorId>, sequence: u64) {
+        if let Some(sensor) = sensor {
+            self.sensors
+                .entry(sensor.clone())
+                .and_modify(|latest| *latest = (*latest).max(sequence))
+                .or_insert(sequence);
+        } else {
+            self.site = Some(self.site.map_or(sequence, |latest| latest.max(sequence)));
+        }
+    }
+
+    pub(super) fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
+        encoder.bool(self.site.is_some());
+        if let Some(sequence) = self.site {
+            encoder.u64(sequence);
+        }
+        encoder.u64(self.sensors.len() as u64);
+        for (sensor, sequence) in &self.sensors {
+            sensor.encode_canonical(encoder);
+            encoder.u64(*sequence);
+        }
+    }
+
+    pub(super) fn mark(&self, row: &mut ReportCatalogRow) {
         let Some(metadata) = &mut row.observer_event else {
-            continue;
+            return;
         };
         if metadata.event_kind != "beat_accepted" {
-            continue;
+            return;
         }
         let sensor_invalidated = metadata
             .sensor_id
             .as_ref()
-            .and_then(|sensor| sensor_invalidators.get(sensor))
+            .and_then(|sensor| self.sensors.get(sensor))
             .is_some_and(|sequence| *sequence >= row.committed_sequence);
-        let site_invalidated =
-            site_invalidator.is_some_and(|sequence| sequence >= row.committed_sequence);
+        let site_invalidated = self
+            .site
+            .is_some_and(|sequence| sequence >= row.committed_sequence);
         if sensor_invalidated || site_invalidated {
             if metadata.currentness == ObserverCatalogCurrentness::HistoricalReceiptUnrevalidated {
                 metadata.currentness = ObserverCatalogCurrentness::SupersededByLifecycle;

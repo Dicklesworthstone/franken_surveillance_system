@@ -6,6 +6,7 @@
 mod support;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fss_core::{
     BatchId, BoundAnswer, CanonicalEncode, CanonicalEncoder, CaptureInterval, ClockBasis,
@@ -17,8 +18,9 @@ use fss_core::{
 use fss_projection_store::{HistoryChainMode, ProjectionAnchor};
 use fss_reference::agent_follow::AnchorToken;
 use fss_reference::agent_report_catalog::{
-    ObserverCatalogCurrentness, ObserverCatalogGap, ReportCatalogError, ReportCatalogFamily,
-    ReportCatalogFilter, ReportCatalogLimits, ReportCatalogRequest, query_report_catalog,
+    MAX_REPORT_CATALOG_REPORTS, ObserverCatalogCurrentness, ObserverCatalogGap, ReportCatalogError,
+    ReportCatalogFamily, ReportCatalogFilter, ReportCatalogLimits, ReportCatalogRequest,
+    query_observer_catalog_window, query_report_catalog,
 };
 use fss_reference::ingest::privacy_mask::{
     PrivacyMaskPolicy, binding_digest, declare_mask, preview_mask,
@@ -500,6 +502,17 @@ fn current_privacy_change_withholds_historical_content_and_reports_a_typed_gap()
             .contains(&ObserverCatalogGap::PrivacyBindingChanged)
     );
     assert!(!metadata.to_json().contains(PRIVATE_ANSWER));
+    let window = query_observer_catalog_window(
+        &root,
+        &request,
+        ReportCatalogLimits::default(),
+        &reader,
+        &|| false,
+    )?;
+    assert_eq!(
+        window.rows, query.rows,
+        "windowed projection must retain the same current privacy invalidator"
+    );
     reader.drain_and_finalize();
     Ok(())
 }
@@ -532,6 +545,16 @@ fn a_forged_prior_projection_anchor_is_refused_even_when_the_time_filter_hides_i
             ReportCatalogLimits::default(),
             &reader,
             &|| false
+        ),
+        Err(ReportCatalogError::InvalidRecord),
+    ));
+    assert!(matches!(
+        query_observer_catalog_window(
+            &root,
+            &request,
+            ReportCatalogLimits::default(),
+            &reader,
+            &|| false,
         ),
         Err(ReportCatalogError::InvalidRecord),
     ));
@@ -647,6 +670,483 @@ fn observer_growth_does_not_consume_legacy_catalog_capacity() -> TestResult {
         query_report_catalog(&root, &request, limits, &reader, &|| false),
         Err(ReportCatalogError::OverBudget),
     ));
+    reader.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn windowed_history_passes_4096_records_with_one_row_and_hidden_lifecycle_invalidators()
+-> TestResult {
+    let root = directory("observer-window-large-history")?;
+    let writer = cx("observer-window-large-history")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let first = record(
+        &deployment,
+        RetainedObserverEventKind::BeatAccepted(RetainedObserverBeatMetadata::from_receipt(
+            &beat()?,
+        )?),
+        20,
+    )?;
+    let mut other_receipt = beat()?;
+    other_receipt.sensor_id = SensorId::parse("sensor:side")?;
+    let second = record(
+        &deployment,
+        RetainedObserverEventKind::BeatAccepted(RetainedObserverBeatMetadata::from_receipt(
+            &other_receipt,
+        )?),
+        20,
+    )?;
+    let beats = retain(&mut deployment, &[first, second], &writer)?;
+    let mut filler = Vec::with_capacity(MAX_REPORT_CATALOG_REPORTS + 1);
+    for ordinal in 0..=MAX_REPORT_CATALOG_REPORTS {
+        filler.push(record(
+            &deployment,
+            RetainedObserverEventKind::BudgetExceeded {
+                sensor_id: sensor()?,
+                error_id: "observer.budget_exceeded".to_owned(),
+                rung: 1,
+            },
+            100 + ordinal as i128,
+        )?);
+    }
+    retain(&mut deployment, &filler, &writer)?;
+    let reset = record(
+        &deployment,
+        RetainedObserverEventKind::CameraReset {
+            sensor_id: sensor()?,
+            reason: ObserverResetReason::PrivacyMaskChanged,
+            memory_epoch: 2,
+            mask_epoch: 3,
+        },
+        10_000,
+    )?;
+    retain(&mut deployment, &[reset], &writer)?;
+    drop(deployment);
+
+    let before = snapshot(&root)?;
+    let mut request = request()?;
+    request.max_entries = 1;
+    request.filter.through_ns = Some(20);
+    let reader = reader(&root, &request)?;
+    assert!(
+        matches!(
+            query_report_catalog(
+                &root,
+                &request,
+                ReportCatalogLimits::default(),
+                &reader,
+                &|| false
+            ),
+            Err(ReportCatalogError::OverBudget),
+        ),
+        "the old complete-index contract must retain its original ceiling"
+    );
+    let mut limits = ReportCatalogLimits::default();
+    limits.max_reports = 1;
+    let first = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(first.scanned_reports, MAX_REPORT_CATALOG_REPORTS + 4);
+    assert_eq!(first.matched_reports, 2);
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.remaining_reports(), 1);
+    assert!(first.read_usage.read_bytes <= limits.read.max_read_bytes as u64);
+    assert!(first.read_usage.read_objects <= limits.read.max_read_objects as u64);
+    let next = first
+        .page
+        .next_cursor
+        .as_ref()
+        .ok_or("window continuation")?
+        .token()
+        .to_owned();
+    request.continuation = Some(next.clone());
+    request.expected_anchor = Some(AnchorToken::parse(&first.anchor_token).ok_or("anchor")?);
+    let second = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(second.rows.len(), 1);
+    assert_eq!(second.remaining_reports(), 0);
+    assert!(second.page.next_cursor.is_none());
+    assert_eq!(first.selection_witness, second.selection_witness);
+    assert_eq!(
+        second.cursor.predecessor_digest,
+        Some(first.cursor.cursor_digest)
+    );
+    assert_ne!(first.rows[0].report_digest, second.rows[0].report_digest);
+    let all = first.rows.iter().chain(&second.rows).collect::<Vec<_>>();
+    for (digest, expected) in [
+        (beats[0], ObserverCatalogCurrentness::SupersededByLifecycle),
+        (
+            beats[1],
+            ObserverCatalogCurrentness::HistoricalReceiptUnrevalidated,
+        ),
+    ] {
+        let metadata = all
+            .iter()
+            .find(|row| row.report_digest == digest)
+            .and_then(|row| row.observer_event.as_ref())
+            .ok_or("selected beat")?;
+        assert_eq!(metadata.currentness, expected);
+        assert!(!metadata.to_json().contains(PRIVATE_ANSWER));
+    }
+    assert!(
+        first
+            .epistemic()
+            .assumptions
+            .iter()
+            .any(|value| value.contains("max_reports is the page-row allowance"))
+    );
+    assert_eq!(
+        snapshot(&root)?,
+        before,
+        "window reads must not publish a cache or repair state"
+    );
+
+    // A later unscoped restart gap is outside the interval but invalidates both cameras.
+    // An old exact-anchor continuation must refuse rather than silently follow new history.
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let gap = record(
+        &deployment,
+        RetainedObserverEventKind::Gap {
+            sensor_id: None,
+            reason: "process_start_continuity_unknown".to_owned(),
+            dropped_count: 0,
+        },
+        20_000,
+    )?;
+    retain(&mut deployment, &[gap], &writer)?;
+    drop(deployment);
+    assert!(matches!(
+        query_observer_catalog_window(&root, &request, limits, &reader, &|| false),
+        Err(ReportCatalogError::AnchorChanged),
+    ));
+    request.expected_anchor = None;
+    assert!(matches!(
+        query_observer_catalog_window(&root, &request, limits, &reader, &|| false),
+        Err(ReportCatalogError::Continuation(_)),
+    ));
+    request.continuation = None;
+    request.max_entries = 2;
+    limits.max_reports = 2;
+    let current = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(current.rows.len(), 2);
+    assert_eq!(current.scanned_reports, MAX_REPORT_CATALOG_REPORTS + 5);
+    assert!(
+        current
+            .rows
+            .iter()
+            .all(|row| row.observer_event.as_ref().is_some_and(|metadata| {
+                metadata.currentness == ObserverCatalogCurrentness::SupersededByLifecycle
+                    && metadata
+                        .gaps
+                        .contains(&ObserverCatalogGap::SupersededByLifecycle)
+            }))
+    );
+    reader.drain_and_finalize();
+    writer.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn window_cursors_are_exact_and_isolated_from_complete_index_tokens() -> TestResult {
+    let root = directory("observer-window-cursor-contract")?;
+    let writer = cx("observer-window-cursor-contract")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let records = (0..3)
+        .map(|ordinal| {
+            record(
+                &deployment,
+                RetainedObserverEventKind::BudgetExceeded {
+                    sensor_id: sensor()?,
+                    error_id: "observer.budget_exceeded".to_owned(),
+                    rung: 1,
+                },
+                1 + ordinal,
+            )
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    retain(&mut deployment, &records, &writer)?;
+    drop(deployment);
+    writer.drain_and_finalize();
+    let mut request = request()?;
+    request.max_entries = 1;
+    let limits = ReportCatalogLimits::default();
+    let reader = reader(&root, &request)?;
+    let legacy = query_report_catalog(&root, &request, limits, &reader, &|| false)?;
+    let window = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(window.rows, legacy.rows);
+    assert_eq!(window.scanned_reports, legacy.scanned_reports);
+    assert_ne!(window.selection_witness, legacy.selection_witness);
+    let token = window
+        .page
+        .next_cursor
+        .as_ref()
+        .ok_or("window continuation")?
+        .token()
+        .to_owned();
+    request.continuation = Some(token.clone());
+    assert!(matches!(
+        query_report_catalog(&root, &request, limits, &reader, &|| false),
+        Err(ReportCatalogError::Continuation(_))
+    ));
+    request.continuation = Some(
+        legacy
+            .page
+            .next_cursor
+            .as_ref()
+            .ok_or("legacy continuation")?
+            .token()
+            .to_owned(),
+    );
+    assert!(matches!(
+        query_observer_catalog_window(&root, &request, limits, &reader, &|| false),
+        Err(ReportCatalogError::Continuation(_))
+    ));
+    request.continuation = Some(token);
+    let second = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(second.cursor.position, 1);
+    assert_eq!(second.page.entries[0].sequence, 1);
+    assert_eq!(
+        second.page.entries[0].payload_digest,
+        second.rows[0].row_digest()
+    );
+    assert_eq!(second.selection_witness, window.selection_witness);
+    assert_eq!(
+        second.cursor.predecessor_digest,
+        Some(window.cursor.cursor_digest)
+    );
+    let repeated = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(repeated.decision_digest, second.decision_digest);
+    request.continuation = Some(
+        second
+            .page
+            .next_cursor
+            .as_ref()
+            .ok_or("last continuation")?
+            .token()
+            .to_owned(),
+    );
+    let third = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(third.cursor.position, 2);
+    assert_eq!(
+        third.cursor.predecessor_digest,
+        Some(second.cursor.cursor_digest)
+    );
+    assert!(third.page.next_cursor.is_none());
+    assert_eq!(third.remaining_reports(), 0);
+
+    for change in 0..3 {
+        let mut altered = request.clone();
+        let mut bounded = limits;
+        match change {
+            0 => altered.max_entries = 2,
+            1 => altered.filter.from_ns = Some(0),
+            _ => bounded.read.max_read_bytes -= 1,
+        }
+        assert!(matches!(
+            query_observer_catalog_window(&root, &altered, bounded, &reader, &|| false),
+            Err(ReportCatalogError::Continuation(_)),
+        ));
+    }
+    let mut other = request.clone();
+    other.principal = PrincipalId::parse("principal:other-window-reader")?;
+    let other_reader = self::reader(&root, &other)?;
+    assert!(matches!(
+        query_observer_catalog_window(&root, &other, limits, &other_reader, &|| false),
+        Err(ReportCatalogError::Continuation(_)),
+    ));
+    other_reader.drain_and_finalize();
+    request.continuation = None;
+    request.filter.from_ns = Some(1000);
+    let empty = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(empty.scanned_reports, 3);
+    assert_eq!(empty.matched_reports, 0);
+    assert!(empty.rows.is_empty());
+    assert!(empty.page.next_cursor.is_none());
+    assert_eq!(empty.coverage().stop_reason, "committed_index_exhausted");
+    assert!(
+        empty
+            .epistemic()
+            .propositions
+            .iter()
+            .any(|claim| claim.state == KnowledgeState::Unknown)
+    );
+    reader.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn windowed_empty_matches_still_require_complete_bytes_budget_and_live_admission() -> TestResult {
+    let root = directory("observer-window-refusal-contract")?;
+    let writer = cx("observer-window-refusal-contract")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let records = (0..3)
+        .map(|ordinal| {
+            record(
+                &deployment,
+                RetainedObserverEventKind::BudgetExceeded {
+                    sensor_id: sensor()?,
+                    error_id: "observer.budget_exceeded".to_owned(),
+                    rung: 1,
+                },
+                1 + ordinal,
+            )
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    let hidden_bytes = records[1].encode()?;
+    retain(&mut deployment, &records, &writer)?;
+    drop(deployment);
+    writer.drain_and_finalize();
+    let mut request = request()?;
+    request.max_entries = 1;
+    request.filter.from_ns = Some(1000);
+    let limits = ReportCatalogLimits::default();
+    let reader = reader(&root, &request)?;
+    let before = snapshot(&root)?;
+    let calls = AtomicUsize::new(0);
+    let empty = query_observer_catalog_window(&root, &request, limits, &reader, &|| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        false
+    })?;
+    assert_eq!(empty.scanned_reports, 3);
+    assert!(empty.rows.is_empty());
+    assert!(empty.read_usage.read_bytes > 1 && empty.read_usage.read_objects > 1);
+    for change in 0..3 {
+        let mut bounded = limits;
+        match change {
+            0 => bounded.max_objects = 2,
+            1 => bounded.read.max_read_bytes = usize::try_from(empty.read_usage.read_bytes)? - 1,
+            _ => {
+                bounded.read.max_read_objects = usize::try_from(empty.read_usage.read_objects)? - 1
+            }
+        }
+        assert!(
+            query_observer_catalog_window(&root, &request, bounded, &reader, &|| false).is_err(),
+            "budget exhaustion must not become a successful empty match"
+        );
+    }
+    let mut narrow = limits;
+    narrow.max_reports = 1;
+    let mut widened_page = request.clone();
+    widened_page.max_entries = 2;
+    assert!(matches!(
+        query_observer_catalog_window(&root, &widened_page, narrow, &reader, &|| false),
+        Err(ReportCatalogError::OverBudget),
+    ));
+    let mut wrong_family = request.clone();
+    wrong_family.filter.family = None;
+    assert!(matches!(
+        query_observer_catalog_window(&root, &wrong_family, limits, &reader, &|| false),
+        Err(ReportCatalogError::InvalidRequest(_)),
+    ));
+    assert!(matches!(
+        query_observer_catalog_window(&root, &request, limits, &reader, &|| true),
+        Err(ReportCatalogError::Cancelled),
+    ));
+    let cancel_at = calls.load(Ordering::SeqCst) / 2;
+    assert!(cancel_at > 1);
+    let cancellation_calls = AtomicUsize::new(0);
+    assert!(
+        query_observer_catalog_window(&root, &request, limits, &reader, &|| {
+            cancellation_calls.fetch_add(1, Ordering::SeqCst) >= cancel_at
+        })
+        .is_err()
+    );
+    assert!(cancellation_calls.load(Ordering::SeqCst) > cancel_at);
+    assert_eq!(snapshot(&root)?, before);
+
+    // This record is excluded by the interval. Its missing/corrupt bytes still make
+    // the complete index unavailable rather than proving an empty selected interval.
+    let hidden_path = support::object_file(&root, &hidden_bytes)?;
+    let original = std::fs::read(&hidden_path)?;
+    std::fs::write(&hidden_path, b"corrupted excluded observer metadata")?;
+    let damaged = snapshot(&root)?;
+    assert!(query_observer_catalog_window(&root, &request, limits, &reader, &|| false).is_err());
+    assert_eq!(snapshot(&root)?, damaged);
+    std::fs::write(hidden_path, original)?;
+    assert_eq!(snapshot(&root)?, before);
+    reader.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn windowed_historical_receipt_preserves_source_deletion_and_privacy_gaps() -> TestResult {
+    let root = directory("observer-window-deletion")?;
+    let writer = cx("observer-window-deletion")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let imported =
+        fss_reference::FileIngestAdapter::ingest(support::request()?, &writer, &mut deployment)?;
+    assert_eq!(
+        imported.chunk_count, 1,
+        "this small fixture uses one exact source object"
+    );
+    let mut receipt = beat()?;
+    receipt.source_frame_digest = imported.input_sha256;
+    let historical = record(
+        &deployment,
+        RetainedObserverEventKind::BeatAccepted(RetainedObserverBeatMetadata::from_receipt(
+            &receipt,
+        )?),
+        20,
+    )?;
+    let plan =
+        fss_reference::deletion::plan_deletion(&deployment, imported.import_identity, &writer)?;
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    assert!(
+        plan.deletable
+            .iter()
+            .any(|object| object.digest == receipt.source_frame_digest)
+    );
+    let digest = plan.digest()?;
+    let principal = "principal:observer-window-deletion";
+    fss_reference::deletion::commit_deletion(
+        &mut deployment,
+        digest,
+        plan.approval_digest(principal)?,
+        principal,
+        &writer,
+    )?;
+    assert!(
+        !deployment
+            .publisher()
+            .object_name_present(receipt.source_frame_digest)
+    );
+
+    // Preserve an explicitly historical receipt after its source has been withdrawn. This
+    // uses the original prior prefix; it is not a production admission or fresh observation.
+    retain(&mut deployment, &[historical], &writer)?;
+    let policy = PrivacyMaskPolicy::new(sensor()?, [4, 4], &[[0, 0, 1, 1]])?;
+    let approval = preview_mask(&deployment, &policy)?.approval;
+    declare_mask(&mut deployment, &policy, approval, &writer)?;
+    drop(deployment);
+    writer.drain_and_finalize();
+    let before = snapshot(&root)?;
+    let mut request = request()?;
+    request.max_entries = 1;
+    let reader = reader(&root, &request)?;
+    let mut limits = ReportCatalogLimits::default();
+    limits.max_reports = 1;
+    let query = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(query.rows.len(), 1);
+    let metadata = query.rows[0]
+        .observer_event
+        .as_ref()
+        .ok_or("historical metadata")?;
+    assert_eq!(
+        metadata.currentness,
+        ObserverCatalogCurrentness::SourceDeleted
+    );
+    assert!(metadata.gaps.contains(&ObserverCatalogGap::SourceDeleted));
+    assert!(
+        metadata
+            .gaps
+            .contains(&ObserverCatalogGap::PrivacyBindingChanged)
+    );
+    assert!(
+        metadata
+            .gaps
+            .contains(&ObserverCatalogGap::AnswerContentNotRetained)
+    );
+    assert!(!metadata.to_json().contains(PRIVATE_ANSWER));
+    let legacy = query_report_catalog(&root, &request, limits, &reader, &|| false)?;
+    assert_eq!(query.rows, legacy.rows);
+    assert_eq!(snapshot(&root)?, before);
     reader.drain_and_finalize();
     Ok(())
 }

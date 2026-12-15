@@ -22,7 +22,7 @@ fn invalid<T>() -> Result<T, ReportCatalogError> {
     Err(ReportCatalogError::InvalidRecord)
 }
 
-fn selected_family(family: &str, object: &str) -> Option<ReportCatalogFamily> {
+pub(super) fn selected_family(family: &str, object: &str) -> Option<ReportCatalogFamily> {
     if family == OBSERVER_EVENT_FAMILY || object.starts_with("obj:observer-event:") {
         return Some(ReportCatalogFamily::ObserverEvent);
     }
@@ -47,7 +47,7 @@ fn in_selected_group(family: ReportCatalogFamily, request: &ReportCatalogRequest
     }
 }
 
-fn selected_declaration(
+pub(super) fn selected_declaration(
     batch: &EvidenceDeltaBatch,
     delta: &EvidenceDelta,
 ) -> Option<ReportCatalogFamily> {

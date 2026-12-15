@@ -16,7 +16,8 @@ use fss_core::{
 /// One exact page of retained report handles after complete-index metadata verification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeploymentReportCatalogQuery {
-    filter: ReportCatalogFilter,
+    pub(super) filter: ReportCatalogFilter,
+    pub(super) windowed_observer: bool,
     /// Current verified deployment metadata; no writer or recovery owner was opened.
     pub snapshot: DeploymentSnapshot,
     /// Registered AOP-005 metadata discovery plan.
@@ -101,12 +102,20 @@ impl DeploymentReportCatalogQuery {
         EnvelopeEpistemic {
             propositions,
             assumptions: vec![
-                self.filter.description(),
+                if self.windowed_observer {
+                    self.filter.window_description()
+                } else {
+                    self.filter.description()
+                },
                 "The principal is an audit label, not authentication. This metadata read grants no source-media disclosure, inference or effect authority.".to_owned(),
                 "A native v2 zone-report schema is a retained declaration; QSR eligibility still requires the separate native source-verified query.".to_owned(),
                 "Model-run discovery covers native RecordedInference declarations only; executor_activity receipts and other model-invocation producers are not interpreted by this catalog.".to_owned(),
                 "Observer beat metadata retains original derived/vendor-claimed provenance, declared knowledge state and an original-receipt commitment. Answer content is not retained and that commitment is not a hydratable receipt handle. Current privacy/source custody is not established; lifecycle changes and deletion produce explicit metadata gaps, never evidence of absence.".to_owned(),
-                "Observer history requires explicit family=observer_event and has its own complete index of at most 4096 retained records. Default and legacy-family discovery do not enumerate observer payloads. Larger selected indexes refuse before filtering or pagination.".to_owned(),
+                if self.windowed_observer {
+                    "Explicit windowed observer history verifies every current observer declaration and retained payload under the unchanged aggregate history/I/O ceilings. A compact lifecycle index preserves later invalidators; only this page's metadata rows are materialized. max_reports is the page-row allowance, not a full-history count. This read still scans complete bounded history and is not an O(page) storage index.".to_owned()
+                } else {
+                    "Observer history requires explicit family=observer_event and has its own complete index of at most 4096 retained records. Default and legacy-family discovery do not enumerate observer payloads. Larger selected indexes refuse before filtering or pagination.".to_owned()
+                },
                 "Verification is a bounded sequence of metadata observations with live admission, not an atomic filesystem snapshot or a read lease.".to_owned(),
             ],
             invalidators: vec![
@@ -380,6 +389,7 @@ pub(super) fn compile(
     let decision_digest = ContentDigest::sha256(&encoder.finish());
     Ok(DeploymentReportCatalogQuery {
         filter: request.filter.clone(),
+        windowed_observer: false,
         snapshot,
         plan,
         admission,

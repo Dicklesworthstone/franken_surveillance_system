@@ -11,6 +11,8 @@
 mod observer;
 mod read;
 mod result;
+mod window;
+mod window_result;
 
 use std::path::Path;
 
@@ -108,13 +110,15 @@ impl ReportCatalogFilter {
 
     /// Closed interval overlap of declarations, never precise event timing or coverage.
     pub fn matches(&self, row: &ReportCatalogRow) -> bool {
-        self.family.is_none_or(|family| family == row.family)
-            && self
-                .from_ns
-                .is_none_or(|time| row.validity.latest.0 >= time)
+        self.matches_declaration(row.family, row.validity)
+    }
+
+    fn matches_declaration(&self, family: ReportCatalogFamily, validity: CaptureInterval) -> bool {
+        self.family.is_none_or(|selected| selected == family)
+            && self.from_ns.is_none_or(|time| validity.latest.0 >= time)
             && self
                 .through_ns
-                .is_none_or(|time| row.validity.earliest.0 <= time)
+                .is_none_or(|time| validity.earliest.0 <= time)
     }
 
     /// Literal, bounded interpretation of these structured predicates.
@@ -122,6 +126,16 @@ impl ReportCatalogFilter {
         format!(
             "Retained report metadata; family={}; observer history requires explicit observer_event selection and a separate complete index of at most 4096 records; model receipts are limited to native object:model-run declarations; closed declared source-native overlap [{},{}]; observer answer content is withheld; source availability, reconstruction and QSR eligibility remain unknown",
             self.family.map_or("any", ReportCatalogFamily::as_str),
+            self.from_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+            self.through_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+        )
+    }
+
+    fn window_description(&self) -> String {
+        format!(
+            "Retained observer metadata in windowed mode; verify the complete bounded declaration and lifecycle index before selecting one page; closed declared source-native overlap [{},{}]; max_reports bounds materialized page rows, while max_objects and aggregate I/O limits bound the complete scan; observer answer content is withheld; source availability remains unknown",
             self.from_ns
                 .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
             self.through_ns
@@ -192,7 +206,9 @@ impl ReportCatalogRequest {
 pub struct ReportCatalogLimits {
     /// Native metadata reads, report reads and final rereads use this one allowance.
     pub read: ImmutableRetainedReadLimits,
-    /// Complete supported-family report index, before filtering.
+    /// Complete supported-family report index before filtering in the legacy read.
+    /// In [`query_observer_catalog_window`], this instead bounds materialized page rows;
+    /// the requested page size must fit, even if the selected page would be empty.
     pub max_reports: usize,
     /// Maximum ledger objects and committed batches considered.
     pub max_objects: usize,
@@ -390,6 +406,28 @@ pub fn query_report_catalog(
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<DeploymentReportCatalogQuery, ReportCatalogError> {
     read::query(root, request, limits, cx, cancelled)
+}
+
+/// Read one page of explicitly selected observer metadata without materializing every row.
+///
+/// Every current observer declaration and retained event is verified before a page or an
+/// empty match is returned. A compact, anchor-pinned lifecycle index preserves later resets
+/// and site-wide gaps even when the requested interval excludes them. At most `max_entries`
+/// rows are materialized; that page allowance must fit `limits.max_reports`. Complete history
+/// and payload scanning remain bounded by `max_objects` and the shared aggregate I/O limits.
+/// This is not an indexed O(page) storage read and creates no persistent cache or checkpoint.
+///
+/// Only `family=observer_event` is accepted. Cursors use a distinct, versioned scope and cannot
+/// be exchanged with [`query_report_catalog`], whose complete-index behavior is unchanged.
+#[allow(clippy::result_large_err)]
+pub fn query_observer_catalog_window(
+    root: &Path,
+    request: &ReportCatalogRequest,
+    limits: ReportCatalogLimits,
+    cx: &ReplayCx,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<DeploymentReportCatalogQuery, ReportCatalogError> {
+    window::query(root, request, limits, cx, cancelled)
 }
 
 fn hex(digest: ContentDigest) -> String {

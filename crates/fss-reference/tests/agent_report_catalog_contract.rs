@@ -304,8 +304,9 @@ fn completed_native_source_deletion_revokes_derivatives_without_poisoning_discov
             let native = match row.family {
                 ReportCatalogFamily::PackageDetectionRecord => "package-detection",
                 ReportCatalogFamily::PackageZoneReport => "package-zones",
-                ReportCatalogFamily::ModelInvocationReceipt => {
-                    return Err("fixture unexpectedly contains a scalar model run".into());
+                ReportCatalogFamily::ModelInvocationReceipt
+                | ReportCatalogFamily::ObserverEvent => {
+                    return Err("fixture unexpectedly contains a non-package report".into());
                 }
             };
             let identity: String = row

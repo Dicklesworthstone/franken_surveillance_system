@@ -1,0 +1,77 @@
+{
+  "type": "development_handoff",
+  "format_version": 1,
+  "as_of": "2026-12-14",
+  "mission": "Make long-running observer history usable through bounded CLI/MCP pages, then expose current typed answers without granting inference or persistence authority.",
+  "status": "implemented_source_reviewed_execution_unqualified",
+  "situation_roots": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "base_commit": "d91a4579a1cbed36491ac6819f6a2e724230f7ff",
+    "changed_file_sha256": {
+      "architecture/semantic_plane_registry.json": "e7799e4ce12567003c9a17dfd3b86542cdab7ac9a4d63dd09e82ee25cc398618",
+      "crates/fss-cli/src/bin/fss_mcp/report_catalog.rs": "68afaf82433b1cd8e14e7f0710d8faad88a384769b308a39a25a304ad673aabe",
+      "crates/fss-cli/src/bin/fss_mcp/server.rs": "919e2a4e71856162b1873077f09674f34401972d3bcf99677d4e8c0d40ac2da4",
+      "crates/fss-cli/src/fss_cmd.rs": "d7666d38061483d12c78574e31d9708d4733de74062211f07b30187050eb611f",
+      "crates/fss-cli/src/report_catalog_query_cmd.rs": "7704817de4aaf07720b75c69c98aa2b3a8fc6865ccd15f4abd2b047265fcbf2d",
+      "crates/fss-cli/tests/report_catalog_query_cli_contract.rs": "4372a6d84387c76cd153ddd6b342b58b253838bdd63531a0882c8fba86d7a50a",
+      "crates/fss-cli/tests/report_catalog_query_cli_contract/observer_window.rs": "18987cecf55e613e442897d2bff64cc79cae508f7c8097cdecda7225c902f567",
+      "crates/fss-reference/src/agent_report_catalog.rs": "5daf8cb95faf8d4831ca5c230b9326cd61923e2f99a792e78f160ff42fe15507",
+      "crates/fss-reference/src/agent_report_catalog/read.rs": "8512169d78dd2b5aa2a1b996d5a3f4de375b27d4431ba9e560fd0772cab5318d",
+      "crates/fss-reference/src/agent_report_catalog/observer.rs": "3abb836f196acdcfa74af7618de2399e40d5ac28d40dace593f035d6a763fc93",
+      "crates/fss-reference/src/agent_report_catalog/result.rs": "4ba1816aff3af81d145590e37718b200524830909ba7c9b1fbfad897ece44763",
+      "crates/fss-reference/src/agent_report_catalog/window.rs": "aa9f03650603840b4f838c55ef0483724671e076df41620eddad079c0b852e86",
+      "crates/fss-reference/src/agent_report_catalog/window_result.rs": "03454102dd9a7f9bcc43b3ecbd18d0af56516b03dcbb58185e3c0a6463501b52",
+      "crates/fss-reference/tests/observer_event_catalog_contract.rs": "f35180390e48a86e9bdb95c01860112983024513713cb2c29bec3c0113d3a2b5",
+      "crates/fss-reference/tests/agent_report_catalog_contract.rs": "d8f23349d394f368dd5b5303a5074c9ebf17734e1b8f3d494f61252ff569f2bd",
+      "docs/AGENT_REPORT_CATALOG.md": "8ea14a7edd45f5a19e2a87f32aef86600ed97277a55fd85a949b587563312734",
+      "docs/NATIVE_OBSERVER_RETENTION.md": "79f1e76c56eda9ba1893efd5f4e1bc63b89c83c6cfa43204449c0b8854356b7c",
+      "schemas/agent_report_catalog_query.v1.json": "8d8edf25cf0181758a0f838137313214e69921c8dcc90e74e090a2be69d1aa9b"
+    }
+  },
+  "implemented": [
+    "Explicit observer-only windowed history read verifies all bounded canonical declarations and retained payloads before materializing one page.",
+    "Full lifecycle invalidation remains visible outside time filters; native continuations bind anchor, principal, filter, mode, page size and all work bounds.",
+    "CLI and fixed-launcher MCP share the read path; old complete-index selection and cursor compilation remain unchanged.",
+    "Observer event evidence handles retain the event payload kind rather than being mislabeled as object manifests."
+  ],
+  "verification": {
+    "executed": [
+      "Cached nightly-2026-08-31 rustfmt syntax parsing of changed Rust sources (not pinned compiler qualification).",
+      "Served MCP tools JSON reconstruction, registered/served property parity, Draft202012 schema checks and positive/negative window-mode inputs.",
+      "Independent source review of complete scan, lifecycle handling and cursor isolation."
+    ],
+    "authored_not_executed": [
+      "4,100 retained records with a one-row materialization limit.",
+      "Hidden reset/restart invalidators, deletion/privacy gaps, corrupted excluded records, anchor/principal/filter/page/limit/mode cursor drift.",
+      "Aggregate read exhaustion and cancellation without partial pages.",
+      "Actual CLI/MCP page equality, evidence handle kind, unresolved effect obligations and read-only filesystem contract."
+    ],
+    "rust_compile_and_tests": false
+  },
+  "execution_limits": [
+    "Pinned nightly-2026-12-07 compiler is absent; offline locked dependency resolution stops at uncached aes 0.9.4.",
+    "Runner capacity preflight failed before compilation; no passing CI or native DSR qualification is claimed."
+  ],
+  "obligations": [
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.32",
+      "state": "open",
+      "reason": "Witnessed adjudication, answer/transcript disposition and complete custody/deletion qualification remain incomplete."
+    },
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.33",
+      "state": "open",
+      "reason": "Focused Rust contracts and the complete named RC-T19 restart/deletion/transport matrix still require execution."
+    }
+  ],
+  "limits": [
+    "Every page still performs a complete bounded history/payload scan; this is not an O(page) persistent index.",
+    "Total history, object and aggregate I/O limits remain enforced; exhaustion returns refusal rather than a partial empty result.",
+    "Historical answers remain withheld; metadata readback is cognition and grants no effect authority."
+  ],
+  "next_affordances": [
+    "Wire a bounded owner-authorized live-result read with consumption-time source/session revalidation.",
+    "Execute the authored Rust contracts with the pinned toolchain and complete dependencies.",
+    "Implement retained answer custody and scoped, witnessed adjudication before exposing permanent answer bodies."
+  ]
+}
