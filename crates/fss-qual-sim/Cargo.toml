@@ -1,0 +1,45 @@
+[package]
+name = "fss-qual-sim"
+description = "Qualification simulators (*slo_*.rs), model quality proofs, and multi-surface transcript-equivalence harnesses for Franken Surveillance System (never linked into production binaries)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+asupersync = { version = "=0.7.0", default-features = false }
+fss-cli = { path = "../fss-cli" }
+fss-codec-jpeg-encode = { path = "../fss-codec-jpeg-encode" }
+fss-core = { path = "../fss-core" }
+fss-daemon = { path = "../fss-daemon" }
+fss-fusion = { path = "../fss-fusion" }
+fss-geometry = { path = "../fss-geometry" }
+fss-graph-algorithms = { path = "../fss-graph-algorithms" }
+fss-ledger = { path = "../fss-ledger" }
+fss-model-ir = { path = "../fss-model-ir" }
+fss-object = { path = "../fss-object" }
+fss-pack = { path = "../fss-pack" }
+fss-packet = { path = "../fss-packet" }
+fss-projection-store = { path = "../fss-projection-store" }
+fss-publication = { path = "../fss-publication" }
+fss-reference = { path = "../fss-reference" }
+fss-runtime = { path = "../fss-runtime" }
+fss-search = { path = "../fss-search" }
+fss-tensor = { path = "../fss-tensor" }
+fss-twin = { path = "../fss-twin" }
+fss-vault = { path = "../fss-vault" }
+
+[dev-dependencies]
+fss-codec-h264 = { path = "../fss-codec-h264" }
+fss-codec-h265 = { path = "../fss-codec-h265" }
+fss-codec-mjpeg = { path = "../fss-codec-mjpeg" }
+fss-container = { path = "../fss-container" }
+fss-ipc = { path = "../fss-ipc" }
+fss-provision = { path = "../fss-provision" }
+fss-tutk = { path = "../fss-tutk" }
+fss-tuya = { path = "../fss-tuya" }
+
+[lints]
+workspace = true
