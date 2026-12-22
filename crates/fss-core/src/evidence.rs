@@ -227,6 +227,20 @@ pub struct LedgerAnchor {
 }
 
 impl LedgerAnchor {
+    /// Whether this is a strictly later position on the same ledger without
+    /// rolling back any projection epoch. Gaps between commits are allowed.
+    /// This compares positions only. Callers must independently verify custody.
+    #[must_use]
+    pub fn advances_from(&self, prior: &Self) -> bool {
+        self.site_lineage == prior.site_lineage
+            && self.ledger_epoch == prior.ledger_epoch
+            && self.commit_sequence > prior.commit_sequence
+            && self.adapter_registry_epoch >= prior.adapter_registry_epoch
+            && self.schema_epoch >= prior.schema_epoch
+            && self.policy_epoch >= prior.policy_epoch
+            && self.privacy_epoch >= prior.privacy_epoch
+    }
+
     /// Creates the genesis anchor for an empty state.
     #[must_use]
     pub fn genesis(site_lineage: impl Into<String>) -> Self {

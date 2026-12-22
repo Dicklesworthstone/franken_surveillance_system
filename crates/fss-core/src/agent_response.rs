@@ -13,6 +13,57 @@ use crate::digest::ContentDigest;
 use crate::evidence::LedgerAnchor;
 use crate::{Completeness, KnowledgeState};
 
+/// Snapshot of a session's token account at one journal admission. A view's
+/// construction allowance and measured size are separate per-call quantities.
+/// This read-only value cannot authorize a debit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionTokenLedger {
+    granted: u64,
+    settled: u64,
+    reserved: u64,
+    available: u64,
+}
+
+impl SessionTokenLedger {
+    /// Reject an overdrawn journal even when the sum of holds and debits would overflow.
+    pub fn new(granted: u64, settled: u64, reserved: u64) -> Result<Self, ContractError> {
+        let available = granted
+            .checked_sub(settled)
+            .and_then(|remaining| remaining.checked_sub(reserved))
+            .ok_or(ContractError::BudgetExhausted)?;
+        Ok(Self {
+            granted,
+            settled,
+            reserved,
+            available,
+        })
+    }
+
+    /// Authorized session grant, independent of the number of reconstructed views.
+    #[must_use]
+    pub const fn granted(self) -> u64 {
+        self.granted
+    }
+
+    /// Cumulative journal debits.
+    #[must_use]
+    pub const fn settled(self) -> u64 {
+        self.settled
+    }
+
+    /// Outstanding holds, excluded from spendable credit.
+    #[must_use]
+    pub const fn reserved(self) -> u64 {
+        self.reserved
+    }
+
+    /// Credit still available at this admission.
+    #[must_use]
+    pub const fn available(self) -> u64 {
+        self.available
+    }
+}
+
 /// Registered outcome of a response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResponseOutcome {
@@ -628,5 +679,36 @@ impl CanonicalEncode for AgentResponseEnvelope {
             encoder.text(entry);
         }
         encoder.i128(self.created_at_ns);
+    }
+}
+
+#[cfg(test)]
+mod session_token_ledger_tests {
+    use super::{ContractError, SessionTokenLedger};
+
+    #[test]
+    fn session_token_ledger_conserves_every_admitted_unit() {
+        // Use wider arithmetic for the oracle so even two maximal debits cannot wrap.
+        let amounts = || (0..=16).chain([u64::MAX - 1, u64::MAX]);
+        for grant in amounts() {
+            for spent in amounts() {
+                for held in amounts() {
+                    let account = SessionTokenLedger::new(grant, spent, held);
+                    let committed = u128::from(spent) + u128::from(held);
+                    if committed > u128::from(grant) {
+                        assert_eq!(account, Err(ContractError::BudgetExhausted));
+                    } else {
+                        let ledger = account.expect("covered by the grant");
+                        assert_eq!(ledger.granted(), grant);
+                        assert_eq!(ledger.settled(), spent);
+                        assert_eq!(ledger.reserved(), held);
+                        assert_eq!(
+                            u128::from(ledger.available()) + committed,
+                            u128::from(grant)
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -11,13 +11,13 @@
 
 use fss_core::contract_basis::{
     CANONICAL_SEMANTIC_PROTOCOL, ContractBasisError, ContractBasisRefusal, check_basis_freshness,
-    reference_contract_basis, registered_operation,
+    hydration_contract_basis, probe_contract_basis, reference_contract_basis, registered_operation,
 };
 use fss_core::{
     ActionAffordance, AffordanceClass, AgentOperation, CancelStage, CancellationRecord,
-    ContractBasis, DiagnosisDomain, DoctorReport, ExplainQuestion, ExplainReceipt, FeedbackKind,
-    FeedbackProposal, HandoffId, HandoffPublishParams, ReconciliationBasis, RepairAffordance,
-    RuntimeOutcome, WaitWakeContract,
+    ContractBasis, ControlEnvelope, DiagnosisDomain, DoctorReport, ExplainQuestion, ExplainReceipt,
+    FeedbackKind, FeedbackProposal, HandoffCapsule, HandoffId, HandoffPublishParams,
+    ReconciliationBasis, RepairAffordance, RuntimeOutcome, WaitWakeContract,
 };
 use fss_core::{
     BasisRegistryKind, BudgetVector, CanonicalDecode, CanonicalEncode, CanonicalEncoder,
@@ -108,6 +108,51 @@ fn test_from_str_accepts_names_only() {
     );
     assert!(AgentOperation::from_str("AOP-001").is_err());
     assert!(AgentOperation::from_str("nosuchop").is_err());
+}
+
+#[test]
+fn response_recovery_classes_match_the_machine_registry() -> Result<(), Box<dyn std::error::Error>>
+{
+    let registry =
+        fss_core::json_input::parse(include_str!("../../../architecture/agent_operations.json"))?;
+    let rows = registry
+        .object()
+        .and_then(|obj| obj.get("operations"))
+        .and_then(|value| value.array())
+        .ok_or("missing operations")?;
+    assert_eq!(rows.len(), REGISTERED_OPERATION_COUNT);
+    for (operation, row) in AgentOperation::ALL_OPERATIONS.into_iter().zip(rows) {
+        let fields = row.object().ok_or("invalid row")?;
+        assert_eq!(
+            fields.get("id").and_then(|id| id.text()),
+            Some(operation.id())
+        );
+        let registered = fields
+            .get("retryClasses")
+            .and_then(|value| value.array())
+            .ok_or("missing retry classes")?
+            .iter()
+            .map(|value| value.text().ok_or("invalid retry class"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for basis in [
+            reference_contract_basis(),
+            probe_contract_basis(),
+            hydration_contract_basis(),
+        ] {
+            let actual = operation
+                .response_recovery_classes_for_basis(&basis)
+                .ok_or("unknown profile")?
+                .map(OperationRetryClass::as_str)
+                .collect::<Vec<_>>();
+            if basis == hydration_contract_basis() && operation == AgentOperation::Query {
+                assert!(!actual.contains(&"safe_read_retry"));
+                assert!(actual.contains(&"reconciliation_required"));
+            } else {
+                assert_eq!(actual, registered, "{}", operation.id());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -468,6 +513,32 @@ fn test_resume_clean_when_root_matches_current() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn test_resume_detects_nightly_pin_addition_removal_and_change() {
+    let anchor = LedgerAnchor::genesis("site:fss:test");
+    let mut pinned = reference_contract_basis();
+    pinned.accepted_nightly = Some("nightly-2026-12-07".to_owned());
+    let mut changed = pinned.clone();
+    changed.accepted_nightly = Some("nightly-2026-12-08".to_owned());
+    let unpinned = reference_contract_basis();
+    for (old, new) in [
+        (&unpinned, &pinned),
+        (&pinned, &unpinned),
+        (&pinned, &changed),
+    ] {
+        let assessment = classify_session_resume(old, new, &anchor, &anchor, &[]);
+        assert!(!assessment.is_clean());
+        assert_eq!(
+            assessment.invalidations(),
+            &[ResumeInvalidation::AcceptedNightlyDrift {
+                recorded: old.accepted_nightly.clone(),
+                current: new.accepted_nightly.clone(),
+            }]
+        );
+    }
+    assert!(classify_session_resume(&pinned, &pinned, &anchor, &anchor, &[]).is_clean());
+}
+
+#[test]
 fn test_resume_enumerates_anchor_invalidations() -> Result<(), Box<dyn std::error::Error>> {
     let basis = reference_contract_basis();
     let recorded = LedgerAnchor::genesis("site:fss:test");
@@ -581,6 +652,8 @@ fn test_resume_enumerates_identity_drift() -> Result<(), Box<dyn std::error::Err
     current.semantic_protocol = "fss/2".to_owned();
     current.ontology_generation_id = "ontology:next:v9".to_owned();
     current.producer_release_id = "fss:release:v9".to_owned();
+    current.accepted_nightly = Some("nightly-2026-12-07".to_owned());
+    current.cost_registry_digest = ContentDigest::sha256(b"changed cost registry");
     let anchor = LedgerAnchor::genesis("site:fss:test");
     let assessment =
         classify_session_resume(&reference_contract_basis(), &current, &anchor, &anchor, &[]);
@@ -598,6 +671,13 @@ fn test_resume_enumerates_identity_drift() -> Result<(), Box<dyn std::error::Err
             ResumeInvalidation::ProducerReleaseDrift {
                 recorded: "fss:release:v1".to_owned(),
                 current: "fss:release:v9".to_owned(),
+            },
+            ResumeInvalidation::AcceptedNightlyDrift {
+                recorded: None,
+                current: current.accepted_nightly.clone(),
+            },
+            ResumeInvalidation::RegistryDrift {
+                registry: BasisRegistryKind::Costs,
             },
         ]
     );
@@ -692,6 +772,202 @@ fn orient_test_capsule(
     };
     capsule.validate()?;
     Ok(capsule)
+}
+
+#[test]
+fn conditional_branches_preserve_the_action_by_world_relation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut worlds = orient_test_capsule(1, 1)?.frame.world_envelope;
+    let mut residual = worlds.alternatives[0].clone();
+    residual.world_id = "world:shared-failure".to_owned();
+    worlds.adversarial_residuals.push(residual);
+    let mut alarm = commit_affordance(&commit_plan()?)?;
+    alarm.class = AffordanceClass::Conditional;
+    alarm.branch_predicate = Some("confirm independent observation".to_owned());
+    alarm.supported_worlds = BTreeSet::from(["world:orient:protected".to_owned()]);
+    alarm.unsafe_worlds = BTreeSet::from(["world:shared-failure".to_owned()]);
+    let first = ControlEnvelope::from_affordances(&worlds, std::slice::from_ref(&alarm))?;
+    let mut other = alarm.clone();
+    std::mem::swap(&mut other.supported_worlds, &mut other.unsafe_worlds);
+    let reversed = ControlEnvelope::from_affordances(&worlds, std::slice::from_ref(&other))?;
+    assert_ne!(first.control_digest(), reversed.control_digest());
+    assert_eq!(
+        first.validate_against(&worlds, std::slice::from_ref(&other)),
+        Err(ContractError::DigestMismatch)
+    );
+
+    // Identical predicate text does not imply identical safety in each world.
+    other.affordance_id = "affordance:inspect-sensor".to_owned();
+    let mut actions = [alarm, other];
+    let control = ControlEnvelope::from_affordances(&worlds, &actions)?;
+    assert_eq!(control.branch_conditions.len(), 2);
+    for branch in &control.branch_conditions {
+        assert!(
+            branch
+                .enabled_affordance_ids
+                .is_disjoint(&branch.disabled_affordance_ids)
+        );
+        for action in &actions {
+            assert_eq!(
+                branch
+                    .enabled_affordance_ids
+                    .contains(&action.affordance_id),
+                branch.world_ids == action.supported_worlds
+            );
+            assert_eq!(
+                branch
+                    .disabled_affordance_ids
+                    .contains(&action.affordance_id),
+                branch.world_ids == action.unsafe_worlds
+            );
+        }
+    }
+    actions.reverse();
+    assert_eq!(
+        control,
+        ControlEnvelope::from_affordances(&worlds, &actions)?
+    );
+    worlds
+        .coverage_boundary_handles
+        .insert("fss://coverage/drift".to_owned());
+    assert_eq!(
+        control.validate_against(&worlds, &actions),
+        Err(ContractError::DigestMismatch)
+    );
+    Ok(())
+}
+
+#[test]
+fn conditional_classification_matches_every_three_world_assignment()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut worlds = orient_test_capsule(1, 1)?.frame.world_envelope;
+    for id in ["world:tamper", "world:coverage-gap"] {
+        let mut residual = worlds.alternatives[0].clone();
+        residual.world_id = id.to_owned();
+        worlds.adversarial_residuals.push(residual);
+    }
+    let ids = worlds.world_ids();
+    let mut action = commit_affordance(&commit_plan()?)?;
+    action.class = AffordanceClass::Conditional;
+    action.branch_predicate = Some("verify presence".to_owned());
+    let mut digests = BTreeSet::new();
+    // Each world is either unclassified, supported or unsafe.
+    for mut code in 0..27 {
+        action.supported_worlds.clear();
+        action.unsafe_worlds.clear();
+        for id in &ids {
+            match code % 3 {
+                1 => {
+                    action.supported_worlds.insert(id.clone());
+                }
+                2 => {
+                    action.unsafe_worlds.insert(id.clone());
+                }
+                _ => {}
+            }
+            code /= 3;
+        }
+        let result = ControlEnvelope::from_affordances(&worlds, std::slice::from_ref(&action));
+        if action.supported_worlds.is_empty() {
+            assert_eq!(result, Err(ContractError::EvidenceRequired));
+            continue;
+        }
+        let control = result?;
+        assert!(digests.insert(control.control_digest()));
+        for id in &ids {
+            let mut enabled = false;
+            let mut disabled = false;
+            for row in &control.branch_conditions {
+                if row.world_ids.contains(id) {
+                    enabled |= row.enabled_affordance_ids.contains(&action.affordance_id);
+                    disabled |= row.disabled_affordance_ids.contains(&action.affordance_id);
+                }
+            }
+            assert_eq!(enabled, action.supported_worlds.contains(id));
+            assert_eq!(disabled, action.unsafe_worlds.contains(id));
+        }
+    }
+    assert_eq!(digests.len(), 19);
+    Ok(())
+}
+
+#[test]
+fn classification_refuses_vacuous_robustness_and_overflow_without_losing_branches()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut worlds = orient_test_capsule(1, 1)?.frame.world_envelope;
+    let mut action = commit_affordance(&commit_plan()?)?;
+    let mut residual = worlds.alternatives.remove(0);
+    action.supported_worlds.clear();
+    assert_eq!(
+        action.validate_against(&worlds),
+        Err(ContractError::EvidenceRequired)
+    );
+    residual.protected = false;
+    action.supported_worlds.insert(residual.world_id.clone());
+    worlds.adversarial_residuals.push(residual);
+    assert_eq!(
+        action.validate_against(&worlds),
+        Err(ContractError::EvidenceRequired)
+    );
+    worlds.adversarial_residuals[0].protected = true;
+    action.validate_against(&worlds)?;
+    action.class = AffordanceClass::Conditional;
+    action.branch_predicate = Some("x".repeat(8_193));
+    assert_eq!(
+        action.validate_against(&worlds),
+        Err(ContractError::BudgetExhausted)
+    );
+    action.branch_predicate = Some("x".repeat(8_192));
+    action.validate_against(&worlds)?;
+    action.unsafe_worlds = action.supported_worlds.clone();
+    assert_eq!(
+        action.validate_against(&worlds),
+        Err(ContractError::EvidenceRequired)
+    );
+    action.unsafe_worlds.clear();
+    let mut actions = Vec::new();
+    for index in 0..256 {
+        action.affordance_id = format!("affordance:inspect:{index}");
+        action.branch_predicate = Some(format!("verify sensor {index}"));
+        actions.push(action.clone());
+    }
+    let control = ControlEnvelope::from_affordances(&worlds, &actions)?;
+    assert_eq!(control.branch_conditions.len(), 256);
+    assert_eq!(control.conditional_affordance_ids.len(), 256);
+    action.affordance_id = "affordance:extra".to_owned();
+    actions.push(action);
+    assert_eq!(
+        ControlEnvelope::from_affordances(&worlds, &actions),
+        Err(ContractError::BudgetExhausted)
+    );
+    Ok(())
+}
+
+#[test]
+fn orient_refuses_non_actionable_and_ambiguous_next_steps() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut capsule = orient_test_capsule(1, 1)?;
+    let mut action = commit_affordance(&commit_plan()?)?;
+    action.supported_worlds = capsule.frame.world_envelope.world_ids();
+    let budget = OrientBudget::new(3, 2)?;
+    for class in [AffordanceClass::Blocked, AffordanceClass::Unavailable] {
+        action.class = class;
+        capsule.affordances = vec![action.clone()];
+        capsule.frame.next.clear();
+        capsule.validate()?;
+        capsule.frame.next.push(action.affordance_id.clone());
+        assert!(capsule.decision_fingerprint().is_err());
+        assert!(orient_projection(&capsule, budget).is_err());
+    }
+    action.class = AffordanceClass::Robust;
+    capsule.affordances = vec![action.clone()];
+    capsule.decision_fingerprint()?;
+    capsule.affordances.push(action.clone());
+    assert_eq!(capsule.validate(), Err(ContractError::NonCanonicalOrdering));
+    capsule.affordances.pop();
+    capsule.frame.next.push(action.affordance_id.clone());
+    assert_eq!(capsule.validate(), Err(ContractError::NonCanonicalOrdering));
+    Ok(())
 }
 
 #[test]
@@ -910,6 +1186,26 @@ fn test_query_read_admission_compiles_bounded_receipt() -> Result<(), Box<dyn st
     assert_eq!(receipt.receipt_digest(), again.receipt_digest());
     let other = admit_query_read(&basis, &anchor, "query", 26, test_query_cost(250)?)?;
     assert_ne!(receipt.receipt_digest(), other.receipt_digest());
+    Ok(())
+}
+
+#[test]
+fn durable_hydration_cannot_use_read_only_query_admission() -> Result<(), Box<dyn std::error::Error>>
+{
+    let anchor = LedgerAnchor::genesis("site:fss:query");
+    let cost = test_query_cost(250)?;
+    admit_query_read(&probe_contract_basis(), &anchor, "query", 25, cost)?;
+    let hydration = hydration_contract_basis();
+    assert_eq!(
+        registered_operation(&hydration, "query")?,
+        AgentOperation::Query
+    );
+    assert_eq!(
+        admit_query_read(&hydration, &anchor, "query", 25, cost),
+        Err(ContractBasisError::Contract(
+            ContractError::OperationEffectModeMismatch
+        ))
+    );
     Ok(())
 }
 
@@ -1318,42 +1614,133 @@ fn test_explain_receipt_is_bounded_and_deterministic() -> Result<(), Box<dyn std
     Ok(())
 }
 
-#[test]
-fn test_handoff_admission_publishes_root_last() -> Result<(), Box<dyn std::error::Error>> {
-    let basis = reference_contract_basis();
-    let anchor = LedgerAnchor::genesis("site:fss:handoff");
+fn handoff_params() -> Result<HandoffPublishParams, ContractError> {
     let situation_root = ContentDigest::sha256(b"situation-capsule-root");
-    let params = HandoffPublishParams {
+    Ok(HandoffPublishParams {
         handoff_id: HandoffId::parse("handoff:gate")?,
         mission_id: MissionId::parse("mission:handoff")?,
         source_session_id: SessionId::parse("session:handoff")?,
         source_principal_id: PrincipalId::parse("principal:handoff")?,
-        anchor: anchor.clone(),
+        anchor: LedgerAnchor::genesis("site:fss:handoff"),
         situation_capsule_root: situation_root,
         child_roots: vec![ContentDigest::sha256(b"child-plan"), situation_root],
-        contract_basis: basis.clone(),
+        contract_basis: reference_contract_basis(),
         created_at: TimestampNs(1_000),
         expires_at: TimestampNs(9_000),
-    };
+    })
+}
+
+#[test]
+fn test_handoff_admission_publishes_root_last() -> Result<(), Box<dyn std::error::Error>> {
+    let basis = reference_contract_basis();
+    let params = handoff_params()?;
+    let situation_root = params.situation_capsule_root;
     let capsule = admit_handoff(&basis, params)?;
     // Root-last closure holds: the situation root is a child and the root
     // digest verifies.
     capsule.verify()?;
     assert!(capsule.child_roots.contains(&situation_root));
     // A zero-lifetime capsule is not portable: refused by the admission.
-    let zero = HandoffPublishParams {
-        handoff_id: HandoffId::parse("handoff:zero")?,
-        mission_id: MissionId::parse("mission:handoff")?,
-        source_session_id: SessionId::parse("session:handoff")?,
-        source_principal_id: PrincipalId::parse("principal:handoff")?,
-        anchor,
-        situation_capsule_root: situation_root,
-        child_roots: vec![situation_root],
-        contract_basis: reference_contract_basis(),
-        created_at: TimestampNs(5_000),
-        expires_at: TimestampNs(5_000),
-    };
-    assert!(admit_handoff(&reference_contract_basis(), zero).is_err());
+    let mut zero = handoff_params()?;
+    zero.expires_at = zero.created_at;
+    assert!(admit_handoff(&basis, zero.clone()).is_err());
+    assert_eq!(
+        HandoffCapsule::publish(zero),
+        Err(ContractError::InvertedTimeInterval)
+    );
+    let mut negative = handoff_params()?;
+    negative.created_at = TimestampNs(-1);
+    assert_eq!(
+        HandoffCapsule::publish(negative),
+        Err(ContractError::InvertedTimeInterval)
+    );
+    Ok(())
+}
+
+#[test]
+fn handoff_requires_the_exact_negotiated_basis() -> Result<(), Box<dyn std::error::Error>> {
+    let basis = reference_contract_basis();
+    let mut other_release = basis.clone();
+    other_release.producer_release_id = "release:other".to_owned();
+    for other in [
+        probe_contract_basis(),
+        hydration_contract_basis(),
+        other_release,
+    ] {
+        let mut params = handoff_params()?;
+        params.contract_basis = other;
+        assert_eq!(
+            admit_handoff(&basis, params),
+            Err(ContractBasisError::Contract(
+                ContractError::GenerationConflict
+            ))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn handoff_refuses_quarantined_roots_and_unencodable_bases()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut params = handoff_params()?;
+    let mut capsule = HandoffCapsule::publish(params.clone())?;
+    let mut expired = capsule.clone();
+    expired.expires_at = expired.created_at;
+    assert_eq!(expired.verify(), Err(ContractError::InvertedTimeInterval));
+    let mut quarantined = params.clone();
+    quarantined.anchor.state_root = quarantined.anchor.state_root.with_laboratory(true);
+    assert_eq!(
+        HandoffCapsule::publish(quarantined),
+        Err(ContractError::InvalidDigest)
+    );
+    let child = ContentDigest::sha256(b"child-plan");
+    let laboratory = child.with_laboratory(true);
+    params.child_roots = vec![laboratory];
+    assert_eq!(
+        HandoffCapsule::publish(params),
+        Err(ContractError::InvalidDigest)
+    );
+    assert!(capsule.child_roots.remove(&child));
+    capsule.child_roots.insert(laboratory);
+    assert_eq!(capsule.verify(), Err(ContractError::InvalidDigest));
+
+    let mut params = handoff_params()?;
+    let basis = &mut params.contract_basis;
+    basis.schema_catalog_digest = basis.schema_catalog_digest.with_laboratory(true);
+    assert_eq!(
+        HandoffCapsule::publish(params),
+        Err(ContractError::InvalidDigest)
+    );
+    Ok(())
+}
+
+#[test]
+fn handoff_child_bound_includes_the_implicit_situation_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut params = handoff_params()?;
+    params.child_roots = (0u32..4095)
+        .map(|i| ContentDigest::sha256(&i.to_be_bytes()))
+        .collect();
+    let mut full = HandoffCapsule::publish(params.clone())?;
+    full.verify()?;
+    assert_eq!(full.child_roots.len(), 4096);
+    let mut explicit = params.clone();
+    explicit.child_roots.push(explicit.situation_capsule_root);
+    assert_eq!(HandoffCapsule::publish(explicit)?, full);
+    let mut duplicates = handoff_params()?;
+    duplicates.child_roots = vec![duplicates.situation_capsule_root; 4097];
+    assert_eq!(
+        HandoffCapsule::publish(duplicates),
+        Err(ContractError::CountBoundExceeded)
+    );
+    let extra = ContentDigest::sha256(b"one too many");
+    params.child_roots.push(extra);
+    assert!(matches!(
+        HandoffCapsule::publish(params),
+        Err(ContractError::CountBoundExceeded)
+    ));
+    full.child_roots.insert(extra);
+    assert_eq!(full.verify(), Err(ContractError::CountBoundExceeded));
     Ok(())
 }
 

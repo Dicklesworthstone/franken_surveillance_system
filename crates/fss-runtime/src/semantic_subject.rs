@@ -3084,7 +3084,12 @@ impl SemanticSubjectFabric {
         let queue = match service_class {
             ServiceClass::EphemeralLatest => &mut self.q_ephemeral,
             ServiceClass::VerifiedObjectGraph => &mut self.q_object_graph,
-            _ => unreachable!(),
+            _ => {
+                return Err(SubjectError::PlaneServiceClassMismatch {
+                    plane: FabricPlane::Packet,
+                    service_class,
+                });
+            }
         };
         let mut batch = Vec::with_capacity(limit.min(queue.len()));
         while batch.len() < limit {

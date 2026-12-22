@@ -70,6 +70,11 @@ impl NotificationReviewObservation {
 }
 
 impl CanonicalEncode for NotificationReviewObservation {
+    fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        self.validate()?;
+        encode_validated(self)
+    }
+
     fn encode_canonical(&self, e: &mut CanonicalEncoder) {
         e.text(self.event_id.as_str());
         e.u64(self.event_revision);
@@ -136,8 +141,10 @@ impl NotificationReviewEntry {
             }
         } else if self.latest.commit_sequence <= self.first.commit_sequence
             || self.observed_revisions < 2
-            || u128::from(self.observed_revisions)
-                > u128::from(self.latest.event_revision) - u128::from(self.first.event_revision) + 1
+            || u64::from(self.observed_revisions - 1)
+                > self.latest.event_revision - self.first.event_revision
+            || u64::from(self.observed_revisions - 1)
+                > self.latest.commit_sequence - self.first.commit_sequence
         {
             return Err(ContractError::InvalidIdentifier);
         }
@@ -146,6 +153,11 @@ impl NotificationReviewEntry {
 }
 
 impl CanonicalEncode for NotificationReviewEntry {
+    fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        self.validate()?;
+        encode_validated(self)
+    }
+
     fn encode_canonical(&self, e: &mut CanonicalEncoder) {
         e.digest(self.candidate_id);
         self.first.encode_canonical(e);
@@ -258,6 +270,11 @@ impl NotificationOutboxPage {
 }
 
 impl CanonicalEncode for NotificationOutboxPage {
+    fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        self.validate()?;
+        encode_validated(self)
+    }
+
     fn encode_canonical(&self, e: &mut CanonicalEncoder) {
         e.text(&self.deployment_id);
         e.digest(self.contract_basis_digest);
@@ -337,6 +354,182 @@ impl CanonicalDecode for NotificationOutboxPage {
     }
 }
 
+/// The status-authorized subset of one historical standing decision.
+/// No rule identity, approval, target, configuration or delivery outcome crosses IPC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationAdmission {
+    /// Legacy, scan-only or otherwise unobserved admission.
+    Unknown,
+    /// Original lookup could not open a snapshot.
+    SnapshotUnavailable,
+    /// The event was absent in the original snapshot.
+    MissingEvent,
+    /// A newer revision was already present at evaluation.
+    Superseded(u64),
+    /// Counts indexed by the append-only disposition tags in the outbox record.
+    /// Slot zero counts enqueues. Slots 1 through 15 count the respective holds.
+    Evaluated([u8; 16]),
+}
+
+impl NotificationAdmission {
+    /// Check facts that survive the projection from rule rows to counts.
+    /// The disposition indices are the stable standing admission record tags.
+    pub fn validate_for(&self, state: EventState, revision: u64) -> Result<(), ContractError> {
+        if revision == 0 {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        match self {
+            Self::Superseded(newer) if *newer <= revision => Err(ContractError::InvalidIdentifier),
+            Self::Evaluated(counts) => {
+                let total = counts.iter().copied().map(u16::from).sum::<u16>();
+                let terminal = matches!(
+                    state,
+                    EventState::Resolved
+                        | EventState::Rejected
+                        | EventState::Indeterminate
+                        | EventState::AlertDelivered
+                );
+                // Evidence is checked once before evaluating any rule. If it
+                // fails, every rule reports invalid evidence (4). Otherwise
+                // only disabled, revoked and approval mismatch (1..3) precede
+                // the event-state check (6). Later predicates cannot run on a
+                // terminal event, and no other state can report that hold.
+                let invalid_evidence = u16::from(counts[4]);
+                let before_state = counts[1..=4].iter().copied().map(u16::from).sum::<u16>();
+                let terminal_holds = u16::from(counts[6]);
+                // The unresolved set cannot change during evaluation. Once
+                // full (15), every matching rule stops before deduplication
+                // (10), queue and runtime checks (11..14), or enqueue (0).
+                let past_capacity = counts[0] != 0 || counts[10..=14].iter().any(|n| *n != 0);
+                if !(1..=32).contains(&total)
+                    || (invalid_evidence != 0 && invalid_evidence != total)
+                    || (terminal && before_state + terminal_holds != total)
+                    || (!terminal && terminal_holds != 0)
+                    || (counts[15] != 0 && past_capacity)
+                {
+                    return Err(ContractError::InvalidIdentifier);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Counts must belong to the latest retained revision of this exact candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotificationAdmissionRow {
+    /// Deployment-scoped immutable review identity.
+    pub candidate_id: ContentDigest,
+    /// Exact latest event revision.
+    pub event_revision: u64,
+    /// Full observed event digest.
+    pub event_digest: ContentDigest,
+    /// Historical admission only, never authority to dispatch.
+    pub decision: NotificationAdmission,
+}
+
+/// Additive response to an explicit standing-counts query. Both parts come from
+/// one snapshot, with exactly one summary for every row, including unknowns.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotificationAdmissionPage {
+    /// The unchanged v1 inventory and head pin.
+    pub inventory: NotificationOutboxPage,
+    /// Latest decisions in the same strict event order.
+    pub admissions: Vec<NotificationAdmissionRow>,
+}
+
+impl NotificationAdmissionPage {
+    /// Enforce one-to-one binding and a nonempty evaluation of at most 32 rules.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        self.inventory.validate()?;
+        if self.admissions.len() != self.inventory.entries.len() {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        for (row, entry) in self.admissions.iter().zip(&self.inventory.entries) {
+            if row.candidate_id != entry.candidate_id
+                || row.event_revision != entry.latest.event_revision
+                || row.event_digest != entry.latest.event_digest
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            row.decision
+                .validate_for(entry.latest.state, row.event_revision)?;
+        }
+        Ok(())
+    }
+}
+
+impl CanonicalEncode for NotificationAdmissionPage {
+    fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        self.validate()?;
+        encode_validated(self)
+    }
+
+    fn encode_canonical(&self, e: &mut CanonicalEncoder) {
+        self.inventory.encode_canonical(e);
+        e.u32(self.admissions.len() as u32);
+        for row in &self.admissions {
+            e.digest(row.candidate_id);
+            e.u64(row.event_revision);
+            e.digest(row.event_digest);
+            match row.decision {
+                NotificationAdmission::Unknown => e.tag(0),
+                NotificationAdmission::SnapshotUnavailable => e.tag(1),
+                NotificationAdmission::MissingEvent => e.tag(2),
+                NotificationAdmission::Superseded(newer) => {
+                    e.tag(3);
+                    e.u64(newer);
+                }
+                NotificationAdmission::Evaluated(counts) => {
+                    e.tag(4);
+                    for count in counts {
+                        e.tag(count);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl CanonicalDecode for NotificationAdmissionPage {
+    fn decode_canonical(d: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let inventory = NotificationOutboxPage::decode_canonical(d)?;
+        let len = d.u32()? as usize;
+        if len != inventory.entries.len() {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        let mut admissions = Vec::with_capacity(len);
+        for _ in 0..len {
+            admissions.push(NotificationAdmissionRow {
+                candidate_id: d.digest()?,
+                event_revision: d.u64()?,
+                event_digest: d.digest()?,
+                decision: match d.tag()? {
+                    0 => NotificationAdmission::Unknown,
+                    1 => NotificationAdmission::SnapshotUnavailable,
+                    2 => NotificationAdmission::MissingEvent,
+                    3 => NotificationAdmission::Superseded(d.u64()?),
+                    4 => {
+                        let mut counts = [0; 16];
+                        for count in &mut counts {
+                            *count = d.tag()?;
+                        }
+                        NotificationAdmission::Evaluated(counts)
+                    }
+                    _ => return Err(ContractError::InvalidIdentifier),
+                },
+            });
+        }
+        let value = Self {
+            inventory,
+            admissions,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+}
+
 /// Checks bounded paging and cursor pinning before any local discovery or connection.
 /// This validates request shape only and grants no inventory, evidence, or effect authority.
 pub fn validate_query(
@@ -383,6 +576,14 @@ fn validate_pin(pin: EffectJournalPin) -> Result<(), ContractError> {
         return Err(ContractError::InvalidIdentifier);
     }
     validate_digest(pin.root)
+}
+
+// Validate before encoding. Laboratory provenance is process-local and
+// cannot be recovered by validating the bytes after a round trip.
+fn encode_validated(value: &impl CanonicalEncode) -> Result<Vec<u8>, ContractError> {
+    let mut encoder = CanonicalEncoder::new();
+    value.encode_canonical(&mut encoder);
+    encoder.finish_checked()
 }
 
 fn validate_digest(digest: ContentDigest) -> Result<(), ContractError> {

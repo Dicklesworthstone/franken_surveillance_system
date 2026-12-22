@@ -1635,7 +1635,9 @@ impl BoundedMetricRegistry {
         let map = self.validate_and_resolve_series(name, MetricKind::Counter, &labels)?;
         let entry = map.entry(labels).or_insert(MetricValue::Counter(0));
         let MetricValue::Counter(ref mut cur) = *entry else {
-            unreachable!("validated Counter metric kind");
+            return Err(TelemetryError::InvalidPolicy(
+                "metric series value kind mismatch for Counter".to_owned(),
+            ));
         };
         *cur = cur.saturating_add(delta);
         Ok(*cur)
@@ -1707,7 +1709,9 @@ impl BoundedMetricRegistry {
             ref mut buckets,
         } = *entry
         else {
-            unreachable!("validated Histogram metric kind");
+            return Err(TelemetryError::InvalidPolicy(
+                "metric series value kind mismatch for Histogram".to_owned(),
+            ));
         };
         *count = count.saturating_add(1);
         *sum = sum.saturating_add(value);

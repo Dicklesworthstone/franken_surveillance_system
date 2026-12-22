@@ -178,6 +178,14 @@ stable_id!(
 stable_id!(BatchId, "A stable identifier for one evidence delta batch.");
 stable_id!(EventId, "A stable identifier for one event lineage.");
 stable_id!(OperationId, "A stable identifier for one effect operation.");
+
+impl OperationId {
+    /// Returns a validated static fallback control-plane operation identifier (`op:ctrl:0`).
+    #[must_use]
+    pub fn fallback_control() -> Self {
+        Self("op:ctrl:0".to_owned())
+    }
+}
 stable_id!(
     IdempotencyKey,
     "A stable idempotency identity for replay-safe effects."

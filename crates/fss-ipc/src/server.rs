@@ -177,6 +177,23 @@ pub trait DaemonIpcHandler: Send + Sync + 'static {
         )
     }
 
+    /// Return historical counts only on explicit request. A v1-only handler
+    /// cannot silently downgrade this to a page without the counts.
+    fn query_notification_admissions(
+        &self,
+        ctx: &RequestContext,
+        _max_entries: u32,
+        _after_event_id: Option<&fss_core::EventId>,
+        _expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
+    ) -> IpcResponse {
+        crate::server_conn::make_refused(
+            ctx.request_id,
+            crate::ERR_IPC_CAPABILITY_DENIED_001,
+            "notification admission review is unavailable",
+            false,
+        )
+    }
+
     /// Returns live semantic observer telemetry and optional bounded egress audit rows;
     /// unsupported handlers fail closed.
     fn query_observer_status(
@@ -500,57 +517,96 @@ fn run_accept_loop(
     spawner: ScopedWorkerSpawner,
     cancel: WorkerCancelToken,
 ) {
-    while !shared.shutdown.load(Ordering::Acquire) && !cancel.is_cancelled() {
-        match listener.accept() {
-            Ok((stream, _addr)) => {
-                if shared.shutdown.load(Ordering::Acquire) || cancel.is_cancelled() {
-                    drop(stream);
-                    break;
+    let Ok(runtime) = asupersync::runtime::RuntimeBuilder::current_thread().build() else {
+        return;
+    };
+    runtime.block_on(async move {
+        let Some(cx) = asupersync::Cx::current() else {
+            return;
+        };
+        let async_listener = asupersync::net::unix::UnixListener::from_std(listener).ok();
+        let Some(async_listener) = async_listener else {
+            return;
+        };
+        while !shared.shutdown.load(Ordering::Acquire)
+            && !cancel.is_cancelled()
+            && !cx.is_cancel_requested()
+        {
+            let accepted = {
+                let mut accept_fut = std::pin::pin!(async_listener.accept());
+                let mut tick_fut = std::pin::pin!(
+                    fss_runtime::asupersync_ops::CxTimerBoundary::sleep(&cx, ACCEPT_POLL_INTERVAL)
+                );
+                std::future::poll_fn(|task_cx| {
+                    if let std::task::Poll::Ready(res) =
+                        std::future::Future::poll(accept_fut.as_mut(), task_cx)
+                    {
+                        return std::task::Poll::Ready(Some(res));
+                    }
+                    if std::future::Future::poll(tick_fut.as_mut(), task_cx).is_ready() {
+                        return std::task::Poll::Ready(None);
+                    }
+                    std::task::Poll::Pending
+                })
+                .await
+            };
+            let Some(result) = accepted else {
+                continue;
+            };
+            match result {
+                Ok((async_stream, _addr)) => {
+                    if shared.shutdown.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        drop(async_stream);
+                        break;
+                    }
+                    let Ok(stream) = async_stream.as_std().try_clone() else {
+                        continue;
+                    };
+                    drop(async_stream);
+                    let _ = stream.set_nonblocking(false);
+                    if verify_peer_uid(&stream, &shared.socket_path, shared.owner_uid).is_err() {
+                        reject_peer_uid(stream);
+                        continue;
+                    }
+                    if !try_acquire_connection_slot(&shared) {
+                        reject_connection_limit(stream, shared.config.max_connections);
+                        continue;
+                    }
+                    let conn_id = shared.next_connection_id.fetch_add(1, Ordering::Relaxed);
+                    let worker_shared = Arc::clone(&shared);
+                    if spawner
+                        .spawn_worker(move |_worker_cancel| {
+                            let _slot_guard = ConnectionSlotGuard {
+                                shared: Arc::clone(&worker_shared),
+                            };
+                            handle_connection(conn_id, stream, &worker_shared);
+                        })
+                        .is_err()
+                    {
+                        shared.active_connections.fetch_sub(1, Ordering::AcqRel);
+                    }
                 }
-                if verify_peer_uid(&stream, &shared.socket_path, shared.owner_uid).is_err() {
-                    reject_peer_uid(stream);
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
                     continue;
                 }
-                if !try_acquire_connection_slot(&shared) {
-                    reject_connection_limit(stream, shared.config.max_connections);
-                    continue;
-                }
-                let conn_id = shared.next_connection_id.fetch_add(1, Ordering::Relaxed);
-                let worker_shared = Arc::clone(&shared);
-                if spawner
-                    .spawn_worker(move |_worker_cancel| {
-                        let _slot_guard = ConnectionSlotGuard {
-                            shared: Arc::clone(&worker_shared),
-                        };
-                        handle_connection(conn_id, stream, &worker_shared);
-                    })
-                    .is_err()
-                {
-                    shared.active_connections.fetch_sub(1, Ordering::AcqRel);
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                if cancel
-                    .sleep_cooperative(ACCEPT_POLL_INTERVAL, ACCEPT_POLL_INTERVAL)
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                if shared.shutdown.load(Ordering::Acquire) || cancel.is_cancelled() {
-                    break;
-                }
-                if cancel
-                    .sleep_cooperative(ACCEPT_POLL_INTERVAL, ACCEPT_POLL_INTERVAL)
-                    .is_err()
-                {
-                    break;
+                Err(_) => {
+                    if shared.shutdown.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        break;
+                    }
+                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(
+                        &cx,
+                        ACCEPT_POLL_INTERVAL,
+                    )
+                    .await;
                 }
             }
         }
-    }
+    });
 }
 
 struct SocketUnlinkGuard<'a> {

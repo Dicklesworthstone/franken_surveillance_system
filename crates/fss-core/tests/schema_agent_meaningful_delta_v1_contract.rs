@@ -203,6 +203,10 @@ fn protected_delta(
         MeaningfulDeltaClass::CoverageLoss => {
             d.coverage_changes = vec!["sensor:cam-front coverage lost for 12s".to_owned()];
         }
+        MeaningfulDeltaClass::CoverageRecovery => {
+            d.coverage_changes = vec!["sensor:cam-front coverage restored".to_owned()];
+            d.priority = DeltaPriority::High;
+        }
         MeaningfulDeltaClass::PlanInvalidation => {
             d.invalidated_assumptions = vec!["plan:p1 anchor superseded".to_owned()];
         }
@@ -348,11 +352,114 @@ fn agent_meaningful_delta_v1_roundtrips_wire_json_all_state_bases_silence_and_v2
 }
 
 #[test]
+fn fss_208_merge_requires_the_exact_intermediate_frame() -> TestResult {
+    let prior = material_delta(1, 2)?;
+    let mut next = material_delta(2, 3)?;
+    next.basis_frame_id = "frame:another-view".to_owned();
+    assert_eq!(prior.result_anchor, next.basis_anchor);
+    assert!(matches!(
+        next.verify_stream_step_compatibility(&prior),
+        Err(MeaningfulDeltaCodecError::CompatibilityViolation(_))
+    ));
+    assert!(!prior.can_coalesce_with(&next)?);
+    assert_eq!(
+        prior.coalesce(
+            &next,
+            "delta:gap",
+            "cont:gap",
+            ContentDigest::sha256(b"gap")
+        ),
+        Err(ContractError::EvidenceRequired)
+    );
+    Ok(())
+}
+
+#[test]
+fn fss_208_transition_evidence_cannot_be_relabelled_as_ordinary_churn() -> TestResult {
+    use MeaningfulDeltaClass as Class;
+    for class in [
+        Class::Obligation,
+        Class::EffectUncertainty,
+        Class::PlanInvalidation,
+        Class::CoverageLoss,
+        Class::CoverageRecovery,
+        Class::Contradiction,
+    ] {
+        let mut delta = protected_delta(class, 1, 2)?;
+        let json = delta.to_canonical_json(DEV_GEN, STREAM_GEN, MISSION_ID, &[])?;
+        let altered = json.replacen(
+            &format!("\"classes\":[\"{}\"]", class.as_str()),
+            "\"classes\":[\"material_state\"]",
+            1,
+        );
+        assert_ne!(json, altered);
+        assert!(MeaningfulDelta::from_json(&altered).is_err(), "{class:?}");
+        delta.classes = BTreeSet::from([Class::MaterialState]);
+        delta.priority = DeltaPriority::Normal;
+        assert_eq!(
+            delta.validate(),
+            Err(ContractError::EvidenceRequired),
+            "{class:?}"
+        );
+        assert!(delta.to_canonical_bytes().is_err());
+        assert!(delta.can_coalesce_with(&material_delta(2, 3)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_208_epoch_changes_cannot_be_silence_or_material_only() -> TestResult {
+    for index in 0..4 {
+        for mut delta in [silence_delta(1, 2)?, material_delta(1, 2)?] {
+            let anchor = &mut delta.result_anchor;
+            match index {
+                0 => anchor.adapter_registry_epoch += 1,
+                1 => anchor.schema_epoch += 1,
+                2 => anchor.policy_epoch += 1,
+                _ => anchor.privacy_epoch += 1,
+            }
+            assert_eq!(delta.validate(), Err(ContractError::EvidenceRequired));
+            delta.silence_certificate = None;
+            delta.classes = BTreeSet::from([MeaningfulDeltaClass::PolicyOrAuthority]);
+            delta.priority = DeltaPriority::Constitutional;
+            delta.validate()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_208_recovery_and_urgent_updates_survive_both_merge_orders() -> TestResult {
+    let prior = material_delta(1, 2)?;
+    let next = material_delta(3, 4)?;
+    let recovery = protected_delta(MeaningfulDeltaClass::CoverageRecovery, 2, 3)?;
+    let wire = recovery.to_canonical_bytes()?;
+    let mut urgent = material_delta(2, 3)?;
+    urgent.priority = DeltaPriority::Critical;
+    for item in [MeaningfulDelta::from_canonical_bytes(&wire)?, urgent] {
+        item.verify_stream_step_compatibility(&prior)?;
+        next.verify_stream_step_compatibility(&item)?;
+        assert!(item.is_non_coalescible());
+        assert!(!prior.can_coalesce_with(&item)?);
+        assert!(!item.can_coalesce_with(&next)?);
+        let mut merged = item.clone();
+        merged.coalesced_count = 1;
+        assert_eq!(merged.validate(), Err(ContractError::EvidenceRequired));
+        let mut omitted = item;
+        omitted.omitted_count = 1;
+        omitted.omission_reasons.push("pressure".to_owned());
+        assert_eq!(omitted.validate(), Err(ContractError::EvidenceRequired));
+    }
+    Ok(())
+}
+
+#[test]
 fn agent_meaningful_delta_v1_enforces_non_coalescing_and_stream_compatibility_rules() -> TestResult
 {
     let non_coalescible = [
         MeaningfulDeltaClass::Contradiction,
         MeaningfulDeltaClass::CoverageLoss,
+        MeaningfulDeltaClass::CoverageRecovery,
         MeaningfulDeltaClass::PlanInvalidation,
         MeaningfulDeltaClass::Obligation,
         MeaningfulDeltaClass::EffectUncertainty,

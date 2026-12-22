@@ -51,6 +51,81 @@ fn sample_session(
 }
 
 #[test]
+fn workspace_witness_refresh_rejects_epoch_rollback_and_same_sequence_forks() -> TestResult {
+    let mut prior = sample_session(None)?;
+    prior.current_anchor.privacy_epoch = 2;
+    let mut next = prior.clone();
+    next.symbol_table_generation += 1;
+    next.current_anchor.commit_sequence += 1;
+    next.verify_refresh_preserves_identity(&prior)?;
+    next.current_anchor.privacy_epoch -= 1;
+    assert!(matches!(
+        next.verify_refresh_preserves_identity(&prior),
+        Err(AgentContractCodecError::CompatibilityViolation(_))
+    ));
+    next.current_anchor = prior.current_anchor.clone();
+    next.current_anchor.state_root = ContentDigest::sha256(b"fork");
+    assert!(matches!(
+        next.verify_refresh_preserves_identity(&prior),
+        Err(AgentContractCodecError::CompatibilityViolation(_))
+    ));
+    emit_caplog(
+        "session_anchor_continuity",
+        "rollback_and_fork_refused",
+        "rollback_and_fork_refused",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_witness_refresh_can_narrow_but_cannot_mint_grants() -> TestResult {
+    let prior = sample_session(None)?;
+    let mut narrowed = prior.clone();
+    narrowed.symbol_table_generation += 1;
+    narrowed.capabilities.remove("capability:hydrate:H0");
+    narrowed.privacy_scope.remove("privacy:property-only");
+    narrowed.verify_refresh_preserves_identity(&prior)?;
+    for field in [
+        "capability",
+        "privacy",
+        "tokens",
+        "expiry",
+        "view",
+        "generation",
+    ] {
+        let mut changed = narrowed.clone();
+        match field {
+            "capability" => {
+                changed.capabilities.insert("capability:other".to_owned());
+            }
+            "privacy" => {
+                changed.privacy_scope.insert("privacy:other".to_owned());
+            }
+            "tokens" => changed.token_budget += 1,
+            "expiry" => changed.expires_at_ns += 1,
+            "view" => changed.view = fss_core::AgentView::Pulse,
+            _ => changed.symbol_table_generation = prior.symbol_table_generation,
+        }
+        changed.validate()?;
+        assert!(
+            matches!(
+                changed.verify_refresh_preserves_identity(&prior),
+                Err(AgentContractCodecError::CompatibilityViolation(_))
+            ),
+            "{field}"
+        );
+    }
+    emit_caplog(
+        "session_refresh_grants",
+        "narrowing_only",
+        "narrowing_only",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
 fn agent_session_v1_roundtrips_binary_json_optional_fields_and_refresh_continuity() -> TestResult {
     let basis = sample_basis();
     let pinned = sample_session(Some(ContentDigest::sha256(b"situation-pin-15")))?;

@@ -43,6 +43,13 @@ impl CanonicalEncoder {
         self.error.as_ref()
     }
 
+    /// Records a fail-closed encoding error without allocating oversized sentinel buffers.
+    pub fn record_error(&mut self, error: ContractError) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+
     /// Appends a one-byte field discriminator.
     pub fn tag(&mut self, value: u8) {
         if self.error.is_some() {

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Agent-facing situation, possible-world, affordance, and handoff contracts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -148,9 +149,7 @@ impl ContractBasis {
             self.error_registry_digest,
             self.cost_registry_digest,
         ] {
-            if !crate::contract_basis::is_valid_registry_digest(digest) {
-                return Err(ContractError::InvalidDigest);
-            }
+            crate::contract_basis::validate_registry_digest(digest)?;
         }
         Ok(())
     }
@@ -1585,11 +1584,22 @@ impl ActionAffordance {
 
     /// Validates the classification against a world envelope.
     pub fn validate_against(&self, envelope: &WorldEnvelope) -> Result<(), ContractError> {
-        let retained = envelope.world_ids();
+        envelope.validate()?;
+        self.validate_retained(&envelope.world_ids())
+    }
+
+    /// For callers that have already validated the envelope and indexed its worlds once.
+    pub(crate) fn validate_retained(
+        &self,
+        retained: &BTreeSet<String>,
+    ) -> Result<(), ContractError> {
+        if self.affordance_id.trim().is_empty() {
+            return Err(ContractError::NonCanonicalOrdering);
+        }
         if self.supported_worlds.iter().any(|w| w.trim().is_empty())
             || self.unsafe_worlds.iter().any(|w| w.trim().is_empty())
-            || !self.supported_worlds.is_subset(&retained)
-            || !self.unsafe_worlds.is_subset(&retained)
+            || !self.supported_worlds.is_subset(retained)
+            || !self.unsafe_worlds.is_subset(retained)
         {
             return Err(ContractError::EvidenceRequired);
         }
@@ -1597,18 +1607,21 @@ impl ActionAffordance {
             return Err(ContractError::EvidenceRequired);
         }
         if self.class == AffordanceClass::Robust
-            && (!self.unsafe_worlds.is_empty() || self.supported_worlds != retained)
+            && (retained.is_empty()
+                || !self.unsafe_worlds.is_empty()
+                || &self.supported_worlds != retained)
         {
             return Err(ContractError::EvidenceRequired);
         }
-        if self.class == AffordanceClass::Conditional
-            && (self.supported_worlds.is_empty()
-                || self
-                    .branch_predicate
-                    .as_deref()
-                    .is_none_or(|predicate| predicate.trim().is_empty()))
-        {
-            return Err(ContractError::EvidenceRequired);
+        if self.class == AffordanceClass::Conditional {
+            let predicate = self
+                .branch_predicate
+                .as_deref()
+                .ok_or(ContractError::EvidenceRequired)?;
+            crate::BranchCondition::validate_scope(predicate, &self.supported_worlds)?;
+            if !self.unsafe_worlds.is_empty() {
+                crate::BranchCondition::validate_scope(predicate, &self.unsafe_worlds)?;
+            }
         }
         Ok(())
     }
@@ -1830,21 +1843,32 @@ impl SituationCapsule {
         // a capsule is never a way around the per-cell refusal. The frame check also refuses an
         // envelope anchor or objective that diverges from the frame, before any cell check.
         self.frame.validate()?;
+        let retained = self.frame.world_envelope.world_ids();
+        let mut classes = BTreeMap::new();
         for affordance in &self.affordances {
-            affordance.validate_against(&self.frame.world_envelope)?;
+            affordance.validate_retained(&retained)?;
+            if classes
+                .insert(affordance.affordance_id.as_str(), affordance.class)
+                .is_some()
+            {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
         }
-        let affordance_ids: BTreeSet<_> = self
-            .affordances
-            .iter()
-            .map(|affordance| affordance.affordance_id.as_str())
-            .collect();
-        if self
-            .frame
-            .next
-            .iter()
-            .any(|next| !affordance_ids.contains(next.as_str()))
-        {
-            return Err(ContractError::NotFound);
+        // A blocked action is useful context, but cannot be recommended as a next step.
+        let mut seen = BTreeSet::new();
+        for next in &self.frame.next {
+            if !seen.insert(next.as_str()) {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
+            match classes.get(next.as_str()).ok_or(ContractError::NotFound)? {
+                AffordanceClass::Blocked | AffordanceClass::Unavailable => {
+                    return Err(ContractError::InvalidEffectTransition);
+                }
+                AffordanceClass::Robust
+                | AffordanceClass::Conditional
+                | AffordanceClass::Probe
+                | AffordanceClass::Wait => {}
+            }
         }
         Ok(())
     }
@@ -1969,15 +1993,23 @@ impl HandoffCapsule {
     /// Schema identity implemented by this type.
     pub const SCHEMA: &str = "fss.agent_handoff_capsule.v1";
 
+    // schemas/agent_handoff_capsule.v1.json includes the situation in childRoots.
+    const MAX_CHILD_ROOTS: usize = 4096;
+
     /// Materializes and seals a complete root-last handoff capsule.
+    /// Bounds both the input stream and the final set including the situation root.
     pub fn publish<I>(params: HandoffPublishParams<I>) -> Result<Self, ContractError>
     where
         I: IntoIterator<Item = ContentDigest>,
     {
-        if params.expires_at < params.created_at {
-            return Err(ContractError::InvertedTimeInterval);
+        Self::validate_header(&params.contract_basis, params.created_at, params.expires_at)?;
+        let mut children = BTreeSet::new();
+        for (index, child) in params.child_roots.into_iter().enumerate() {
+            if index >= Self::MAX_CHILD_ROOTS {
+                return Err(ContractError::CountBoundExceeded);
+            }
+            children.insert(child);
         }
-        let mut children: BTreeSet<_> = params.child_roots.into_iter().collect();
         if children.is_empty() {
             return Err(ContractError::IncompletePublicationGraph);
         }
@@ -1995,22 +2027,44 @@ impl HandoffCapsule {
             created_at: params.created_at,
             expires_at: params.expires_at,
         };
-        capsule.handoff_root = capsule.computed_root();
+        capsule.handoff_root = capsule.computed_root()?;
         Ok(capsule)
     }
 
     /// Recomputes and verifies root and graph closure.
     pub fn verify(&self) -> Result<(), ContractError> {
-        if !self.child_roots.contains(&self.situation_capsule_root) {
-            return Err(ContractError::IncompletePublicationGraph);
-        }
-        if self.computed_root() != self.handoff_root {
+        Self::validate_header(&self.contract_basis, self.created_at, self.expires_at)?;
+        if self.computed_root()? != self.handoff_root {
             return Err(ContractError::DigestMismatch);
         }
         Ok(())
     }
 
-    fn computed_root(&self) -> ContentDigest {
+    fn validate_header(
+        basis: &ContractBasis,
+        created_at: TimestampNs,
+        expires_at: TimestampNs,
+    ) -> Result<(), ContractError> {
+        if created_at.0 < 0 || expires_at <= created_at {
+            return Err(ContractError::InvertedTimeInterval);
+        }
+        basis.validate()
+    }
+
+    fn computed_root(&self) -> Result<ContentDigest, ContractError> {
+        if self.child_roots.len() > Self::MAX_CHILD_ROOTS {
+            return Err(ContractError::CountBoundExceeded);
+        }
+        if !self.child_roots.contains(&self.situation_capsule_root) {
+            return Err(ContractError::IncompletePublicationGraph);
+        }
+        // The canonical digest encoding carries no laboratory marker. Reject
+        // quarantined inputs before that distinction would be lost.
+        if self.anchor.state_root.is_laboratory()
+            || self.child_roots.iter().any(|child| child.is_laboratory())
+        {
+            return Err(ContractError::InvalidDigest);
+        }
         let mut encoder = CanonicalEncoder::new();
         self.handoff_id.encode_canonical(&mut encoder);
         self.mission_id.encode_canonical(&mut encoder);
@@ -2025,7 +2079,7 @@ impl HandoffCapsule {
         self.contract_basis.encode_canonical(&mut encoder);
         self.created_at.encode_canonical(&mut encoder);
         self.expires_at.encode_canonical(&mut encoder);
-        ContentDigest::sha256(&encoder.finish())
+        Ok(ContentDigest::sha256(&encoder.finish_checked()?))
     }
 }
 

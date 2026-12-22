@@ -26,7 +26,7 @@ use fss_core::contract_basis::{
 };
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, ContentDigest, ContractBasis,
-    ContractError, Sha256Hasher,
+    ContractError, DigestAlgorithm, Sha256Hasher,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -305,6 +305,66 @@ fn agent_contract_basis_v1_every_wire_byte_tamper_and_direct_decode_bounds() -> 
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn registry_pins_require_sha256_across_admission_and_codecs() -> TestResult {
+    let reference = reference_contract_basis();
+    let json = reference.to_canonical_json()?;
+    let unsupported = ContentDigest::new(DigestAlgorithm::Blake3, [42; 32]);
+    let pins: [fn(&mut ContractBasis) -> &mut ContentDigest; 6] = [
+        |b| &mut b.schema_catalog_digest,
+        |b| &mut b.operation_registry_digest,
+        |b| &mut b.view_registry_digest,
+        |b| &mut b.capability_registry_digest,
+        |b| &mut b.error_registry_digest,
+        |b| &mut b.cost_registry_digest,
+    ];
+    for pin in pins {
+        let mut basis = reference.clone();
+        let original = std::mem::replace(pin(&mut basis), unsupported);
+        let input = json.replace(&original.to_text(), &unsupported.to_text());
+        assert_eq!(
+            basis.validate(),
+            Err(ContractError::UnsupportedDigestAlgorithm)
+        );
+        let bytes = basis.canonical_bytes();
+        assert_eq!(
+            ContractBasis::decode_canonical(&mut CanonicalDecoder::new(&bytes)),
+            Err(ContractError::UnsupportedDigestAlgorithm)
+        );
+        for err in [
+            basis.to_canonical_json().err(),
+            basis.to_wire_bytes().err(),
+            ContractBasis::from_json(&input).err(),
+        ] {
+            assert_eq!(
+                err.ok_or("unsupported registry pin accepted")?.error_id(),
+                "ERR-AGENT-BASIS-ALGORITHM-001"
+            );
+        }
+        assert!(matches!(
+            check_compatibility(&basis, &basis),
+            CompatibilityResult::Incompatible(_)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn compatibility_note_length_counts_unicode_characters() -> TestResult {
+    let basis = reference_contract_basis();
+    let limit = "📷".repeat(MAX_NOTE_LEN);
+    let notes = vec![limit.clone(); MAX_NOTES_COUNT];
+    let json = basis.to_canonical_json_with_notes(&notes)?;
+    assert_eq!(
+        ContractBasis::from_json_with_notes(&json)?,
+        (basis.clone(), notes)
+    );
+    let over = format!("{limit}x");
+    assert!(ContractBasis::from_json(&json.replacen(&limit, &over, 1)).is_err());
+    assert!(basis.to_canonical_json_with_notes(&[over]).is_err());
     Ok(())
 }
 

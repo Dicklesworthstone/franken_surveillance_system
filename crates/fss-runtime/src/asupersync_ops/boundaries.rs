@@ -14,6 +14,7 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -297,9 +298,8 @@ impl CxTimerBoundary {
 
     /// Cooperative sliced synchronous wait bound to a [`WorkerCancelToken`].
     ///
-    /// Used strictly at synchronous bridge boundaries (such as non-blocking socket
-    /// poll loops inside an Asupersync blocking worker) so cancellation interrupts
-    /// waits within `slice.clamp(1ms, 50ms)`.
+    /// Uses [`WorkerCancelToken::wait_timeout`] (zero `std::thread::sleep`), waking
+    /// immediately on cancellation without waiting for the slice to expire.
     pub fn sleep_cooperative_sync(
         cancel: &WorkerCancelToken,
         duration: Duration,
@@ -321,35 +321,59 @@ impl CxTimerBoundary {
             if remaining.is_zero() {
                 return Ok(());
             }
-            // fss-asupersync-guard:allow-cooperative-sleep
-            std::thread::sleep(remaining.min(step));
+            if cancel.wait_timeout(remaining.min(step)) {
+                return Err(BoundaryError::Cancelled);
+            }
         }
     }
 
     /// Cooperative sliced synchronous wait bound to an `AtomicBool` shutdown flag.
+    ///
+    /// Waits via a local unshared `(Mutex<()>, Condvar)` timeout (zero `std::thread::sleep`,
+    /// zero global locks) while polling `shutdown` at bounded `slice` intervals.
     pub fn sleep_cooperative_flag(
         shutdown: &AtomicBool,
         duration: Duration,
         slice: Duration,
     ) -> Result<(), BoundaryError> {
-        if shutdown.load(Ordering::Acquire) {
+        Self::sleep_bounded_sync(duration, slice, || shutdown.load(Ordering::Acquire))
+    }
+
+    /// Cooperative bounded synchronous wait checked against an explicit cancellation closure.
+    ///
+    /// Used at synchronous CLI/capture boundaries to eliminate ambient `std::thread::sleep`
+    /// while checking `is_cancelled()` before and after each bounded wait quantum.
+    pub fn sleep_bounded_sync(
+        duration: Duration,
+        slice: Duration,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<(), BoundaryError> {
+        if is_cancelled() {
             return Err(BoundaryError::Cancelled);
         }
         if duration.is_zero() {
             return Ok(());
         }
-        let step = slice.clamp(MIN_COOPERATIVE_SLICE, MAX_COOPERATIVE_SLICE);
+        let step = if slice.is_zero() {
+            MIN_COOPERATIVE_SLICE
+        } else {
+            slice.min(MAX_COOPERATIVE_SLICE)
+        };
+        let lock = Mutex::new(());
+        let cv = Condvar::new();
         let deadline = Instant::now() + duration;
         loop {
-            if shutdown.load(Ordering::Acquire) {
+            if is_cancelled() {
                 return Err(BoundaryError::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(());
             }
-            // fss-asupersync-guard:allow-cooperative-sleep
-            std::thread::sleep(remaining.min(step));
+            let guard = lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = cv.wait_timeout(guard, remaining.min(step));
         }
     }
 }

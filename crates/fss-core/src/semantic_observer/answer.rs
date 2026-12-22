@@ -506,8 +506,8 @@ impl CanonicalDecode for QuantizedHeatmap2d {
             return Err(ContractError::InvalidSpatialExtent);
         }
         let mut cells_u16 = Vec::with_capacity(expected_cells);
-        for chunk in raw.chunks_exact(2) {
-            cells_u16.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+        for &chunk in raw.as_chunks::<2>().0 {
+            cells_u16.push(u16::from_be_bytes(chunk));
         }
         let heatmap = Self {
             width,

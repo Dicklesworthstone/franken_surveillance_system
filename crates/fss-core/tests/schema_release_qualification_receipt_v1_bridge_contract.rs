@@ -70,6 +70,9 @@ fn run_qualification_receipt_py(
 
     let script = root.join("scripts/qualification_receipt.py");
     let cargo_lock = root.join("Cargo.lock");
+    // The security profile defaults to QL-PRIVACY-001. This claim requires
+    // the dedicated security sublane for both passing and corrupt receipts.
+    let sublane = (args.lane == "security").then_some(["--lane-id", "QL-SECURITY-001"]);
     let out = Command::new("python3")
         .arg(&script)
         .arg("finalize")
@@ -79,6 +82,7 @@ fn run_qualification_receipt_py(
         .arg(&records_path)
         .arg("--lane")
         .arg(args.lane)
+        .args(sublane.into_iter().flatten())
         .arg("--source-commit")
         .arg(args.source_commit)
         .arg("--source-tree")
@@ -202,6 +206,9 @@ fn real_qualification_receipt_py_outputs_bridge_to_aggregator_and_live_claim_eva
 
         // Parse real script output with pure-Rust owner + verify wire + Draft 2020-12 oracle!
         let parsed = ReleaseQualificationReceiptV1::from_json(&raw_json)?;
+        if lane == "security" {
+            assert_eq!(parsed.lane_id, "QL-SECURITY-001");
+        }
         assert!(!parsed.grants_effect_authority());
         assert_eq!(parsed.status, ReleaseQualificationStatusV1::Passed);
         let wire = parsed.to_canonical_bytes()?;
@@ -283,6 +290,7 @@ fn real_qualification_receipt_py_outputs_bridge_to_aggregator_and_live_claim_eva
     )?;
     assert_eq!(corrupt_status, "failed");
     let corrupt_parsed = ReleaseQualificationReceiptV1::from_json(&corrupt_json)?;
+    assert_eq!(corrupt_parsed.lane_id, "QL-SECURITY-001");
     assert_eq!(corrupt_parsed.status, ReleaseQualificationStatusV1::Failed);
     assert_eq!(corrupt_parsed.commands.len(), 2);
     assert_eq!(corrupt_parsed.commands[1].argv, vec!["corrupt_record"]);

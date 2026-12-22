@@ -24,6 +24,12 @@ fn unknown_profiles() -> Vec<ContractBasis> {
     partial_probe.schema_catalog_digest = reference.schema_catalog_digest;
     let mut partial_hydration = hydration_contract_basis();
     partial_hydration.schema_catalog_digest = reference.schema_catalog_digest;
+    let mut probe_with_legacy_rows = probe_contract_basis();
+    probe_with_legacy_rows.operation_registry_digest = reference.operation_registry_digest;
+    let mut hydration_with_legacy_rows = hydration_contract_basis();
+    hydration_with_legacy_rows.operation_registry_digest = reference.operation_registry_digest;
+    let mut rebound_reference = reference.clone();
+    rebound_reference.cost_registry_digest = ContentDigest::sha256(b"unregistered charges");
     let mut rebound_probe = probe_contract_basis();
     rebound_probe.capability_registry_digest = ContentDigest::sha256(b"other capability rows");
     let mut rebound_hydration = hydration_contract_basis();
@@ -32,6 +38,9 @@ fn unknown_profiles() -> Vec<ContractBasis> {
         unknown,
         partial_probe,
         partial_hydration,
+        probe_with_legacy_rows,
+        hydration_with_legacy_rows,
+        rebound_reference,
         rebound_probe,
         rebound_hydration,
     ]
@@ -193,6 +202,17 @@ fn unknown_and_partial_profiles_cannot_fall_back_to_legacy_operations() -> Test 
     for basis in unknown_profiles() {
         for operation in AgentOperation::ALL_OPERATIONS {
             assert_eq!(operation.generation_for_basis(&basis), None);
+            assert_eq!(operation.mode_for_basis(&basis), None);
+            assert_eq!(operation.durable_for_basis(&basis), None);
+            assert_eq!(operation.required_capabilities_for_basis(&basis), None);
+            assert_eq!(operation.retry_classes_for_basis(&basis), None);
+            assert!(
+                operation
+                    .response_recovery_classes_for_basis(&basis)
+                    .is_none()
+            );
+            assert_eq!(operation.response_payload_schemas_for_basis(&basis), None);
+            assert_eq!(operation.canonical_row_encoding_for_basis(&basis), None);
             assert_eq!(
                 registered_operation(&basis, operation.name()),
                 Err(ContractBasisError::Contract(

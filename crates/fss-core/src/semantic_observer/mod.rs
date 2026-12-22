@@ -39,7 +39,14 @@ pub use question::{
     QuestionSpec, TemporalSupportClass, is_valid_calibration_key,
 };
 pub use receipt::{
-    ObserverBeatReceipt, ObserverPlaneLocks, ProviderRetentionClass, compute_observation_lag_ns,
+    DEFAULT_OBSERVER_AUTHORIZED_PRINCIPALS, MAX_OBSERVER_AUTHORIZED_PRINCIPALS,
+    MAX_OBSERVER_OUTCOME_RECORDS, MAX_OBSERVER_OUTCOMES_FILE_BYTES,
+    MAX_OBSERVER_OUTCOMES_STAGING_BYTES, OBSERVER_OUTCOMES_FILENAME, OBSERVER_OUTCOMES_FORMAT_V1,
+    OBSERVER_OUTCOMES_FORMAT_V2, OBSERVER_OUTCOMES_MAGIC, OBSERVER_OUTCOMES_STAGING_FILENAME,
+    OBSERVER_OUTCOMES_STAGING_FORMAT_V1, OBSERVER_OUTCOMES_STAGING_MAGIC, ObserverBeatReceipt,
+    ObserverOutcomeDecodeError, ObserverOutcomeInvalidator, ObserverOutcomeKind,
+    ObserverOutcomeLedger, ObserverOutcomeRecord, ObserverOutcomeStageRecord, ObserverPlaneLocks,
+    ObserverTranscriptDisposition, ProviderRetentionClass, compute_observation_lag_ns,
 };
 pub use reset::ObserverResetReason;
 
@@ -1696,6 +1703,238 @@ mod tests {
         }
         receipt.lineage.unpinned_lab_alias = true;
         assert_eq!(receipt.validate(), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn rc26_observer_outcome_ledger_versioned_migration_rollback_and_invariants() -> TestResult {
+        use crate::{EventId, KnowledgeState, PrincipalId, SensorId};
+
+        let sensor = SensorId::parse("sensor:front-yard")?;
+        let source_digest = ContentDigest::sha256(b"source-frame-1");
+        let mask_digest = ContentDigest::sha256(b"mask-binding-1");
+        let anchor_root = ContentDigest::sha256(b"anchor-state-root-1");
+        let capsule_digest = ContentDigest::sha256(b"sealed-transcript-capsule-1");
+        let witness_digest = ContentDigest::sha256(b"case-witness-1");
+        let linked_ev = EventId::parse("evt:obs:sensor-front-yard:1:s1")?;
+
+        let make_beat = |seq: u64| ObserverOutcomeRecord {
+            record_seq: seq,
+            recorded_at_ns: 1_700_000_000_000_000_000 + i128::from(seq),
+            kind: ObserverOutcomeKind::BeatDerived,
+            idempotency_key: format!("beat:sensor:front-yard:obs:1:1:{seq}"),
+            sensor_id: sensor.clone(),
+            source_frame_digest: Some(source_digest),
+            stream_generation: Some(2),
+            world_id: "world:observer:sensor:front-yard".to_owned(),
+            case_id: None,
+            case_witness_digest: None,
+            provider_id: Some("lan-sys1".to_owned()),
+            session_id: "obs:1".to_owned(),
+            memory_epoch: 1,
+            mask_epoch: 1,
+            question_epoch: 1,
+            beat_seq: seq,
+            mask_binding_digest: mask_digest,
+            provenance: ProvenanceClass::Derived,
+            knowledge_state: KnowledgeState::Estimated,
+            budget_rung: 0,
+            cost_micro_usd: 42,
+            input_tokens: 120,
+            output_tokens: 18,
+            reasoning_tokens_unbilled: 512,
+            receipt_digest: Some(ContentDigest::sha256(b"beat-receipt-1")),
+            transcript_disposition: ObserverTranscriptDisposition::SealedCapsule(capsule_digest),
+            shared_provenance_domain: format!("observer:shared:{}", sensor.as_str()),
+            anchor_commit_sequence: 5,
+            anchor_state_root: anchor_root,
+            linked_event_id: Some(linked_ev.clone()),
+            summary_tag: "beat:seq=1:q_activity:yes=850000:no=150000".to_owned(),
+            observer_recommended_action: None,
+            terminal_disposition: false,
+            invalidator: None,
+            plane_locks: ObserverPlaneLocks::all_locked(),
+        };
+
+        // 1. Refusal before positive path: PROV-001 laundering, unlocked plane lock, Known state,
+        //    laboratory transcript capsule, and unwitnessed adjudication must ALL fail closed.
+        let mut bad_prov = make_beat(1);
+        bad_prov.provenance = ProvenanceClass::Observed;
+        assert!(matches!(
+            bad_prov.validate(),
+            Err(ObserverOutcomeDecodeError::InvalidRecord(_))
+        ));
+
+        let mut bad_lock = make_beat(1);
+        bad_lock.plane_locks.may_trigger_effect_directly = true;
+        assert!(matches!(
+            bad_lock.validate(),
+            Err(ObserverOutcomeDecodeError::InvalidRecord(_))
+        ));
+
+        let mut bad_known = make_beat(1);
+        bad_known.knowledge_state = KnowledgeState::Known;
+        assert!(matches!(
+            bad_known.validate(),
+            Err(ObserverOutcomeDecodeError::InvalidRecord(_))
+        ));
+
+        let mut bad_lab_capsule = make_beat(1);
+        bad_lab_capsule.transcript_disposition =
+            ObserverTranscriptDisposition::SealedCapsule(capsule_digest.with_laboratory(true));
+        assert!(matches!(
+            bad_lab_capsule.validate(),
+            Err(ObserverOutcomeDecodeError::InvalidRecord(_))
+        ));
+
+        let mut bad_adj = make_beat(2);
+        bad_adj.kind = ObserverOutcomeKind::AdjudicationDerived;
+        bad_adj.provenance = ProvenanceClass::VendorClaimed;
+        assert!(matches!(
+            bad_adj.validate(),
+            Err(ObserverOutcomeDecodeError::InvalidRecord(_))
+        ));
+
+        // 2. Lossless v2 -> v1 rollback -> v1 -> v2 transparent migration round-trip.
+        let mut v1_compat = ObserverOutcomeLedger::new();
+        assert_eq!(v1_compat.append_record(make_beat(1))?, 1);
+        let v1_bytes = v1_compat.rollback_to_v1_checked()?;
+        let (decoded_v1_ver, migrated) = ObserverOutcomeLedger::decode_framed(&v1_bytes)?;
+        assert_eq!(decoded_v1_ver, OBSERVER_OUTCOMES_FORMAT_V1);
+        assert_eq!(migrated, v1_compat);
+
+        // 3. Framing refusal checks: bad magic, unknown versions (0 and 99), truncation, trailing bytes, checksum flip.
+        let mut bad_magic = v1_bytes.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&bad_magic),
+            Err(ObserverOutcomeDecodeError::BadMagic)
+        );
+        let mut bad_ver0 = v1_bytes.clone();
+        bad_ver0[4..6].copy_from_slice(&0_u16.to_be_bytes());
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&bad_ver0),
+            Err(ObserverOutcomeDecodeError::UnknownVersion(0))
+        );
+        let mut bad_ver99 = v1_bytes.clone();
+        bad_ver99[4..6].copy_from_slice(&99_u16.to_be_bytes());
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&bad_ver99),
+            Err(ObserverOutcomeDecodeError::UnknownVersion(99))
+        );
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&v1_bytes[..v1_bytes.len() - 1]),
+            Err(ObserverOutcomeDecodeError::Truncated)
+        );
+        let mut trailing = v1_bytes.clone();
+        trailing.push(0xAA);
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&trailing),
+            Err(ObserverOutcomeDecodeError::TrailingBytes(1))
+        );
+        let mut flipped = v1_bytes.clone();
+        let last_idx = flipped.len() - 1;
+        flipped[last_idx] ^= 0x01;
+        assert_eq!(
+            ObserverOutcomeLedger::decode_framed(&flipped),
+            Err(ObserverOutcomeDecodeError::ChecksumMismatch)
+        );
+
+        // 4. v2 witnessed-case adjudication + advisory action refuses silent lossy rollback,
+        //    while explicit omission rollback succeeds and reports exact omitted count.
+        let mut v2_ledger = v1_compat.clone();
+        let mut adj = make_beat(2);
+        adj.kind = ObserverOutcomeKind::AdjudicationDerived;
+        adj.idempotency_key = "adj:sensor:front-yard:req-1".to_owned();
+        adj.provenance = ProvenanceClass::VendorClaimed;
+        adj.case_id = Some("case:inv-99".to_owned());
+        adj.case_witness_digest = Some(witness_digest);
+        adj.observer_recommended_action = Some("trigger_siren_now".to_owned());
+        adj.shared_provenance_domain = "observer:span02:sensor:front-yard".to_owned();
+        assert_eq!(v2_ledger.append_record(adj)?, 2);
+
+        let v2_bytes = v2_ledger.encode_v2_framed()?;
+        let (decoded_v2_ver, roundtrip) = ObserverOutcomeLedger::decode_framed(&v2_bytes)?;
+        assert_eq!(decoded_v2_ver, OBSERVER_OUTCOMES_FORMAT_V2);
+        assert_eq!(roundtrip, v2_ledger);
+        assert!(matches!(
+            v2_ledger.rollback_to_v1_checked(),
+            Err(ObserverOutcomeDecodeError::LossyRollbackRefused(_))
+        ));
+        let (downgraded_v1, omitted) = v2_ledger.rollback_to_v1_with_omission_report()?;
+        assert_eq!(omitted, 1);
+        let (down_ver, down_ledger) = ObserverOutcomeLedger::decode_framed(&downgraded_v1)?;
+        assert_eq!(down_ver, OBSERVER_OUTCOMES_FORMAT_V1);
+        assert_eq!(down_ledger.records.len(), 1);
+
+        // 5. Principal authorization boundary, terminal epoch semantics, and pre-publication
+        //    staging framing round-trip.
+        assert!(v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:local-operator")?));
+        assert!(!v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:viewer-readonly")?));
+
+        let mut reset_rec = make_beat(3);
+        reset_rec.kind = ObserverOutcomeKind::CameraReset;
+        reset_rec.idempotency_key = "reset:sensor:front-yard:m2".to_owned();
+        reset_rec.session_id.clear();
+        reset_rec.memory_epoch = 2;
+        reset_rec.beat_seq = 0;
+        reset_rec.knowledge_state = KnowledgeState::NotObservable;
+        reset_rec.terminal_disposition = true;
+        reset_rec.invalidator = Some(ObserverOutcomeInvalidator::SessionReset);
+        reset_rec.receipt_digest = None;
+        reset_rec.source_frame_digest = None;
+        reset_rec.transcript_disposition =
+            ObserverTranscriptDisposition::ExplicitOmission("reset_test".to_owned());
+        let mut epoch_ledger = ObserverOutcomeLedger::new();
+        assert_eq!(epoch_ledger.append_record(reset_rec)?, 1);
+        assert!(
+            epoch_ledger.is_epoch_terminally_closed(&sensor, "obs:1", 1),
+            "CameraReset at new epoch 2 must close strictly older epoch 1"
+        );
+        assert!(
+            !epoch_ledger.is_epoch_terminally_closed(&sensor, "obs:1", 2),
+            "CameraReset at new epoch 2 must leave new post-reset epoch 2 open"
+        );
+        let mut budget_rec = make_beat(4);
+        budget_rec.kind = ObserverOutcomeKind::BudgetExhausted;
+        budget_rec.idempotency_key = "budget:sensor:front-yard:m2".to_owned();
+        budget_rec.session_id.clear();
+        budget_rec.memory_epoch = 2;
+        budget_rec.beat_seq = 0;
+        budget_rec.knowledge_state = KnowledgeState::Unknown;
+        budget_rec.terminal_disposition = true;
+        budget_rec.invalidator = Some(ObserverOutcomeInvalidator::BudgetExhausted);
+        budget_rec.receipt_digest = None;
+        budget_rec.source_frame_digest = None;
+        budget_rec.transcript_disposition =
+            ObserverTranscriptDisposition::ExplicitOmission("budget_test".to_owned());
+        assert_eq!(epoch_ledger.append_record(budget_rec)?, 2);
+        assert!(
+            epoch_ledger.is_epoch_terminally_closed(&sensor, "obs:1", 2),
+            "BudgetExhausted at epoch 2 must close active epoch 2"
+        );
+
+        let stage = ObserverOutcomeStageRecord {
+            staged_at_ns: 1_700_000_000_000_000_999,
+            kind: ObserverOutcomeKind::BeatDerived,
+            idempotency_key: "beat:sensor:front-yard:obs:1:1:9".to_owned(),
+            sensor_id: sensor,
+            source_frame_digest: Some(source_digest),
+            session_id: "obs:1".to_owned(),
+            memory_epoch: 1,
+            mask_epoch: 1,
+            beat_seq: 9,
+            pre_commit_sequence: 7,
+            receipt_digest: Some(ContentDigest::sha256(b"beat-receipt-9")),
+        };
+        let stage_bytes = stage.encode_framed()?;
+        assert_eq!(ObserverOutcomeStageRecord::decode_framed(&stage_bytes)?, stage);
+        let mut stage_corrupt = stage_bytes.clone();
+        stage_corrupt[12] ^= 0xFF;
+        assert_eq!(
+            ObserverOutcomeStageRecord::decode_framed(&stage_corrupt),
+            Err(ObserverOutcomeDecodeError::ChecksumMismatch)
+        );
         Ok(())
     }
 }

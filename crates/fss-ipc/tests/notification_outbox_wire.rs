@@ -7,11 +7,19 @@ use fss_core::{
 };
 use fss_ipc::{
     IpcRequest, IpcResponse, MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES, MAX_RESPONSE_PAYLOAD_BYTES,
+    NotificationAdmission, NotificationAdmissionPage, NotificationAdmissionRow,
     NotificationOutboxPage, NotificationReviewEntry, NotificationReviewObservation,
 };
 use fss_runtime::effect_journal::EffectJournalPin;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+// Deliberately bypass outgoing validation to exercise the receiver independently.
+fn raw(value: &impl CanonicalEncode) -> Vec<u8> {
+    let mut encoder = CanonicalEncoder::new();
+    value.encode_canonical(&mut encoder);
+    encoder.finish()
+}
 
 fn observation(
     id: &str,
@@ -122,13 +130,22 @@ fn malformed_page_requests_refuse_unbounded_or_unpinned_cursors() -> TestResult 
         }),
     ));
     for (max_entries, after_event_id, expected_head) in cases {
+        let extended = IpcRequest::QueryNotificationAdmissions {
+            request_id: 1,
+            max_entries,
+            after_event_id: after_event_id.clone(),
+            expected_head,
+        };
+        assert!(extended.try_canonical_bytes().is_err());
+        assert!(IpcRequest::from_canonical_bytes(&raw(&extended)).is_err());
         let request = IpcRequest::QueryNotificationOutbox {
             request_id: 1,
             max_entries,
             after_event_id,
             expected_head,
         };
-        assert!(IpcRequest::from_canonical_bytes(&request.try_canonical_bytes()?).is_err());
+        assert!(IpcRequest::from_canonical_bytes(&raw(&request)).is_err());
+        assert!(request.try_canonical_bytes().is_err());
     }
     Ok(())
 }
@@ -201,7 +218,8 @@ fn notification_page_refuses_mixed_identities_order_counts_and_revision_regressi
     cases.push(bad);
     for bad in cases {
         assert!(bad.validate().is_err());
-        assert!(NotificationOutboxPage::from_canonical_bytes(&bad.try_canonical_bytes()?).is_err());
+        assert!(NotificationOutboxPage::from_canonical_bytes(&raw(&bad)).is_err());
+        assert!(bad.try_canonical_bytes().is_err());
     }
     Ok(())
 }
@@ -244,13 +262,102 @@ fn maximum_review_page_fits_the_existing_ipc_response_budget() -> TestResult {
         refusal: None,
     };
     page.validate()?;
+    let extended = IpcResponse::NotificationAdmissions {
+        request_id: 75,
+        page: with_admissions(page.clone()),
+    };
+    let full = extended.try_canonical_bytes()?;
+    assert!(full.len() <= MAX_RESPONSE_PAYLOAD_BYTES);
+    assert_eq!(IpcResponse::from_canonical_bytes(&full)?, extended);
     let response = IpcResponse::NotificationOutbox {
         request_id: 75,
         page,
     };
     let bytes = response.try_canonical_bytes()?;
+    assert_eq!(full.len() - bytes.len(), 4 + 91 * 256);
     assert!(bytes.len() <= MAX_RESPONSE_PAYLOAD_BYTES);
     assert_eq!(IpcResponse::from_canonical_bytes(&bytes)?, response);
+    Ok(())
+}
+
+fn with_admissions(inventory: NotificationOutboxPage) -> NotificationAdmissionPage {
+    let admissions = inventory
+        .entries
+        .iter()
+        .map(|entry| NotificationAdmissionRow {
+            candidate_id: entry.candidate_id,
+            event_digest: entry.latest.event_digest,
+            event_revision: entry.latest.event_revision,
+            decision: NotificationAdmission::Evaluated([
+                32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ]),
+        })
+        .collect();
+    NotificationAdmissionPage {
+        inventory,
+        admissions,
+    }
+}
+
+#[test]
+fn standing_counts_require_exact_order_generation_and_bounded_observations() -> TestResult {
+    let original = with_admissions(page()?);
+    let request = IpcRequest::QueryNotificationAdmissions {
+        request_id: 101,
+        max_entries: 2,
+        after_event_id: original.inventory.next_cursor.clone(),
+        expected_head: Some(original.inventory.head),
+    };
+    let bytes = request.try_canonical_bytes()?;
+    assert_eq!(bytes[0], 13);
+    assert_eq!(request.op_name(), "query_notification_admissions");
+    assert_eq!(IpcRequest::from_canonical_bytes(&bytes)?, request);
+    let reply = |page| IpcResponse::NotificationAdmissions {
+        request_id: 101,
+        page,
+    };
+    let wire = reply(original.clone()).try_canonical_bytes()?;
+    assert_eq!(wire[0], 16);
+    assert_eq!(
+        IpcResponse::from_canonical_bytes(&wire)?,
+        reply(original.clone())
+    );
+    let mut wrong = wire.clone();
+    *wrong.last_mut().ok_or("empty wire")? = 3;
+    assert!(IpcResponse::from_canonical_bytes(&wrong).is_err());
+    assert!(IpcResponse::from_canonical_bytes(&wire[..wire.len() - 1]).is_err());
+    for change in 0..7 {
+        let mut bad = original.clone();
+        match change {
+            0 => bad.admissions.swap(0, 1),
+            1 => {
+                bad.admissions.pop();
+            }
+            2 => bad.admissions[1].event_revision -= 1,
+            3 => bad.admissions[1].event_digest = bad.inventory.entries[1].first.event_digest,
+            4 => bad.admissions[0].decision = NotificationAdmission::Evaluated([0; 16]),
+            5 => bad.admissions[0].decision = NotificationAdmission::Evaluated([255; 16]),
+            _ => bad.admissions[1].decision = NotificationAdmission::Superseded(2),
+        }
+        assert!(bad.validate().is_err());
+        assert!(reply(bad).try_canonical_bytes().is_err());
+    }
+    for decision in [
+        NotificationAdmission::Unknown,
+        NotificationAdmission::SnapshotUnavailable,
+        NotificationAdmission::MissingEvent,
+        NotificationAdmission::Superseded(3),
+    ] {
+        let mut mixed = original.clone();
+        mixed.admissions[1].decision = decision;
+        let expected = reply(mixed);
+        let mut bytes = expected.try_canonical_bytes()?;
+        assert_eq!(IpcResponse::from_canonical_bytes(&bytes)?, expected);
+        if decision == NotificationAdmission::Unknown {
+            *bytes.last_mut().ok_or("empty wire")? = 255;
+            assert!(IpcResponse::from_canonical_bytes(&bytes).is_err());
+        }
+    }
     Ok(())
 }
 
@@ -308,9 +415,132 @@ fn page_totals_account_for_unseen_incidents_and_complete_history() -> TestResult
     // require another retained first observation beyond the bootstrap record.
     assert!(omitted_without_history.validate().is_err());
     for invalid in [inflated_review, invented_history, omitted_without_history] {
-        assert!(
-            NotificationOutboxPage::from_canonical_bytes(&invalid.try_canonical_bytes()?).is_err()
+        assert!(NotificationOutboxPage::from_canonical_bytes(&raw(&invalid)).is_err());
+        assert!(invalid.try_canonical_bytes().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_notification_encoders_never_strip_laboratory_provenance() -> TestResult {
+    let mut inventory = page()?;
+    let pin = EffectJournalPin {
+        root: inventory.head.root.with_laboratory(true),
+        ..inventory.head
+    };
+    let requests = [
+        IpcRequest::QueryNotificationOutbox {
+            request_id: 77,
+            max_entries: 1,
+            after_event_id: None,
+            expected_head: Some(pin),
+        },
+        IpcRequest::QueryNotificationAdmissions {
+            request_id: 78,
+            max_entries: 1,
+            after_event_id: None,
+            expected_head: Some(pin),
+        },
+    ];
+    for request in requests {
+        // Nothing in the unchecked bytes distinguishes this from a production pin.
+        assert!(IpcRequest::from_canonical_bytes(&raw(&request)).is_ok());
+        assert!(request.try_canonical_bytes().is_err());
+    }
+    let entry = &mut inventory.entries[0];
+    entry.latest.history_root = entry.latest.history_root.with_laboratory(true);
+    entry.first = entry.latest.clone();
+    assert!(entry.latest.try_canonical_bytes().is_err());
+    assert!(entry.try_canonical_bytes().is_err());
+    assert!(inventory.try_canonical_bytes().is_err());
+    let page = with_admissions(inventory.clone());
+    assert!(page.try_canonical_bytes().is_err());
+    assert!(
+        IpcResponse::NotificationAdmissions {
+            request_id: 1,
+            page
+        }
+        .try_canonical_bytes()
+        .is_err()
+    );
+    assert!(
+        IpcResponse::NotificationOutbox {
+            request_id: 1,
+            page: inventory
+        }
+        .try_canonical_bytes()
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn impossible_revision_and_commit_ranges_cannot_inflate_the_count() -> TestResult {
+    let mut inventory = page()?;
+    inventory.head.sequence += 1;
+    let entry = &mut inventory.entries[1];
+    entry.latest.event_revision = u64::MAX;
+    entry.observed_revisions = 3;
+    // Two adjacent commit numbers cannot contain three retained observations.
+    assert!(inventory.validate().is_err());
+    assert!(NotificationOutboxPage::from_canonical_bytes(&raw(&inventory)).is_err());
+    inventory.entries[1].latest.commit_sequence = u64::MAX;
+    inventory.validate()?;
+    Ok(())
+}
+
+#[test]
+fn impossible_standing_results_are_rejected_in_both_directions() -> TestResult {
+    for other in [0, 1, 9, 10, 11, 12, 13, 14] {
+        let mut page = with_admissions(page()?);
+        let mut counts = [0; 16];
+        counts[15] = 1;
+        counts[other] = 1;
+        page.admissions[1].decision = NotificationAdmission::Evaluated(counts);
+        let bytes = raw(&page);
+        let possible = matches!(other, 1 | 9);
+        assert_eq!(page.try_canonical_bytes().is_ok(), possible, "{other}");
+        assert_eq!(
+            NotificationAdmissionPage::from_canonical_bytes(&bytes).is_ok(),
+            possible,
+            "{other}"
         );
+    }
+    for tag in [1, 2, 3, 4, 6] {
+        let mut page = with_admissions(page()?);
+        page.inventory.entries[1].latest.state = EventState::Resolved;
+        let mut counts = [0; 16];
+        counts[tag] = 32;
+        page.admissions[1].decision = NotificationAdmission::Evaluated(counts);
+        let bytes = page.try_canonical_bytes()?;
+        assert_eq!(
+            NotificationAdmissionPage::from_canonical_bytes(&bytes)?,
+            page
+        );
+    }
+    for (state, tag) in [
+        (EventState::Resolved, 0),
+        (EventState::Rejected, 14),
+        (EventState::AlertDelivered, 11),
+        (EventState::Indeterminate, 12),
+        (EventState::Corroborated, 6),
+        (EventState::Corroborated, 4),
+    ] {
+        let mut page = with_admissions(page()?);
+        page.inventory.entries[1].latest.state = state;
+        let mut counts = [0; 16];
+        counts[1] = 1;
+        counts[tag] = 1;
+        page.admissions[1].decision = NotificationAdmission::Evaluated(counts);
+        let response = IpcResponse::NotificationAdmissions {
+            request_id: 9,
+            page,
+        };
+        assert!(
+            IpcResponse::from_canonical_bytes(&raw(&response)).is_err(),
+            "{state:?} {tag}"
+        );
+        assert!(response.try_canonical_bytes().is_err());
     }
     Ok(())
 }

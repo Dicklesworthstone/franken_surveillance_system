@@ -475,6 +475,7 @@ fn execute_one(
         };
     }
 
+    let admissions = matches!(request, IpcRequest::QueryNotificationAdmissions { .. });
     match request {
         IpcRequest::SubmitDeltaBatch {
             idempotency_key,
@@ -491,6 +492,12 @@ fn execute_one(
             send_response(writer, FrameFlags::RESPONSE, &resp)
         }
         IpcRequest::QueryNotificationOutbox {
+            max_entries,
+            after_event_id,
+            expected_head,
+            ..
+        }
+        | IpcRequest::QueryNotificationAdmissions {
             max_entries,
             after_event_id,
             expected_head,
@@ -519,6 +526,13 @@ fn execute_one(
                     crate::ERR_IPC_WIRE_CORRUPT_001,
                     "invalid notification review page request",
                     false,
+                )
+            } else if admissions {
+                shared.handler.query_notification_admissions(
+                    ctx,
+                    max_entries,
+                    after_event_id.as_ref(),
+                    expected_head,
                 )
             } else {
                 shared.handler.query_notification_outbox(

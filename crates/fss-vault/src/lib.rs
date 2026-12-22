@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! `Cx`-scoped secret storage, scope-bound credential isolation, native macOS Keychain &
 //! Linux Secret-Service adapters, and ChaCha20-Poly1305 encrypted local operator vault
 //! for Franken Surveillance System.

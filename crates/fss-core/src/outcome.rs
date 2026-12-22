@@ -150,6 +150,18 @@ impl ErrorId {
     pub fn into_inner(self) -> String {
         self.0
     }
+
+    /// Returns the validated static storage fallback error identifier (`ERR-STORAGE-001`).
+    #[must_use]
+    pub fn fallback_storage() -> Self {
+        Self("ERR-STORAGE-001".to_owned())
+    }
+
+    /// Returns the validated static daemon-IPC fallback error identifier (`ERR-DAEMON-IPC-001`).
+    #[must_use]
+    pub fn fallback_daemon_ipc() -> Self {
+        Self("ERR-DAEMON-IPC-001".to_owned())
+    }
 }
 
 impl fmt::Display for ErrorId {

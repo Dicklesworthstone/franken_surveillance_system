@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Dependency-free semantic reference contracts for Franken Surveillance System.
 //!
 //! This crate owns deterministic identities, canonical encoding, append-only evidence
@@ -25,6 +26,7 @@ pub mod agent_view;
 pub mod agent_workspace;
 pub mod belief;
 pub mod belief_verification;
+pub mod build_provenance;
 pub mod calibration_certificate;
 pub mod cancellation_drain_certificate;
 mod canonical;
@@ -76,22 +78,6 @@ pub mod secret_vault;
 /// Pure-Rust zero-Serde domain contracts for semantic observers (`SSO-02`).
 pub mod semantic_observer;
 pub mod sensor_capsule;
-/// Deterministic `SLO-AGENT-ACCRETION-001` held-out memory/procedure accretion qualification & `GATE-115` verifier (`fss-x4a.30.78`).
-pub mod slo_agent_accretion_001;
-/// Deterministic `SLO-AGENT-COMPRESSION-001` semantic-compression preservation qualification & `GATE-115` verifier (`fss-x4a.30.75`).
-pub mod slo_agent_compression_001;
-/// Deterministic `SLO-AGENT-DECISION-001` paired decision non-inferiority & cognitive-cost qualification & `GATE-115` verifier (`fss-x4a.30.79`).
-pub mod slo_agent_decision_001;
-/// Deterministic `SLO-AGENT-RESUME-001` local resume/rebase latency, staleness, and affordance qualification & `GATE-115` verifier (`fss-x4a.30.81`).
-pub mod slo_agent_resume_001;
-/// Deterministic `SLO-AGENT-ROBUSTNESS-001` possible-world preservation and affordance robustness qualification & `GATE-115` verifier (`fss-x4a.30.80`).
-pub mod slo_agent_robustness_001;
-/// Deterministic `SLO-COST-001` cognition cost/camera-month qualification & `GATE-120` verifier (`fss-x4a.30.66`).
-pub mod slo_cost_001;
-/// Deterministic `SLO-COST-002` archive cost & dated provider-pricing qualification & `GATE-040` verifier (`fss-x4a.30.67`).
-pub mod slo_cost_002;
-/// Deterministic `SLO-QUERY-001` bounded event-status query qualification & `GATE-110` verifier (`fss-x4a.30.61`).
-pub mod slo_query_001;
 pub mod source_manifest;
 pub mod telemetry;
 pub mod temporal_verifier;

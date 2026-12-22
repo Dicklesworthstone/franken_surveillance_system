@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic, sans-IO substrate for the universal factory-state camera
 //! onboarding pipeline (LAB-PROVISION-001).
 //!

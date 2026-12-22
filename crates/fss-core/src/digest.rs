@@ -407,15 +407,40 @@ impl Sha256Hasher {
     pub fn try_digest(input: &[u8]) -> Result<[u8; 32], ContractError> {
         Self::digest(input)
     }
+
+    fn finalize_in_memory(mut self) -> [u8; 32] {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        let encoded_bit_len = bit_len.to_be_bytes();
+
+        self.buffer[self.buffer_len] = 0x80;
+        self.buffer_len += 1;
+
+        if self.buffer_len > 56 {
+            self.buffer[self.buffer_len..64].fill(0);
+            process_block(&mut self.state, &self.buffer);
+            self.buffer = [0_u8; 64];
+            self.buffer_len = 0;
+        }
+
+        self.buffer[self.buffer_len..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&encoded_bit_len);
+        process_block(&mut self.state, &self.buffer);
+
+        let mut output = [0_u8; 32];
+        for (index, word) in self.state.iter().enumerate() {
+            let offset = index * 4;
+            output[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        output
+    }
 }
 
 /// Computes SHA-256 without native bindings, third-party crates, or heap allocations.
 #[must_use]
 pub fn sha256(input: &[u8]) -> [u8; 32] {
-    match Sha256Hasher::digest(input) {
-        Ok(digest) => digest,
-        Err(_) => unreachable!("in-memory slice cannot exceed SHA-256 maximum message length"),
-    }
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(input);
+    hasher.finalize_in_memory()
 }
 
 fn process_block(state: &mut [u32; 8], block: &[u8; 64]) {

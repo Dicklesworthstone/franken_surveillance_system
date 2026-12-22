@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable, clippy::disallowed_methods))]
 //! The FSS explicit-authority runtime core (FSS-021 slice 1, bead fss-x4a.8.1;
 //! import record IMP-AS-CANCEL-001, admission gate INT-AS-001).
 //!
@@ -25,6 +26,8 @@
 //! control (virtual time) composes through asupersync's lab modules and is
 //! not re-implemented here.
 
+/// Affine double-entry budget conservation monoid and RAII reservations (`RC-90`, `RC-T83`).
+pub mod affine_escrow;
 /// Structured Asupersync 0.5.0 region runner, scoped non-detached workers, and `Cx` boundaries.
 pub mod asupersync_ops;
 pub mod authority;
@@ -34,6 +37,8 @@ pub mod budget;
 pub mod cancellation;
 /// Versioned configuration generations, dry-run migrations, rollback, owner-authorized device enrollment, capability grant/revocation, and zero-secret generated examples (`DOC-018`).
 pub mod config_lifecycle;
+/// Mazurkiewicz-trace DPOR and §6.15 Hierarchical Delta Debugging schedule shrinker (`RC-94`, `RC-T87`).
+pub mod dpor_lab;
 /// Native blocking-pool handoff with an explicit completion drain.
 pub mod drained_blocking;
 pub mod effect;
@@ -49,8 +54,6 @@ pub mod mcp_escape_guard;
 pub mod mcp_task;
 /// Deterministic cross-platform service and daemon lifecycle controller (`DOC-019`, `fss-x4a.5.19`).
 pub mod service_lifecycle;
-/// Deterministic `SLO-AGENT-OBLIGATION-001` qualification engine and `GATE-115` verifier (`fss-x4a.30.77`).
-pub mod slo_agent_obligation_001;
 
 /// Sealed laboratory-oracle surface: excluded from production builds
 /// (feature `lab-oracle` is never default; tests compile it for the

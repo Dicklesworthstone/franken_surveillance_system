@@ -636,6 +636,7 @@ fn response_outcome_label(response: &IpcResponse) -> &str {
         | IpcResponse::RetentionForecast { .. }
         | IpcResponse::ManifestReloadPreview { .. }
         | IpcResponse::NotificationOutbox { .. }
+        | IpcResponse::NotificationAdmissions { .. }
         | IpcResponse::ObserverStatus(_)
         | IpcResponse::ObserverResetAccepted { .. }
         | IpcResponse::LiveStatus(_)

@@ -82,13 +82,16 @@ fn graph_witness_v1_roundtrips_binary_json_neg_zero_and_compatibility() -> TestR
         json
     );
 
-    // 3. `-0.0` normalization: `Some(-0.0)` and `Some(0.0)` yield identical digests and wire bytes!
+    // Error bound bits participate in the receipt. Only positive zero is canonical.
     let w_pos_zero = GraphAlgorithmWitness::new(sample_params(Some(0.0)))?;
-    let w_neg_zero = GraphAlgorithmWitness::new(sample_params(Some(-0.0)))?;
-    assert_eq!(w_pos_zero.digest(), w_neg_zero.digest());
     assert_eq!(
-        w_pos_zero.to_canonical_bytes()?,
-        w_neg_zero.to_canonical_bytes()?
+        GraphAlgorithmWitness::new(sample_params(Some(-0.0))),
+        Err(ContractError::InvalidDigest)
+    );
+    assert_ne!(w_pos_zero.digest(), w_exact.digest());
+    assert_eq!(
+        GraphAlgorithmWitness::from_canonical_bytes(&w_pos_zero.to_canonical_bytes()?)?,
+        w_pos_zero
     );
     let approx = GraphAlgorithmWitness::new(sample_params(Some(0.0125)))?;
     let approx_json = approx.to_canonical_json("dev:graph:gen1", "stream:graph:gen1")?;
@@ -122,6 +125,68 @@ fn graph_witness_v1_roundtrips_binary_json_neg_zero_and_compatibility() -> TestR
         "binary_json_neg_zero_and_identity_preservation_verified",
         "binary_json_neg_zero_and_identity_preservation_verified",
         "pass",
+    );
+    Ok(())
+}
+
+#[test]
+fn graph_witness_error_bounds_roundtrip_across_the_finite_range() -> TestResult {
+    for bound in [
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1e-63,
+        1e63,
+        1e64,
+        f64::MAX,
+    ] {
+        let witness = GraphAlgorithmWitness::new(sample_params(Some(bound)))?;
+        let json = witness.to_canonical_json("dev:graph:gen1", "stream:graph:gen1")?;
+        let decoded = GraphAlgorithmWitness::from_json(&json)?;
+        assert_eq!(
+            decoded.error_bound().map(f64::to_bits),
+            Some(bound.to_bits())
+        );
+        assert_eq!(decoded.digest(), witness.digest());
+        assert_eq!(
+            decoded.to_canonical_json("dev:graph:gen1", "stream:graph:gen1")?,
+            json
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn graph_witness_refuses_signed_zero_and_loss_of_nonzero_bounds() -> TestResult {
+    let witness = GraphAlgorithmWitness::new(sample_params(Some(0.05)))?;
+    let json = witness.to_canonical_json("dev:graph:gen1", "stream:graph:gen1")?;
+    let change =
+        |value: &str| json.replace("\"errorBound\":0.05", &format!("\"errorBound\":{value}"));
+    for invalid in ["-0", "-0.0", "-0e10", "-1e-999", "1E-999", "1e999"] {
+        assert!(
+            matches!(
+                GraphAlgorithmWitness::from_json(&change(invalid)),
+                Err(GraphWitnessCodecError::Contract(
+                    ContractError::InvalidDigest
+                ))
+            ),
+            "{invalid}"
+        );
+    }
+    let zero = GraphAlgorithmWitness::from_json(&change("0.00E-99"))?;
+    assert_eq!(zero.error_bound().map(f64::to_bits), Some(0));
+
+    // Mutate only the bound bits in an otherwise valid canonical payload.
+    let mut bytes = witness.try_canonical_bytes()?;
+    let bound = 0.05_f64.to_bits().to_be_bytes();
+    let at = bytes
+        .windows(bound.len())
+        .position(|window| window == bound)
+        .ok_or("missing bound bits")?;
+    bytes[at..at + bound.len()].copy_from_slice(&(-0.0_f64).to_bits().to_be_bytes());
+    assert_eq!(
+        GraphAlgorithmWitness::decode_canonical(&mut CanonicalDecoder::new(&bytes)),
+        Err(ContractError::InvalidDigest)
     );
     Ok(())
 }
@@ -201,7 +266,7 @@ fn graph_witness_v1_refuses_hostile_json_wire_and_non_canonical_maps() -> TestRe
         Err(GraphWitnessCodecError::MalformedPayload(_))
     ));
 
-    // 3. Non-canonical raw `-0.0` float bits and non-ascending counter keys MUST fail CanonicalDecode!
+    // 3. Non-ascending counter keys must fail canonical decode.
     let mut enc = CanonicalEncoder::new();
     enc.text(GraphAlgorithmWitness::DIGEST_DOMAIN);
     enc.text(witness.algorithm_id());

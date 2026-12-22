@@ -81,6 +81,17 @@ pub enum IpcRequest {
         /// Exact retained journal generation; a mismatch requires a fresh first page.
         expected_head: Option<EffectJournalPin>,
     },
+    /// Read an inventory page with bounded historical standing counts.
+    QueryNotificationAdmissions {
+        /// Client-assigned correlation identifier.
+        request_id: u64,
+        /// Maximum returned entries, in 1..=256.
+        max_entries: u32,
+        /// Exclusive event cursor, pinned to the preceding head.
+        after_event_id: Option<EventId>,
+        /// Exact journal generation for continuation.
+        expected_head: Option<EffectJournalPin>,
+    },
     /// Query live semantic observer telemetry, budget rung, and optional bounded egress audit rows.
     QueryObserverStatus {
         /// Client-assigned correlation identifier.
@@ -160,6 +171,7 @@ impl IpcRequest {
             | Self::PreviewManifestReload { request_id }
             | Self::QueryLiveStatus { request_id, .. }
             | Self::QueryNotificationOutbox { request_id, .. }
+            | Self::QueryNotificationAdmissions { request_id, .. }
             | Self::QueryObserverStatus { request_id, .. }
             | Self::ResetObserverSession { request_id, .. }
             | Self::SubscribeDeltas { request_id, .. }
@@ -179,6 +191,7 @@ impl IpcRequest {
             Self::PreviewManifestReload { .. } => "preview_manifest_reload",
             Self::QueryLiveStatus { .. } => "query_live_status",
             Self::QueryNotificationOutbox { .. } => "query_notification_outbox",
+            Self::QueryNotificationAdmissions { .. } => "query_notification_admissions",
             Self::QueryObserverStatus { .. } => "query_observer_status",
             Self::ResetObserverSession { .. } => "reset_observer_session",
             Self::SubscribeDeltas { .. } => "subscribe_deltas",
@@ -241,8 +254,20 @@ impl CanonicalEncode for IpcRequest {
                 max_entries,
                 after_event_id,
                 expected_head,
+            }
+            | Self::QueryNotificationAdmissions {
+                request_id,
+                max_entries,
+                after_event_id,
+                expected_head,
             } => {
-                encoder.tag(10);
+                encoder.tag(
+                    if matches!(self, Self::QueryNotificationAdmissions { .. }) {
+                        13
+                    } else {
+                        10
+                    },
+                );
                 encoder.u64(*request_id);
                 encoder.u32(*max_entries);
                 encoder.bool(after_event_id.is_some());
@@ -351,6 +376,21 @@ impl CanonicalEncode for IpcRequest {
         {
             return Err(ContractError::InvalidDigest);
         }
+        if let Self::QueryNotificationOutbox {
+            max_entries,
+            after_event_id,
+            expected_head,
+            ..
+        }
+        | Self::QueryNotificationAdmissions {
+            max_entries,
+            after_event_id,
+            expected_head,
+            ..
+        } = self
+        {
+            validate_query(*max_entries, after_event_id.as_ref(), *expected_head)?;
+        }
         if let Self::ResetObserverSession {
             sensor_id, reason, ..
         } = self
@@ -407,7 +447,7 @@ impl CanonicalDecode for IpcRequest {
             8 => Ok(Self::PreviewManifestReload {
                 request_id: decoder.u64()?,
             }),
-            10 => {
+            tag @ (10 | 13) => {
                 let request_id = decoder.u64()?;
                 let max_entries = decoder.u32()?;
                 let after_event_id = if decoder.bool()? {
@@ -424,6 +464,14 @@ impl CanonicalDecode for IpcRequest {
                     None
                 };
                 validate_query(max_entries, after_event_id.as_ref(), expected_head)?;
+                if tag == 13 {
+                    return Ok(Self::QueryNotificationAdmissions {
+                        request_id,
+                        max_entries,
+                        after_event_id,
+                        expected_head,
+                    });
+                }
                 Ok(Self::QueryNotificationOutbox {
                     request_id,
                     max_entries,
@@ -518,6 +566,7 @@ impl CanonicalDecode for IpcRequest {
 
 /// Strictly typed responses emitted by the local daemon over the UDS channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum IpcResponse {
     /// Confirms root-last commit of a forwarded `EvidenceDeltaBatch`.
     DeltaBatchCommitted {
@@ -562,6 +611,13 @@ pub enum IpcResponse {
         request_id: u64,
         /// Bounded retained observations and canonical recovery progress.
         page: NotificationOutboxPage,
+    },
+    /// Pinned live review page including latest standing admission counts.
+    NotificationAdmissions {
+        /// Echo of the client's query identifier.
+        request_id: u64,
+        /// Bounded status-only projection.
+        page: crate::NotificationAdmissionPage,
     },
     /// Returns live semantic observer telemetry and optional bounded egress audit rows.
     ObserverStatus(ObserverStatusSnapshot),
@@ -664,6 +720,7 @@ impl IpcResponse {
             | Self::RetentionForecast { request_id, .. }
             | Self::ManifestReloadPreview { request_id, .. }
             | Self::NotificationOutbox { request_id, .. }
+            | Self::NotificationAdmissions { request_id, .. }
             | Self::ObserverResetAccepted { request_id, .. }
             | Self::Refused { request_id, .. } => *request_id,
             Self::LiveStatus(status) => status.request_id,
@@ -723,6 +780,11 @@ impl CanonicalEncode for IpcResponse {
             }
             Self::NotificationOutbox { request_id, page } => {
                 encoder.tag(13);
+                encoder.u64(*request_id);
+                page.encode_canonical(encoder);
+            }
+            Self::NotificationAdmissions { request_id, page } => {
+                encoder.tag(16);
                 encoder.u64(*request_id);
                 page.encode_canonical(encoder);
             }
@@ -831,6 +893,8 @@ impl CanonicalEncode for IpcResponse {
             Self::ObserverStatus(status) => {
                 status.validate()?;
             }
+            Self::NotificationOutbox { page, .. } => page.validate()?,
+            Self::NotificationAdmissions { page, .. } => page.validate()?,
             Self::ObserverResetAccepted { sensor_id, .. } => {
                 validate_sensor_id(sensor_id)?;
             }
@@ -868,6 +932,10 @@ impl CanonicalDecode for IpcResponse {
             13 => Ok(Self::NotificationOutbox {
                 request_id: decoder.u64()?,
                 page: NotificationOutboxPage::decode_canonical(decoder)?,
+            }),
+            16 => Ok(Self::NotificationAdmissions {
+                request_id: decoder.u64()?,
+                page: crate::NotificationAdmissionPage::decode_canonical(decoder)?,
             }),
             14 => Ok(Self::ObserverStatus(
                 ObserverStatusSnapshot::decode_canonical(decoder)?,

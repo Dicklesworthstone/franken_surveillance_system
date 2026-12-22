@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Canonical owner-authenticated local Unix-domain-socket IPC protocol and write-forwarding channel.
 //!
 //! `fss-ipc` provides the deterministic, serde-free local control and write-forwarding plane
@@ -72,6 +73,7 @@ pub use handshake::{
 pub use notification_outbox::{
     MAX_NOTIFICATION_OUTBOX_HISTORY_RECORDS, MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES,
     MAX_NOTIFICATION_OUTBOX_TOTAL_ENTRIES, MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES,
+    NotificationAdmission, NotificationAdmissionPage, NotificationAdmissionRow,
     NotificationOutboxPage, NotificationReviewEntry, NotificationReviewObservation,
 };
 pub use observer::*;

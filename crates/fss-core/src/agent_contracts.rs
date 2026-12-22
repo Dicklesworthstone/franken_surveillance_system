@@ -811,44 +811,7 @@ impl SessionCapsule {
             next_actions,
             decision_digest,
         } = params;
-        if principal.is_empty() || principal.len() > 256 || principal.chars().any(char::is_control)
-        {
-            return Err(ContractError::InvalidIdentifier);
-        }
-        validate_decision_digest(&objective_digest)?;
-        validate_decision_digest(&situation_capsule_digest)?;
-        validate_decision_digest(&decision_digest)?;
-        if !budget_ledger.is_valid() {
-            return Err(ContractError::EvidenceRequired);
-        }
-        for group in [
-            &capability_projection,
-            &active_hypotheses,
-            &assumptions,
-            &unknowns,
-            &not_observable_domains,
-            &open_obligations,
-            &next_actions,
-        ] {
-            validate_capsule_string_list(group, MAX_CAPSULE_LIST_ITEMS)?;
-        }
-        validate_capsule_string_list(&epistemic_debt, MAX_CAPSULE_EPISTEMIC_DEBT)?;
-        if bookmarked_evidence.len() > MAX_CAPSULE_LIST_ITEMS {
-            return Err(ContractError::CountBoundExceeded);
-        }
-        if base_anchor.site_lineage != current_anchor.site_lineage
-            || base_anchor.ledger_epoch != current_anchor.ledger_epoch
-            || current_anchor.commit_sequence < base_anchor.commit_sequence
-            || current_anchor.adapter_registry_epoch < base_anchor.adapter_registry_epoch
-            || current_anchor.schema_epoch < base_anchor.schema_epoch
-            || current_anchor.policy_epoch < base_anchor.policy_epoch
-            || current_anchor.privacy_epoch < base_anchor.privacy_epoch
-            || (current_anchor.commit_sequence == base_anchor.commit_sequence
-                && current_anchor != base_anchor)
-        {
-            return Err(ContractError::InvalidAnchorSuccessor);
-        }
-        Ok(Self {
+        let capsule = Self {
             session_id,
             revision,
             principal,
@@ -867,7 +830,9 @@ impl SessionCapsule {
             bookmarked_evidence,
             next_actions,
             decision_digest,
-        })
+        };
+        capsule.validate()?;
+        Ok(capsule)
     }
 
     /// Returns the domain-separated canonical digest under the schema identity.
@@ -906,15 +871,8 @@ impl SessionCapsule {
         if self.bookmarked_evidence.len() > MAX_CAPSULE_LIST_ITEMS {
             return Err(ContractError::CountBoundExceeded);
         }
-        if self.base_anchor.site_lineage != self.current_anchor.site_lineage
-            || self.base_anchor.ledger_epoch != self.current_anchor.ledger_epoch
-            || (
-                self.current_anchor.commit_sequence,
-                self.current_anchor.adapter_registry_epoch,
-            ) < (
-                self.base_anchor.commit_sequence,
-                self.base_anchor.adapter_registry_epoch,
-            )
+        if self.current_anchor != self.base_anchor
+            && !self.current_anchor.advances_from(&self.base_anchor)
         {
             return Err(ContractError::InvalidAnchorSuccessor);
         }

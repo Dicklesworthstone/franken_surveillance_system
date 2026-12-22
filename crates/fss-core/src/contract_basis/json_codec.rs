@@ -246,7 +246,7 @@ impl ContractBasis {
                         "contractBasis.compatibilityNotes[{idx}] must be a string"
                     ))
                 })?;
-                if s.is_empty() || s.len() > MAX_NOTE_LEN || has_forbidden_char(s) {
+                if !valid_compatibility_note(s) {
                     return Err(ContractBasisError::MalformedPayload(format!(
                         "contractBasis.compatibilityNotes[{idx}] violates length (1..={MAX_NOTE_LEN}) or character bounds"
                     )));
@@ -272,6 +272,11 @@ impl ContractBasis {
     }
 }
 
+fn valid_compatibility_note(note: &str) -> bool {
+    // JSON Schema maxLength counts Unicode scalar values. Stop at the first excess one.
+    !note.is_empty() && note.chars().nth(MAX_NOTE_LEN).is_none() && !has_forbidden_char(note)
+}
+
 fn validate_compatibility_notes(notes: &[String]) -> Result<(), ContractBasisError> {
     if notes.len() > MAX_NOTES_COUNT {
         return Err(ContractBasisError::Contract(
@@ -279,7 +284,7 @@ fn validate_compatibility_notes(notes: &[String]) -> Result<(), ContractBasisErr
         ));
     }
     for (idx, note) in notes.iter().enumerate() {
-        if note.is_empty() || note.len() > MAX_NOTE_LEN || has_forbidden_char(note) {
+        if !valid_compatibility_note(note) {
             return Err(ContractBasisError::MalformedPayload(format!(
                 "compatibilityNotes[{idx}] violates length (1..={MAX_NOTE_LEN}) or character bounds"
             )));
@@ -304,10 +309,11 @@ fn req_digest(
     key: &str,
 ) -> Result<ContentDigest, ContractBasisError> {
     let raw = req_str(obj, key)?;
-    ContentDigest::parse(raw).map_err(|_| {
-        ContractBasisError::MalformedPayload(format!(
-            "contractBasis.{key} must be a canonical sha256/blake3:<64 lower-hex> digest"
-        ))
+    ContentDigest::parse(raw).map_err(|err| match err {
+        ContractError::UnsupportedDigestAlgorithm => ContractBasisError::Contract(err),
+        _ => ContractBasisError::MalformedPayload(format!(
+            "contractBasis.{key} must be a canonical sha256:<64 lower-hex> digest"
+        )),
     })
 }
 

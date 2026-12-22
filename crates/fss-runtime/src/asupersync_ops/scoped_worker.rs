@@ -71,6 +71,8 @@ impl std::error::Error for ScopedWorkerError {}
 struct WorkerCancelState {
     cancelled: AtomicBool,
     cx: asupersync::cx::Cx<asupersync::cx::cap::None>,
+    wake_lock: Mutex<bool>,
+    wake_cv: Condvar,
 }
 
 /// Cooperative cancellation handle bridging an atomic fast path with an Asupersync `Cx`.
@@ -101,17 +103,55 @@ impl WorkerCancelToken {
             inner: Arc::new(WorkerCancelState {
                 cancelled: AtomicBool::new(false),
                 cx: asupersync::Cx::detached_cancel_context(),
+                wake_lock: Mutex::new(false),
+                wake_cv: Condvar::new(),
             }),
         }
     }
 
-    /// Requests cooperative cancellation and signals the underlying Asupersync `Cx`.
+    /// Requests cooperative cancellation and signals the underlying Asupersync `Cx`,
+    /// immediately waking any synchronous waiters blocked in [`Self::wait_timeout`].
     pub fn cancel(&self) {
         if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
             self.inner
                 .cx
                 .cancel_fast(asupersync::types::CancelKind::User);
+            let mut guard = self
+                .inner
+                .wake_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = true;
+            self.inner.wake_cv.notify_all();
         }
+    }
+
+    /// Waits up to `duration` for cancellation without calling `std::thread::sleep`.
+    ///
+    /// Returns `true` immediately if cancellation was already requested or arrives before
+    /// `duration` elapses, and `false` if the wait timed out cleanly.
+    #[must_use]
+    pub fn wait_timeout(&self, duration: Duration) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        if duration.is_zero() {
+            return false;
+        }
+        let guard = self
+            .inner
+            .wake_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *guard || self.is_cancelled() {
+            return true;
+        }
+        let (guard, _) = self
+            .inner
+            .wake_cv
+            .wait_timeout_while(guard, duration, |cancelled| !*cancelled)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard || self.is_cancelled()
     }
 
     /// Returns `true` once cancellation has been requested.
@@ -206,6 +246,29 @@ impl WorkerGroupBounds {
             max_active_workers,
             drain_timeout,
         })
+    }
+
+    /// Convenience constructor parsing a canonical `region_label` without requiring callers in
+    /// pure cognition modules to import the authority-plane [`RegionId`] type directly.
+    pub fn for_region_label(
+        region_label: &str,
+        name_prefix: impl Into<String>,
+        min_threads: usize,
+        max_threads: usize,
+        max_active_workers: usize,
+        drain_timeout: Duration,
+    ) -> Result<Self, ScopedWorkerError> {
+        let region_id = RegionId::new(region_label).map_err(|_| ScopedWorkerError::InvalidBounds {
+            detail: "region_label must be a valid RegionId",
+        })?;
+        Self::new(
+            region_id,
+            name_prefix,
+            min_threads,
+            max_threads,
+            max_active_workers,
+            drain_timeout,
+        )
     }
 }
 

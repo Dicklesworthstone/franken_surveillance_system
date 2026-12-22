@@ -99,7 +99,7 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
 
     let cargo_metadata_bytes = b"{\"packages\":[{\"name\":\"fss-core\"}]}\n";
     let smoke_help_bytes = b"Usage: fss <COMMAND>\n";
-    let capabilities_bytes = b"{\"schema\":\"fss.capabilities.v1\"}\n";
+    let capabilities_bytes = br#"{"schema":"fss.capabilities.v1","status":"reference_implementation_unqualified","qualified":[]}"#;
     let effective_root_hex = sha256_hex(b"live-bridge:effective-manifest-root")?;
     let audit_txt = format!(
         "schema=fss.repository_manifest_audit.v1\neffectiveRoot=sha256:{effective_root_hex}\nstatus=passed\n"
@@ -110,7 +110,6 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
         cargo_metadata_bytes,
     )?;
     std::fs::write(receipts_dir.join("smoke-help.txt"), smoke_help_bytes)?;
-    std::fs::write(receipts_dir.join("capabilities.json"), capabilities_bytes)?;
     std::fs::write(
         receipts_dir.join("repository-manifest-audit.txt"),
         &audit_txt,
@@ -123,18 +122,42 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
     let build_json_path = receipts_dir.join("build.json");
 
     // 1. Run the EXACT Python snippet extracted from live `scripts/release_qualify.sh`!
-    let py_out = Command::new("python3")
-        .arg("-c")
-        .arg(&py_snippet)
-        .arg(&build_json_path)
-        .current_dir(&root)
-        .env("VERSION", version)
-        .env("TARGET", target)
-        .env("HOST_TARGET", target)
-        .env("TOOLCHAIN", toolchain)
-        .env("SOURCE_DATE_EPOCH", epoch.to_string())
-        .env("RECEIPT_DIR", &receipts_dir)
-        .output()?;
+    let generate = || {
+        Command::new("python3")
+            .arg("-c")
+            .arg(&py_snippet)
+            .arg(&build_json_path)
+            .current_dir(&root)
+            .env("VERSION", version)
+            .env("TARGET", target)
+            .env("HOST_TARGET", target)
+            .env("TOOLCHAIN", toolchain)
+            .env("SOURCE_DATE_EPOCH", epoch.to_string())
+            .env("RECEIPT_DIR", &receipts_dir)
+            .output()
+    };
+    let capabilities_path = receipts_dir.join("capabilities.json");
+    for invalid in [
+        r#"{"schema":"fss.capabilities.v1","status":"qualified_release"}"#,
+        r#"{"schema":"fss.capabilities.v1","status":"operational_candidate"}"#,
+        r#"{"schema":"fss.capabilities.v1","status":"reference_implementation_unqualified","qualified":["deployment"]}"#,
+        r#"{"schema":"fss.capabilities.v1","status":"qualified_release","status":"reference_implementation_unqualified"}"#,
+        r#"{"schema":"other","status":"reference_implementation_unqualified"}"#,
+    ] {
+        std::fs::write(&capabilities_path, invalid)?;
+        assert!(!generate()?.status.success());
+        assert!(!build_json_path.exists());
+    }
+    // Older v1 captures omitted the status. They may only claim the lowest level.
+    std::fs::write(&capabilities_path, br#"{"schema":"fss.capabilities.v1"}"#)?;
+    assert!(generate()?.status.success());
+    let legacy = ReleaseBuildReceiptV1::from_json(&std::fs::read_to_string(&build_json_path)?)?;
+    assert_eq!(
+        legacy.claim_boundary,
+        fss_core::ReleaseClaimBoundaryV1::DesignSkeleton
+    );
+    std::fs::write(&capabilities_path, capabilities_bytes)?;
+    let py_out = generate()?;
     assert!(
         py_out.status.success(),
         "live release_qualify.sh build.json generator failed:\nstdout: {}\nstderr: {}",
@@ -159,6 +182,11 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
     //    real `Cargo.lock`, `MANIFEST.sha256`, `MANIFEST.delta.sha256`, and smoke outputs!
     let build_json_text = std::fs::read_to_string(&build_json_path)?;
     let parsed = ReleaseBuildReceiptV1::from_json(&build_json_text)?;
+    assert_ne!(parsed.capabilities_sha256, legacy.capabilities_sha256);
+    assert_eq!(
+        parsed.claim_boundary,
+        fss_core::ReleaseClaimBoundaryV1::DesignSkeleton
+    );
     assert!(!parsed.grants_effect_authority());
     assert_eq!(parsed.repository_manifest_sha256, effective_root_hex);
     assert!(parsed.repository_manifest_layers.is_some());

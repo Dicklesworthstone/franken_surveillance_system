@@ -144,14 +144,6 @@ pub struct InvestigationState {
 /// Canonical digest domain of one investigation record.
 pub const INVESTIGATION_STATE_DIGEST_DOMAIN: &str = "fss.investigation_state.v1";
 
-fn validate_portable(value: &str, max_len: usize) -> Result<(), ContractError> {
-    validate_id(value)?;
-    if value.len() > max_len {
-        return Err(ContractError::InvalidIdentifier);
-    }
-    Ok(())
-}
-
 fn check_portable(value: &str, max_len: usize) -> Result<(), ContractError> {
     validate_id(value)?;
     if value.len() > max_len {
@@ -222,7 +214,10 @@ impl InvestigationState {
             stop_rules,
             decision_deadline_ns,
         } = params;
-        validate_portable(&investigation_id, 256)?;
+        check_portable(&investigation_id, 256)?;
+        if decision_deadline_ns < 0 {
+            return Err(ContractError::InvalidIdentifier);
+        }
         if question.is_empty() || question.len() > 8192 {
             return Err(ContractError::InvalidIdentifier);
         }
@@ -244,6 +239,21 @@ impl InvestigationState {
             if hypothesis.description.is_empty() || hypothesis.description.len() > 8192 {
                 return Err(ContractError::InvalidIdentifier);
             }
+            // Enforce the same per-field budgets as the durable investigation journal
+            // before committing these lengths and bytes to the canonical digest.
+            if hypothesis.predictions.len() > 128
+                || hypothesis.evidence.len() > 256
+                || hypothesis.contradictions.len() > 128
+            {
+                return Err(ContractError::CountBoundExceeded);
+            }
+            if hypothesis
+                .predictions
+                .iter()
+                .any(|p| p.is_empty() || p.len() > 1024)
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
         }
         if knowns.len() > 256 || unknowns.len() > 256 {
             return Err(ContractError::CountBoundExceeded);
@@ -263,23 +273,29 @@ impl InvestigationState {
         if discriminators.len() > 128 {
             return Err(ContractError::CountBoundExceeded);
         }
+        let mut discriminator_ids = BTreeSet::new();
         for discriminator in &discriminators {
             check_portable(&discriminator.discriminator_id, 256)?;
-            if discriminator.description.is_empty() || discriminator.description.len() > 8192 {
+            if !discriminator_ids.insert(&discriminator.discriminator_id)
+                || discriminator.description.is_empty()
+                || discriminator.description.len() > 1024
+            {
                 return Err(ContractError::InvalidIdentifier);
             }
-            if discriminator.separates.len() < 2 || discriminator.separates.len() > 64 {
+            // Outcomes are positional. A repeated subject cannot provide competition.
+            if !(2..=64).contains(&discriminator.separates.len())
+                || discriminator.expected_outcomes.len() != discriminator.separates.len()
+            {
                 return Err(ContractError::EvidenceRequired);
             }
+            let mut separated_ids = BTreeSet::new();
             for separated in &discriminator.separates {
                 if !ids.contains(separated.as_str()) {
                     return Err(ContractError::NotFound);
                 }
-            }
-            if discriminator.expected_outcomes.len() < 2
-                || discriminator.expected_outcomes.len() > 64
-            {
-                return Err(ContractError::EvidenceRequired);
+                if !separated_ids.insert(separated) {
+                    return Err(ContractError::InvalidIdentifier);
+                }
             }
             for outcome in &discriminator.expected_outcomes {
                 if outcome.is_empty() || outcome.len() > 1024 {

@@ -2208,6 +2208,90 @@ impl EventHypothesis {
         Ok(event)
     }
 
+    /// Constructs a strictly derived [`EventHypothesis`] anchored to a semantic observer outcome
+    /// (`ADR-0001`, `RC-26`).
+    ///
+    /// Never claims `Corroborated`, `Witnessed`, `Observed` provenance, or any effect authority:
+    /// every returned hypothesis carries `abstained: true`, `supports: false`, and
+    /// `EvidenceEdgeRelation::DerivedFrom`.
+    pub fn from_observer_outcome(
+        record: &crate::semantic_observer::ObserverOutcomeRecord,
+        state: EventState,
+        zone_ids: Vec<String>,
+        now_ns: i128,
+    ) -> Result<Self, ContractError> {
+        if !matches!(state, EventState::Hypothesized | EventState::Indeterminate) {
+            return Err(ContractError::CorroborationRequired);
+        }
+        let sensor_clean: String = record
+            .sensor_id
+            .as_str()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(40)
+            .collect();
+        let event_id = EventId::parse(format!(
+            "evt:obs:{sensor_clean}:{}:s{}",
+            record.kind.tag(),
+            record.record_seq
+        ))?;
+        let evidence_digest = record
+            .source_frame_digest
+            .filter(|d| d.bytes() != [0_u8; 32] && !d.is_laboratory())
+            .unwrap_or_else(|| record.record_digest());
+        let evidence_class = if record.provenance == crate::ProvenanceClass::VendorClaimed {
+            EvidenceClass::Assertion
+        } else {
+            EvidenceClass::Derived
+        };
+        let event = Self {
+            schema: Self::SCHEMA.to_owned(),
+            event_id,
+            revision: 1,
+            supersedes: None,
+            state,
+            kind: match record.kind {
+                crate::semantic_observer::ObserverOutcomeKind::BeatDerived
+                | crate::semantic_observer::ObserverOutcomeKind::AdjudicationDerived => {
+                    EventKind::UnknownPresence
+                }
+                _ => EventKind::Unclassified,
+            },
+            interval: CaptureInterval::point(TimestampNs(now_ns)),
+            uncertainty_reason: Some(format!("observer_{}", record.kind.as_str())),
+            zone_ids,
+            track_ids: Vec::new(),
+            probability: ProbabilityInterval::new(0.0, 1.0)
+                .map_err(|_| ContractError::InvalidProbabilityInterval)?,
+            evidence: vec![EventEvidence {
+                digest: evidence_digest,
+                class: evidence_class,
+                failure_domain: record.shared_provenance_domain.clone(),
+                supports: false,
+                relation: EvidenceEdgeRelation::DerivedFrom,
+                capsule_digest: None,
+                identity_digest: None,
+            }],
+            model_receipts: record.receipt_digest.into_iter().collect(),
+            decision_path: DecisionPath {
+                policy_generation: ContentDigest::sha256(b"observer-derived-policy-v1"),
+                fingerprint: record.record_digest(),
+                abstained: true,
+                abstention_reason: Some(
+                    "observer_derived_uncorroborated_zero_effect_authority".to_owned(),
+                ),
+            },
+        };
+        event.validate()?;
+        Ok(event)
+    }
+
     /// Constructs a successor revision that supersedes this event hypothesis.
     ///
     /// The successor has `revision = self.revision + 1` and `supersedes = Some(self.revision_digest())`.

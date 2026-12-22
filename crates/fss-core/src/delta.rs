@@ -91,6 +91,13 @@ impl MeaningfulDeltaClass {
     /// Returns true when this class must be delivered without omission or coalescing.
     #[must_use]
     pub const fn is_non_coalescible(self) -> bool {
+        matches!(self, Self::CoverageRecovery) || self.requires_urgent_delivery()
+    }
+
+    /// Recovery must survive backpressure (§9.1) but keeps its high delivery priority.
+    /// A concurrent loss or other urgent class still takes precedence.
+    #[must_use]
+    pub const fn requires_urgent_delivery(self) -> bool {
         matches!(
             self,
             Self::Contradiction
@@ -342,46 +349,12 @@ impl MeaningfulDelta {
             return Err(ContractError::EvidenceRequired);
         }
 
-        if self.classes.contains(&MeaningfulDeltaClass::Contradiction)
-            && self.changed_cells.is_empty()
-            && self.removed_claim_ids.is_empty()
-        {
-            return Err(ContractError::EvidenceRequired);
-        }
-        if self.classes.iter().any(|class| {
-            matches!(
-                class,
-                MeaningfulDeltaClass::CoverageLoss | MeaningfulDeltaClass::CoverageRecovery
-            )
-        }) && self.coverage_changes.is_empty()
-        {
-            return Err(ContractError::EvidenceRequired);
-        }
-        if self
-            .classes
-            .contains(&MeaningfulDeltaClass::PlanInvalidation)
-            && self.invalidated_assumptions.is_empty()
-        {
-            return Err(ContractError::EvidenceRequired);
-        }
-        if self.classes.contains(&MeaningfulDeltaClass::Obligation)
-            && self.obligation_changes.is_empty()
-        {
-            return Err(ContractError::EvidenceRequired);
-        }
-        if self
-            .classes
-            .contains(&MeaningfulDeltaClass::EffectUncertainty)
-            && self.effect_uncertainty_changes.is_empty()
-        {
-            return Err(ContractError::EvidenceRequired);
-        }
+        self.validate_transition_classes()?;
 
         if self.is_non_coalescible()
             && (self.coalesced_count != 0
                 || self.omitted_count != 0
-                || !self.omission_reasons.is_empty()
-                || !self.priority.is_urgent())
+                || !self.omission_reasons.is_empty())
         {
             return Err(ContractError::EvidenceRequired);
         }
@@ -394,10 +367,67 @@ impl MeaningfulDelta {
         Ok(())
     }
 
-    /// Returns true when any represented class is protected from coalescing or omission.
+    fn validate_transition_classes(&self) -> Result<(), ContractError> {
+        use MeaningfulDeltaClass as Class;
+
+        // Class and statement presence imply each other. Dropping a label must not
+        // turn a typed transition into an ordinary update. Never parse free text.
+        let has = |class| self.classes.contains(&class);
+        for (classified, statements) in [
+            (
+                has(Class::CoverageLoss) || has(Class::CoverageRecovery),
+                &self.coverage_changes,
+            ),
+            (has(Class::PlanInvalidation), &self.invalidated_assumptions),
+            (has(Class::Obligation), &self.obligation_changes),
+            (
+                has(Class::EffectUncertainty),
+                &self.effect_uncertainty_changes,
+            ),
+        ] {
+            if classified == statements.is_empty() {
+                return Err(ContractError::EvidenceRequired);
+            }
+        }
+
+        // A resolution can have a clean result cell or just a removal. A current
+        // contradiction, however, is independently visible in the result.
+        if has(Class::Contradiction) {
+            if self.changed_cells.is_empty() && self.removed_claim_ids.is_empty() {
+                return Err(ContractError::EvidenceRequired);
+            }
+        } else if self.changed_cells.iter().any(|cell| {
+            cell.knowledge_state() == crate::KnowledgeState::Conflicted
+                || !cell.contradictions().is_empty()
+        }) {
+            return Err(ContractError::EvidenceRequired);
+        }
+        let from = &self.basis_anchor;
+        let to = &self.result_anchor;
+        if !has(Class::PolicyOrAuthority)
+            && (from.adapter_registry_epoch != to.adapter_registry_epoch
+                || from.schema_epoch != to.schema_epoch
+                || from.policy_epoch != to.policy_epoch
+                || from.privacy_epoch != to.privacy_epoch)
+        {
+            return Err(ContractError::EvidenceRequired);
+        }
+        if (!self.priority.is_urgent()
+            && self
+                .classes
+                .iter()
+                .any(|class| class.requires_urgent_delivery()))
+            || (has(Class::CoverageRecovery) && self.priority > DeltaPriority::High)
+        {
+            return Err(ContractError::EvidenceRequired);
+        }
+        Ok(())
+    }
+
+    /// Returns true when the priority or a represented class forbids omission and coalescing.
     #[must_use]
     pub fn is_non_coalescible(&self) -> bool {
-        self.classes.iter().any(|class| class.is_non_coalescible())
+        self.priority.is_urgent() || self.classes.iter().any(|class| class.is_non_coalescible())
     }
 
     /// Returns whether two validated deltas may be combined without violating a hard clamp.
@@ -414,6 +444,7 @@ impl MeaningfulDelta {
                 .contains(&MeaningfulDeltaClass::NoMeaningfulChange)
             && self.contract_basis == next.contract_basis
             && self.session_id == next.session_id
+            && self.result_frame_id == next.basis_frame_id
             && self.result_anchor == next.basis_anchor)
     }
 

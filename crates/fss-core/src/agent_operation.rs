@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Registered `fss/1` agent operations (AOP-001..AOP-014).
 //!
 //! Normative sources (truth hierarchy, highest tier first):
@@ -21,8 +22,9 @@
 //! newline. Any tampered field fails closed: canonical decode reconstructs the row and
 //! must match a registered row exactly.
 //! The existing row codec and no-basis accessors remain frozen public-v1 bytes. Explicit
-//! `for_basis` accessors select the additive public-v2 response only for the checked probe
-//! profile; ordinary session history and old row decoders never change interpretation.
+//! `for_basis` accessors require an exact probe or hydration profile, or a basis compatible
+//! with the reference profile. Ordinary session history and old row decoders retain their
+//! original interpretation.
 //!
 //! Effect authority is typed at the mode level: only `effect_commit` and
 //! `lifecycle_effect` rows are effectful; only read/compute rows may refine the
@@ -36,7 +38,10 @@ use crate::agent::{
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
 use crate::continuation::{ContinuationCursor, ContinuationError, ContinuationScope};
 use crate::contract::ContractError;
-use crate::contract_basis::{ContractBasisError, registered_operation};
+use crate::contract_basis::{
+    CompatibilityResult, ContractBasisError, check_compatibility, reference_contract_basis,
+    registered_operation,
+};
 use crate::digest::ContentDigest;
 use crate::evidence::LedgerAnchor;
 use crate::{
@@ -346,6 +351,19 @@ pub type ResponseSchemaList = &'static [&'static str];
 
 /// Retry class slice type for row accessors.
 pub type RetryClassList = &'static [OperationRetryClass];
+
+// Additional recovery labels in architecture/agent_operations.json. These describe
+// responses. They cannot authorize replay or change a persisted operation's bytes.
+const RESPONSE_RECOVERY_ADDITIONS: &[(&str, OperationRetryClass)] = &[
+    ("AOP-001", OperationRetryClass::SafeReadRetry),
+    ("AOP-002", OperationRetryClass::NeverUnchanged),
+    ("AOP-003", OperationRetryClass::NeverUnchanged),
+    ("AOP-003", OperationRetryClass::OperatorActionRequired),
+    ("AOP-011", OperationRetryClass::NeverUnchanged),
+    ("AOP-011", OperationRetryClass::OperatorActionRequired),
+    ("AOP-012", OperationRetryClass::SafeReadRetry),
+    ("AOP-012", OperationRetryClass::NeverUnchanged),
+];
 
 impl AgentOperation {
     /// Registry schema identity of the dedicated operation registry.
@@ -661,7 +679,7 @@ impl AgentOperation {
         }
     }
 
-    /// Returns the registered retry classes of this operation.
+    /// Returns the retry classes encoded in the frozen public-v1 operation row.
     #[must_use]
     pub const fn retry_classes(self) -> RetryClassList {
         match self {
@@ -826,6 +844,19 @@ impl AgentOperation {
         )
     }
 
+    /// Registered response recovery vocabulary in machine order. The response's
+    /// safe-retry guidance and execution boundary still govern any actual retry.
+    pub fn response_recovery_classes_for_basis(
+        self,
+        basis: &ContractBasis,
+    ) -> Option<impl Iterator<Item = OperationRetryClass> + use<>> {
+        let frozen = self.retry_classes_for_basis(basis)?;
+        let additions = RESPONSE_RECOVERY_ADDITIONS
+            .iter()
+            .filter_map(move |&(id, class)| (id == self.id()).then_some(class));
+        Some(frozen.iter().copied().chain(additions))
+    }
+
     /// Validate an explicitly selected row without reinterpreting the legacy binary codec.
     pub fn validate_row_for_basis(self, basis: &ContractBasis) -> Result<(), ContractError> {
         self.validate_row()?;
@@ -863,10 +894,12 @@ impl AgentOperation {
             Some(crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION)
         } else if crate::contract_basis::is_probe_contract_basis(basis) {
             Some(crate::contract_basis::PROBE_OPERATION_REGISTRY_GENERATION)
-        } else if basis.semantic_protocol == crate::contract_basis::CANONICAL_SEMANTIC_PROTOCOL
-            && ContentDigest::parse(crate::contract_basis::REFERENCE_OPERATION_REGISTRY_DIGEST)
-                .is_ok_and(|digest| digest == basis.operation_registry_digest)
-        {
+        } else if matches!(
+            check_compatibility(&reference_contract_basis(), basis),
+            CompatibilityResult::Identical | CompatibilityResult::CompatibleWithNotes { .. }
+        ) {
+            // A public-v1 operation digest alone cannot select read-only query semantics
+            // under a different schema catalog or charging policy.
             Some(OPERATION_REGISTRY_GENERATION)
         } else {
             None
@@ -1157,8 +1190,7 @@ impl fmt::Display for BasisRegistryKind {
 ///
 /// Resume never silently accepts drift: every difference is enumerated as a
 /// typed entry so the driver can accept or rebase explicitly. Enumeration order
-/// is deterministic and follows the field order of `ContractBasis` followed by
-/// the anchor axis.
+/// is deterministic with identity changes first, then registry changes and the anchor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResumeInvalidation {
     /// The recorded semantic protocol differs from the current protocol.
@@ -1181,6 +1213,13 @@ pub enum ResumeInvalidation {
         recorded: String,
         /// Current producer release.
         current: String,
+    },
+    /// The accepted nightly pin was added, removed or changed.
+    AcceptedNightlyDrift {
+        /// Nightly recorded in the root, if pinned.
+        recorded: Option<String>,
+        /// Nightly currently pinned, if any.
+        current: Option<String>,
     },
     /// A pinned registry digest differs from the current digest. The recorded
     /// generation itself still exists, so resuming after explicit rebase is
@@ -1265,6 +1304,12 @@ pub fn classify_session_resume(
         invalidations.push(ResumeInvalidation::ProducerReleaseDrift {
             recorded: recorded.producer_release_id.clone(),
             current: current.producer_release_id.clone(),
+        });
+    }
+    if recorded.accepted_nightly != current.accepted_nightly {
+        invalidations.push(ResumeInvalidation::AcceptedNightlyDrift {
+            recorded: recorded.accepted_nightly.clone(),
+            current: current.accepted_nightly.clone(),
         });
     }
     for registry in registry_order {
@@ -1782,7 +1827,9 @@ impl CanonicalEncode for QueryReadReceipt {
 /// Fail closed unless:
 /// - `operation_name` resolves under `basis` to exactly the registered `query`
 ///   row ([`ContractError::NotFound`] for any other operation - this boundary
-///   never compiles reads for other rows); and
+///   never compiles reads for other rows);
+/// - the selected row is a read. A hydration query must durably record its charge
+///   and cursor, so it cannot use this receipt; and
 /// - the entry bound is at least 1 and the latency cost bound is positive
 ///   ([`ContractError::BudgetExhausted`]): a compiled read that admits nothing
 ///   is refused rather than answered with a deceptively complete receipt.
@@ -1799,6 +1846,11 @@ pub fn admit_query_read(
     let operation = registered_operation(basis, operation_name)?;
     if operation != AgentOperation::Query {
         return Err(ContractBasisError::Contract(ContractError::NotFound));
+    }
+    if operation.mode_for_basis(basis) != Some(OperationMode::ReadCompile) {
+        return Err(ContractBasisError::Contract(
+            ContractError::OperationEffectModeMismatch,
+        ));
     }
     if max_entries == 0 || cost.latency_ms == 0 {
         return Err(ContractBasisError::Contract(ContractError::BudgetExhausted));
@@ -2540,10 +2592,8 @@ impl CanonicalEncode for ExplainReceipt {
 
 /// Admits one `handoff` publication through the registered row (AOP-012).
 ///
-/// Resolves the operation through the fail-closed registered boundary and
-/// requires a strictly positive portable lifetime (a zero-lifetime capsule is
-/// refused; publication itself reuses the existing root-last
-/// [`HandoffCapsule::publish`] with its child-closure and digest rules).
+/// Requires the exact negotiated basis, including release and nightly metadata.
+/// [`HandoffCapsule::publish`] enforces lifetime, child closure and digest rules.
 pub fn admit_handoff(
     basis: &ContractBasis,
     params: HandoffPublishParams,
@@ -2552,9 +2602,9 @@ pub fn admit_handoff(
     if operation != AgentOperation::Handoff {
         return Err(ContractBasisError::Contract(ContractError::NotFound));
     }
-    if params.expires_at <= params.created_at {
+    if &params.contract_basis != basis {
         return Err(ContractBasisError::Contract(
-            ContractError::InvertedTimeInterval,
+            ContractError::GenerationConflict,
         ));
     }
     HandoffCapsule::publish(params).map_err(ContractBasisError::Contract)

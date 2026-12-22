@@ -62,6 +62,161 @@ fn sample_capsule(revision: u64, seq: u64) -> Result<SessionCapsule, Box<dyn std
 }
 
 #[test]
+fn workspace_witness_checks_each_epoch_against_the_immediate_predecessor() -> TestResult {
+    let mut prior = sample_capsule(1, 10)?;
+    prior.current_anchor.adapter_registry_epoch = 3;
+    prior.current_anchor.schema_epoch = 3;
+    prior.current_anchor.policy_epoch = 3;
+    prior.current_anchor.privacy_epoch = 3;
+    let mut next = prior.clone();
+    next.revision += 1;
+    next.verify_supersedes(&prior, &[])?;
+    next.current_anchor.commit_sequence += 1;
+    next.verify_supersedes(&prior, &[])?;
+    for field in ["adapter", "schema", "policy", "privacy", "fork"] {
+        let mut changed = next.clone();
+        let anchor = &mut changed.current_anchor;
+        match field {
+            "adapter" => anchor.adapter_registry_epoch -= 1,
+            "schema" => anchor.schema_epoch -= 1,
+            "policy" => anchor.policy_epoch -= 1,
+            "privacy" => anchor.privacy_epoch -= 1,
+            _ => {
+                anchor.commit_sequence -= 1;
+                anchor.state_root = ContentDigest::sha256(b"other workspace branch");
+            }
+        }
+        // The changed anchor advances from genesis alone.
+        let decoded = SessionCapsule::from_canonical_bytes(&changed.to_canonical_bytes()?)?;
+        assert!(
+            matches!(
+                decoded.verify_supersedes(&prior, &[]),
+                Err(AgentContractCodecError::CompatibilityViolation(_))
+            ),
+            "{field}"
+        );
+    }
+    emit_caplog(
+        "workspace_epoch_order",
+        "four_epochs_and_fork_refused",
+        "four_epochs_and_fork_refused",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_witness_encoders_recheck_mutated_base_and_current_anchors() -> TestResult {
+    let mut capsule = sample_capsule(0, 0)?;
+    capsule.to_canonical_bytes()?;
+    capsule.current_anchor.state_root = ContentDigest::sha256(b"fork at genesis");
+    assert_eq!(
+        capsule.validate(),
+        Err(ContractError::InvalidAnchorSuccessor)
+    );
+    assert!(capsule.to_canonical_bytes().is_err());
+    assert!(
+        capsule
+            .to_canonical_json(&sample_basis(), &[], "dev:ws:gen1", "stream:ws:gen1")
+            .is_err()
+    );
+    capsule.current_anchor.commit_sequence = 1;
+    capsule.base_anchor.policy_epoch = capsule.current_anchor.policy_epoch + 1;
+    assert_eq!(
+        capsule.validate(),
+        Err(ContractError::InvalidAnchorSuccessor)
+    );
+    emit_caplog(
+        "workspace_anchor_mutation",
+        "invalid_anchor_refused",
+        "invalid_anchor_refused",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_witness_cannot_change_owner_objective_or_original_base() -> TestResult {
+    let prior = sample_capsule(1, 10)?;
+    for field in ["owner", "objective", "base"] {
+        let mut next = sample_capsule(2, 11)?;
+        match field {
+            "owner" => next.principal = "principal:another".to_owned(),
+            "objective" => next.objective_digest = "objective:other".to_owned(),
+            _ => next.base_anchor.commit_sequence = 1,
+        }
+        next.validate()?;
+        assert!(
+            matches!(
+                next.verify_supersedes(&prior, &[]),
+                Err(AgentContractCodecError::CompatibilityViolation(_))
+            ),
+            "{field}"
+        );
+    }
+    emit_caplog("workspace_identity", "immutable", "immutable", "pass");
+    Ok(())
+}
+
+#[test]
+fn workspace_witness_requires_exact_action_identity_and_bounded_invalidations() -> TestResult {
+    let prior = sample_capsule(1, 10)?;
+    let mut next = sample_capsule(2, 11)?;
+    let dropped = next.next_actions.pop().ok_or("missing test action")?;
+    next.verify_supersedes(&prior, std::slice::from_ref(&dropped))?;
+    for debt in [
+        format!("{dropped}-extra"),
+        format!("debt:other: mentions {dropped}"),
+    ] {
+        next.epistemic_debt = vec![debt];
+        let result = next
+            .verify_supersedes(&prior, &[])
+            .expect_err("inexact debt ID");
+        assert!(matches!(
+            result,
+            AgentContractCodecError::CompatibilityViolation(_)
+        ));
+        assert!(!result.to_string().contains(&dropped));
+    }
+    for debt in [dropped.clone(), format!("{dropped}: requires review")] {
+        next.epistemic_debt = vec![debt];
+        let json = next.to_canonical_json(&sample_basis(), &[], "dev:ws:gen1", "stream:ws:gen1")?;
+        let (decoded, _, invalidated) = SessionCapsule::from_json(&json)?;
+        decoded.verify_supersedes(&prior, &invalidated)?;
+        // A JSON debt ID cannot smuggle the internal ID/assumption separator.
+        let ambiguous = json.replacen(
+            &format!(r#""debtId":"{dropped}""#),
+            &format!(r#""debtId":"{dropped}: other""#),
+            1,
+        );
+        assert_ne!(ambiguous, json);
+        assert!(matches!(
+            SessionCapsule::from_json(&ambiguous),
+            Err(AgentContractCodecError::Contract(
+                ContractError::InvalidIdentifier
+            ))
+        ));
+    }
+    for invalid in [
+        vec![dropped; 4097],
+        vec!["x".repeat(4097)],
+        vec!["bad\0".to_owned()],
+    ] {
+        assert!(matches!(
+            next.verify_supersedes(&prior, &invalid),
+            Err(AgentContractCodecError::Contract(_))
+        ));
+    }
+    emit_caplog(
+        "workspace_action_witness",
+        "exact_identifiers_only",
+        "exact_identifiers_only",
+        "pass",
+    );
+    Ok(())
+}
+
+#[test]
 fn session_capsule_v1_roundtrips_binary_json_and_enforces_immutable_supersession() -> TestResult {
     let basis = sample_basis();
     let rev1 = sample_capsule(1, 10)?;

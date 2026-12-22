@@ -12,6 +12,7 @@
 //! Incompatible or stale contract bases fail closed with typed errors conforming to
 //! `registries/ERRORS.md`:
 //! - `ERR-AGENT-PROTOCOL-001`: Protocol, schema, ontology, registry mismatch or unregistered surface
+//! - `ERR-AGENT-BASIS-ALGORITHM-001`: Registry digest algorithm other than SHA-256
 //! - `ERR-AGENT-SESSION-STALE-001`: Stale basis referencing superseded generations or older anchors
 //! - `ERR-SCHEMA-UNSUPPORTED-001`: Unknown durable binary format version, corrupt magic, or length violation
 //! - `ERR-NEG-CHECKSUM-MISMATCH-001`: Corrupt trailing checksum verification failure
@@ -643,6 +644,7 @@ impl ContractBasisError {
             Self::ChecksumMismatch { .. } => "ERR-NEG-CHECKSUM-MISMATCH-001",
             Self::InvalidIdentifier { .. } => "ERR-AGENT-PROTOCOL-001",
             Self::Contract(err) => match err {
+                ContractError::UnsupportedDigestAlgorithm => "ERR-AGENT-BASIS-ALGORITHM-001",
                 ContractError::StaleBasisRequired | ContractError::StaleBasisNotOlder => {
                     "ERR-AGENT-SESSION-STALE-001"
                 }
@@ -891,14 +893,28 @@ pub fn is_valid_schema_id(schema_id: &str) -> bool {
     })
 }
 
-/// Returns whether `digest` is a non-zero, non-laboratory digest admissible in a `ContractBasis`.
+/// Registry pins must be non-zero, non-laboratory SHA-256 digests.
 #[must_use]
 pub fn is_valid_registry_digest(digest: ContentDigest) -> bool {
-    !digest.is_laboratory() && digest.bytes() != [0u8; 32]
+    validate_registry_digest(digest).is_ok()
+}
+
+pub(crate) fn validate_registry_digest(digest: ContentDigest) -> Result<(), ContractError> {
+    if digest.algorithm() != DigestAlgorithm::Sha256 {
+        return Err(ContractError::UnsupportedDigestAlgorithm);
+    }
+    if !is_valid_content_digest(digest) {
+        return Err(ContractError::InvalidDigest);
+    }
+    Ok(())
+}
+
+fn is_valid_content_digest(digest: ContentDigest) -> bool {
+    !digest.is_laboratory() && digest.bytes() != [0; 32]
 }
 
 fn is_valid_anchor(anchor: &LedgerAnchor) -> bool {
-    valid_basis_identifier(&anchor.site_lineage) && is_valid_registry_digest(anchor.state_root)
+    valid_basis_identifier(&anchor.site_lineage) && is_valid_content_digest(anchor.state_root)
 }
 
 /// Validates structural invariants of a `ContractBasis`.
@@ -928,20 +944,7 @@ pub fn validate_contract_basis(basis: &ContractBasis) -> Result<(), ContractBasi
             field: "accepted_nightly",
         });
     }
-    for digest in [
-        basis.schema_catalog_digest,
-        basis.operation_registry_digest,
-        basis.view_registry_digest,
-        basis.capability_registry_digest,
-        basis.error_registry_digest,
-        basis.cost_registry_digest,
-    ] {
-        if !is_valid_registry_digest(digest) {
-            return Err(ContractBasisError::Contract(ContractError::InvalidDigest));
-        }
-    }
-    basis.validate().map_err(ContractBasisError::Contract)?;
-    Ok(())
+    basis.validate().map_err(ContractBasisError::Contract)
 }
 
 /// Encodes a `ContractBasis` into its self-describing canonical binary representation.

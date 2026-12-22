@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Resource, control-envelope, context-pack, and semantic-compression contracts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,9 +28,9 @@ pub(crate) fn is_schema_token_id(value: &str, max_len: usize) -> bool {
     if !bytes[0].is_ascii_alphanumeric() {
         return false;
     }
-    bytes[1..].iter().all(|&b| {
-        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'+' | b'/' | b'-')
-    })
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'+' | b'/' | b'-'))
 }
 
 /// Coarse pressure class used to make resource-driven degradation explicit.
@@ -139,6 +140,50 @@ pub struct BranchCondition {
     pub disabled_affordance_ids: BTreeSet<String>,
 }
 
+impl BranchCondition {
+    pub(crate) fn validate_scope(
+        predicate: &str,
+        world_ids: &BTreeSet<String>,
+    ) -> Result<(), ContractError> {
+        if predicate.trim().is_empty() || world_ids.is_empty() {
+            return Err(ContractError::EvidenceRequired);
+        }
+        if world_ids.len() > 256 || predicate.chars().count() > 8_192 {
+            return Err(ContractError::BudgetExhausted);
+        }
+        if world_ids
+            .iter()
+            .any(|id| !is_schema_token_id(id, MAX_SCHEMA_TOKEN_ID_BYTES))
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        Ok(())
+    }
+
+    /// Bind a predicate to exactly the worlds in one branch. Keep the predicate digest
+    /// as a common prefix so the two outcomes can be traced to the same observation.
+    pub fn scoped_id(
+        predicate: &str,
+        world_ids: &BTreeSet<String>,
+    ) -> Result<String, ContractError> {
+        Self::validate_scope(predicate, world_ids)?;
+        Self::id_for_valid_scope(predicate, world_ids)
+    }
+
+    fn id_for_valid_scope(
+        predicate: &str,
+        world_ids: &BTreeSet<String>,
+    ) -> Result<String, ContractError> {
+        let mut scope = CanonicalEncoder::new();
+        encode_text_set(world_ids, &mut scope);
+        Ok(format!(
+            "condition:{}:worlds:{}",
+            ContentDigest::sha256(predicate.as_bytes()),
+            ContentDigest::sha256(&scope.finish_checked()?),
+        ))
+    }
+}
+
 impl CanonicalEncode for BranchCondition {
     fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
         encoder.text(&self.condition_id);
@@ -175,7 +220,8 @@ impl ControlEnvelope {
         worlds: &WorldEnvelope,
         affordances: &[ActionAffordance],
     ) -> Result<Self, ContractError> {
-        worlds.validate()?;
+        let envelope_digest = worlds.envelope_digest()?;
+        let retained = worlds.world_ids();
         let mut robust_affordance_ids = BTreeSet::new();
         let mut conditional_affordance_ids = BTreeSet::new();
         let mut information_gathering_affordance_ids = BTreeSet::new();
@@ -185,155 +231,53 @@ impl ControlEnvelope {
         let mut seen = BTreeSet::new();
 
         for affordance in affordances {
-            affordance.validate_against(worlds)?;
-            if affordance.affordance_id.is_empty() || !seen.insert(affordance.affordance_id.clone())
-            {
+            affordance.validate_retained(&retained)?;
+            let id = &affordance.affordance_id;
+            if !seen.insert(id) {
                 return Err(ContractError::NonCanonicalOrdering);
             }
-            match affordance.class {
-                AffordanceClass::Robust => {
-                    robust_affordance_ids.insert(affordance.affordance_id.clone());
+            let category = match affordance.class {
+                AffordanceClass::Robust => &mut robust_affordance_ids,
+                AffordanceClass::Probe => &mut information_gathering_affordance_ids,
+                AffordanceClass::Wait => &mut wait_affordance_ids,
+                AffordanceClass::Blocked | AffordanceClass::Unavailable => {
+                    &mut blocked_affordance_ids
                 }
                 AffordanceClass::Conditional => {
-                    conditional_affordance_ids.insert(affordance.affordance_id.clone());
                     let predicate = affordance
                         .branch_predicate
                         .as_deref()
                         .ok_or(ContractError::EvidenceRequired)?;
-                    let condition_id =
-                        format!("condition:{}", ContentDigest::sha256(predicate.as_bytes()));
-                    let branch =
-                        branches
-                            .entry(condition_id.clone())
-                            .or_insert_with(|| BranchCondition {
+                    // Coalesce only identical scopes. A union would enable the action in
+                    // unsafe worlds and erase which action was safe in which world.
+                    for (scope, enabled) in [
+                        (&affordance.supported_worlds, true),
+                        (&affordance.unsafe_worlds, false),
+                    ] {
+                        if scope.is_empty() {
+                            continue;
+                        }
+                        let condition_id = BranchCondition::id_for_valid_scope(predicate, scope)?;
+                        let branch = branches.entry(condition_id.clone()).or_insert_with(|| {
+                            BranchCondition {
                                 condition_id,
-                                world_ids: BTreeSet::new(),
+                                world_ids: scope.clone(),
                                 enabled_affordance_ids: BTreeSet::new(),
                                 disabled_affordance_ids: BTreeSet::new(),
-                            });
-                    branch
-                        .world_ids
-                        .extend(affordance.supported_worlds.iter().cloned());
-                    branch
-                        .world_ids
-                        .extend(affordance.unsafe_worlds.iter().cloned());
-                    branch
-                        .enabled_affordance_ids
-                        .insert(affordance.affordance_id.clone());
-                    if !affordance.unsafe_worlds.is_empty() {
-                        branch
-                            .disabled_affordance_ids
-                            .insert(affordance.affordance_id.clone());
+                            }
+                        });
+                        if enabled {
+                            branch.enabled_affordance_ids.insert(id.clone());
+                        } else {
+                            branch.disabled_affordance_ids.insert(id.clone());
+                        }
                     }
+                    &mut conditional_affordance_ids
                 }
-                AffordanceClass::Probe => {
-                    information_gathering_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-                AffordanceClass::Wait => {
-                    wait_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-                AffordanceClass::Blocked | AffordanceClass::Unavailable => {
-                    blocked_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-            }
-        }
-
-        let envelope = Self {
-            robust_affordance_ids,
-            conditional_affordance_ids,
-            information_gathering_affordance_ids,
-            wait_affordance_ids,
-            blocked_affordance_ids,
-            robust_invariants: worlds.common_invariants.clone(),
-            branch_conditions: branches.into_values().collect(),
-            envelope_digest: worlds.envelope_digest()?,
-        };
-        envelope.validate_against(worlds, affordances)?;
-        Ok(envelope)
-    }
-
-    /// Proves that the envelope is the exact deterministic classification of the frontier.
-    pub fn validate_against(
-        &self,
-        worlds: &WorldEnvelope,
-        affordances: &[ActionAffordance],
-    ) -> Result<(), ContractError> {
-        let expected = Self::from_affordances_unchecked(worlds, affordances)?;
-        if self != &expected {
-            return Err(ContractError::DigestMismatch);
-        }
-        Ok(())
-    }
-
-    /// Returns the canonical categorized-control digest.
-    #[must_use]
-    pub fn control_digest(&self) -> ContentDigest {
-        self.canonical_digest("fss.agent_control_envelope.v1")
-    }
-
-    fn from_affordances_unchecked(
-        worlds: &WorldEnvelope,
-        affordances: &[ActionAffordance],
-    ) -> Result<Self, ContractError> {
-        let mut robust_affordance_ids = BTreeSet::new();
-        let mut conditional_affordance_ids = BTreeSet::new();
-        let mut information_gathering_affordance_ids = BTreeSet::new();
-        let mut wait_affordance_ids = BTreeSet::new();
-        let mut blocked_affordance_ids = BTreeSet::new();
-        let mut branches: BTreeMap<String, BranchCondition> = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-
-        for affordance in affordances {
-            affordance.validate_against(worlds)?;
-            if affordance.affordance_id.is_empty() || !seen.insert(affordance.affordance_id.clone())
-            {
-                return Err(ContractError::NonCanonicalOrdering);
-            }
-            match affordance.class {
-                AffordanceClass::Robust => {
-                    robust_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-                AffordanceClass::Conditional => {
-                    conditional_affordance_ids.insert(affordance.affordance_id.clone());
-                    let predicate = affordance
-                        .branch_predicate
-                        .as_deref()
-                        .ok_or(ContractError::EvidenceRequired)?;
-                    let condition_id =
-                        format!("condition:{}", ContentDigest::sha256(predicate.as_bytes()));
-                    let branch =
-                        branches
-                            .entry(condition_id.clone())
-                            .or_insert_with(|| BranchCondition {
-                                condition_id,
-                                world_ids: BTreeSet::new(),
-                                enabled_affordance_ids: BTreeSet::new(),
-                                disabled_affordance_ids: BTreeSet::new(),
-                            });
-                    branch
-                        .world_ids
-                        .extend(affordance.supported_worlds.iter().cloned());
-                    branch
-                        .world_ids
-                        .extend(affordance.unsafe_worlds.iter().cloned());
-                    branch
-                        .enabled_affordance_ids
-                        .insert(affordance.affordance_id.clone());
-                    if !affordance.unsafe_worlds.is_empty() {
-                        branch
-                            .disabled_affordance_ids
-                            .insert(affordance.affordance_id.clone());
-                    }
-                }
-                AffordanceClass::Probe => {
-                    information_gathering_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-                AffordanceClass::Wait => {
-                    wait_affordance_ids.insert(affordance.affordance_id.clone());
-                }
-                AffordanceClass::Blocked | AffordanceClass::Unavailable => {
-                    blocked_affordance_ids.insert(affordance.affordance_id.clone());
-                }
+            };
+            category.insert(id.clone());
+            if category.len() > 256 || branches.len() > 256 {
+                return Err(ContractError::BudgetExhausted);
             }
         }
 
@@ -345,8 +289,27 @@ impl ControlEnvelope {
             blocked_affordance_ids,
             robust_invariants: worlds.common_invariants.clone(),
             branch_conditions: branches.into_values().collect(),
-            envelope_digest: worlds.envelope_digest()?,
+            envelope_digest,
         })
+    }
+
+    /// Proves that the envelope is the exact deterministic classification of the frontier.
+    pub fn validate_against(
+        &self,
+        worlds: &WorldEnvelope,
+        affordances: &[ActionAffordance],
+    ) -> Result<(), ContractError> {
+        let expected = Self::from_affordances(worlds, affordances)?;
+        if self != &expected {
+            return Err(ContractError::DigestMismatch);
+        }
+        Ok(())
+    }
+
+    /// Returns the canonical categorized-control digest.
+    #[must_use]
+    pub fn control_digest(&self) -> ContentDigest {
+        self.canonical_digest("fss.agent_control_envelope.v1")
     }
 }
 
@@ -386,6 +349,26 @@ pub struct ContextItem {
 }
 
 impl ContextItem {
+    /// Unrounded contribution to the reference token estimator. Sum across the
+    /// entire pack before rounding so partial tokens can share the last unit.
+    #[must_use]
+    pub fn reference_token_bytes(&self) -> u64 {
+        self.item_id
+            .len()
+            .saturating_add(self.kind.len())
+            .saturating_add(self.content.len())
+            .saturating_add(self.basis.iter().map(String::len).sum::<usize>())
+            .saturating_add(
+                self.expansion_handles
+                    .iter()
+                    .map(String::len)
+                    .sum::<usize>(),
+            ) as u64
+    }
+
+    /// Schema limit on the supporting identities in one context item.
+    pub const MAX_BASIS: usize = MAX_CONTEXT_ITEM_BASIS;
+
     /// Validates one bounded context item against `schemas/semantic_context_pack.v1.json`.
     pub fn validate(&self) -> Result<(), ContractError> {
         if !is_schema_token_id(&self.item_id, MAX_SCHEMA_TOKEN_ID_BYTES)
@@ -481,6 +464,9 @@ pub struct SemanticContextPackPublishParams {
 }
 
 impl SemanticContextPack {
+    /// Schema ceiling on all selected items, including the critical floor.
+    pub const MAX_ITEMS: usize = MAX_CONTEXT_ITEMS;
+
     /// Publishes a deterministic pack after sorting and validating every selected item.
     pub fn publish(mut params: SemanticContextPackPublishParams) -> Result<Self, ContractError> {
         params
@@ -795,21 +781,9 @@ impl CompressionStopReason {
 #[must_use]
 pub fn reference_token_count(items: &[ContextItem]) -> u64 {
     let bytes = items.iter().fold(0_u64, |total, item| {
-        let item_bytes = item
-            .item_id
-            .len()
-            .saturating_add(item.kind.len())
-            .saturating_add(item.content.len())
-            .saturating_add(item.basis.iter().map(String::len).sum::<usize>())
-            .saturating_add(
-                item.expansion_handles
-                    .iter()
-                    .map(String::len)
-                    .sum::<usize>(),
-            );
-        total.saturating_add(item_bytes as u64)
+        total.saturating_add(item.reference_token_bytes())
     });
-    bytes.saturating_add(3) / 4
+    bytes.div_ceil(4)
 }
 
 fn encode_text_set(values: &BTreeSet<String>, encoder: &mut CanonicalEncoder) {

@@ -330,7 +330,11 @@ pub trait CurrentAnchorSource: sealed::Sealed {
 /// use fss_core::LedgerAnchor;
 ///
 /// let anchor = LedgerAnchor::genesis("site:us-east:primary");
-/// let _ = AuthoritativeLedger { anchor, _marker: std::marker::PhantomData };
+/// let _ = AuthoritativeLedger {
+///     anchor,
+///     committed_roots: None,
+///     _marker: std::marker::PhantomData,
+/// };
 /// ```
 ///
 /// # Compile-fail probe M1: `AuthoritativeLedger::for_test` is not callable outside `fss-core` (fss-sz0cc)

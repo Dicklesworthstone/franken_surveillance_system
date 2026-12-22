@@ -156,7 +156,7 @@ impl SecretError {
             Self::AuthFailed => ERR_SECRET_AUTH_FAILED_001,
             Self::Tampered { .. } => ERR_SECRET_TAMPERED_001,
             Self::Cancelled { .. } => ERR_SECRET_CANCELLED_001,
-            Self::LeaseInvalid { code, .. } => *code,
+            Self::LeaseInvalid { code, .. } => code,
             Self::BackendUnavailable { .. } => ERR_SECRET_BACKEND_UNAVAILABLE_001,
             Self::InvalidInput { .. } => ERR_SECRET_INVALID_INPUT_001,
             Self::InsecurePermissions { .. } => ERR_SECRET_PERMISSION_DENIED_001,

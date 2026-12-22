@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 /// Largest accepted intent document.
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_NUMBER_BYTES: usize = 64;
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 65_536;
 const MAX_RETAINED_REPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -320,7 +321,7 @@ impl Parser<'_> {
                 return self.fail("invalid number exponent");
             }
         }
-        if self.at - start > 64 {
+        if self.at - start > MAX_NUMBER_BYTES {
             return self.fail("number is too long");
         }
         Ok(Value::Number(self.text[start..self.at].to_owned()))

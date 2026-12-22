@@ -344,10 +344,9 @@ fn decode_sorted_text_vector(
 impl MeaningfulDelta {
     /// Enforces `SCHEMA-AGENT-DELTA-001` / `SCHEMA-AGENT-DELTA-002` stream compatibility between
     /// consecutive deltas:
-    /// - exact contract basis, session identity, and contiguous anchor chain
-    ///   (`self.basis_anchor == prior.result_anchor`);
-    /// - terminal, contradiction, coverage-loss, plan-invalidation, obligation,
-    ///   effect-uncertainty, and policy/authority deltas are never coalesced away;
+    /// - exact contract basis, session identity, and contiguous frame and anchor chains;
+    /// - urgent updates and protected classes, including both coverage loss and recovery,
+    ///   are never coalesced away;
     /// - shared claims across consecutive deltas do not launder evidence provenance.
     pub fn verify_stream_step_compatibility(
         &self,

@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 //! Contract tests for the durable investigation record (fss-x4a.30.83.51).
 
-use std::collections::BTreeSet;
-
 use fss_core::contract_basis::reference_contract_basis;
 use fss_core::{
     CaseDiscriminator, CaseHypothesis, ContentDigest, ContractError, InvestigationLifecycle,
@@ -150,6 +148,127 @@ fn test_investigation_discriminators_must_separate_existing_hypotheses()
         InvestigationState::new(params(competing, vec![], vec![])),
         Err(ContractError::EvidenceRequired)
     );
-    let _ = BTreeSet::<String>::new();
+    Ok(())
+}
+
+fn gate_case() -> InvestigationStateParams {
+    let mut person = hypothesis("hypothesis:person");
+    person.predictions = vec!["continuous bipedal track".to_owned()];
+    let mut animal = hypothesis("hypothesis:animal");
+    animal.predictions = vec!["continuous quadruped track".to_owned()];
+    let gait = CaseDiscriminator {
+        discriminator_id: "discriminator:gait".to_owned(),
+        description: "Replay the same unbroken track across the threshold.".to_owned(),
+        separates: vec![person.hypothesis_id.clone(), animal.hypothesis_id.clone()],
+        expected_outcomes: vec![person.predictions[0].clone(), animal.predictions[0].clone()],
+    };
+    params(
+        vec![person, animal],
+        vec![gait],
+        vec!["stop on missing coverage".to_owned()],
+    )
+}
+
+#[test]
+fn case_discriminator_requires_distinct_competitors_and_paired_outcomes() {
+    let mut case = gate_case();
+    case.discriminators[0].separates[1] = case.hypotheses[0].hypothesis_id.clone();
+    assert_eq!(
+        InvestigationState::new(case),
+        Err(ContractError::InvalidIdentifier)
+    );
+    let mut case = gate_case();
+    case.discriminators[0]
+        .expected_outcomes
+        .push("unpaired".to_owned());
+    assert_eq!(
+        InvestigationState::new(case),
+        Err(ContractError::EvidenceRequired)
+    );
+    let mut case = gate_case();
+    case.discriminators.push(case.discriminators[0].clone());
+    assert_eq!(
+        InvestigationState::new(case),
+        Err(ContractError::InvalidIdentifier)
+    );
+}
+
+#[test]
+fn case_rejects_out_of_bounds_predictions_evidence_and_deadlines() {
+    let mut case = gate_case();
+    case.hypotheses[0].predictions = vec!["x".repeat(1024); 128];
+    case.hypotheses[0].evidence = (0_u32..256)
+        .map(|i| ContentDigest::sha256(&i.to_be_bytes()))
+        .collect();
+    case.hypotheses[1].contradictions = case.hypotheses[0].evidence[..128].to_vec();
+    case.decision_deadline_ns = 0;
+    assert!(InvestigationState::new(case.clone()).is_ok());
+    for excess in 0..3 {
+        let mut invalid = case.clone();
+        match excess {
+            0 => invalid.hypotheses[0].predictions.push("extra".to_owned()),
+            1 => invalid.hypotheses[0]
+                .evidence
+                .push(ContentDigest::sha256(b"extra")),
+            _ => invalid.hypotheses[1]
+                .contradictions
+                .push(ContentDigest::sha256(b"extra")),
+        }
+        assert_eq!(
+            InvestigationState::new(invalid),
+            Err(ContractError::CountBoundExceeded)
+        );
+    }
+    for prediction in [String::new(), "x".repeat(1025)] {
+        let mut invalid = gate_case();
+        invalid.hypotheses[0].predictions[0] = prediction;
+        assert_eq!(
+            InvestigationState::new(invalid),
+            Err(ContractError::InvalidIdentifier)
+        );
+    }
+    case.decision_deadline_ns = -1;
+    assert_eq!(
+        InvestigationState::new(case),
+        Err(ContractError::InvalidIdentifier)
+    );
+}
+
+#[test]
+fn case_falsifying_observation_preserves_the_alternative_and_residual_gap()
+-> Result<(), Box<dyn std::error::Error>> {
+    let initial = gate_case();
+    let before = InvestigationState::new(initial.clone())?;
+    let mut revised = initial;
+    revised.revision += 1;
+    let observed = &revised.discriminators[0].expected_outcomes[1];
+    assert!(revised.hypotheses[1].predictions.contains(observed));
+    assert!(!revised.hypotheses[0].predictions.contains(observed));
+    let track = ContentDigest::sha256(b"retained quadruped track");
+    revised.hypotheses[0].contradictions.push(track);
+    revised.hypotheses[0].epistemic_state = KnowledgeState::Conflicted;
+    revised.hypotheses[1].evidence.push(track);
+    let after = InvestigationState::new(revised.clone())?;
+    assert_eq!(after.hypotheses[0].contradictions, [track]);
+    assert_eq!(
+        after.hypotheses[0].epistemic_state,
+        KnowledgeState::Conflicted
+    );
+    assert_eq!(
+        after.hypotheses[1].epistemic_state,
+        KnowledgeState::Estimated
+    );
+    assert_eq!(after.unknowns, before.unknowns);
+    assert_eq!(
+        after.unknowns[0].epistemic_state,
+        KnowledgeState::NotObservable
+    );
+    assert_eq!(after.stop_rules, before.stop_rules);
+    assert_eq!(after, InvestigationState::new(revised.clone())?);
+    revised.hypotheses[0].contradictions.clear();
+    assert_ne!(
+        after.investigation_digest(),
+        InvestigationState::new(revised)?.investigation_digest()
+    );
     Ok(())
 }

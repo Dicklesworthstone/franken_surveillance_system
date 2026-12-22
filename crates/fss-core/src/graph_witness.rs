@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `GraphAlgorithmWitness` v1 (`schemas/graph_algorithm_witness.v1.json`, `SCHEMA-GRAPH-WITNESS-001`).
 //!
 //! Every planning-relevant graph execution (`GRAPH-INV-008`) emits one witness naming the
@@ -243,7 +244,7 @@ impl GraphAlgorithmWitness {
     ///
     /// [`ContractError::InvalidIdentifier`] for a malformed identifier, policy, exactness, stop
     /// reason or counter name, or an oversized counter map; [`ContractError::InvalidDigest`] for a
-    /// non-finite or negative error bound.
+    /// non-finite or negative error bound (including negative zero) or a laboratory digest.
     pub fn new(params: GraphAlgorithmWitnessParams) -> Result<Self, ContractError> {
         if !is_algorithm_id(&params.algorithm_id)
             || !is_generation_text(&params.implementation_id)
@@ -267,9 +268,6 @@ impl GraphAlgorithmWitness {
         {
             return Err(ContractError::InvalidDigest);
         }
-        let error_bound = params
-            .error_bound
-            .map(|bound| if bound == 0.0 { 0.0 } else { bound });
         Ok(Self {
             algorithm_id: params.algorithm_id,
             implementation_id: params.implementation_id,
@@ -283,7 +281,7 @@ impl GraphAlgorithmWitness {
             peak_working_bytes: params.peak_working_bytes,
             budget_consumed: params.budget_consumed,
             exactness: params.exactness,
-            error_bound,
+            error_bound: params.error_bound,
             stop_reason: params.stop_reason,
             decision_path_digest: params.decision_path_digest,
             output_digest: params.output_digest,
@@ -562,8 +560,14 @@ impl GraphAlgorithmWitness {
         match self.error_bound {
             None => out.push_str("null"),
             Some(bound) => {
-                let norm = if bound == 0.0 { 0.0 } else { bound };
-                out.push_str(&norm.to_string());
+                // Preserve every previously readable spelling. Extreme finite values
+                // need scientific notation to fit the bounded JSON number parser.
+                let decimal = bound.to_string();
+                if decimal.len() <= json_input::MAX_NUMBER_BYTES {
+                    out.push_str(&decimal);
+                } else {
+                    out.push_str(&format!("{bound:e}"));
+                }
             }
         }
         out.push(',');
@@ -676,12 +680,20 @@ impl GraphAlgorithmWitness {
                         "errorBound must be a finite number or null".to_owned(),
                     )
                 })?;
-                if !parsed.is_finite() || parsed < 0.0 {
+                // A nonzero decimal can underflow to zero. Never turn a positive
+                // error allowance into a claim of zero error. The constructor
+                // rejects signed zero, negative values and non-finite results.
+                if parsed == 0.0
+                    && raw
+                        .bytes()
+                        .take_while(|b| !matches!(b, b'e' | b'E'))
+                        .any(|b| matches!(b, b'1'..=b'9'))
+                {
                     return Err(GraphWitnessCodecError::Contract(
                         ContractError::InvalidDigest,
                     ));
                 }
-                Some(if parsed == 0.0 { 0.0 } else { parsed })
+                Some(parsed)
             }
             _ => {
                 return Err(GraphWitnessCodecError::MalformedPayload(
@@ -732,9 +744,8 @@ impl CanonicalEncode for GraphAlgorithmWitness {
         match self.error_bound {
             None => encoder.tag(0),
             Some(bound) => {
-                let norm = if bound == 0.0 { 0.0 } else { bound };
                 encoder.tag(1);
-                encoder.u64(norm.to_bits());
+                encoder.u64(bound.to_bits());
             }
         }
         encoder.text(&self.stop_reason);
@@ -793,7 +804,7 @@ impl CanonicalDecode for GraphAlgorithmWitness {
             1 => {
                 let bits = decoder.u64()?;
                 let val = f64::from_bits(bits);
-                if !val.is_finite() || val < 0.0 || (val == 0.0 && bits != 0.0_f64.to_bits()) {
+                if !val.is_finite() || val.is_sign_negative() {
                     return Err(ContractError::InvalidDigest);
                 }
                 Some(val)

@@ -9,7 +9,7 @@ use std::fmt;
 
 use super::{
     AgentSession, AgentSessionParams, SessionCapsule, SessionCapsuleParams, has_disallowed_control,
-    validate_decision_digest, validate_schema_token,
+    validate_capsule_string_list, validate_decision_digest, validate_schema_token,
 };
 use crate::agent::ContractBasis;
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
@@ -174,8 +174,9 @@ impl AgentSession {
     }
 
     /// Enforces `SCHEMA-AGENT-SESSION-001` continuity invariants across a session refresh:
-    /// session/mission/principal identity and creation timestamp remain immutable, symbol-table
-    /// generation is monotone, and the authority anchor cannot regress.
+    /// Identity, view, lifetime and token grant remain fixed. Changing the anchor or
+    /// narrowing either grant requires a new symbol generation. This compares snapshots.
+    /// The journal additionally verifies each individual rotation and its cleared state.
     pub fn verify_refresh_preserves_identity(
         &self,
         prior: &Self,
@@ -202,23 +203,31 @@ impl AgentSession {
                 "created_at_ns mutated across refresh".to_owned(),
             ));
         }
-        if self.symbol_table_generation < prior.symbol_table_generation {
-            return Err(AgentContractCodecError::CompatibilityViolation(
-                "symbol_table_generation regressed across refresh".to_owned(),
-            ));
-        }
-        if self.current_anchor.site_lineage != prior.current_anchor.site_lineage
-            || self.current_anchor.ledger_epoch != prior.current_anchor.ledger_epoch
-            || (
-                self.current_anchor.commit_sequence,
-                self.current_anchor.adapter_registry_epoch,
-            ) < (
-                prior.current_anchor.commit_sequence,
-                prior.current_anchor.adapter_registry_epoch,
-            )
+        if self.view != prior.view
+            || self.token_budget != prior.token_budget
+            || self.expires_at_ns != prior.expires_at_ns
+            || !self.capabilities.is_subset(&prior.capabilities)
+            || !self.privacy_scope.is_subset(&prior.privacy_scope)
         {
             return Err(AgentContractCodecError::CompatibilityViolation(
-                "current_anchor regressed or switched lineage across refresh".to_owned(),
+                "session refresh changed fixed terms or expanded authority".to_owned(),
+            ));
+        }
+        let projection_changed = self.current_anchor != prior.current_anchor
+            || self.capabilities != prior.capabilities
+            || self.privacy_scope != prior.privacy_scope;
+        if self.symbol_table_generation < prior.symbol_table_generation
+            || (projection_changed && self.symbol_table_generation == prior.symbol_table_generation)
+        {
+            return Err(AgentContractCodecError::CompatibilityViolation(
+                "session refresh requires a valid symbol generation".to_owned(),
+            ));
+        }
+        if self.current_anchor != prior.current_anchor
+            && !self.current_anchor.advances_from(&prior.current_anchor)
+        {
+            return Err(AgentContractCodecError::CompatibilityViolation(
+                "session refresh anchor is not an admitted successor".to_owned(),
             ));
         }
         Ok(())
@@ -471,10 +480,10 @@ impl SessionCapsule {
     /// Enforces `SCHEMA-AGENT-WORKSPACE-001` compatibility rule:
     /// *"workspace revisions are immutable and resume records stale and invalidated state"*.
     ///
-    /// Verifies same `session_id`, strictly increasing `revision`, non-regressing `current_anchor`
-    /// in the same lineage and epoch, distinct canonical digest, and that whenever the anchor
-    /// advanced, every prior `next_actions` entry dropped from `self.next_actions` is explicitly
-    /// accounted for in `invalidated_items` or `self.epistemic_debt`.
+    /// Verifies the workspace identity, increasing revision, and the transition
+    /// from the preceding anchor as well as the original base. On an anchor
+    /// advance, every dropped action must be named by an exact invalidation or
+    /// debt ID. Live publication additionally checks the expected parent digest.
     pub fn verify_supersedes(
         &self,
         prior: &Self,
@@ -482,9 +491,14 @@ impl SessionCapsule {
     ) -> Result<(), AgentContractCodecError> {
         self.validate()?;
         prior.validate()?;
-        if self.session_id != prior.session_id {
+        validate_capsule_string_list(invalidated_items, MAX_CAPSULE_LIST_ITEMS)?;
+        if self.session_id != prior.session_id
+            || self.principal != prior.principal
+            || self.objective_digest != prior.objective_digest
+            || self.base_anchor != prior.base_anchor
+        {
             return Err(AgentContractCodecError::CompatibilityViolation(
-                "workspace capsule session_id changed across revisions".to_owned(),
+                "workspace identity or original base changed across revisions".to_owned(),
             ));
         }
         if self.revision <= prior.revision {
@@ -498,34 +512,28 @@ impl SessionCapsule {
                 "superseding workspace capsule digest identical to prior revision".to_owned(),
             ));
         }
-        if self.current_anchor.site_lineage != prior.current_anchor.site_lineage
-            || self.current_anchor.ledger_epoch != prior.current_anchor.ledger_epoch
-            || (
-                self.current_anchor.commit_sequence,
-                self.current_anchor.adapter_registry_epoch,
-            ) < (
-                prior.current_anchor.commit_sequence,
-                prior.current_anchor.adapter_registry_epoch,
-            )
-        {
-            return Err(AgentContractCodecError::CompatibilityViolation(
-                "workspace current_anchor regressed or switched lineage across revisions"
-                    .to_owned(),
-            ));
-        }
         if self.current_anchor != prior.current_anchor {
-            for prior_action in &prior.next_actions {
-                let retained = self.next_actions.contains(prior_action);
-                let recorded_invalidated = invalidated_items.contains(prior_action);
-                let recorded_debt = self
-                    .epistemic_debt
-                    .iter()
-                    .any(|entry| entry.contains(prior_action.as_str()));
-                if !retained && !recorded_invalidated && !recorded_debt {
-                    return Err(AgentContractCodecError::CompatibilityViolation(format!(
-                        "anchor rebase silently dropped prior next_action '{prior_action}' without recording invalidated_items or epistemic_debt"
-                    )));
-                }
+            if !self.current_anchor.advances_from(&prior.current_anchor) {
+                return Err(AgentContractCodecError::CompatibilityViolation(
+                    "workspace anchor is not an admitted successor".to_owned(),
+                ));
+            }
+            let accounted: BTreeSet<&str> = self
+                .next_actions
+                .iter()
+                .chain(invalidated_items)
+                .map(String::as_str)
+                .chain(self.epistemic_debt.iter().map(|entry| debt_parts(entry).0))
+                .collect();
+            if prior
+                .next_actions
+                .iter()
+                .any(|action| !accounted.contains(action.as_str()))
+            {
+                return Err(AgentContractCodecError::CompatibilityViolation(
+                    "workspace rebase dropped an action without an exact invalidation or debt ID"
+                        .to_owned(),
+                ));
             }
         }
         Ok(())
@@ -566,18 +574,7 @@ impl SessionCapsule {
     ) -> Result<String, AgentContractCodecError> {
         self.validate()?;
         validate_contract_basis(basis)?;
-        if invalidated_items.len() > MAX_CAPSULE_LIST_ITEMS {
-            return Err(AgentContractCodecError::Contract(
-                ContractError::CountBoundExceeded,
-            ));
-        }
-        for item in invalidated_items {
-            if item.len() > MAX_CAPSULE_ITEM_BYTES || has_disallowed_control(item) {
-                return Err(AgentContractCodecError::Contract(
-                    ContractError::InvalidIdentifier,
-                ));
-            }
-        }
+        validate_capsule_string_list(invalidated_items, MAX_CAPSULE_LIST_ITEMS)?;
         let base_anchor_rec = EvidenceAnchorRecordV1::from_ledger_anchor(
             &self.base_anchor,
             device_generation,
@@ -1176,11 +1173,17 @@ fn parse_anchor_json(val: &Value) -> Result<LedgerAnchor, AgentContractCodecErro
     })
 }
 
+// The v1 representation permits a bare ID or an ID followed by an assumption.
+// Only the ID identifies the debt. Free text can mention unrelated actions.
+fn debt_parts(entry: &str) -> (&str, &str) {
+    entry.split_once(": ").unwrap_or((entry, entry))
+}
+
 fn write_epistemic_debt_item_json(
     out: &mut String,
     entry: &str,
 ) -> Result<(), AgentContractCodecError> {
-    let (debt_id, assumption) = entry.split_once(": ").unwrap_or((entry, entry));
+    let (debt_id, assumption) = debt_parts(entry);
     if debt_id.is_empty() || debt_id.len() > 256 {
         return Err(AgentContractCodecError::Contract(
             ContractError::InvalidIdentifier,
@@ -1232,7 +1235,13 @@ fn parse_epistemic_debt_json(val: &Value) -> Result<Vec<String>, AgentContractCo
         })?;
         reject_unknown_keys(obj, ALLOWED, "epistemicDebt[]")?;
         let debt_id = req_str(obj, "debtId")?;
-        if debt_id.is_empty() || debt_id.len() > 256 || has_disallowed_control(debt_id) {
+        // An embedded separator would shorten the ID when the capsule is
+        // re-encoded, potentially crediting an unrelated action on rebase.
+        if debt_id.is_empty()
+            || debt_id.len() > 256
+            || debt_id.contains(": ")
+            || has_disallowed_control(debt_id)
+        {
             return Err(AgentContractCodecError::Contract(
                 ContractError::InvalidIdentifier,
             ));

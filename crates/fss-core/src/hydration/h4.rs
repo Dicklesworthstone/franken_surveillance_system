@@ -234,7 +234,7 @@ impl CanonicalEncode for IntermediateArtifact {
         let shape_len = match u32::try_from(self.shape.len()) {
             Ok(len) => len,
             Err(_) => {
-                encoder.bytes(&[0u8; crate::canonical::MAX_CANONICAL_BYTES_LEN + 1]);
+                encoder.record_error(ContractError::InvalidDigest);
                 return;
             }
         };
@@ -868,7 +868,7 @@ impl H4LaboratoryExpansion {
         let int_len = match u32::try_from(self.intermediates.len()) {
             Ok(len) => len,
             Err(_) => {
-                encoder.bytes(&[0u8; crate::canonical::MAX_CANONICAL_BYTES_LEN + 1]);
+                encoder.record_error(ContractError::InvalidDigest);
                 return;
             }
         };
@@ -880,7 +880,7 @@ impl H4LaboratoryExpansion {
         let alt_len = match u32::try_from(self.alternate_systems.len()) {
             Ok(len) => len,
             Err(_) => {
-                encoder.bytes(&[0u8; crate::canonical::MAX_CANONICAL_BYTES_LEN + 1]);
+                encoder.record_error(ContractError::InvalidDigest);
                 return;
             }
         };
@@ -892,7 +892,7 @@ impl H4LaboratoryExpansion {
         let comp_len = match u32::try_from(self.oracle_comparisons.len()) {
             Ok(len) => len,
             Err(_) => {
-                encoder.bytes(&[0u8; crate::canonical::MAX_CANONICAL_BYTES_LEN + 1]);
+                encoder.record_error(ContractError::InvalidDigest);
                 return;
             }
         };
@@ -918,7 +918,7 @@ impl H4LaboratoryExpansion {
         let roots_len = match u32::try_from(self.proof_roots.len()) {
             Ok(len) => len,
             Err(_) => {
-                encoder.bytes(&[0u8; crate::canonical::MAX_CANONICAL_BYTES_LEN + 1]);
+                encoder.record_error(ContractError::InvalidDigest);
                 return;
             }
         };

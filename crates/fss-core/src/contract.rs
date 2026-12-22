@@ -2451,7 +2451,11 @@ impl BudgetVector {
                                 })?;
                             builder = builder.storage_operations(v);
                         }
-                        _ => unreachable!(),
+                        _ => {
+                            return Err(BudgetError::InvalidEncoding {
+                                reason: "unsupported budget dimension",
+                            });
+                        }
                     }
                 }
             }
