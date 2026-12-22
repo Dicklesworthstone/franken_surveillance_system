@@ -41,8 +41,8 @@ pub(super) struct HevcSourceDecoder {
 
 impl HevcSourceDecoder {
     pub(super) fn new(configuration: HevcConfiguration) -> Result<Self, &'static str> {
-        let mut decoder = Decoder::new(DecoderLimits::default())
-            .map_err(|_| "failed initializing pure-Rust HEVC decoder")?;
+        let mut decoder = Decoder::new_main10(DecoderLimits::default())
+            .map_err(|_| "failed initializing pure-Rust HEVC Main/Main10 decoder")?;
         // The packet configuration parser screens only prefixes. Admit complete native codec
         // syntax now, before SETUP/PLAY, rather than claiming every prefix-screened profile.
         for nal in [
@@ -308,7 +308,11 @@ fn append_nal(encoded: &mut Vec<u8>, nal: &[u8]) {
 }
 
 fn picture_bytes(picture: &Picture) -> usize {
-    picture.luma().len() + picture.cb().len() + picture.cr().len()
+    let base_8bit = picture.luma().len() + picture.cb().len() + picture.cr().len();
+    let planes_10bit = picture.luma_10bit().map_or(0, |s| s.len() * 2)
+        + picture.cb_10bit().map_or(0, |s| s.len() * 2)
+        + picture.cr_10bit().map_or(0, |s| s.len() * 2);
+    base_8bit.saturating_add(planes_10bit)
 }
 
 #[cfg(test)]

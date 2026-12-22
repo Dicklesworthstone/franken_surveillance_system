@@ -257,6 +257,90 @@ fn finish(supervisor: DaemonSupervisor) -> TestResult {
 }
 
 #[test]
+fn tightening_an_observer_watch_during_backoff_survives_reconnect() -> TestResult {
+    use crate::SyntheticFrameSpec;
+    use crate::observer_supervisor::ObserverAdmissionDisposition;
+
+    let gap = START_NS + 2_000_000_000;
+    for revoke in [false, true] {
+        let dir = TempDir::new()?;
+        let manifest_with_watch = |revoked: bool, expiry: i128| {
+            manifest_json(&dir.0, &[camera_json("front")]).replace(
+                r#""cameras":"#,
+                &format!(
+                    r#""watch_contracts":[{{
+                    "contract_id":"wc:front","sensor_id":"sensor:front",
+                    "rights_lease_expires_at_ns":{expiry},"revoked":{revoked}
+                }}],"cameras":"#
+                ),
+            )
+        };
+        let later = gap + 60_000_000_000;
+        let original = manifest_with_watch(false, later);
+        fs::write(dir.manifest_path(), &original)?;
+        let manifest = SiteManifest::from_file(&dir.manifest_path())?;
+        let entry = manifest.cameras[0].clone();
+        let sensor = entry.sensor_id.clone();
+        let control = SyntheticCameraControl::new(sensor.clone());
+        let mut config = DaemonStartConfig::new(manifest);
+        config.manifest_path = Some(dir.manifest_path());
+        config.started_at_ns = START_NS;
+        config.enable_ipc = true;
+        config.custom_drivers.insert(
+            sensor.clone(),
+            Box::new(SyntheticCameraDriver::new(&entry, Arc::clone(&control))),
+        );
+        let mut supervisor = DaemonSupervisor::start(config)?;
+        let frame = SyntheticFrameSpec::Quiescent { is_keyframe: true };
+        control.push_spec(frame.clone());
+        supervisor.step_tick(START_NS + 1_000_000_000)?;
+        assert_eq!(supervisor.observer_local_observations(&sensor).len(), 1);
+        let first = supervisor.camera_views()[&sensor].clone();
+        control.kill_camera(SensorDisconnectReason::NetworkDrop);
+        supervisor.step_tick(gap)?;
+        assert_eq!(
+            supervisor.camera_views()[&sensor].state,
+            SensorState::GapBackoff
+        );
+        let epoch = supervisor
+            .observer_memory_epoch(&sensor)
+            .ok_or("missing watch")?;
+        let tighter = manifest_with_watch(revoke, if revoke { later } else { gap });
+        fs::write(dir.manifest_path(), &tighter)?;
+        reload_current_candidate(&mut supervisor, &OperationId::parse("op:reload:tighter")?)?;
+        let digest = SiteManifest::parse_json(&tighter)?.digest();
+        assert_eq!(supervisor.manifest.digest(), digest);
+        assert_eq!(supervisor.observer_memory_epoch(&sensor), Some(epoch + 1));
+        // Approval of a new digest cannot restore a revoked or expired watch.
+        fs::write(dir.manifest_path(), original)?;
+        reload_current_candidate(&mut supervisor, &OperationId::parse("op:reload:widen")?)?;
+        assert_eq!(supervisor.manifest.digest(), digest);
+        control.restore_camera();
+        control.push_spec(frame.clone());
+        control.push_spec(frame);
+        let report = supervisor.step_tick(gap + 3_000_000_000)?;
+        assert_eq!(report.reconnects_completed, 1);
+        let after = supervisor.camera_views()[&sensor].clone();
+        assert_eq!(after.stream_generation, first.stream_generation + 1);
+        assert_eq!(after.frames_ingested, first.frames_ingested + 2);
+        let metrics = supervisor
+            .observer_routing_metrics(&sensor)
+            .ok_or("missing metrics")?;
+        let expected = if revoke {
+            ObserverAdmissionDisposition::Revoked
+        } else {
+            ObserverAdmissionDisposition::ExpiredLease
+        };
+        assert_eq!(metrics.last_disposition, Some(expected));
+        assert_eq!(metrics.frames_submitted_local, 1);
+        assert_eq!(metrics.frames_submitted_remote, 0);
+        assert!(supervisor.observer_local_observations(&sensor).is_empty());
+        finish(supervisor)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn reload_refuses_startup_owned_changes_before_mutating_any_live_owner() -> TestResult {
     let dir = TempDir::new()?;
     let (mut supervisor, updates, text) = start_supervisor(&dir, false)?;

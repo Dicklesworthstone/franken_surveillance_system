@@ -30,8 +30,13 @@ fss-publication = { path = "../fss-publication" }
 fss-projection-store = { path = "../fss-projection-store" }
 fss-vault = { path = "../fss-vault" }
 fss-fusion = { path = "../fss-fusion" }
+fss-geometry = { path = "../fss-geometry" }
 fss-graph-algorithms = { path = "../fss-graph-algorithms" }
+fss-twin = { path = "../fss-twin" }
+fss-tutk = { path = "../fss-tutk" }
+fss-tuya = { path = "../fss-tuya" }
 fss-reference = { path = "../fss-reference" }
+fss-search = { path = "../fss-search" }
 asupersync = { version = "=0.7.0", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 

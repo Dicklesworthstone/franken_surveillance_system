@@ -170,10 +170,10 @@ pub(super) fn text(outcome: &Outcome, cleanup: Option<&str>) -> String {
         ),
     };
     result.push_str("Historical evidence and model receipts preserved; operator assertion is not verified ground truth.\nNo alert sent; no evidence holds released. Terminal incident holds can be released separately with event-holds.\n");
-    if let Outcome::Commit(report) = outcome {
-        if let Some(failure) = &report.retention_refresh_failure {
-            result.push_str(&format!("Recovery required: {failure}\n"));
-        }
+    if let Outcome::Commit(report) = outcome
+        && let Some(failure) = &report.retention_refresh_failure
+    {
+        result.push_str(&format!("Recovery required: {failure}\n"));
     }
     if let Some(cleanup) = cleanup {
         result.push_str(&format!("Cleanup refusal: {cleanup}\n"));

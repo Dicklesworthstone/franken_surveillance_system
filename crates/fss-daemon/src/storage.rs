@@ -542,6 +542,7 @@ impl StorageEngine {
         active_gaps: u32,
         window: CaptureInterval,
         last_frame: Option<TimestampNs>,
+        open_hold: Option<CaptureInterval>,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<StorageCommitReceipt, DaemonError> {
@@ -555,14 +556,19 @@ impl StorageEngine {
             .unwrap_or(window.latest)
             .min(window.latest);
         let previous = snapshot.get_coverage(sensor_id, zone_id);
-        let health_conflicts = previous.map_or(0, |coverage| coverage.health_conflicts);
+        let health_conflicts = previous
+            .map_or(0, |coverage| coverage.health_conflicts)
+            .max(u32::from(open_hold.is_some()));
+        let observed_at = window.latest;
+        let window = open_hold.map_or(window, |hold| hold.hull(window));
         // If capture ends mid-hold, seal the visual loss through the recorder boundary.
+        // Clock uncertainty can extend beyond the stop without advancing liveness.
         let window = if let Some(prior) = previous
             && prior.status == CoverageStatus::NotObservable
             && prior.health_conflicts > 0
-            && prior.window.latest <= window.latest
+            && prior.window.earliest <= observed_at
         {
-            CaptureInterval::new(prior.window.earliest.min(window.earliest), window.latest)?
+            prior.window.hull(window)
         } else {
             window
         };
@@ -574,7 +580,7 @@ impl StorageEngine {
             active_gaps,
             health_conflicts,
             last_seen,
-            window.latest,
+            observed_at,
             window,
             None,
             cx,
@@ -881,6 +887,38 @@ impl StorageEngine {
             component: "retention_gate",
         })?;
         self.commit_event_hypothesis_checked(event, sensor_ids, None, cx, tree)
+    }
+
+    /// Check the source of a queued observer beat under the same retention
+    /// gate as publication. Only a verified deletion returns `Ok(None)`.
+    pub(crate) fn commit_observer_beat(
+        &mut self,
+        event: &EventHypothesis,
+        sensor: SensorId,
+        source: Option<ContentDigest>,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<Option<StorageCommitReceipt>, DaemonError> {
+        let gate = Arc::clone(&self.retention_gate);
+        let deletions = gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        if cx.is_cancel_requested(tree)? {
+            return Err(fss_projection_store::CombinerError::Cancelled.into());
+        }
+        if !deletions.is_verified() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "observer source deletion authority is unverified".to_owned(),
+            });
+        }
+        if let Some(digest) = source
+            && (!deletions.is_available(digest)
+                || self.pack_store.object_tombstone(&digest)?.is_some())
+        {
+            return Ok(None);
+        }
+        self.commit_event_hypothesis_checked(event, vec![sensor], None, cx, tree)
+            .map(Some)
     }
 
     /// Publishes one admitted perception epoch under the same gate as forwarded privacy
@@ -1437,4 +1475,667 @@ fn write_layout_v2_atomic(root_dir: &Path, layout: &DeploymentLayoutV2) -> Resul
     fs::remove_file(&tmp_path).map_err(|err| DaemonError::io("unlink_layout_tmp", err))?;
     fss_pack::format::sync_dir(root_dir, fss_pack::DurabilityMode::FullSync)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// RC-17 Island 5: Immutable ATP Object-Graph Replication, RaptorQ GF(256)
+// Repair Gate, Proof-of-Retrievability (PoR), and Graph-Complete Deletion
+// Closure over Unified Pure-Rust RFC 8446 TLS 1.3 (`fss-object` + `tls13`).
+//
+// Strictly immutable content-addressed object-graph transport: carries ZERO
+// effect authority (`AGENTS.md` §Non-negotiable architecture).
+// ---------------------------------------------------------------------------
+
+/// ALPN token negotiated for immutable ATP archive object-graph transfers over TLS 1.3.
+pub const ATP_ARCHIVE_TLS_ALPN: &[u8] = b"fss-atp/1";
+
+/// Wire opcode: stage one systematic or Cauchy RaptorQ repair symbol (`[esi:u32be][bytes]`).
+pub const ATP_OP_PUT_SYMBOL: u8 = 1;
+/// Wire opcode: stage encrypted `.fssp` chunk bytes (`[bytes]`).
+pub const ATP_OP_PUT_CHUNK: u8 = 2;
+/// Wire opcode: publish immutable manifest root last (`[root_digest:32]`).
+pub const ATP_OP_COMMIT_ROOT: u8 = 3;
+/// Wire opcode: Proof-of-Retrievability byte-range challenge (`[offset:u64be][len:u64be]`).
+pub const ATP_OP_POR_CHALLENGE: u8 = 4;
+/// Wire opcode: fetch surviving RaptorQ symbol envelopes for GF(256) reconstruction.
+pub const ATP_OP_GET_SYMBOLS: u8 = 5;
+/// Wire opcode: fetch full `.fssp` chunk bytes for cold-host restore.
+pub const ATP_OP_GET_CHUNK: u8 = 6;
+/// Wire opcode: delete remote object graph & symbols (`[root_digest:32]`).
+pub const ATP_OP_DELETE_OBJECT: u8 = 7;
+
+const MAX_ATP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// Writes one length-prefixed ATP object-graph frame onto an authenticated stream.
+pub fn write_atp_frame<W: std::io::Write>(
+    stream: &mut W,
+    opcode: u8,
+    payload: &[u8],
+) -> Result<(), DaemonError> {
+    if payload.len() > MAX_ATP_FRAME_BYTES {
+        return Err(DaemonError::InvalidConfig {
+            detail: format!("ATP frame payload {} exceeds ceiling", payload.len()),
+        });
+    }
+    let len = u32::try_from(payload.len()).map_err(|_| DaemonError::InvalidConfig {
+        detail: "ATP frame length overflow".to_owned(),
+    })?;
+    let mut header = [0_u8; 5];
+    header[0] = opcode;
+    header[1..5].copy_from_slice(&len.to_be_bytes());
+    stream
+        .write_all(&header)
+        .map_err(|e| DaemonError::io("atp_write_header", e))?;
+    if !payload.is_empty() {
+        stream
+            .write_all(payload)
+            .map_err(|e| DaemonError::io("atp_write_payload", e))?;
+    }
+    stream
+        .flush()
+        .map_err(|e| DaemonError::io("atp_flush", e))?;
+    Ok(())
+}
+
+/// Reads one length-prefixed ATP object-graph frame from an authenticated stream.
+pub fn read_atp_frame<R: std::io::Read>(stream: &mut R) -> Result<(u8, Vec<u8>), DaemonError> {
+    let mut header = [0_u8; 5];
+    stream
+        .read_exact(&mut header)
+        .map_err(|e| DaemonError::io("atp_read_header", e))?;
+    let opcode = header[0];
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    if len > MAX_ATP_FRAME_BYTES {
+        return Err(DaemonError::InvalidConfig {
+            detail: format!("ATP inbound frame length {len} exceeds ceiling"),
+        });
+    }
+    let mut payload = vec![0_u8; len];
+    if len > 0 {
+        stream
+            .read_exact(&mut payload)
+            .map_err(|e| DaemonError::io("atp_read_payload", e))?;
+    }
+    Ok((opcode, payload))
+}
+
+/// Coordinates immutable `.fssp` chunk + RaptorQ GF(256) parity replication, root-last publication
+/// custody (`ArchiveReplicationLedger`), Proof-of-Retrievability (PoR) eviction gating, GF(256)
+/// post-repair canonical digest verification (`PostRepairDigestGate`), cold-host restore, and
+/// graph-complete deletion closure (`DeletionClosureExecutor`) over unified pure-Rust TLS 1.3.
+pub struct AtpArchiveReplicationCoordinator {
+    root_digest: ContentDigest,
+    chunk_digest: ContentDigest,
+    repair_plan: fss_object::repair_gate::RepairPlan,
+    repair_auth: fss_object::repair_gate::RepairAuthorityContext,
+    repl_auth: fss_object::replication::ReplicationAuthorityContext,
+    ledger: fss_object::replication::ArchiveReplicationLedger,
+}
+
+impl AtpArchiveReplicationCoordinator {
+    /// Initializes a new immutable ATP replication coordinator for one sealed `.fssp` chunk.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        root_digest: ContentDigest,
+        chunk_bytes: &[u8],
+        basis_digest: ContentDigest,
+        authority_generation: u64,
+        symbol_size: u32,
+        repair_symbol_count: u32,
+        policy: fss_object::replication::ReplicationPolicy,
+    ) -> Result<Self, DaemonError> {
+        let chunk_digest = ContentDigest::sha256(chunk_bytes);
+        let repair_plan = fss_object::repair_gate::RepairPlan::seal(
+            root_digest,
+            chunk_digest,
+            chunk_bytes.len() as u64,
+            1,
+            basis_digest,
+            authority_generation,
+            symbol_size,
+            repair_symbol_count,
+        )
+        .map_err(|e| DaemonError::InvalidConfig {
+            detail: format!("ATP RepairPlan::seal failed: {e}"),
+        })?;
+        let repair_auth = fss_object::repair_gate::RepairAuthorityContext::active(
+            basis_digest,
+            authority_generation,
+            1,
+        );
+        let repl_auth = fss_object::replication::ReplicationAuthorityContext::active(
+            basis_digest,
+            authority_generation,
+            1,
+        );
+        let ledger = fss_object::replication::ArchiveReplicationLedger::new(
+            root_digest,
+            basis_digest,
+            policy,
+        )
+        .map_err(|e| DaemonError::InvalidConfig {
+            detail: format!("ArchiveReplicationLedger::new failed: {e}"),
+        })?;
+        Ok(Self {
+            root_digest,
+            chunk_digest,
+            repair_plan,
+            repair_auth,
+            repl_auth,
+            ledger,
+        })
+    }
+
+    /// Returns the sealed GF(256) repair plan.
+    #[must_use]
+    pub const fn repair_plan(&self) -> &fss_object::repair_gate::RepairPlan {
+        &self.repair_plan
+    }
+
+    /// Returns a read-only view of the replication custody & PoR ledger.
+    #[must_use]
+    pub const fn ledger(&self) -> &fss_object::replication::ArchiveReplicationLedger {
+        &self.ledger
+    }
+
+    /// Returns `true` ONLY when all replication domains hold fresh passing Proofs of
+    /// Retrievability and ZERO repair obligations are open — blocking local eviction on any
+    /// degraded/quarantined replica.
+    #[must_use]
+    pub fn can_evict_local_source(&self, now: TimestampNs) -> bool {
+        let eval = self.ledger.evaluate_readiness(now);
+        eval.state == fss_object::replication::ArchiveReadinessState::RetrievableFresh
+            && eval.open_repair_obligations == 0
+    }
+
+    /// Encodes the `.fssp` chunk into systematic GF(256) source + Cauchy repair symbol envelopes.
+    pub fn encode_raptorq_symbols(
+        &self,
+        chunk_bytes: &[u8],
+    ) -> Result<Vec<fss_object::repair_gate::RepairSymbolEnvelope>, DaemonError> {
+        self.repair_plan
+            .encode_symbols(chunk_bytes)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("RaptorQ GF(256) encode_symbols failed: {e}"),
+            })
+    }
+
+    /// Registers one remote replica and uploads the immutable `.fssp` chunk + RaptorQ parity
+    /// symbols over verified RFC 8446 TLS 1.3, advancing root-last custody strictly in order
+    /// (`LocalDurable -> RemoteStaged -> RemoteChildrenVerified -> RemoteRootPublished`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn replicate_over_tls13(
+        &mut self,
+        peer: std::net::SocketAddr,
+        tls_cfg: &fss_reference::net::tls13::Tls13ClientConfig<'_>,
+        entropy: &mut dyn fss_vault::EntropySource,
+        replica_id: &str,
+        provider_id: &str,
+        failure_domain: &str,
+        residency_region: &str,
+        chunk_bytes: &[u8],
+        symbols: &[fss_object::repair_gate::RepairSymbolEnvelope],
+        base_ts_ns: i128,
+    ) -> Result<(), DaemonError> {
+        use fss_object::atp_lifecycle::ArchiveObjectState;
+
+        self.ledger
+            .register_replica(
+                &self.repl_auth,
+                replica_id,
+                provider_id,
+                failure_domain,
+                residency_region,
+                TimestampNs(base_ts_ns),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("register_replica failed: {e}"),
+            })?;
+        self.ledger
+            .advance_replica_custody(
+                &self.repl_auth,
+                replica_id,
+                ArchiveObjectState::LocalDurable,
+                TimestampNs(base_ts_ns + 1_000),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("advance LocalDurable failed: {e}"),
+            })?;
+
+        let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("ATP TLS 1.3 connect failed: {e}"),
+            })?;
+
+        // Stage children (RaptorQ symbols + encrypted chunk) BEFORE committing root!
+        for sym in symbols {
+            let mut body = Vec::with_capacity(4 + sym.payload.len());
+            body.extend_from_slice(&sym.esi.to_be_bytes());
+            body.extend_from_slice(&sym.payload);
+            write_atp_frame(&mut tls, ATP_OP_PUT_SYMBOL, &body)?;
+            let (status, ack) = read_atp_frame(&mut tls)?;
+            if status != 0 || ack.as_slice() != ContentDigest::sha256(&sym.payload).bytes().as_slice()
+            {
+                return Err(DaemonError::InvalidConfig {
+                    detail: format!("ATP symbol {} staging digest mismatch", sym.esi),
+                });
+            }
+        }
+        write_atp_frame(&mut tls, ATP_OP_PUT_CHUNK, chunk_bytes)?;
+        let (chunk_status, chunk_ack) = read_atp_frame(&mut tls)?;
+        if chunk_status != 0 || chunk_ack.as_slice() != self.chunk_digest.bytes().as_slice() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "ATP chunk staging digest mismatch".to_owned(),
+            });
+        }
+
+        self.ledger
+            .advance_replica_custody(
+                &self.repl_auth,
+                replica_id,
+                ArchiveObjectState::RemoteStaged,
+                TimestampNs(base_ts_ns + 2_000),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("advance RemoteStaged failed: {e}"),
+            })?;
+        self.ledger
+            .advance_replica_custody(
+                &self.repl_auth,
+                replica_id,
+                ArchiveObjectState::RemoteChildrenVerified,
+                TimestampNs(base_ts_ns + 3_000),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("advance RemoteChildrenVerified failed: {e}"),
+            })?;
+
+        // Root-last publication!
+        write_atp_frame(&mut tls, ATP_OP_COMMIT_ROOT, &self.root_digest.bytes())?;
+        let (root_status, root_ack) = read_atp_frame(&mut tls)?;
+        if root_status != 0 || root_ack.as_slice() != self.root_digest.bytes().as_slice() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "ATP root-last publication verification failed".to_owned(),
+            });
+        }
+        let _ = tls.close_notify();
+
+        self.ledger
+            .advance_replica_custody(
+                &self.repl_auth,
+                replica_id,
+                ArchiveObjectState::RemoteRootPublished,
+                TimestampNs(base_ts_ns + 4_000),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("advance RemoteRootPublished failed: {e}"),
+            })?;
+        Ok(())
+    }
+
+    /// Advances all registered replicas to `ReplicationPolicySatisfied` once multi-domain
+    /// root-last publication completes.
+    pub fn mark_policy_satisfied(
+        &mut self,
+        replica_ids: &[&str],
+        ts: TimestampNs,
+    ) -> Result<(), DaemonError> {
+        for &rep in replica_ids {
+            self.ledger
+                .advance_replica_custody(
+                    &self.repl_auth,
+                    rep,
+                    fss_object::atp_lifecycle::ArchiveObjectState::ReplicationPolicySatisfied,
+                    ts,
+                    false,
+                )
+                .map_err(|e| DaemonError::InvalidConfig {
+                    detail: format!("advance ReplicationPolicySatisfied for {rep} failed: {e}"),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Executes a live Proof-of-Retrievability (PoR) byte-range challenge against a remote TLS 1.3
+    /// replica and records the cryptographic verdict (`Passed` or `DigestMismatch`) in
+    /// `ArchiveReplicationLedger`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn challenge_retrievability_over_tls13(
+        &mut self,
+        peer: std::net::SocketAddr,
+        tls_cfg: &fss_reference::net::tls13::Tls13ClientConfig<'_>,
+        entropy: &mut dyn fss_vault::EntropySource,
+        challenge_id: &str,
+        replica_id: &str,
+        offset: u64,
+        length: u64,
+        expected_range_digest: ContentDigest,
+        challenged_at: TimestampNs,
+    ) -> Result<fss_object::replication::RetrievabilityChallengeReceipt, DaemonError> {
+        let replica_generation = self
+            .ledger
+            .replicas()
+            .get(replica_id)
+            .map(|r| r.replica_generation)
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: format!("unknown replica {replica_id}"),
+            })?;
+
+        let started = std::time::Instant::now();
+        let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("ATP PoR TLS 1.3 connect failed: {e}"),
+            })?;
+        let mut req = [0_u8; 16];
+        req[0..8].copy_from_slice(&offset.to_be_bytes());
+        req[8..16].copy_from_slice(&length.to_be_bytes());
+        write_atp_frame(&mut tls, ATP_OP_POR_CHALLENGE, &req)?;
+        let (status, range_bytes) = read_atp_frame(&mut tls)?;
+        let _ = tls.close_notify();
+
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (observed_digest, outcome) = if status == 0 && range_bytes.len() as u64 == length {
+            let range_digest = ContentDigest::sha256(&range_bytes);
+            if range_digest == expected_range_digest {
+                (
+                    Some(self.root_digest),
+                    fss_object::replication::ChallengeOutcome::Passed,
+                )
+            } else {
+                let mismatch_digest = if range_digest == self.root_digest {
+                    ContentDigest::sha256(b"por-range-mismatch-domain-separator")
+                } else {
+                    range_digest
+                };
+                (
+                    Some(mismatch_digest),
+                    fss_object::replication::ChallengeOutcome::DigestMismatch,
+                )
+            }
+        } else if status == 0 {
+            (
+                None,
+                fss_object::replication::ChallengeOutcome::MissingOrTruncated,
+            )
+        } else {
+            (
+                None,
+                fss_object::replication::ChallengeOutcome::TimeoutOrIndeterminate,
+            )
+        };
+        let input = fss_object::replication::RetrievabilityChallengeInput {
+            challenge_id: challenge_id.to_owned(),
+            replica_id: replica_id.to_owned(),
+            replica_generation,
+            ranges: vec![fss_object::replication::ChallengeRange { offset, length }],
+            expected_digest: self.root_digest,
+            observed_digest,
+            latency_ms,
+            egress_bytes: range_bytes.len() as u64,
+            class_b_ops: 1,
+            outcome,
+            challenged_at,
+        };
+        self.ledger
+            .record_challenge(&self.repl_auth, input, false)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("record_challenge failed: {e}"),
+            })
+    }
+
+    /// Pulls surviving RaptorQ symbols from a degraded TLS 1.3 replica, reconstructs exact
+    /// verified bytes via GF(256) `PostRepairDigestGate`, republishes the repaired chunk back over
+    /// TLS 1.3, and rotates the replica to a clean repaired generation so fresh PoR can clear
+    /// quarantine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn repair_replica_from_raptorq_over_tls13(
+        &mut self,
+        peer: std::net::SocketAddr,
+        tls_cfg: &fss_reference::net::tls13::Tls13ClientConfig<'_>,
+        entropy: &mut dyn fss_vault::EntropySource,
+        replica_id: &str,
+        lease: &fss_object::repair_gate::RepairLease,
+        ts: TimestampNs,
+    ) -> Result<(Vec<u8>, fss_object::repair_gate::PostRepairReceipt), DaemonError> {
+        use fss_object::atp_lifecycle::ArchiveObjectState;
+        use fss_object::repair_gate::{PostRepairDigestGate, RepairGateState, RepairSymbolEnvelope};
+
+        let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("ATP repair TLS 1.3 connect failed: {e}"),
+            })?;
+        write_atp_frame(&mut tls, ATP_OP_GET_SYMBOLS, &[])?;
+        let (status, payload) = read_atp_frame(&mut tls)?;
+        if status != 0 || payload.len() < 4 {
+            return Err(DaemonError::InvalidConfig {
+                detail: "ATP GET_SYMBOLS failed".to_owned(),
+            });
+        }
+        let count = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+        let mut cursor = 4_usize;
+        let mut envelopes = Vec::with_capacity(count);
+        for _ in 0..count {
+            if cursor + 8 > payload.len() {
+                return Err(DaemonError::InvalidConfig {
+                    detail: "truncated ATP symbol stream".to_owned(),
+                });
+            }
+            let esi = u32::from_be_bytes([
+                payload[cursor],
+                payload[cursor + 1],
+                payload[cursor + 2],
+                payload[cursor + 3],
+            ]);
+            let sym_len = u32::from_be_bytes([
+                payload[cursor + 4],
+                payload[cursor + 5],
+                payload[cursor + 6],
+                payload[cursor + 7],
+            ]) as usize;
+            cursor += 8;
+            if cursor + sym_len > payload.len() {
+                return Err(DaemonError::InvalidConfig {
+                    detail: "truncated ATP symbol payload".to_owned(),
+                });
+            }
+            let sym_bytes = payload[cursor..cursor + sym_len].to_vec();
+            cursor += sym_len;
+            let env = RepairSymbolEnvelope::seal(&self.repair_plan, esi, sym_bytes).map_err(
+                |e| DaemonError::InvalidConfig {
+                    detail: format!("seal fetched symbol {esi} failed: {e}"),
+                },
+            )?;
+            envelopes.push(env);
+        }
+
+        let res = PostRepairDigestGate::reconstruct_and_verify(
+            &self.repair_plan,
+            &self.repair_auth,
+            lease,
+            lease.fence,
+            &envelopes,
+            ts,
+            false,
+            false,
+        )
+        .map_err(|e| DaemonError::InvalidConfig {
+            detail: format!("PostRepairDigestGate failed: {e}"),
+        })?;
+        if res.receipt.state != RepairGateState::VerifiedCanonicalMatch {
+            return Err(DaemonError::InvalidConfig {
+                detail: format!("repair did not reach VerifiedCanonicalMatch: {:?}", res.receipt.state),
+            });
+        }
+        let repaired_bytes = res.verified_bytes.ok_or_else(|| DaemonError::InvalidConfig {
+            detail: "verified repair missing reconstructed bytes".to_owned(),
+        })?;
+
+        // Push verified repaired chunk + refreshed full symbol set back to replica before rotating gen.
+        let fresh_symbols = self.encode_raptorq_symbols(&repaired_bytes)?;
+        for sym in &fresh_symbols {
+            let mut body = Vec::with_capacity(4 + sym.payload.len());
+            body.extend_from_slice(&sym.esi.to_be_bytes());
+            body.extend_from_slice(&sym.payload);
+            write_atp_frame(&mut tls, ATP_OP_PUT_SYMBOL, &body)?;
+            let (st, _) = read_atp_frame(&mut tls)?;
+            if st != 0 {
+                return Err(DaemonError::InvalidConfig {
+                    detail: "repaired symbol refresh failed".to_owned(),
+                });
+            }
+        }
+        write_atp_frame(&mut tls, ATP_OP_PUT_CHUNK, &repaired_bytes)?;
+        let (cst, cack) = read_atp_frame(&mut tls)?;
+        if cst != 0 || cack.as_slice() != self.chunk_digest.bytes().as_slice() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "repaired chunk upload verification failed".to_owned(),
+            });
+        }
+        write_atp_frame(&mut tls, ATP_OP_COMMIT_ROOT, &self.root_digest.bytes())?;
+        let (rst, _) = read_atp_frame(&mut tls)?;
+        if rst != 0 {
+            return Err(DaemonError::InvalidConfig {
+                detail: "repaired root commit failed".to_owned(),
+            });
+        }
+        let _ = tls.close_notify();
+
+        let published = res
+            .receipt
+            .mark_published(
+                &self.repair_plan,
+                &self.repair_auth,
+                lease,
+                lease.fence,
+                TimestampNs(ts.0 + 1_000),
+                false,
+            )
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("mark_published failed: {e}"),
+            })?;
+
+        self.ledger
+            .begin_replica_repair_generation(&self.repl_auth, replica_id, ts, false)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("begin_replica_repair_generation failed: {e}"),
+            })?;
+        for state in [
+            ArchiveObjectState::RemoteChildrenVerified,
+            ArchiveObjectState::RemoteRootPublished,
+            ArchiveObjectState::ReplicationPolicySatisfied,
+        ] {
+            self.ledger
+                .advance_replica_custody(
+                    &self.repl_auth,
+                    replica_id,
+                    state,
+                    TimestampNs(ts.0 + 2_000),
+                    false,
+                )
+                .map_err(|e| DaemonError::InvalidConfig {
+                    detail: format!("repaired replica custody advance failed: {e}"),
+                })?;
+        }
+        Ok((repaired_bytes, published))
+    }
+
+    /// Cold-host restore over unified TLS 1.3 requiring zero local source bytes, failing closed
+    /// unless reconstructed/fetched bytes match `expected_digest` bit-for-bit.
+    pub fn cold_host_restore_over_tls13(
+        peer: std::net::SocketAddr,
+        tls_cfg: &fss_reference::net::tls13::Tls13ClientConfig<'_>,
+        entropy: &mut dyn fss_vault::EntropySource,
+        expected_digest: ContentDigest,
+    ) -> Result<Vec<u8>, DaemonError> {
+        let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+            .map_err(|e| DaemonError::InvalidConfig {
+                detail: format!("ATP cold-host restore TLS 1.3 connect failed: {e}"),
+            })?;
+        write_atp_frame(&mut tls, ATP_OP_GET_CHUNK, &[])?;
+        let (status, bytes) = read_atp_frame(&mut tls)?;
+        let _ = tls.close_notify();
+        if status != 0 {
+            return Err(DaemonError::InvalidConfig {
+                detail: "remote replica failed GET_CHUNK during cold restore".to_owned(),
+            });
+        }
+        let actual = ContentDigest::sha256(&bytes);
+        if actual != expected_digest {
+            return Err(DaemonError::InvalidConfig {
+                detail: format!(
+                    "cold-host restore digest mismatch: expected {expected_digest}, got {actual}"
+                ),
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Executes graph-complete remote + local deletion closure over TLS 1.3 via
+    /// `fss_object::deletion_closure::DeletionClosureExecutor`, refusing completion until EVERY
+    /// remote replica confirms deletion and ZERO legal holds remain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_remote_deletion_closure_over_tls13(
+        &self,
+        replicas: &[(std::net::SocketAddr, ContentDigest)],
+        tls_cfg: &fss_reference::net::tls13::Tls13ClientConfig<'_>,
+        entropy: &mut dyn fss_vault::EntropySource,
+        catalog: &mut fss_object::deletion_closure::ArchiveDeletionCatalog,
+        del_auth: &fss_object::deletion_closure::DeletionAuthorityContext,
+        now: TimestampNs,
+    ) -> Result<fss_object::deletion_closure::DeletionClosureReceipt, DaemonError> {
+        use fss_object::deletion_closure::DeletionClosureExecutor;
+
+        let plan = DeletionClosureExecutor::plan_closure(
+            catalog,
+            self.root_digest,
+            del_auth,
+            Vec::new(),
+            now,
+            false,
+        )
+        .map_err(|e| DaemonError::InvalidConfig {
+            detail: format!("deletion closure plan failed: {e}"),
+        })?;
+        if plan.is_blocked() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "deletion closure blocked by active hold or custody guard".to_owned(),
+            });
+        }
+
+        let mut failed_remote = BTreeSet::new();
+        for &(peer, replica_node_digest) in replicas {
+            let remote_ok = (|| -> Result<bool, DaemonError> {
+                let mut tls =
+                    fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+                        .map_err(|e| DaemonError::InvalidConfig {
+                            detail: format!("ATP delete TLS 1.3 connect failed: {e}"),
+                        })?;
+                write_atp_frame(&mut tls, ATP_OP_DELETE_OBJECT, &self.root_digest.bytes())?;
+                let (st, ack) = read_atp_frame(&mut tls)?;
+                let _ = tls.close_notify();
+                Ok(st == 0 && ack.as_slice() == self.root_digest.bytes().as_slice())
+            })()
+            .unwrap_or(false);
+            if !remote_ok {
+                failed_remote.insert(replica_node_digest);
+            }
+        }
+
+        DeletionClosureExecutor::execute_and_verify(
+            catalog,
+            &plan,
+            del_auth,
+            &failed_remote,
+            TimestampNs(now.0 + 1_000),
+            false,
+        )
+        .map_err(|e| DaemonError::InvalidConfig {
+            detail: format!("deletion closure execute_and_verify failed: {e}"),
+        })
+    }
 }

@@ -3,7 +3,11 @@
 //!
 //! Semantic plane: `"support"`.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 /// Structured per-camera telemetry line emitted on every supervision tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -315,4 +319,134 @@ pub fn escape_json(input: &str) -> String {
         }
     }
     out
+}
+
+/// Bounded capacity of the in-memory hindsight flight recorder ring buffer (`RC-07`).
+pub const MAX_FLIGHT_RECORDER_ENTRIES: usize = 1024;
+
+/// Single bounded non-secret flight-recorder trace entry retained in memory until fault flush.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlightRecordEntry {
+    /// Monotonic daemon timestamp in nanoseconds.
+    pub ts_ns: i128,
+    /// Supervision tick ordinal.
+    pub tick: u64,
+    /// Originating region/plane label (e.g., `"authority"`, `"sensor"`, `"cognition"`).
+    pub region: &'static str,
+    /// Stable event category (`"tick_ok"`, `"regime_shift"`, `"coverage_gap"`, `"fault"`, `"shutdown"`).
+    pub event_kind: &'static str,
+    /// Open obligation count observed at record time.
+    pub obligations_open: u64,
+    /// Bounded non-secret structured detail text.
+    pub detail: String,
+}
+
+impl FlightRecordEntry {
+    /// Renders this record as one deterministic JSONL line.
+    #[must_use]
+    pub fn to_jsonl_line(&self) -> String {
+        format!(
+            "{{\"ts_ns\":{},\"tick\":{},\"region\":\"{}\",\"event_kind\":\"{}\",\"obligations_open\":{},\"detail\":\"{}\"}}",
+            self.ts_ns,
+            self.tick,
+            escape_json(self.region),
+            escape_json(self.event_kind),
+            self.obligations_open,
+            escape_json(&self.detail),
+        )
+    }
+}
+
+/// Bounded in-memory hindsight flight recorder (`RC-07`) with zero steady-state disk I/O that
+/// flushes a complete forensic JSONL artifact ONLY on fault, obligation leak, or explicit trigger.
+#[derive(Clone, Debug)]
+pub struct HindsightFlightRecorder {
+    capacity: usize,
+    entries: VecDeque<FlightRecordEntry>,
+    total_recorded: u64,
+    flush_seq: u64,
+}
+
+impl HindsightFlightRecorder {
+    /// Creates a bounded in-memory flight recorder capped at `capacity.clamp(16, MAX_FLIGHT_RECORDER_ENTRIES)`.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.clamp(16, MAX_FLIGHT_RECORDER_ENTRIES);
+        Self {
+            capacity: cap,
+            entries: VecDeque::with_capacity(cap.min(256)),
+            total_recorded: 0,
+            flush_seq: 0,
+        }
+    }
+
+    /// Records one event into the bounded in-memory ring (zero disk I/O).
+    pub fn record(&mut self, entry: FlightRecordEntry) {
+        if self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+        self.total_recorded = self.total_recorded.saturating_add(1);
+    }
+
+    /// Number of retained entries currently in the ring buffer.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if no entries have been recorded yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Total events recorded over daemon lifetime (including evicted oldest entries).
+    #[must_use]
+    pub const fn total_recorded(&self) -> u64 {
+        self.total_recorded
+    }
+
+    /// Flushes all retained in-memory flight records atomically to a forensic JSONL file inside
+    /// `diag_dir` ONLY on fault, assertion failure, obligation leak, or explicit diagnostic dump.
+    pub fn flush_to_jsonl(
+        &mut self,
+        diag_dir: &Path,
+        reason: &str,
+    ) -> Result<PathBuf, crate::error::DaemonError> {
+        fs::create_dir_all(diag_dir).map_err(|err| crate::error::DaemonError::Io {
+            operation: "create_flight_recorder_dir",
+            detail: err.to_string(),
+        })?;
+        self.flush_seq = self.flush_seq.saturating_add(1);
+        let safe_reason: String = reason
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .take(48)
+            .collect();
+        let filename = format!("flight_recorder_{safe_reason}_{}.jsonl", self.flush_seq);
+        let target = diag_dir.join(filename);
+        let tmp = diag_dir.join(format!(".flight_tmp_{}.jsonl", self.flush_seq));
+        let mut buf = String::with_capacity(self.entries.len().saturating_mul(160));
+        for entry in &self.entries {
+            buf.push_str(&entry.to_jsonl_line());
+            buf.push('\n');
+        }
+        let mut file = File::create(&tmp).map_err(|err| crate::error::DaemonError::Io {
+            operation: "create_flight_recorder_tmp",
+            detail: err.to_string(),
+        })?;
+        file.write_all(buf.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|err| crate::error::DaemonError::Io {
+                operation: "write_flight_recorder_tmp",
+                detail: err.to_string(),
+            })?;
+        drop(file);
+        fs::rename(&tmp, &target).map_err(|err| crate::error::DaemonError::Io {
+            operation: "rename_flight_recorder_jsonl",
+            detail: err.to_string(),
+        })?;
+        Ok(target)
+    }
 }

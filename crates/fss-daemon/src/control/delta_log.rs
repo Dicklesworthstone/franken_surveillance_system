@@ -18,6 +18,9 @@ pub(super) struct BufferedDeltaEvent {
     pub(super) commit_sequence: u64,
     pub(super) delta_digest: ContentDigest,
     pub(super) summary_canonical: Vec<u8>,
+    /// Alternate projection of this same event for holders of status access.
+    /// One sequence, one replay floor and one batch position for both views.
+    pub(super) status_summary: Option<Vec<u8>>,
 }
 
 /// In-process position of an attached subscriber; never serialized as a public cursor.
@@ -64,6 +67,7 @@ impl BufferedDeltaLog {
         commit_sequence: u64,
         delta_digest: ContentDigest,
         summary_canonical: Vec<u8>,
+        status_summary: Option<Vec<u8>>,
     ) {
         let Some(bus_seq) = self.tail_bus_seq.checked_add(1) else {
             // Never wrap a subscriber's position back into an apparently valid history.
@@ -83,6 +87,7 @@ impl BufferedDeltaLog {
             commit_sequence,
             delta_digest,
             summary_canonical,
+            status_summary,
         });
     }
 

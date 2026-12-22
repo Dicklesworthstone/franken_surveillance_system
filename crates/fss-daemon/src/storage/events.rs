@@ -19,6 +19,12 @@ pub(super) enum EventAdmission {
     AlreadyCommitted(StorageCommitReceipt),
 }
 
+/// A predecessor from the same verified publication walk as the selected event.
+pub(super) struct CommittedPredecessor {
+    pub(super) event: EventHypothesis,
+    pub(super) receipt: StorageCommitReceipt,
+}
+
 impl StorageEngine {
     /// The caller holds the retention/publication gate for this complete check and append.
     /// Query rows select candidates; only exact retained canonical batches authorize them.
@@ -29,6 +35,21 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<EventAdmission, DaemonError> {
+        self.admit_event_revision_with_predecessor(event, sensor_ids, cx, tree, |_| false)
+            .map(|(admission, _)| admission)
+    }
+
+    /// Retain at most the first matching predecessor of an already committed
+    /// revision. No selection escapes before full chain and anchor validation.
+    /// The caller holds the same publication gate as for ordinary admission.
+    pub(super) fn admit_event_revision_with_predecessor(
+        &self,
+        event: &EventHypothesis,
+        sensor_ids: &[SensorId],
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+        select: impl Fn(&EventHypothesis) -> bool,
+    ) -> Result<(EventAdmission, Option<CommittedPredecessor>), DaemonError> {
         event
             .verify()
             .map_err(|_| invalid("invalid event revision"))?;
@@ -57,10 +78,13 @@ impl StorageEngine {
             }
             EventHypothesis::verify_chain(std::slice::from_ref(event))
                 .map_err(|_| invalid("event genesis violates lineage rules"))?;
-            return Ok(EventAdmission::Append {
-                tamper_open: compute_sensor_tamper_status(std::iter::once(event), None)
-                    .has_open_tamper(),
-            });
+            return Ok((
+                EventAdmission::Append {
+                    tamper_open: compute_sensor_tamper_status(std::iter::once(event), None)
+                        .has_open_tamper(),
+                },
+                None,
+            ));
         };
         if head.revision == 0
             || head.revision as u128 > MAX_LINEAGE_DEPTH as u128
@@ -104,6 +128,7 @@ impl StorageEngine {
         let pack_budget = PackReadBudget::new(MAX_EVENT_LINEAGE_READ_BYTES);
         let mut chain = Vec::with_capacity(head.revision as usize + 1);
         let mut replay = None;
+        let mut predecessor = None;
         for (revision, projected) in projected_revisions {
             if cx.is_cancel_requested(tree)? {
                 return Err(fss_projection_store::CombinerError::Cancelled.into());
@@ -176,8 +201,8 @@ impl StorageEngine {
             if matching.next().is_some() {
                 return Err(invalid("event revision publication is ambiguous"));
             }
-            if revision == head.revision {
-                if publication.current_revisions.get(&object_id)
+            if revision == head.revision
+                && (publication.current_revisions.get(&object_id)
                     != Some(&ObjectRevision::from(delta))
                     || head.event_id != stored.event_id
                     || head.event_root != projected.event_root
@@ -190,29 +215,31 @@ impl StorageEngine {
                     || head.sensor_ids != payload.sensor_ids
                     || head.corroborated != payload.corroborated
                     || head.tamper_open != tamper_open
-                    || head.payload_bytes != projected.payload_bytes
-                {
-                    return Err(invalid(
-                        "event head is not the current canonical publication",
-                    ));
-                }
+                    || head.payload_bytes != projected.payload_bytes)
+            {
+                return Err(invalid(
+                    "event head is not the current canonical publication",
+                ));
             }
+            let original_receipt = || StorageCommitReceipt {
+                commit_sequence: receipt.sequence,
+                batch_id: receipt.batch_id.clone(),
+                authority_root: receipt.anchor.state_root,
+                history_root: receipt.history_root,
+                batch_digest: receipt.batch_digest,
+                checkpoint_failure: None,
+                projection_snapshot_failure: None,
+                fsyncs_executed: 0,
+            };
             if revision == event.revision {
                 if event.to_revision_bytes()? != stored_bytes
                     || sensor_ids != payload.sensor_ids.as_slice()
                 {
                     return Err(invalid("conflicting immutable event revision"));
                 }
-                replay = Some(StorageCommitReceipt {
-                    commit_sequence: receipt.sequence,
-                    batch_id: receipt.batch_id.clone(),
-                    authority_root: receipt.anchor.state_root,
-                    history_root: receipt.history_root,
-                    batch_digest: receipt.batch_digest,
-                    checkpoint_failure: None,
-                    projection_snapshot_failure: None,
-                    fsyncs_executed: 0,
-                });
+                replay = Some(original_receipt());
+            } else if revision < event.revision && predecessor.is_none() && select(stored) {
+                predecessor = Some((chain.len() - 1, original_receipt()));
             }
         }
         EventHypothesis::verify_chain(&chain)
@@ -221,14 +248,21 @@ impl StorageEngine {
             return Err(invalid("event publication anchor changed during admission"));
         }
         if let Some(receipt) = replay {
-            return Ok(EventAdmission::AlreadyCommitted(receipt));
+            let prior = predecessor.map(|(index, receipt)| CommittedPredecessor {
+                event: chain.swap_remove(index),
+                receipt,
+            });
+            return Ok((EventAdmission::AlreadyCommitted(receipt), prior));
         }
         chain.push(event.clone());
         EventHypothesis::verify_chain(&chain)
             .map_err(|_| invalid("event successor violates immutable lineage rules"))?;
-        Ok(EventAdmission::Append {
-            tamper_open: compute_sensor_tamper_status(chain.iter(), None).has_open_tamper(),
-        })
+        Ok((
+            EventAdmission::Append {
+                tamper_open: compute_sensor_tamper_status(chain.iter(), None).has_open_tamper(),
+            },
+            None,
+        ))
     }
 
     fn read_event_metadata(

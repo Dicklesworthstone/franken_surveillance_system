@@ -22,13 +22,21 @@ type TestError = Box<dyn std::error::Error>;
 type TestResult = Result<(), TestError>;
 const START_NS: i128 = 1_700_000_000_000_000_000;
 
+#[path = "sensor_health_contract/intervals.rs"]
+mod intervals;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Result<Self, TestError> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("fssd-health-{}-{id}", std::process::id()));
+        let base = if std::env::temp_dir().as_os_str().len() > 40 && std::path::Path::new("/tmp").is_dir() {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let path = base.join(format!("fss-hlth-{}-{id}", std::process::id()));
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
@@ -44,6 +52,7 @@ struct Input {
     spec: SyntheticFrameSpec,
     malformed_decoded_pixels: bool,
     sender_pts: Option<i128>,
+    timing: Option<(u64, u64)>,
     discontinuity: bool,
 }
 
@@ -53,6 +62,7 @@ impl From<SyntheticFrameSpec> for Input {
             spec,
             malformed_decoded_pixels: false,
             sender_pts: None,
+            timing: None,
             discontinuity: false,
         }
     }
@@ -92,6 +102,10 @@ impl SensorDriver for Driver {
             frame.discontinuity_before |= input.discontinuity;
             if let Some(pts) = input.sender_pts {
                 frame.media_pts_ns = pts;
+            }
+            if let Some((jitter, uncertainty)) = input.timing {
+                frame.rtt_jitter_ns = jitter;
+                frame.node_clock_uncertainty_ns = uncertainty;
             }
             if let Ok(mut digests) = self.source_digests.lock() {
                 digests.push(frame.source_digest);
@@ -298,6 +312,15 @@ fn flat(value: u8) -> SyntheticFrameSpec {
     }
 }
 
+// SyntheticCameraDriver assigns 4 ms of jitter and 1 ms of clock uncertainty.
+// Check these independently of the production capture interval calculation.
+fn synthetic_exclusion(first: TimestampNs, last: i128) -> Result<CaptureInterval, TestError> {
+    Ok(CaptureInterval::new(
+        TimestampNs(first.0 - 5_000_000),
+        TimestampNs(last + 1_000_000),
+    )?)
+}
+
 #[test]
 fn frozen_images_with_advancing_source_sequences_hold_coverage_and_preserve_custody() -> TestResult
 {
@@ -345,7 +368,7 @@ fn stalled_rtp_clock_with_changing_images_withdraws_coverage_and_keeps_recording
     assert_eq!(lost.health_conflicts, 1);
     assert_eq!(
         lost.window,
-        CaptureInterval::new(first_stalled, TimestampNs(fixture.now))?
+        synthetic_exclusion(first_stalled, fixture.now)?
     );
     let before = fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded;
     fixture.step([input(7, 21)])?;
@@ -375,10 +398,7 @@ fn frozen_run_and_recovery_warmup_are_one_retained_blind_interval() -> TestResul
     }
     let held = fixture.coverage()?;
     assert_eq!(held.status, CoverageStatus::NotObservable);
-    assert_eq!(
-        held.window,
-        CaptureInterval::new(first_repeat, TimestampNs(fixture.now))?
-    );
+    assert_eq!(held.window, synthetic_exclusion(first_repeat, fixture.now)?);
     let current = fixture.supervisor.storage().projection().snapshot_latest();
     assert_eq!(
         current
@@ -405,7 +425,7 @@ fn frozen_run_and_recovery_warmup_are_one_retained_blind_interval() -> TestResul
     assert_eq!(blind.status, CoverageStatus::NotObservable);
     assert_eq!(
         blind.window,
-        CaptureInterval::new(first_repeat, TimestampNs(fixture.now))?
+        synthetic_exclusion(first_repeat, fixture.now)?
     );
     fixture.assert_all_sources_retained()?;
     fixture.finish()
@@ -420,7 +440,10 @@ fn disconnect_during_visual_hold_seals_clipped_prefix_and_entire_unrecovered_per
     let first_dark = TimestampNs(fixture.now);
     fixture.step([flat(0).into()])?;
     fixture.step([flat(0).into()])?;
-    assert_eq!(fixture.coverage()?.window.earliest, first_dark);
+    assert_eq!(
+        fixture.coverage()?.window,
+        synthetic_exclusion(first_dark, fixture.now)?
+    );
     fixture.step([textured(30).into()])?;
     let last_source = TimestampNs(fixture.now);
     fixture.step([SyntheticFrameSpec::Disconnect(SensorDisconnectReason::NetworkDrop).into()])?;
@@ -428,7 +451,10 @@ fn disconnect_during_visual_hold_seals_clipped_prefix_and_entire_unrecovered_per
     assert_eq!(lost.status, CoverageStatus::NotObservable);
     assert_eq!(
         lost.window,
-        CaptureInterval::new(first_dark, TimestampNs(fixture.now))?
+        CaptureInterval::new(
+            TimestampNs(first_dark.0 - 5_000_000),
+            TimestampNs(fixture.now)
+        )?
     );
     let current = fixture.supervisor.storage().projection().snapshot_latest();
     assert_eq!(

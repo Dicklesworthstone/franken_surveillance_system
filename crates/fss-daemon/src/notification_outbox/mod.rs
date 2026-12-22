@@ -15,8 +15,10 @@ use fss_runtime::effect_journal::{EffectJournalPin, EffectJournalStore, EffectPe
 
 use crate::telemetry::escape_json;
 
+mod admission;
 mod codec;
 mod files;
+mod live_filter;
 mod render;
 mod selection;
 mod snapshot;
@@ -24,9 +26,18 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use admission::StandingReview;
 pub use files::inspect_notification_outbox;
-pub use render::{render_notification_outbox_page_json, render_notification_outbox_page_text};
-pub use selection::NotificationOutboxSelection;
+pub use live_filter::{FilteredAdmissions, LiveAdmissionFilter, query_filtered_admissions};
+pub use render::{
+    render_notification_admission_page, render_notification_outbox_page_json,
+    render_notification_outbox_page_text,
+};
+pub use selection::{
+    NotificationHistoryError, NotificationHistoryMode, NotificationHistoryObservation,
+    NotificationHistoryPage, NotificationOutboxSelection, NotificationSiteHistoryPage,
+    NotificationSiteHistoryRow, inspect_notification_history, inspect_notification_site_history,
+};
 pub(crate) use snapshot::NotificationOutboxSnapshot;
 
 /// Versioned canonical notification bookkeeping domain, separate from evidence and effects.
@@ -117,12 +128,44 @@ pub struct NotificationOutboxEntry {
     pub candidate_id: ContentDigest,
     /// Original qualifying event; immutable across all later observations.
     pub first: NotificationCandidate,
+    /// Historical admission paired with the first qualifying observation.
+    pub first_standing: Option<Arc<StandingReview>>,
     /// Latest observed revision, including withholding, retraction, and terminal states.
     pub latest: NotificationCandidate,
+    /// Standing decision for the latest revision only. Absence is an evidence gap.
+    /// Never carry a reason or queued state forward across revisions.
+    pub latest_standing: Option<Arc<StandingReview>>,
     /// Number of distinct revisions retained in complete history.
     pub observed_revisions: usize,
     /// True when this candidate existed before the current owner opened custody.
     pub recovered: bool,
+}
+
+impl NotificationOutboxEntry {
+    /// Compact operator hint. Missing evidence covers legacy and scan-only observations.
+    #[must_use]
+    pub fn standing_status(&self) -> &'static str {
+        self.latest_standing
+            .as_deref()
+            .map_or("unknown", StandingReview::status)
+    }
+}
+
+/// Aggregate counts of latest review-eligible revisions. No route or incident identity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StandingReviewCounts {
+    /// At least one evaluated rule reported a pressure or evidence hold.
+    pub attention_required: usize,
+    /// No retained evaluation, including old records and recovered commit gaps.
+    pub unknown: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ReviewCounts {
+    pub(crate) required: usize,
+    pub(crate) standing: StandingReviewCounts,
+    /// All incidents, including those whose latest observation is terminal.
+    pub(crate) with_revision_gaps: usize,
 }
 
 /// Bounded review view with explicit omission counts and no dispatch authority.
@@ -145,6 +188,13 @@ pub struct NotificationOutboxReport {
     pub entries: Vec<NotificationOutboxEntry>,
 }
 
+fn standing_json(review: Option<&StandingReview>) -> String {
+    review.map_or_else(
+        || r#"{"status":"unknown","severity":"unknown","delivery":"unknown"}"#.to_owned(),
+        StandingReview::to_json,
+    )
+}
+
 impl NotificationOutboxReport {
     /// Renders inert diagnostics; a retained event cannot prove an external delivery.
     #[must_use]
@@ -153,16 +203,26 @@ impl NotificationOutboxReport {
             .entries
             .iter()
             .map(|entry| {
+                let first = if entry.observed_revisions > 1 {
+                    format!(
+                        r#","first_standing_admission":{}"#,
+                        standing_json(entry.first_standing.as_deref())
+                    )
+                } else {
+                    String::new()
+                };
                 format!(
                     concat!(
                         "{{\"candidate_id\":\"{}\",\"observed_revisions\":{},",
-                        "\"recovered\":{},\"first\":{},\"latest\":{}}}"
+                        "\"recovered\":{},\"first\":{},\"latest\":{},\"standing_admission\":{}{}}}"
                     ),
                     entry.candidate_id.to_text(),
                     entry.observed_revisions,
                     entry.recovered,
                     entry.first.to_json(),
                     entry.latest.to_json(),
+                    standing_json(entry.latest_standing.as_deref()),
+                    first,
                 )
             })
             .collect::<Vec<_>>()
@@ -213,19 +273,56 @@ pub struct DurableNotificationOutbox {
     entries: BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
     // Bounded by complete history. Retaining compact commitments permits exact historical
     // retries without accepting changed bytes or regressing the latest incident state.
-    revisions: BTreeMap<(EventId, u64), ContentDigest>,
+    revisions: BTreeMap<(EventId, u64), RevisionBinding>,
     poisoned: bool,
+}
+
+// Recovery only knows the canonical event. Bind retries of the original live
+// observation more strictly, without inventing an admission on a scan.
+#[derive(Debug, Clone, Copy)]
+struct RevisionBinding {
+    event: ContentDigest,
+    live_record: Option<ContentDigest>,
+}
+
+impl RevisionBinding {
+    fn new(
+        scope: &Scope,
+        candidate: &NotificationCandidate,
+        bytes: &[u8],
+        enriched: bool,
+    ) -> Result<Self, EffectPersistenceError> {
+        let record = ContentDigest::sha256(bytes);
+        let event = if enriched {
+            ContentDigest::sha256(&codec::encode(scope, candidate)?)
+        } else {
+            record
+        };
+        Ok(Self {
+            event,
+            live_record: enriched.then_some(record),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReplayAccess {
+    Initialize,
+    Resume,
+    Inspect,
 }
 
 impl DurableNotificationOutbox {
     /// Opens deployment-root-backed journal and trusted local pins, or creates both fresh.
     /// Partial initialization, missing pins, and unequal custody heads are refused.
+    /// Only this owner path can finish an exactly pinned recovery pair.
     pub fn open(
         root: &Path,
         deployment_id: &str,
         io: Arc<dyn SpoolIo>,
     ) -> Result<Self, EffectPersistenceError> {
-        files::open(root, deployment_id, io, true)
+        let (scope, store, fresh) = files::open_store(root, deployment_id, io, true)?;
+        Self::from_store(scope, store, fresh)
     }
 
     /// Exclusively opens an existing review journal and its retained pins without creating
@@ -238,16 +335,39 @@ impl DurableNotificationOutbox {
         deployment_id: &str,
         io: Arc<dyn SpoolIo>,
     ) -> Result<Self, EffectPersistenceError> {
-        files::open(root, deployment_id, io, false)
+        let (scope, store, _) = files::open_store(root, deployment_id, io, false)?;
+        Self::replay(scope, store, ReplayAccess::Inspect, |_, _, _, _, _| {})
     }
 
     fn from_store(
         scope: Scope,
-        mut store: Box<dyn EffectJournalStore>,
+        store: Box<dyn EffectJournalStore>,
         fresh: bool,
     ) -> Result<Self, EffectPersistenceError> {
+        let access = if fresh {
+            ReplayAccess::Initialize
+        } else {
+            ReplayAccess::Resume
+        };
+        Self::replay(scope, store, access, |_, _, _, _, _| {})
+    }
+
+    // Only the stopped history selector collects rows. No second decode or
+    // permanent index. Never expose the collected page before replay succeeds.
+    fn replay(
+        scope: Scope,
+        mut store: Box<dyn EffectJournalStore>,
+        access: ReplayAccess,
+        mut collect: impl FnMut(
+            u64,
+            ContentDigest,
+            &NotificationCandidate,
+            Option<&StandingReview>,
+            u64,
+        ),
+    ) -> Result<Self, EffectPersistenceError> {
         let header = codec::header(&scope)?;
-        if fresh {
+        if access == ReplayAccess::Initialize {
             if store.head().is_some() || !store.records().is_empty() {
                 return Err(invalid("fresh notification outbox is not empty"));
             }
@@ -271,31 +391,119 @@ impl DurableNotificationOutbox {
         }
         let mut entries = BTreeMap::new();
         let mut revisions = BTreeMap::new();
-        for bytes in store.records().iter().skip(1) {
-            let candidate = codec::decode(&scope, bytes)?;
-            let commitment = ContentDigest::sha256(bytes);
-            if classify(&entries, &revisions, &candidate, commitment)?
-                == NotificationObserveOutcome::Duplicate
+        let mut pending = None;
+        for (index, bytes) in store.records().iter().enumerate().skip(1) {
+            if let Some(expected) = pending.take()
+                && codec::encode(&scope, &expected)? != *bytes
             {
+                return Err(invalid("notification recovery successor mismatch"));
+            }
+            let codec::ReplayRecord {
+                candidate,
+                admission,
+                observation_bytes,
+                required_next,
+            } = codec::decode_record(&scope, bytes)?;
+            let commitment =
+                RevisionBinding::new(&scope, &candidate, observation_bytes, admission.is_some())?;
+            let outcome = classify(&entries, &revisions, &candidate, commitment)?;
+            if outcome == NotificationObserveOutcome::Duplicate {
                 return Err(invalid("duplicate retained notification observation"));
             }
+            if required_next.is_some() && outcome != NotificationObserveOutcome::Added {
+                return Err(invalid(
+                    "notification recovery prefix requires a new incident",
+                ));
+            }
+            pending = required_next;
             let candidate_id = codec::candidate_id(&scope, &candidate.event_id)?;
+            // Use the preceding observation of this event, even if the
+            // reader skipped that record or selected a different page.
+            let previous = entries
+                .get(&candidate.event_id)
+                .map_or(0, |entry| entry.latest.event_revision);
+            let gap = candidate.event_revision - previous - 1;
+            collect(
+                index as u64 + 1,
+                candidate_id,
+                &candidate,
+                admission.as_ref(),
+                gap,
+            );
             apply(
                 candidate_id,
                 &mut entries,
                 &mut revisions,
                 candidate,
+                admission,
                 commitment,
                 true,
             );
         }
-        Ok(Self {
+        let mut owner = Self {
             scope,
             store,
             entries,
             revisions,
             poisoned: false,
-        })
+        };
+        if let Some(withdrawn) = pending {
+            if access != ReplayAccess::Resume {
+                return Err(invalid(
+                    "incomplete notification recovery pair; resume the daemon owner",
+                ));
+            }
+            // A valid, pinned final prefix binds one exact inert successor.
+            // Leave all other incomplete or conflicting histories untouched.
+            owner.observe(withdrawn)?;
+        }
+        Ok(owner)
+    }
+
+    /// Restore an unseen incident whose eligibility ended before observation.
+    /// Never expose the eligible prefix as a standalone review candidate.
+    pub(crate) fn recover_withdrawn(
+        &mut self,
+        first: NotificationCandidate,
+        withdrawn: NotificationCandidate,
+    ) -> Result<(), EffectPersistenceError> {
+        if self.poisoned {
+            return Err(EffectPersistenceError::Poisoned);
+        }
+        let prefix = codec::encode_recovery_start(&self.scope, &first, &withdrawn)?;
+        let close = codec::encode(&self.scope, &withdrawn)?;
+        let initial = RevisionBinding::new(
+            &self.scope,
+            &first,
+            &codec::encode(&self.scope, &first)?,
+            false,
+        )?;
+        let final_binding = RevisionBinding::new(&self.scope, &withdrawn, &close, false)?;
+        if classify(&self.entries, &self.revisions, &first, initial)?
+            != NotificationObserveOutcome::Added
+        {
+            return Err(invalid("notification recovery requires an unseen incident"));
+        }
+        let id = codec::candidate_id(&self.scope, &first.event_id)?;
+        if self.store.records().len() > MAX_NOTIFICATION_HISTORY_RECORDS - 2 {
+            return Err(EffectPersistenceError::Capacity);
+        }
+        self.store
+            .reserve_capacity(2, prefix.len().max(close.len()))?;
+        self.append(&prefix)?;
+        self.append(&close)?;
+        for (candidate, binding) in [(first, initial), (withdrawn, final_binding)] {
+            apply(
+                id,
+                &mut self.entries,
+                &mut self.revisions,
+                candidate,
+                None,
+                binding,
+                false,
+            );
+        }
+        Ok(())
     }
 
     /// Retains meaningful event progression once; repeated scans append no history.
@@ -309,11 +517,21 @@ impl DurableNotificationOutbox {
         &mut self,
         candidate: NotificationCandidate,
     ) -> Result<NotificationObserveOutcome, EffectPersistenceError> {
+        self.observe_with_standing(candidate, None)
+    }
+
+    /// One pinned append covers the exact candidate and its original live disposition.
+    pub(crate) fn observe_with_standing(
+        &mut self,
+        candidate: NotificationCandidate,
+        admission: Option<StandingReview>,
+    ) -> Result<NotificationObserveOutcome, EffectPersistenceError> {
         if self.poisoned {
             return Err(EffectPersistenceError::Poisoned);
         }
-        let bytes = codec::encode(&self.scope, &candidate)?;
-        let commitment = ContentDigest::sha256(&bytes);
+        let bytes = codec::encode_record(&self.scope, &candidate, admission.as_ref())?;
+        let commitment =
+            RevisionBinding::new(&self.scope, &candidate, &bytes, admission.is_some())?;
         let outcome = classify(&self.entries, &self.revisions, &candidate, commitment)?;
         if outcome == NotificationObserveOutcome::Duplicate {
             return Ok(outcome);
@@ -330,6 +548,7 @@ impl DurableNotificationOutbox {
             &mut self.entries,
             &mut self.revisions,
             candidate,
+            admission,
             commitment,
             false,
         );
@@ -397,10 +616,32 @@ impl DurableNotificationOutbox {
     /// Count of latest corroborated PrepareAlert observations, without a current authority claim.
     #[must_use]
     pub fn review_required_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| entry.latest.is_review_required())
-            .count()
+        self.review_counts().required
+    }
+
+    pub(crate) fn review_counts(&self) -> ReviewCounts {
+        let mut counts = ReviewCounts::default();
+        for entry in self.entries.values() {
+            // Revisions start at one. Withdrawals count as observations,
+            // and exact retries never increase the observed count.
+            if entry.latest.event_revision > entry.observed_revisions as u64 {
+                counts.with_revision_gaps += 1;
+            }
+            if !entry.latest.is_review_required() {
+                continue;
+            }
+            counts.required += 1;
+            match entry
+                .latest_standing
+                .as_deref()
+                .and_then(StandingReview::observed_attention)
+            {
+                Some(true) => counts.standing.attention_required += 1,
+                Some(false) => {}
+                None => counts.standing.unknown += 1,
+            }
+        }
+        counts
     }
 
     /// Whether ambiguous persistence requires cold recovery before further work.
@@ -436,12 +677,14 @@ impl DurableNotificationOutbox {
 
 fn classify(
     entries: &BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
-    revisions: &BTreeMap<(EventId, u64), ContentDigest>,
+    revisions: &BTreeMap<(EventId, u64), RevisionBinding>,
     candidate: &NotificationCandidate,
-    commitment: ContentDigest,
+    commitment: RevisionBinding,
 ) -> Result<NotificationObserveOutcome, EffectPersistenceError> {
     if let Some(retained) = revisions.get(&(candidate.event_id.clone(), candidate.event_revision)) {
-        return if *retained == commitment {
+        return if retained.event == commitment.event
+            && (commitment.live_record.is_none() || retained.live_record == commitment.live_record)
+        {
             Ok(NotificationObserveOutcome::Duplicate)
         } else {
             Err(invalid(
@@ -473,18 +716,21 @@ fn classify(
 fn apply(
     candidate_id: ContentDigest,
     entries: &mut BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
-    revisions: &mut BTreeMap<(EventId, u64), ContentDigest>,
+    revisions: &mut BTreeMap<(EventId, u64), RevisionBinding>,
     candidate: NotificationCandidate,
-    commitment: ContentDigest,
+    admission: Option<StandingReview>,
+    commitment: RevisionBinding,
     recovered: bool,
 ) {
     revisions.insert(
         (candidate.event_id.clone(), candidate.event_revision),
         commitment,
     );
+    let admission = admission.map(Arc::new);
     if let Some(entry) = entries.get_mut(&candidate.event_id) {
         let entry = Arc::make_mut(entry);
         entry.latest = candidate;
+        entry.latest_standing = admission;
         entry.observed_revisions += 1;
     } else {
         entries.insert(
@@ -493,6 +739,8 @@ fn apply(
                 candidate_id,
                 first: candidate.clone(),
                 latest: candidate,
+                first_standing: admission.clone(),
+                latest_standing: admission,
                 observed_revisions: 1,
                 recovered,
             }),

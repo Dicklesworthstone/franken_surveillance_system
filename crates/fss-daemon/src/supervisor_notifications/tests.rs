@@ -34,13 +34,122 @@ use crate::supervisor::{DaemonStartConfig, DaemonSupervisor};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const START_NS: i128 = 1_700_000_000_000_000_000;
 
+#[test]
+fn dispatch_setup_failures_do_not_expose_configuration_or_queue_depth() -> TestResult {
+    use fss_core::{CanonicalDecode, CanonicalEncode};
+    use fss_ipc::DeltaEventSummary;
+
+    let mut public_digest = None;
+    for reason in [
+        "standing_alerts_vault_unconfigured active_rules=3 action=fail_closed_skip",
+        "standing_alert_journal_unavailable error_id=ERR-TEST pending=5",
+        "standing_alert_vault_unlock_failed error_id=ERR-TEST action=deferred pending=7 retries=2",
+    ] {
+        let (base, detail) = super::dispatch_blocked(format_args!("{reason}"));
+        assert_eq!(base.delta_class, MeaningfulDeltaClass::Obligation);
+        assert_eq!(base.priority, DeltaPriority::High);
+        assert_eq!(
+            base.summary,
+            "standing_alerts_step status=review delivery=unknown"
+        );
+        assert_eq!(base.digest(), *public_digest.get_or_insert(base.digest()));
+        assert_eq!(detail.summary, format!("{} reason={reason}", base.summary));
+        let encoded = detail.try_canonical_bytes()?;
+        assert_eq!(DeltaEventSummary::from_canonical_bytes(&encoded)?, detail);
+    }
+    Ok(())
+}
+
+#[test]
+fn dispatch_follow_preserves_uncertainty_refusals_and_delivery_boundaries() -> TestResult {
+    use crate::standing_alerts::StandingAlertDispatchReport as Report;
+    use fss_core::{CanonicalDecode, CanonicalEncode};
+    use fss_ipc::DeltaEventSummary;
+
+    let deferred = Report {
+        deferred_remaining: 1,
+        ..Report::default()
+    };
+    assert!(super::dispatch_delta(&deferred).is_none());
+    let accepted = Report {
+        attempted: 1,
+        delivered: 1,
+        ..Report::default()
+    };
+    let (base, detail) = super::dispatch_delta(&accepted).ok_or("missing acceptance")?;
+    assert_eq!(base.delta_class, MeaningfulDeltaClass::Obligation);
+    assert_eq!(base.priority, DeltaPriority::Normal);
+    assert!(detail.summary.contains("adapter_accepted=1"));
+    assert!(detail.summary.contains("delivery=unknown"));
+    assert!(!detail.summary.contains("delivered="));
+    assert!(!base.summary.contains("attempted="));
+
+    let mixed = Report {
+        attempted: 4,
+        indeterminate: 1,
+        failed_before_send: 2,
+        retry_queue_full: 1,
+        retry_unconfirmed: 1,
+        ..accepted
+    };
+    let (base, detail) = super::dispatch_delta(&mixed).ok_or("lost ambiguous send")?;
+    for view in [&base, &detail] {
+        assert_eq!(view.delta_class, MeaningfulDeltaClass::EffectUncertainty);
+        assert_eq!(view.priority, DeltaPriority::Critical);
+        assert!(view.summary.contains("reconcile_before_retry"));
+        assert!(view.summary.contains("delivery=unknown"));
+        let bytes = view.try_canonical_bytes()?;
+        assert_eq!(&DeltaEventSummary::from_canonical_bytes(&bytes)?, view);
+    }
+    for field in [
+        "indeterminate=1",
+        "retry_queue_full=1",
+        "retry_unconfirmed=1",
+    ] {
+        assert!(detail.summary.contains(field));
+        assert!(!base.summary.contains(field));
+    }
+
+    // Each refusal alone warrants an update, including failures before any I/O.
+    for (i, field) in [
+        "skipped_revoked=1",
+        "skipped_no_vault=1",
+        "skipped_trust=1",
+        "skipped_scope=1",
+        "skipped_authority=1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut report = Report::default();
+        *[
+            &mut report.skipped_revoked,
+            &mut report.skipped_no_vault,
+            &mut report.skipped_trust_error,
+            &mut report.skipped_scope_error,
+            &mut report.skipped_authority,
+        ][i] = 1;
+        let (base, detail) = super::dispatch_delta(&report).ok_or("lost refusal")?;
+        assert_eq!(base.priority, DeltaPriority::High);
+        assert!(base.delta_class.is_non_coalescible());
+        assert!(detail.summary.contains(field));
+        assert!(!base.summary.contains(field));
+    }
+    Ok(())
+}
+
 struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new() -> Result<Self, std::io::Error> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "fss-supervisor-notifications-{}-{}",
+        let base = if std::env::temp_dir().as_os_str().len() > 40 && Path::new("/tmp").is_dir() {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let path = base.join(format!(
+            "fss-sn-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
@@ -291,8 +400,10 @@ fn assert_quarantined(
     }
     let status = supervisor.notification_outbox_status();
     assert_eq!(status.custody_state, "quarantined");
+    assert_eq!(status.standing_reviews, None);
     assert_eq!(status.retained_entries, None);
     assert_eq!(status.review_required_entries, None);
+    assert_eq!(status.incidents_with_revision_gaps, None);
     assert_eq!(status.scanned_through_sequence, 0);
     assert!(!status.scan_in_progress);
     assert_eq!(
@@ -303,6 +414,8 @@ fn assert_quarantined(
     assert!(json.contains("\"custody_state\":\"quarantined\""));
     assert!(json.contains("\"retained_entries\":null"));
     assert!(json.contains("\"review_required_entries\":null"));
+    assert!(json.contains("\"incidents_with_revision_gaps\":null"));
+    assert!(json.contains(r#""standing_reviews":{"state":"unavailable"}"#));
     assert!(json.contains("\"dispatch_authority\":false"));
     assert!(supervisor.notification_scan.cursor.is_none());
     assert!(supervisor.notification_outbox.is_none());
@@ -389,6 +502,12 @@ fn corrupt_startup_outbox_is_quarantined_while_source_recording_continues() -> T
         first.revision_digest()
     );
     assert_eq!(report.head.sequence, before.head.sequence + 1);
+    assert_eq!(only_entry(&report)?.standing_status(), "unknown");
+    let counts = recovered
+        .notification_outbox_status()
+        .standing_reviews
+        .ok_or("recovered candidate lacked coverage counts")?;
+    assert_eq!((counts.attention_required, counts.unknown), (0, 1));
     assert_eq!(
         recovered.notification_outbox_status().custody_state,
         "ready"
@@ -537,6 +656,414 @@ fn cold_catchup_closes_commit_to_outbox_gap_and_retains_original_receipt() -> Te
     assert!(entry.recovered);
     assert!(restarted.to_json().contains("\"dispatch_authority\":false"));
     reopened.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn missed_eligibility_uses_the_first_qualifying_commit_and_skips_never_eligible_heads() -> TestResult
+{
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    let hold = ReferencePolicyAction::Hold;
+    let prepare = ReferencePolicyAction::PrepareAlert;
+    let initial = event("event:late", EventState::Corroborated, hold)?;
+    commit(&mut supervisor, &initial)?;
+    let first = successor(&initial, EventState::Corroborated, prepare);
+    let receipt = commit(&mut supervisor, &first)?;
+    let second = successor(&first, EventState::Corroborated, prepare);
+    commit(&mut supervisor, &second)?;
+    let withdrawn = successor(&second, EventState::Indeterminate, hold);
+    commit(&mut supervisor, &withdrawn)?;
+    let never = event("event:never", EventState::Corroborated, hold)?;
+    commit(&mut supervisor, &never)?;
+    commit(
+        &mut supervisor,
+        &successor(&never, EventState::Rejected, hold),
+    )?;
+    drop(supervisor);
+
+    let (mut recovered, _) = start(&dir)?;
+    finish_sweep(&mut recovered)?;
+    let report = recovered.notification_outbox(8)?;
+    assert_eq!(report.total_entries, 1);
+    assert_eq!(report.review_required_entries, 0);
+    let entry = only_entry(&report)?;
+    assert_eq!(entry.first.event_digest, first.revision_digest());
+    assert_eq!(entry.first.commit_sequence, receipt.commit_sequence);
+    assert_eq!(entry.latest.event_digest, withdrawn.revision_digest());
+    assert_eq!(entry.observed_revisions, 2);
+    // One incident, even though there is both an initial and a middle gap.
+    let tick = recovered.step_tick(START_NS + 100_000_000)?;
+    assert_eq!(
+        tick.notification_outbox.incidents_with_revision_gaps,
+        Some(1)
+    );
+    assert_eq!(tick.notification_outbox.review_required_entries, Some(0));
+    assert!(
+        tick.telemetry
+            .to_jsonl()
+            .contains("\"incidents_with_revision_gaps\":1")
+    );
+    assert_eq!(recovered.standing_alerts().pending_count(), 0);
+    recovered.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn publication_retry_before_sweep_never_revives_a_withdrawn_incident() -> TestResult {
+    for retry_first in [true, false] {
+        let dir = TestDirectory::new()?;
+        let (mut supervisor, _) = start(&dir)?;
+        let first = event(
+            "event:missed",
+            EventState::Corroborated,
+            ReferencePolicyAction::PrepareAlert,
+        )?;
+        let original = commit(&mut supervisor, &first)?;
+        let withdrawn = successor(&first, EventState::Rejected, ReferencePolicyAction::Hold);
+        let last = commit(&mut supervisor, &withdrawn)?;
+        let before = supervisor.storage.head_snapshot()?;
+        // Idempotent publication returns the original receipt, even when
+        // another revision has already superseded it in canonical history.
+        let replay = if retry_first { &first } else { &withdrawn };
+        let receipt = commit(&mut supervisor, replay)?;
+        assert_eq!(
+            receipt.commit_sequence,
+            if retry_first {
+                original.commit_sequence
+            } else {
+                last.commit_sequence
+            }
+        );
+        supervisor.observe_committed_notification(replay, &receipt);
+        let immediate = supervisor.notification_outbox(8)?;
+        assert_eq!(
+            immediate.review_required_entries, 0,
+            "retry revived a withdrawn alert"
+        );
+        assert_eq!(immediate.head.sequence, 1);
+        assert!(immediate.entries.is_empty());
+        assert!(supervisor.notification_outbox_status().refusal.is_none());
+        finish_sweep(&mut supervisor)?;
+        let report = supervisor.notification_outbox(8)?;
+        assert_eq!(report.review_required_entries, 0);
+        assert_eq!(
+            supervisor
+                .notification_outbox_status()
+                .incidents_with_revision_gaps,
+            Some(0)
+        );
+        let entry = only_entry(&report)?;
+        assert_eq!(entry.first.event_digest, first.revision_digest());
+        assert_eq!(entry.first.history_root, original.history_root);
+        assert_eq!(entry.latest.event_digest, withdrawn.revision_digest());
+        assert_eq!(entry.latest.state_root, last.authority_root);
+        assert_eq!(entry.observed_revisions, 2);
+        assert!(entry.first_standing.is_none() && entry.latest_standing.is_none());
+        assert_eq!(supervisor.retained_review(&first, &original), None);
+        assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+        assert_eq!(supervisor.storage.head_snapshot()?, before);
+        assert!(supervisor.notification_outbox_status().refusal.is_none());
+        supervisor.observe_committed_notification(&first, &original);
+        finish_sweep(&mut supervisor)?;
+        assert_eq!(supervisor.notification_outbox(8)?, report);
+        supervisor.shutdown_graceful()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_retry_cannot_bypass_a_damaged_successor_or_starve_other_incidents() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    let alert = |id| {
+        event(
+            id,
+            EventState::Corroborated,
+            ReferencePolicyAction::PrepareAlert,
+        )
+    };
+    let first = alert("event:a")?;
+    let original = commit(&mut supervisor, &first)?;
+    let held = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
+    commit(&mut supervisor, &held)?;
+    let other = alert("event:z")?;
+    commit(&mut supervisor, &other)?;
+    let replay = commit(&mut supervisor, &first)?;
+    assert_eq!(replay.commit_sequence, original.commit_sequence);
+    let (path, offset, byte) = corrupt_event(&supervisor, held.revision_digest())?;
+    supervisor.observe_committed_notification(&first, &replay);
+    supervisor.catch_up_notification_outbox()?;
+    let refusal = supervisor.notification_outbox_status().refusal;
+    assert!(refusal.is_some());
+    assert_eq!(supervisor.notification_outbox(8)?.total_entries, 0);
+    supervisor.observe_committed_notification(&first, &replay);
+    assert_eq!(
+        supervisor.notification_scan.cursor.as_ref(),
+        Some(&first.event_id)
+    );
+    supervisor.catch_up_notification_outbox()?;
+    let report = supervisor.notification_outbox(8)?;
+    assert_eq!(only_entry(&report)?.latest.event_id, other.event_id);
+    assert_eq!(supervisor.notification_outbox_status().refusal, refusal);
+    restore_byte(&path, offset, byte)?;
+    finish_sweep(&mut supervisor)?;
+    let repaired = supervisor.notification_outbox(8)?;
+    assert_eq!(repaired.total_entries, 2);
+    assert_eq!(repaired.review_required_entries, 1);
+    let entry = repaired
+        .entries
+        .iter()
+        .find(|entry| entry.latest.event_id == first.event_id)
+        .ok_or("missing recovered incident")?;
+    assert_eq!(entry.first.event_digest, first.revision_digest());
+    assert_eq!(entry.latest.event_digest, held.revision_digest());
+    assert!(supervisor.notification_outbox_status().refusal.is_none());
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn cold_sweep_preserves_missed_eligibility_without_reviving_a_withdrawn_alert() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    let first = event(
+        "event:missed",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let first_receipt = commit(&mut supervisor, &first)?;
+    let held = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
+    commit(&mut supervisor, &held)?;
+    let withdrawn = successor(&held, EventState::Rejected, ReferencePolicyAction::Hold);
+    let final_receipt = commit(&mut supervisor, &withdrawn)?;
+    assert_eq!(supervisor.notification_outbox(8)?.total_entries, 0);
+    // Lose the original owner after the commits and before any review observation.
+    drop(supervisor);
+
+    let (mut recovered, _) = start(&dir)?;
+    let canonical = recovered.storage.head_snapshot()?;
+    finish_sweep(&mut recovered)?;
+    let report = recovered.notification_outbox(8)?;
+    assert_eq!(report.total_entries, 1, "missed incident disappeared");
+    assert_eq!(report.review_required_entries, 0);
+    let entry = only_entry(&report)?;
+    assert_eq!(entry.first.event_digest, first.revision_digest());
+    assert_eq!(entry.first.commit_sequence, first_receipt.commit_sequence);
+    assert_eq!(entry.first.history_root, first_receipt.history_root);
+    assert_eq!(entry.first.state_root, first_receipt.authority_root);
+    assert_eq!(entry.latest.event_digest, withdrawn.revision_digest());
+    assert_eq!(entry.latest.commit_sequence, final_receipt.commit_sequence);
+    assert_eq!(entry.latest.history_root, final_receipt.history_root);
+    assert_eq!(entry.latest.state_root, final_receipt.authority_root);
+    assert_eq!(entry.latest.state, EventState::Rejected);
+    assert_eq!(entry.observed_revisions, 2);
+    assert!(entry.first_standing.is_none() && entry.latest_standing.is_none());
+    assert_eq!(recovered.retained_review(&first, &first_receipt), None);
+    assert_eq!(recovered.standing_alerts().pending_count(), 0);
+    assert_eq!(recovered.storage.head_snapshot()?, canonical);
+    recovered.observe_committed_notification(&first, &first_receipt);
+    assert_eq!(recovered.notification_outbox(8)?, report);
+    assert!(recovered.notification_outbox_status().refusal.is_none());
+    drop(recovered);
+
+    let (mut again, _) = start(&dir)?;
+    finish_sweep(&mut again)?;
+    let reopened = again.notification_outbox(8)?;
+    assert_eq!(reopened.head, report.head);
+    assert_eq!(reopened.review_required_entries, 0);
+    assert_eq!(
+        again
+            .notification_outbox_status()
+            .incidents_with_revision_gaps,
+        Some(1)
+    );
+    let restored = only_entry(&reopened)?;
+    assert!(restored.recovered);
+    assert_eq!(restored.candidate_id, entry.candidate_id);
+    assert_eq!(restored.latest, entry.latest);
+    assert_eq!(again.standing_alerts().pending_count(), 0);
+    again.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn standing_lookup_failures_survive_the_ipc_limit_and_supersession_hides_old_review() -> TestResult
+{
+    use super::StandingAdmission;
+    let first = event(
+        "event:standing-limits",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    for failure in [
+        StandingAdmission::SnapshotUnavailable,
+        StandingAdmission::MissingEvent,
+    ] {
+        let mut summary = format!(
+            "shared_failure_domain_held domains={}",
+            "d".repeat(fss_ipc::MAX_REASON_BYTES)
+        );
+        let mut priority = DeltaPriority::Normal;
+        failure.annotate(&mut summary, &mut priority, &first, None);
+        assert!(summary.len() <= fss_ipc::MAX_REASON_BYTES);
+        assert!(
+            summary.starts_with("shared_failure_domain_held event=event:standing-limits rev=1 ")
+        );
+        assert!(summary.contains("standing_unknown="));
+        assert!(summary.contains("retained_review=unconfirmed"));
+        assert!(!summary.contains("standing_queued="));
+        assert_eq!(priority, DeltaPriority::Critical);
+    }
+    let mut priority = DeltaPriority::High;
+    let mut summary = String::from("corroborated event=event:standing-limits rev=1");
+    let id = ContentDigest::sha256(b"obsolete");
+    StandingAdmission::Superseded(2).annotate(&mut summary, &mut priority, &first, Some(id));
+    assert_eq!(priority, DeltaPriority::High);
+    assert!(!summary.contains(&id.to_text()));
+    assert!(summary.contains("standing_superseded_by_rev=2"));
+    Ok(())
+}
+
+fn install_epoch_rule(supervisor: &mut DaemonSupervisor) -> TestResult {
+    let config = fss_core::json_input::parse(&format!(
+        r#"{{"rule_id":"rule:epoch","target_id":"epoch","webhook_url":"https://example.test/epoch","secret_id":"secret:webhook:epoch","approval_digest":"{}"}}"#,
+        ContentDigest::sha256(b"placeholder").to_text(),
+    ))?;
+    let mut rule = crate::standing_alerts::StandingAlertRule::from_json_value(&config, 0)?;
+    rule.approval_digest = rule.commitment_digest();
+    supervisor.manifest.alert_rules = vec![rule.clone()];
+    supervisor.standing_alerts.reload_rules(vec![rule]);
+    Ok(())
+}
+
+#[test]
+fn historical_retry_leaves_the_new_revision_for_its_live_admission() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    install_epoch_rule(&mut supervisor)?;
+    let first = event(
+        "event:epoch",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let original = commit(&mut supervisor, &first)?;
+    let replay = commit(&mut supervisor, &first)?;
+    assert_eq!(replay.commit_sequence, original.commit_sequence);
+    let current = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    );
+    let receipt = commit(&mut supervisor, &current)?;
+    // Publication commits the whole epoch before processing its callbacks.
+    supervisor.observe_committed_notification(&first, &replay);
+    assert_eq!(supervisor.notification_outbox(1)?.total_entries, 0);
+    assert_eq!(supervisor.standing_alerts().total_suppressed(), 0);
+    let admission = supervisor
+        .evaluate_standing_alerts_for_commit(&current, &receipt, None)
+        .ok_or("missing standing evaluation")?;
+    supervisor.observe_notification_with_admission(&current, &receipt, Some((&admission, 0)));
+    let report = supervisor.notification_outbox(1)?;
+    let entry = only_entry(&report)?;
+    assert_eq!(entry.first.event_digest, current.revision_digest());
+    assert_eq!(entry.observed_revisions, 1);
+    assert!(entry.latest_standing.is_some());
+    assert_eq!(supervisor.retained_review(&first, &original), None);
+    assert_eq!(
+        supervisor.retained_review(&current, &receipt),
+        Some(entry.candidate_id)
+    );
+    supervisor.observe_committed_notification(&first, &original);
+    supervisor.observe_committed_notification(&current, &receipt);
+    finish_sweep(&mut supervisor)?;
+    assert_eq!(supervisor.notification_outbox(1)?, report);
+    assert!(supervisor.notification_outbox_status().refusal.is_none());
+    assert_eq!(supervisor.standing_alerts().total_suppressed(), 1);
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn superseded_publication_is_not_counted_as_a_rule_evaluation() -> TestResult {
+    use super::StandingAdmission;
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    install_epoch_rule(&mut supervisor)?;
+    let first = event(
+        "event:epoch",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let receipt = commit(&mut supervisor, &first)?;
+    let next = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
+    let current = commit(&mut supervisor, &next)?;
+    let admission = supervisor.evaluate_standing_alerts_for_commit(&first, &receipt, None);
+    assert!(matches!(admission, Some(StandingAdmission::Superseded(2))));
+    assert_eq!(supervisor.standing_alerts().total_suppressed(), 0);
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    supervisor.observe_notification_with_admission(
+        &first,
+        &receipt,
+        admission.as_ref().map(|decision| (decision, 0)),
+    );
+    let report = supervisor.notification_outbox(1)?;
+    assert_eq!(only_entry(&report)?.standing_status(), "superseded");
+    // The current revision still has to pass the retained-evidence check.
+    assert!(matches!(
+        supervisor.evaluate_standing_alerts_for_commit(&next, &current, None),
+        Some(StandingAdmission::Evaluated(_))
+    ));
+    assert_eq!(supervisor.standing_alerts().total_suppressed(), 1);
+    assert_eq!(supervisor.standing_alerts().pending_count(), 0);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn standing_review_references_only_the_durable_exact_observation() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    let first = event(
+        "event:standing-review",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let receipt = commit(&mut supervisor, &first)?;
+    assert_eq!(supervisor.retained_review(&first, &receipt), None);
+    supervisor.observe_committed_notification(&first, &receipt);
+    let candidate = only_entry(&supervisor.notification_outbox(8)?)?.candidate_id;
+    assert_eq!(
+        supervisor.retained_review(&first, &receipt),
+        Some(candidate)
+    );
+    let mut unrelated = receipt.clone();
+    unrelated.history_root = ContentDigest::sha256(b"other history");
+    assert_eq!(supervisor.retained_review(&first, &unrelated), None);
+    let held = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
+    let next = commit(&mut supervisor, &held)?;
+    supervisor.observe_committed_notification(&held, &next);
+    assert_eq!(supervisor.retained_review(&first, &receipt), None);
+    assert_eq!(supervisor.retained_review(&held, &next), None);
+    assert!(supervisor.drain_pending_standing_alerts().is_empty());
+    supervisor.shutdown_graceful()?;
     Ok(())
 }
 
@@ -813,16 +1340,16 @@ fn unverified_withheld_successor_never_replaces_retained_incident_or_blocks_anot
 fn cancelled_recovery_keeps_the_cursor_and_durable_observations_unchanged() -> TestResult {
     let dir = TestDirectory::new()?;
     let (mut supervisor, _) = start(&dir)?;
-    for id in ["event:a", "event:z"] {
-        commit(
-            &mut supervisor,
-            &event(
-                id,
-                EventState::Corroborated,
-                ReferencePolicyAction::PrepareAlert,
-            )?,
-        )?;
-    }
+    let eligible = |id| {
+        event(
+            id,
+            EventState::Corroborated,
+            ReferencePolicyAction::PrepareAlert,
+        )
+    };
+    commit(&mut supervisor, &eligible("event:a")?)?;
+    let later = eligible("event:z")?;
+    let receipt = commit(&mut supervisor, &later)?;
     supervisor.catch_up_notification_outbox()?;
     let cursor = supervisor.notification_scan.cursor.clone();
     let completed = supervisor.notification_scan.completed_through;
@@ -833,6 +1360,9 @@ fn cancelled_recovery_keeps_the_cursor_and_durable_observations_unchanged() -> T
         .regions
         .request_shutdown(TimestampNs(START_NS + 10))?;
 
+    supervisor.observe_committed_notification(&later, &receipt);
+    assert_eq!(supervisor.notification_outbox(8)?, before);
+    assert!(supervisor.notification_outbox_status().refusal.is_some());
     assert!(matches!(
         supervisor.catch_up_notification_outbox(),
         Err(DaemonError::Combiner(
@@ -905,6 +1435,12 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
     assert_eq!(
         supervisor.notification_outbox_status().custody_state,
         "poisoned"
+    );
+    assert_eq!(tick.notification_outbox.incidents_with_revision_gaps, None);
+    assert!(
+        tick.telemetry
+            .to_jsonl()
+            .contains("\"incidents_with_revision_gaps\":null")
     );
     assert_eq!(
         supervisor.notification_outbox_status().retained_entries,

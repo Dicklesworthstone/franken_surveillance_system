@@ -70,10 +70,13 @@ fn candidate(event: &str, revision: u64, prepare_alert: bool) -> TestResult<Noti
 }
 
 fn status(owner: &DurableNotificationOutbox) -> NotificationOutboxStatus {
+    let counts = owner.review_counts();
     NotificationOutboxStatus {
         custody_state: "ready",
         retained_entries: Some(owner.len()),
-        review_required_entries: Some(owner.review_required_count()),
+        review_required_entries: Some(counts.required),
+        incidents_with_revision_gaps: Some(counts.with_revision_gaps),
+        standing_reviews: Some(counts.standing),
         scanned_through_sequence: 101,
         scan_in_progress: false,
         refusal: None,
@@ -88,6 +91,7 @@ fn selected_page(
     expected_head: Option<EffectJournalPin>,
 ) -> TestResult<NotificationOutboxPage> {
     page(index, status, maximum, after, expected_head)
+        .map(|(page, _)| page)
         .map_err(|refusal| format!("unexpected notification page refusal: {refusal:?}").into())
 }
 
@@ -380,6 +384,17 @@ fn unavailable_owner_replaces_cached_view_without_bypassing_capability_or_cancel
     let mut unauthorized = context()?;
     unauthorized.granted_capabilities.clear();
     assert_refused(
+        handler.query_notification_admissions(&unauthorized, 1, None, None),
+        fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+    );
+    match handler.query_notification_admissions(&ctx, 1, None, None) {
+        IpcResponse::NotificationAdmissions { page, .. } => {
+            assert_eq!(page.inventory, empty);
+            assert!(page.admissions.is_empty());
+        }
+        _ => return Err("expected a live empty admission page".into()),
+    }
+    assert_refused(
         handler.query_notification_outbox(&unauthorized, 1, None, None),
         fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
     );
@@ -400,6 +415,10 @@ fn unavailable_owner_replaces_cached_view_without_bypassing_capability_or_cancel
         fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
     );
     ctx.cancel.cancel(CancelReason::ClientCancelRequest);
+    assert_eq!(
+        handler.query_notification_admissions(&ctx, 1, None, None),
+        IpcResponse::Cancelled { request_id: 7 },
+    );
     assert_eq!(
         handler.query_notification_outbox(&ctx, 1, None, None),
         IpcResponse::Cancelled { request_id: 7 },
@@ -449,6 +468,10 @@ fn poisoned_disk_custody_and_wrong_deployment_cannot_republish_cached_pages() ->
     handler
         .shared
         .publish_notification_outbox(Some(&owner), last_healthy_status);
+    assert_refused(
+        handler.query_notification_admissions(&ctx, 1, None, None),
+        fss_core::ERR_OP_RECONCILIATION_REQUIRED_001,
+    );
     assert_refused(
         handler.query_notification_outbox(&ctx, 1, None, None),
         fss_core::ERR_OP_RECONCILIATION_REQUIRED_001,
@@ -627,6 +650,31 @@ fn live_socket_returns_pages_while_daemon_keeps_exclusive_outbox_custody() -> Te
     assert_eq!(second.entries[0].latest.event_id.as_str(), "event:z");
     assert!(second.next_cursor.is_none());
     assert_eq!(owner.retained_head()?, head);
+    let query = |request_id| IpcRequest::QueryNotificationAdmissions {
+        request_id,
+        max_entries: 1,
+        after_event_id: Some(first.entries[0].latest.event_id.clone()),
+        expected_head: Some(head),
+    };
+    let id = client.next_request_id();
+    let IpcResponse::NotificationAdmissions { request_id, page } = client.request(&query(id))?
+    else {
+        return Err("missing standing review continuation".into());
+    };
+    assert_eq!(request_id, id);
+    assert_eq!(page.inventory, second);
+    assert_eq!(page.admissions.len(), 1);
+    assert_eq!(
+        page.admissions[0].decision,
+        fss_ipc::NotificationAdmission::Unknown
+    );
+    // Re-publishing a new generation must invalidate the existing v2 cursor.
+    owner.observe(candidate("event:z", 2, false)?)?;
+    handler
+        .shared
+        .publish_notification_outbox(Some(&owner), status(&owner));
+    let id = client.next_request_id();
+    assert_refused(client.request(&query(id))?, "ERR-PRECONDITION-STALE-001");
     assert_eq!(writer.0.load(Ordering::Acquire), 0);
     assert!(handler.shared.drain_control_commands().is_empty());
     drop(client);

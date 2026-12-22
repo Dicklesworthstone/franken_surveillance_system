@@ -22,6 +22,7 @@ const MAX_SOURCE_RUNS: usize = 65536;
 
 /// A framed JPEG payload; transfer and MIME wrappers are never part of it.
 /// The driver validates entropy and reconstructs pixels before emitting a frame.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum HttpSourceFrame {
     Single(FramedJpeg),
     Multipart(HttpJpegFrame),
@@ -36,6 +37,7 @@ impl HttpSourceFrame {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Body {
     AwaitingHead,
     Single(JpegStream),

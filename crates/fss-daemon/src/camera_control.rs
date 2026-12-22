@@ -51,7 +51,7 @@ impl DaemonSupervisor {
             // The normal poller owns generation reservation, region creation,
             // canonical connection boundary, source continuity and failures.
             // Never invent an alternative fast-path transport transition here.
-            let counters = self.poll_all_cameras_step(&[sid.clone()], now_ns, now)?;
+            let counters = self.poll_all_cameras_step(std::slice::from_ref(&sid), now_ns, now)?;
             gaps = counters.coverage_gaps_emitted;
         }
         let slot = self.sensors.get(&sid).ok_or_else(start_unverified)?;
@@ -110,6 +110,7 @@ impl DaemonSupervisor {
         let adapter = slot.entry.adapter;
         let max_frames = slot.entry.ring_max_frames;
         if !already_stopped {
+            let open_hold = slot.open_health_window();
             slot.state = SensorState::Stopped;
             slot.previous_frame = None;
             slot.continuity_frames = 0;
@@ -149,6 +150,7 @@ impl DaemonSupervisor {
                 active_gaps,
                 CaptureInterval::new(since.min(now), now)?,
                 last_observation,
+                open_hold,
                 self.regions.storage_ledger_cx(),
                 self.regions.region_tree(),
             )?;

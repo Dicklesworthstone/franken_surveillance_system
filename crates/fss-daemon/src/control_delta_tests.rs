@@ -7,7 +7,7 @@ use fss_ipc::StreamEndReason;
 
 fn push(log: &mut BufferedDeltaLog, commit_sequence: u64) {
     let bytes = commit_sequence.to_le_bytes().to_vec();
-    log.push(commit_sequence, ContentDigest::sha256(&bytes), bytes);
+    log.push(commit_sequence, ContentDigest::sha256(&bytes), bytes, None);
 }
 
 fn sequences(log: &BufferedDeltaLog, cursor: DeltaBusCursor, maximum: u32) -> Vec<u64> {

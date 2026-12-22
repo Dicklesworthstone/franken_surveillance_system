@@ -18,7 +18,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,8 +26,10 @@ use std::time::{Duration, Instant};
 use fss_core::audio_governance::{AudioMode, AudioStageCapabilities};
 use fss_core::semantic_observer::{
     BoundQuestion, ERR_OBSERVER_LEASE_EXPIRED_001, HeightProjectionModel,
-    HypothesisTargetProjection, ObserverBeatReceipt, ObserverExecutionTier, ObserverLineage,
-    ObserverResetReason, QuestionContract, QuestionSpec, RateCard, TemporalSupportClass,
+    HypothesisTargetProjection, OBSERVER_OUTCOMES_FILENAME, OBSERVER_OUTCOMES_STAGING_FILENAME,
+    ObserverBeatReceipt, ObserverExecutionTier, ObserverLineage, ObserverOutcomeInvalidator,
+    ObserverOutcomeLedger, ObserverOutcomeStageRecord, ObserverResetReason, QuestionContract,
+    QuestionSpec, RateCard, TemporalSupportClass,
 };
 use fss_core::{
     BudgetVector, CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder,
@@ -37,7 +39,7 @@ use fss_ipc::{
     ERR_OBSERVER_BUDGET_EXCEEDED_001, MAX_IPC_OBSERVER_AUDIT_RECORDS, MAX_IPC_OBSERVER_CAMERAS,
     ObserverCameraStatusSnapshot, ObserverEgressAuditRecord, ObserverStatusSnapshot,
 };
-use fss_reference::ingest::privacy_mask::{MaskBinding, binding_digest};
+use fss_reference::ingest::privacy_mask::{MaskBinding, MaskedFrameView, binding_digest};
 use fss_reference::net::websocket::WsLimits;
 use fss_reference::notify::x509::TlsTrustPolicy;
 use fss_reference::observer_cognition::local_fmpk::{LOCAL_FMPK_DRIVER_ID, LocalFmpkObserver};
@@ -90,11 +92,23 @@ use crate::sensor::BackoffSchedule;
 
 /// Bounded command queue capacity between [`ObserverSessionManager`] callers and the worker core.
 pub const DEFAULT_CMD_CHANNEL_BOUND: usize = 32;
+/// Default per-camera bounded command queue capacity ensuring a saturated camera never starves peers.
+pub const DEFAULT_PER_CAMERA_CMD_BOUND: usize = 8;
+/// Hard ceiling on total command queue capacity across all supervised cameras.
+pub const MAX_TOTAL_CMD_CHANNEL_BOUND: usize = 256;
+/// Hard ceiling on strictly local `LocalOnly` observation records retained per camera.
+pub const MAX_LOCAL_SESSION_RING: usize = 64;
 /// Bounded outbound event queue capacity drained non-blockingly per supervisor tick.
 pub const DEFAULT_EVENT_CHANNEL_BOUND: usize = 64;
 /// Maximum number of [`ObserverSupervisorEvent`] entries drained per call to
 /// [`ObserverSessionManager::drain_events_nonblocking`].
 pub const MAX_OBSERVER_EVENTS_PER_TICK: usize = 32;
+/// Reserved priority-lifecycle event slots per drain tick so lifecycle resets/budget caps always
+/// land ahead of beats while guaranteeing [`MIN_BEAT_EVENTS_RESERVED_PER_TICK`] slots for beats.
+pub const MAX_PRIORITY_EVENTS_RESERVED_PER_TICK: usize = 24;
+/// Minimum guaranteed beat-event slots per drain tick even under priority queue saturation.
+pub const MIN_BEAT_EVENTS_RESERVED_PER_TICK: usize =
+    MAX_OBSERVER_EVENTS_PER_TICK - MAX_PRIORITY_EVENTS_RESERVED_PER_TICK;
 /// Maximum drain timeout in milliseconds when shutting down the observer worker group (`1.5 s`).
 pub const MAX_DAEMON_WS_DRAIN_MS: u64 = 1_500;
 /// Hard TTL upper bound in nanoseconds for scoped `fss-vault` observer secret leases (`900 s`).
@@ -671,6 +685,7 @@ impl PreRollFrameRing {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn push_checked(&mut self, slot: PreRollRawSlot) -> Result<(), PreRollPushReject> {
         let inv = slot.key.stream_invariants();
         let max_gap = u128::try_from(self.max_gap_for_memory_ns).unwrap_or(0);
@@ -1241,6 +1256,154 @@ impl fmt::Debug for ObserverFrameInput {
     }
 }
 
+/// Non-collapsing secret-free disposition returned when routing a post-privacy-mask frame handle
+/// from the daemon perception fanout to [`ObserverSessionManager`] (`RC-25`, `ADR-0017`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ObserverAdmissionDisposition {
+    /// Admitted strictly to an opted-in local `LocalOnly` session (zero remote bytes/threads).
+    AdmittedLocalSession,
+    /// Enqueued into the camera's bounded remote/LAN observer command queue.
+    AdmittedRemoteQueue,
+    /// Semantic observer disabled or sensor has no watch contract.
+    Disabled,
+    /// Watch contract lacks an admissible non-revoked provider or tier escalation grant.
+    NoGrant,
+    /// Watch contract or active provider was revoked.
+    Revoked,
+    /// Footage-rights lease expired before admission.
+    ExpiredLease,
+    /// Required privacy mask policy or redaction receipt was absent or mismatched.
+    MissingRedactionReceipt,
+    /// Camera `mask_epoch` rotated between privacy masking and observer admission.
+    StaleMaskEpoch,
+    /// Camera is held, privacy-refused, outside schedule window, or inactive for its mode.
+    HeldOrScheduleClosed,
+    /// Work is unpriced for external cloud egress or monetary budget reached `Rung4LocalOnly`.
+    UnpricedOrBudgetExhausted,
+    /// Per-camera or total bounded command queue was full; pixel copy skipped/zeroized.
+    DroppedQueueFull,
+    /// The source stream, frame number or capture time disagrees with the sealed live frame.
+    FrameIdentityMismatch,
+}
+
+impl ObserverAdmissionDisposition {
+    /// Canonical lowercase snake_case disposition label for JSONL logs and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdmittedLocalSession => "admitted_local_session",
+            Self::AdmittedRemoteQueue => "admitted_remote_queue",
+            Self::Disabled => "disabled",
+            Self::NoGrant => "no_grant",
+            Self::Revoked => "revoked",
+            Self::ExpiredLease => "expired_lease",
+            Self::MissingRedactionReceipt => "missing_redaction_receipt",
+            Self::StaleMaskEpoch => "stale_mask_epoch",
+            Self::HeldOrScheduleClosed => "held_or_schedule_closed",
+            Self::UnpricedOrBudgetExhausted => "unpriced_or_budget_exhausted",
+            Self::DroppedQueueFull => "dropped_queue_full",
+            Self::FrameIdentityMismatch => "frame_identity_mismatch",
+        }
+    }
+
+    /// Returns `true` iff the frame was admitted to either a local or remote observer path.
+    #[must_use]
+    pub const fn is_admitted(self) -> bool {
+        matches!(self, Self::AdmittedLocalSession | Self::AdmittedRemoteQueue)
+    }
+}
+
+/// Sealed post-privacy-mask frame handle transferred from the daemon supervisor's privacy-masking
+/// stage to [`ObserverSessionManager::admit_masked_frame_nonblocking`] (`RC-25`, `INV-017`).
+///
+/// Only accepts an unforgeable [`Arc<MaskedFrameView>`] sealed through the authoritative privacy
+/// mask; no raw-frame constructor exists on this path.
+#[derive(Clone, Debug)]
+pub struct ObserverMaskedFrameHandle {
+    /// Camera sensor identifier.
+    pub sensor_id: SensorId,
+    /// Monotonic source stream generation active when the frame was captured.
+    pub stream_generation: u64,
+    /// Per-stream frame sequence number.
+    pub frame_sequence: u64,
+    /// Host receive timestamp in nanoseconds, identical to the sealed capture timestamp.
+    pub pts_ns: i128,
+    /// Content digest of the retained source frame (or explicit omission digest).
+    pub source_digest: ContentDigest,
+    /// Source decoded frame dimensions `(width, height)`.
+    pub dimensions: (u32, u32),
+    /// Canonical `MaskBinding::digest()` active when the view was sealed.
+    pub mask_binding_digest: ContentDigest,
+    /// Authoritative camera `mask_epoch` bound when the view was sealed.
+    pub mask_epoch: u64,
+    /// Digest of the authoritative `PerceptionPrivacyReceipt` whenever a `MaskBinding::Policy`
+    /// applied; `None` only when `MaskBinding::NoPolicy` applied.
+    pub privacy_receipt_digest: Option<ContentDigest>,
+    /// Sealed post-privacy-mask pixel view (zero independent raw-frame bypass).
+    pub masked_view: Arc<MaskedFrameView>,
+    /// True iff Stage-1 motion or wholly unmasked Stage-2 detections woke this frame.
+    pub motion_or_detection_wake: bool,
+    /// True iff the camera currently has an active visual-health hold, retention block, or
+    /// privacy refusal withholding observation.
+    pub sensor_held: bool,
+}
+
+/// Strictly local, zero-egress observation record retained for an opted-in `LocalOnly` watch
+/// contract and wiped immediately on revocation or mask-epoch rotation (`RC-25`, `ADR-0017`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalObserverObservation {
+    /// Camera sensor identifier.
+    pub sensor_id: SensorId,
+    /// Content digest of the retained source frame.
+    pub source_digest: ContentDigest,
+    /// Presentation timestamp in nanoseconds.
+    pub pts_ns: i128,
+    /// Authoritative `mask_epoch` verified at admission.
+    pub mask_epoch: u64,
+    /// Source stream generation verified at admission.
+    pub stream_generation: u64,
+    /// Canonical `MaskBinding::digest()` verified at admission.
+    pub mask_binding_digest: ContentDigest,
+    /// Authoritative privacy receipt digest, if a retained policy applied.
+    pub privacy_receipt_digest: Option<ContentDigest>,
+}
+
+/// Per-camera admission, queue-isolation, peak-byte, and delivery-age telemetry (`RC-25`, `RC-T18`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObserverCameraRoutingMetrics {
+    /// Frames currently buffered in the command channel for this camera.
+    pub queued_frames: usize,
+    /// Per-camera bounded command queue frame cap.
+    pub max_queued_frames: usize,
+    /// Bytes currently buffered in the command channel for this camera.
+    pub queued_bytes: u64,
+    /// High-watermark buffered bytes observed for this camera.
+    pub peak_queued_bytes: u64,
+    /// Per-camera bounded command queue byte cap.
+    pub max_queued_bytes: u64,
+    /// Cumulative masked frames admitted to this camera's local `LocalOnly` session.
+    pub frames_submitted_local: u64,
+    /// Cumulative masked frames enqueued for this camera's remote/LAN observer worker.
+    pub frames_submitted_remote: u64,
+    /// Cumulative frames dropped due to per-camera or total bounded queue saturation.
+    pub frames_dropped_queue: u64,
+    /// Frames rejected under a stale mask or session, including interrupted submissions.
+    /// A rejected result does not establish that the receiver saw no bytes.
+    pub frames_dropped_stale_mask: u64,
+    /// Cumulative frames refused at admission (revoked, expired lease, missing receipt, held, etc.).
+    pub frames_refused_admission: u64,
+    /// Most recent enqueue-to-delivery age in nanoseconds observed at the sink.
+    pub last_delivery_age_ns: u64,
+    /// Peak enqueue-to-delivery age in nanoseconds observed at the sink.
+    pub max_delivery_age_ns: u64,
+    /// Active count of retained local observations (cleared immediately on reset/revocation).
+    pub local_session_observations: u64,
+    /// Source digest of the most recent local observation, if present.
+    pub last_local_source_digest: Option<ContentDigest>,
+    /// Most recent admission disposition recorded for this camera.
+    pub last_disposition: Option<ObserverAdmissionDisposition>,
+}
+
 /// Lazily encoded egress JPEG payload emitted strictly when a frame is cleared for transmission.
 pub struct ObserverEncodedPayload {
     /// Metadata-stripped baseline JPEG payload bytes scrubbed on drop.
@@ -1503,6 +1666,9 @@ pub struct ObserverInboundBeat {
     pub reasoning_tokens_unbilled: u64,
     /// Optional validated canonical [`ObserverBeatReceipt`].
     pub receipt: Option<ObserverBeatReceipt>,
+    /// Optional advisory action label suggested by the observer; strictly informational with zero
+    /// effect authority (`RC-26`, `RC-T19`).
+    pub advisory_recommended_action: Option<String>,
 }
 
 /// Typed, secret-free transport failure surface returned by [`ObserverBackendSession`] and
@@ -1517,7 +1683,7 @@ pub enum ObserverBackendError {
     Transient(String),
     /// Non-retryable protocol, wire-pending, or configuration error (secret-free).
     Fatal(String),
-    /// Camera `mask_epoch` advanced before bytes reached the wire.
+    /// The frame or its reply crossed a camera mask epoch. Bytes may already be on the wire.
     StaleMaskEpoch,
 }
 
@@ -1758,6 +1924,7 @@ impl<C: Span03WireCodec + Send + 'static> ObserverBackendSession for Span03Sessi
             billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
             reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
             receipt: Some(receipt),
+            advisory_recommended_action: None,
         }))
     }
 
@@ -1879,6 +2046,13 @@ impl LiveObserverBackendConfig {
     #[must_use]
     pub const fn with_insecure_loopback_sidecar(mut self, allow: bool) -> Self {
         self.allow_insecure_loopback_sidecar = allow;
+        self
+    }
+
+    /// Registers an explicit [`RateCard`] for `provider_id`.
+    #[must_use]
+    pub fn with_rate_card(mut self, provider_id: impl Into<String>, rate_card: RateCard) -> Self {
+        self.rate_cards.insert(provider_id.into(), rate_card);
         self
     }
 }
@@ -2110,11 +2284,18 @@ impl ObserverBackendSession for StatelessObserverSessionAdapter {
         let reasoning_budget_ms = self
             .reasoning_budget_ms
             .filter(|&ms| ms > 0 && self.driver.capabilities().supports_reasoning_budget_ms);
+        let structured_state_json = Some(format!(
+            "{{\"source_frame_digest\":\"{}\",\"mask_binding_digest\":\"{}\",\"mask_epoch\":{},\"stream_generation\":{}}}",
+            slot.key.source_frame_digest.to_text(),
+            slot.key.mask_binding_digest.to_text(),
+            expected_epoch,
+            slot.key.stream_generation,
+        ));
         let req = ObserverBeatRequest {
             sensor_id: self.sensor_id.clone(),
             question_contract: self.question_contract.clone(),
             frames: vec![frame],
-            structured_state_json: None,
+            structured_state_json,
             capture,
             clock_basis: ClockBasis::HostMonotonic,
             source_media_pts_ns: Some(slot.pts_ns),
@@ -2601,6 +2782,7 @@ fn receipt_to_inbound_beat(receipt: ObserverBeatReceipt) -> ObserverInboundBeat 
         billable_tokens: receipt.input_tokens.saturating_add(receipt.output_tokens),
         reasoning_tokens_unbilled: receipt.reasoning_tokens.unwrap_or(0),
         receipt: Some(receipt),
+        advisory_recommended_action: None,
     }
 }
 
@@ -2801,6 +2983,12 @@ pub struct ObserverAdjudicationRequest {
     pub request_id: String,
     /// Target camera sensor identifier used for per-camera budget accounting.
     pub sensor_id: String,
+    /// Bound investigation case identifier (mandatory non-empty witnessed-case anchor, `RC-26`).
+    pub case_id: String,
+    /// Content digest witnessing the bound investigation case (must be non-zero, non-laboratory).
+    pub case_witness_digest: ContentDigest,
+    /// Target possible-world identifier bound to this adjudication request.
+    pub world_id: String,
     /// Per-call transport deadline in milliseconds (clamped to `1..=15_000`).
     pub deadline_ms: u32,
     /// Requested anytime reasoning budget in milliseconds (clamped to `0..=15_000`).
@@ -2815,13 +3003,47 @@ pub struct ObserverAdjudicationRequest {
     pub payload_json: String,
 }
 
+impl ObserverAdjudicationRequest {
+    /// Validates witnessed-case and envelope bindings fail-closed before admission or execution.
+    #[must_use]
+    pub fn has_valid_case_witness(&self) -> bool {
+        !self.request_id.is_empty()
+            && self.request_id.len() <= 128
+            && !self.case_id.is_empty()
+            && self.case_id.len() <= 128
+            && self
+                .case_id
+                .bytes()
+                .all(|b| b.is_ascii_graphic())
+            && !self.world_id.is_empty()
+            && self.world_id.len() <= 128
+            && self
+                .world_id
+                .bytes()
+                .all(|b| b.is_ascii_graphic())
+            && self.case_witness_digest.bytes() != [0_u8; 32]
+            && !self.case_witness_digest.is_laboratory()
+            && self.envelope_digest.bytes() != [0_u8; 32]
+            && !self.envelope_digest.is_laboratory()
+    }
+}
+
 /// Secret-free typed outcome emitted by an [`ObserverAdjudicationHandler`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObserverAdjudicationResult {
     /// Request identifier copied from [`ObserverAdjudicationRequest`].
     pub request_id: String,
+    /// Camera memory epoch at admission. The worker overwrites any handler
+    /// value. Zero denotes a refusal without a configured camera.
+    pub memory_epoch: u64,
     /// Target camera sensor identifier.
     pub sensor_id: String,
+    /// Bound investigation case identifier copied authoritatively from the request.
+    pub case_id: String,
+    /// Witness digest of the bound investigation case copied authoritatively from the request.
+    pub case_witness_digest: ContentDigest,
+    /// Bound world identifier copied authoritatively from the request.
+    pub world_id: String,
     /// Actual billable micro-USD cost debited monotonically.
     pub billable_micro_usd: u64,
     /// Billable input/visible output tokens added to `BudgetVector::tokens`.
@@ -2832,6 +3054,12 @@ pub struct ObserverAdjudicationResult {
     pub accepted: bool,
     /// Optional stable secret-free error identifier when refused or failed.
     pub error_id: Option<String>,
+    /// Optional SSO-12 sealed encrypted wire-transcript capsule digest.
+    pub transcript_capsule_digest: Option<ContentDigest>,
+    /// Optional SSO-12 explicit omission reason when no transcript capsule is retained.
+    pub transcript_omission_reason: Option<String>,
+    /// Optional advisory action label suggested by the adjudicator (strictly zero effect authority).
+    pub recommended_action: Option<String>,
 }
 
 /// Pluggable boundary trait allowing callers to attach an advisory cognition adjudicator (such as
@@ -2843,6 +3071,7 @@ pub trait ObserverAdjudicationHandler: Send + 'static {
 
 /// Secret-free lifecycle and beat events pushed over a bounded channel to `DaemonSupervisor`.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ObserverSupervisorEvent {
     /// A new streaming observer session opened cleanly for `(session_id, memory_epoch)`.
     SessionOpened {
@@ -2905,8 +3134,8 @@ pub enum ObserverSupervisorEvent {
 }
 
 enum ObserverCommand {
-    Frame(ObserverFrameInput),
-    Adjudication(ObserverAdjudicationRequest),
+    Frame(ObserverFrameInput, i128),
+    Adjudication(ObserverAdjudicationRequest, u64),
     Shutdown,
 }
 
@@ -2917,6 +3146,7 @@ struct PendingFlushItem {
     opt_out_requested: bool,
     estimated_cost_micro_usd: u64,
     is_preroll: bool,
+    enqueued_at_ns: i128,
 }
 
 impl PendingFlushItem {
@@ -2961,12 +3191,31 @@ struct CameraPriorityControl {
     barrier: MaskEpochBarrier,
     shared_memory_epoch: Arc<AtomicU64>,
     dropped_queue: Arc<AtomicU64>,
+    dropped_stale_mask_shared: Arc<AtomicU64>,
+    queued_frames: Arc<AtomicUsize>,
+    max_queued_frames: usize,
+    queued_bytes: Arc<AtomicU64>,
+    peak_queued_bytes: Arc<AtomicU64>,
+    max_queued_bytes: u64,
+    frames_submitted_local: Arc<AtomicU64>,
+    frames_submitted_remote: Arc<AtomicU64>,
+    frames_refused_admission: Arc<AtomicU64>,
+    last_delivery_age_ns: Arc<AtomicU64>,
+    max_delivery_age_ns: Arc<AtomicU64>,
+    last_disposition: Arc<Mutex<Option<ObserverAdmissionDisposition>>>,
+    local_observations: Arc<Mutex<VecDeque<LocalObserverObservation>>>,
+    local_ring_cap: usize,
+    // A live reload can only tighten the lease. Admission and housekeeping
+    // share one expiry barrier for the lifetime of this watch.
+    expiry_reset: AtomicBool,
+    privacy_refused: AtomicBool,
     active_provider_is_cloud: Arc<AtomicBool>,
     session_open: Arc<AtomicBool>,
     io_in_flight: Arc<AtomicBool>,
     pending_resets: Arc<Mutex<VecDeque<(ObserverResetReason, i128, u64)>>>,
     pending_mask_digest: Arc<Mutex<Option<(ContentDigest, i128)>>>,
-    pending_stream_gen: Arc<Mutex<Option<u64>>>,
+    // Shared by admission and the worker. Only the supervisor can advance the stream.
+    stream_generation: AtomicU64,
 }
 
 struct IoInFlightGuard {
@@ -2989,18 +3238,172 @@ impl Drop for IoInFlightGuard {
 }
 
 impl CameraPriorityControl {
-    fn new(initial_is_cloud: bool) -> Self {
+    fn new(
+        initial_is_cloud: bool,
+        max_queued_frames: usize,
+        max_queued_bytes: u64,
+        local_ring_cap: usize,
+    ) -> Self {
         Self {
             barrier: MaskEpochBarrier::new(),
             shared_memory_epoch: Arc::new(AtomicU64::new(1)),
             dropped_queue: Arc::new(AtomicU64::new(0)),
+            dropped_stale_mask_shared: Arc::new(AtomicU64::new(0)),
+            queued_frames: Arc::new(AtomicUsize::new(0)),
+            max_queued_frames: max_queued_frames.max(1),
+            queued_bytes: Arc::new(AtomicU64::new(0)),
+            peak_queued_bytes: Arc::new(AtomicU64::new(0)),
+            max_queued_bytes: max_queued_bytes.max(64 * 1024),
+            frames_submitted_local: Arc::new(AtomicU64::new(0)),
+            frames_submitted_remote: Arc::new(AtomicU64::new(0)),
+            frames_refused_admission: Arc::new(AtomicU64::new(0)),
+            last_delivery_age_ns: Arc::new(AtomicU64::new(0)),
+            max_delivery_age_ns: Arc::new(AtomicU64::new(0)),
+            last_disposition: Arc::new(Mutex::new(None)),
+            local_observations: Arc::new(Mutex::new(VecDeque::new())),
+            local_ring_cap: local_ring_cap.clamp(1, MAX_LOCAL_SESSION_RING),
+            expiry_reset: AtomicBool::new(false),
+            privacy_refused: AtomicBool::new(false),
             active_provider_is_cloud: Arc::new(AtomicBool::new(initial_is_cloud)),
             session_open: Arc::new(AtomicBool::new(false)),
             io_in_flight: Arc::new(AtomicBool::new(false)),
             pending_resets: Arc::new(Mutex::new(VecDeque::new())),
             pending_mask_digest: Arc::new(Mutex::new(None)),
-            pending_stream_gen: Arc::new(Mutex::new(None)),
+            stream_generation: AtomicU64::new(1),
         }
+    }
+
+    fn set_disposition(&self, disposition: ObserverAdmissionDisposition) {
+        if let Ok(mut guard) = self.last_disposition.lock() {
+            *guard = Some(disposition);
+        }
+    }
+
+    fn refuse_frame_identity(&self) -> ObserverAdmissionDisposition {
+        self.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+        self.set_disposition(ObserverAdmissionDisposition::FrameIdentityMismatch);
+        ObserverAdmissionDisposition::FrameIdentityMismatch
+    }
+
+    fn clear_local_observations(&self) -> bool {
+        let mut local = self
+            .local_observations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let had_observations = !local.is_empty();
+        local.clear();
+        had_observations
+    }
+
+    fn try_reserve_queue_slot(&self, payload_bytes: u64) -> bool {
+        let mut cur_frames = self.queued_frames.load(Ordering::Acquire);
+        loop {
+            if cur_frames >= self.max_queued_frames {
+                return false;
+            }
+            match self.queued_frames.compare_exchange_weak(
+                cur_frames,
+                cur_frames + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur_frames = actual,
+            }
+        }
+        let mut cur_bytes = self.queued_bytes.load(Ordering::Acquire);
+        loop {
+            let next_bytes = cur_bytes.saturating_add(payload_bytes);
+            if cur_frames > 0 && next_bytes > self.max_queued_bytes {
+                self.queued_frames.fetch_sub(1, Ordering::AcqRel);
+                return false;
+            }
+            match self.queued_bytes.compare_exchange_weak(
+                cur_bytes,
+                next_bytes,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.peak_queued_bytes.fetch_max(next_bytes, Ordering::AcqRel);
+                    return true;
+                }
+                Err(actual) => cur_bytes = actual,
+            }
+        }
+    }
+
+    fn release_queue_slot(&self, payload_bytes: u64) {
+        let mut cur_frames = self.queued_frames.load(Ordering::Acquire);
+        while cur_frames > 0 {
+            match self.queued_frames.compare_exchange_weak(
+                cur_frames,
+                cur_frames - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur_frames = actual,
+            }
+        }
+        let mut cur_bytes = self.queued_bytes.load(Ordering::Acquire);
+        while cur_bytes > 0 {
+            let next = cur_bytes.saturating_sub(payload_bytes);
+            match self.queued_bytes.compare_exchange_weak(
+                cur_bytes,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur_bytes = actual,
+            }
+        }
+    }
+
+    fn record_delivery_age(&self, enqueued_at_ns: i128, delivered_at_ns: i128) {
+        let age = u64::try_from(delivered_at_ns.saturating_sub(enqueued_at_ns).max(0))
+            .unwrap_or(u64::MAX);
+        self.last_delivery_age_ns.store(age, Ordering::Release);
+        self.max_delivery_age_ns.fetch_max(age, Ordering::AcqRel);
+    }
+
+    fn routing_metrics(&self) -> ObserverCameraRoutingMetrics {
+        let (local_count, last_local_source_digest) = self
+            .local_observations
+            .lock()
+            .map(|guard| {
+                (
+                    guard.len() as u64,
+                    guard.back().map(|obs| obs.source_digest),
+                )
+            })
+            .unwrap_or((0, None));
+        let last_disposition = self.last_disposition.lock().ok().and_then(|guard| *guard);
+        ObserverCameraRoutingMetrics {
+            queued_frames: self.queued_frames.load(Ordering::Acquire),
+            max_queued_frames: self.max_queued_frames,
+            queued_bytes: self.queued_bytes.load(Ordering::Acquire),
+            peak_queued_bytes: self.peak_queued_bytes.load(Ordering::Acquire),
+            max_queued_bytes: self.max_queued_bytes,
+            frames_submitted_local: self.frames_submitted_local.load(Ordering::Acquire),
+            frames_submitted_remote: self.frames_submitted_remote.load(Ordering::Acquire),
+            frames_dropped_queue: self.dropped_queue.load(Ordering::Acquire),
+            frames_dropped_stale_mask: self.dropped_stale_mask_shared.load(Ordering::Acquire),
+            frames_refused_admission: self.frames_refused_admission.load(Ordering::Acquire),
+            last_delivery_age_ns: self.last_delivery_age_ns.load(Ordering::Acquire),
+            max_delivery_age_ns: self.max_delivery_age_ns.load(Ordering::Acquire),
+            local_session_observations: local_count,
+            last_local_source_digest,
+            last_disposition,
+        }
+    }
+
+    // A lease can only tighten during this manager's lifetime. Admission,
+    // reload and the worker all compete to publish the same terminal fence.
+    fn expire_once(&self, now_ns: i128) -> Option<(u64, u64)> {
+        (!self.expiry_reset.swap(true, Ordering::AcqRel))
+            .then(|| self.trigger_reset(ObserverResetReason::FootageRightsExpired, now_ns))
     }
 
     fn trigger_reset(&self, reason: ObserverResetReason, now_ns: i128) -> (u64, u64) {
@@ -3012,6 +3415,9 @@ impl CameraPriorityControl {
         if self.io_in_flight.load(Ordering::SeqCst) {
             self.barrier.abort_socket();
         }
+        // Publish the fence before clearing the ring. A concurrent local insert
+        // checks the same fence while holding the ring lock.
+        self.clear_local_observations();
         if let Ok(mut guard) = self.pending_resets.lock() {
             if guard.len() >= MAX_PENDING_RESETS_PER_CAMERA {
                 let incoming_prio = reset_reason_priority(reason);
@@ -3050,6 +3456,8 @@ struct SharedControlState {
     pending_leases: Mutex<BTreeMap<String, PendingLeaseInstall>>,
     priority_events: Mutex<VecDeque<ObserverSupervisorEvent>>,
     dropped_events: AtomicU64,
+    dropped_priority_events: AtomicU64,
+    dropped_beat_events: AtomicU64,
     baseline_now_ns: i128,
     started: Instant,
     use_monotonic_wall: AtomicBool,
@@ -3068,9 +3476,22 @@ impl SharedControlState {
                     .first()
                     .and_then(|pid| cfg.provider(pid))
                     .is_some_and(|p| p.tier == ObserverExecutionTier::ExternalCloudApi);
+                let max_queued_frames = wc
+                    .pre_roll_max_frames
+                    .clamp(1, DEFAULT_PER_CAMERA_CMD_BOUND);
+                let max_queued_bytes = u64::try_from(wc.pre_roll_max_bytes)
+                    .unwrap_or(u64::MAX)
+                    .max(wc.pre_roll_frame_budget_bytes as u64)
+                    .max(64 * 1024);
+                let local_ring_cap = wc.pre_roll_max_frames.clamp(1, MAX_LOCAL_SESSION_RING);
                 cameras.insert(
                     wc.sensor_id.clone(),
-                    CameraPriorityControl::new(primary_is_cloud),
+                    CameraPriorityControl::new(
+                        primary_is_cloud,
+                        max_queued_frames,
+                        max_queued_bytes,
+                        local_ring_cap,
+                    ),
                 );
             }
         }
@@ -3084,6 +3505,8 @@ impl SharedControlState {
             pending_leases: Mutex::new(BTreeMap::new()),
             priority_events: Mutex::new(VecDeque::new()),
             dropped_events: AtomicU64::new(0),
+            dropped_priority_events: AtomicU64::new(0),
+            dropped_beat_events: AtomicU64::new(0),
             baseline_now_ns: initial_now_ns,
             started: Instant::now(),
             use_monotonic_wall: AtomicBool::new(false),
@@ -3094,11 +3517,16 @@ impl SharedControlState {
     }
 
     fn advance_clock_floor(&self, now_ns: i128) {
-        if let Ok(mut guard) = self.clock_floor_ns.lock()
-            && now_ns > *guard
-        {
-            *guard = now_ns;
-        }
+        let mut floor = self
+            .clock_floor_ns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *floor = (*floor).max(now_ns);
+    }
+
+    fn observe_time(&self, now_ns: i128) -> i128 {
+        self.advance_clock_floor(now_ns);
+        self.current_clock_ns()
     }
 
     fn current_clock_ns(&self) -> i128 {
@@ -3106,7 +3534,7 @@ impl SharedControlState {
             .clock_floor_ns
             .lock()
             .map(|g| *g)
-            .unwrap_or(self.baseline_now_ns);
+            .unwrap_or_else(|poisoned| *poisoned.into_inner());
         if self.use_monotonic_wall.load(Ordering::Acquire) {
             let elapsed = i128::try_from(self.started.elapsed().as_nanos()).unwrap_or(i128::MAX);
             let wall = self.baseline_now_ns.saturating_add(elapsed);
@@ -3149,7 +3577,6 @@ struct CameraSessionState {
     seen_session_ids: VecDeque<String>,
     memory_epoch: u64,
     current_mask_binding_digest: Option<ContentDigest>,
-    current_stream_generation: Option<u64>,
     next_reconnect_at_ns: Option<i128>,
     last_sent_at_ns: Option<i128>,
     last_sent_frame_pts_ns: Option<i128>,
@@ -3159,7 +3586,7 @@ struct CameraSessionState {
     frames_sent: u64,
     frames_admitted: u64,
     frames_dropped_shaper: u64,
-    frames_dropped_stale_mask: u64,
+    dropped_stale_mask: Arc<AtomicU64>,
     bytes_sent: u64,
     beats_received: u64,
     beats_dropped_stale: u64,
@@ -3214,7 +3641,6 @@ impl CameraSessionState {
             seen_session_ids: VecDeque::new(),
             memory_epoch: 1,
             current_mask_binding_digest: None,
-            current_stream_generation: None,
             next_reconnect_at_ns: None,
             last_sent_at_ns: None,
             last_sent_frame_pts_ns: None,
@@ -3224,7 +3650,7 @@ impl CameraSessionState {
             frames_sent: 0,
             frames_admitted: 0,
             frames_dropped_shaper: 0,
-            frames_dropped_stale_mask: 0,
+            dropped_stale_mask: Arc::clone(&ctrl.dropped_stale_mask_shared),
             bytes_sent: 0,
             beats_received: 0,
             beats_dropped_stale: 0,
@@ -3288,6 +3714,22 @@ impl CameraSessionState {
         while let Some(mut item) = self.pending_flush.pop_front() {
             item.zeroize_pixels();
         }
+    }
+
+    fn retire_frame_history(&mut self) {
+        // Only frames already selected for egress were awaiting delivery.
+        // Quiet pre-roll may never have received a wake.
+        if !self.pending_flush.is_empty() {
+            self.dropped_stale_mask
+                .fetch_add(self.pending_flush.len() as u64, Ordering::AcqRel);
+            self.clear_pending_flush();
+        }
+        self.pre_roll.clear_and_zeroize();
+        // A new memory epoch requires a fresh wake and may restart its media
+        // clock. Keep host-time pacing, wake-storm history and spend limits.
+        self.burst_active = false;
+        self.last_wake_ns = None;
+        self.last_sent_frame_pts_ns = None;
     }
 
     fn enqueue_flush(&mut self, item: PendingFlushItem, cap: usize) {
@@ -3451,18 +3893,23 @@ impl ObserverWorkerCore {
         if self.shutdown_done {
             return 0;
         }
+        let now_ns = self.shared.observe_time(now_ns);
         let mut work = 0_usize;
         work = work.saturating_add(self.drain_priority_updates(now_ns));
         work = work.saturating_add(self.run_housekeeping(now_ns));
 
         for _ in 0..MAX_COMMANDS_PER_STEP {
             match self.cmd_rx.try_recv() {
-                Ok(ObserverCommand::Frame(input)) => {
-                    self.handle_frame_input(input, now_ns);
+                Ok(ObserverCommand::Frame(input, enqueued_at_ns)) => {
+                    let payload_bytes = input.masked_downscaled_rgb.len() as u64;
+                    if let Some(ctrl) = self.shared.cameras.get(input.sensor_id.as_str()) {
+                        ctrl.release_queue_slot(payload_bytes);
+                    }
+                    self.handle_frame_input(input, enqueued_at_ns, now_ns);
                     work = work.saturating_add(1);
                 }
-                Ok(ObserverCommand::Adjudication(req)) => {
-                    self.handle_adjudication(req, now_ns);
+                Ok(ObserverCommand::Adjudication(req, memory_epoch)) => {
+                    self.handle_adjudication(req, memory_epoch, self.shared.current_clock_ns());
                     work = work.saturating_add(1);
                 }
                 Ok(ObserverCommand::Shutdown) => {
@@ -3510,6 +3957,19 @@ impl ObserverWorkerCore {
             cam.pre_roll.clear_and_zeroize();
             cam.clear_pending_flush();
             cam.burst_active = false;
+        }
+        // Drain and zeroize any queued frames still sitting in the bounded command channel.
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            if let ObserverCommand::Frame(mut input, _) = cmd {
+                let payload_bytes = input.masked_downscaled_rgb.len() as u64;
+                if let Some(ctrl) = self.shared.cameras.get(input.sensor_id.as_str()) {
+                    ctrl.release_queue_slot(payload_bytes);
+                }
+                input.masked_downscaled_rgb.zeroize();
+            }
+        }
+        for ctrl in self.shared.cameras.values() {
+            ctrl.clear_local_observations();
         }
         for lease in self.leases.values_mut() {
             lease.revoke_and_zeroize();
@@ -3639,25 +4099,18 @@ impl ObserverWorkerCore {
 
         let sensor_ids: Vec<String> = self.cameras.keys().cloned().collect();
         for sensor_id in sensor_ids {
-            let (mask_update, gen_update, resets) = {
+            let (mask_update, resets) = {
                 let Some(ctrl) = self.shared.cameras.get(&sensor_id) else {
                     continue;
                 };
                 let mask = ctrl.pending_mask_digest.lock().ok().and_then(|mut g| g.take());
-                let stream_gen = ctrl.pending_stream_gen.lock().ok().and_then(|mut g| g.take());
                 let resets: Vec<(ObserverResetReason, i128, u64)> = ctrl
                     .pending_resets
                     .lock()
                     .map(|mut g| g.drain(..).collect())
                     .unwrap_or_default();
-                (mask, stream_gen, resets)
+                (mask, resets)
             };
-            if let Some(new_gen) = gen_update
-                && let Some(cam) = self.cameras.get_mut(&sensor_id)
-            {
-                cam.current_stream_generation = Some(new_gen);
-                work = work.saturating_add(1);
-            }
             let mut already_reset_mask = false;
             for (reason, _ts, target_memory_epoch) in resets {
                 if reason == ObserverResetReason::PrivacyMaskChanged {
@@ -3706,8 +4159,7 @@ impl ObserverWorkerCore {
                         if cam.session.is_some() {
                             cam.close_session(ObserverResetReason::PolicyRevokedOrDeleted, 0);
                         }
-                        cam.pre_roll.clear_and_zeroize();
-                        cam.clear_pending_flush();
+                        cam.retire_frame_history();
                     }
                 } else {
                     self.apply_reset_for_sensor(
@@ -3717,7 +4169,20 @@ impl ObserverWorkerCore {
                     );
                 }
             }
-            for lease in self.leases.values_mut() {
+            // Drain and zeroize any queued frames still sitting in the bounded command channel.
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            if let ObserverCommand::Frame(mut input, _) = cmd {
+                let payload_bytes = input.masked_downscaled_rgb.len() as u64;
+                if let Some(ctrl) = self.shared.cameras.get(input.sensor_id.as_str()) {
+                    ctrl.release_queue_slot(payload_bytes);
+                }
+                input.masked_downscaled_rgb.zeroize();
+            }
+        }
+        for ctrl in self.shared.cameras.values() {
+            ctrl.clear_local_observations();
+        }
+        for lease in self.leases.values_mut() {
                 lease.revoke_and_zeroize();
             }
             self.leases.clear();
@@ -3754,8 +4219,7 @@ impl ObserverWorkerCore {
                             if cam.session.is_some() {
                                 cam.close_session(ObserverResetReason::PolicyRevokedOrDeleted, 0);
                             }
-                            cam.pre_roll.clear_and_zeroize();
-                            cam.clear_pending_flush();
+                            cam.retire_frame_history();
                         }
                     } else {
                         self.apply_reset_for_sensor(
@@ -3858,8 +4322,7 @@ impl ObserverWorkerCore {
                                 if cam.session.is_some() {
                                     cam.close_session(reason, 0);
                                 }
-                                cam.pre_roll.clear_and_zeroize();
-                                cam.clear_pending_flush();
+                                cam.retire_frame_history();
                             }
                         } else {
                             self.apply_reset_for_sensor(&id, reason, None);
@@ -3959,13 +4422,19 @@ impl ObserverWorkerCore {
                 (rights_exp, sched_ok, quiesced, live)
             };
 
-            if rights_exp && has_live_state {
-                self.apply_reset_for_sensor(
-                    &sensor_id,
-                    ObserverResetReason::FootageRightsExpired,
-                    None,
-                );
-                work = work.saturating_add(1);
+            if rights_exp {
+                let needs_reset = self.shared.cameras.get(&sensor_id).is_some_and(|ctrl| {
+                    let had_local = ctrl.clear_local_observations();
+                    (had_local || has_live_state) && !ctrl.expiry_reset.swap(true, Ordering::AcqRel)
+                });
+                if needs_reset {
+                    self.apply_reset_for_sensor(
+                        &sensor_id,
+                        ObserverResetReason::FootageRightsExpired,
+                        None,
+                    );
+                    work = work.saturating_add(1);
+                }
                 continue;
             }
             if !sched_ok && has_live_state {
@@ -3985,10 +4454,6 @@ impl ObserverWorkerCore {
                 continue;
             }
             if quiesced {
-                if let Some(cam) = self.cameras.get_mut(&sensor_id) {
-                    cam.burst_active = false;
-                    cam.clear_pending_flush();
-                }
                 self.apply_reset_for_sensor(&sensor_id, ObserverResetReason::SessionClosed, None);
                 work = work.saturating_add(1);
                 continue;
@@ -4027,39 +4492,51 @@ impl ObserverWorkerCore {
         work
     }
 
-    fn handle_frame_input(&mut self, mut input: ObserverFrameInput, now_ns: i128) {
+    fn handle_frame_input(
+        &mut self,
+        mut input: ObserverFrameInput,
+        enqueued_at_ns: i128,
+        now_ns: i128,
+    ) {
         let sensor_id = input.sensor_id.as_str().to_owned();
         if self.config.is_none() || !self.cameras.contains_key(&sensor_id) {
             input.masked_downscaled_rgb.zeroize();
             return;
         }
+        let Some(ctrl) = self.shared.cameras.get(&sensor_id) else {
+            input.masked_downscaled_rgb.zeroize();
+            return;
+        };
+        if input.key.stream_generation != ctrl.stream_generation.load(Ordering::Acquire) {
+            input.masked_downscaled_rgb.zeroize();
+            ctrl.refuse_frame_identity();
+            return;
+        }
+        if ctrl.privacy_refused.load(Ordering::Acquire) {
+            input.masked_downscaled_rgb.zeroize();
+            return;
+        }
         if let Some(cam) = self.cameras.get_mut(&sensor_id) {
-            if input.mask_epoch != cam.barrier.load_epoch() {
-                input.masked_downscaled_rgb.zeroize();
-                cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
-                return;
-            }
-            if cam
-                .current_mask_binding_digest
-                .is_some_and(|expected_mask| input.key.mask_binding_digest != expected_mask)
+            // A reset can arrive after this turn drained priority changes. Even
+            // a newly admitted frame must not wake or reuse the retiring session.
+            if input.mask_epoch != cam.barrier.load_epoch()
+                || cam.shared_memory_epoch.load(Ordering::Acquire) != cam.memory_epoch
+                || cam
+                    .active_tuple
+                    .as_ref()
+                    .is_some_and(|t| t.mask_epoch != input.mask_epoch)
+                || cam
+                    .current_mask_binding_digest
+                    .is_some_and(|expected_mask| input.key.mask_binding_digest != expected_mask)
+                || (cam.contract.osd_ignore_digest
+                    != ObserverWatchContractEntry::empty_osd_ignore_digest()
+                    && input.key.osd_ignore_digest != cam.contract.osd_ignore_digest)
+                || (!cam.contract.extra_mask_digests.is_empty()
+                    && input.key.egress_extra_mask_digest
+                        != cam.contract.canonical_extra_mask_digest())
             {
                 input.masked_downscaled_rgb.zeroize();
-                cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
-                return;
-            }
-            if cam.contract.osd_ignore_digest
-                != ObserverWatchContractEntry::empty_osd_ignore_digest()
-                && input.key.osd_ignore_digest != cam.contract.osd_ignore_digest
-            {
-                input.masked_downscaled_rgb.zeroize();
-                cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
-                return;
-            }
-            if !cam.contract.extra_mask_digests.is_empty()
-                && input.key.egress_extra_mask_digest != cam.contract.canonical_extra_mask_digest()
-            {
-                input.masked_downscaled_rgb.zeroize();
-                cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+                cam.dropped_stale_mask.fetch_add(1, Ordering::AcqRel);
                 return;
             }
         }
@@ -4078,8 +4555,8 @@ impl ObserverWorkerCore {
         if let Some(reason) = mismatch_reason {
             self.apply_reset_for_sensor(&sensor_id, reason, None);
             input.masked_downscaled_rgb.zeroize();
-            if let Some(cam) = self.cameras.get_mut(&sensor_id) {
-                cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+            if let Some(ctrl) = self.shared.cameras.get(&sensor_id) {
+                ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
             }
             return;
         }
@@ -4094,16 +4571,7 @@ impl ObserverWorkerCore {
         }
         if rights_lease_expired(&cam.contract, now_ns) {
             input.masked_downscaled_rgb.zeroize();
-            let has_state = cam.session.is_some()
-                || !cam.pre_roll.is_empty()
-                || !cam.pending_flush.is_empty();
-            if has_state {
-                self.apply_reset_for_sensor(
-                    &sensor_id,
-                    ObserverResetReason::FootageRightsExpired,
-                    None,
-                );
-            }
+            // Housekeeping already fenced live state at this tick's time.
             return;
         }
         if !schedule_permits(&cam.contract, now_ns) {
@@ -4122,7 +4590,6 @@ impl ObserverWorkerCore {
         if cam.current_mask_binding_digest.is_none() {
             cam.current_mask_binding_digest = Some(input.key.mask_binding_digest);
         }
-        cam.current_stream_generation = Some(input.key.stream_generation);
 
         let slot = PreRollRawSlot {
             key: input.key,
@@ -4148,6 +4615,7 @@ impl ObserverWorkerCore {
                             opt_out_requested: input.opt_out_requested,
                             estimated_cost_micro_usd: input.estimated_cost_micro_usd,
                             is_preroll: false,
+                            enqueued_at_ns,
                         },
                         queue_cap,
                     );
@@ -4170,6 +4638,7 @@ impl ObserverWorkerCore {
                                 opt_out_requested: input.opt_out_requested,
                                 estimated_cost_micro_usd: input.estimated_cost_micro_usd,
                                 is_preroll: true,
+                                enqueued_at_ns,
                             },
                             queue_cap,
                         );
@@ -4194,6 +4663,7 @@ impl ObserverWorkerCore {
                                     opt_out_requested,
                                     estimated_cost_micro_usd,
                                     is_preroll: true,
+                                    enqueued_at_ns,
                                 },
                                 queue_cap,
                             );
@@ -4215,6 +4685,7 @@ impl ObserverWorkerCore {
                                         opt_out_requested,
                                         estimated_cost_micro_usd,
                                         is_preroll: false,
+                                        enqueued_at_ns,
                                     },
                                     queue_cap,
                                 );
@@ -4228,6 +4699,7 @@ impl ObserverWorkerCore {
                             opt_out_requested: input.opt_out_requested,
                             estimated_cost_micro_usd: input.estimated_cost_micro_usd,
                             is_preroll: false,
+                            enqueued_at_ns,
                         },
                         queue_cap,
                     );
@@ -4274,6 +4746,7 @@ impl ObserverWorkerCore {
                         opt_out_requested: input.opt_out_requested,
                         estimated_cost_micro_usd: input.estimated_cost_micro_usd,
                         is_preroll: false,
+                        enqueued_at_ns,
                     },
                     1,
                 );
@@ -4285,11 +4758,31 @@ impl ObserverWorkerCore {
                         opt_out_requested: input.opt_out_requested,
                         estimated_cost_micro_usd: input.estimated_cost_micro_usd,
                         is_preroll: false,
+                        enqueued_at_ns,
                     },
                     queue_cap,
                 );
             }
         }
+    }
+
+    /// Opening a connection, encoding a frame or waiting on another camera
+    /// can outlast the lease. A turn's original timestamp is no longer enough.
+    fn expired_before_io(&self, sensor_id: &str) -> bool {
+        let Some(cam) = self.cameras.get(sensor_id) else {
+            return true;
+        };
+        let Some(expiry) = cam.contract.rights_lease_expires_at_ns else {
+            return false;
+        };
+        let now_ns = self.shared.current_clock_ns();
+        if now_ns < i128::from(expiry) {
+            return false;
+        }
+        if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
+            ctrl.expire_once(now_ns);
+        }
+        true
     }
 
     fn flush_camera_pending(&mut self, sensor_id: &str, now_ns: i128) -> usize {
@@ -4319,7 +4812,7 @@ impl ObserverWorkerCore {
                     if let Some(mut stale) = cam.pending_flush.pop_front() {
                         stale.zeroize_pixels();
                     }
-                    cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+                    cam.dropped_stale_mask.fetch_add(1, Ordering::AcqRel);
                     work = work.saturating_add(1);
                     continue;
                 }
@@ -4480,6 +4973,7 @@ impl ObserverWorkerCore {
                             opt_out_requested,
                             estimated_cost_micro_usd,
                             is_preroll: true,
+                            enqueued_at_ns: now_ns,
                         });
                     }
                     if dropped > 0 {
@@ -4504,6 +4998,10 @@ impl ObserverWorkerCore {
             };
             let expected_epoch = item.slot.mask_epoch;
 
+            if self.expired_before_io(sensor_id) {
+                item.zeroize_pixels();
+                return work.saturating_add(1);
+            }
             if needs_open
                 && !self.ensure_session_open(
                     sensor_id,
@@ -4527,8 +5025,8 @@ impl ObserverWorkerCore {
             };
             if expected_epoch != barrier.load_epoch() {
                 item.zeroize_pixels();
-                if let Some(cam) = self.cameras.get_mut(sensor_id) {
-                    cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+                if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
+                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
                 }
                 work = work.saturating_add(1);
                 continue;
@@ -4546,6 +5044,13 @@ impl ObserverWorkerCore {
                 }
             };
             let payload_bytes = payload.encoded_byte_len() as u64;
+            if self.expired_before_io(sensor_id)
+                || self.shared.reload_pending.load(Ordering::Acquire)
+            {
+                payload.zeroize_payload();
+                item.zeroize_pixels();
+                return work.saturating_add(1);
+            }
             if !self.token_bucket.try_consume_bytes(payload_bytes, now_ns) {
                 payload.zeroize_payload();
                 item.zeroize_pixels();
@@ -4558,8 +5063,8 @@ impl ObserverWorkerCore {
             if expected_epoch != barrier.load_epoch() {
                 payload.zeroize_payload();
                 item.zeroize_pixels();
-                if let Some(cam) = self.cameras.get_mut(sensor_id) {
-                    cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+                if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
+                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
                 }
                 work = work.saturating_add(1);
                 continue;
@@ -4581,7 +5086,9 @@ impl ObserverWorkerCore {
             {
                 Some(session) => {
                     let _io_guard = io_flag.as_ref().map(IoInFlightGuard::enter);
-                    if barrier.load_epoch() != expected_epoch {
+                    if barrier.load_epoch() != expected_epoch
+                        || self.shared.reload_pending.load(Ordering::Acquire)
+                    {
                         payload.zeroize_payload();
                         Err(ObserverBackendError::StaleMaskEpoch)
                     } else {
@@ -4603,6 +5110,9 @@ impl ObserverWorkerCore {
 
             match push_res {
                 Ok(bytes_sent) => {
+                    if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
+                        ctrl.record_delivery_age(item.enqueued_at_ns, now_ns);
+                    }
                     let (session_id, memory_epoch, masked) = match self.cameras.get_mut(sensor_id) {
                         Some(cam) => {
                             cam.frames_sent = cam.frames_sent.saturating_add(1);
@@ -4666,7 +5176,13 @@ impl ObserverWorkerCore {
                 }
                 Err(err) => {
                     item.zeroize_pixels();
-                    self.handle_backend_error(sensor_id, &provider.provider_id, err, now_ns);
+                    self.handle_backend_error(
+                        sensor_id,
+                        &provider.provider_id,
+                        err,
+                        Some(expected_epoch),
+                        now_ns,
+                    );
                     return work.saturating_add(1);
                 }
             }
@@ -4676,6 +5192,14 @@ impl ObserverWorkerCore {
     fn poll_camera_beats(&mut self, sensor_id: &str, now_ns: i128) -> usize {
         let mut work = 0_usize;
         for _ in 0..MAX_BEATS_PER_CAMERA_PER_STEP {
+            if self
+                .cameras
+                .get(sensor_id)
+                .is_none_or(|cam| cam.session.is_none())
+                || self.expired_before_io(sensor_id)
+            {
+                break;
+            }
             let io_flag = self
                 .shared
                 .cameras
@@ -4689,23 +5213,24 @@ impl ObserverWorkerCore {
                     break;
                 };
                 let _io_guard = io_flag.as_ref().map(IoInFlightGuard::enter);
-                let epoch_current = cam.active_tuple.as_ref().is_some_and(|active| {
-                    cam.barrier.load_epoch() == active.mask_epoch
-                        && cam.shared_memory_epoch.load(Ordering::SeqCst) == active.memory_epoch
-                });
-                let pid = cam.chain.active_provider_id().unwrap_or("").to_owned();
-                if !epoch_current {
-                    (pid, Ok(None))
-                } else {
-                    (pid, session.poll_beat())
+                let Some(active) = cam.active_tuple.as_ref() else {
+                    break;
+                };
+                if cam.barrier.load_epoch() != active.mask_epoch
+                    || cam.shared_memory_epoch.load(Ordering::SeqCst) != active.memory_epoch
+                {
+                    break;
                 }
+                let pid = cam.chain.active_provider_id().unwrap_or("").to_owned();
+                (pid, session.poll_beat())
             };
             match poll_res {
                 Ok(None) => break,
                 Ok(Some(beat)) => {
                     work = work.saturating_add(1);
+                    let expired = self.expired_before_io(sensor_id);
                     let (accepted, expected_epoch) = match self.cameras.get_mut(sensor_id) {
-                        Some(cam) if cam.matches_beat(&beat) => {
+                        Some(cam) if !expired && cam.matches_beat(&beat) => {
                             cam.beats_received = cam.beats_received.saturating_add(1);
                             cam.backoff.reset();
                             (true, cam.memory_epoch)
@@ -4751,7 +5276,7 @@ impl ObserverWorkerCore {
                 }
                 Err(err) => {
                     work = work.saturating_add(1);
-                    self.handle_backend_error(sensor_id, &provider_id, err, now_ns);
+                    self.handle_backend_error(sensor_id, &provider_id, err, None, now_ns);
                     break;
                 }
             }
@@ -4759,39 +5284,89 @@ impl ObserverWorkerCore {
         work
     }
 
-    fn handle_adjudication(&mut self, mut req: ObserverAdjudicationRequest, now_ns: i128) {
+    fn adjudication_allowed(&self, sensor_id: &str, memory_epoch: u64, now_ns: i128) -> bool {
+        !self.shared.reload_pending.load(Ordering::Acquire)
+            && !self.shared.worker_cancel_requested.load(Ordering::Acquire)
+            && self.cameras.get(sensor_id).is_some_and(|cam| {
+                !cam.contract.revoked
+                    && !rights_lease_expired(&cam.contract, now_ns)
+                    && cam.memory_epoch == memory_epoch
+                    && cam.shared_memory_epoch.load(Ordering::Acquire) == memory_epoch
+            })
+    }
+
+    fn handle_adjudication(
+        &mut self,
+        mut req: ObserverAdjudicationRequest,
+        memory_epoch: u64,
+        now_ns: i128,
+    ) {
         req.deadline_ms = req.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
         req.reasoning_budget_ms = req.reasoning_budget_ms.min(MAX_DAEMON_REASONING_BUDGET_MS);
         let request_id = req.request_id.clone();
         let sensor_id = req.sensor_id.clone();
+        let case_id = req.case_id.clone();
+        let case_witness_digest = req.case_witness_digest;
+        let world_id = req.world_id.clone();
+        if !req.has_valid_case_witness() {
+            self.emit_event(ObserverSupervisorEvent::AdjudicationCompleted(
+                ObserverAdjudicationResult {
+                    memory_epoch,
+                    request_id,
+                    sensor_id,
+                    case_id,
+                    case_witness_digest,
+                    world_id,
+                    billable_micro_usd: 0,
+                    billable_tokens: 0,
+                    reasoning_tokens_unbilled: 0,
+                    accepted: false,
+                    error_id: Some("observer_case_witness_required".to_owned()),
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("adjudication_refused_missing_case_witness".to_owned()),
+                    recommended_action: None,
+                },
+            ));
+            return;
+        }
         let Some(budget_cfg) = self.config.as_ref().map(|c| c.budget.clone()) else {
             self.emit_event(ObserverSupervisorEvent::AdjudicationCompleted(
                 ObserverAdjudicationResult {
+                    memory_epoch,
                     request_id,
                     sensor_id,
+                    case_id,
+                    case_witness_digest,
+                    world_id,
                     billable_micro_usd: 0,
                     billable_tokens: 0,
                     reasoning_tokens_unbilled: 0,
                     accepted: false,
                     error_id: Some(ERR_OBSERVER_EGRESS_DENIED_001.to_owned()),
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("adjudication_refused_unconfigured".to_owned()),
+                    recommended_action: None,
                 },
             ));
             return;
         };
-        let contract_permitted = self
-            .cameras
-            .get(&sensor_id)
-            .is_some_and(|cam| !cam.contract.revoked && !rights_lease_expired(&cam.contract, now_ns));
-        if !contract_permitted {
+        if !self.adjudication_allowed(&sensor_id, memory_epoch, now_ns) {
             self.emit_event(ObserverSupervisorEvent::AdjudicationCompleted(
                 ObserverAdjudicationResult {
+                    memory_epoch,
                     request_id,
                     sensor_id,
+                    case_id,
+                    case_witness_digest,
+                    world_id,
                     billable_micro_usd: 0,
                     billable_tokens: 0,
                     reasoning_tokens_unbilled: 0,
                     accepted: false,
                     error_id: Some(ERR_OBSERVER_EGRESS_DENIED_001.to_owned()),
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("adjudication_refused_contract_inactive".to_owned()),
+                    recommended_action: None,
                 },
             ));
             return;
@@ -4809,13 +5384,20 @@ impl ObserverWorkerCore {
             });
             self.emit_event(ObserverSupervisorEvent::AdjudicationCompleted(
                 ObserverAdjudicationResult {
+                    memory_epoch,
                     request_id,
                     sensor_id,
+                    case_id,
+                    case_witness_digest,
+                    world_id,
                     billable_micro_usd: 0,
                     billable_tokens: 0,
                     reasoning_tokens_unbilled: 0,
                     accepted: false,
                     error_id: Some(err_id.to_owned()),
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("adjudication_refused_budget_exhausted".to_owned()),
+                    recommended_action: None,
                 },
             ));
             return;
@@ -4823,15 +5405,41 @@ impl ObserverWorkerCore {
         let mut result = match self.adjudication.as_mut() {
             Some(handler) => handler.adjudicate(req),
             None => ObserverAdjudicationResult {
-                request_id,
+                memory_epoch,
+                request_id: request_id.clone(),
                 sensor_id: sensor_id.clone(),
+                case_id: case_id.clone(),
+                case_witness_digest,
+                world_id: world_id.clone(),
                 billable_micro_usd: 0,
                 billable_tokens: 0,
                 reasoning_tokens_unbilled: 0,
                 accepted: false,
                 error_id: Some("no_adjudication_handler_configured".to_owned()),
+                transcript_capsule_digest: None,
+                transcript_omission_reason: Some("no_adjudication_handler_configured".to_owned()),
+                recommended_action: None,
             },
         };
+        // Authoritatively re-pin request/case/world identity so a handler can never spoof or
+        // drop the witnessed-case binding.
+        result.request_id = request_id;
+        result.memory_epoch = memory_epoch;
+        result.sensor_id = sensor_id.clone();
+        result.case_id = case_id;
+        result.case_witness_digest = case_witness_digest;
+        result.world_id = world_id;
+        // An in-flight call still incurred its cost even if its advisory
+        // content lost authority before the handler returned.
+        if result.accepted
+            && !self.adjudication_allowed(&sensor_id, memory_epoch, self.shared.current_clock_ns())
+        {
+            result.accepted = false;
+            result.error_id = Some(ERR_OBSERVER_EGRESS_DENIED_001.to_owned());
+            result.recommended_action = None;
+            result.transcript_capsule_digest = None;
+            result.transcript_omission_reason = Some("adjudication_authority_changed".to_owned());
+        }
         if let Some(raw_err) = result.error_id.as_deref() {
             result.error_id = Some(sanitize_ipc_error_id(raw_err));
         }
@@ -4948,7 +5556,7 @@ impl ObserverWorkerCore {
         {
             return false;
         }
-        let (session_id, open_mem_epoch, barrier, shared_memory_epoch, open_epoch) = {
+        let (session_id, open_mem_epoch, barrier, shared_memory_epoch, open_epoch, expiry) = {
             let Some(cam) = self.cameras.get_mut(sensor_id) else {
                 return false;
             };
@@ -4985,6 +5593,7 @@ impl ObserverWorkerCore {
                 cam.barrier.clone(),
                 Arc::clone(&cam.shared_memory_epoch),
                 current_mask_epoch,
+                cam.contract.rights_lease_expires_at_ns,
             )
         };
         let deadline_ms = provider.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
@@ -4993,8 +5602,10 @@ impl ObserverWorkerCore {
         let cancel_reload = Arc::clone(&self.shared.reload_pending);
         let cancel_barrier = barrier.clone();
         let cancel_mem = Arc::clone(&shared_memory_epoch);
+        let clock = &self.shared;
         let cancel = move || -> bool {
             cancel_worker_flag.load(Ordering::Acquire)
+                || expiry.is_some_and(|deadline| clock.current_clock_ns() >= i128::from(deadline))
                 || cancel_worker_token
                     .as_ref()
                     .is_some_and(WorkerCancelToken::is_cancelled)
@@ -5013,16 +5624,13 @@ impl ObserverWorkerCore {
         ) {
             Ok(mut session) => {
                 barrier.register_socket(session.abort_handle());
-                let epoch_or_state_changed = barrier.load_epoch() != open_epoch
-                    || shared_memory_epoch.load(Ordering::Acquire) != open_mem_epoch
-                    || self.shared.reload_pending.load(Ordering::Acquire)
-                    || self.shared.worker_cancel_requested.load(Ordering::Acquire)
-                    || self
-                        .cancel_token
-                        .as_ref()
-                        .is_some_and(WorkerCancelToken::is_cancelled);
-                if epoch_or_state_changed {
-                    session.close_graceful(ObserverResetReason::PrivacyMaskChanged, 0);
+                if cancel() {
+                    let reason = if self.expired_before_io(sensor_id) {
+                        ObserverResetReason::FootageRightsExpired
+                    } else {
+                        ObserverResetReason::PrivacyMaskChanged
+                    };
+                    session.close_graceful(reason, 0);
                     barrier.clear_socket();
                     return false;
                 }
@@ -5061,15 +5669,7 @@ impl ObserverWorkerCore {
                 true
             }
             Err(err) => {
-                let cancelled_or_stale = barrier.load_epoch() != open_epoch
-                    || shared_memory_epoch.load(Ordering::Acquire) != open_mem_epoch
-                    || self.shared.reload_pending.load(Ordering::Acquire)
-                    || self.shared.worker_cancel_requested.load(Ordering::Acquire)
-                    || self
-                        .cancel_token
-                        .as_ref()
-                        .is_some_and(WorkerCancelToken::is_cancelled);
-                if cancelled_or_stale
+                if cancel()
                     && !matches!(
                         err,
                         ObserverBackendError::Unauthorized403 | ObserverBackendError::LeaseExpired
@@ -5077,7 +5677,7 @@ impl ObserverWorkerCore {
                 {
                     return false;
                 }
-                self.handle_backend_error(sensor_id, &provider.provider_id, err, now_ns);
+                self.handle_backend_error(sensor_id, &provider.provider_id, err, None, now_ns);
                 false
             }
         }
@@ -5115,12 +5715,29 @@ impl ObserverWorkerCore {
         sensor_id: &str,
         provider_id: &str,
         err: ObserverBackendError,
+        push_epoch: Option<u64>,
         now_ns: i128,
     ) {
+        // A reset can interrupt a write or the wait for its reply. Count that
+        // input exactly once even when cancellation surfaces as a transport
+        // error. A poll has no input, and explicit auth failures still apply.
+        let retired = self.cameras.get(sensor_id).is_some_and(|cam| {
+            push_epoch
+                .or_else(|| cam.active_tuple.as_ref().map(|t| t.mask_epoch))
+                .is_some_and(|epoch| cam.barrier.load_epoch() != epoch)
+        });
+        let err = match err {
+            ObserverBackendError::Transient(_) | ObserverBackendError::Fatal(_) if retired => {
+                ObserverBackendError::StaleMaskEpoch
+            }
+            other => other,
+        };
         match err {
             ObserverBackendError::StaleMaskEpoch => {
-                if let Some(cam) = self.cameras.get_mut(sensor_id) {
-                    cam.frames_dropped_stale_mask = cam.frames_dropped_stale_mask.saturating_add(1);
+                if push_epoch.is_some()
+                    && let Some(ctrl) = self.shared.cameras.get(sensor_id)
+                {
+                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
                 }
             }
             ObserverBackendError::Unauthorized403 => {
@@ -5265,8 +5882,7 @@ impl ObserverWorkerCore {
                         if cam.session.is_some() {
                             cam.close_session(ObserverResetReason::SecretRotatedOrRevoked, 0);
                         }
-                        cam.pre_roll.clear_and_zeroize();
-                        cam.clear_pending_flush();
+                        cam.retire_frame_history();
                     }
                     cam.last_error_id = Some(error_id.to_owned());
                 }
@@ -5313,8 +5929,7 @@ impl ObserverWorkerCore {
             MAX_DAEMON_WS_DRAIN_MS
         };
         cam.close_session(reason, drain_ms);
-        cam.pre_roll.clear_and_zeroize();
-        cam.clear_pending_flush();
+        cam.retire_frame_history();
         cam.fatal_halted = false;
         cam.reset_count = cam.reset_count.saturating_add(1);
         cam.last_reset_reason = Some(reason);
@@ -5344,17 +5959,26 @@ impl ObserverWorkerCore {
                     if guard.len() >= MAX_PRIORITY_EVENTS {
                         let _ = guard.pop_front();
                         self.shared.dropped_events.fetch_add(1, Ordering::AcqRel);
+                        self.shared
+                            .dropped_priority_events
+                            .fetch_add(1, Ordering::AcqRel);
                     }
                     guard.push_back(event);
                 }
                 Err(_) => {
                     self.shared.dropped_events.fetch_add(1, Ordering::AcqRel);
+                    self.shared
+                        .dropped_priority_events
+                        .fetch_add(1, Ordering::AcqRel);
                 }
             }
             return;
         }
         if self.event_tx.try_send(event).is_err() {
             self.shared.dropped_events.fetch_add(1, Ordering::AcqRel);
+            self.shared
+                .dropped_beat_events
+                .fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -5392,7 +6016,7 @@ impl ObserverWorkerCore {
                 frames_admitted: cam.frames_admitted,
                 frames_dropped_queue: cam.dropped_queue.load(Ordering::Acquire),
                 frames_dropped_shaper: cam.frames_dropped_shaper,
-                frames_dropped_stale_mask: cam.frames_dropped_stale_mask,
+                frames_dropped_stale_mask: cam.dropped_stale_mask.load(Ordering::Acquire),
                 bytes_sent: cam.bytes_sent,
                 beats_received: cam.beats_received,
                 beats_dropped_stale: cam.beats_dropped_stale,
@@ -5489,6 +6113,7 @@ pub struct ObserverSessionManager {
     current_config: Option<ObserverSiteConfig>,
     last_mask_bindings: BTreeMap<String, ContentDigest>,
     live_redaction_registry: Option<LiveCameraRedactionRegistry>,
+    configured_rate_cards: Option<BTreeMap<String, RateCard>>,
     cmd_tx: Option<SyncSender<ObserverCommand>>,
     event_rx: Option<Receiver<ObserverSupervisorEvent>>,
     shared: Arc<SharedControlState>,
@@ -5505,6 +6130,7 @@ impl ObserverSessionManager {
             current_config: None,
             last_mask_bindings: BTreeMap::new(),
             live_redaction_registry: None,
+            configured_rate_cards: None,
             cmd_tx: None,
             event_rx: None,
             shared: Arc::new(SharedControlState::new(None, 0)),
@@ -5527,7 +6153,10 @@ impl ObserverSessionManager {
             cfg.validate()?;
         }
         let shared = Arc::new(SharedControlState::new(config.as_ref(), now_ns));
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel(DEFAULT_CMD_CHANNEL_BOUND);
+        let total_cmd_cap = DEFAULT_CMD_CHANNEL_BOUND
+            .max(shared.cameras.len().saturating_mul(DEFAULT_PER_CAMERA_CMD_BOUND))
+            .min(MAX_TOTAL_CMD_CHANNEL_BOUND);
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel(total_cmd_cap);
         let (event_tx, event_rx) = mpsc::sync_channel(DEFAULT_EVENT_CHANNEL_BOUND);
         let core = ObserverWorkerCore::new(
             deployment_root.clone(),
@@ -5545,6 +6174,7 @@ impl ObserverSessionManager {
             current_config: config,
             last_mask_bindings: BTreeMap::new(),
             live_redaction_registry: None,
+            configured_rate_cards: None,
             cmd_tx: Some(cmd_tx),
             event_rx: Some(event_rx),
             shared,
@@ -5569,22 +6199,27 @@ impl ObserverSessionManager {
         if let Some(cfg) = &config {
             cfg.validate()?;
         }
-        let has_remote = config
-            .as_ref()
-            .is_some_and(ObserverSiteConfig::has_any_remote_camera);
-        let mut manager = Self::new_sync(
+        Self::new_sync(
             deployment_root,
             config,
             now_ns,
             factory,
             encoder,
             adjudication,
-        )?;
+        )?
+        .attach_region(region_id)
+    }
+
+    fn attach_region(mut self, region_id: RegionId) -> Result<Self, DaemonError> {
+        let has_remote = self
+            .current_config
+            .as_ref()
+            .is_some_and(ObserverSiteConfig::has_any_remote_camera);
         if !has_remote {
-            return Ok(manager);
+            return Ok(self);
         }
-        let Some(mut core) = manager.sync_core.take() else {
-            return Ok(manager);
+        let Some(mut core) = self.sync_core.take() else {
+            return Ok(self);
         };
         let bounds = WorkerGroupBounds::new(
             region_id,
@@ -5600,11 +6235,10 @@ impl ObserverSessionManager {
         let group = ScopedWorkerGroup::new(bounds).map_err(|err| DaemonError::InvalidConfig {
             detail: err.to_string(),
         })?;
-        manager
-            .shared
+        self.shared
             .use_monotonic_wall
             .store(true, Ordering::Release);
-        let shared = Arc::clone(&manager.shared);
+        let shared = Arc::clone(&self.shared);
         group
             .spawn_worker(move |cancel: WorkerCancelToken| {
                 core.cancel_token = Some(cancel.clone());
@@ -5623,8 +6257,8 @@ impl ObserverSessionManager {
             .map_err(|err| DaemonError::InvalidConfig {
                 detail: err.to_string(),
             })?;
-        manager.worker_group = Some(group);
-        Ok(manager)
+        self.worker_group = Some(group);
+        Ok(self)
     }
 
     /// Production daemon startup entrypoint wired to [`LiveObserverBackendFactory`] (all
@@ -5644,6 +6278,7 @@ impl ObserverSessionManager {
             return Ok(Self::disabled(deployment_root));
         };
         cfg.validate()?;
+        let rate_cards = live_config.rate_cards.clone();
         let registry = LiveCameraRedactionRegistry::new();
         let factory = Box::new(LiveObserverBackendFactory::new(live_config));
         let encoder = Box::new(LiveObserverLazyEncoder::new(registry.clone()));
@@ -5654,6 +6289,7 @@ impl ObserverSessionManager {
             _ => Self::new_sync(deployment_root, Some(cfg), now_ns, factory, encoder, None)?,
         };
         manager.live_redaction_registry = Some(registry);
+        manager.configured_rate_cards = Some(rate_cards);
         Ok(manager)
     }
 
@@ -5699,6 +6335,49 @@ impl ObserverSessionManager {
     #[must_use]
     pub fn has_background_worker(&self) -> bool {
         self.worker_group.is_some()
+    }
+
+    /// Returns `true` iff an [`ObserverSiteConfig`] is active (including `LocalOnly` cameras).
+    #[must_use]
+    pub const fn is_configured(&self) -> bool {
+        self.current_config.is_some()
+    }
+
+    /// Returns the camera's authoritative current `mask_epoch` barrier value, if tracked.
+    #[must_use]
+    pub fn current_mask_epoch(&self, sensor_id: &str) -> Option<u64> {
+        self.shared
+            .cameras
+            .get(sensor_id)
+            .map(|ctrl| ctrl.barrier.load_epoch())
+    }
+
+    /// Returns live per-camera routing, queue-isolation, peak-byte, and delivery-age metrics.
+    #[must_use]
+    pub fn camera_routing_metrics(&self, sensor_id: &str) -> Option<ObserverCameraRoutingMetrics> {
+        self.shared
+            .cameras
+            .get(sensor_id)
+            .map(CameraPriorityControl::routing_metrics)
+    }
+
+    /// Returns the bounded retained local observations for an opted-in `LocalOnly` camera.
+    ///
+    /// Returns an empty vector whenever the camera is unconfigured, remote, revoked, or reset.
+    #[must_use]
+    pub fn local_session_observations(&self, sensor_id: &str) -> Vec<LocalObserverObservation> {
+        if self
+            .watch_contract_invalidator(sensor_id, self.shared.current_clock_ns())
+            .is_some()
+        {
+            return Vec::new();
+        }
+        self.shared
+            .cameras
+            .get(sensor_id)
+            .and_then(|ctrl| ctrl.local_observations.lock().ok())
+            .map(|guard| guard.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Steps the embedded worker core directly when constructed in zero-thread sync mode.
@@ -5784,72 +6463,586 @@ impl ObserverSessionManager {
 
     /// Submits one masked downscaled frame without blocking.
     ///
-    /// Drops and zeroizes the frame and increments the camera's atomic `frames_dropped_queue`
-    /// counter whenever the bounded command queue is full or closed.
-    pub fn submit_frame_nonblocking(&mut self, mut input: ObserverFrameInput) -> bool {
+    /// Enforces both per-camera and total bounded command queue limits so one saturated camera
+    /// can never starve peer cameras. Drops and zeroizes the frame and increments the camera's
+    /// atomic `frames_dropped_queue` counter whenever either bound is full or the channel is closed.
+    pub fn submit_frame_nonblocking(&mut self, input: ObserverFrameInput) -> bool {
+        let now_ns = self.shared.current_clock_ns();
+        // Direct callers do not pass through masked-handle admission.
+        if self
+            .watch_contract_invalidator(input.sensor_id.as_str(), now_ns)
+            .is_some()
+        {
+            return false;
+        }
+        self.submit_frame_nonblocking_at(input, now_ns)
+    }
+
+    fn submit_frame_nonblocking_at(
+        &mut self,
+        mut input: ObserverFrameInput,
+        enqueued_at_ns: i128,
+    ) -> bool {
         let Some(tx) = &self.cmd_tx else {
             input.masked_downscaled_rgb.zeroize();
             return false;
         };
         let sensor_key = input.sensor_id.as_str().to_owned();
-        if !self.shared.cameras.contains_key(&sensor_key) {
+        let Some(ctrl) = self.shared.cameras.get(&sensor_key) else {
+            input.masked_downscaled_rgb.zeroize();
+            return false;
+        };
+        if input.key.stream_generation != ctrl.stream_generation.load(Ordering::Acquire) {
+            input.masked_downscaled_rgb.zeroize();
+            ctrl.refuse_frame_identity();
+            return false;
+        }
+        if ctrl.privacy_refused.load(Ordering::Acquire) {
             input.masked_downscaled_rgb.zeroize();
             return false;
         }
-        match tx.try_send(ObserverCommand::Frame(input)) {
+        let payload_bytes = input.masked_downscaled_rgb.len() as u64;
+        if !ctrl.try_reserve_queue_slot(payload_bytes) {
+            input.masked_downscaled_rgb.zeroize();
+            ctrl.dropped_queue.fetch_add(1, Ordering::AcqRel);
+            return false;
+        }
+        match tx.try_send(ObserverCommand::Frame(input, enqueued_at_ns)) {
             Ok(()) => true,
             Err(TrySendError::Full(cmd) | TrySendError::Disconnected(cmd)) => {
-                if let ObserverCommand::Frame(mut dropped) = cmd {
+                ctrl.release_queue_slot(payload_bytes);
+                if let ObserverCommand::Frame(mut dropped, _) = cmd {
                     dropped.masked_downscaled_rgb.zeroize();
                 }
-                if let Some(ctrl) = self.shared.cameras.get(&sensor_key) {
-                    ctrl.dropped_queue.fetch_add(1, Ordering::AcqRel);
-                }
+                ctrl.dropped_queue.fetch_add(1, Ordering::AcqRel);
                 false
             }
         }
     }
 
-    /// Enqueues a pixel-free advisory adjudication request without blocking, clamping both
-    /// `deadline_ms` (`1..=15_000`) and `reasoning_budget_ms` (`0..=15_000`) immediately.
+    /// Routes one sealed post-privacy-mask frame handle from the real daemon perception fanout
+    /// into its scoped observer session without blocking (`RC-25`, `ADR-0017`).
+    ///
+    /// Enforces refusal checks before any pixel copy or enqueue:
+    /// - disabled / unconfigured / worker cancelled -> [`ObserverAdmissionDisposition::Disabled`]
+    /// - revoked watch contract or revoked provider chain -> [`ObserverAdmissionDisposition::Revoked`]
+    /// - expired footage-rights lease -> triggers `FootageRightsExpired` reset + [`ObserverAdmissionDisposition::ExpiredLease`]
+    /// - held camera, privacy refusal, closed schedule, or inactive `InvestigationOnDemand` -> [`ObserverAdmissionDisposition::HeldOrScheduleClosed`]
+    /// - sealed metadata or redaction receipt missing -> [`ObserverAdmissionDisposition::MissingRedactionReceipt`]
+    /// - wrong stream, sequence, or capture time -> [`ObserverAdmissionDisposition::FrameIdentityMismatch`]
+    /// - rotated `mask_epoch` or `mask_binding_digest` -> [`ObserverAdmissionDisposition::StaleMaskEpoch`]
+    /// - `LocalOnly` -> bounded zero-egress local observation ([`ObserverAdmissionDisposition::AdmittedLocalSession`])
+    /// - remote/LAN -> grant/tier-escalation check, pricing & budget rung check, per-camera + total
+    ///   bounded queue isolation, and post-copy epoch recheck before enqueueing.
+    pub fn admit_masked_frame_nonblocking(
+        &mut self,
+        handle: &ObserverMaskedFrameHandle,
+        now_ns: i128,
+        investigation_active: bool,
+    ) -> ObserverAdmissionDisposition {
+        let now_ns = self.shared.observe_time(now_ns);
+        let sensor_key = handle.sensor_id.as_str();
+        let Some(cfg) = self.current_config.clone() else {
+            return ObserverAdmissionDisposition::Disabled;
+        };
+        let Some(wc) = cfg
+            .watch_contracts
+            .iter()
+            .find(|entry| entry.sensor_id == sensor_key)
+            .cloned()
+        else {
+            return ObserverAdmissionDisposition::Disabled;
+        };
+        let Some(ctrl) = self.shared.cameras.get(sensor_key) else {
+            return ObserverAdmissionDisposition::Disabled;
+        };
+
+        if self.shared.worker_cancel_requested.load(Ordering::Acquire) {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::Disabled);
+            return ObserverAdmissionDisposition::Disabled;
+        }
+        if wc.revoked {
+            ctrl.clear_local_observations();
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::Revoked);
+            return ObserverAdmissionDisposition::Revoked;
+        }
+        if rights_lease_expired(&wc, now_ns) {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::ExpiredLease);
+            ctrl.expire_once(now_ns);
+            return ObserverAdmissionDisposition::ExpiredLease;
+        }
+        if handle.sensor_held
+            || ctrl.privacy_refused.load(Ordering::Acquire)
+            || !schedule_permits(&wc, now_ns)
+        {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::HeldOrScheduleClosed);
+            return ObserverAdmissionDisposition::HeldOrScheduleClosed;
+        }
+
+        // Cross-verify the unforgeable sealed MaskedFrameView metadata against the transfer handle.
+        let sealed_meta = handle.masked_view.metadata();
+        if handle.masked_view.stream_generation() != Some(handle.stream_generation)
+            || handle.stream_generation != ctrl.stream_generation.load(Ordering::Acquire)
+            || sealed_meta.frame_sequence != handle.frame_sequence
+            || sealed_meta.capture_ns != handle.pts_ns
+        {
+            return ctrl.refuse_frame_identity();
+        }
+        if sealed_meta.sensor_id != handle.sensor_id
+            || sealed_meta.source_custody_digest != handle.source_digest
+            || sealed_meta.dimensions != [handle.dimensions.0, handle.dimensions.1]
+            || sealed_meta.mask_binding_digest != handle.mask_binding_digest
+        {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::MissingRedactionReceipt);
+            return ObserverAdmissionDisposition::MissingRedactionReceipt;
+        }
+
+        let current_epoch = ctrl.barrier.load_epoch();
+        if handle.mask_epoch != current_epoch
+            || sealed_meta.mask_epoch != current_epoch
+            || self
+                .last_mask_bindings
+                .get(sensor_key)
+                .is_some_and(|expected| *expected != handle.mask_binding_digest)
+        {
+            ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
+            return ObserverAdmissionDisposition::StaleMaskEpoch;
+        }
+
+        let no_policy_digest = binding_digest(None);
+
+        // ADR-0017 default: LocalOnly operates strictly in-process with zero network backend,
+        // zero background threads, and zero pixel egress.
+        if wc.mode == ObserverOperatingMode::LocalOnly {
+            if handle.mask_binding_digest != no_policy_digest
+                && handle.privacy_receipt_digest.is_none()
+            {
+                ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                ctrl.set_disposition(ObserverAdmissionDisposition::MissingRedactionReceipt);
+                return ObserverAdmissionDisposition::MissingRedactionReceipt;
+            }
+            {
+                let mut guard = ctrl
+                    .local_observations
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if ctrl.barrier.load_epoch() != handle.mask_epoch {
+                    ctrl.dropped_stale_mask_shared
+                        .fetch_add(1, Ordering::AcqRel);
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
+                    return ObserverAdmissionDisposition::StaleMaskEpoch;
+                }
+                while guard.len() >= ctrl.local_ring_cap {
+                    let _ = guard.pop_front();
+                }
+                guard.push_back(LocalObserverObservation {
+                    sensor_id: handle.sensor_id.clone(),
+                    source_digest: handle.source_digest,
+                    pts_ns: handle.pts_ns,
+                    mask_epoch: handle.mask_epoch,
+                    stream_generation: handle.stream_generation,
+                    mask_binding_digest: handle.mask_binding_digest,
+                    privacy_receipt_digest: handle.privacy_receipt_digest,
+                });
+            }
+            ctrl.frames_submitted_local.fetch_add(1, Ordering::AcqRel);
+            ctrl.record_delivery_age(now_ns, now_ns);
+            ctrl.set_disposition(ObserverAdmissionDisposition::AdmittedLocalSession);
+            return ObserverAdmissionDisposition::AdmittedLocalSession;
+        }
+
+        if wc.mode == ObserverOperatingMode::InvestigationOnDemand && !investigation_active {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::HeldOrScheduleClosed);
+            return ObserverAdmissionDisposition::HeldOrScheduleClosed;
+        }
+
+        // Enforce provider chain grant, revocation, and ADR-0017 tier escalation boundaries.
+        let primary_tier = wc
+            .provider_chain
+            .first()
+            .and_then(|pid| cfg.provider(pid))
+            .map(|p| p.tier);
+        let mut saw_any_provider = false;
+        let mut saw_unrevoked_provider = false;
+        let mut admissible_provider: Option<&ObserverProviderEntry> = None;
+        for pid in &wc.provider_chain {
+            let Some(provider) = cfg.provider(pid) else {
+                continue;
+            };
+            saw_any_provider = true;
+            if provider.revoked {
+                continue;
+            }
+            saw_unrevoked_provider = true;
+            let disallowed_cloud = !wc.allow_tier_escalation_to_cloud
+                && provider.tier == ObserverExecutionTier::ExternalCloudApi
+                && !matches!(primary_tier, Some(ObserverExecutionTier::ExternalCloudApi));
+            if disallowed_cloud {
+                continue;
+            }
+            admissible_provider = Some(provider);
+            break;
+        }
+        let Some(provider) = admissible_provider else {
+            let disposition = if saw_any_provider && !saw_unrevoked_provider {
+                ObserverAdmissionDisposition::Revoked
+            } else {
+                ObserverAdmissionDisposition::NoGrant
+            };
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(disposition);
+            return disposition;
+        };
+
+        // Enforce redaction receipt and LiveCameraRedactionRegistry 3-tuple alignment BEFORE copy.
+        let (egress_extra_mask_digest, osd_ignore_digest) =
+            if let Some(reg) = &self.live_redaction_registry {
+                let Some(binding) = reg.get(sensor_key) else {
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::MissingRedactionReceipt);
+                    return ObserverAdmissionDisposition::MissingRedactionReceipt;
+                };
+                if binding.coverage == EgressCoverageGate::PrivacyRefusal {
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::HeldOrScheduleClosed);
+                    return ObserverAdmissionDisposition::HeldOrScheduleClosed;
+                }
+                if binding.mask_binding.digest() != handle.mask_binding_digest {
+                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
+                    return ObserverAdmissionDisposition::StaleMaskEpoch;
+                }
+                if binding.policy.require_mask_policy
+                    && (handle.mask_binding_digest == no_policy_digest
+                        || handle.privacy_receipt_digest.is_none())
+                {
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::MissingRedactionReceipt);
+                    return ObserverAdmissionDisposition::MissingRedactionReceipt;
+                }
+                (
+                    binding.policy.egress_extra_mask_digest(),
+                    binding.policy.osd_ignore_digest(),
+                )
+            } else {
+                if provider.tier != ObserverExecutionTier::LocalPureRustFmpk
+                    && (handle.mask_binding_digest == no_policy_digest
+                        || handle.privacy_receipt_digest.is_none())
+                {
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::MissingRedactionReceipt);
+                    return ObserverAdmissionDisposition::MissingRedactionReceipt;
+                }
+                (wc.canonical_extra_mask_digest(), wc.osd_ignore_digest)
+            };
+
+        // Enforce ADR-0017 priced egress allowance & monetary budget ladder BEFORE pixel copy.
+        let estimated_cost_micro_usd = match self
+            .configured_rate_cards
+            .as_ref()
+            .and_then(|cards| cards.get(&provider.provider_id))
+        {
+            Some(card) => estimate_frame_cost_micro_usd(card),
+            None => 0,
+        };
+        if provider.tier == ObserverExecutionTier::ExternalCloudApi {
+            let has_positive_cap = cfg.budget.session_cap_micro_usd > 0
+                || cfg.budget.daily_cap_micro_usd > 0
+                || cfg.budget.monthly_cap_micro_usd > 0
+                || cfg
+                    .budget
+                    .per_camera_daily_caps_micro_usd
+                    .get(sensor_key)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+            let live_cloud_unpriced = self.configured_rate_cards.is_some()
+                && estimated_cost_micro_usd == 0;
+            if !has_positive_cap || live_cloud_unpriced {
+                ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                ctrl.set_disposition(ObserverAdmissionDisposition::UnpricedOrBudgetExhausted);
+                return ObserverAdmissionDisposition::UnpricedOrBudgetExhausted;
+            }
+            if let Ok(snap) = self.shared.snapshot.lock() {
+                let cam_exhausted = snap.cameras.iter().find(|c| c.sensor_id == sensor_key).is_some_and(
+                    |c| c.daily_cap_micro_usd > 0 && c.daily_spend_micro_usd >= c.daily_cap_micro_usd,
+                );
+                let rung_blocks = snap.budget_rung >= ObserverBudgetRung::Rung4LocalOnly.as_u8()
+                    || (snap.budget_rung == ObserverBudgetRung::Rung3HighLossReserve.as_u8()
+                        && !wc.high_loss);
+                if cam_exhausted || rung_blocks {
+                    ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+                    ctrl.set_disposition(ObserverAdmissionDisposition::UnpricedOrBudgetExhausted);
+                    return ObserverAdmissionDisposition::UnpricedOrBudgetExhausted;
+                }
+            }
+        }
+
+        if self.cmd_tx.is_none() {
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::Disabled);
+            return ObserverAdmissionDisposition::Disabled;
+        }
+
+        // Fast-fail per-camera queue saturation BEFORE materializing or copying RGB bytes.
+        if ctrl.queued_frames.load(Ordering::Acquire) >= ctrl.max_queued_frames {
+            ctrl.dropped_queue.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::DroppedQueueFull);
+            return ObserverAdmissionDisposition::DroppedQueueFull;
+        }
+
+        let preserve_exact_resolution = handle.mask_binding_digest != no_policy_digest;
+        let Some((mut masked_rgb, source_dims)) = downscale_masked_rgb_bounded(
+            handle.masked_view.masked_rgb(),
+            handle.dimensions.0,
+            handle.dimensions.1,
+            wc.pre_roll_frame_budget_bytes,
+            ctrl.max_queued_bytes,
+            preserve_exact_resolution,
+        ) else {
+            ctrl.dropped_queue.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::DroppedQueueFull);
+            return ObserverAdmissionDisposition::DroppedQueueFull;
+        };
+
+        // Re-check mask_epoch after pixel copy so a concurrent reset can never enqueue stale pixels.
+        if ctrl.barrier.load_epoch() != handle.mask_epoch {
+            masked_rgb.zeroize();
+            ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+            ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
+            ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
+            return ObserverAdmissionDisposition::StaleMaskEpoch;
+        }
+
+        let input = ObserverFrameInput {
+            sensor_id: handle.sensor_id.clone(),
+            pts_ns: handle.pts_ns,
+            key: PreRollSlotKey {
+                mask_binding_digest: handle.mask_binding_digest,
+                egress_extra_mask_digest,
+                osd_ignore_digest,
+                source_dims,
+                stream_generation: handle.stream_generation,
+                source_frame_digest: handle.source_digest,
+            },
+            mask_epoch: handle.mask_epoch,
+            masked_downscaled_rgb: masked_rgb,
+            motion_or_detection_wake: handle.motion_or_detection_wake,
+            investigation_active,
+            opt_out_requested: !provider.allow_provider_logging,
+            estimated_cost_micro_usd,
+        };
+        if self.submit_frame_nonblocking_at(input, now_ns) {
+            if let Some(ctrl_after) = self.shared.cameras.get(sensor_key) {
+                ctrl_after
+                    .frames_submitted_remote
+                    .fetch_add(1, Ordering::AcqRel);
+                ctrl_after.set_disposition(ObserverAdmissionDisposition::AdmittedRemoteQueue);
+            }
+            ObserverAdmissionDisposition::AdmittedRemoteQueue
+        } else {
+            if let Some(ctrl_after) = self.shared.cameras.get(sensor_key) {
+                ctrl_after.set_disposition(ObserverAdmissionDisposition::DroppedQueueFull);
+            }
+            ObserverAdmissionDisposition::DroppedQueueFull
+        }
+    }
+
+    /// Enqueues a pixel-free advisory adjudication request without blocking after verifying
+    /// witnessed-case binding (`RC-26`) and clamping both `deadline_ms` (`1..=15_000`) and
+    /// `reasoning_budget_ms` (`0..=15_000`) immediately.
     pub fn submit_adjudication_nonblocking(&mut self, mut req: ObserverAdjudicationRequest) -> bool {
+        if !req.has_valid_case_witness() {
+            return false;
+        }
         let Some(tx) = &self.cmd_tx else {
             return false;
         };
         req.deadline_ms = req.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
         req.reasoning_budget_ms = req.reasoning_budget_ms.min(MAX_DAEMON_REASONING_BUDGET_MS);
-        tx.try_send(ObserverCommand::Adjudication(req)).is_ok()
+        let memory_epoch = self.current_memory_epoch(&req.sensor_id).unwrap_or(0);
+        tx.try_send(ObserverCommand::Adjudication(req, memory_epoch))
+            .is_ok()
     }
 
     /// Drains up to [`MAX_OBSERVER_EVENTS_PER_TICK`] queued worker events without blocking,
-    /// draining high-priority lifecycle events (`CameraReset`, `BudgetExceeded`,
-    /// `ProviderSwitched`, and `AdjudicationCompleted`) ahead of normal beat traffic.
+    /// consuming high-priority lifecycle events (`CameraReset`, `BudgetExceeded`,
+    /// `ProviderSwitched`, `AdjudicationCompleted`) ahead of normal beats while reserving at least
+    /// [`MIN_BEAT_EVENTS_RESERVED_PER_TICK`] slots for ordinary beats so neither class can starve
+    /// the other under saturation (`RC-26`).
     pub fn drain_events_nonblocking(&mut self) -> Vec<ObserverSupervisorEvent> {
-        let mut out = Vec::new();
+        let mut priority_out = Vec::with_capacity(MAX_OBSERVER_EVENTS_PER_TICK);
+        let mut beat_out = Vec::with_capacity(MAX_OBSERVER_EVENTS_PER_TICK);
         if let Ok(mut priority) = self.shared.priority_events.lock() {
-            while out.len() < MAX_OBSERVER_EVENTS_PER_TICK {
+            while priority_out.len() < MAX_PRIORITY_EVENTS_RESERVED_PER_TICK {
                 match priority.pop_front() {
-                    Some(event) => out.push(event),
+                    Some(event) => priority_out.push(event),
                     None => break,
                 }
             }
         }
-        let Some(rx) = &self.event_rx else {
-            return out;
-        };
-        while out.len() < MAX_OBSERVER_EVENTS_PER_TICK {
-            match rx.try_recv() {
-                Ok(event) => out.push(event),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+        if let Some(rx) = &self.event_rx {
+            while beat_out.len() < MIN_BEAT_EVENTS_RESERVED_PER_TICK {
+                match rx.try_recv() {
+                    Ok(event) => beat_out.push(event),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                }
             }
         }
-        out
+        // Top up any spare slots with remaining priority lifecycle events first, then beats.
+        if let Ok(mut priority) = self.shared.priority_events.lock() {
+            while priority_out.len() + beat_out.len() < MAX_OBSERVER_EVENTS_PER_TICK {
+                match priority.pop_front() {
+                    Some(event) => priority_out.push(event),
+                    None => break,
+                }
+            }
+        }
+        if let Some(rx) = &self.event_rx {
+            while priority_out.len() + beat_out.len() < MAX_OBSERVER_EVENTS_PER_TICK {
+                match rx.try_recv() {
+                    Ok(event) => beat_out.push(event),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        priority_out.extend(beat_out);
+        priority_out
     }
 
     /// Returns the cumulative count of outbound supervisor events dropped due to bounded queue saturation.
     #[must_use]
     pub fn dropped_event_count(&self) -> u64 {
         self.shared.dropped_events.load(Ordering::Acquire)
+    }
+
+    /// Returns `(dropped_priority_events, dropped_beat_events)` for durable gap accounting (`RC-26`).
+    #[must_use]
+    pub fn dropped_event_breakdown(&self) -> (u64, u64) {
+        (
+            self.shared.dropped_priority_events.load(Ordering::Acquire),
+            self.shared.dropped_beat_events.load(Ordering::Acquire),
+        )
+    }
+
+    /// Returns the currently active provider ID for `sensor_id` from the latest status snapshot.
+    #[must_use]
+    pub fn active_provider_id(&self, sensor_id: &str) -> Option<String> {
+        let snap = self.status_snapshot(0, false, None);
+        snap.cameras
+            .into_iter()
+            .find(|c| c.sensor_id == sensor_id)
+            .map(|c| c.active_provider_id)
+            .filter(|pid| !pid.is_empty())
+    }
+
+    /// Returns the current monetary conservation rung (`0..=4`).
+    #[must_use]
+    pub fn current_budget_rung(&self) -> u8 {
+        self.status_snapshot(0, false, None).budget_rung
+    }
+
+    /// Advance the worker clock before checking delayed publications.
+    pub(crate) fn observe_time(&self, now_ns: i128) -> i128 {
+        self.shared.observe_time(now_ns)
+    }
+
+    /// Called on startup, reload or a due supervisor deadline. A blocked
+    /// worker cannot run its own housekeeping until we wake its socket.
+    pub(crate) fn reconcile_lease_deadlines(&self, now_ns: i128) -> Option<i128> {
+        let now_ns = self.shared.observe_time(now_ns);
+        let mut next = None;
+        for watch in &self.current_config.as_ref()?.watch_contracts {
+            let Some(deadline) = watch.rights_lease_expires_at_ns.map(i128::from) else {
+                continue;
+            };
+            if deadline > now_ns {
+                next = Some(next.map_or(deadline, |previous: i128| previous.min(deadline)));
+            } else if !watch.revoked
+                && let Some(ctrl) = self.shared.cameras.get(&watch.sensor_id)
+                && (ctrl.session_open.load(Ordering::Acquire)
+                    || ctrl.queued_frames.load(Ordering::Acquire) > 0
+                    || ctrl.clear_local_observations())
+            {
+                ctrl.expire_once(now_ns);
+            }
+        }
+        next
+    }
+
+    /// A missing watch grants no access, including when delayed work arrives
+    /// after configuration removal. Clock regression cannot renew a lease.
+    #[must_use]
+    pub fn watch_contract_invalidator(
+        &self,
+        sensor_id: &str,
+        now_ns: i128,
+    ) -> Option<ObserverOutcomeInvalidator> {
+        let Some(wc) = self.current_config.as_ref().and_then(|cfg| {
+            cfg.watch_contracts
+                .iter()
+                .find(|c| c.sensor_id == sensor_id)
+        }) else {
+            return Some(ObserverOutcomeInvalidator::PrivacyRevoked);
+        };
+        if wc.revoked {
+            return Some(ObserverOutcomeInvalidator::PrivacyRevoked);
+        }
+        if rights_lease_expired(wc, now_ns.max(self.shared.current_clock_ns())) {
+            return Some(ObserverOutcomeInvalidator::LeaseExpired);
+        }
+        None
+    }
+
+    /// Returns the last resolved canonical `MaskBinding::digest()` for `sensor_id`, if any.
+    #[must_use]
+    pub fn current_mask_binding_digest(&self, sensor_id: &str) -> Option<ContentDigest> {
+        if self
+            .shared
+            .cameras
+            .get(sensor_id)
+            .is_some_and(|c| c.privacy_refused.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        self.last_mask_bindings.get(sensor_id).copied()
+    }
+
+    /// Returns the authoritative current `memory_epoch` for `sensor_id`.
+    #[must_use]
+    pub fn current_memory_epoch(&self, sensor_id: &str) -> Option<u64> {
+        self.shared
+            .cameras
+            .get(sensor_id)
+            .map(|c| c.shared_memory_epoch.load(Ordering::Acquire))
+    }
+
+    /// Providers cannot reserve a later epoch by reporting it in an output.
+    /// Local-only replay has no provider worker and can carry explicit reset
+    /// events ahead of the local counter. The ledger still enforces closure.
+    pub(crate) fn accepts_beat_epoch(&self, sensor_id: &str, epoch: u64) -> bool {
+        let Some(current) = self.current_memory_epoch(sensor_id) else {
+            // The watch check records the more specific revocation reason.
+            return true;
+        };
+        epoch == current
+            || (epoch > current
+                && self.current_config.as_ref().is_some_and(|cfg| {
+                    cfg.watch_contracts.iter().any(|watch| {
+                        watch.sensor_id == sensor_id
+                            && watch.mode == ObserverOperatingMode::LocalOnly
+                    })
+                }))
     }
 
     /// Returns a cloneable [`ObserverResetHandle`] bound to this manager's shared barrier state.
@@ -5895,6 +7088,12 @@ impl ObserverSessionManager {
                 && let Ok(mut guard) = ctrl.pending_mask_digest.lock()
             {
                 *guard = Some((digest, now_ns));
+                if ctrl.privacy_refused.load(Ordering::Acquire) {
+                    // Even when the policy is unchanged, never accept a handle
+                    // sealed during the refusal interval after recovery.
+                    ctrl.barrier.bump_epoch();
+                    ctrl.privacy_refused.store(false, Ordering::Release);
+                }
             }
             let prev = self.last_mask_bindings.insert(key.clone(), digest);
             if prev.is_some_and(|old| old != digest) {
@@ -5908,15 +7107,18 @@ impl ObserverSessionManager {
 
     /// Triggers [`ObserverResetReason::PrivacyRefusalActive`] for every refused sensor in `sensor_ids`.
     pub fn on_privacy_refusal(&mut self, sensor_ids: &[SensorId], now_ns: i128) {
+        self.shared.advance_clock_floor(now_ns);
         for sensor_id in sensor_ids {
+            let Some(ctrl) = self.shared.cameras.get(sensor_id.as_str()) else {
+                continue;
+            };
+            if ctrl.privacy_refused.swap(true, Ordering::AcqRel) {
+                continue;
+            }
             if let Some(reg) = &self.live_redaction_registry {
                 reg.mark_privacy_refusal(sensor_id.as_str());
             }
-            let _ = self.trigger_camera_reset(
-                sensor_id.as_str(),
-                ObserverResetReason::PrivacyRefusalActive,
-                now_ns,
-            );
+            ctrl.trigger_reset(ObserverResetReason::PrivacyRefusalActive, now_ns);
         }
     }
 
@@ -5925,7 +7127,7 @@ impl ObserverSessionManager {
     /// never process a reload reset while retaining the superseded wider config, and recording
     /// pre-bumped memory epochs so resets are not double-applied or double-counted.
     pub fn on_manifest_reloaded(&mut self, candidate: Option<&ObserverSiteConfig>, now_ns: i128) {
-        self.shared.advance_clock_floor(now_ns);
+        let now_ns = self.shared.observe_time(now_ns);
         let mut resets = Vec::new();
         match (self.current_config.as_ref(), candidate) {
             (Some(_), None) => {
@@ -6000,6 +7202,11 @@ impl ObserverSessionManager {
                                     prev_wc.sensor_id.clone(),
                                     ObserverResetReason::PolicyRevokedOrDeleted,
                                 ));
+                            } else if !next_wc.revoked && rights_lease_expired(next_wc, now_ns) {
+                                resets.push((
+                                    prev_wc.sensor_id.clone(),
+                                    ObserverResetReason::FootageRightsExpired,
+                                ));
                             } else if mask_changed || logging_tightened || cloud_escalation_revoked
                             {
                                 resets.push((
@@ -6036,7 +7243,14 @@ impl ObserverSessionManager {
             });
             for (sensor_id, reason) in resets {
                 if let Some(ctrl) = self.shared.cameras.get(&sensor_id) {
-                    let (new_mem, _new_mask) = ctrl.trigger_reset(reason, now_ns);
+                    let (new_mem, _) = if reason == ObserverResetReason::FootageRightsExpired {
+                        let Some(epochs) = ctrl.expire_once(now_ns) else {
+                            continue;
+                        };
+                        epochs
+                    } else {
+                        ctrl.trigger_reset(reason, now_ns)
+                    };
                     let entry = pre_bumped_sensors.entry(sensor_id).or_insert(0);
                     *entry = (*entry).max(new_mem);
                 }
@@ -6056,19 +7270,62 @@ impl ObserverSessionManager {
         let _ = self.trigger_camera_reset(sensor_id, ObserverResetReason::PtzMoved, now_ns);
     }
 
-    /// Updates stream generation metadata and triggers
+    /// Restore the recorder's generation and provider session epochs before
+    /// starting the worker. Standalone managers start at generation one.
+    pub(crate) fn bind_recorder(
+        mut self,
+        region_id: RegionId,
+        generation: u64,
+        ledger: &ObserverOutcomeLedger,
+    ) -> Result<Self, DaemonError> {
+        for ctrl in self.shared.cameras.values() {
+            ctrl.stream_generation.store(generation, Ordering::Release);
+        }
+        if let Some(core) = self.sync_core.as_mut() {
+            // Terminal epochs survive restart. Starting a new provider at one
+            // would leave its first genuine beats closed by an earlier reset.
+            // LocalOnly has no provider sessions. Rejected candidates cannot
+            // reserve future epochs, even with an arbitrarily large counter.
+            for record in &ledger.records {
+                let Some(camera) = core.cameras.get_mut(record.sensor_id.as_str()) else {
+                    continue;
+                };
+                if camera.contract.mode == ObserverOperatingMode::LocalOnly
+                    || !(record.terminal_disposition || record.kind.carries_redactable_detail())
+                {
+                    continue;
+                }
+                let next = record.memory_epoch.checked_add(1).ok_or_else(|| {
+                    DaemonError::InvalidConfig {
+                        detail: "observer memory epoch space exhausted".to_owned(),
+                    }
+                })?;
+                camera.memory_epoch = camera.memory_epoch.max(next);
+            }
+            for camera in core.cameras.values() {
+                camera
+                    .shared_memory_epoch
+                    .store(camera.memory_epoch, Ordering::Release);
+            }
+            core.publish_status();
+        }
+        self.attach_region(region_id)
+    }
+
+    /// Advances stream generation without allowing a delayed callback to rewind it and triggers
     /// [`ObserverResetReason::StreamResolutionOrGenerationChanged`].
     pub fn on_stream_reconnected(&mut self, sensor_id: &str, new_generation: u64, now_ns: i128) {
+        self.shared.advance_clock_floor(now_ns);
         if let Some(ctrl) = self.shared.cameras.get(sensor_id)
-            && let Ok(mut guard) = ctrl.pending_stream_gen.lock()
+            && new_generation > ctrl.stream_generation.load(Ordering::Acquire)
         {
-            *guard = Some(new_generation);
+            ctrl.trigger_reset(
+                ObserverResetReason::StreamResolutionOrGenerationChanged,
+                now_ns,
+            );
+            ctrl.stream_generation
+                .store(new_generation, Ordering::Release);
         }
-        let _ = self.trigger_camera_reset(
-            sensor_id,
-            ObserverResetReason::StreamResolutionOrGenerationChanged,
-            now_ns,
-        );
     }
 
     /// Triggers [`ObserverResetReason::CoverageGap`] when a coverage gap or optical hold engages.
@@ -6162,6 +7419,9 @@ impl ObserverSessionManager {
         for cam in &mut snap.cameras {
             if let Some(ctrl) = self.shared.cameras.get(&cam.sensor_id) {
                 cam.frames_dropped_queue = ctrl.dropped_queue.load(Ordering::Acquire);
+                cam.frames_dropped_stale_mask = cam
+                    .frames_dropped_stale_mask
+                    .max(ctrl.dropped_stale_mask_shared.load(Ordering::Acquire));
                 cam.mask_epoch = ctrl.barrier.load_epoch();
                 cam.memory_epoch = cam
                     .memory_epoch
@@ -6193,6 +7453,13 @@ impl ObserverSessionManager {
             .unwrap_or(BudgetVector::ZERO)
     }
 
+    /// Requests cooperative cancellation, aborts all active sockets immediately, drains and
+    /// finalizes the Asupersync worker group within [`MAX_DAEMON_WS_DRAIN_MS`], clears retained
+    /// local observations, and refuses all subsequent frame admissions.
+    pub fn request_cancel_and_drain(&mut self) {
+        self.shutdown_inner();
+    }
+
     /// Requests cancellation, aborts all active sockets immediately, drains and joins the
     /// Asupersync worker group within [`MAX_DAEMON_WS_DRAIN_MS`], and zeroizes retained secrets
     /// and pre-roll buffers.
@@ -6204,6 +7471,9 @@ impl ObserverSessionManager {
         self.shared
             .worker_cancel_requested
             .store(true, Ordering::Release);
+        for ctrl in self.shared.cameras.values() {
+            ctrl.clear_local_observations();
+        }
         self.shared.clear_and_zeroize_pending_leases();
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.try_send(ObserverCommand::Shutdown);
@@ -6355,6 +7625,96 @@ fn rights_lease_expired(contract: &ObserverWatchContractEntry, now_ns: i128) -> 
     contract
         .rights_lease_expires_at_ns
         .is_some_and(|expiry| now_ns >= i128::from(expiry))
+}
+
+#[must_use]
+fn estimate_frame_cost_micro_usd(card: &RateCard) -> u64 {
+    match *card {
+        RateCard::FreeLocal => 0,
+        RateCard::PerFrame {
+            micro_usd_per_frame,
+            ..
+        } => micro_usd_per_frame,
+        RateCard::PerStreamHour {
+            micro_usd_per_hour,
+            reference_fps_milli,
+            ..
+        } => {
+            if micro_usd_per_hour == 0 {
+                return 0;
+            }
+            let denom = 3_600_u128.saturating_mul(u128::from(reference_fps_milli.max(1)));
+            let num = u128::from(micro_usd_per_hour).saturating_mul(1_000);
+            u64::try_from(num.div_ceil(denom).max(1)).unwrap_or(u64::MAX)
+        }
+        RateCard::PerToken {
+            input_micro_usd_per_1m,
+            output_micro_usd_per_1m,
+        } => {
+            if input_micro_usd_per_1m == 0 && output_micro_usd_per_1m == 0 {
+                return 0;
+            }
+            // Conservative integer ceiling assuming 1,000 image+prompt input tokens and 200 output tokens.
+            let num = u128::from(input_micro_usd_per_1m)
+                .saturating_mul(1_000)
+                .saturating_add(u128::from(output_micro_usd_per_1m).saturating_mul(200));
+            u64::try_from(num.div_ceil(1_000_000).max(1)).unwrap_or(u64::MAX)
+        }
+    }
+}
+
+type DownscaledMaskedRgb = (Zeroizing<Vec<u8>>, (u32, u32));
+
+#[must_use]
+fn downscale_masked_rgb_bounded(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    frame_budget_bytes: usize,
+    max_queued_bytes: u64,
+    preserve_exact_resolution: bool,
+) -> Option<DownscaledMaskedRgb> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
+    if rgb.len() != expected {
+        return None;
+    }
+    let effective_budget = frame_budget_bytes.max(1);
+    if rgb.len() <= effective_budget {
+        return Some((Zeroizing::new(rgb.to_vec()), (width, height)));
+    }
+    if preserve_exact_resolution {
+        if (rgb.len() as u64) <= max_queued_bytes {
+            return Some((Zeroizing::new(rgb.to_vec()), (width, height)));
+        }
+        return None;
+    }
+    let mut stride: u32 = 2;
+    loop {
+        let dw = width.div_ceil(stride).max(1);
+        let dh = height.div_ceil(stride).max(1);
+        let out_bytes = (dw as usize).checked_mul(dh as usize)?.checked_mul(3)?;
+        if out_bytes <= effective_budget || (dw == 1 && dh == 1) {
+            if (out_bytes as u64) > max_queued_bytes {
+                return None;
+            }
+            let mut out = Zeroizing::new(Vec::with_capacity(out_bytes));
+            let w_usize = width as usize;
+            for dy in 0..dh {
+                let sy = (dy.saturating_mul(stride)).min(height - 1) as usize;
+                let row = sy * w_usize;
+                for dx in 0..dw {
+                    let sx = (dx.saturating_mul(stride)).min(width - 1) as usize;
+                    let idx = (row + sx) * 3;
+                    out.extend_from_slice(&rgb[idx..idx + 3]);
+                }
+            }
+            return Some((out, (dw, dh)));
+        }
+        stride = stride.saturating_add(1);
+    }
 }
 
 #[must_use]
@@ -6636,6 +7996,75 @@ fn write_atomic_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), Dae
     ))
 }
 
+/// Loads and verifies `<state_dir>/observer_outcomes.bin` via its versioned framed reader (`RC-26`).
+pub fn load_observer_outcome_ledger(
+    state_dir: &Path,
+) -> Result<Option<(u16, ObserverOutcomeLedger)>, DaemonError> {
+    let path = state_dir.join(OBSERVER_OUTCOMES_FILENAME);
+    let Some(raw) = read_regular_bounded_file(&path, "read_observer_outcomes")? else {
+        return Ok(None);
+    };
+    let decoded = ObserverOutcomeLedger::decode_framed(&raw).map_err(|err| {
+        DaemonError::InvalidConfig {
+            detail: format!("observer_outcomes.bin failed verification: {err}"),
+        }
+    })?;
+    Ok(Some(decoded))
+}
+
+/// Persists `ledger` atomically (mode `0600`, fsync + rename + dir fsync) to
+/// `<state_dir>/observer_outcomes.bin` in current v2 framed format (`RC-26`).
+pub fn save_observer_outcome_ledger_atomic(
+    state_dir: &Path,
+    ledger: &ObserverOutcomeLedger,
+) -> Result<(), DaemonError> {
+    let bytes = ledger
+        .encode_v2_framed()
+        .map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("observer_outcomes encode failed: {err}"),
+        })?;
+    write_atomic_file(state_dir, OBSERVER_OUTCOMES_FILENAME, &bytes)
+}
+
+/// Loads and verifies `<state_dir>/observer_outcomes.staging.bin` when present (`RC-26`).
+pub fn load_observer_outcome_stage(
+    state_dir: &Path,
+) -> Result<Option<ObserverOutcomeStageRecord>, DaemonError> {
+    let path = state_dir.join(OBSERVER_OUTCOMES_STAGING_FILENAME);
+    let Some(raw) = read_regular_bounded_file(&path, "read_observer_outcomes_staging")? else {
+        return Ok(None);
+    };
+    let decoded = ObserverOutcomeStageRecord::decode_framed(&raw).map_err(|err| {
+        DaemonError::InvalidConfig {
+            detail: format!("observer_outcomes.staging.bin failed verification: {err}"),
+        }
+    })?;
+    Ok(Some(decoded))
+}
+
+/// Persists a pre-publication staging receipt atomically to `<state_dir>/observer_outcomes.staging.bin`.
+pub fn save_observer_outcome_stage_atomic(
+    state_dir: &Path,
+    stage: &ObserverOutcomeStageRecord,
+) -> Result<(), DaemonError> {
+    let bytes = stage
+        .encode_framed()
+        .map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("observer_outcomes stage encode failed: {err}"),
+        })?;
+    write_atomic_file(state_dir, OBSERVER_OUTCOMES_STAGING_FILENAME, &bytes)
+}
+
+/// Removes `<state_dir>/observer_outcomes.staging.bin` after publication or recovery reconciliation.
+pub fn clear_observer_outcome_stage(state_dir: &Path) -> Result<(), DaemonError> {
+    let path = state_dir.join(OBSERVER_OUTCOMES_STAGING_FILENAME);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(DaemonError::io("clear_observer_outcomes_staging", err)),
+    }
+}
+
 fn read_persisted_budget_file(path: &Path) -> Result<Option<PersistedObserverBudget>, DaemonError> {
     let Some(raw) = read_regular_bounded_file(path, "read_observer_budget")? else {
         return Ok(None);
@@ -6762,12 +8191,23 @@ mod tests {
 
     impl TempDirGuard {
         fn new(label: &str) -> Result<Self, io::Error> {
+            Self::new_in(&std::env::temp_dir(), label)
+        }
+
+        fn new_in(parent: &Path, label: &str) -> io::Result<Self> {
             let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = parent.join(format!(
                 "fss-observer-test-{label}-{}-{seq}",
                 std::process::id()
             ));
-            fs::create_dir_all(&path)?;
+            // Only take cleanup ownership of a directory this test actually created.
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&path)?;
             Ok(Self(path))
         }
 
@@ -6962,6 +8402,54 @@ mod tests {
 
     #[test]
     fn non_stalling_stalled_loopback_socket_does_not_block_tick_submission() -> TestResult {
+        exercise_stalled_loopback(|_, _| Ok(()))
+    }
+
+    #[test]
+    fn stalled_loopback_releases_on_reload_and_on_quiet_expiry() -> TestResult {
+        for immediately_due in [false, true] {
+            exercise_stalled_loopback(|mgr, mut cfg| {
+                let sensor = "sensor:front";
+                let now = mgr.shared.current_clock_ns();
+                let deadline = if immediately_due {
+                    now
+                } else {
+                    now + 60 * NS_PER_SEC
+                };
+                cfg.watch_contracts[0].rights_lease_expires_at_ns = Some(u64::try_from(deadline)?);
+                mgr.on_manifest_reloaded(Some(&cfg), now);
+                if !immediately_due {
+                    assert_eq!(mgr.reconcile_lease_deadlines(deadline - 1), Some(deadline));
+                    assert_eq!(mgr.current_memory_epoch(sensor), Some(1));
+                    assert_eq!(mgr.reconcile_lease_deadlines(deadline), None);
+                }
+                assert_eq!(mgr.current_memory_epoch(sensor), Some(2));
+                let wait = Instant::now() + Duration::from_millis(MAX_DAEMON_WS_DRAIN_MS);
+                loop {
+                    let snap = mgr.status_snapshot(2, false, None);
+                    if snap.cameras[0].reset_count > 0 {
+                        assert_eq!(snap.cameras[0].reset_count, 1);
+                        assert_eq!(
+                            snap.cameras[0].last_reset_reason.as_deref(),
+                            Some("footage_rights_expired")
+                        );
+                        assert!(!snap.cameras[0].connected);
+                        assert_eq!(snap.cameras[0].frames_sent, 0);
+                        break;
+                    }
+                    assert!(Instant::now() < wait, "blocked read survived expiry");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!(mgr.current_memory_epoch(sensor), Some(2));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn exercise_stalled_loopback(
+        while_blocked: impl FnOnce(&mut ObserverSessionManager, ObserverSiteConfig) -> TestResult,
+    ) -> TestResult {
         struct StallFactory {
             addr: SocketAddr,
             in_push: Arc<AtomicBool>,
@@ -7032,13 +8520,18 @@ mod tests {
 
         std::thread::scope(|scope| -> TestResult {
             let stop_ref = Arc::clone(&stop_server);
+            listener.set_nonblocking(true)?;
             let server = scope.spawn(move || {
-                if let Ok((conn, _)) = listener.accept() {
-                    let _ = conn.set_read_timeout(Some(Duration::from_millis(20)));
-                    let mut sink = [0_u8; 64];
-                    while !stop_ref.load(Ordering::Acquire) {
-                        let _ = (&conn).read(&mut sink);
+                let end = Instant::now() + Duration::from_secs(8);
+                while !stop_ref.load(Ordering::Acquire) && Instant::now() < end {
+                    if let Ok((_conn, _)) = listener.accept() {
+                        // Intentionally withhold the response until the client has drained.
+                        while !stop_ref.load(Ordering::Acquire) && Instant::now() < end {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        break;
                     }
+                    std::thread::sleep(Duration::from_millis(2));
                 }
             });
 
@@ -7061,7 +8554,7 @@ mod tests {
             let mut mgr = ObserverSessionManager::start_with_region(
                 RegionId::new("region:obs-stall-test")?,
                 dir.path().to_path_buf(),
-                Some(cfg),
+                Some(cfg.clone()),
                 BASE_UNIX_NS,
                 Box::new(StallFactory {
                     addr,
@@ -7104,6 +8597,7 @@ mod tests {
             assert!(submit_ms < 250, "non-blocking frame submission took {submit_ms} ms");
             let snap = mgr.status_snapshot(1, false, None);
             assert!(snap.cameras[0].frames_dropped_queue > 0);
+            while_blocked(&mut mgr, cfg)?;
 
             let shutdown_started = Instant::now();
             mgr.shutdown();
@@ -7731,6 +9225,263 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_requires_a_new_motion_wake_before_egress() -> TestResult {
+        let dir = TempDirGuard::new("motion-reconnect")?;
+        let mut mgr = active_motion_manager(&dir)?;
+        let now = BASE_UNIX_NS + 2 * NS_PER_SEC;
+        mgr.on_stream_reconnected("sensor:b", 2, now);
+        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, now, false)?));
+        mgr.try_step_nonblocking(now);
+        let quiet = mgr.status_snapshot(2, false, None);
+        assert_eq!(quiet.total_frames_sent, 1, "old wake sent a quiet frame");
+        assert_eq!(quiet.cameras[0].pre_roll_len, 1);
+        assert!(!quiet.cameras[0].connected);
+
+        // A repeated or older notification cannot withdraw the new pre-roll.
+        mgr.on_stream_reconnected("sensor:b", 2, now);
+        mgr.on_stream_reconnected("sensor:b", 1, now);
+        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, now + 1, true)?));
+        mgr.try_step_nonblocking(now + 1);
+        mgr.try_step_nonblocking(now + 1 + NS_PER_SEC);
+        let resumed = mgr.status_snapshot(3, false, None);
+        assert_eq!(resumed.total_frames_sent, 3);
+        assert_eq!(resumed.cameras[0].reset_count, 1);
+        let audit = &mgr
+            .sync_core
+            .as_ref()
+            .ok_or("missing worker")?
+            .audit_records;
+        assert_eq!(audit.len(), 3);
+        assert_ne!(audit[0].session_id, audit[1].session_id);
+        assert_eq!(audit[1].session_id, audit[2].session_id);
+        assert_eq!(audit[2].memory_epoch, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_allows_restarted_pts_without_resetting_egress_pacing() -> TestResult {
+        let dir = TempDirGuard::new("motion-new-clock")?;
+        let mut mgr = active_motion_manager(&dir)?;
+        let now = BASE_UNIX_NS + 1;
+        mgr.on_stream_reconnected("sensor:b", 2, now);
+        let restarted = BASE_UNIX_NS - NS_PER_SEC;
+        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, restarted, true)?));
+        mgr.try_step_nonblocking(now);
+        assert_eq!(mgr.status_snapshot(2, false, None).total_frames_sent, 1);
+        mgr.try_step_nonblocking(now + NS_PER_SEC);
+        assert_eq!(mgr.status_snapshot(2, false, None).total_frames_sent, 2);
+
+        // Within the new epoch the same PTS must still be deduplicated.
+        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, restarted, true)?));
+        mgr.try_step_nonblocking(now + 2 * NS_PER_SEC);
+        assert_eq!(mgr.status_snapshot(2, false, None).total_frames_sent, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_accounts_for_frames_already_waiting_on_pacing() -> TestResult {
+        let dir = TempDirGuard::new("motion-pending")?;
+        let mut mgr = active_motion_manager(&dir)?;
+        let now = BASE_UNIX_NS + 1;
+        assert!(mgr.submit_frame_nonblocking(motion_frame(1, 1, now, false)?));
+        mgr.try_step_nonblocking(now);
+        let core = mgr.sync_core.as_ref().ok_or("missing worker")?;
+        assert_eq!(core.cameras["sensor:b"].pending_flush.len(), 1);
+        mgr.on_stream_reconnected("sensor:b", 2, now);
+        mgr.on_stream_reconnected("sensor:b", 3, now);
+        mgr.try_step_nonblocking(now + NS_PER_SEC);
+        let status = mgr.status_snapshot(1, false, None);
+        let metrics = mgr
+            .camera_routing_metrics("sensor:b")
+            .ok_or("missing counters")?;
+        assert_eq!(metrics.frames_dropped_stale_mask, 1);
+        assert_eq!(metrics.frames_dropped_queue, 0);
+        assert_eq!(status.cameras[0].frames_dropped_stale_mask, 1);
+        assert_eq!(status.total_frames_sent, 1);
+        assert_eq!(status.cameras[0].memory_epoch, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_between_priority_drain_and_frame_cannot_use_old_session() -> TestResult {
+        let dir = TempDirGuard::new("motion-mid-turn")?;
+        let mut mgr = active_motion_manager(&dir)?;
+        let now = BASE_UNIX_NS + 2 * NS_PER_SEC;
+        mgr.on_stream_reconnected("sensor:b", 2, now);
+        // The worker has already drained priority changes for this turn.
+        // Admission now sees the new generation while the session still owns the old one.
+        let core = mgr.sync_core.as_mut().ok_or("missing worker")?;
+        core.handle_frame_input(motion_frame(2, 2, now, true)?, now, now);
+        core.flush_camera_pending("sensor:b", now);
+        assert_eq!(
+            core.audit_records.len(),
+            1,
+            "sent through a retired session"
+        );
+        assert_eq!(
+            mgr.camera_routing_metrics("sensor:b")
+                .ok_or("missing counters")?
+                .frames_dropped_stale_mask,
+            1
+        );
+        mgr.try_step_nonblocking(now);
+        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, now + 1, true)?));
+        mgr.try_step_nonblocking(now + NS_PER_SEC);
+        let audit = &mgr
+            .sync_core
+            .as_ref()
+            .ok_or("missing worker")?
+            .audit_records;
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[1].memory_epoch, 2);
+        Ok(())
+    }
+
+    fn motion_frame(
+        generation: u64,
+        epoch: u64,
+        pts: i128,
+        wake: bool,
+    ) -> Result<ObserverFrameInput, DaemonError> {
+        let mut key = sample_key(
+            binding_digest(None),
+            ContentDigest::sha256(b"extra"),
+            ObserverWatchContractEntry::empty_osd_ignore_digest(),
+            1,
+        );
+        key.stream_generation = generation;
+        key.source_frame_digest = ContentDigest::sha256(&pts.to_be_bytes());
+        sample_frame("sensor:b", pts, epoch, key, wake, 0)
+    }
+
+    fn active_motion_manager(
+        dir: &TempDirGuard,
+    ) -> Result<ObserverSessionManager, Box<dyn std::error::Error>> {
+        let cfg = ObserverSiteConfig {
+            providers: vec![sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            )],
+            budget: ObserverBudgetConfig::default(),
+            watch_contracts: vec![sample_contract(
+                "wc:b",
+                "sensor:b",
+                ObserverOperatingMode::MotionTriggeredBurst,
+                &["lan"],
+                false,
+            )],
+        };
+        let mut mgr = ObserverSessionManager::new_sync(
+            dir.path().to_path_buf(),
+            Some(cfg),
+            BASE_UNIX_NS,
+            Box::new(MockScriptedFactory {
+                opens: Arc::new(AtomicUsize::new(0)),
+                pushes: Arc::new(AtomicUsize::new(0)),
+                closes: Arc::new(Mutex::new(Vec::new())),
+                next_push_err: Arc::new(Mutex::new(None)),
+                seen_lease_nonempty: Arc::new(AtomicBool::new(false)),
+            }),
+            stub_encoder(Arc::new(AtomicUsize::new(0)), 32),
+            None,
+        )?;
+        assert!(mgr.submit_frame_nonblocking(motion_frame(1, 1, BASE_UNIX_NS, true)?));
+        mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(mgr.status_snapshot(1, false, None).total_frames_sent, 1);
+        Ok(mgr)
+    }
+
+    #[test]
+    fn continuity_worker_cannot_rebind_pre_roll_to_a_stale_generation() -> TestResult {
+        let dir = TempDirGuard::new("stream-generation")?;
+        let sensor = "sensor:b";
+        let cfg = ObserverSiteConfig {
+            providers: vec![sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            )],
+            budget: ObserverBudgetConfig::default(),
+            watch_contracts: vec![sample_contract(
+                "wc:b",
+                sensor,
+                ObserverOperatingMode::MotionTriggeredBurst,
+                &["lan"],
+                false,
+            )],
+        };
+        let mut mgr = ObserverSessionManager::start_default(
+            None,
+            dir.path().to_path_buf(),
+            Some(cfg),
+            BASE_UNIX_NS,
+        )?;
+        let frame = |generation, epoch| {
+            let mut key = sample_key(
+                binding_digest(None),
+                ContentDigest::sha256(b"extra"),
+                ObserverWatchContractEntry::empty_osd_ignore_digest(),
+                1,
+            );
+            key.stream_generation = generation;
+            sample_frame(sensor, BASE_UNIX_NS, epoch, key, false, 0)
+        };
+        let initial = mgr.current_mask_epoch(sensor).ok_or("missing camera")?;
+        assert!(mgr.submit_frame_nonblocking(frame(1, initial)?));
+        mgr.on_stream_reconnected(sensor, 2, BASE_UNIX_NS);
+        let epoch = mgr.current_mask_epoch(sensor).ok_or("missing camera")?;
+        mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(
+            mgr.status_snapshot(0, false, None).cameras[0].pre_roll_len,
+            0
+        );
+        // Exercise worker validation independently of the producer's queue check.
+        let core = mgr.sync_core.as_mut().ok_or("no worker")?;
+        core.handle_frame_input(frame(1, epoch)?, BASE_UNIX_NS, BASE_UNIX_NS);
+        assert_eq!(core.cameras[sensor].pre_roll.len(), 0);
+        assert!(!mgr.submit_frame_nonblocking(frame(1, epoch)?));
+        assert!(!mgr.submit_frame_nonblocking(frame(3, epoch)?));
+        assert_eq!(
+            mgr.camera_routing_metrics(sensor)
+                .ok_or("missing metrics")?
+                .queued_bytes,
+            0
+        );
+        assert!(mgr.submit_frame_nonblocking(frame(2, epoch)?));
+        mgr.try_step_nonblocking(BASE_UNIX_NS);
+        let snap = mgr.status_snapshot(0, false, None);
+        assert_eq!(snap.cameras[0].pre_roll_len, 1);
+        assert_eq!(snap.cameras[0].frames_admitted, 1);
+        assert_eq!(snap.total_bytes_sent, 0);
+
+        let id = SensorId::parse(sensor)?;
+        mgr.on_privacy_refusal(std::slice::from_ref(&id), BASE_UNIX_NS);
+        let refused = mgr.current_mask_epoch(sensor).ok_or("missing camera")?;
+        mgr.on_privacy_refusal(std::slice::from_ref(&id), BASE_UNIX_NS);
+        assert_eq!(mgr.current_mask_epoch(sensor), Some(refused));
+        assert!(!mgr.submit_frame_nonblocking(frame(2, refused)?));
+        mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(
+            mgr.status_snapshot(0, false, None).cameras[0].pre_roll_len,
+            0
+        );
+        mgr.on_privacy_bindings_resolved(
+            &BTreeMap::from([(id, MaskBinding::NoPolicy)]),
+            BASE_UNIX_NS,
+        );
+        let recovered = mgr.current_mask_epoch(sensor).ok_or("missing camera")?;
+        assert!(recovered > refused);
+        assert!(mgr.submit_frame_nonblocking(frame(2, recovered)?));
+        mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(
+            mgr.status_snapshot(0, false, None).cameras[0].pre_roll_len,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn lazy_preroll_zero_idle_encodes_dedup_quiesce_decay_and_six_tuple_invalidation() -> TestResult {
         let m1 = ContentDigest::sha256(b"mask-1");
         let m2 = ContentDigest::sha256(b"mask-2");
@@ -7811,7 +9562,7 @@ mod tests {
         assert_eq!(encodes.load(Ordering::Acquire), 2);
 
         // Adaptive idle quiesce decay (30s -> 20s -> 10s under rapid wakes inside 60s window).
-        let ctrl = CameraPriorityControl::new(false);
+        let ctrl = CameraPriorityControl::new(false, DEFAULT_PER_CAMERA_CMD_BOUND, 256 * 1024, 16);
         let mut cam_state = CameraSessionState::new(
             sample_contract("wc:q", "sensor:q", ObserverOperatingMode::MotionTriggeredBurst, &["lan"], false),
             &[],
@@ -7879,7 +9630,129 @@ mod tests {
         let snap = mgr2.status_snapshot(11, false, None);
         assert!(!snap.cameras[0].connected);
         assert_eq!(snap.cameras[0].last_reset_reason.as_deref(), Some("footage_rights_expired"));
+        assert_eq!(snap.cameras[0].reset_count, 1);
+        for _ in 0..8 {
+            assert_eq!(mgr2.try_step_nonblocking(active_ts), 0);
+        }
+        assert_eq!(mgr2.current_memory_epoch("sensor:r2"), Some(2));
+        assert!(!mgr2.submit_frame_nonblocking(sample_frame(
+            "sensor:r2",
+            active_ts,
+            2,
+            sample_key(m, e, o, 2),
+            true,
+            0,
+        )?));
         mgr2.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn expiry_during_lazy_encode_prevents_the_outbound_push() -> TestResult {
+        let dir = TempDirGuard::new("expiry-encode")?;
+        let sensor = "sensor:encode";
+        let mut wc = sample_contract(
+            "wc:encode",
+            sensor,
+            ObserverOperatingMode::ContinuousAlwaysOn,
+            &["lan"],
+            false,
+        );
+        let deadline = BASE_UNIX_NS + NS_PER_SEC;
+        wc.rights_lease_expires_at_ns = Some(u64::try_from(deadline)?);
+        let pushes = Arc::new(AtomicUsize::new(0));
+        let closes = Arc::new(Mutex::new(Vec::new()));
+        let mut mgr = ObserverSessionManager::new_sync(
+            dir.path().to_path_buf(),
+            Some(ObserverSiteConfig {
+                providers: vec![sample_provider(
+                    "lan",
+                    "wss://127.0.0.1:8443/v1",
+                    ObserverExecutionTier::OwnerHostedLanSidecar,
+                )],
+                budget: ObserverBudgetConfig::default(),
+                watch_contracts: vec![wc],
+            }),
+            BASE_UNIX_NS,
+            Box::new(MockScriptedFactory {
+                opens: Arc::new(AtomicUsize::new(0)),
+                pushes: Arc::clone(&pushes),
+                closes: Arc::clone(&closes),
+                next_push_err: Arc::new(Mutex::new(None)),
+                seen_lease_nonempty: Arc::new(AtomicBool::new(false)),
+            }),
+            Box::new(DefaultFailClosedLazyEncoder),
+            None,
+        )?;
+        let clock = Arc::clone(&mgr.shared);
+        mgr.sync_core.as_mut().ok_or("missing worker")?.encoder =
+            Box::new(move |_slot: &PreRollRawSlot| {
+                clock.advance_clock_floor(deadline);
+                Ok(ObserverEncodedPayload {
+                    jpeg_bytes: Zeroizing::new(vec![0x11; 32]),
+                    redacted_frame: None,
+                    opt_out_requested: true,
+                })
+            });
+        let key = sample_key(
+            ContentDigest::sha256(b"mask"),
+            ContentDigest::sha256(b"extra"),
+            ObserverWatchContractEntry::empty_osd_ignore_digest(),
+            1,
+        );
+        assert!(mgr.submit_frame_nonblocking(sample_frame(sensor, deadline - 1, 1, key, true, 0)?));
+        let _ = mgr.try_step_nonblocking(deadline - 1);
+        assert_eq!(mgr.shared.current_clock_ns(), deadline);
+        assert_eq!(pushes.load(Ordering::Acquire), 0);
+        assert_eq!(mgr.current_memory_epoch(sensor), Some(2));
+        let _ = mgr.try_step_nonblocking(deadline);
+        assert_eq!(
+            closes.lock().map_err(|_| "close log poisoned")?.as_slice(),
+            &[ObserverResetReason::FootageRightsExpired]
+        );
+        assert_eq!(mgr.try_step_nonblocking(deadline), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn reload_expiry_fences_only_the_due_camera_before_worker_drain() -> TestResult {
+        let dir = TempDirGuard::new("expiry-reload")?;
+        let mut cfg = ObserverSiteConfig {
+            providers: Vec::new(),
+            budget: ObserverBudgetConfig::default(),
+            watch_contracts: ["sensor:a", "sensor:b"]
+                .map(|id| sample_contract(id, id, ObserverOperatingMode::LocalOnly, &[], false))
+                .to_vec(),
+        };
+        let mut mgr = ObserverSessionManager::new_sync(
+            dir.path().to_path_buf(),
+            Some(cfg.clone()),
+            BASE_UNIX_NS,
+            Box::new(DefaultObserverBackendFactory),
+            Box::new(DefaultFailClosedLazyEncoder),
+            None,
+        )?;
+        let now = BASE_UNIX_NS + NS_PER_SEC;
+        mgr.observe_time(now);
+        cfg.watch_contracts[0].rights_lease_expires_at_ns = Some((now + 1) as u64);
+        mgr.on_manifest_reloaded(Some(&cfg), now);
+        assert_eq!(mgr.current_mask_epoch("sensor:a"), Some(1));
+        cfg.watch_contracts[0].rights_lease_expires_at_ns = Some(now as u64);
+        // A regressed reload timestamp must not defer the already due fence.
+        for _ in 0..2 {
+            mgr.on_manifest_reloaded(Some(&cfg), BASE_UNIX_NS);
+            assert_eq!(mgr.current_mask_epoch("sensor:a"), Some(2));
+            assert_eq!(mgr.current_memory_epoch("sensor:a"), Some(2));
+            assert_eq!(mgr.current_memory_epoch("sensor:b"), Some(1));
+        }
+        let _ = mgr.try_step_nonblocking(now);
+        assert_eq!(mgr.try_step_nonblocking(now), 0);
+        assert!(matches!(mgr.drain_events_nonblocking().as_slice(), [
+            ObserverSupervisorEvent::CameraReset {
+                sensor_id, reason: ObserverResetReason::FootageRightsExpired,
+                memory_epoch: 2, mask_epoch: 2,
+            }
+        ] if sensor_id == "sensor:a"));
         Ok(())
     }
 
@@ -8008,13 +9881,20 @@ mod tests {
                     guard.push((req.deadline_ms, req.reasoning_budget_ms));
                 }
                 ObserverAdjudicationResult {
+                    memory_epoch: 0,
                     request_id: req.request_id,
                     sensor_id: req.sensor_id,
+                    case_id: req.case_id,
+                    case_witness_digest: req.case_witness_digest,
+                    world_id: req.world_id,
                     billable_micro_usd: 1_250,
                     billable_tokens: 400,
                     reasoning_tokens_unbilled: 50_000,
                     accepted: true,
                     error_id: None,
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("unit_test_omitted".to_owned()),
+                    recommended_action: None,
                 }
             }
         }
@@ -8045,6 +9925,9 @@ mod tests {
         assert!(mgr.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
             request_id: "adj:1".to_owned(),
             sensor_id: "sensor:a".to_owned(),
+            case_id: "case:adj-1".to_owned(),
+            case_witness_digest: ContentDigest::sha256(b"case-witness-1"),
+            world_id: "world:observer:sensor-a".to_owned(),
             deadline_ms: 99_000,
             reasoning_budget_ms: 45_000,
             estimated_cost_micro_usd: 1_500,
@@ -8267,7 +10150,7 @@ mod tests {
         assert!(mgr.shared.pending_leases.lock().map(|g| g.is_empty()).unwrap_or(false));
 
         // CRIT-3: matches_beat rejects beats once barrier mask_epoch or shared_memory_epoch advances.
-        let ctrl = CameraPriorityControl::new(false);
+        let ctrl = CameraPriorityControl::new(false, DEFAULT_PER_CAMERA_CMD_BOUND, 256 * 1024, 16);
         let mut cam = CameraSessionState::new(
             sample_contract("wc:b3", "sensor:b3", ObserverOperatingMode::ContinuousAlwaysOn, &["lan"], false),
             &[lan.clone()],
@@ -8291,6 +10174,7 @@ mod tests {
             billable_tokens: 10,
             reasoning_tokens_unbilled: 20,
             receipt: None,
+            advisory_recommended_action: None,
         };
         assert!(cam.matches_beat(&beat));
         let _ = ctrl.barrier.bump_and_abort();
@@ -8302,13 +10186,20 @@ mod tests {
             fn adjudicate(&mut self, req: ObserverAdjudicationRequest) -> ObserverAdjudicationResult {
                 self.0.fetch_add(1, Ordering::AcqRel);
                 ObserverAdjudicationResult {
+                    memory_epoch: 0,
                     request_id: req.request_id,
                     sensor_id: req.sensor_id,
+                    case_id: req.case_id,
+                    case_witness_digest: req.case_witness_digest,
+                    world_id: req.world_id,
                     billable_micro_usd: 0,
                     billable_tokens: 0,
                     reasoning_tokens_unbilled: 0,
                     accepted: true,
                     error_id: None,
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("unit_test_omitted".to_owned()),
+                    recommended_action: None,
                 }
             }
         }
@@ -8325,6 +10216,9 @@ mod tests {
         assert!(mgr_none.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
             request_id: "r1".to_owned(),
             sensor_id: "sensor:a".to_owned(),
+            case_id: "case:r1".to_owned(),
+            case_witness_digest: ContentDigest::sha256(b"case-witness-r1"),
+            world_id: "world:observer:sensor-a".to_owned(),
             deadline_ms: 1_000,
             reasoning_budget_ms: 0,
             estimated_cost_micro_usd: 0,
@@ -8355,6 +10249,9 @@ mod tests {
             assert!(mgr_adj.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
                 request_id: format!("req:{sid}"),
                 sensor_id: sid.to_owned(),
+                case_id: format!("case:{sid}"),
+                case_witness_digest: ContentDigest::sha256(format!("witness:{sid}").as_bytes()),
+                world_id: format!("world:observer:{sid}"),
                 deadline_ms: 1_000,
                 reasoning_budget_ms: 0,
                 estimated_cost_micro_usd: 0,
@@ -8553,7 +10450,7 @@ mod tests {
 
         // MED-7: priority reset queue retains PrivacyMaskChanged under flood and preserves epoch watermark;
         // high-priority events drain ahead of saturated beat queue.
-        let pctrl = CameraPriorityControl::new(false);
+        let pctrl = CameraPriorityControl::new(false, DEFAULT_PER_CAMERA_CMD_BOUND, 256 * 1024, 16);
         let _ = pctrl.trigger_reset(ObserverResetReason::PrivacyMaskChanged, 1);
         let mut last_mem = 0_u64;
         for step in 2_i128..=22 {
@@ -9094,6 +10991,10 @@ mod tests {
 
     #[test]
     fn rc14_daemon_supervisor_wires_live_observer_factory_not_unconditional_stub() -> TestResult {
+        // A worker's TMPDIR can exhaust SUN_LEN before /run/daemon.sock is appended.
+        #[cfg(unix)]
+        let dir = TempDirGuard::new_in(Path::new("/tmp"), "rc14-sup-live")?;
+        #[cfg(not(unix))]
         let dir = TempDirGuard::new("rc14-sup-live")?;
         let root = crate::telemetry::escape_json(&dir.path().to_string_lossy());
         let mut manifest = crate::SiteManifest::parse_json(&format!(
@@ -9146,6 +11047,8 @@ mod tests {
         start_cfg.root_override = Some(dir.path().to_path_buf());
         start_cfg.started_at_ns = BASE_UNIX_NS;
         let supervisor = crate::DaemonSupervisor::start(start_cfg)?;
+        #[cfg(unix)]
+        assert!(supervisor.ipc_socket_path().is_some_and(Path::exists));
         assert!(
             supervisor.observer_manager.live_redaction_registry().is_some(),
             "DaemonSupervisor::start must wire ObserverSessionManager::start_live"
@@ -9375,6 +11278,207 @@ mod tests {
             );
             Ok(())
         })?;
+        Ok(())
+    }
+
+    #[test]
+    fn rc26_priority_first_drain_no_starvation_and_witnessed_case_adjudication() -> TestResult {
+        let dir = TempDirGuard::new("rc26-drain-adj")?;
+        let lan = sample_provider(
+            "lan",
+            "wss://127.0.0.1:8443/v1",
+            ObserverExecutionTier::OwnerHostedLanSidecar,
+        );
+        let wc = sample_contract(
+            "wc:cam",
+            "sensor:a",
+            ObserverOperatingMode::LocalOnly,
+            &["lan"],
+            false,
+        );
+        let adj_calls = Arc::new(AtomicUsize::new(0));
+        struct RecordingWitnessAdj(Arc<AtomicUsize>, Option<ObserverResetHandle>);
+        impl ObserverAdjudicationHandler for RecordingWitnessAdj {
+            fn adjudicate(&mut self, req: ObserverAdjudicationRequest) -> ObserverAdjudicationResult {
+                self.0.fetch_add(1, Ordering::AcqRel);
+                if let Some(reset) = &self.1 {
+                    reset.trigger_camera_reset(&req.sensor_id, ObserverResetReason::CoverageGap);
+                }
+                ObserverAdjudicationResult {
+                    memory_epoch: u64::MAX,
+                    request_id: req.request_id,
+                    sensor_id: req.sensor_id,
+                    // Intentionally try to spoof case_id to verify supervisor re-pins authoritatively.
+                    case_id: "spoofed:case".to_owned(),
+                    case_witness_digest: ContentDigest::sha256(b"spoofed"),
+                    world_id: "spoofed:world".to_owned(),
+                    billable_micro_usd: 250,
+                    billable_tokens: 100,
+                    reasoning_tokens_unbilled: 4096,
+                    accepted: true,
+                    error_id: None,
+                    transcript_capsule_digest: None,
+                    transcript_omission_reason: Some("adjudicator_transcript_omitted".to_owned()),
+                    recommended_action: Some("sound_siren_now".to_owned()),
+                }
+            }
+        }
+        let mut mgr = ObserverSessionManager::new_sync(
+            dir.path().to_path_buf(),
+            Some(ObserverSiteConfig {
+                providers: vec![lan],
+                budget: ObserverBudgetConfig {
+                    daily_cap_micro_usd: 100_000,
+                    ..ObserverBudgetConfig::default()
+                },
+                watch_contracts: vec![wc],
+            }),
+            BASE_UNIX_NS,
+            Box::new(DefaultObserverBackendFactory),
+            Box::new(DefaultFailClosedLazyEncoder),
+            Some(Box::new(RecordingWitnessAdj(Arc::clone(&adj_calls), None))),
+        )?;
+
+        // 1. Refusal before positive path: unwitnessed adjudication requests are rejected before
+        //    calling the handler (empty case_id, zero witness, lab witness, empty world_id).
+        let zero_digest = ContentDigest::new(fss_core::DigestAlgorithm::Sha256, [0_u8; 32]);
+        let valid_digest = ContentDigest::sha256(b"rc26-case-witness");
+        let bad_reqs = [
+            ObserverAdjudicationRequest {
+                request_id: "bad:empty-case".to_owned(),
+                sensor_id: "sensor:a".to_owned(),
+                case_id: String::new(),
+                case_witness_digest: valid_digest,
+                world_id: "world:a".to_owned(),
+                deadline_ms: 1_000,
+                reasoning_budget_ms: 100,
+                estimated_cost_micro_usd: 10,
+                high_loss: false,
+                envelope_digest: valid_digest,
+                payload_json: "{}".to_owned(),
+            },
+            ObserverAdjudicationRequest {
+                request_id: "bad:zero-witness".to_owned(),
+                sensor_id: "sensor:a".to_owned(),
+                case_id: "case:valid".to_owned(),
+                case_witness_digest: zero_digest,
+                world_id: "world:a".to_owned(),
+                deadline_ms: 1_000,
+                reasoning_budget_ms: 100,
+                estimated_cost_micro_usd: 10,
+                high_loss: false,
+                envelope_digest: valid_digest,
+                payload_json: "{}".to_owned(),
+            },
+            ObserverAdjudicationRequest {
+                request_id: "bad:lab-witness".to_owned(),
+                sensor_id: "sensor:a".to_owned(),
+                case_id: "case:valid".to_owned(),
+                case_witness_digest: valid_digest.with_laboratory(true),
+                world_id: "world:a".to_owned(),
+                deadline_ms: 1_000,
+                reasoning_budget_ms: 100,
+                estimated_cost_micro_usd: 10,
+                high_loss: false,
+                envelope_digest: valid_digest,
+                payload_json: "{}".to_owned(),
+            },
+        ];
+        for req in bad_reqs {
+            assert!(!mgr.submit_adjudication_nonblocking(req));
+        }
+        let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(adj_calls.load(Ordering::Acquire), 0);
+
+        // 2. Positive witnessed-case adjudication succeeds and authoritatively preserves case binding.
+        let mut request = ObserverAdjudicationRequest {
+            request_id: "adj:good".to_owned(),
+            sensor_id: "sensor:a".to_owned(),
+            case_id: "case:witnessed-42".to_owned(),
+            case_witness_digest: valid_digest,
+            world_id: "world:observer:sensor:a".to_owned(),
+            deadline_ms: 2_000,
+            reasoning_budget_ms: 500,
+            estimated_cost_micro_usd: 250,
+            high_loss: true,
+            envelope_digest: ContentDigest::sha256(b"rc26-env-42"),
+            payload_json: "{}".to_owned(),
+        };
+        assert!(mgr.submit_adjudication_nonblocking(request.clone()));
+        let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
+        assert_eq!(adj_calls.load(Ordering::Acquire), 1);
+        let adj_events = mgr.drain_events_nonblocking();
+        assert!(matches!(
+            adj_events.first(),
+            Some(ObserverSupervisorEvent::AdjudicationCompleted(res))
+                if res.accepted
+                    && res.memory_epoch == 1
+                    && res.case_id == "case:witnessed-42"
+                    && res.case_witness_digest == valid_digest
+                    && res.world_id == "world:observer:sensor:a"
+        ));
+
+        // A queued case belongs to its admission epoch. Do not call the
+        // handler or debit a second call when the stream changes underneath it.
+        request.request_id = "adj:old".to_owned();
+        assert!(mgr.submit_adjudication_nonblocking(request.clone()));
+        mgr.on_stream_reconnected("sensor:a", 2, BASE_UNIX_NS + 1);
+        let _ = mgr.try_step_nonblocking(BASE_UNIX_NS + 1);
+        assert_eq!(adj_calls.load(Ordering::Acquire), 1);
+        assert_eq!(mgr.budget_vector().model_calls, 1);
+        assert!(mgr.drain_events_nonblocking().iter().any(
+            |event| matches!(event, ObserverSupervisorEvent::AdjudicationCompleted(res)
+                if res.request_id == "adj:old" && res.memory_epoch == 1
+                && !res.accepted && res.recommended_action.is_none())
+        ));
+
+        // An active call that loses authority is charged, but carries no advisory detail.
+        let handle = mgr.reset_handle();
+        mgr.sync_core.as_mut().ok_or("missing worker")?.adjudication = Some(Box::new(
+            RecordingWitnessAdj(Arc::clone(&adj_calls), Some(handle)),
+        ));
+        request.request_id = "adj:inflight".to_owned();
+        assert!(mgr.submit_adjudication_nonblocking(request));
+        let _ = mgr.try_step_nonblocking(BASE_UNIX_NS + 2);
+        assert_eq!(adj_calls.load(Ordering::Acquire), 2);
+        assert_eq!(mgr.budget_vector().model_calls, 2);
+        assert!(matches!(mgr.drain_events_nonblocking().as_slice(),
+            [ObserverSupervisorEvent::AdjudicationCompleted(res)] if !res.accepted
+                && res.memory_epoch == 2 && res.billable_micro_usd == 250
+                && res.transcript_capsule_digest.is_none() && res.recommended_action.is_none()
+        ));
+
+        // 3. Priority saturation: flood priority queue past MAX_PRIORITY_EVENTS AND beat channel
+        //    with ordinary beats -> drain_events_nonblocking returns 24 priority events FIRST +
+        //    8 ordinary beats (zero starvation of either class!) and records drop breakdown.
+        if let Some(core) = mgr.sync_core.as_ref() {
+            for seq in 1..=(MAX_PRIORITY_EVENTS as u64 + 10) {
+                core.emit_event(ObserverSupervisorEvent::CameraReset {
+                    sensor_id: "sensor:a".to_owned(),
+                    reason: ObserverResetReason::PeriodicMemoryHygiene,
+                    memory_epoch: seq,
+                    mask_epoch: 1,
+                });
+            }
+            for seq in 1..=20_u64 {
+                core.emit_event(ObserverSupervisorEvent::SessionOpened {
+                    sensor_id: "sensor:a".to_owned(),
+                    provider_id: "lan".to_owned(),
+                    session_id: format!("obs:beat-{seq}"),
+                    memory_epoch: 1,
+                });
+            }
+        }
+        let (pri_dropped, beat_dropped) = mgr.dropped_event_breakdown();
+        assert_eq!(pri_dropped, 10);
+        assert_eq!(beat_dropped, 0);
+        let drained = mgr.drain_events_nonblocking();
+        assert_eq!(drained.len(), MAX_OBSERVER_EVENTS_PER_TICK);
+        let pri_count = drained.iter().take_while(|e| is_priority_event(e)).count();
+        let beat_count = drained.iter().skip(pri_count).filter(|e| !is_priority_event(e)).count();
+        assert_eq!(pri_count, MAX_PRIORITY_EVENTS_RESERVED_PER_TICK);
+        assert_eq!(beat_count, MIN_BEAT_EVENTS_RESERVED_PER_TICK);
+        assert_eq!(pri_count + beat_count, MAX_OBSERVER_EVENTS_PER_TICK);
         Ok(())
     }
 }

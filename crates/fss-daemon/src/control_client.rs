@@ -245,13 +245,14 @@ pub fn query_live_notification_outbox(
     after_event_id: Option<&EventId>,
     expected_head: Option<EffectJournalPin>,
 ) -> Result<(DaemonRuntimeDescriptor, fss_ipc::NotificationOutboxPage), DaemonError> {
-    // Reject malformed bounds and unpinned cursors before even reading the runtime descriptor.
-    fss_ipc::notification_outbox::validate_query(max_entries, after_event_id, expected_head)?;
-    let (descriptor, deployment_id, mut client) =
-        connect_local_daemon(deployment_root, site_id_override, principal)?;
-    if deployment_id != descriptor.site_id {
-        return Err(invalid_notification_reply());
-    }
+    let (descriptor, mut client) = connect_notification_query(
+        deployment_root,
+        site_id_override,
+        principal,
+        max_entries,
+        after_event_id,
+        expected_head,
+    )?;
     let request_id = client.next_request_id();
     let response = client.request(&IpcRequest::QueryNotificationOutbox {
         request_id,
@@ -270,6 +271,105 @@ pub fn query_live_notification_outbox(
     Ok((descriptor, page))
 }
 
+pub(crate) fn connect_notification_query(
+    deployment_root: &Path,
+    site_id_override: Option<&str>,
+    principal: PrincipalId,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<(DaemonRuntimeDescriptor, IpcClient), DaemonError> {
+    // Reject malformed bounds and unpinned cursors before even reading the runtime descriptor.
+    fss_ipc::notification_outbox::validate_query(max_entries, after_event_id, expected_head)?;
+    let (descriptor, deployment_id, client) =
+        connect_local_daemon(deployment_root, site_id_override, principal)?;
+    if deployment_id != descriptor.site_id {
+        return Err(invalid_notification_reply());
+    }
+    Ok((descriptor, client))
+}
+
+/// Query historical standing counts at the same pin as the live review inventory.
+/// Refuse peers that cannot supply the requested detail. Never reopen custody here.
+pub fn query_live_notification_admissions(
+    deployment_root: &Path,
+    site_id_override: Option<&str>,
+    principal: PrincipalId,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<(DaemonRuntimeDescriptor, fss_ipc::NotificationAdmissionPage), DaemonError> {
+    let (descriptor, mut client) = connect_notification_query(
+        deployment_root,
+        site_id_override,
+        principal,
+        max_entries,
+        after_event_id,
+        expected_head,
+    )?;
+    let page = request_admission_page(
+        &mut client,
+        &descriptor,
+        max_entries,
+        after_event_id,
+        expected_head,
+    )?;
+    Ok((descriptor, page))
+}
+
+pub(crate) fn request_admission_page(
+    client: &mut IpcClient,
+    descriptor: &DaemonRuntimeDescriptor,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<fss_ipc::NotificationAdmissionPage, DaemonError> {
+    let request_id = client.next_request_id();
+    let response = client.request(&IpcRequest::QueryNotificationAdmissions {
+        request_id,
+        max_entries,
+        after_event_id: after_event_id.cloned(),
+        expected_head,
+    })?;
+    validate_admission_reply(
+        response,
+        descriptor,
+        request_id,
+        max_entries,
+        after_event_id,
+        expected_head,
+    )
+}
+
+fn validate_admission_reply(
+    response: IpcResponse,
+    descriptor: &DaemonRuntimeDescriptor,
+    request_id: u64,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<fss_ipc::NotificationAdmissionPage, DaemonError> {
+    if let IpcResponse::NotificationAdmissions {
+        request_id: echoed,
+        page,
+    } = response
+    {
+        if echoed != request_id {
+            return Err(invalid_notification_reply());
+        }
+        page.validate().map_err(|_| invalid_notification_reply())?;
+        validate_inventory(
+            &page.inventory,
+            descriptor,
+            max_entries,
+            after_event_id,
+            expected_head,
+        )?;
+        return Ok(page);
+    }
+    Err(notification_reply_error(response, request_id))
+}
+
 fn validate_notification_reply(
     response: IpcResponse,
     descriptor: &DaemonRuntimeDescriptor,
@@ -278,57 +378,85 @@ fn validate_notification_reply(
     after_event_id: Option<&EventId>,
     expected_head: Option<EffectJournalPin>,
 ) -> Result<fss_ipc::NotificationOutboxPage, DaemonError> {
-    if response.request_id() != request_id {
+    if let IpcResponse::NotificationOutbox {
+        request_id: echoed,
+        page,
+    } = response
+    {
+        if echoed != request_id {
+            return Err(invalid_notification_reply());
+        }
+        page.validate().map_err(|_| invalid_notification_reply())?;
+        validate_inventory(
+            &page,
+            descriptor,
+            max_entries,
+            after_event_id,
+            expected_head,
+        )?;
+        return Ok(page);
+    }
+    Err(notification_reply_error(response, request_id))
+}
+
+fn validate_inventory(
+    page: &fss_ipc::NotificationOutboxPage,
+    descriptor: &DaemonRuntimeDescriptor,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<(), DaemonError> {
+    let returned = page.entries.len();
+    let total = page.total_entries as usize;
+    let limit = max_entries as usize;
+    let coverage_valid = if after_event_id.is_none() {
+        returned == total.min(limit) && page.next_cursor.is_some() == (total > returned)
+    } else {
+        // At least the supplied cursor precedes this page. If another page follows,
+        // both that cursor and at least one later incident are outside this page.
+        returned < total
+            && (page.next_cursor.is_none() || (returned == limit && returned + 1 < total))
+    };
+    if page.deployment_id != descriptor.site_id
+        || page.contract_basis_digest != descriptor.contract_basis_digest
+        || returned > limit
+        || !coverage_valid
+        || expected_head.is_some_and(|expected| expected != page.head)
+        || after_event_id.is_some_and(|after| {
+            page.entries
+                .iter()
+                .any(|entry| &entry.latest.event_id <= after)
+        })
+    {
         return Err(invalid_notification_reply());
     }
+    Ok(())
+}
+
+fn notification_reply_error(response: IpcResponse, expected_id: u64) -> DaemonError {
+    if response.request_id() != expected_id {
+        return invalid_notification_reply();
+    }
     match response {
-        IpcResponse::NotificationOutbox { page, .. } => {
-            page.validate().map_err(|_| invalid_notification_reply())?;
-            let returned = page.entries.len();
-            let total = page.total_entries as usize;
-            let limit = max_entries as usize;
-            let coverage_valid = if after_event_id.is_none() {
-                returned == total.min(limit) && page.next_cursor.is_some() == (total > returned)
-            } else {
-                // At least the supplied cursor precedes this page. If another page follows,
-                // both that cursor and at least one later incident are outside this page.
-                returned < total
-                    && (page.next_cursor.is_none() || (returned == limit && returned + 1 < total))
-            };
-            if page.deployment_id != descriptor.site_id
-                || page.contract_basis_digest != descriptor.contract_basis_digest
-                || returned > limit
-                || !coverage_valid
-                || expected_head.is_some_and(|expected| expected != page.head)
-                || after_event_id.is_some_and(|after| {
-                    page.entries
-                        .iter()
-                        .any(|entry| &entry.latest.event_id <= after)
-                })
-            {
-                return Err(invalid_notification_reply());
-            }
-            Ok(page)
-        }
         IpcResponse::Refused {
             request_id,
             error_id,
             reason,
             retryable,
-        } => Err(DaemonError::Ipc(IpcError::Refused {
+        } => DaemonError::Ipc(IpcError::Refused {
             request_id,
             error_id,
             reason,
             retryable,
-        })),
+        }),
         IpcResponse::Cancelled { request_id } => {
-            Err(DaemonError::Ipc(IpcError::Cancelled { request_id }))
+            DaemonError::Ipc(IpcError::Cancelled { request_id })
         }
-        _ => Err(invalid_notification_reply()),
+        _ => invalid_notification_reply(),
     }
 }
 
-fn invalid_notification_reply() -> DaemonError {
+pub(crate) fn invalid_notification_reply() -> DaemonError {
     DaemonError::Ipc(IpcError::InvalidFrame {
         reason: "notification review response does not bind the request, deployment, or inventory generation".to_owned(),
     })
@@ -529,6 +657,54 @@ mod notification_tests {
 
     fn invalid(result: Result<NotificationOutboxPage, DaemonError>) -> bool {
         matches!(result, Err(DaemonError::Ipc(IpcError::InvalidFrame { .. })))
+    }
+
+    #[test]
+    fn admission_query_rejects_silent_downgrade_displaced_rows_and_stale_heads() -> TestResult {
+        let inventory = page(&["event:a"])?;
+        let latest = &inventory.entries[0];
+        let row = fss_ipc::NotificationAdmissionRow {
+            candidate_id: latest.candidate_id,
+            event_revision: latest.latest.event_revision,
+            event_digest: latest.latest.event_digest,
+            decision: fss_ipc::NotificationAdmission::Unknown,
+        };
+        let reply = |request_id, row| IpcResponse::NotificationAdmissions {
+            request_id,
+            page: fss_ipc::NotificationAdmissionPage {
+                inventory: inventory.clone(),
+                admissions: vec![row],
+            },
+        };
+        let check = |response, pin| {
+            super::validate_admission_reply(response, &descriptor(), 17, 1, None, Some(pin))
+        };
+        let pin = inventory.head;
+        let valid = check(reply(17, row.clone()), pin)?;
+        assert_eq!(valid.inventory, inventory);
+        assert!(check(response(inventory.clone()), pin).is_err());
+        assert!(check(reply(18, row.clone()), pin).is_err());
+        let wrong = EffectJournalPin {
+            root: ContentDigest::sha256(b"another head"),
+            ..pin
+        };
+        assert!(check(reply(17, row.clone()), wrong).is_err());
+        assert!(invalid(validate_notification_reply(
+            reply(17, row.clone()),
+            &descriptor(),
+            17,
+            1,
+            None,
+            Some(pin),
+        )));
+        let mut changed = row;
+        changed.event_revision += 1;
+        assert!(check(reply(17, changed), pin).is_err());
+        assert!(matches!(
+            check(IpcResponse::Cancelled { request_id: 17 }, pin),
+            Err(DaemonError::Ipc(IpcError::Cancelled { request_id: 17 }))
+        ));
+        Ok(())
     }
 
     #[test]

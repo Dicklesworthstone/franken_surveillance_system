@@ -368,6 +368,24 @@ fn current_held_and_terminal_successors_replace_earlier_eligible_heads() -> Test
         let first_receipt = commit(&mut storage, &regions, &first)?;
         let next = successor(&first, next_state, ReferencePolicyAction::Hold);
         let next_receipt = commit(&mut storage, &regions, &next)?;
+        let current = |event: &EventHypothesis, receipt: &StorageCommitReceipt| {
+            storage.notification_retry_is_current(
+                event,
+                receipt,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )
+        };
+        assert!(!current(&first, &first_receipt)?);
+        assert!(current(&next, &next_receipt)?);
+        assert!(current(&next, &first_receipt).is_err());
+        assert!(current(&first, &next_receipt).is_err());
+        let mut changed = next.clone();
+        changed.evidence[0].digest = ContentDigest::sha256(b"changed immutable revision");
+        assert!(current(&changed, &next_receipt).is_err());
+        let mut absent = next.clone();
+        absent.event_id = EventId::parse("event:missing")?;
+        assert!(current(&absent, &next_receipt).is_err());
         let result = page(&storage, &regions, None, first_receipt.commit_sequence, 32)?;
         assert_eq!(result.entries.len(), 1);
         let entry = &result.entries[0];
@@ -380,6 +398,34 @@ fn current_held_and_terminal_successors_replace_earlier_eligible_heads() -> Test
         );
         assert!(!entry.eligible_for_notification);
         assert!(!entry.candidate.prepare_alert);
+        assert!(entry.missed_first.is_none());
+
+        let empty =
+            DurableNotificationOutbox::open(&dir.0, storage.site_id(), Arc::new(HostSpoolIo))?;
+        let recover = || {
+            storage.verified_notification_candidates(
+                None,
+                0,
+                Some(&empty),
+                1,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )
+        };
+        let recovered = recover()?;
+        let earlier = recovered.entries[0]
+            .missed_first
+            .as_ref()
+            .ok_or("missing earlier eligible revision")?;
+        assert_eq!(earlier.event_digest, first.revision_digest());
+        assert_eq!(earlier.commit_sequence, first_receipt.commit_sequence);
+        assert_eq!(earlier.history_root, first_receipt.history_root);
+        assert_eq!(earlier.state_root, first_receipt.authority_root);
+        assert_eq!(recovered.entries[0].candidate, entry.candidate);
+        corrupt_metadata(&storage, first.revision_digest())?;
+        let refused = recover()?;
+        assert!(refused.entries.is_empty());
+        assert_eq!(refused.refusals.len(), 1);
     }
     Ok(())
 }
@@ -594,6 +640,7 @@ fn observed_older_revision_never_skips_verifying_changed_current_head() -> TestR
     assert_eq!(changed.entries.len(), 1);
     assert_eq!(changed.entries[0].candidate.event_revision, 2);
     assert!(!changed.entries[0].eligible_for_notification);
+    assert!(changed.entries[0].missed_first.is_none());
     corrupt_metadata(&storage, next.revision_digest())?;
     let refused = storage.verified_notification_candidates(
         None,

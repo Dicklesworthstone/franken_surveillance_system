@@ -14,6 +14,9 @@
 //! `active_tasks == 0` and zero leaked obligations.
 
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::{
     BudgetVector, ContentDigest, MAX_SENSOR_REGIONS, ObligationId, OperationId, QuiescenceProof,
@@ -89,6 +92,119 @@ pub struct DaemonRegionTree {
     sensors: BTreeMap<SensorId, SensorRegionSlot>,
     total_sensor_regions_created: usize,
     drain_requested: bool,
+    affine_obligations_open: Arc<AtomicU64>,
+    affine_obligations_leaked: Arc<AtomicU64>,
+}
+
+/// Typestate marker: obligation has been prepared and awaits revalidation before terminal commit.
+#[derive(Debug)]
+pub struct Prepared;
+
+/// Typestate marker: obligation has been revalidated against live authority and may settle.
+#[derive(Debug)]
+pub struct Revalidated;
+
+/// Receipt produced once an [`AffineObligationToken`] reaches a terminal settlement state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettledObligation {
+    /// Stable obligation label.
+    pub obligation_label: String,
+    /// Terminal disposition (`committed`, `cancelled`, or `indeterminate`).
+    pub disposition: &'static str,
+    /// Optional canonical proof digest.
+    pub proof_digest: Option<ContentDigest>,
+}
+
+/// Typestate + affine `#[must_use]` obligation token encoding
+/// `Prepared -> Revalidated -> Committed | Cancelled | Indeterminate` (`RC-07`).
+///
+/// Dropping an unsettled token NEVER panics, but increments the owning region tree's
+/// `affine_obligations_leaked` counter so [`DaemonRegionTree::finalize`] fails closed on any leak.
+#[must_use = "affine obligation token MUST be settled via commit/cancel/mark_indeterminate"]
+#[derive(Debug)]
+pub struct AffineObligationToken<State> {
+    label: String,
+    open_counter: Arc<AtomicU64>,
+    leak_counter: Arc<AtomicU64>,
+    settled: bool,
+    _state: PhantomData<State>,
+}
+
+impl<State> Drop for AffineObligationToken<State> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.open_counter.fetch_sub(1, Ordering::AcqRel);
+            self.leak_counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl AffineObligationToken<Prepared> {
+    /// Revalidates this prepared obligation against an explicit `asupersync::Cx` cancellation
+    /// checkpoint before transitioning to [`Revalidated`].
+    #[allow(clippy::result_large_err)]
+    pub fn revalidate(
+        mut self,
+        cx: &asupersync::Cx,
+    ) -> Result<AffineObligationToken<Revalidated>, (Self, DaemonError)> {
+        if cx.is_cancel_requested() || cx.is_cancelled() {
+            return Err((self, DaemonError::ShutdownRequested));
+        }
+        self.settled = true;
+        Ok(AffineObligationToken {
+            label: std::mem::take(&mut self.label),
+            open_counter: Arc::clone(&self.open_counter),
+            leak_counter: Arc::clone(&self.leak_counter),
+            settled: false,
+            _state: PhantomData,
+        })
+    }
+
+    /// Cancels a prepared obligation before commit.
+    pub fn cancel(mut self) -> SettledObligation {
+        self.settled = true;
+        self.open_counter.fetch_sub(1, Ordering::AcqRel);
+        SettledObligation {
+            obligation_label: std::mem::take(&mut self.label),
+            disposition: "cancelled",
+            proof_digest: None,
+        }
+    }
+}
+
+impl AffineObligationToken<Revalidated> {
+    /// Commits a revalidated obligation with its canonical proof digest.
+    pub fn commit(mut self, proof_digest: ContentDigest) -> SettledObligation {
+        self.settled = true;
+        self.open_counter.fetch_sub(1, Ordering::AcqRel);
+        SettledObligation {
+            obligation_label: std::mem::take(&mut self.label),
+            disposition: "committed",
+            proof_digest: Some(proof_digest),
+        }
+    }
+
+    /// Cancels a revalidated obligation without executing external effects.
+    pub fn cancel(mut self) -> SettledObligation {
+        self.settled = true;
+        self.open_counter.fetch_sub(1, Ordering::AcqRel);
+        SettledObligation {
+            obligation_label: std::mem::take(&mut self.label),
+            disposition: "cancelled",
+            proof_digest: None,
+        }
+    }
+
+    /// Settles a revalidated obligation explicitly as `indeterminate` (never silently dropped).
+    pub fn mark_indeterminate(mut self) -> SettledObligation {
+        self.settled = true;
+        self.open_counter.fetch_sub(1, Ordering::AcqRel);
+        SettledObligation {
+            obligation_label: std::mem::take(&mut self.label),
+            disposition: "indeterminate",
+            proof_digest: None,
+        }
+    }
 }
 
 impl DaemonRegionTree {
@@ -325,6 +441,8 @@ impl DaemonRegionTree {
             sensors: BTreeMap::new(),
             total_sensor_regions_created: 0,
             drain_requested: false,
+            affine_obligations_open: Arc::new(AtomicU64::new(0)),
+            affine_obligations_leaked: Arc::new(AtomicU64::new(0)),
         };
 
         for cam in &manifest.cameras {
@@ -683,12 +801,17 @@ impl DaemonRegionTree {
         let root_proof = self.process_cx.finalize(&mut self.tree, now)?;
 
         let active_tasks = self.active_tasks();
-        let leaked_obligations = self.leaked_obligations();
+        let affine_open = self.affine_obligations_open.load(Ordering::Acquire) as usize;
+        let affine_leaked = self.affine_obligations_leaked.load(Ordering::Acquire) as usize;
+        let leaked_obligations = self
+            .leaked_obligations()
+            .saturating_add(affine_open)
+            .saturating_add(affine_leaked);
         let closed_regions = self.tree.iter().filter(|n| n.state.is_closed()).count();
         if active_tasks != 0 || leaked_obligations != 0 {
             return Err(DaemonError::ShutdownViolation {
                 detail: format!(
-                    "non-zero active_tasks ({active_tasks}) or leaked_obligations ({leaked_obligations}) after finalize"
+                    "non-zero active_tasks ({active_tasks}) or leaked_obligations ({leaked_obligations}; affine_open={affine_open}, affine_leaked={affine_leaked}) after finalize"
                 ),
             });
         }
@@ -699,6 +822,29 @@ impl DaemonRegionTree {
             leaked_obligations,
             closed_regions,
         })
+    }
+
+    /// Mints a `#[must_use]` linear [`AffineObligationToken<Prepared>`] tracked by this tree.
+    pub fn prepare_affine_obligation(
+        &self,
+        label: impl Into<String>,
+    ) -> AffineObligationToken<Prepared> {
+        self.affine_obligations_open.fetch_add(1, Ordering::AcqRel);
+        AffineObligationToken {
+            label: label.into(),
+            open_counter: Arc::clone(&self.affine_obligations_open),
+            leak_counter: Arc::clone(&self.affine_obligations_leaked),
+            settled: false,
+            _state: PhantomData,
+        }
+    }
+
+    /// Returns currently open plus leaked affine obligations.
+    #[must_use]
+    pub fn affine_obligations_unsettled(&self) -> u64 {
+        self.affine_obligations_open
+            .load(Ordering::Acquire)
+            .saturating_add(self.affine_obligations_leaked.load(Ordering::Acquire))
     }
 }
 

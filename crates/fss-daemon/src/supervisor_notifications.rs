@@ -7,14 +7,13 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fss_core::{
     CanonicalEncoder, ContentDigest, DeltaPriority, EventHypothesis, EventId, EventKind,
     MeaningfulDeltaClass, TimestampNs,
 };
-use fss_projection_store::ProjectionStore;
+use fss_ipc::DeltaEventSummary;
 use fss_reference::ingest::live_corroborate::LiveDecisionArtifacts;
 use fss_reference::ingest::model_pool::StageDecision;
 use fss_reference::notify::{DnsResolver, H3VisualAttachment, SystemDnsResolver};
@@ -28,12 +27,14 @@ use fss_vault::{
 };
 
 use crate::error::DaemonError;
-use crate::notification_outbox::{NotificationCandidate, NotificationOutboxReport};
+use crate::notification_outbox::{
+    NotificationCandidate, NotificationOutboxReport, StandingReview, StandingReviewCounts,
+};
 use crate::perception::PerceptionTickOutcome;
 use crate::sensor::CameraFrame;
 use crate::standing_alerts::{
-    AlertPolicyBasis, StandingAlertDispatchReport, StandingAlertDispatcher, StandingAlertIntent,
-    StandingDeliveryOutcome,
+    AlertPolicyBasis, StandingAlertDecision, StandingAlertDispatchReport, StandingAlertDispatcher,
+    StandingAlertIntent, StandingDeliveryOutcome,
 };
 use crate::storage::StorageCommitReceipt;
 use crate::supervisor::{DaemonShutdownReport, DaemonSupervisor};
@@ -41,6 +42,83 @@ use crate::telemetry::escape_json;
 
 #[cfg(test)]
 mod tests;
+
+/// A live admission result belongs to its original ordered event announcement.
+/// It cannot establish delivery or supply authority to retry.
+pub(crate) enum StandingAdmission {
+    SnapshotUnavailable,
+    MissingEvent,
+    Superseded(u64),
+    Evaluated(Vec<StandingAlertDecision>),
+}
+
+impl StandingAdmission {
+    /// Only bounded counts and an exact inert review reference may cross the
+    /// control boundary. Never format an intent, rule, endpoint or secret here.
+    pub(crate) fn annotate(
+        &self,
+        summary: &mut String,
+        priority: &mut DeltaPriority,
+        event: &EventHypothesis,
+        review: Option<ContentDigest>,
+    ) {
+        let mut urgent = false;
+        let mut detail = match self {
+            Self::SnapshotUnavailable => {
+                urgent = true;
+                " standing_unknown=snapshot_unavailable".to_owned()
+            }
+            Self::MissingEvent => {
+                urgent = true;
+                " standing_unknown=event_unavailable".to_owned()
+            }
+            Self::Superseded(revision) => format!(" standing_superseded_by_rev={revision}"),
+            Self::Evaluated(decisions) => {
+                let mut queued = 0_usize;
+                let mut reasons = std::collections::BTreeMap::new();
+                for decision in decisions {
+                    let reason = match decision {
+                        StandingAlertDecision::Dispatch(_) => {
+                            queued += 1;
+                            continue;
+                        }
+                        StandingAlertDecision::Suppressed { reason, .. } => reason,
+                    };
+                    let (label, attention) = reason.review_label();
+                    urgent |= attention;
+                    *reasons.entry(label).or_insert(0_usize) += 1;
+                }
+                let mut counts = format!(" standing_queued={queued}");
+                for (reason, count) in reasons {
+                    counts.push_str(&format!(" {reason}={count}"));
+                }
+                counts
+            }
+        };
+        if matches!(self, Self::Superseded(_)) {
+            detail.push_str(" retained_review=see_latest");
+        } else if let Some(id) = review {
+            detail.push_str(&format!(" retained_review={}", id.to_text()));
+        } else {
+            detail.push_str(" retained_review=unconfirmed");
+        }
+        // The urgency is a review signal, never an inferred event severity.
+        if urgent {
+            *priority = (*priority).min(DeltaPriority::Critical);
+        }
+        if summary.len().saturating_add(detail.len()) > fss_ipc::MAX_REASON_BYTES {
+            // Keep the disposition even if the full shared-domain list cannot
+            // cross IPC. The event revision retains the underlying evidence.
+            let disposition = summary.split_ascii_whitespace().next().unwrap_or("held");
+            *summary = format!(
+                "{disposition} event={} rev={} details=see_event",
+                event.event_id.as_str(),
+                event.revision
+            );
+        }
+        summary.push_str(&detail);
+    }
+}
 
 /// Base exponential backoff delay after a transient standing-alert vault unlock failure (`2s`).
 const VAULT_UNLOCK_BACKOFF_BASE_NS: i128 = 2_000_000_000;
@@ -108,6 +186,11 @@ pub struct NotificationOutboxStatus {
     /// Entries whose last observed event was corroborated with a PrepareAlert decision.
     /// Unknown while custody is quarantined or poisoned.
     pub review_required_entries: Option<usize>,
+    /// Retained incidents missing at least one outbox observation through
+    /// their latest revision. This includes gaps before first eligibility.
+    pub incidents_with_revision_gaps: Option<usize>,
+    /// Historical standing decisions among those review entries. Unknown under lost custody.
+    pub standing_reviews: Option<StandingReviewCounts>,
     /// Canonical sequence at the start of the last fully completed inventory sweep.
     pub scanned_through_sequence: u64,
     /// Whether further event-ID pages remain in the current sweep.
@@ -131,10 +214,23 @@ impl NotificationOutboxStatus {
         let review_required_entries = self
             .review_required_entries
             .map_or_else(|| "null".to_owned(), |count| count.to_string());
+        let incidents_with_revision_gaps = self
+            .incidents_with_revision_gaps
+            .map_or_else(|| "null".to_owned(), |count| count.to_string());
+        let standing_reviews = self.standing_reviews.map_or_else(
+            || r#"{"state":"unavailable"}"#.to_owned(),
+            |counts| {
+                format!(
+                    r#"{{"state":"retained","attention_required":{},"unknown":{}}}"#,
+                    counts.attention_required, counts.unknown,
+                )
+            },
+        );
         format!(
             concat!(
                 "{{\"custody_state\":\"{}\",\"retained_entries\":{},\"review_required_entries\":{},",
                 "\"scanned_through_sequence\":{},\"scan_in_progress\":{},\"refusal\":{},",
+                "\"standing_reviews\":{},\"incidents_with_revision_gaps\":{},",
                 "\"dispatch_authority\":false,\"exact_current_event_revalidation_required\":true}}"
             ),
             self.custody_state,
@@ -143,11 +239,118 @@ impl NotificationOutboxStatus {
             self.scanned_through_sequence,
             self.scan_in_progress,
             refusal,
+            standing_reviews,
+            incidents_with_revision_gaps,
         )
     }
 }
 
+fn dispatch_views(
+    delta_class: MeaningfulDeltaClass,
+    priority: DeltaPriority,
+    disposition: &str,
+    status_fields: std::fmt::Arguments<'_>,
+) -> (DeltaEventSummary, DeltaEventSummary) {
+    let base = DeltaEventSummary {
+        delta_class,
+        priority,
+        summary: format!("standing_alerts_step status={disposition} delivery=unknown"),
+    };
+    let detail = DeltaEventSummary {
+        delta_class,
+        priority,
+        summary: format!("{} {status_fields}", base.summary),
+    };
+    (base, detail)
+}
+
+fn dispatch_blocked(reason: std::fmt::Arguments<'_>) -> (DeltaEventSummary, DeltaEventSummary) {
+    dispatch_views(
+        MeaningfulDeltaClass::Obligation,
+        DeltaPriority::High,
+        "review",
+        format_args!("reason={reason}"),
+    )
+}
+
+/// A step is a change to outstanding obligations, even when every send
+/// failed before commitment. Neither a 2xx nor a retry verifies delivery.
+fn dispatch_delta(
+    report: &StandingAlertDispatchReport,
+) -> Option<(DeltaEventSummary, DeltaEventSummary)> {
+    let (delta_class, priority, disposition) = if report.indeterminate != 0 {
+        (
+            MeaningfulDeltaClass::EffectUncertainty,
+            DeltaPriority::Critical,
+            "reconcile_before_retry",
+        )
+    } else if report.failed_before_send != 0
+        || report.skipped_revoked != 0
+        || report.skipped_no_vault != 0
+        || report.skipped_trust_error != 0
+        || report.skipped_scope_error != 0
+        || report.skipped_authority != 0
+    {
+        (
+            MeaningfulDeltaClass::Obligation,
+            DeltaPriority::High,
+            "review",
+        )
+    } else if report.delivered != 0 {
+        (
+            MeaningfulDeltaClass::Obligation,
+            DeltaPriority::Normal,
+            "adapter_accepted",
+        )
+    } else {
+        // No new outcome. A deferred queue alone must not flood the stream.
+        return None;
+    };
+    Some(dispatch_views(
+        delta_class,
+        priority,
+        disposition,
+        format_args!(
+            concat!(
+                "attempted={} adapter_accepted={} failed_pre_send={} retries={}",
+                " retry_exhausted={} retry_queue_full={} retry_unconfirmed={}",
+                " indeterminate={} skipped_revoked={} skipped_no_vault={}",
+                " skipped_trust={} skipped_scope={} skipped_authority={} deferred={}",
+            ),
+            report.attempted,
+            report.delivered,
+            report.failed_before_send,
+            report.retry_scheduled,
+            report.retry_exhausted,
+            report.retry_queue_full,
+            report.retry_unconfirmed,
+            report.indeterminate,
+            report.skipped_revoked,
+            report.skipped_no_vault,
+            report.skipped_trust_error,
+            report.skipped_scope_error,
+            report.skipped_authority,
+            report.deferred_remaining,
+        ),
+    ))
+}
+
 impl DaemonSupervisor {
+    fn publish_dispatch(&self, (base, detail): (DeltaEventSummary, DeltaEventSummary)) {
+        if let Some(shared) = &self.control_shared
+            && let Ok(head) = self.storage.head_snapshot()
+        {
+            // Both subscriptions share one position. Hash only the public
+            // view so a subscriber cannot guess restricted counters by digest.
+            shared.publish_delta_with_status(
+                head.commit_sequence,
+                base.digest(),
+                base,
+                Some(detail),
+            );
+        }
+    }
+
     /// Inspects the live standing alert rule evaluator without stopping the daemon.
     #[must_use]
     pub fn standing_alerts(&self) -> &crate::standing_alerts::StandingAlertEngine {
@@ -177,8 +380,8 @@ impl DaemonSupervisor {
     }
 
     /// Executes one bounded standing-alert dispatch step (`<= MAX_DISPATCHES_PER_TICK`) using
-    /// `dispatcher` and `journal`, recording secret-free diagnostics on delivery, indeterminate
-    /// outcome, or fail-closed vault absence (`RC-06`).
+    /// `dispatcher` and `journal`, reporting acceptance, uncertainty, refusal and
+    /// bounded pre-send retry decisions without claiming delivery (`RC-06`).
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_standing_alerts_step(
         &mut self,
@@ -206,40 +409,8 @@ impl DaemonSupervisor {
                 intent, regions.storage_ledger_cx(), regions.region_tree(), action,
             ),
         );
-        if (report.delivered > 0
-            || report.indeterminate > 0
-            || report.skipped_no_vault > 0
-            || report.skipped_trust_error > 0
-            || report.skipped_revoked > 0
-            || report.skipped_authority > 0)
-            && let Ok(head) = self.storage.head_snapshot()
-        {
-            let summary = format!(
-                "standing_alerts_step attempted={} delivered={} failed_pre_send={} retries={} indeterminate={} skipped_revoked={} skipped_no_vault={} skipped_trust={} skipped_authority={}",
-                report.attempted,
-                report.delivered,
-                report.failed_before_send,
-                report.retry_scheduled,
-                report.indeterminate,
-                report.skipped_revoked,
-                report.skipped_no_vault,
-                report.skipped_trust_error,
-                report.skipped_authority,
-            );
-            let priority = if report.indeterminate > 0 || report.skipped_no_vault > 0
-                || report.skipped_authority > 0
-            {
-                DeltaPriority::High
-            } else {
-                DeltaPriority::Normal
-            };
-            self.broadcast_delta(
-                head.commit_sequence,
-                ContentDigest::sha256(summary.as_bytes()),
-                MeaningfulDeltaClass::MaterialState,
-                priority,
-                summary,
-            );
+        if let Some(views) = dispatch_delta(&report) {
+            self.publish_dispatch(views);
         }
         report
     }
@@ -250,8 +421,12 @@ impl DaemonSupervisor {
     /// When enabled non-revoked `alert_rules` exist without an unlocked vault (`vault_dir` and
     /// `passphrase_file`), intents are skipped fail-closed with explicit non-secret diagnostics;
     /// unsigned webhooks are never transmitted.
-    pub fn run_until_stopped_with_standing_alerts(
+    /// Cooperative `asupersync 0.7.0` standing-alert supervision loop driven strictly by
+    /// `CxTimerBoundary` (`now_ns` + `sleep`), settling every tick's [`crate::regions::AffineObligationToken`]
+    /// and flushing [`crate::telemetry::HindsightFlightRecorder`] on fault (`RC-07`).
+    pub async fn run_until_stopped_with_standing_alerts_async(
         mut self,
+        cx: &asupersync::Cx,
         max_ticks: Option<u64>,
         tick_interval: Duration,
         root_dir: &Path,
@@ -266,66 +441,106 @@ impl DaemonSupervisor {
             .iter()
             .any(|rule| rule.enabled && !rule.revoked);
         let vault_configured = vault_dir.is_some() && passphrase_file.is_some();
-        if has_active_rules
-            && !vault_configured
-            && let Ok(head) = self.storage.head_snapshot()
-        {
-            let summary = format!(
+        if has_active_rules && !vault_configured {
+            self.publish_dispatch(dispatch_blocked(format_args!(
                 "standing_alerts_vault_unconfigured active_rules={} action=fail_closed_skip",
                 self.standing_alerts
                     .rules()
                     .iter()
                     .filter(|r| r.enabled && !r.revoked)
                     .count()
-            );
-            self.broadcast_delta(
-                head.commit_sequence,
-                ContentDigest::sha256(summary.as_bytes()),
-                MeaningfulDeltaClass::MaterialState,
-                DeltaPriority::High,
-                summary,
-            );
+            )));
         }
 
-        let never_cancelled = AtomicBool::new(false);
+        let cx_origin_ns =
+            i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx));
+        let anchor_origin_ns = self.last_now_ns;
+        let step_slice = Duration::from_millis(10);
+        #[cfg(unix)]
+        let mut sigterm = if self.handle_os_signals {
+            asupersync::signal::signal(asupersync::signal::SignalKind::terminate()).ok()
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        let mut sigint = if self.handle_os_signals {
+            asupersync::signal::signal(asupersync::signal::SignalKind::interrupt()).ok()
+        } else {
+            None
+        };
         let mut entropy = OsEntropy::new();
         let mut vault_backoff = VaultUnlockBackoff::default();
         let run_result = loop {
-            if self.is_shutdown_requested() || max_ticks.is_some_and(|lim| self.tick_count >= lim) {
+            if cx.is_cancel_requested()
+                || cx.is_cancelled()
+                || self.is_shutdown_requested()
+                || max_ticks.is_some_and(|lim| self.tick_count >= lim)
+            {
                 break Ok(());
             }
-            let now_ns = current_wall_ns().max(self.last_now_ns.saturating_add(1_000_000));
+            let elapsed_cx_ns =
+                i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx))
+                    .saturating_sub(cx_origin_ns);
+            let now_ns = anchor_origin_ns
+                .saturating_add(elapsed_cx_ns)
+                .max(self.last_now_ns.saturating_add(1_000_000));
+            let prepared_ob = self.regions.prepare_affine_obligation(format!(
+                "standing_tick:{}",
+                self.tick_count.saturating_add(1)
+            ));
+            let revalidated_ob = match prepared_ob.revalidate(cx) {
+                Ok(tok) => tok,
+                Err((prep, _)) => {
+                    let _ = prep.cancel();
+                    break Ok(());
+                }
+            };
             match self.step_tick(now_ns) {
-                Ok(_) => {}
-                Err(DaemonError::ShutdownRequested) => break Ok(()),
-                Err(error) => break Err(error),
+                Ok(_) => {
+                    let head_root = self
+                        .storage
+                        .head_snapshot()
+                        .map_or_else(|_| ContentDigest::sha256(b"tick"), |h| h.state_root);
+                    let _ = revalidated_ob.commit(head_root);
+                }
+                Err(DaemonError::ShutdownRequested) => {
+                    let _ = revalidated_ob.cancel();
+                    break Ok(());
+                }
+                Err(error) => {
+                    let _ = revalidated_ob.mark_indeterminate();
+                    self.flight_recorder
+                        .record(crate::telemetry::FlightRecordEntry {
+                            ts_ns: now_ns,
+                            tick: self.tick_count,
+                            region: "supervisor_standing_alerts",
+                            event_kind: "fault",
+                            obligations_open: self.regions.affine_obligations_unsettled(),
+                            detail: format!("tick_error={}", error.error_id()),
+                        });
+                    let _ = self.flush_flight_recorder("standing_alert_tick_fault");
+                    break Err(error);
+                }
             }
 
             if dispatcher.has_due_work(&self.standing_alerts, now_ns) {
                 let shutdown_shared = self.control_shared.clone();
                 let is_cancelled = || {
-                    shutdown_shared
-                        .as_ref()
-                        .is_some_and(|shared| shared.is_shutdown_requested())
+                    cx.is_cancel_requested()
+                        || cx.is_cancelled()
+                        || shutdown_shared
+                            .as_ref()
+                            .is_some_and(|shared| shared.is_shutdown_requested())
                 };
                 if journal.is_none() {
                     match StandingAlertDispatcher::open_journal(root_dir) {
                         Ok(opened) => journal = Some(opened),
                         Err(err) => {
-                            if let Ok(head) = self.storage.head_snapshot() {
-                                let msg = format!(
-                                    "standing_alert_journal_unavailable error_id={} pending={}",
-                                    err.error_id(),
-                                    self.standing_alerts.pending_count(),
-                                );
-                                self.broadcast_delta(
-                                    head.commit_sequence,
-                                    ContentDigest::sha256(msg.as_bytes()),
-                                    MeaningfulDeltaClass::MaterialState,
-                                    DeltaPriority::High,
-                                    msg,
-                                );
-                            }
+                            self.publish_dispatch(dispatch_blocked(format_args!(
+                                "standing_alert_journal_unavailable error_id={} pending={}",
+                                err.error_id(),
+                                self.standing_alerts.pending_count(),
+                            )));
                         }
                     }
                 }
@@ -354,28 +569,14 @@ impl DaemonSupervisor {
                                         unlocked_vault.lock();
                                     }
                                     Err(err) => {
-                                        // Defer dispatch rather than calling with `vault: None`,
-                                        // which would permanently drop queued alerts on transient
-                                        // unlock errors. Back off exponentially (2s..=60s) to avoid
-                                        // repeating PBKDF2 on every tick, and deduplicate repeated
-                                        // identical failure deltas.
                                         let error_id = err.error_id();
-                                        if vault_backoff.record_failure(ts_now, error_id)
-                                            && let Ok(head) = self.storage.head_snapshot()
-                                        {
-                                            let msg = format!(
+                                        if vault_backoff.record_failure(ts_now, error_id) {
+                                            self.publish_dispatch(dispatch_blocked(format_args!(
                                                 "standing_alert_vault_unlock_failed error_id={} action=deferred pending={} retries={}",
                                                 error_id,
                                                 self.standing_alerts.pending_count(),
                                                 dispatcher.pending_retry_count(),
-                                            );
-                                            self.broadcast_delta(
-                                                head.commit_sequence,
-                                                ContentDigest::sha256(msg.as_bytes()),
-                                                MeaningfulDeltaClass::MaterialState,
-                                                DeltaPriority::High,
-                                                msg,
-                                            );
+                                            )));
                                         }
                                     }
                                 }
@@ -397,23 +598,47 @@ impl DaemonSupervisor {
                 }
             }
 
-            if self.is_shutdown_requested() || max_ticks.is_some_and(|lim| self.tick_count >= lim) {
+            if cx.is_cancel_requested()
+                || cx.is_cancelled()
+                || self.is_shutdown_requested()
+                || max_ticks.is_some_and(|lim| self.tick_count >= lim)
+            {
                 break Ok(());
             }
             if !tick_interval.is_zero() {
-                let slice = Duration::from_millis(10);
-                if let Some(shared) = &self.control_shared {
-                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_cooperative_flag(
-                        shared.shutdown_flag(),
-                        tick_interval,
-                        slice,
-                    );
-                } else {
-                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_cooperative_flag(
-                        &never_cancelled,
-                        tick_interval,
-                        slice,
-                    );
+                let mut remaining = tick_interval;
+                while !remaining.is_zero() {
+                    if cx.is_cancel_requested()
+                        || cx.is_cancelled()
+                        || self.is_shutdown_requested()
+                    {
+                        break;
+                    }
+                    let wait = remaining.min(step_slice);
+                    #[cfg(unix)]
+                    let got_signal =
+                        sleep_or_os_signal(cx, wait, &mut sigterm, &mut sigint).await;
+                    #[cfg(not(unix))]
+                    let got_signal = {
+                        let _ =
+                            fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, wait).await;
+                        false
+                    };
+                    if got_signal {
+                        self.request_shutdown();
+                        break;
+                    }
+                    remaining = remaining.saturating_sub(wait);
+                }
+            } else {
+                #[cfg(unix)]
+                if sleep_or_os_signal(cx, Duration::ZERO, &mut sigterm, &mut sigint).await {
+                    self.request_shutdown();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, Duration::ZERO)
+                        .await;
                 }
             }
         };
@@ -443,6 +668,39 @@ impl DaemonSupervisor {
         }
     }
 
+    /// Runs the supervision loop on an owned `asupersync 0.7.0` runtime while also dispatching
+    /// standing bounded alert intents (`site.json` `alert_rules`) with durable effect-journal
+    /// crash safety and zero `std::thread::sleep`.
+    pub fn run_until_stopped_with_standing_alerts(
+        mut self,
+        max_ticks: Option<u64>,
+        tick_interval: Duration,
+        root_dir: &Path,
+        vault_dir: Option<&Path>,
+        passphrase_file: Option<&Path>,
+    ) -> Result<DaemonShutdownReport, DaemonError> {
+        self.last_now_ns = self.last_now_ns.max(current_wall_ns());
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("failed initializing asupersync daemon runtime: {err}"),
+            })?;
+        runtime.block_on(async move {
+            let cx = asupersync::Cx::current().ok_or_else(|| DaemonError::InvalidConfig {
+                detail: "asupersync runtime missing active Cx".to_owned(),
+            })?;
+            self.run_until_stopped_with_standing_alerts_async(
+                &cx,
+                max_ticks,
+                tick_interval,
+                root_dir,
+                vault_dir,
+                passphrase_file,
+            )
+            .await
+        })
+    }
+
     /// Inspects retained notification references while this supervisor owns their custody.
     /// Unlike offline inspection this does not reopen files or compete for custody locks.
     pub fn notification_outbox(
@@ -459,20 +717,19 @@ impl DaemonSupervisor {
     /// Reports recovery progress separately from source capture and notification delivery.
     #[must_use]
     pub fn notification_outbox_status(&self) -> NotificationOutboxStatus {
-        let (custody_state, retained_entries, review_required_entries) =
-            match &self.notification_outbox {
-                Some(outbox) if !outbox.is_poisoned() => (
-                    "ready",
-                    Some(outbox.len()),
-                    Some(outbox.review_required_count()),
-                ),
-                Some(_) => ("poisoned", None, None),
-                None => ("quarantined", None, None),
-            };
+        let (custody_state, retained_entries, counts) = match &self.notification_outbox {
+            Some(outbox) if !outbox.is_poisoned() => {
+                ("ready", Some(outbox.len()), Some(outbox.review_counts()))
+            }
+            Some(_) => ("poisoned", None, None),
+            None => ("quarantined", None, None),
+        };
         NotificationOutboxStatus {
             custody_state,
             retained_entries,
-            review_required_entries,
+            review_required_entries: counts.as_ref().map(|c| c.required),
+            incidents_with_revision_gaps: counts.as_ref().map(|c| c.with_revision_gaps),
+            standing_reviews: counts.map(|c| c.standing),
             scanned_through_sequence: self.notification_scan.completed_through,
             scan_in_progress: self.notification_scan.sweep_started_at.is_some(),
             refusal: self.notification_scan.refusal.clone(),
@@ -639,33 +896,82 @@ impl DaemonSupervisor {
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
         retained_proof: Option<&LiveDecisionArtifacts>,
-    ) {
-        if !self.standing_alerts.rules().is_empty() {
-            let Ok(snapshot) = self.storage.projection().try_snapshot_latest() else {
-                return;
-            };
-            let Some(current) = snapshot.get_event(&event.event_id) else {
-                return;
-            };
-            // An epoch can commit several revisions of one incident before this loop runs.
-            // Bind admission to the current revision so an older row cannot consume cooldown
-            // or rate budget and then be correctly refused by the dispatch-time guard.
-            let _ = self.standing_alerts.evaluate_retained_and_enqueue(
-                event,
-                receipt.authority_root,
-                current.event_root,
-                retained_proof,
-                self.last_now_ns,
-            );
+    ) -> Option<StandingAdmission> {
+        if self.standing_alerts.rules().is_empty() {
+            return None;
         }
+        let Ok(snapshot) = self.storage.projection().try_snapshot_latest() else {
+            return Some(StandingAdmission::SnapshotUnavailable);
+        };
+        let Some(current) = snapshot.get_event(&event.event_id) else {
+            return Some(StandingAdmission::MissingEvent);
+        };
+        // A later commit in this epoch already replaced this revision. Record
+        // supersession before invoking the evaluator, which counts every
+        // failed evidence check as one suppression per configured rule.
+        if current.revision > event.revision {
+            return Some(StandingAdmission::Superseded(current.revision));
+        }
+        let decisions = self.standing_alerts.evaluate_retained_and_enqueue(
+            event,
+            receipt.authority_root,
+            current.event_root,
+            retained_proof,
+            self.last_now_ns,
+        );
+        Some(StandingAdmission::Evaluated(decisions))
     }
 
-    /// Called only after canonical publication returns the exact event commit receipt.
-    /// A second custody failure must not retract or misreport that successful publication.
+    /// A policy decision alone cannot establish that the outbox retained it.
+    pub(crate) fn retained_review(
+        &self,
+        event: &EventHypothesis,
+        receipt: &StorageCommitReceipt,
+    ) -> Option<ContentDigest> {
+        let outbox = self
+            .notification_outbox
+            .as_ref()
+            .filter(|o| !o.is_poisoned())?;
+        let entry = outbox.entry_for_event(&event.event_id)?;
+        let latest = &entry.latest;
+        (latest.is_review_required()
+            && latest.commit_sequence == receipt.commit_sequence
+            && latest.history_root == receipt.history_root
+            && latest.state_root == receipt.authority_root
+            && latest.event_revision == event.revision
+            && latest.event_digest == event.revision_digest()
+            && latest.decision_fingerprint == event.decision_path.fingerprint)
+            .then_some(entry.candidate_id)
+    }
+
+    /// An exact publication retry returns the original receipt, even for a
+    /// superseded revision. Never create a current review from that receipt.
     pub(crate) fn observe_committed_notification(
         &mut self,
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
+    ) {
+        match self.storage.notification_retry_is_current(
+            event,
+            receipt,
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        ) {
+            Ok(true) => self.observe_notification_with_admission(event, receipt, None),
+            // A later announcement can still carry a live disposition. Leave
+            // any missing history to the normal one-head-per-tick sweep.
+            Ok(false) => {}
+            Err(error) => self.record_notification_refusal(&error),
+        }
+    }
+
+    /// Never reconstruct a standing decision by running today's rules over an
+    /// old observation. Only the first announcement supplies an admission.
+    pub(crate) fn observe_notification_with_admission(
+        &mut self,
+        event: &EventHypothesis,
+        receipt: &StorageCommitReceipt,
+        live: Option<(&StandingAdmission, usize)>,
     ) {
         let Some(outbox) = self.notification_outbox.as_mut() else {
             let error = unavailable_error(self.notification_outbox_open_error.as_ref());
@@ -687,7 +993,19 @@ impl DaemonSupervisor {
         if !candidate.is_review_required() && outbox.entry_for_event(&event.event_id).is_none() {
             return;
         }
-        if let Err(error) = outbox.observe(candidate) {
+        let result = live
+            .map(|(decision, pending_before)| {
+                StandingReview::capture(
+                    &candidate,
+                    self.manifest.digest(),
+                    pending_before,
+                    self.standing_alerts.rules(),
+                    decision,
+                )
+            })
+            .transpose()
+            .and_then(|review| outbox.observe_with_standing(candidate, review));
+        if let Err(error) = result {
             // Revisit the whole unfinished suffix. An exact older publication retry can
             // expose a missing candidate below the last completed watermark as well.
             self.notification_scan.completed_through = self
@@ -749,7 +1067,13 @@ impl DaemonSupervisor {
             });
         }
         for entry in page.entries {
-            if entry.eligible_for_notification
+            if let Some(first) = entry.missed_first {
+                // Publish both verified observations together. No evaluation,
+                // announcement or standing queue work belongs to recovery.
+                outbox
+                    .recover_withdrawn(first, entry.candidate)
+                    .map_err(DaemonError::NotificationHistory)?;
+            } else if entry.eligible_for_notification
                 || outbox.entry_for_event(&entry.candidate.event_id).is_some()
             {
                 outbox
@@ -800,6 +1124,46 @@ fn current_wall_ns() -> i128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+}
+
+#[cfg(unix)]
+async fn sleep_or_os_signal(
+    cx: &asupersync::Cx,
+    wait: Duration,
+    sigterm: &mut Option<asupersync::signal::Signal>,
+    sigint: &mut Option<asupersync::signal::Signal>,
+) -> bool {
+    let mut sleep_fut =
+        std::pin::pin!(fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, wait));
+    let mut term_fut = std::pin::pin!(async {
+        match sigterm.as_mut() {
+            Some(sig) => sig.recv().await.is_some(),
+            None => std::future::pending::<bool>().await,
+        }
+    });
+    let mut int_fut = std::pin::pin!(async {
+        match sigint.as_mut() {
+            Some(sig) => sig.recv().await.is_some(),
+            None => std::future::pending::<bool>().await,
+        }
+    });
+    std::future::poll_fn(|task_cx| {
+        if let std::task::Poll::Ready(true) =
+            std::future::Future::poll(term_fut.as_mut(), task_cx)
+        {
+            return std::task::Poll::Ready(true);
+        }
+        if let std::task::Poll::Ready(true) =
+            std::future::Future::poll(int_fut.as_mut(), task_cx)
+        {
+            return std::task::Poll::Ready(true);
+        }
+        if std::future::Future::poll(sleep_fut.as_mut(), task_cx).is_ready() {
+            return std::task::Poll::Ready(false);
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 #[cfg(unix)]

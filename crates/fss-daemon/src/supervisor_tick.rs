@@ -53,6 +53,7 @@ enum CameraCoverageEvent {
     },
     Shed {
         evidence: Vec<u8>,
+        window: CaptureInterval,
         count: u64,
         pressure: ResourcePressure,
         zone: String,
@@ -72,19 +73,7 @@ impl SourceFramePoint {
             received: TimestampNs(frame.host_receive_ns),
             // Media PTS has an independent origin. Use only the admitted host-clock
             // envelope, including uncertainty, when withdrawing time-domain coverage.
-            capture: CaptureInterval {
-                earliest: TimestampNs(
-                    frame
-                        .host_receive_ns
-                        .saturating_sub(i128::from(frame.rtt_jitter_ns))
-                        .saturating_sub(i128::from(frame.node_clock_uncertainty_ns)),
-                ),
-                latest: TimestampNs(
-                    frame
-                        .host_receive_ns
-                        .saturating_add(i128::from(frame.node_clock_uncertainty_ns)),
-                ),
-            },
+            capture: crate::health::capture_interval(frame),
             digest: frame.source_digest,
         }
     }
@@ -116,6 +105,12 @@ pub(crate) struct CameraPollCounters {
     pub(crate) frames_shed: u64,
     pub(crate) coverage_gaps_emitted: u64,
     pub(crate) reconnects_completed: u64,
+    pub(crate) regime_shifts: u64,
+    pub(crate) regime_shift_notes: Vec<(
+        SensorId,
+        crate::health::SensorRegimeKind,
+        fss_runtime::bocpd_regime::RegimeHypothesis,
+    )>,
 }
 
 struct ObservedControlOutcome {
@@ -576,6 +571,7 @@ impl DaemonSupervisor {
                 operation_id.as_str()
             ),
         );
+        self.reconcile_observer_rights(self.last_now_ns)?;
         Ok(ControlPostcondition::ManifestApplied {
             previous: active_digest,
             active: self.manifest.digest(),
@@ -679,7 +675,7 @@ impl DaemonSupervisor {
             batch_digest: outcome.receipt_digest,
             frames: probe_batch.len() as u64,
             inferred_frames: ran_ml_count as u64,
-            detections: total_detections as u64,
+            detections: total_detections,
             decisions: outcome.decisions.len() as u64,
         })
     }
@@ -696,11 +692,18 @@ impl DaemonSupervisor {
             frames_shed: 0,
             coverage_gaps_emitted: 0,
             reconnects_completed: 0,
+            regime_shifts: 0,
+            regime_shift_notes: Vec::new(),
         };
 
         // Shared non-refillable policy read allowance for every screened camera this poll.
         let health_privacy_budget =
             fss_pack::PackReadBudget::new(crate::storage::privacy::MAX_PRIVACY_READ_BYTES);
+        // Separate bounded allowance + reusable luma scratch buffer for unscreened BOCPD monitors
+        // so unscreened cameras never starve screened `CameraHealth` allowances or alloc per frame.
+        let regime_privacy_budget =
+            fss_pack::PackReadBudget::new(crate::storage::privacy::MAX_PRIVACY_READ_BYTES);
+        let mut regime_luma_scratch = Vec::new();
         for sid in sensor_ids {
             let mut health_bindings = BTreeMap::new();
             let reconnect_drain_limit = self
@@ -724,6 +727,7 @@ impl DaemonSupervisor {
 
             let mut disconnect_ev: Option<(SensorDisconnectReason, String, TimestampNs, u32)> =
                 None;
+            let mut open_hold = None;
             let mut reconnect_ev: Option<(u64, String, u32)> = None;
             let mut first_frame_ev: Option<(String, TimestampNs, u32)> = None;
             let mut recovery_ev: Option<(String, TimestampNs)> = None;
@@ -748,6 +752,10 @@ impl DaemonSupervisor {
                             if let Some(health) = &mut slot.health {
                                 health.reset();
                             }
+                            slot.regime_monitor.observe_reconnect(
+                                now_ns,
+                                fss_core::ContentDigest::sha256(sid.as_str().as_bytes()),
+                            );
                             invalidate_perception = true;
                             slot.session_progress_ns = now_ns;
                             slot.active_gaps = slot.active_gaps.max(1);
@@ -771,6 +779,7 @@ impl DaemonSupervisor {
                 }
 
                 if matches!(slot.state, SensorState::Connecting | SensorState::Streaming) {
+                    open_hold = slot.open_health_window();
                     for _ in 0..MAX_POLLS_PER_CAMERA_PER_TICK {
                         match slot.driver.poll_frame(now_ns) {
                             SensorDriverEvent::Frame(frame) => {
@@ -872,7 +881,13 @@ impl DaemonSupervisor {
                                     + u32::from(
                                         slot.health.as_ref().is_some_and(|h| !h.allows_coverage()),
                                     );
-                                if !contiguous && let Some(previous) = previous {
+                                open_hold = slot.open_health_window();
+                                if !contiguous && let Some(ref previous) = previous {
+                                    // The reset below runs before ring fanout. Start perception
+                                    // at the first sample of the final continuous segment, even
+                                    // when several gaps and a recovery share a poll. The recorder
+                                    // still owns the full prefix through its independent cursor.
+                                    slot.perception_cursor.next_sequence = current.sequence;
                                     invalidate_perception = true;
                                     slot.state = SensorState::Connecting;
                                     recovery_ev = None;
@@ -914,13 +929,57 @@ impl DaemonSupervisor {
                                         invalidate_perception = true;
                                     }
                                     coverage_events.push(CameraCoverageEvent::Health {
+                                        // The conflict still affects the excluded interval.
+                                        // Only the later point recovery is clear.
+                                        conflicts: conflicts + u32::from(transition.releases_hold),
                                         transition,
-                                        conflicts,
                                         zone: slot.entry.primary_zone.clone(),
                                         last_seen: TimestampNs(received_ns),
                                         gaps: slot.active_gaps,
                                     });
                                 }
+                                let prev_received_ns = previous.as_ref().map(|p| p.received.0);
+                                let regime_masked_luma: Option<&[u8]> =
+                                    if let Some(health) = slot.health.as_ref() {
+                                        health.masked_luma()
+                                    } else {
+                                        match self.storage.health_frame_binding(
+                                            sid,
+                                            &mut health_bindings,
+                                            &regime_privacy_budget,
+                                            self.regions.storage_pack_cx(),
+                                            self.regions.region_tree(),
+                                        ) {
+                                            Ok(binding) => {
+                                                if frame.pixels.validate(frame.dimensions).is_ok() {
+                                                    frame
+                                                        .pixels
+                                                        .extract_luma_into(&mut regime_luma_scratch);
+                                                    let masked_ok = match binding {
+                                                        fss_reference::ingest::privacy_mask::MaskBinding::NoPolicy => true,
+                                                        fss_reference::ingest::privacy_mask::MaskBinding::Policy(_) => {
+                                                            binding
+                                                                .apply_luma(
+                                                                    &mut regime_luma_scratch,
+                                                                    frame.dimensions,
+                                                                )
+                                                                .is_ok()
+                                                        }
+                                                    };
+                                                    masked_ok.then_some(regime_luma_scratch.as_slice())
+                                                } else {
+                                                    None
+                                                }
+                                            }
+                                            Err(_) => None,
+                                        }
+                                    };
+                                let regime_events = slot.regime_monitor.observe_frame(
+                                    &frame,
+                                    regime_masked_luma,
+                                    prev_received_ns,
+                                    contiguous,
+                                );
                                 let push = slot.ring.push(frame);
                                 if !contiguous {
                                     slot.input_rate = Default::default();
@@ -928,7 +987,24 @@ impl DaemonSupervisor {
                                 if push.admitted {
                                     slot.input_rate.observe(received_ns);
                                 }
+                                if !regime_events.is_empty() {
+                                    for ev in &regime_events {
+                                        out.regime_shifts = out.regime_shifts.saturating_add(1);
+                                        out.regime_shift_notes.push((
+                                            sid.clone(),
+                                            ev.kind,
+                                            ev.hypothesis.clone(),
+                                        ));
+                                    }
+                                }
                                 if push.shed_frames > 0 {
+                                    // Do not restore pre-loss memory from a retained backlog.
+                                    // A frame too large to fit never begins a new segment.
+                                    slot.perception_cursor.next_sequence = if push.admitted {
+                                        current.sequence
+                                    } else {
+                                        current.sequence.saturating_add(1)
+                                    };
                                     out.frames_shed =
                                         out.frames_shed.saturating_add(push.shed_frames);
                                     slot.state = SensorState::Connecting;
@@ -950,6 +1026,9 @@ impl DaemonSupervisor {
                                     evidence.u64(push.shed_bytes);
                                     coverage_events.push(CameraCoverageEvent::Shed {
                                         evidence: evidence.finish(),
+                                        window: open_hold.map_or(current.capture, |hold| {
+                                            hold.hull(current.capture)
+                                        }),
                                         count: push.shed_frames,
                                         pressure: push.pressure,
                                         zone: slot.entry.primary_zone.clone(),
@@ -986,6 +1065,16 @@ impl DaemonSupervisor {
                                             slot.active_gaps,
                                         ));
                                     }
+                                }
+                                // A finite HTTP image closes its validated response *with*
+                                // the frame. Let this single sample reach the first-frame
+                                // path before the next poll observes the closed transport.
+                                // It cannot establish continuity or a Covered witness.
+                                if !had_frame
+                                    && slot.entry.adapter == CameraAdapterKind::OnvifHttp
+                                    && slot.driver.active_session_count() == 0
+                                {
+                                    break;
                                 }
                             }
                             SensorDriverEvent::Idle => {
@@ -1073,6 +1162,7 @@ impl DaemonSupervisor {
                     gaps,
                     open_window,
                     None,
+                    None,
                     self.regions.storage_ledger_cx(),
                     self.regions.region_tree(),
                 )?;
@@ -1135,6 +1225,7 @@ impl DaemonSupervisor {
                     }
                     CameraCoverageEvent::Shed {
                         evidence,
+                        window,
                         count,
                         pressure,
                         zone,
@@ -1149,7 +1240,7 @@ impl DaemonSupervisor {
                             gaps,
                             conflicts,
                             last_seen,
-                            CaptureInterval::new(last_seen, now)?,
+                            window.hull(CaptureInterval::point(now)),
                             &evidence,
                             self.regions.storage_ledger_cx(),
                             self.regions.region_tree(),
@@ -1178,34 +1269,36 @@ impl DaemonSupervisor {
                 // A clear measurement only releases this screen's hold. Keep coverage
                 // withheld until the final continuity check below, so a later loss in
                 // this same poll can never emit a transient Covered recovery.
-                let receipt = self.storage.commit_health_window(
+                let receipt = self.storage.commit_observation_loss(
                     sid,
                     &zone,
                     CoverageStatus::NotObservable,
-                    SensorLivenessStatus::Degraded,
                     gaps,
                     conflicts,
                     last_seen,
-                    CaptureInterval::new(transition.blind_since, last_seen)?,
+                    transition.blind_window,
                     &transition.evidence,
                     self.regions.storage_ledger_cx(),
                     self.regions.region_tree(),
                 )?;
+                // The release seals the previously unseen tail of the loss.
+                // Preserve it on the bus even when the very next commit recovers.
+                let excludes_history = transition.held || transition.releases_hold;
                 self.broadcast_delta(
                     receipt.commit_sequence,
                     receipt.batch_digest,
-                    if transition.held {
+                    if excludes_history {
                         MeaningfulDeltaClass::CoverageLoss
                     } else {
                         MeaningfulDeltaClass::SensorHealth
                     },
-                    if transition.held {
+                    if excludes_history {
                         DeltaPriority::High
                     } else {
                         DeltaPriority::Normal
                     },
                     format!(
-                        "{} sensor={} policy={} held={} reason={} clear_does_not_certify_coverage",
+                        "{} sensor={} policy={} held={} reason={} excluded_ns=[{}..{}] clear_does_not_certify_coverage",
                         if matches!(
                             transition.policy,
                             "conservative-v1" | "conservative-optical-v1"
@@ -1217,7 +1310,9 @@ impl DaemonSupervisor {
                         sid.as_str(),
                         transition.policy,
                         transition.held,
-                        transition.reason
+                        transition.reason,
+                        transition.blind_window.earliest.0,
+                        transition.blind_window.latest.0,
                     ),
                 );
                 if transition.held {
@@ -1252,6 +1347,7 @@ impl DaemonSupervisor {
                     gaps,
                     CaptureInterval::new(since.min(now), now)?,
                     last_observation,
+                    open_hold,
                     self.regions.storage_ledger_cx(),
                     self.regions.region_tree(),
                 )?;
@@ -1390,7 +1486,9 @@ impl DaemonSupervisor {
                         slot.entry.stall_timeout_ms,
                     );
                 perc_frames.retain(|frame| {
-                    clock_current
+                    matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
+                        && frame.stream_generation == slot.stream_generation
+                        && clock_current
                         && !slot.retention_blocked
                         && slot.admits_sender_frame(frame)
                         && slot.health.as_ref().is_none_or(|health| {
@@ -1525,18 +1623,31 @@ impl DaemonSupervisor {
                     detail: "perception event publication returned an incomplete receipt set"
                         .into(),
                 })?;
-                // Stage review work only after canonical publication succeeds, including
-                // exact retries that may be repairing a prior commit-to-outbox crash gap.
-                self.observe_committed_notification(event, &receipt);
                 // An exact retry returns its original receipt without a new batch.
                 // Preserve delta-stream order, avoid reannouncing history, and never re-enqueue
                 // standing live alerts on restart/retry replays.
                 let first_announcement = receipt.commit_sequence > published_before
                     && announced.insert(event.revision_digest());
                 if !first_announcement {
+                    // Repair a commit-to-outbox gap without inventing a live disposition.
+                    self.observe_committed_notification(event, &receipt);
                     continue;
                 }
-                self.evaluate_standing_alerts_for_commit(event, &receipt, decision.retained_proof());
+                let pending_before = self.standing_alerts.pending_count();
+                let admission = self.evaluate_standing_alerts_for_commit(
+                    event,
+                    &receipt,
+                    decision.retained_proof(),
+                );
+                // Evaluation only mutates the bounded in-memory queue. Retain
+                // its result with the candidate before any dispatch callback.
+                self.observe_notification_with_admission(
+                    event,
+                    &receipt,
+                    admission
+                        .as_ref()
+                        .map(|decision| (decision, pending_before)),
+                );
                 let (priority, summary) = match &decision.outcome {
                     CorroborationOutcome::Corroborated {
                         supporting_clusters,
@@ -1550,15 +1661,25 @@ impl DaemonSupervisor {
                         ),
                     ),
                     CorroborationOutcome::SharedFailureDomainHeld { shared_domains, .. } => {
-                        let joined: Vec<&str> = shared_domains.iter().map(String::as_str).collect();
-                        (
-                            DeltaPriority::Normal,
-                            format!(
-                                "shared_failure_domain_held event={} domains={}",
-                                event.event_id.as_str(),
-                                joined.join(",")
-                            ),
-                        )
+                        let mut text = format!(
+                            "shared_failure_domain_held event={} domains=",
+                            event.event_id.as_str()
+                        );
+                        for (index, domain) in shared_domains.iter().enumerate() {
+                            if index > 0 {
+                                text.push(',');
+                            }
+                            if text.len().saturating_add(domain.len()) > fss_ipc::MAX_REASON_BYTES {
+                                text = format!(
+                                    "shared_failure_domain_held event={} rev={} details=see_event",
+                                    event.event_id.as_str(),
+                                    event.revision
+                                );
+                                break;
+                            }
+                            text.push_str(domain);
+                        }
+                        (DeltaPriority::Normal, text)
                     }
                     CorroborationOutcome::InsufficientEvidenceHeld { .. } => (
                         DeltaPriority::Normal,
@@ -1572,13 +1693,30 @@ impl DaemonSupervisor {
                         "clock_uncertainty_abstained".to_owned(),
                     ),
                 };
-                self.broadcast_delta(
-                    receipt.commit_sequence,
-                    decision.decision_digest,
-                    MeaningfulDeltaClass::Hypothesis,
-                    priority,
-                    summary,
-                );
+                if let Some(shared) = &self.control_shared {
+                    let base = fss_ipc::DeltaEventSummary {
+                        delta_class: MeaningfulDeltaClass::Hypothesis,
+                        priority,
+                        summary,
+                    };
+                    let status = admission.map(|admission| {
+                        let mut detail = base.clone();
+                        let review = self.retained_review(event, &receipt);
+                        admission.annotate(
+                            &mut detail.summary,
+                            &mut detail.priority,
+                            event,
+                            review,
+                        );
+                        detail
+                    });
+                    shared.publish_delta_with_status(
+                        receipt.commit_sequence,
+                        decision.decision_digest,
+                        base,
+                        status,
+                    );
+                }
             } else if let CorroborationOutcome::ClockUncertaintyAbstained {
                 uncertainty_ns, ..
             } = &decision.outcome
@@ -1594,5 +1732,27 @@ impl DaemonSupervisor {
             }
         }
         Ok(())
+    }
+
+    /// Executes one bounded, non-blocking `LiveTwinSupervisorTick` evaluation during daemon
+    /// supervision (`RC-97`, `RC-T90`), preserving fail-closed calibration/DBSP invalidation.
+    #[must_use]
+    pub fn evaluate_live_twin_tick(
+        twin: &mut crate::twin_handoff::LiveTwinSupervisorTick,
+        authority_anchor_seq: u64,
+        track_id: &str,
+        from_camera: &str,
+        next_camera: &str,
+        camera_residual_centipx: u32,
+        simulated_work_us: u64,
+    ) -> crate::twin_handoff::TwinTickOutcome {
+        twin.run_supervisor_tick(
+            authority_anchor_seq,
+            track_id,
+            from_camera,
+            next_camera,
+            camera_residual_centipx,
+            simulated_work_us,
+        )
     }
 }

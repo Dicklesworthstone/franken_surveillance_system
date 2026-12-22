@@ -129,21 +129,21 @@ pub(crate) struct CombinerForwardWriter {
 /// A pre-submit refusal proves only that this invocation cannot append later; the
 /// same exact batch may already exist in history and must still be reconciled.
 pub(crate) struct ForwardBatchFailure {
-    error: DaemonError,
+    error: Box<DaemonError>,
     definitely_not_appended: bool,
 }
 
 impl ForwardBatchFailure {
     fn before_submission(error: DaemonError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             definitely_not_appended: true,
         }
     }
 
     fn uncertain(error: DaemonError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             definitely_not_appended: false,
         }
     }
@@ -151,7 +151,7 @@ impl ForwardBatchFailure {
     pub(crate) fn from_combiner(error: CombinerError) -> Self {
         let definitely_not_appended = error.is_definitely_not_appended();
         Self {
-            error: DaemonError::Combiner(error),
+            error: Box::new(DaemonError::Combiner(error)),
             definitely_not_appended,
         }
     }
@@ -161,7 +161,7 @@ impl ForwardBatchFailure {
     }
 
     fn into_error(self) -> DaemonError {
-        self.error
+        *self.error
     }
 }
 
@@ -498,10 +498,7 @@ pub(crate) fn scrub_report_to_ipc_status(report: &PackScrubReport) -> ActiveScru
 }
 
 fn unreachable_err_id() -> ErrorId {
-    match ErrorId::parse("ERR-STORAGE-001") {
-        Ok(id) => id,
-        Err(_) => unreachable!("static fallback ErrorId 'ERR-STORAGE-001' is valid"),
-    }
+    ErrorId::fallback_storage()
 }
 
 pub(crate) fn sanitize_object_part(raw: &str) -> String {

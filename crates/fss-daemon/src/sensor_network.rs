@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use fss_codec_mjpeg::color::{RgbDecodeLimits, decode_rgb};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeError as JpegDecodeError};
-use fss_core::{ContentDigest, SensorId, StreamId};
+use fss_core::{ContentDigest, SensorId, StreamId, TimestampNs};
 use fss_pack::MediaCodec;
 use fss_packet::StreamKey;
 use fss_packet::avc::AvcReceiveLimits;
@@ -26,17 +26,19 @@ use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::ingest::recorded_decode::video_rgb::{
     VideoColorMatrix, i420_to_rgb_with_matrix,
 };
+use fss_reference::net::tls13::TlsTrustPolicy;
 use fss_reference::retained_source::native::native_sensor_component;
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
-use fss_reference::rtsp::avc_client::authenticated::DigestAvcPoll;
+use fss_reference::rtsp::avc_client::authenticated::{DigestAvcError, DigestAvcPoll};
 use fss_reference::rtsp::avc_client::{AvcClientError, AvcClientPoll};
-use fss_reference::rtsp::client::{ClientConfig, ClientError, ClientProgress};
+use fss_reference::rtsp::client::{ClientConfig, ClientError, ClientProgress, ClientState};
 use fss_reference::rtsp::live_avc::automatic::{AutomaticAvcConnection, AutomaticAvcStep};
 use fss_reference::rtsp::live_avc::{LiveAvcConfig, LiveAvcError, LiveAvcStep, SocketReadiness};
 use fss_reference::rtsp::tcp::{
     TcpAuthority, TcpBinding, TcpDenial, TcpLimits, TcpOperation, TcpSecurityPolicy, TcpWriteStep,
 };
 use fss_vault::{EntropySource, OsEntropy, SecretBytes, SecretId};
+use zeroize::Zeroizing;
 
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry};
 use crate::sensor::{CameraFrame, SensorDisconnectReason, SensorDriver, SensorDriverEvent};
@@ -48,6 +50,15 @@ mod hevc_network;
 use hevc_network::HevcSessionState;
 mod http_decode;
 use http_decode::HttpSourceDecoder;
+pub mod onvif_network;
+pub mod tutk_network;
+use tutk_network::{TutkEnrollmentConfig, TutkSessionState, TutkVerifiedFirmwareIdentity};
+/// Live pure-Rust Tuya LAN v3.4/v3.5 daemon supervision driver (`RC-96`, `RC-T89`).
+pub mod tuya_network;
+pub mod unifi_network;
+use unifi_network::UniFiRtspsSessionState;
+/// Audited Linux V4L2/UVC supervision handoff interface consumed by `RC-76` (`DEP-V4L2-001`, `RC-93`).
+pub mod uvc_v4l2_handoff;
 
 const MAX_RTSP_POLL_STEPS_PER_TICK: usize = 32;
 const MAX_HTTP_BUFFER_BYTES: usize = 64 * 1024;
@@ -89,6 +100,7 @@ impl TcpAuthority for DaemonRtspAuthority {
 
 struct RtspSessionState {
     conn: AutomaticAvcConnection,
+    description_checked: bool,
     authority: DaemonRtspAuthority,
     decoder: AvcSourceDecoder,
     started: Instant,
@@ -117,6 +129,8 @@ enum ActiveSession {
     Rtsp(Box<RtspSessionState>),
     Hevc(Box<HevcSessionState>),
     HttpMjpeg(Box<HttpMjpegSessionState>),
+    Tutk(Box<TutkSessionState>),
+    UniFiRtsps(Box<UniFiRtspsSessionState>),
 }
 
 /// Heterogeneous single-session network camera driver (`Rtsp`, `OnvifHttp`, `Tutk`, `UniFiProtect`).
@@ -135,6 +149,10 @@ pub struct NetworkAdapterDriver {
     setup_companion_tracks: bool,
     vault_username: Option<String>,
     vault_password: Option<SecretBytes>,
+    tutk_enrollment: Option<TutkEnrollmentConfig>,
+    tls_trust_policy: Option<TlsTrustPolicy>,
+    tls_clock_override_ns: Option<TimestampNs>,
+    unifi_cached_token: Option<Zeroizing<String>>,
     generation: u64,
     sequence: u64,
     total_connections: u64,
@@ -163,6 +181,10 @@ impl NetworkAdapterDriver {
             setup_companion_tracks: entry.setup_companion_tracks,
             vault_username: None,
             vault_password: None,
+            tutk_enrollment: None,
+            tls_trust_policy: None,
+            tls_clock_override_ns: None,
+            unifi_cached_token: None,
             generation: 0,
             sequence: 0,
             total_connections: 0,
@@ -172,6 +194,73 @@ impl NetworkAdapterDriver {
             pending_disconnect: None,
             rtt_min_ns: None,
             rtt_max_ns: None,
+        }
+    }
+
+    /// Provisions vault-backed TUTK enrollment parameters (`uid`, `mac`, `enr`, `known_tuples`)
+    /// required by `CameraAdapterKind::Tutk`.
+    #[must_use]
+    pub fn with_tutk_enrollment(mut self, enrollment: TutkEnrollmentConfig) -> Self {
+        self.tutk_enrollment = Some(enrollment);
+        self
+    }
+
+    /// Provisions an explicit `RC-19` RFC 8446 TLS 1.3 trust policy (pinned leaf SPKI or CA roots)
+    /// required for `UniFiProtect` (`https://` / `rtsps://`) and verified HTTPS endpoints.
+    #[must_use]
+    pub fn with_tls_trust_policy(mut self, policy: TlsTrustPolicy) -> Self {
+        self.tls_trust_policy = Some(policy);
+        self
+    }
+
+    /// Overrides the explicit Unix clock used for X.509 `notBefore`/`notAfter` validation in
+    /// deterministic lab/CI tests.
+    #[must_use]
+    pub fn with_tls_clock_override_ns(mut self, now_unix_ns: TimestampNs) -> Self {
+        self.tls_clock_override_ns = Some(now_unix_ns);
+        self
+    }
+
+    /// Pre-seeds a cached UniFi Protect session token (for deterministic 401 refresh testing).
+    #[must_use]
+    pub fn with_unifi_cached_token(mut self, token: impl Into<String>) -> Self {
+        self.unifi_cached_token = Some(Zeroizing::new(token.into()));
+        self
+    }
+
+    /// Returns the verified TUTK `(model, firmware)` identity once K-auth completes.
+    #[must_use]
+    pub fn verified_tutk_firmware(&self) -> Option<&TutkVerifiedFirmwareIdentity> {
+        match &self.session {
+            ActiveSession::Tutk(state) => state.verified_firmware(),
+            _ => None,
+        }
+    }
+
+    /// Returns observed TUTK session continuity gap count.
+    #[must_use]
+    pub fn tutk_continuity_gaps(&self) -> u64 {
+        match &self.session {
+            ActiveSession::Tutk(state) => state.continuity_gaps(),
+            _ => 0,
+        }
+    }
+
+    /// Returns the verified leaf SPKI SHA-256 of an active UniFi Protect RTSPS TLS 1.3 session.
+    #[must_use]
+    pub fn verified_unifi_spki(&self) -> Option<ContentDigest> {
+        match &self.session {
+            ActiveSession::UniFiRtsps(state) => Some(state.verified_spki()),
+            _ => None,
+        }
+    }
+
+    /// Returns the number of UniFi Protect 401 token refreshes completed during connection bootstrap.
+    #[must_use]
+    pub fn unifi_token_refreshes(&self) -> u32 {
+        match &self.session {
+            ActiveSession::UniFiRtsps(state) => state.token_refreshes(),
+            _ => 0,
         }
     }
 
@@ -319,6 +408,7 @@ impl NetworkAdapterDriver {
         let decoder = AvcSourceDecoder::new().map_err(avc_driver_error)?;
         self.session = ActiveSession::Rtsp(Box::new(RtspSessionState {
             conn,
+            description_checked: false,
             authority,
             decoder,
             started: Instant::now(),
@@ -497,8 +587,24 @@ impl NetworkAdapterDriver {
                                     Err(SensorDisconnectReason::AuthFailure)
                                 }
                             }
-                            DigestAvcPoll::Fault { .. } => Err(SensorDisconnectReason::AuthFailure),
+                            DigestAvcPoll::Fault { reason, .. } => Err(avc_protocol_error(reason)),
                             DigestAvcPoll::Client { event, .. } => match *event {
+                                AvcClientPoll::Control(ClientProgress::Accepted(
+                                    ClientState::Described,
+                                )) if !state.description_checked => {
+                                    // The automatic owner prepares SETUP on its next poll.
+                                    // Companion SETUP replies can repeat Described.
+                                    match state.conn.described_dimensions() {
+                                        Ok(Some(size)) if size != self.dimensions => {
+                                            Err(SensorDisconnectReason::FrameDimensionsMismatch)
+                                        }
+                                        Ok(_) => {
+                                            state.description_checked = true;
+                                            Ok(false)
+                                        }
+                                        Err(_) => Err(rtsp_description_refused()),
+                                    }
+                                }
                                 AvcClientPoll::Media(media) => {
                                     collect_avc_media(media, &mut extracted_group)
                                         .map_err(avc_driver_error)
@@ -513,6 +619,9 @@ impl NetworkAdapterDriver {
                                     }
                                 }
                                 AvcClientPoll::Fault { reason, .. } => Err(match reason {
+                                    AvcClientError::Session(ClientError::Description) => {
+                                        rtsp_description_refused()
+                                    }
                                     AvcClientError::Session(ClientError::SourceEnded) => {
                                         SensorDisconnectReason::SourceEnded
                                     }
@@ -538,7 +647,7 @@ impl NetworkAdapterDriver {
                     }
                     Err(failure) => {
                         disconnect_reason = Some(match failure.reason {
-                            LiveAvcError::Protocol(_) => SensorDisconnectReason::AuthFailure,
+                            LiveAvcError::Protocol(error) => avc_protocol_error(error),
                             _ => SensorDisconnectReason::NetworkDrop,
                         });
                         break;
@@ -546,10 +655,14 @@ impl NetworkAdapterDriver {
                 }
             }
             if disconnect_reason.is_none() {
-                if let Some(group) = extracted_group
-                    && let Err(reason) = state.decoder.push(&group, now_ns)
-                {
-                    disconnect_reason = Some(avc_driver_error(reason));
+                if let Some(group) = extracted_group {
+                    // In-band parameter sets can be the first geometry witness.
+                    let (width, height) = group.sps().display_dimensions();
+                    if [width, height] != self.dimensions {
+                        disconnect_reason = Some(SensorDisconnectReason::FrameDimensionsMismatch);
+                    } else if let Err(reason) = state.decoder.push(&group, now_ns) {
+                        disconnect_reason = Some(avc_driver_error(reason));
+                    }
                 }
                 if clean_end && disconnect_reason.is_none() {
                     match state.decoder.finish() {
@@ -596,10 +709,17 @@ impl NetworkAdapterDriver {
         let pic = decoded.picture;
         let source = decoded.source;
         let dims = [pic.width(), pic.height()];
-        self.dimensions = dims;
-        // Convert full 4:2:0 YCbCr planes via declared Q16 limited-range RGB (BT.709 for HD/4K
-        // >= 1280x720, BT.601 for SD) so RGB object detectors receive accurate live colors.
-        let matrix = VideoColorMatrix::for_dimensions_limited(dims);
+        if dims != self.dimensions {
+            return Err(SensorDisconnectReason::FrameDimensionsMismatch);
+        }
+        // Select exact Q16 BT.601/BT.709 limited/full matrix directly from H.264 SPS VUI
+        // colourimetry (falling back to HD->BT.709 / SD->BT.601 when VUI omits colour fields).
+        let signal = pic.video_signal();
+        let matrix = VideoColorMatrix::from_vui(
+            signal.map(|s| s.full_range),
+            signal.and_then(|s| s.color).map(|c| c.matrix),
+            dims,
+        );
         let pixels = i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dims, matrix)
             .map(|pixels| FramePixelInput::Rgb { pixels })
             .map_err(|_| avc_driver_error("AVC decoded picture has invalid RGB plane dimensions"))?;
@@ -826,14 +946,16 @@ impl SensorDriver for NetworkAdapterDriver {
                 })?;
             }
             CameraAdapterKind::Tutk => {
-                return Err(SensorDisconnectReason::DriverError(
-                    "TUTK P2P adapter requires device enrollment/DTLS session driver (refusing to emit synthetic frames)".to_owned(),
-                ));
+                let addrs = self.resolve_connect_addrs_for_live_adapter()?;
+                self.connect_first_candidate(&addrs, |drv, addr| {
+                    drv.connect_tutk(generation, addr)
+                })?;
             }
             CameraAdapterKind::UniFiProtect => {
-                return Err(SensorDisconnectReason::DriverError(
-                    "UniFi Protect adapter requires TLS controller bootstrap session (use native RTSP endpoint or custom driver; refusing to emit synthetic frames)".to_owned(),
-                ));
+                let addrs = self.resolve_connect_addrs_for_live_adapter()?;
+                self.connect_first_candidate(&addrs, |drv, addr| {
+                    drv.connect_unifi_protect(generation, addr)
+                })?;
             }
             CameraAdapterKind::Synthetic => {
                 return Err(SensorDisconnectReason::DriverError(
@@ -861,6 +983,8 @@ impl SensorDriver for NetworkAdapterDriver {
             ActiveSession::Rtsp(_) => self.poll_rtsp(now_ns),
             ActiveSession::Hevc(_) => self.poll_hevc(now_ns),
             ActiveSession::HttpMjpeg(_) => self.poll_http_mjpeg(now_ns),
+            ActiveSession::Tutk(_) => self.poll_tutk(now_ns),
+            ActiveSession::UniFiRtsps(_) => self.poll_unifi_rtsps(now_ns),
         }
     }
 
@@ -892,6 +1016,10 @@ impl SensorDriver for NetworkAdapterDriver {
         let secret_changed = self.secret_id != entry.secret_id;
         let transport_changed = self.endpoint != entry.endpoint
             || self.adapter != entry.adapter
+            || (matches!(
+                self.adapter,
+                CameraAdapterKind::Rtsp | CameraAdapterKind::RtspHevc
+            ) && self.dimensions != entry.dimensions)
             || secret_changed
             || self.auth_realm != entry.auth_realm
             || self.allow_inband_sps_pps != entry.allow_inband_sps_pps
@@ -916,6 +1044,19 @@ impl SensorDriver for NetworkAdapterDriver {
                 self.disconnect();
             }
         }
+    }
+}
+
+fn rtsp_description_refused() -> SensorDisconnectReason {
+    SensorDisconnectReason::DriverError("RTSP description refused".into())
+}
+
+fn avc_protocol_error(error: DigestAvcError) -> SensorDisconnectReason {
+    match error {
+        DigestAvcError::Client(AvcClientError::Session(ClientError::Description)) => {
+            rtsp_description_refused()
+        }
+        _ => SensorDisconnectReason::AuthFailure,
     }
 }
 
@@ -1016,6 +1157,33 @@ pub(super) fn strip_allowed_scheme(
     Ok(rest)
 }
 
+fn strip_live_adapter_scheme(
+    endpoint: &str,
+    adapter: CameraAdapterKind,
+) -> Result<&str, SensorDisconnectReason> {
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        return Err(SensorDisconnectReason::DriverError(
+            "camera endpoint missing URL scheme".to_owned(),
+        ));
+    };
+    match adapter {
+        CameraAdapterKind::Tutk if scheme.eq_ignore_ascii_case("tutk") => Ok(rest),
+        CameraAdapterKind::UniFiProtect
+            if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("rtsps") =>
+        {
+            Ok(rest)
+        }
+        CameraAdapterKind::UniFiProtect => Err(SensorDisconnectReason::DriverError(
+            "UniFi Protect refuses plaintext http:// or rtsp:// endpoints (use https:// or rtsps://)"
+                .to_owned(),
+        )),
+        CameraAdapterKind::Tutk => Err(SensorDisconnectReason::DriverError(
+            "TUTK adapter requires tutk:// endpoint scheme".to_owned(),
+        )),
+        _ => strip_allowed_scheme(endpoint, adapter),
+    }
+}
+
 pub(super) fn extract_endpoint_authority(
     endpoint: &str,
     adapter: CameraAdapterKind,
@@ -1048,6 +1216,55 @@ impl NetworkAdapterDriver {
             return Ok(vec![literal]);
         }
         resolve_endpoint_socket_addr(&self.endpoint, self.adapter)
+    }
+
+    fn resolve_connect_addrs_for_live_adapter(&self) -> Result<Vec<SocketAddr>, SensorDisconnectReason> {
+        let rest = strip_live_adapter_scheme(&self.endpoint, self.adapter)?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return Err(SensorDisconnectReason::DriverError(
+                "invalid or credential-bearing live adapter endpoint authority".to_owned(),
+            ));
+        }
+        let default_port = match self.adapter {
+            CameraAdapterKind::Tutk => 32100,
+            CameraAdapterKind::UniFiProtect => {
+                if self.endpoint.starts_with("https://") {
+                    443
+                } else {
+                    7441
+                }
+            }
+            _ => default_adapter_port(self.adapter).unwrap_or(80),
+        };
+        if let Ok(addr) = authority.parse::<SocketAddr>() {
+            if is_routable_peer_addr(addr) {
+                return Ok(vec![addr]);
+            }
+            return Err(SensorDisconnectReason::DriverError(
+                "endpoint IP address must be routable".to_owned(),
+            ));
+        }
+        let with_port = if authority.starts_with('[') {
+            if authority.contains("]:") {
+                authority.to_owned()
+            } else {
+                format!("{authority}:{default_port}")
+            }
+        } else if authority.contains(':') {
+            authority.to_owned()
+        } else {
+            format!("{authority}:{default_port}")
+        };
+        let resolved: Vec<SocketAddr> = with_port
+            .to_socket_addrs()
+            .map_err(|_| SensorDisconnectReason::NetworkDrop)?
+            .collect();
+        let filtered = filter_resolved_addrs(resolved);
+        if filtered.is_empty() {
+            return Err(SensorDisconnectReason::NetworkDrop);
+        }
+        Ok(filtered)
     }
 
     fn connect_first_candidate(

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Standalone always-on multi-camera daemon binary (`fss-daemon`).
 //!
 //! Semantic plane: `"authority"`.
@@ -55,7 +56,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if matches!(args[0].as_str(), "version" | "--version" | "-V") {
-        println!("fss-daemon {VERSION}");
+        if json {
+            let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
+            println!(
+                "{{\"schema\":\"fss.daemon_version.v1\",\"version\":\"{VERSION}\",\"buildProvenance\":{provenance}}}"
+            );
+        } else {
+            println!("fss-daemon {VERSION}");
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -93,17 +101,22 @@ fn main() -> ExitCode {
 fn subcommand_help(subcmd: &str) -> Option<String> {
     match subcmd {
         "event-review" => Some(event_review_cli::HELP.to_owned()),
-        "run" | "status" | "camera-health" | "retention-forecast" | "stop" | "control-history"
-        | "notification-outbox" | "event-holds" | "alert" | "calibration-basis" => {
+        "run"
+        | "status"
+        | "camera-health"
+        | "retention-forecast"
+        | "stop"
+        | "control-history"
+        | "notification-outbox"
+        | "event-holds"
+        | "alert"
+        | "calibration-basis" => {
             let prefix = format!("  fss-daemon {subcmd}");
             let mut lines = Vec::new();
             let mut capturing = false;
             for line in help_text().lines() {
                 if line.starts_with(&prefix)
-                    && line
-                        .as_bytes()
-                        .get(prefix.len())
-                        .is_none_or(|b| *b == b' ')
+                    && line.as_bytes().get(prefix.len()).is_none_or(|b| *b == b' ')
                 {
                     capturing = true;
                     lines.push(line);
@@ -182,7 +195,13 @@ fn is_forbidden_argv_secret_flag(arg: &str) -> bool {
     }
     let normalized: String = flag
         .chars()
-        .map(|c| if c == '_' { '-' } else { c.to_ascii_lowercase() })
+        .map(|c| {
+            if c == '_' {
+                '-'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
         .collect();
     FORBIDDEN_ARGV_SECRET_FLAGS.contains(&normalized.as_str())
 }
@@ -266,6 +285,7 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
             "--manifest is required",
         );
     };
+    #[allow(clippy::result_large_err)]
     let result = SiteManifest::from_file(&path).and_then(|mut manifest| {
         // Inspect the requested recipe even when an existing profile binds another sampling
         // version. This command never activates calibration or starts acquisition.
@@ -427,6 +447,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
     cfg.vault_passphrase_file = vault_passphrase_file.clone();
     cfg.sensor_health_policy = sensor_health_policy;
     cfg.perception_config = perception_config;
+    cfg.handle_os_signals = true;
     let supervisor = match DaemonSupervisor::start(cfg) {
         Ok(s) => s,
         Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
@@ -740,7 +761,7 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--vault-dir <dir> --passphrase-file <0600-file>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--vault-dir <dir> --passphrase-file <0600-file>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1|conservative-optical-v1] [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> --history <all|gaps-and-holds> [--max-entries <1..256>] [--json]\n    [--after-record <N> --head-sequence <N> --head-root <sha256:digest>]  (daemon stopped, site-wide history)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> --history-event-id <id> [--max-entries <1..256>] [--json]\n    [--after-record <N> --head-sequence <N> --head-root <sha256:digest>]  (daemon stopped, retained revisions only)\n  fss-daemon notification-outbox --live [--admissions [--filter <attention|unknown|gaps-and-holds>]] --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon alert preview --manifest <site.json> [--root <deploy>] --event-id <id> --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--json]  (daemon stopped)\n  fss-daemon alert dispatch <same route options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert outbox-preview --manifest <site.json> [--root <deploy>] --target-id <id> --url <https-url> --secret-id <id> --pin-spki <sha256:digest> [--timeout-ms <1..30000>] [--max-entries <1..16>] [--json]  (daemon stopped)\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (fixed bounded page)\n  fss-daemon alert outbox-dispatch <same route and page options> --approve <sha256:digest> --vault-dir <vault> --passphrase-file <0600-file> [--json]\n  fss-daemon alert status --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]\n  fss-daemon alert cancel-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> [--json]  (unsent Prepared only)\n  fss-daemon alert cancel <same operation options> --approve <sha256:digest> [--json]\n  fss-daemon alert reconcile-preview --manifest <site.json> [--root <deploy>] --operation-id <op-id> --outcome <delivered|not_delivered|acknowledged> --evidence-digest <sha256:digest> --statement-file <0600-file> [--json]\n  fss-daemon alert reconcile <same attestation options> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--motion-sampling keyframe-v1|continuous-v1] [--sentinel-frames <1..1000000>] [--json]\n  fss-daemon version\n  fss-daemon help"
 }
 
 #[cfg(test)]

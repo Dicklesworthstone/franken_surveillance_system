@@ -15,6 +15,7 @@ use fss_reference::ingest::live_corroborate::LiveCorroborationDecision;
 use crate::control::ControlStatusSnapshot;
 use crate::health::{CameraHealth, CameraHealthStatus, SensorHealthPolicy};
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
+use crate::observer_supervisor::LiveObserverBackendConfig;
 use crate::perception::PerceptionConfig;
 use crate::regions::RegionShutdownProof;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor, RingStats};
@@ -53,6 +54,13 @@ pub struct DaemonStartConfig {
     pub vault_dir: Option<PathBuf>,
     /// Optional owner-only (`0600`) passphrase file unlocking `vault_dir` once during startup.
     pub vault_passphrase_file: Option<PathBuf>,
+    /// Whether `run_until_stopped_with_standing_alerts*` installs safe `asupersync::signal`
+    /// `SIGTERM`/`SIGINT` handlers for clean `request -> drain -> finalize` shutdown (`RC-07`).
+    pub handle_os_signals: bool,
+    /// Optional explicit [`LiveObserverBackendConfig`] overriding the default clock-anchored live
+    /// observer backend configuration (for example TLS trust pins, explicit rate cards, or
+    /// loopback LAN sidecar policy in integration tests).
+    pub observer_backend_config: Option<LiveObserverBackendConfig>,
 }
 
 impl DaemonStartConfig {
@@ -72,6 +80,8 @@ impl DaemonStartConfig {
             daemon_instance_id: None,
             vault_dir: None,
             vault_passphrase_file: None,
+            handle_os_signals: false,
+            observer_backend_config: None,
         }
     }
 }
@@ -411,6 +421,7 @@ pub(crate) struct CameraSlot {
     pub(crate) continuity_frames: u8,
     pub(crate) input_rate: crate::frame_rate::RecentFrameRate,
     pub(crate) health: Option<CameraHealth>,
+    pub(crate) regime_monitor: crate::health::SensorRegimeMonitor,
     pub(crate) sender_clock: crate::source_clock::SenderClock,
     // Starts at session admission to bound idle acquisition and reject older frames.
     pub(crate) session_progress_ns: i128,
@@ -428,6 +439,17 @@ pub(crate) struct CameraSlot {
 }
 
 impl CameraSlot {
+    /// Both pending holds cover the latest source observation. Seal their
+    /// combined bounds before disconnect or reset discards either screen.
+    pub(crate) fn open_health_window(&self) -> Option<fss_core::CaptureInterval> {
+        let visual = self.health.as_ref().and_then(CameraHealth::open_hold);
+        let clock = self.sender_clock.open_hold();
+        match (visual, clock) {
+            (Some(a), Some(b)) => Some(a.hull(b)),
+            _ => visual.or(clock),
+        }
+    }
+
     pub(crate) fn has_sender_timestamps(&self) -> bool {
         matches!(
             self.entry.adapter,

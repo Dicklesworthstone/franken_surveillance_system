@@ -8,7 +8,8 @@ use fss_core::{CanonicalEncoder, ContentDigest, ContractError, SensorId, StreamI
 use fss_reference::ingest::live_corroborate::LiveObservation;
 use fss_reference::ingest::model_pool::{FramePixelInput, ModelDetectionSummary, ModelPoolError};
 use fss_reference::ingest::privacy_mask::{
-    MaskBinding, PrivacyMaskError, lineage_bytes, lineage_digest,
+    ColorimetrySpec, MaskBinding, MaskedFrameView, PrivacyMaskError, SealedRawFrame,
+    lineage_bytes, lineage_digest,
 };
 
 use super::{PerceptionEngine, PerceptionTickOutcome, tracking_error};
@@ -378,10 +379,14 @@ impl PerceptionEngine {
         Ok(())
     }
 
-    pub(super) fn mask_frame(
+    /// Seals a decoded [`CameraFrame`] through the authoritative privacy mask into a zero-copy
+    /// [`Arc<MaskedFrameView>`] (`RC-21`, `INV-017`), returning the canonical derivative proof
+    /// whenever a retained privacy mask policy applies.
+    pub fn mask_frame_view(
         &self,
         frame: &CameraFrame,
-    ) -> Result<(FramePixelInput, Option<PerceptionPrivacyReceipt>), DaemonError> {
+        mask_epoch: u64,
+    ) -> Result<(Arc<MaskedFrameView>, Option<PerceptionPrivacyReceipt>), DaemonError> {
         self.scalar_cx
             .checkpoint("daemon_privacy_mask")
             .map_err(ModelPoolError::from)?;
@@ -389,18 +394,46 @@ impl PerceptionEngine {
             .privacy_bindings
             .get(&frame.sensor_id)
             .ok_or(PrivacyMaskError::InvalidRecord)?;
-        let mut pixels = frame.pixels.clone();
-        let MaskBinding::Policy(retained) = binding else {
-            return Ok((pixels, None));
+        let (sealed, channels) = match &frame.pixels {
+            FramePixelInput::Luma { pixels } => (
+                SealedRawFrame::from_luma(
+                    frame.sensor_id.clone(),
+                    frame.source_digest,
+                    1,
+                    ColorimetrySpec::Bt709Limited,
+                    frame.dimensions,
+                    frame.sequence,
+                    frame.host_receive_ns,
+                    pixels.clone(),
+                )?,
+                1_u8,
+            ),
+            FramePixelInput::Rgb { pixels } => (
+                SealedRawFrame::from_rgb(
+                    frame.sensor_id.clone(),
+                    frame.source_digest,
+                    1,
+                    ColorimetrySpec::Bt709Full,
+                    frame.dimensions,
+                    frame.sequence,
+                    frame.host_receive_ns,
+                    pixels.clone(),
+                )?,
+                3_u8,
+            ),
         };
-        match &mut pixels {
-            FramePixelInput::Luma { pixels } => binding.apply_luma(pixels, frame.dimensions)?,
-            FramePixelInput::Rgb { pixels } => binding.apply_rgb(pixels, frame.dimensions)?,
-        }
+        let view = sealed.seal_for_stream(binding, mask_epoch, frame.stream_generation)?;
+        let MaskBinding::Policy(retained) = binding else {
+            return Ok((view, None));
+        };
         self.scalar_cx
             .checkpoint("daemon_privacy_digest")
             .map_err(ModelPoolError::from)?;
-        let masked_pixels_digest = ContentDigest::sha256(pixels.as_bytes());
+        let masked_pixels_digest = if channels == 1 {
+            view.masked_luma_digest()
+        } else {
+            view.masked_rgb_digest()
+        };
         let mut receipt = PerceptionPrivacyReceipt {
             sensor_id: frame.sensor_id.clone(),
             stream_id: frame.stream_id.clone(),
@@ -408,7 +441,7 @@ impl PerceptionEngine {
             frame_sequence: frame.sequence,
             source_digest: frame.source_digest,
             dimensions: frame.dimensions,
-            channels: pixels.channels() as u8,
+            channels,
             policy_digest: retained.digest,
             policy_generation: retained.generation,
             mask_binding_digest: binding.digest(),
@@ -416,7 +449,42 @@ impl PerceptionEngine {
             receipt_digest: masked_pixels_digest,
         };
         receipt.receipt_digest = ContentDigest::sha256(&receipt.encode()?);
-        Ok((pixels, Some(receipt)))
+        Ok((view, Some(receipt)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn mask_frame(
+        &self,
+        frame: &CameraFrame,
+    ) -> Result<(FramePixelInput, Option<PerceptionPrivacyReceipt>), DaemonError> {
+        let (pixels, _view, receipt) = self.mask_frame_with_epoch(frame, None)?;
+        Ok((pixels, receipt))
+    }
+
+    pub(super) fn mask_frame_with_epoch(
+        &self,
+        frame: &CameraFrame,
+        epoch_override: Option<u64>,
+    ) -> Result<(FramePixelInput, Arc<MaskedFrameView>, Option<PerceptionPrivacyReceipt>), DaemonError> {
+        let mask_epoch = epoch_override.unwrap_or_else(|| {
+            self.privacy_bindings
+                .get(&frame.sensor_id)
+                .map(|binding| match binding {
+                    MaskBinding::NoPolicy => 0,
+                    MaskBinding::Policy(retained) => retained.generation,
+                })
+                .unwrap_or(0)
+        });
+        let (view, receipt) = self.mask_frame_view(frame, mask_epoch)?;
+        let pixels = match &frame.pixels {
+            FramePixelInput::Luma { .. } => FramePixelInput::Luma {
+                pixels: view.masked_luma().to_vec(),
+            },
+            FramePixelInput::Rgb { .. } => FramePixelInput::Rgb {
+                pixels: view.masked_rgb().to_vec(),
+            },
+        };
+        Ok((pixels, view, receipt))
     }
 
     pub(super) fn validate_frame_privacy_receipt(

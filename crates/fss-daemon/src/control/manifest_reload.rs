@@ -98,6 +98,7 @@ impl ControlPlaneShared {
         )
     }
 
+    #[allow(clippy::result_large_err)]
     pub(super) fn read_manifest_reload_preview(
         &self,
         ctx: &RequestContext,
@@ -184,6 +185,7 @@ impl ControlPlaneShared {
         Ok(current.as_ref() == Some(&preview.source))
     }
 
+    #[allow(clippy::result_large_err)]
     fn check_manifest_reload_read(&self, ctx: &RequestContext) -> Result<(), IpcResponse> {
         if ctx.is_cancelled() {
             return Err(IpcResponse::Cancelled {

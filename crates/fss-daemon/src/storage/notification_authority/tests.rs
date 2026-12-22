@@ -379,6 +379,7 @@ fn clean_recorder_stop_and_reopen_preserve_historical_positive_authority() -> Te
             0,
             CaptureInterval::point(TimestampNs(20)),
             Some(TimestampNs(11)),
+            None,
             fixture.regions.storage_ledger_cx(),
             fixture.regions.region_tree(),
         )?;
@@ -550,6 +551,60 @@ fn active_or_cleared_historical_health_conflict_refuses_without_rewriting_source
             )?;
         }
         assert!(fixture.proof().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn released_health_interval_invalidates_only_overlapping_source_support() -> TestResult {
+    // The event spans [10, 11]. Older writers recorded a hold [1, 3], then an
+    // extended blind window with zero *remaining* conflicts, then a clear point.
+    for (sensor, end, refused) in [
+        ("sensor:alert-a", 9, false),
+        ("sensor:alert-a", 10, true),
+        ("sensor:alert-a", 15, true),
+        ("sensor:unrelated", 15, false),
+    ] {
+        let mut fixture = NativeAlertFixture::new()?;
+        let id = SensorId::parse(sensor)?;
+        for (time, conflicts) in [(3, 1), (end, 0)] {
+            fixture.storage.commit_health_window(
+                &id,
+                "yard",
+                CoverageStatus::NotObservable,
+                SensorLivenessStatus::Degraded,
+                1,
+                conflicts,
+                TimestampNs(time),
+                CaptureInterval::new(TimestampNs(1), TimestampNs(time))?,
+                b"legacy health transition",
+                fixture.regions.storage_ledger_cx(),
+                fixture.regions.region_tree(),
+            )?;
+        }
+        fixture.storage.commit_coverage_and_liveness(
+            &id,
+            "yard",
+            CoverageStatus::Covered,
+            SensorLivenessStatus::Online,
+            0,
+            TimestampNs(20),
+            TimestampNs(20),
+            fixture.regions.storage_ledger_cx(),
+            fixture.regions.region_tree(),
+        )?;
+        let result = fixture.proof();
+        if refused {
+            let error = result
+                .err()
+                .ok_or("released interval incorrectly admitted")?;
+            assert!(
+                error.to_string().contains("historical health conflict"),
+                "{error}"
+            );
+        } else {
+            result?;
+        }
     }
     Ok(())
 }

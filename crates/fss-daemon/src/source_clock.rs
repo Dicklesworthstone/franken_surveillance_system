@@ -2,7 +2,7 @@
 //! Sender clock progress for live RTSP pictures. Host arrival and presentation
 //! clocks have independent origins. Only differences within each clock are used.
 
-use fss_core::{CanonicalEncoder, ContentDigest, TimestampNs};
+use fss_core::{CanonicalEncoder, CaptureInterval, ContentDigest, TimestampNs};
 
 use crate::{CameraFrame, health::HealthTransition};
 
@@ -14,6 +14,9 @@ struct ClockPoint {
     digest: ContentDigest,
     pts: i128,
     received: TimestampNs,
+    // Host capture envelope accumulated since this high-water point. The
+    // coverage payload commits it separately from the original clock receipt.
+    window: CaptureInterval,
 }
 
 impl ClockPoint {
@@ -39,6 +42,10 @@ pub(crate) struct SenderClock {
 impl SenderClock {
     pub(crate) fn held(&self) -> bool {
         self.blind_from.is_some()
+    }
+
+    pub(crate) fn open_hold(&self) -> Option<CaptureInterval> {
+        self.blind_from.map(|origin| origin.window)
     }
 
     pub(crate) fn progress_ns(&self) -> Option<i128> {
@@ -76,13 +83,19 @@ impl SenderClock {
             digest: frame.source_digest,
             pts: frame.media_pts_ns,
             received: TimestampNs(frame.host_receive_ns),
+            window: crate::health::capture_interval(frame),
         };
-        let Some(previous) = self.high.filter(|_| contiguous) else {
+        if let Some(open) = &mut self.blind_from {
+            open.window = open.window.hull(point.window);
+        }
+        let Some(mut previous) = self.high.filter(|_| contiguous) else {
             self.high = Some(point);
             self.progressed = false;
             self.recovery_advances = 0;
             return None;
         };
+        previous.window = previous.window.hull(point.window);
+        self.high = Some(previous);
         let timeout_ns = i128::from(stall_timeout_ms) * 1_000_000;
         let expired = point.received.0.saturating_sub(previous.received.0) > timeout_ns;
         // Evaluate expiration even on the first later forward PTS: a jump after a
@@ -136,7 +149,8 @@ impl SenderClock {
             policy: POLICY,
             held,
             reason,
-            blind_since: origin.received,
+            blind_window: origin.window,
+            releases_hold: !held,
         })
     }
 }

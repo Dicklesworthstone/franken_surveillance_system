@@ -22,6 +22,7 @@ use args::{Action, Options};
 
 pub(crate) const HELP: &str = "Native event lifecycle review (daemon stopped):\n  fss-daemon event-review show --manifest <site.json> [--root <deploy>] --event-id <id> [--json]\n  fss-daemon event-review preview --manifest <site.json> [--root <deploy>] --event-id <id> --expected-revision <sha256:digest> --disposition <investigate|resolve|reject> --reason-file <0600-file> [--json]\n  fss-daemon event-review commit <same review options> --approve <sha256:digest> [--json]";
 
+#[allow(clippy::large_enum_variant)]
 enum Outcome {
     Show(NativeEventReviewInspection),
     Preview(NativeEventReviewPreview),
@@ -165,19 +166,20 @@ fn commit_outcome(
 ) -> Result<Outcome, NativeEventReviewError> {
     match result {
         Ok(report) => Ok(Outcome::Commit(report)),
-        Err(NativeEventReviewError::Storage(DaemonError::Combiner(
-            CombinerError::CommittedProjectionFailed {
+        Err(NativeEventReviewError::Storage(error)) => match *error {
+            DaemonError::Combiner(CombinerError::CommittedProjectionFailed {
                 receipt,
                 checkpoint_failure,
                 source,
-            },
-        ))) => Ok(Outcome::CommittedProjectionFailure(CommittedReview {
-            event: event.clone(),
-            approval,
-            receipt,
-            checkpoint_failure,
-            projection_failure: source.to_string(),
-        })),
+            }) => Ok(Outcome::CommittedProjectionFailure(CommittedReview {
+                event: event.clone(),
+                approval,
+                receipt,
+                checkpoint_failure,
+                projection_failure: source.to_string(),
+            })),
+            other => Err(NativeEventReviewError::Storage(Box::new(other))),
+        },
         Err(error) => Err(error),
     }
 }

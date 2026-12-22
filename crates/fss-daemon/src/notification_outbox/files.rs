@@ -10,7 +10,7 @@ use fss_object::{
     effect_journal::{EffectJournalLimits, FileEffectJournal, FileTrustedRootPinRetainer},
 };
 use fss_runtime::effect_journal::{
-    EffectPersistenceError, EffectPinRetainer, PinRetainedEffectJournal,
+    EffectJournalStore, EffectPersistenceError, EffectPinRetainer, PinRetainedEffectJournal,
 };
 
 use super::{
@@ -30,12 +30,12 @@ fn exists(io: &dyn SpoolIo, path: &Path) -> Result<bool, EffectPersistenceError>
     }
 }
 
-pub(super) fn open(
+pub(super) fn open_store(
     root: &Path,
     deployment_id: &str,
     io: Arc<dyn SpoolIo>,
     allow_create: bool,
-) -> Result<DurableNotificationOutbox, EffectPersistenceError> {
+) -> Result<(Scope, Box<dyn EffectJournalStore>, bool), EffectPersistenceError> {
     let root = std::path::absolute(root)
         .map_err(|error| EffectPersistenceError::Storage(error.to_string()))?;
     let scope = Scope {
@@ -99,7 +99,7 @@ pub(super) fn open(
             ));
         }
     };
-    DurableNotificationOutbox::from_store(scope, Box::new(store), fresh)
+    Ok((scope, Box::new(store), fresh))
 }
 
 /// Inspects existing custody while the daemon is stopped, without starting cameras or effects.

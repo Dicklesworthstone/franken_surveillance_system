@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::result_large_err)]
 //! Explicit, short-lived operator authority; ordinary daemon regions gain no alert grants.
 
 use std::collections::BTreeSet;

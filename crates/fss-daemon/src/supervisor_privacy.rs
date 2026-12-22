@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Canonical privacy admission for ordinary perception and explicitly requested model probes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fss_core::{CaptureInterval, DeltaPriority, MeaningfulDeltaClass, SensorId, TimestampNs};
@@ -10,12 +10,34 @@ use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 
 use crate::error::{DaemonError, EVENT_HISTORY_BUDGET_ERROR_ID};
+use crate::observer_supervisor::ObserverMaskedFrameHandle;
 use crate::perception::PerceptionTickOutcome;
 use crate::sensor::{CameraFrame, SensorState};
 use crate::storage::privacy::MAX_PRIVACY_READ_BYTES;
 use crate::supervisor::DaemonSupervisor;
 
 impl DaemonSupervisor {
+    /// Restore the same authority used by live perception when there is no
+    /// camera frame to drive policy resolution (startup or delayed output).
+    pub(crate) fn refresh_observer_privacy(&mut self, now_ns: i128) {
+        if !self.observer_manager.is_configured() {
+            return;
+        }
+        let sensors: Vec<_> = self.sensors.keys().cloned().collect();
+        let budget = PackReadBudget::new(MAX_PRIVACY_READ_BYTES);
+        match self.storage.resolve_privacy_bindings(
+            &sensors,
+            &budget,
+            self.regions.storage_pack_cx(),
+            self.regions.region_tree(),
+        ) {
+            Ok(bindings) => self
+                .observer_manager
+                .on_privacy_bindings_resolved(&bindings, now_ns),
+            Err(_) => self.observer_manager.on_privacy_refusal(&sensors, now_ns),
+        }
+    }
+
     /// Both runtime paths share admission, masked execution, custody revalidation, retained
     /// derivative proofs and event publication. Refused privacy never becomes NoPolicy.
     pub(super) fn run_privacy_perception(
@@ -24,21 +46,7 @@ impl DaemonSupervisor {
         forced_probe: bool,
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         if frames.is_empty() {
-            if self.observer_manager.has_background_worker() {
-                let sensors: Vec<SensorId> = self.sensors.keys().cloned().collect();
-                let budget = PackReadBudget::new(MAX_PRIVACY_READ_BYTES);
-                match self.storage.resolve_privacy_bindings(
-                    &sensors,
-                    &budget,
-                    self.regions.storage_pack_cx(),
-                    self.regions.region_tree(),
-                ) {
-                    Ok(bindings) => self
-                        .observer_manager
-                        .on_privacy_bindings_resolved(&bindings, self.last_now_ns),
-                    Err(_) => self.notify_observer_privacy_refusal(&sensors),
-                }
-            }
+            self.refresh_observer_privacy(self.last_now_ns);
             return Ok(None);
         }
         let sensors: Vec<_> = self.sensors.keys().cloned().collect();
@@ -73,7 +81,17 @@ impl DaemonSupervisor {
             let outcome = if forced_probe {
                 self.perception.probe_frames(frames)?
             } else {
-                self.perception.process_frames(frames)?
+                let observer_epochs: BTreeMap<SensorId, u64> = self
+                    .sensors
+                    .keys()
+                    .filter_map(|sid| {
+                        self.observer_manager
+                            .current_mask_epoch(sid.as_str())
+                            .map(|epoch| (sid.clone(), epoch))
+                    })
+                    .collect();
+                self.perception
+                    .process_frames_with_observer_epochs(frames, &observer_epochs)?
             };
             let Some(outcome) = outcome else {
                 return Ok(None);
@@ -103,6 +121,43 @@ impl DaemonSupervisor {
             if !forced_probe {
                 self.perception_privacy_refusal = None;
                 self.perception_event_history_refusal = None;
+                // Route only sealed post-privacy-mask handles into the scoped semantic observer
+                // strictly after custody revalidation and canonical decision publication (`RC-25`).
+                for admitted in &outcome.masked_frames {
+                    let sensor_held = self.perception_privacy_refusal.is_some()
+                        || self.sensors.get(&admitted.sensor_id).is_none_or(|slot| {
+                            slot.retention_blocked
+                                || slot.ingest_paused
+                                || slot.health.as_ref().is_some_and(|h| {
+                                    h.status().state == crate::health::SensorHealthState::Held
+                                })
+                        });
+                    let handle = ObserverMaskedFrameHandle {
+                        sensor_id: admitted.sensor_id.clone(),
+                        stream_generation: admitted.stream_generation,
+                        frame_sequence: admitted.frame_sequence,
+                        pts_ns: admitted.pts_ns,
+                        source_digest: admitted.source_digest,
+                        dimensions: admitted.dimensions,
+                        mask_binding_digest: admitted.mask_binding_digest,
+                        mask_epoch: admitted.mask_epoch,
+                        privacy_receipt_digest: admitted
+                            .privacy_receipt
+                            .as_ref()
+                            .map(|r| r.receipt_digest),
+                        masked_view: Arc::clone(&admitted.masked_view),
+                        motion_or_detection_wake: admitted.motion_or_detection_wake,
+                        sensor_held,
+                    };
+                    let investigation_active = self
+                        .observer_investigations_active
+                        .contains(&admitted.sensor_id);
+                    let _ = self.observer_manager.admit_masked_frame_nonblocking(
+                        &handle,
+                        self.last_now_ns,
+                        investigation_active,
+                    );
+                }
                 if !self.pending_coverage_recovery.is_empty() {
                     let admitted_sensors: BTreeSet<&SensorId> =
                         frames.iter().map(|frame| &frame.sensor_id).collect();

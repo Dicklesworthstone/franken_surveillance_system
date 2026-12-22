@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::result_large_err)]
 //! Short-lived, event-scoped owner authority and bounded local rationale input.
 
 use std::collections::BTreeSet;

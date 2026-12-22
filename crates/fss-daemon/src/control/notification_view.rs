@@ -14,7 +14,8 @@ use super::{CAP_OBSERVE_STATUS, ControlPlaneShared, DaemonIpcHandlerAdapter, mak
 use crate::NotificationOutboxStatus;
 use crate::error::DaemonError;
 use crate::notification_outbox::{
-    DurableNotificationOutbox, NotificationCandidate, NotificationOutboxSnapshot,
+    DurableNotificationOutbox, NotificationCandidate, NotificationOutboxSelection,
+    NotificationOutboxSnapshot,
 };
 use crate::supervisor::DaemonSupervisor;
 
@@ -109,6 +110,7 @@ impl DaemonIpcHandlerAdapter {
         maximum: u32,
         after: Option<&EventId>,
         expected_head: Option<EffectJournalPin>,
+        include_admissions: bool,
     ) -> IpcResponse {
         if ctx.is_cancelled() {
             return IpcResponse::Cancelled {
@@ -155,17 +157,42 @@ impl DaemonIpcHandlerAdapter {
         };
         // Do not hold the publication lock while copying or validating a response page.
         drop(published);
-        let response_page = page(&index, &status, maximum, after, expected_head);
+        let response_page =
+            page(&index, &status, maximum, after, expected_head).and_then(|(page, selection)| {
+                let request_id = ctx.request_id;
+                if !include_admissions {
+                    return Ok(IpcResponse::NotificationOutbox { request_id, page });
+                }
+                let mut admissions = Vec::with_capacity(selection.entries().len());
+                for entry in selection.entries() {
+                    if ctx.is_cancelled() {
+                        return Ok(IpcResponse::Cancelled { request_id });
+                    }
+                    let decision = match &entry.latest_standing {
+                        Some(review) => review.live_counts().map_err(|_| PageRefusal::Invalid)?,
+                        None => fss_ipc::NotificationAdmission::Unknown,
+                    };
+                    admissions.push(fss_ipc::NotificationAdmissionRow {
+                        candidate_id: entry.candidate_id,
+                        event_revision: entry.latest.event_revision,
+                        event_digest: entry.latest.event_digest,
+                        decision,
+                    });
+                }
+                let page = fss_ipc::NotificationAdmissionPage {
+                    inventory: page,
+                    admissions,
+                };
+                page.validate().map_err(|_| PageRefusal::Invalid)?;
+                Ok(IpcResponse::NotificationAdmissions { request_id, page })
+            });
         if ctx.is_cancelled() {
             return IpcResponse::Cancelled {
                 request_id: ctx.request_id,
             };
         }
         match response_page {
-            Ok(page) => IpcResponse::NotificationOutbox {
-                request_id: ctx.request_id,
-                page,
-            },
+            Ok(response) => response,
             Err(PageRefusal::Stale) => make_refused(
                 ctx.request_id,
                 "ERR-PRECONDITION-STALE-001",
@@ -194,7 +221,7 @@ fn page(
     maximum: u32,
     after: Option<&EventId>,
     expected_head: Option<EffectJournalPin>,
-) -> Result<NotificationOutboxPage, PageRefusal> {
+) -> Result<(NotificationOutboxPage, NotificationOutboxSelection), PageRefusal> {
     let maximum = usize::try_from(maximum).map_err(|_| PageRefusal::Invalid)?;
     if maximum == 0 || maximum > MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES {
         return Err(PageRefusal::Invalid);
@@ -239,7 +266,7 @@ fn page(
             .map_err(|_| PageRefusal::Invalid)?,
     };
     page.validate().map_err(|_| PageRefusal::Invalid)?;
-    Ok(page)
+    Ok((page, selection))
 }
 
 fn observation(candidate: &NotificationCandidate) -> NotificationReviewObservation {

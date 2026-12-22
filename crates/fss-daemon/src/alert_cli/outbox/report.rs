@@ -34,6 +34,7 @@ impl Refusal {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum EntryProgress {
     Ineligible,
     Ready(Option<NativeNotificationStatus>),

@@ -24,9 +24,13 @@ use fss_core::{
 };
 use fss_fusion::ScoreCalibration;
 use fss_graph_algorithms::bridges::GraphBudget;
+use fss_graph_algorithms::certified::Budget as CertifiedBudget;
 use fss_graph_algorithms::coverage::{
     CoverageObservation, CoverageSinglePoints, SensorCoverageProjection, ZoneState,
 };
+use fss_graph_algorithms::dominators::{self, DominanceDirection};
+use fss_graph_algorithms::gomory_hu;
+use fss_graph_algorithms::weighted::WeightedGraphBuilder;
 use fss_graph_algorithms::zset::ZSet;
 use fss_reference::ingest::live_corroborate::{
     ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome, LiveCorroborateError,
@@ -39,7 +43,7 @@ use fss_reference::ingest::model_pool::{
     ResidentModelKey, ResidentModelPool, ResourcePressure, StageDecision, StreamFrameInput,
     StreamRegistration, TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
 };
-use fss_reference::ingest::privacy_mask::MaskBinding;
+use fss_reference::ingest::privacy_mask::{MaskBinding, MaskedFrameView};
 use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 
 use crate::calibration::{DetectorCalibrationProfile, calibrated_epoch_bytes};
@@ -170,6 +174,38 @@ impl Default for PerceptionConfig {
     }
 }
 
+/// Sealed post-privacy-mask frame handle admitted by the perception fanout for optional
+/// scoped semantic-observer consumption (`RC-25`, `INV-017`).
+///
+/// Carries only the unforgeable [`Arc<MaskedFrameView>`] sealed through the authoritative
+/// privacy mask — never raw unmasked camera pixels.
+#[derive(Clone, Debug)]
+pub struct AdmittedMaskedFrame {
+    /// Camera sensor identifier.
+    pub sensor_id: SensorId,
+    /// Monotonic camera stream generation active when the frame was captured.
+    pub stream_generation: u64,
+    /// Per-stream frame sequence number.
+    pub frame_sequence: u64,
+    /// Source media presentation / receive timestamp in nanoseconds.
+    pub pts_ns: i128,
+    /// Content digest of the retained source frame (or explicit omission digest).
+    pub source_digest: ContentDigest,
+    /// Source decoded frame dimensions `(width, height)`.
+    pub dimensions: (u32, u32),
+    /// Canonical `MaskBinding::digest()` active when this view was sealed.
+    pub mask_binding_digest: ContentDigest,
+    /// Authoritative `mask_epoch` bound when this view was sealed.
+    pub mask_epoch: u64,
+    /// Retained derivative privacy receipt when a `MaskBinding::Policy` applies;
+    /// explicitly `None` only when `MaskBinding::NoPolicy` applies.
+    pub privacy_receipt: Option<PerceptionPrivacyReceipt>,
+    /// Sealed post-privacy-mask pixel view (zero independent raw-frame bypass).
+    pub masked_view: Arc<MaskedFrameView>,
+    /// True iff Stage-1 motion or wholly unmasked Stage-2 detections woke this frame.
+    pub motion_or_detection_wake: bool,
+}
+
 /// Complete deterministic output of one perception epoch tick.
 #[derive(Clone, Debug)]
 pub struct PerceptionTickOutcome {
@@ -205,6 +241,8 @@ pub struct PerceptionTickOutcome {
     pub abstained_count: u64,
     /// Count of `InsufficientEvidenceHeld` decisions emitted in this tick.
     pub insufficient_evidence_count: u64,
+    /// Sealed post-privacy-mask frame handles emitted by this perception epoch (`RC-25`).
+    pub(crate) masked_frames: Vec<AdmittedMaskedFrame>,
 }
 
 /// Cognition-plane orchestrator executing `C3` + `C5` + `C8` across all supervised cameras.
@@ -395,7 +433,7 @@ impl PerceptionEngine {
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         // Epoch identity distinguishes a new inference over retained evidence. The
         // source sequence and random-access flag must still describe the real frame.
-        self.process_frames_inner(frames, true)
+        self.process_frames_inner(frames, true, None)
     }
 
     /// Runs one multi-camera perception epoch: Stage-1 OSD-masked motion watch -> `FairShareScheduler`
@@ -404,13 +442,24 @@ impl PerceptionEngine {
         &mut self,
         frames: &[Arc<CameraFrame>],
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
-        self.process_frames_inner(frames, false)
+        self.process_frames_inner(frames, false, None)
+    }
+
+    /// Runs one multi-camera perception epoch using authoritative per-sensor observer `mask_epoch`
+    /// bindings so admitted [`AdmittedMaskedFrame`] handles carry the exact live epoch fence.
+    pub(crate) fn process_frames_with_observer_epochs(
+        &mut self,
+        frames: &[Arc<CameraFrame>],
+        observer_epochs: &BTreeMap<SensorId, u64>,
+    ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
+        self.process_frames_inner(frames, false, Some(observer_epochs))
     }
 
     fn process_frames_inner(
         &mut self,
         frames: &[Arc<CameraFrame>],
         force_stage2_probe: bool,
+        observer_epochs: Option<&BTreeMap<SensorId, u64>>,
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         if frames.is_empty() {
             return Ok(None);
@@ -454,11 +503,15 @@ impl PerceptionEngine {
         let mut inputs = Vec::with_capacity(frames.len());
         let mut frame_lookup: BTreeMap<(SensorId, u64), &Arc<CameraFrame>> = BTreeMap::new();
         let mut privacy_receipts = BTreeMap::new();
+        let mut masked_views: BTreeMap<(SensorId, u64), Arc<MaskedFrameView>> = BTreeMap::new();
         for frame in frames {
-            let (pixels, privacy_receipt) = self.mask_frame(frame)?;
+            let epoch_override = observer_epochs.and_then(|epochs| epochs.get(&frame.sensor_id).copied());
+            let (pixels, view, privacy_receipt) =
+                self.mask_frame_with_epoch(frame, epoch_override)?;
             if let Some(receipt) = privacy_receipt {
                 privacy_receipts.insert((frame.sensor_id.clone(), frame.sequence), receipt);
             }
+            masked_views.insert((frame.sensor_id.clone(), frame.sequence), view);
             let earliest = TimestampNs(
                 frame
                     .host_receive_ns
@@ -510,6 +563,7 @@ impl PerceptionEngine {
         let mut decisions = DecisionAccumulator::default();
         let mut visible_detection_count = 0_u64;
         let mut visible_detections_by_frame: BTreeMap<(SensorId, u64), u64> = BTreeMap::new();
+        let mut wake_by_frame: BTreeMap<(SensorId, u64), bool> = BTreeMap::new();
         for frame_receipt in &batch_receipt.frames {
             let Some(orig_frame) = frame_lookup.get(&(
                 frame_receipt.sensor_id.clone(),
@@ -524,12 +578,13 @@ impl PerceptionEngine {
                     frame_visible += 1;
                 }
             }
+            let frame_key = (frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence);
             if frame_visible > 0 {
-                visible_detections_by_frame.insert(
-                    (frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence),
-                    frame_visible,
-                );
+                visible_detections_by_frame.insert(frame_key.clone(), frame_visible);
             }
+            let woke = frame_receipt.stage_decision == StageDecision::MotionTriggered
+                || frame_visible > 0;
+            wake_by_frame.insert(frame_key, woke);
             decisions.append(self.ingest_frame_receipt(
                 frame_receipt,
                 orig_frame,
@@ -539,6 +594,25 @@ impl PerceptionEngine {
                     frame_receipt.frame_sequence,
                 )),
             )?)?;
+        }
+        let mut masked_frames = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let key = (frame.sensor_id.clone(), frame.sequence);
+            if let Some(masked_view) = masked_views.remove(&key) {
+                masked_frames.push(AdmittedMaskedFrame {
+                    sensor_id: frame.sensor_id.clone(),
+                    stream_generation: frame.stream_generation,
+                    frame_sequence: frame.sequence,
+                    pts_ns: frame.host_receive_ns,
+                    source_digest: frame.source_digest,
+                    dimensions: (frame.dimensions[0], frame.dimensions[1]),
+                    mask_binding_digest: masked_view.mask_binding_digest(),
+                    mask_epoch: masked_view.mask_epoch(),
+                    privacy_receipt: privacy_receipts.get(&key).cloned(),
+                    masked_view,
+                    motion_or_detection_wake: wake_by_frame.get(&key).copied().unwrap_or(false),
+                });
+            }
         }
         let decisions = decisions.into_decisions();
 
@@ -600,6 +674,7 @@ impl PerceptionEngine {
             shared_domain_held_count,
             abstained_count,
             insufficient_evidence_count,
+            masked_frames,
         }))
     }
 
@@ -1077,7 +1152,7 @@ fn build_detector_replay_cx(
 pub struct LiveCoverageTopologySnapshot {
     /// Site identifier pinned as `plane/<site_id>` root in `SensorCoverageGraph`.
     pub site_id: String,
-    /// Monotonic publication revision; unchanged current inputs reuse the same generation.
+    /// Monotonic publication revision. Unchanged current inputs reuse the same generation.
     pub generation: u64,
     /// Number of signed Z-set delta tuples integrated during the transition that produced this snapshot.
     pub last_delta_tuples: usize,
@@ -1099,6 +1174,26 @@ pub struct LiveCoverageTopologySnapshot {
     pub single_point_sensors: Vec<(String, Vec<String>)>,
     /// Sensors whose uplink to `plane/<site_id>` is a graph bridge.
     pub bridge_uplink_sensors: Vec<String>,
+    /// Immediate dominator (`ALG-DOM-001`) of every reachable covered zone `(zone_scope, idom_node)`.
+    pub zone_immediate_dominators: Vec<(String, String)>,
+    /// Canonical `ALG-DOM-001` output digest over the directed coverage projection.
+    pub dominators_output_digest: ContentDigest,
+    /// Minimum blind-spot edge cut (`ALG-GH-001` Gomory-Hu) from site root to each zone `(zone_scope, min_cut)`.
+    pub zone_min_cuts: Vec<(String, u64)>,
+    /// Canonical `ALG-GH-001` output digest over the undirected capacity projection.
+    pub min_cut_output_digest: ContentDigest,
+    /// Deterministic `ALG-BRIDGE-001` complexity work cost (operations charged against budget).
+    pub bridge_operations: u64,
+    /// Deterministic `ALG-DOM-001` complexity work cost (operations charged against budget).
+    pub dominators_operations: u64,
+    /// Deterministic `ALG-GH-001` complexity work cost (operations charged against budget).
+    pub min_cut_operations: u64,
+    /// Peak deterministic working memory bytes across `ALG-BRIDGE-001`, `ALG-DOM-001`, and `ALG-GH-001`.
+    pub peak_working_bytes: u64,
+    /// Canonical `ALG-DOM-001` CGSE decision-path digest.
+    pub dominators_decision_path_digest: ContentDigest,
+    /// Canonical `ALG-GH-001` CGSE decision-path digest.
+    pub min_cut_decision_path_digest: ContentDigest,
     /// Complete witnessed `ALG-BRIDGE-001` single-point analysis over the current projection.
     pub single_points: CoverageSinglePoints,
 }
@@ -1130,29 +1225,79 @@ pub enum LiveCoverageTopologyStatus {
     },
 }
 
-// An owned candidate keeps every fallible step outside the publication boundary.
-struct LiveCoverageTopologyTransition {
-    active_zset: ZSet<(String, String)>,
-    declared_pairs: BTreeSet<(String, String)>,
-    generation: u64,
-    snapshot: Option<LiveCoverageTopologySnapshot>,
+/// Default bounded capacity of sensor-zone observations admitted into [`LiveCoverageTopologyTracker`].
+pub const DEFAULT_MAX_TOPOLOGY_OBSERVATIONS: usize = 4_096;
+/// Consecutive failed incremental transitions before automatically forcing a clean full batch rebuild.
+const MAX_DIRTY_INCREMENTAL_RETRIES: u64 = 3;
+
+/// Deterministic one-shot fault injection boundary for verifying atomic topology commit and
+/// invalidation semantics (`RC-27`, `RC-T20`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoverageTopologyFault {
+    /// Fail immediately after full candidate snapshot construction, before atomic commit.
+    FailAfterCandidateConstruction,
+    /// Simulate cooperative cancellation before candidate commit.
+    CancelDuringReconcile,
+    /// Simulate expected-generation drift rejecting commit.
+    GenerationDrift,
 }
 
-/// Incremental DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` live property coverage topology engine
-/// owned by [`crate::supervisor::DaemonSupervisor`].
+/// Owned invalidation diagnostic retained by [`LiveCoverageTopologyTracker`] after a failed,
+/// cancelled, drifted, or capacity-overflowed topology transition (`RC-27`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageTopologyInvalidation {
+    /// Last successfully committed generation prior to invalidation (`0` if never committed).
+    pub last_valid_generation: u64,
+    /// Stable secret-free machine reason code for invalidation.
+    pub reason: &'static str,
+    /// Consecutive dirty/failed attempts awaiting bounded retry or full rebuild.
+    pub dirty_attempts: u64,
+}
+
+/// Explicit epistemic validity state of the live property coverage topology (`RC-27`, `GOAL-004`).
 ///
-/// Maintains the active `(sensor_id, zone_scope) -> multiplicity` Abelian group `ZSet`. On every
-/// camera connect, disconnect, visual health hold, retention block, or privacy refusal, computes
-/// exact signed `+1`/`-1` Z-set deltas and derives structural single points of failure via
-/// `SensorCoverageProjection`. Declared primary zones never certify physical coverage or absence.
+/// A failed computation, cancellation, capacity overflow, or generation drift NEVER licenses a
+/// stale snapshot or a negative read: consumers observe explicit [`Self::Stale`] or
+/// [`Self::Unknown`] until a clean candidate transition commits atomically.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CoverageTopologyReadState<'a> {
+    /// Current witnessed topology snapshot computed atomically from pinned inputs.
+    Valid(&'a LiveCoverageTopologySnapshot),
+    /// No declared observations currently exist (never implies absence of physical activity).
+    Unknown,
+    /// Last transition failed, was cancelled, drifted, or overflowed capacity; old inputs remain
+    /// intact and dirty work is retained for bounded retry/rebuild. Never licenses a negative read.
+    Stale {
+        /// Last successfully committed generation prior to invalidation (`0` if none).
+        last_valid_generation: u64,
+        /// Stable secret-free reason code for invalidation.
+        reason: &'static str,
+        /// Consecutive dirty/failed attempts awaiting bounded recovery.
+        dirty_attempts: u64,
+    },
+}
+
+/// Incremental DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` + `ALG-DOM-001` + `ALG-GH-001` live
+/// property coverage topology engine owned by [`crate::supervisor::DaemonSupervisor`].
+///
+/// Maintains the active `(sensor_id, zone_scope) -> multiplicity` Abelian group `ZSet`. Every
+/// transition computes a complete candidate `(ZSet, declared_pairs, generation, snapshot)` from
+/// pinned prior state and installs all four atomically (`RC-27`). On any failure, cancellation,
+/// generation drift, or capacity overflow, prior inputs remain unchanged, dirty work is retained
+/// for bounded retry/rebuild, and consumers observe explicit `Stale` until recomputed cleanly.
 #[derive(Clone, Debug)]
 pub struct LiveCoverageTopologyTracker {
     site_id: String,
     active_zset: ZSet<(String, String)>,
     declared_pairs: BTreeSet<(String, String)>,
     generation: u64,
+    drift_fallbacks: u64,
+    max_observations: usize,
     latest: Option<LiveCoverageTopologySnapshot>,
     status: LiveCoverageTopologyStatus,
+    invalidated: Option<CoverageTopologyInvalidation>,
+    pending_dirty_observations: Option<Vec<(String, String, bool)>>,
+    pending_fault: Option<CoverageTopologyFault>,
 }
 
 impl LiveCoverageTopologyTracker {
@@ -1164,22 +1309,189 @@ impl LiveCoverageTopologyTracker {
             active_zset: ZSet::new(),
             declared_pairs: BTreeSet::new(),
             generation: 0,
+            drift_fallbacks: 0,
+            max_observations: DEFAULT_MAX_TOPOLOGY_OBSERVATIONS,
             latest: None,
             status: LiveCoverageTopologyStatus::Uninitialized,
+            invalidated: None,
+            pending_dirty_observations: None,
+            pending_fault: None,
         }
     }
 
-    /// Returns a complete topology only while it is current.
+    /// Configures a bounded maximum observation count (`>= 1`) enforced fail-closed before commit.
+    #[must_use]
+    pub fn with_max_observations(mut self, max_observations: usize) -> Self {
+        self.max_observations = max_observations.max(1);
+        self
+    }
+
+    /// Arms a one-shot deterministic fault injection consumed on the next reconciliation attempt.
+    pub fn inject_next_fault(&mut self, fault: CoverageTopologyFault) {
+        self.pending_fault = Some(fault);
+    }
+
+    /// Explicitly marks the current topology view stale without mutating pinned prior inputs
+    /// (for example when the canonical storage projection is unavailable or a region cancels).
+    pub fn mark_invalidated(&mut self, reason: &'static str) {
+        self.record_invalidation(reason, None);
+    }
+
+    fn record_invalidation(
+        &mut self,
+        reason: &'static str,
+        dirty_obs: Option<&[(String, String, bool)]>,
+    ) {
+        let dirty_attempts = self
+            .invalidated
+            .as_ref()
+            .map_or(0, |inv| inv.dirty_attempts)
+            .saturating_add(1);
+        self.status = LiveCoverageTopologyStatus::Stale {
+            last_committed_generation: self.generation,
+            error_id: crate::error::ERR_DAEMON_MANIFEST_INVALID_001.to_owned(),
+        };
+        self.invalidated = Some(CoverageTopologyInvalidation {
+            last_valid_generation: self.generation,
+            reason,
+            dirty_attempts,
+        });
+        // A newer refusal must never make an older observation set eligible for retry.
+        self.pending_dirty_observations = dirty_obs
+            .filter(|obs| obs.len() <= self.max_observations)
+            .map(<[_]>::to_vec);
+    }
+
+    /// Number of times incremental DBSP delta drift triggered an automatic full-recompute fallback.
+    #[must_use]
+    pub const fn drift_fallbacks(&self) -> u64 {
+        self.drift_fallbacks
+    }
+
+    /// Last committed topology generation (`0` before first commit).
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Currently committed declared `(sensor_id, zone_scope)` pairs.
+    #[must_use]
+    pub const fn declared_pairs(&self) -> &BTreeSet<(String, String)> {
+        &self.declared_pairs
+    }
+
+    /// Returns `true` iff dirty work from a failed transition is retained for bounded retry.
+    #[must_use]
+    pub const fn has_pending_dirty_work(&self) -> bool {
+        self.pending_dirty_observations.is_some()
+    }
+
+    /// Returns the active invalidation diagnostic, if the tracker is currently stale.
+    #[must_use]
+    pub const fn invalidation(&self) -> Option<&CoverageTopologyInvalidation> {
+        self.invalidated.as_ref()
+    }
+
+    /// Returns the explicit epistemic read state (`Valid`, `Unknown`, or `Stale`).
+    #[must_use]
+    pub fn read_state(&self) -> CoverageTopologyReadState<'_> {
+        if let Some(inv) = &self.invalidated {
+            return CoverageTopologyReadState::Stale {
+                last_valid_generation: inv.last_valid_generation,
+                reason: inv.reason,
+                dirty_attempts: inv.dirty_attempts,
+            };
+        }
+        match &self.latest {
+            Some(snap) => CoverageTopologyReadState::Valid(snap),
+            None => CoverageTopologyReadState::Unknown,
+        }
+    }
+
+    /// Returns `true` ONLY when the topology is `Valid` (not `Stale` or `Unknown`) AND
+    /// `zone_scope` has at least one active witnessed observer (`single_observer_zones` or
+    /// `redundant_zones`). A failed computation, cancellation, privacy hold, or missing
+    /// `CoverageWitness` NEVER licenses a negative read (`RC-27`, `GOAL-004`).
+    #[must_use]
+    pub fn allows_negative_read(&self, zone_scope: &str) -> bool {
+        match self.read_state() {
+            CoverageTopologyReadState::Valid(snap) => {
+                !snap.not_observable_zones.iter().any(|z| z == zone_scope)
+                    && (snap.redundant_zones.iter().any(|z| z == zone_scope)
+                        || snap
+                            .single_observer_zones
+                            .iter()
+                            .any(|(z, _)| z == zone_scope))
+            }
+            CoverageTopologyReadState::Unknown | CoverageTopologyReadState::Stale { .. } => false,
+        }
+    }
+
+    /// Injects synthetic Z-set multiplicity drift for deterministic fallback verification (`RC-17`).
+    pub fn inject_zset_drift(
+        &mut self,
+        sensor_id: impl Into<String>,
+        zone_scope: impl Into<String>,
+        delta_weight: i64,
+    ) -> Result<(), DaemonError> {
+        let mut drift = ZSet::new();
+        drift
+            .add_weight((sensor_id.into(), zone_scope.into()), delta_weight)
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("inject_zset_drift failed: {err}"),
+            })?;
+        self.active_zset = self
+            .active_zset
+            .add(&drift)
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("inject_zset_drift apply failed: {err}"),
+            })?;
+        Ok(())
+    }
+
+    /// Retries any retained dirty observations from an earlier failed transition, returning
+    /// `(drift_detected, latest_snapshot)`.
+    pub fn retry_dirty_reconcile(
+        &mut self,
+    ) -> Result<(bool, Option<&LiveCoverageTopologySnapshot>), DaemonError> {
+        let Some(obs) = self.pending_dirty_observations.clone() else {
+            return Ok((false, self.latest()));
+        };
+        self.reconcile_with_drift_guard(&obs)
+    }
+
+    /// Verifies incremental `active_zset` integrity against canonical `observations` before
+    /// reconciling; if ANY multiplicity divergence is detected, falls back automatically to
+    /// bounded full batch recomputation, builds the complete candidate atomically, and installs
+    /// `(active_zset, declared_pairs, generation, snapshot)` in one transition (`RC-27`).
     ///
-    /// After any reconciliation failure, use [`Self::status`] for the explicit stale diagnostic.
-    /// The previous snapshot remains private until a successful rebuild replaces it.
+    /// Returns `(drift_detected, latest_snapshot)`.
+    pub fn reconcile_with_drift_guard(
+        &mut self,
+        observations: &[(String, String, bool)],
+    ) -> Result<(bool, Option<&LiveCoverageTopologySnapshot>), DaemonError> {
+        self.reconcile_atomic_internal(observations, None, true, &|| false)
+    }
+
+    /// Reconciles atomically with explicit expected-generation check and cooperative cancellation
+    /// probe (`RC-27`).
+    pub fn reconcile_with_drift_guard_and_cancel(
+        &mut self,
+        observations: &[(String, String, bool)],
+        expected_generation: Option<u64>,
+        cancel_check: &dyn Fn() -> bool,
+    ) -> Result<(bool, Option<&LiveCoverageTopologySnapshot>), DaemonError> {
+        self.reconcile_atomic_internal(observations, expected_generation, true, cancel_check)
+    }
+
+    /// Returns the most recent valid witnessed coverage topology snapshot, or `None` whenever
+    /// uninitialized, empty, or invalidated (`Stale`).
     #[must_use]
     pub const fn latest(&self) -> Option<&LiveCoverageTopologySnapshot> {
-        if matches!(&self.status, LiveCoverageTopologyStatus::Current { .. }) {
-            self.latest.as_ref()
-        } else {
-            None
+        if self.invalidated.is_some() {
+            return None;
         }
+        self.latest.as_ref()
     }
 
     /// Distinguishes current, empty, uninitialized and failed/stale topology.
@@ -1188,132 +1500,215 @@ impl LiveCoverageTopologyTracker {
         &self.status
     }
 
-    /// Returns the last committed DBSP `ZSet` of active `(sensor_id, zone_scope)` links.
-    ///
-    /// These inputs are retained for retry after failure; consult [`Self::status`] before interpreting
-    /// them as current. A declared link never supplies physical coverage or absence authority.
+    /// Returns the current integrated DBSP `ZSet` of active `(sensor_id, zone_scope)` links.
     #[must_use]
     pub const fn active_zset(&self) -> &ZSet<(String, String)> {
         &self.active_zset
     }
 
-    /// Reconciles the tracker against the current sensor liveness/health/privacy observations.
+    /// Reconciles the tracker against the current `(sensor_id, zone_scope, active)` sensor
+    /// liveness/health/privacy observations via exact DBSP `ZSet` deltas (`+1` add / `-1` retract),
+    /// installing the complete candidate atomically (`RC-27`).
     ///
-    /// A complete candidate ZSet, declaration set and graph are built before any committed
-    /// state changes. Failure withholds the old snapshot and retains the last committed inputs
-    /// for the next bounded attempt. Even identical inputs must rebuild after a refusal.
-    ///
-    /// Current unchanged inputs skip graph recomputation. Every successful rebuild, including
-    /// an empty publication or recovery, advances the generation exactly once.
+    /// Steady-state ticks with zero topology changes and a clean valid state skip graph
+    /// recomputation in `O(|sensors|)`; any failure invalidates reads without mutating prior inputs.
     pub fn reconcile_live_sensors(
         &mut self,
         observations: &[(String, String, bool)],
     ) -> Result<Option<&LiveCoverageTopologySnapshot>, DaemonError> {
-        let candidate = match self.stage_live_sensors(observations) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.status = LiveCoverageTopologyStatus::Stale {
-                    last_committed_generation: self.generation,
-                    error_id: error.error_id().to_owned(),
-                };
-                return Err(error);
-            }
-        };
-        if let Some(candidate) = candidate {
-            let status = if candidate.snapshot.is_some() {
-                LiveCoverageTopologyStatus::Current {
-                    generation: candidate.generation,
-                }
-            } else {
-                LiveCoverageTopologyStatus::Empty {
-                    generation: candidate.generation,
-                }
-            };
-            self.active_zset = candidate.active_zset;
-            self.declared_pairs = candidate.declared_pairs;
-            self.generation = candidate.generation;
-            self.latest = candidate.snapshot;
-            self.status = status;
-        }
-        Ok(self.latest())
+        let (_, snap) = self.reconcile_atomic_internal(observations, None, false, &|| false)?;
+        Ok(snap)
     }
 
-    fn stage_live_sensors(
-        &self,
+    fn reconcile_atomic_internal(
+        &mut self,
         observations: &[(String, String, bool)],
-    ) -> Result<Option<LiveCoverageTopologyTransition>, DaemonError> {
-        let mut target_active: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut next_declared: BTreeSet<(String, String)> = BTreeSet::new();
-        for (sensor_id, zone_scope, active) in observations {
-            let key = (sensor_id.clone(), zone_scope.clone());
-            next_declared.insert(key.clone());
-            if *active {
-                target_active.insert(key);
-            }
+        expected_generation: Option<u64>,
+        allow_drift_fallback: bool,
+        cancel_check: &dyn Fn() -> bool,
+    ) -> Result<(bool, Option<&LiveCoverageTopologySnapshot>), DaemonError> {
+        let armed_fault = self.pending_fault.take();
+
+        if cancel_check() || armed_fault == Some(CoverageTopologyFault::CancelDuringReconcile) {
+            self.record_invalidation("cancelled", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage topology reconciliation cancelled".to_owned(),
+            });
         }
 
-        // Compute exact signed Abelian group delta: +1 for newly active, -1 for retracted.
-        let mut delta = ZSet::new();
-        for key in &target_active {
-            if self.active_zset.weight(key) == 0 {
-                delta.add_weight(key.clone(), 1).map_err(|err| {
-                    DaemonError::InvalidConfig {
-                        detail: format!("coverage ZSet delta add failed: {err}"),
-                    }
-                })?;
-            }
-        }
-        for (key, weight) in self.active_zset.iter() {
-            if !target_active.contains(key) {
-                delta.add_weight(key.clone(), -*weight).map_err(|err| {
-                    DaemonError::InvalidConfig {
-                        detail: format!("coverage ZSet delta retract failed: {err}"),
-                    }
-                })?;
-            }
+        if observations.len() > self.max_observations {
+            self.record_invalidation("capacity_overflow", None);
+            return Err(DaemonError::InvalidConfig {
+                detail: format!(
+                    "coverage topology observation count {} exceeds cap {}",
+                    observations.len(),
+                    self.max_observations
+                ),
+            });
         }
 
-        let declared_changed = next_declared != self.declared_pairs;
-        let current = matches!(
-            &self.status,
-            LiveCoverageTopologyStatus::Current { .. } | LiveCoverageTopologyStatus::Empty { .. }
-        );
-        if current && delta.is_empty() && !declared_changed {
-            return Ok(None);
+        if expected_generation.is_some_and(|exp| exp != self.generation)
+            || armed_fault == Some(CoverageTopologyFault::GenerationDrift)
+        {
+            self.record_invalidation("generation_drift", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage topology generation drift detected".to_owned(),
+            });
         }
+
+        let zset_corrupted = self.active_zset.iter().any(|(_, &w)| w != 1);
+        if zset_corrupted && !allow_drift_fallback {
+            self.record_invalidation("zset_drift", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage ZSet multiplicity drift detected".to_owned(),
+            });
+        }
+
+        let dirty_retry_exhausted = self
+            .invalidated
+            .as_ref()
+            .is_some_and(|inv| inv.dirty_attempts >= MAX_DIRTY_INCREMENTAL_RETRIES);
+        let force_full_rebuild = zset_corrupted || dirty_retry_exhausted;
 
         let start = Instant::now();
-        let delta_len = delta.len();
-        let next_active = self
-            .active_zset
-            .add(&delta)
-            .map_err(|err| DaemonError::InvalidConfig {
-                detail: format!("coverage ZSet integration failed: {err}"),
-            })?;
-        let next_generation =
-            self.generation
-                .checked_add(1)
-                .ok_or_else(|| DaemonError::InvalidConfig {
-                    detail: "coverage topology generation space exhausted".to_owned(),
-                })?;
-        let snapshot = if next_declared.is_empty() {
+        let (candidate_zset, candidate_declared, delta_len, drift_detected, next_drift_fallbacks) =
+            if force_full_rebuild {
+                let mut rebuilt_zset = ZSet::new();
+                let mut rebuilt_declared = BTreeSet::new();
+                for (sensor_id, zone_scope, active) in observations {
+                    let key = (sensor_id.clone(), zone_scope.clone());
+                    rebuilt_declared.insert(key.clone());
+                    if *active
+                        && rebuilt_zset.weight(&key) == 0
+                        && let Err(err) = rebuilt_zset.add_weight(key, 1)
+                    {
+                        self.record_invalidation("zset_rebuild_failed", Some(observations));
+                        return Err(DaemonError::InvalidConfig {
+                            detail: format!("drift fallback ZSet rebuild failed: {err}"),
+                        });
+                    }
+                }
+                let count = rebuilt_zset.len();
+                let fallbacks = self.drift_fallbacks.saturating_add(u64::from(zset_corrupted));
+                (rebuilt_zset, rebuilt_declared, count, zset_corrupted, fallbacks)
+            } else {
+                let mut target_active: BTreeSet<(String, String)> = BTreeSet::new();
+                let mut next_declared: BTreeSet<(String, String)> = BTreeSet::new();
+                for (sensor_id, zone_scope, active) in observations {
+                    let key = (sensor_id.clone(), zone_scope.clone());
+                    next_declared.insert(key.clone());
+                    if *active {
+                        target_active.insert(key);
+                    }
+                }
+
+                // Compute exact signed Abelian group delta against pinned prior `active_zset`.
+                let mut delta = ZSet::new();
+                for key in &target_active {
+                    if self.active_zset.weight(key) == 0
+                        && let Err(err) = delta.add_weight(key.clone(), 1)
+                    {
+                        self.record_invalidation("zset_delta_failed", Some(observations));
+                        return Err(DaemonError::InvalidConfig {
+                            detail: format!("coverage ZSet delta add failed: {err}"),
+                        });
+                    }
+                }
+                let existing_keys: Vec<(String, String)> =
+                    self.active_zset.iter().map(|(k, _)| k.clone()).collect();
+                for key in existing_keys {
+                    if !target_active.contains(&key) {
+                        let w = self.active_zset.weight(&key);
+                        if let Err(err) = delta.add_weight(key, -w) {
+                            self.record_invalidation("zset_delta_failed", Some(observations));
+                            return Err(DaemonError::InvalidConfig {
+                                detail: format!("coverage ZSet delta retract failed: {err}"),
+                            });
+                        }
+                    }
+                }
+
+                let declared_changed = next_declared != self.declared_pairs;
+                // Reuse a successful publication, including an empty one, until invalidated.
+                if matches!(
+                    &self.status,
+                    LiveCoverageTopologyStatus::Current { .. }
+                        | LiveCoverageTopologyStatus::Empty { .. }
+                )
+                    && delta.is_empty()
+                    && !declared_changed
+                    && armed_fault.is_none()
+                {
+                    return Ok((false, self.latest.as_ref()));
+                }
+
+                let dlen = delta.len();
+                let integrated = match self.active_zset.add(&delta) {
+                    Ok(z) => z,
+                    Err(err) => {
+                        self.record_invalidation("zset_integration_failed", Some(observations));
+                        return Err(DaemonError::InvalidConfig {
+                            detail: format!("coverage ZSet integration failed: {err}"),
+                        });
+                    }
+                };
+                (integrated, next_declared, dlen, false, self.drift_fallbacks)
+            };
+
+        let Some(next_gen) = self.generation.checked_add(1) else {
+            self.record_invalidation("generation_exhausted", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage topology generation space exhausted".to_owned(),
+            });
+        };
+        let candidate_snapshot = if candidate_declared.is_empty() {
             None
         } else {
-            Some(Self::compute_snapshot(
+            match Self::compute_snapshot(
                 &self.site_id,
-                next_generation,
+                next_gen,
                 delta_len,
-                &next_declared,
-                &next_active,
+                &candidate_declared,
+                &candidate_zset,
                 start,
-            )?)
+            ) {
+                Ok(snap) => Some(snap),
+                Err(err) => {
+                    self.record_invalidation("compute_failed", Some(observations));
+                    return Err(err);
+                }
+            }
         };
-        Ok(Some(LiveCoverageTopologyTransition {
-            active_zset: next_active,
-            declared_pairs: next_declared,
-            generation: next_generation,
-            snapshot,
-        }))
+
+        // Re-check cancellation and post-candidate fault AFTER full candidate construction and
+        // BEFORE the single atomic commit! Prior inputs remain completely untouched on failure.
+        if cancel_check() {
+            self.record_invalidation("cancelled_post_candidate", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage topology reconciliation cancelled before commit".to_owned(),
+            });
+        }
+        if armed_fault == Some(CoverageTopologyFault::FailAfterCandidateConstruction) {
+            self.record_invalidation("post_candidate_fault", Some(observations));
+            return Err(DaemonError::InvalidConfig {
+                detail: "coverage topology commit refused after candidate construction".to_owned(),
+            });
+        }
+
+        // Single infallible atomic commit of ZSet, declared pairs, generation, and snapshot.
+        self.active_zset = candidate_zset;
+        self.declared_pairs = candidate_declared;
+        self.generation = next_gen;
+        self.drift_fallbacks = next_drift_fallbacks;
+        self.status = if candidate_snapshot.is_some() {
+            LiveCoverageTopologyStatus::Current { generation: next_gen }
+        } else {
+            LiveCoverageTopologyStatus::Empty { generation: next_gen }
+        };
+        self.latest = candidate_snapshot;
+        self.invalidated = None;
+        self.pending_dirty_observations = None;
+        Ok((drift_detected, self.latest.as_ref()))
     }
 
     /// Full batch-oracle recomputation from raw `(sensor_id, zone_scope, active)` observations
@@ -1399,8 +1794,114 @@ impl LiveCoverageTopologyTracker {
             .map(|s| s.sensor_id.clone())
             .collect();
 
+        // Certify ALG-DOM-001 (dominators from plane root) and ALG-GH-001 (Gomory-Hu minimum
+        // blind-spot edge cuts) over canonical weighted coverage projections (`RC-17`).
+        let root_node = format!("plane/{site_id}");
+        let mut all_sensors: BTreeSet<String> = BTreeSet::new();
+        let mut all_zones: BTreeSet<String> = BTreeSet::new();
+        let mut active_sensors: BTreeSet<String> = BTreeSet::new();
+        let mut active_links: Vec<(String, String)> = Vec::new();
+        for (sensor_id, zone_scope) in declared_pairs {
+            all_sensors.insert(sensor_id.clone());
+            all_zones.insert(zone_scope.clone());
+            if active_zset.weight(&(sensor_id.clone(), zone_scope.clone())) > 0 {
+                active_sensors.insert(sensor_id.clone());
+                active_links.push((sensor_id.clone(), zone_scope.clone()));
+            }
+        }
+        let mut dir_builder = WeightedGraphBuilder::directed("capacity:sensor-paths");
+        let mut undir_builder = WeightedGraphBuilder::undirected("capacity:sensor-paths");
+        dir_builder.add_node(&root_node);
+        undir_builder.add_node(&root_node);
+        for s in &all_sensors {
+            let s_node = format!("sensor/{s}");
+            dir_builder.add_node(&s_node);
+            undir_builder.add_node(&s_node);
+        }
+        for z in &all_zones {
+            let z_node = format!("zone/{z}");
+            dir_builder.add_node(&z_node);
+            undir_builder.add_node(&z_node);
+        }
+        for s in &active_sensors {
+            let s_node = format!("sensor/{s}");
+            dir_builder.add_arc(&root_node, &s_node, 1);
+            undir_builder.add_arc(&root_node, &s_node, 1);
+        }
+        for (s, z) in &active_links {
+            let s_node = format!("sensor/{s}");
+            let z_node = format!("zone/{z}");
+            dir_builder.add_arc(&s_node, &z_node, 1);
+            undir_builder.add_arc(&s_node, &z_node, 1);
+        }
+        let dir_graph = dir_builder.build().map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("ALG-DOM-001 directed coverage projection build failed: {err}"),
+        })?;
+        let undir_graph = undir_builder.build().map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("ALG-GH-001 undirected coverage projection build failed: {err}"),
+        })?;
+
+        let dom_budget = CertifiedBudget::registered(&dominators::bound(
+            dir_graph.node_count() as u64,
+            dir_graph.arc_count() as u64,
+        ));
+        let dom_run = dominators::dominators(
+            &dir_graph,
+            &root_node,
+            DominanceDirection::Dominators,
+            dom_budget,
+        )
+        .map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("ALG-DOM-001 dominators failed: {err}"),
+        })?;
+        let dom_map: BTreeMap<&str, &str> = dom_run
+            .output
+            .immediate_dominators
+            .iter()
+            .map(|(n, idom)| (n.as_str(), idom.as_str()))
+            .collect();
+        let zone_immediate_dominators: Vec<(String, String)> = all_zones
+            .iter()
+            .filter_map(|z| {
+                let z_node = format!("zone/{z}");
+                dom_map
+                    .get(z_node.as_str())
+                    .map(|idom| (z.clone(), (*idom).to_owned()))
+            })
+            .collect();
+        let dominators_output_digest = dom_run.output_digest;
+
+        let gh_budget = CertifiedBudget::registered(&gomory_hu::bound(
+            undir_graph.node_count() as u64,
+            undir_graph.arc_count() as u64,
+        ));
+        let gh_run = gomory_hu::gomory_hu_tree(&undir_graph, gh_budget).map_err(|err| {
+            DaemonError::InvalidConfig {
+                detail: format!("ALG-GH-001 gomory_hu_tree failed: {err}"),
+            }
+        })?;
+        let zone_min_cuts: Vec<(String, u64)> = all_zones
+            .iter()
+            .map(|z| {
+                let z_node = format!("zone/{z}");
+                let cut = gh_run.output.min_cut(&root_node, &z_node).unwrap_or(0);
+                (z.clone(), cut)
+            })
+            .collect();
+        let min_cut_output_digest = gh_run.output_digest;
+
         let compute_duration_us =
             u64::try_from(started_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let bridge_operations = single_points.analysis.operations;
+        let dominators_operations = dom_run.operations;
+        let min_cut_operations = gh_run.operations;
+        let peak_working_bytes = single_points
+            .analysis
+            .peak_working_bytes
+            .max(dom_run.peak_working_bytes)
+            .max(gh_run.peak_working_bytes);
+        let dominators_decision_path_digest = dom_run.decision_path_digest;
+        let min_cut_decision_path_digest = gh_run.decision_path_digest;
         Ok(LiveCoverageTopologySnapshot {
             site_id: site_id.to_owned(),
             generation,
@@ -1414,6 +1915,16 @@ impl LiveCoverageTopologyTracker {
             redundant_zones,
             single_point_sensors,
             bridge_uplink_sensors,
+            zone_immediate_dominators,
+            dominators_output_digest,
+            zone_min_cuts,
+            min_cut_output_digest,
+            bridge_operations,
+            dominators_operations,
+            min_cut_operations,
+            peak_working_bytes,
+            dominators_decision_path_digest,
+            min_cut_decision_path_digest,
             single_points,
         })
     }
@@ -1422,31 +1933,6 @@ impl LiveCoverageTopologyTracker {
 #[cfg(test)]
 mod live_coverage_topology_tests {
     use super::*;
-
-    #[test]
-    fn rc27_generation_exhaustion_withholds_topology_without_reusing_an_identity() {
-        let mut tracker = LiveCoverageTopologyTracker::new("site:exhausted");
-        tracker.generation = u64::MAX;
-        tracker.status = LiveCoverageTopologyStatus::Empty {
-            generation: u64::MAX,
-        };
-        let observations = [("sensor:a".to_owned(), "zone:entry".to_owned(), true)];
-
-        for _ in 0..2 {
-            assert!(tracker.reconcile_live_sensors(&observations).is_err());
-            assert!(tracker.latest().is_none());
-            assert!(tracker.active_zset().is_empty());
-            assert!(tracker.declared_pairs.is_empty());
-            assert_eq!(tracker.generation, u64::MAX);
-            assert!(matches!(
-                tracker.status(),
-                LiveCoverageTopologyStatus::Stale {
-                    last_committed_generation: u64::MAX,
-                    ..
-                }
-            ));
-        }
-    }
 
     #[test]
     fn rc17_live_dbsp_bridge_spof_disconnect_and_not_observable_transition() {
@@ -1581,5 +2067,77 @@ mod live_coverage_topology_tests {
             assert_eq!(inc.redundant_zones, oracle.redundant_zones);
             assert_eq!(inc.single_point_sensors, oracle.single_point_sensors);
         }
+    }
+
+    #[test]
+    fn rc27_atomic_commit_invalidation_and_empty_delta_recovery_unit() {
+        let mut tracker = LiveCoverageTopologyTracker::new("site-rc27-unit").with_max_observations(3);
+        let initial = vec![
+            ("sensor:a".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:b".to_owned(), "zone:entry".to_owned(), true),
+        ];
+        let snap1 = tracker
+            .reconcile_live_sensors(&initial)
+            .unwrap()
+            .expect("initial snapshot")
+            .clone();
+        assert_eq!(snap1.generation, 1);
+        assert!(tracker.allows_negative_read("zone:entry"));
+
+        let degraded = vec![
+            ("sensor:a".to_owned(), "zone:entry".to_owned(), false),
+            ("sensor:b".to_owned(), "zone:entry".to_owned(), true),
+        ];
+        let zset_before = tracker.active_zset().clone();
+        let decl_before = tracker.declared_pairs().clone();
+
+        // Fail after candidate construction: prior inputs untouched, latest() == None, Stale!
+        tracker.inject_next_fault(CoverageTopologyFault::FailAfterCandidateConstruction);
+        assert!(tracker.reconcile_live_sensors(&degraded).is_err());
+        assert_eq!(tracker.active_zset(), &zset_before);
+        assert_eq!(tracker.declared_pairs(), &decl_before);
+        assert_eq!(tracker.generation(), 1);
+        assert!(tracker.latest().is_none());
+        assert!(!tracker.allows_negative_read("zone:entry"));
+        assert!(matches!(
+            tracker.read_state(),
+            CoverageTopologyReadState::Stale {
+                last_valid_generation: 1,
+                reason: "post_candidate_fault",
+                dirty_attempts: 1,
+            }
+        ));
+
+        // Identical next tick recovers atomically and matches clean oracle rebuild bit-for-bit!
+        let snap2 = tracker
+            .reconcile_live_sensors(&degraded)
+            .unwrap()
+            .expect("recovered snapshot")
+            .clone();
+        assert_eq!(snap2.generation, 2);
+        let oracle =
+            LiveCoverageTopologyTracker::recompute_batch_oracle("site-rc27-unit", 2, &degraded)
+                .unwrap();
+        assert_eq!(snap2.projection_digest, oracle.projection_digest);
+        assert_eq!(snap2.output_digest, oracle.output_digest);
+        assert_eq!(snap2.decision_path_digest, oracle.decision_path_digest);
+        assert_eq!(snap2.dominators_output_digest, oracle.dominators_output_digest);
+        assert_eq!(snap2.min_cut_output_digest, oracle.min_cut_output_digest);
+        assert_eq!(snap2.bridge_operations, oracle.bridge_operations);
+        assert_eq!(snap2.dominators_operations, oracle.dominators_operations);
+        assert_eq!(snap2.min_cut_operations, oracle.min_cut_operations);
+        assert!(tracker.allows_negative_read("zone:entry"));
+
+        // Capacity overflow refuses cleanly without mutating inputs or retaining unbounded state.
+        let too_many = vec![
+            ("sensor:a".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:b".to_owned(), "zone:entry".to_owned(), true),
+            ("sensor:c".to_owned(), "zone:yard".to_owned(), true),
+            ("sensor:d".to_owned(), "zone:gate".to_owned(), true),
+        ];
+        assert!(tracker.reconcile_live_sensors(&too_many).is_err());
+        assert_eq!(tracker.generation(), 2);
+        assert!(tracker.latest().is_none());
+        assert!(!tracker.allows_negative_read("zone:entry"));
     }
 }

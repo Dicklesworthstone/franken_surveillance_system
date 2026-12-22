@@ -25,6 +25,7 @@ enum Control {
 
 pub(super) struct HevcSessionState {
     conn: LiveHevcConnection,
+    expected_dimensions: [u32; 2],
     authority: DaemonRtspAuthority,
     decoder: Option<HevcSourceDecoder>,
     started: Instant,
@@ -119,6 +120,17 @@ impl HevcSessionState {
         let mut progress = Progress::default();
         match event {
             HevcPictureClientPoll::Client { event, work } => {
+                // Retirement can carry a work receipt even before the first
+                // SETUP. Preserve the control refusal that caused it.
+                if matches!(
+                    event.as_ref(),
+                    HevcClientPoll::Fault {
+                        reason: HevcClientError::Session(ClientError::Description),
+                        ..
+                    }
+                ) {
+                    return Err(rtsp_description_refused());
+                }
                 if work.is_some() {
                     return Err(match event.as_ref() {
                         HevcClientPoll::Fault {
@@ -165,6 +177,10 @@ impl HevcSessionState {
                         .map_err(|_| {
                             driver_error("HEVC selected configuration is invalid or unsupported")
                         })?;
+                        let (width, height) = configuration.display_dimensions();
+                        if [width, height] != self.expected_dimensions {
+                            return Err(SensorDisconnectReason::FrameDimensionsMismatch);
+                        }
                         self.decoder =
                             Some(HevcSourceDecoder::new(configuration).map_err(driver_error)?);
                         self.next = Some(Control::Request(ClientCommand::Setup));
@@ -317,6 +333,9 @@ fn safe_backpressure(failure: &LiveHevcFailure) -> bool {
 
 fn network_error(error: LiveHevcError) -> SensorDisconnectReason {
     match error {
+        LiveHevcError::Protocol(HevcPictureClientError::Client(HevcClientError::Session(
+            ClientError::Description,
+        ))) => rtsp_description_refused(),
         LiveHevcError::Protocol(HevcPictureClientError::Client(
             HevcClientError::Authentication(_) | HevcClientError::AuthenticationAtEof,
         )) => SensorDisconnectReason::AuthFailure,
@@ -392,6 +411,7 @@ impl NetworkAdapterDriver {
         let connect_rtt = connect_started.elapsed();
         self.session = ActiveSession::Hevc(Box::new(HevcSessionState {
             conn,
+            expected_dimensions: self.dimensions,
             authority,
             decoder: None,
             started: Instant::now(),
@@ -514,8 +534,15 @@ impl NetworkAdapterDriver {
         let pic = decoded.picture;
         let source = decoded.source;
         let dimensions = [pic.width(), pic.height()];
-        self.dimensions = dimensions;
-        let matrix = VideoColorMatrix::for_dimensions_limited(dimensions);
+        if dimensions != self.dimensions {
+            return Err(SensorDisconnectReason::FrameDimensionsMismatch);
+        }
+        let signal = pic.video_signal();
+        let matrix = VideoColorMatrix::from_vui(
+            signal.map(|s| s.full_range),
+            signal.and_then(|s| s.color).map(|c| c.matrix),
+            dimensions,
+        );
         let pixels = i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dimensions, matrix)
             .map(|pixels| FramePixelInput::Rgb { pixels })
             .map_err(|_| driver_error("HEVC decoded picture has invalid RGB plane dimensions"))?;

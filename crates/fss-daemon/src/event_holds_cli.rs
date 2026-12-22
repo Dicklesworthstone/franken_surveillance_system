@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::result_large_err)]
 //! Offline terminal-incident hold release under exact operator approval.
 
 mod args;
@@ -16,6 +17,7 @@ use fss_projection_store::CombinerError;
 
 use args::{Action, Options};
 
+#[allow(clippy::large_enum_variant)]
 enum Outcome {
     Preview(EventHoldReleasePreview),
     Release(EventHoldReleaseReport),

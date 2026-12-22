@@ -32,6 +32,8 @@ enum Fixture {
     StandaloneEos,
     RetiredParameters,
     MissingConfiguration,
+    ChangedDimensions,
+    SharedAudio,
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -96,9 +98,12 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
             base64(config.pps())
         )
     };
-    let sdp = format!(
+    let mut sdp = format!(
         "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=daemon-hevc-test\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n{parameters}a=control:trackID=0\r\n"
     );
+    if matches!(fixture, Fixture::SharedAudio) {
+        sdp.push_str("m=audio 0 RTP/AVP 0\r\na=control:/trackID=0\r\n");
+    }
     for method in ["DESCRIBE", "SETUP", "PLAY"] {
         let mut request_text = request(&mut stream)?;
         if request_text.split_whitespace().next() != Some(method) {
@@ -161,7 +166,10 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
                 .as_bytes(),
             )
             .map_err(|error| error.to_string())?;
-        if matches!(fixture, Fixture::MissingConfiguration) {
+        if matches!(
+            fixture,
+            Fixture::MissingConfiguration | Fixture::ChangedDimensions | Fixture::SharedAudio
+        ) {
             let mut byte = [0];
             return match stream.read(&mut byte) {
                 Ok(0) => Ok(()),
@@ -305,7 +313,13 @@ fn capture(
     generation: u64,
 ) -> Result<(SiteManifest, Vec<Arc<CameraFrame>>, SensorDisconnectReason), Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    let manifest = manifest(listener.local_addr()?)?;
+    let mut manifest = manifest(listener.local_addr()?)?;
+    match fixture {
+        // The reordered EOS input is QCIF. The other fixtures use 64x64.
+        Fixture::StandaloneEos => manifest.cameras[0].dimensions = [176, 144],
+        Fixture::ChangedDimensions => manifest.cameras[0].dimensions = [64, 48],
+        _ => {}
+    }
     let server = thread::spawn(move || serve(listener, fixture));
     let mut driver = NetworkAdapterDriver::new(&manifest.cameras[0]);
     if matches!(fixture, Fixture::Digest | Fixture::WrongRealm) {
@@ -439,6 +453,25 @@ fn hevc_native_frames_keep_source_custody_across_storage_restart() -> Test {
     for (index, frame) in frames.iter().enumerate() {
         assert_eq!(chunk.frame_bytes_verified(index)?, frame.encoded_payload);
         assert_eq!(chunk.frame_entry(index)?.digest, frame.source_digest);
+    }
+    Ok(())
+}
+
+#[test]
+fn hevc_rechecks_control_and_display_size_before_setup() -> Test {
+    for (fixture, expected) in [
+        (
+            Fixture::SharedAudio,
+            driver_error("RTSP description refused"),
+        ),
+        (
+            Fixture::ChangedDimensions,
+            SensorDisconnectReason::FrameDimensionsMismatch,
+        ),
+    ] {
+        let (_, frames, reason) = capture(fixture, 2)?;
+        assert!(frames.is_empty());
+        assert_eq!(reason, expected);
     }
     Ok(())
 }

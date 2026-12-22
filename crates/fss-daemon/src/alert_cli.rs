@@ -23,6 +23,7 @@ use fss_vault::{LocalEncryptedVault, OsEntropy};
 use args::{Command, Options};
 use context::OperatorScope;
 
+#[allow(clippy::large_enum_variant)]
 enum Outcome {
     Preview(NativeNotificationPlan),
     Dispatch(NativeNotificationDispatch),

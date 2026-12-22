@@ -548,11 +548,18 @@ impl Bits {
 }
 
 fn sps(reorder: u64) -> Vec<u8> {
+    sps_with_right_crop(reorder, 0)
+}
+
+fn sps_with_right_crop(reorder: u64, right: u64) -> Vec<u8> {
     let mut w = Bits::default();
     w.u(8, 77).u(8, 0).u(8, 30).ue(0); // Main profile; SPS 0.
     w.ue(0).ue(0).ue(0); // Four-bit frame_num and POC LSB; POC type 0.
     w.ue(4).u(1, 0).ue(1).ue(0); // Four references; no gaps; 32x16.
-    w.u(1, 1).u(1, 1).u(1, 0); // Progressive, direct inference, no crop.
+    w.u(1, 1).u(1, 1).u(1, u64::from(right != 0));
+    if right != 0 {
+        w.ue(0).ue(right).ue(0).ue(0);
+    }
     w.u(1, 1).u(8, 0); // VUI, with only bitstream restrictions present.
     w.u(1, 1).u(1, 1); // Restriction; motion over picture boundaries.
     w.ue(0).ue(0).ue(16).ue(16).ue(reorder).ue(4);

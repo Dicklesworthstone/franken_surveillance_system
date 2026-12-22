@@ -89,7 +89,7 @@ pub enum NativeNotificationError {
     /// Exact approval did not match the complete current plan.
     ApprovalMismatch,
     /// Current native source, policy, or runtime authority was refused.
-    Authority(DaemonError),
+    Authority(Box<DaemonError>),
     /// Durable journal validation or append failed.
     Journal(DurableEffectError),
     /// Immutable observation custody could not be established.
@@ -136,7 +136,7 @@ impl std::error::Error for NativeNotificationError {}
 
 impl From<DaemonError> for NativeNotificationError {
     fn from(error: DaemonError) -> Self {
-        Self::Authority(error)
+        Self::Authority(Box::new(error))
     }
 }
 

@@ -14,8 +14,8 @@ use fss_projection_store::{EventQueryFilter, ProjectedEventSummary, ProjectionAn
 use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::AuthorityCx;
 
-use super::StorageEngine;
 use super::events::EventAdmission;
+use super::{StorageCommitReceipt, StorageEngine};
 use crate::error::DaemonError;
 use crate::notification_outbox::{DurableNotificationOutbox, NotificationCandidate};
 
@@ -28,6 +28,9 @@ const MAX_PAGE_HEAD_BYTES: u64 = MAX_NOTIFICATION_CANDIDATE_PAGE as u64 * MAX_EV
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedNotificationCandidate {
     pub(crate) candidate: NotificationCandidate,
+    /// Only for a missing incident whose current head is no longer eligible.
+    /// This historical reference must never be offered as a current head.
+    pub(crate) missed_first: Option<NotificationCandidate>,
     /// Initial inbox admission requires both corroboration and the exact PrepareAlert decision.
     /// Later revisions must still reach existing inbox entries when this is false, so a held or
     /// terminal successor cannot leave an older candidate apparently current.
@@ -56,6 +59,48 @@ pub(crate) struct NotificationCandidatePage {
 }
 
 impl StorageEngine {
+    /// A publication retry has already passed exact canonical admission. Its
+    /// original receipt may predate the current head, including another
+    /// revision in the same epoch. The projection can veto that retry here;
+    /// it cannot supply a replacement observation or authorize an effect.
+    pub(crate) fn notification_retry_is_current(
+        &self,
+        event: &EventHypothesis,
+        receipt: &StorageCommitReceipt,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<bool, DaemonError> {
+        require_active(cx, tree)?;
+        let _guard = self
+            .retention_gate
+            .lock()
+            .map_err(|_| DaemonError::LockPoisoned {
+                component: "retention_gate",
+            })?;
+        require_active(cx, tree)?;
+        let snapshot = self.projection.try_snapshot_latest()?;
+        let head = snapshot
+            .get_event(&event.event_id)
+            .ok_or_else(|| invalid("notification retry lacks a current event head"))?;
+        if head.event_id == event.event_id
+            && head.revision > event.revision
+            && head.committed_sequence > receipt.commit_sequence
+        {
+            return Ok(false);
+        }
+        if head.event_id != event.event_id
+            || head.revision != event.revision
+            || head.committed_sequence != receipt.commit_sequence
+            || head.state != event.state
+            || head.event_root != event.revision_digest()
+        {
+            return Err(invalid(
+                "notification retry conflicts with the current event head",
+            ));
+        }
+        Ok(true)
+    }
+
     /// Discovers current event revisions without publishing or preparing any external effect.
     ///
     /// The page limit bounds examined heads, including heads skipped by the commit watermark.
@@ -119,22 +164,21 @@ impl StorageEngine {
             if head.committed_sequence <= after_commit_sequence {
                 continue;
             }
-            if observed
-                .and_then(|outbox| outbox.entry_for_event(&head.event_id))
-                .is_some_and(|entry| {
-                    let known = &entry.latest;
-                    known.event_id == head.event_id
-                        && known.event_revision == head.revision
-                        && known.event_digest == head.event_root
-                        && known.commit_sequence == head.committed_sequence
-                        && known.state == head.state
-                })
-            {
+            let retained = observed.and_then(|outbox| outbox.entry_for_event(&head.event_id));
+            if retained.is_some_and(|entry| {
+                let known = &entry.latest;
+                known.event_id == head.event_id
+                    && known.event_revision == head.revision
+                    && known.event_digest == head.event_root
+                    && known.commit_sequence == head.committed_sequence
+                    && known.state == head.state
+            }) {
                 // The inbox has this exact reference already. Do not return it as a newly
                 // verified candidate or infer that its retained evidence remains readable.
                 continue;
             }
-            match self.verify_notification_head(&head, &head_budget, cx, tree) {
+            let missing = observed.is_some() && retained.is_none();
+            match self.verify_notification_head(&head, &head_budget, missing, cx, tree) {
                 Ok(entry) => entries.push(entry),
                 Err(error) if is_head_local_refusal(&error) => {
                     refusals.push(NotificationCandidateRefusal {
@@ -164,6 +208,7 @@ impl StorageEngine {
         &self,
         head: &ProjectedEventSummary,
         budget: &PackReadBudget,
+        missing: bool,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<VerifiedNotificationCandidate, DaemonError> {
@@ -180,7 +225,23 @@ impl StorageEngine {
         // Exact-revision admission checks every retained predecessor, canonical batch,
         // projection payload, sensor list and current canonical object revision. Only the
         // AlreadyCommitted result supplies a receipt; projection-only rows cannot enqueue.
-        let receipt = match self.admit_event_revision(&event, &head.sensor_ids, cx, tree)? {
+        let prepare_alert =
+            committed_reference_policy_action(&event) == ReferencePolicyAction::PrepareAlert;
+        let eligible_for_notification = event.state == EventState::Corroborated && prepare_alert;
+        let (admission, prior) = self.admit_event_revision_with_predecessor(
+            &event,
+            &head.sensor_ids,
+            cx,
+            tree,
+            |earlier| {
+                missing
+                    && !eligible_for_notification
+                    && earlier.state == EventState::Corroborated
+                    && committed_reference_policy_action(earlier)
+                        == ReferencePolicyAction::PrepareAlert
+            },
+        )?;
+        let receipt = match admission {
             EventAdmission::AlreadyCommitted(receipt) => receipt,
             EventAdmission::Append { .. } => {
                 return Err(invalid("notification event lacks canonical publication"));
@@ -191,21 +252,14 @@ impl StorageEngine {
                 "notification event receipt differs from its selected commit",
             ));
         }
-        let prepare_alert =
-            committed_reference_policy_action(&event) == ReferencePolicyAction::PrepareAlert;
+        let missed_first = prior.map(|earlier| {
+            let digest = earlier.event.revision_digest();
+            observation(earlier.event, digest, true, &earlier.receipt)
+        });
         Ok(VerifiedNotificationCandidate {
-            eligible_for_notification: event.state == EventState::Corroborated && prepare_alert,
-            candidate: NotificationCandidate {
-                event_id: event.event_id,
-                event_revision: event.revision,
-                event_digest: head.event_root,
-                decision_fingerprint: event.decision_path.fingerprint,
-                state: event.state,
-                prepare_alert,
-                commit_sequence: receipt.commit_sequence,
-                history_root: receipt.history_root,
-                state_root: receipt.authority_root,
-            },
+            eligible_for_notification,
+            missed_first,
+            candidate: observation(event, head.event_root, prepare_alert, &receipt),
         })
     }
 
@@ -234,6 +288,25 @@ impl StorageEngine {
             })?;
         EventHypothesis::from_revision_bytes(&bytes)
             .map_err(|_| invalid("retained notification event revision is invalid"))
+    }
+}
+
+fn observation(
+    event: EventHypothesis,
+    digest: ContentDigest,
+    prepare_alert: bool,
+    receipt: &StorageCommitReceipt,
+) -> NotificationCandidate {
+    NotificationCandidate {
+        event_id: event.event_id,
+        event_revision: event.revision,
+        event_digest: digest,
+        decision_fingerprint: event.decision_path.fingerprint,
+        state: event.state,
+        prepare_alert,
+        commit_sequence: receipt.commit_sequence,
+        history_root: receipt.history_root,
+        state_root: receipt.authority_root,
     }
 }
 

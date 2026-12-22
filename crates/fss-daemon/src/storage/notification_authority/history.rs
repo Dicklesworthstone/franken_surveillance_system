@@ -36,6 +36,9 @@ impl StorageEngine {
             .collect::<BTreeSet<_>>();
         let mut target_sequences = BTreeSet::new();
         let mut current = BTreeMap::new();
+        // Retain only the immediately preceding conflict per contributing
+        // coverage object. Older release advisories had zero active conflicts.
+        let mut holds = BTreeMap::new();
         let mut explicit_tamper = Vec::new();
         for (batch, receipt) in &history.selection.batches {
             if cx.is_cancel_requested(tree)? {
@@ -46,6 +49,7 @@ impl StorageEngine {
                     return Err(fss_projection_store::CombinerError::Cancelled.into());
                 }
                 current.insert(delta.object_id.clone(), ObjectRevision::from(delta));
+                let prior_hold = holds.remove(&delta.object_id);
                 match delta.family.as_str() {
                     FAMILY_EVENT_REVISION => {
                         let record = self.notification_history_record(delta, budget, deletions)?;
@@ -111,15 +115,26 @@ impl StorageEngine {
                                 "native notification health state lacks canonical authority",
                             ));
                         }
-                        if sensors.contains(&coverage.sensor_id) && coverage.health_conflicts > 0 {
-                            let overlaps = coverage.window.earliest <= target.interval.latest
-                                && target.interval.earliest <= coverage.window.latest;
+                        if !sensors.contains(&coverage.sensor_id) {
+                            continue;
+                        }
+                        let release = prior_hold.is_some_and(|prior| {
+                            fss_reference::retained_source::native::extends_health_hold(
+                                &prior,
+                                &coverage,
+                                delta.witness_digest.is_some(),
+                            )
+                        });
+                        if coverage.health_conflicts > 0 || release {
                             let is_current = history.current_revisions.get(&delta.object_id)
                                 == Some(&ObjectRevision::from(delta));
-                            if overlaps || is_current {
+                            if coverage.window.overlaps(target.interval) || is_current {
                                 return Err(invalid(
                                     "native notification source has a current or historical health conflict",
                                 ));
+                            }
+                            if coverage.health_conflicts > 0 {
+                                holds.insert(delta.object_id.clone(), coverage);
                             }
                         }
                         // Offline / NotObservable by itself is not a retroactive health
@@ -160,7 +175,17 @@ impl StorageEngine {
                         let deleted = match deletion.target {
                             DeletionTarget::Event(ref event) => event == &target.event_id,
                             DeletionTarget::Object(ref object) => {
+                                holds.remove(object);
                                 object == &event_object_id(&target.event_id)?
+                            }
+                            DeletionTarget::Coverage {
+                                ref sensor_id,
+                                ref zone_id,
+                            } => {
+                                holds.remove(&crate::storage_types::coverage_object_id(
+                                    sensor_id, zone_id,
+                                )?);
+                                false
                             }
                             _ => false,
                         };

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use fss_core::{ContentDigest, DigestAlgorithm, EventId};
+use fss_daemon::notification_outbox::{LiveAdmissionFilter, NotificationHistoryMode};
 use fss_ipc::{
     MAX_NOTIFICATION_OUTBOX_HISTORY_RECORDS, MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES,
     MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES,
@@ -17,6 +18,11 @@ pub(super) struct NotificationOutboxArgs {
     pub(super) site_id: Option<String>,
     pub(super) json: bool,
     pub(super) live: bool,
+    pub(super) admissions: bool,
+    pub(super) filter: Option<LiveAdmissionFilter>,
+    pub(super) history: Option<NotificationHistoryMode>,
+    pub(super) history_event_id: Option<EventId>,
+    pub(super) after_record: Option<u64>,
     pub(super) max_entries: u32,
     pub(super) after_event_id: Option<EventId>,
     pub(super) expected_head: Option<EffectJournalPin>,
@@ -28,6 +34,11 @@ impl NotificationOutboxArgs {
         let mut site_id = None;
         let mut json = false;
         let mut live = false;
+        let mut admissions = false;
+        let mut filter = None;
+        let mut history = None;
+        let mut history_event_id = None;
+        let mut after_record = None;
         let mut max_entries = MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES as u32;
         let mut after_event_id = None;
         let mut head_sequence = None;
@@ -35,21 +46,68 @@ impl NotificationOutboxArgs {
         let mut seen = BTreeSet::new();
         let mut index = 0;
         while index < args.len() {
-            let flag = args[index].as_str();
+            // Portable IDs can start with "--", including the name of
+            // another option. Keep the option parser unambiguous even then.
+            let (flag, inline_id) = match args[index].split_once('=') {
+                Some((flag @ ("--history-event-id" | "--after-event-id" | "--site-id"), id)) => {
+                    (flag, Some(id))
+                }
+                _ => (args[index].as_str(), None),
+            };
             if !seen.insert(flag) {
                 return Err("duplicate notification-outbox option");
             }
             match flag {
                 "--root" => root = Some(PathBuf::from(value(args, &mut index)?)),
                 "--site-id" => {
-                    let id = value(args, &mut index)?;
-                    if id.len() > 256 || id.bytes().any(|byte| byte.is_ascii_control()) {
+                    let id = inline_id.map_or_else(|| value(args, &mut index), Ok)?;
+                    if id.is_empty()
+                        || id.len() > 256
+                        || id.bytes().any(|byte| byte.is_ascii_control())
+                    {
                         return Err("invalid --site-id");
                     }
                     site_id = Some(id.to_owned());
                 }
                 "--json" => json = true,
                 "--live" => live = true,
+                "--admissions" => admissions = true,
+                "--filter" => {
+                    filter = Some(match value(args, &mut index)? {
+                        "attention" => LiveAdmissionFilter::Attention,
+                        "unknown" => LiveAdmissionFilter::Unknown,
+                        "gaps-and-holds" => LiveAdmissionFilter::GapsAndHolds,
+                        _ => return Err("--filter requires attention, unknown or gaps-and-holds"),
+                    });
+                }
+                "--history" => {
+                    history = Some(match value(args, &mut index)? {
+                        "all" => NotificationHistoryMode::All,
+                        "gaps-and-holds" => NotificationHistoryMode::GapsAndHolds,
+                        _ => return Err("--history requires all or gaps-and-holds"),
+                    });
+                }
+                "--history-event-id" | "--after-event-id" => {
+                    let (slot, error) = if flag == "--history-event-id" {
+                        (&mut history_event_id, "invalid --history-event-id")
+                    } else {
+                        (&mut after_event_id, "invalid --after-event-id")
+                    };
+                    let id = inline_id.map_or_else(|| value(args, &mut index), Ok)?;
+                    if id.len() > MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES {
+                        return Err(error);
+                    }
+                    *slot = Some(EventId::parse(id).map_err(|_| error)?);
+                }
+                "--after-record" => {
+                    let sequence = value(args, &mut index)?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid --after-record")?;
+                    if !(2..=MAX_NOTIFICATION_OUTBOX_HISTORY_RECORDS).contains(&sequence) {
+                        return Err("--after-record is outside the observation record bound");
+                    }
+                    after_record = Some(sequence);
+                }
                 "--max-entries" => {
                     max_entries = value(args, &mut index)?
                         .parse::<u32>()
@@ -58,14 +116,6 @@ impl NotificationOutboxArgs {
                     {
                         return Err("--max-entries must be an integer in 1..=256");
                     }
-                }
-                "--after-event-id" => {
-                    let id = value(args, &mut index)?;
-                    if id.len() > MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES {
-                        return Err("invalid --after-event-id");
-                    }
-                    after_event_id =
-                        Some(EventId::parse(id).map_err(|_| "invalid --after-event-id")?);
                 }
                 "--head-sequence" => {
                     let sequence = value(args, &mut index)?
@@ -97,8 +147,27 @@ impl NotificationOutboxArgs {
             (Some(sequence), Some(root)) => Some(EffectJournalPin { sequence, root }),
             _ => return Err("--head-sequence and --head-root must be supplied together"),
         };
-        if !live && (after_event_id.is_some() || expected_head.is_some()) {
-            return Err("notification pagination flags require --live");
+        if admissions && !live {
+            return Err("--admissions requires --live");
+        }
+        if filter.is_some() && !admissions {
+            return Err("--filter requires --live --admissions");
+        }
+        if history.is_some() && history_event_id.is_some() {
+            return Err("choose either --history or --history-event-id");
+        }
+        let historical = history.is_some() || history_event_id.is_some();
+        if live && historical {
+            return Err("notification history requires a stopped recorder");
+        }
+        if after_record.is_some() && (!historical || expected_head.is_none()) {
+            return Err("--after-record requires a history query and both prior head fields");
+        }
+        if !live && after_event_id.is_some() {
+            return Err("--after-event-id requires --live");
+        }
+        if !live && !historical && expected_head.is_some() {
+            return Err("head pins require --live or a history query");
         }
         if after_event_id.is_some() && expected_head.is_none() {
             return Err("--after-event-id requires the prior --head-sequence and --head-root");
@@ -111,6 +180,11 @@ impl NotificationOutboxArgs {
             site_id,
             json,
             live,
+            admissions,
+            filter,
+            history,
+            history_event_id,
+            after_record,
             max_entries,
             after_event_id,
             expected_head,
@@ -136,6 +210,166 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn option_shaped_identifiers_are_explicit_values_and_never_select_a_mode()
+    -> Result<(), &'static str> {
+        let mut input = args(&[
+            "--root",
+            "/deploy",
+            "--site-id=--json",
+            "--history-event-id=--live",
+        ]);
+        let parsed = NotificationOutboxArgs::parse(&input)?;
+        assert!(!parsed.live && !parsed.json);
+        assert_eq!(parsed.site_id.as_deref(), Some("--json"));
+        assert_eq!(
+            parsed.history_event_id.as_ref().map(|id| id.as_str()),
+            Some("--live")
+        );
+        input.extend(args(&["--history-event-id", "event:b"]));
+        assert!(NotificationOutboxArgs::parse(&input).is_err());
+        let root = ContentDigest::sha256(b"head").to_text();
+        let live = NotificationOutboxArgs::parse(&args(&[
+            "--root",
+            "/deploy",
+            "--live",
+            "--after-event-id=--admissions",
+            "--head-sequence",
+            "3",
+            "--head-root",
+            &root,
+        ]))?;
+        assert!(live.live && !live.admissions);
+        assert_eq!(
+            live.after_event_id.as_ref().map(|id| id.as_str()),
+            Some("--admissions")
+        );
+        for bad in [
+            "--site-id=",
+            "--history-event-id=",
+            "--live=x",
+            "--admissions=false",
+        ] {
+            let flags = args(&["--root", "/deploy", "--live", bad]);
+            assert!(NotificationOutboxArgs::parse(&flags).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn site_history_requires_an_explicit_mode_and_exclusive_stopped_custody() {
+        let base = args(&["--root", "/deploy", "--site-id", "site:a", "--history"]);
+        for flags in [
+            vec![],
+            vec!["unknown"],
+            vec!["all", "--live"],
+            vec!["all", "--admissions"],
+            vec!["all", "--history", "all"],
+            vec!["all", "--after-record", "2"],
+            vec!["all", "--after-event-id", "event:a"],
+            vec!["gaps-and-holds", "--history-event-id=event:a"],
+        ] {
+            let mut input = base.clone();
+            input.extend(args(&flags));
+            assert!(NotificationOutboxArgs::parse(&input).is_err(), "{flags:?}");
+        }
+        for mode in ["all", "gaps-and-holds"] {
+            let mut input = base.clone();
+            input.push(mode.to_owned());
+            assert!(NotificationOutboxArgs::parse(&input).is_ok());
+        }
+    }
+
+    #[test]
+    fn stopped_event_history_cannot_mix_modes_or_resume_without_a_pin() {
+        let mut base = args(&["--root", "/deploy", "--site-id", "site:one"]);
+        let pin = ContentDigest::sha256(b"journal").to_text();
+        let resume = args(&[
+            "--after-record",
+            "2",
+            "--head-sequence",
+            "4",
+            "--head-root",
+            &pin,
+        ]);
+        let mut invalid = base.clone();
+        invalid.extend_from_slice(&resume);
+        assert!(NotificationOutboxArgs::parse(&invalid).is_err());
+        base.extend(args(&["--history-event-id", "event:door"]));
+        for extra in [
+            vec!["--live"],
+            vec!["--admissions"],
+            vec!["--after-record", "2"],
+            vec!["--after-event-id", "event:b"],
+            vec!["--history-event-id", "event:again"],
+        ] {
+            let mut invalid = base.clone();
+            invalid.extend(args(&extra));
+            assert!(NotificationOutboxArgs::parse(&invalid).is_err());
+        }
+        base.extend(resume);
+        assert_eq!(
+            NotificationOutboxArgs::parse(&base).map(|q| q.after_record),
+            Ok(Some(2))
+        );
+        for bad in ["0", "1", "16385", "a"] {
+            base[7] = bad.to_owned();
+            assert!(NotificationOutboxArgs::parse(&base).is_err());
+        }
+    }
+
+    #[test]
+    fn admission_filters_require_a_single_explicit_live_selection() {
+        use super::LiveAdmissionFilter;
+        let live = args(&["--root", "/deploy", "--live", "--admissions", "--filter"]);
+        for (label, expected) in [
+            ("attention", LiveAdmissionFilter::Attention),
+            ("unknown", LiveAdmissionFilter::Unknown),
+            ("gaps-and-holds", LiveAdmissionFilter::GapsAndHolds),
+        ] {
+            let mut flags = live.clone();
+            flags.push(label.to_owned());
+            assert_eq!(
+                NotificationOutboxArgs::parse(&flags).map(|q| q.filter),
+                Ok(Some(expected))
+            );
+            flags.extend(args(&["--filter", label]));
+            assert!(NotificationOutboxArgs::parse(&flags).is_err());
+        }
+        for invalid in [
+            live,
+            args(&[
+                "--root",
+                "/deploy",
+                "--live",
+                "--admissions",
+                "--filter",
+                "all",
+            ]),
+            args(&["--root", "/deploy", "--live", "--filter", "unknown"]),
+            args(&[
+                "--root",
+                "/deploy",
+                "--site-id",
+                "site:x",
+                "--filter",
+                "attention",
+            ]),
+        ] {
+            assert!(NotificationOutboxArgs::parse(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn admission_counts_require_explicit_live_mode_and_exactly_one_flag() {
+        let mut flags = args(&["--root", "/deploy", "--site-id", "site:x", "--admissions"]);
+        assert!(NotificationOutboxArgs::parse(&flags).is_err());
+        flags.push("--live".to_owned());
+        assert!(NotificationOutboxArgs::parse(&flags).is_ok_and(|q| q.admissions));
+        flags.push("--admissions".to_owned());
+        assert!(NotificationOutboxArgs::parse(&flags).is_err());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use super::{
     PendingControlCommand, Scope, invalid,
 };
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Record {
     Accepted(ControlHistoryEntry),
     Progress {

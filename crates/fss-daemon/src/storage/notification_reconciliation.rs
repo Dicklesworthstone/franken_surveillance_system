@@ -44,6 +44,13 @@ const HISTORY_BUDGET: ReceiptProofBudget = ReceiptProofBudget {
     max_bytes: 256 * 1024 * 1024,
 };
 
+/// Complete canonical cut of delivery, acknowledgement, and cancellation reconciliation state.
+pub(crate) type NotificationReconciliationCut = (
+    Option<NativeNotificationReconciliationPublication>,
+    Option<NativeNotificationReconciliationPublication>,
+    Option<crate::notification_delivery::NativeNotificationCancellationPlan>,
+);
+
 /// Exact native publication authority observed by a read-only reconciliation preview.
 /// Private fields prevent callers from inventing a head, deployment owner, or principal.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -226,14 +233,7 @@ impl StorageEngine {
         operation: &OperationId,
         cx: &AuthorityCx,
         tree: &RegionTree,
-    ) -> Result<
-        (
-            Option<NativeNotificationReconciliationPublication>,
-            Option<NativeNotificationReconciliationPublication>,
-            Option<crate::notification_delivery::NativeNotificationCancellationPlan>,
-        ),
-        DaemonError,
-    > {
+    ) -> Result<NotificationReconciliationCut, DaemonError> {
         require(cx, tree, operation, RuntimeGrant::ObserveStatus)?;
         let _guard = self
             .retention_gate
@@ -365,12 +365,12 @@ impl StorageEngine {
                 "native reconciliation canonical head changed during verification",
             ));
         }
-        if let Some(pin) = expected_pin {
-            if self.combiner.current_store_pin()? != Some(pin) {
-                return Err(invalid(
-                    "native reconciliation publication owner lost custody",
-                ));
-            }
+        if let Some(pin) = expected_pin
+            && self.combiner.current_store_pin()? != Some(pin)
+        {
+            return Err(invalid(
+                "native reconciliation publication owner lost custody",
+            ));
         }
         Ok(())
     }

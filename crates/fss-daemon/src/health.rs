@@ -4,12 +4,19 @@
 
 use std::collections::VecDeque;
 
-use fss_core::{CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest, TimestampNs};
+use fss_core::{
+    CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest, Generation, SensorId,
+    TimestampNs,
+};
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_reference::ingest::sensor_health::{
     HealthError, HealthFinding, HealthFrame, HealthObservation, OpticalFinding,
     OpticalQualityMetrics, OpticalThresholds, POLICY_NAME, policy_bytes, policy_digest,
     screen_optical_quality_masked_with_checkpoint, sequential::SequentialHealthScreen,
+};
+use fss_runtime::bocpd_regime::{
+    AdvisoryClampBounds, AdvisoryParameters, BocpdConfig, BocpdPrior, BocpdRegimeMonitor,
+    ObservationCause, RegimeHypothesis, RegimeObservation,
 };
 
 use crate::{CameraFrame, DaemonError};
@@ -142,8 +149,10 @@ pub(crate) struct HealthTransition {
     pub(crate) policy: &'static str,
     pub(crate) held: bool,
     pub(crate) reason: &'static str,
-    /// First source receive time excluded by this hold, including its qualifying prefix.
-    pub(crate) blind_since: TimestampNs,
+    /// Host-clock capture envelope of this hold, including its qualifying prefix.
+    pub(crate) blind_window: CaptureInterval,
+    /// A release still excludes the preceding hold up to the new clear point.
+    pub(crate) releases_hold: bool,
 }
 
 pub(crate) struct CameraHealth {
@@ -153,9 +162,10 @@ pub(crate) struct CameraHealth {
     generation: Option<ContentDigest>,
     admitted_since: Option<(u64, u64)>,
     latest: Option<HealthObservation>,
-    // Only the longest finding horizon is needed to identify its first source arrival.
-    recent_arrivals: VecDeque<TimestampNs>,
-    blind_since: Option<TimestampNs>,
+    // An interior frame can have the widest uncertainty in the qualifying run.
+    recent_captures: VecDeque<CaptureInterval>,
+    blind_window: Option<CaptureInterval>,
+    conflict_open: bool,
     latest_evidence: Option<Vec<u8>>,
     optical_degraded_run: u8,
     luma: Vec<u8>,
@@ -181,8 +191,9 @@ impl CameraHealth {
             generation: None,
             admitted_since: None,
             latest: None,
-            recent_arrivals: VecDeque::new(),
-            blind_since: None,
+            recent_captures: VecDeque::new(),
+            blind_window: None,
+            conflict_open: false,
             latest_evidence: None,
             optical_degraded_run: 0,
             luma: Vec::new(),
@@ -195,6 +206,10 @@ impl CameraHealth {
 
     pub(crate) fn allows_coverage(&self) -> bool {
         self.status.state == SensorHealthState::Clear
+    }
+
+    pub(crate) fn open_hold(&self) -> Option<CaptureInterval> {
+        self.blind_window.filter(|_| self.conflict_open)
     }
 
     pub(crate) fn admits_frame(&self, frame: &CameraFrame) -> bool {
@@ -216,8 +231,9 @@ impl CameraHealth {
         self.generation = None;
         self.admitted_since = None;
         self.latest = None;
-        self.recent_arrivals.clear();
-        self.blind_since = None;
+        self.recent_captures.clear();
+        self.blind_window = None;
+        self.conflict_open = false;
         self.latest_evidence = None;
         self.optical_degraded_run = 0;
         self.status.state = SensorHealthState::Warming;
@@ -233,6 +249,11 @@ impl CameraHealth {
         self.latest_evidence.as_deref()
     }
 
+    /// Returns the most recently masked luma plane when privacy authority succeeded.
+    pub(crate) fn masked_luma(&self) -> Option<&[u8]> {
+        (!self.luma.is_empty() && self.status.refusal.is_none()).then_some(self.luma.as_slice())
+    }
+
     pub(crate) fn observe(
         &mut self,
         frame: &CameraFrame,
@@ -243,24 +264,28 @@ impl CameraHealth {
         let before = self.status.state;
         let generation = source_generation(frame, binding, self.status.policy);
         let old_refusal = self.status.refusal;
-        let received = TimestampNs(frame.host_receive_ns);
+        let capture = capture_interval(frame);
+        let prior_window = self.blind_window;
+        let prior_conflict = self.conflict_open;
         if self.generation != Some(generation) || !contiguous || frame.discontinuity_before {
             // A new comparison baseline cannot end an already observed blind interval.
-            let blind_since = self.blind_since;
             self.reset();
-            self.blind_since = blind_since.or(Some(received));
+            self.blind_window = prior_window.or(Some(capture));
             self.generation = Some(generation);
             self.screen = Some(SequentialHealthScreen::new(generation));
+        }
+        if let Some(window) = &mut self.blind_window {
+            *window = window.hull(capture);
         }
         let measurement = binding.and_then(|binding| {
             self.measure(frame, generation, contiguous, binding, &mut checkpoint)
         });
         match measurement {
             Ok((observation, optical)) => {
-                if self.recent_arrivals.len() == usize::from(SENSOR_HEALTH_CLEAR_FRAMES) {
-                    self.recent_arrivals.pop_front();
+                if self.recent_captures.len() == usize::from(SENSOR_HEALTH_CLEAR_FRAMES) {
+                    self.recent_captures.pop_front();
                 }
-                self.recent_arrivals.push_back(received);
+                self.recent_captures.push_back(capture);
                 self.status.observations = self.status.observations.saturating_add(1);
                 self.status.observation_digest = Some(observation.digest());
                 let optical_policy = self.status.policy == SensorHealthPolicy::ConservativeOpticalV1;
@@ -310,13 +335,14 @@ impl CameraHealth {
                     if enforce_optical_hold {
                         run = run.max(usize::from(OPTICAL_DEGRADATION_RUN_FRAMES));
                     }
-                    let first = self
-                        .recent_arrivals
-                        .get(self.recent_arrivals.len().saturating_sub(run))
-                        .copied()
-                        .unwrap_or(received);
-                    self.blind_since =
-                        Some(self.blind_since.map_or(first, |since| since.min(first)));
+                    self.blind_window = Some(
+                        self.recent_captures
+                            .iter()
+                            .rev()
+                            .take(run)
+                            .copied()
+                            .fold(self.blind_window.unwrap_or(capture), CaptureInterval::hull),
+                    );
                     self.status.findings = observation.findings.clone();
                     self.status.optical_findings = if enforce_optical_hold {
                         optical_all_findings
@@ -332,8 +358,7 @@ impl CameraHealth {
                     // must never be treated as optically clear.
                     self.status.state = SensorHealthState::Held;
                     self.status.consecutive_clear_frames = 0;
-                    self.blind_since =
-                        Some(self.blind_since.map_or(received, |since| since.min(received)));
+                    self.blind_window.get_or_insert(capture);
                     self.status.findings.clear();
                     self.status.optical_findings = vec![OpticalFinding::InsufficientResolution];
                     self.status.refusal = None;
@@ -372,15 +397,21 @@ impl CameraHealth {
                 self.status.refusal = Some(reason);
                 self.admitted_since = None;
                 self.latest = None;
-                self.blind_since.get_or_insert(received);
-                self.recent_arrivals.clear();
+                self.blind_window.get_or_insert(capture);
+                self.recent_captures.clear();
                 // Never compare later measurements across refused decoded input.
                 self.screen = Some(SequentialHealthScreen::new(generation));
             }
         }
-        let blind_since = self.blind_since.unwrap_or(received);
+        let blind_window = self.blind_window.unwrap_or(capture);
+        let releases_hold = self.allows_coverage() && prior_conflict;
         if self.allows_coverage() {
-            self.blind_since = None;
+            self.blind_window = None;
+            self.conflict_open = false;
+        } else {
+            self.conflict_open = prior_conflict
+                || before == SensorHealthState::Clear
+                || self.status.state == SensorHealthState::Held;
         }
         let evidence = self.encode_evidence(frame, generation, binding);
         self.latest_evidence = Some(evidence.clone());
@@ -390,7 +421,8 @@ impl CameraHealth {
                 policy: self.status.policy.as_str(),
                 held: !self.allows_coverage(),
                 reason: self.reason(),
-                blind_since,
+                blind_window,
+                releases_hold,
             }
         })
     }
@@ -558,7 +590,7 @@ impl CameraHealth {
     }
 }
 
-fn capture_interval(frame: &CameraFrame) -> CaptureInterval {
+pub(crate) fn capture_interval(frame: &CameraFrame) -> CaptureInterval {
     CaptureInterval {
         earliest: TimestampNs(
             frame
@@ -852,5 +884,312 @@ mod optical_wiring_tests {
         );
         assert!(tr.is_some_and(|t| t.held && t.reason == "insufficient_resolution"));
         Ok(())
+    }
+}
+
+/// Which privacy-minimized per-camera telemetry stream triggered a live BOCPD regime shift.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SensorRegimeKind {
+    /// Inter-frame arrival cadence / clock-drift shift (e.g., sudden 10x cadence drop).
+    Cadence,
+    /// Privacy-minimized optical luminance shift (e.g., sudden blackout / fogging / IR-cut drop).
+    Luminance,
+}
+
+impl SensorRegimeKind {
+    /// Stable canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cadence => "cadence",
+            Self::Luminance => "luminance",
+        }
+    }
+}
+
+/// Confirmed advisory regime-shift event emitted by [`SensorRegimeMonitor`] (`RC-07`).
+///
+/// Always preserves `hypothesis.is_event_evidence == false` (advisory cognition only).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegimeShiftEvent {
+    /// Which sensor stream shifted.
+    pub kind: SensorRegimeKind,
+    /// Verified canonical [`RegimeHypothesis`] emitted by `fss_runtime::bocpd_regime`.
+    pub hypothesis: RegimeHypothesis,
+}
+
+/// Per-camera live BOCPD (`fss_runtime::bocpd_regime`) monitor tracking frame inter-arrival
+/// cadence and privacy-minimized mean luma for rapid (`< 5 s`) regime-shift detection (`RC-07`).
+#[derive(Clone, Debug)]
+pub struct SensorRegimeMonitor {
+    cadence: BocpdRegimeMonitor,
+    luminance: BocpdRegimeMonitor,
+    cadence_nominal_samples: u64,
+    luminance_nominal_samples: u64,
+    cadence_active_shift: bool,
+    luminance_active_shift: bool,
+    last_cadence_ts_ns: Option<i128>,
+    last_luma_ts_ns: Option<i128>,
+    last_cadence_hypothesis: Option<RegimeHypothesis>,
+    last_luminance_hypothesis: Option<RegimeHypothesis>,
+    shifts_detected: u64,
+}
+
+impl SensorRegimeMonitor {
+    /// Initializes bounded cadence and optical-luminance BOCPD monitors for `sensor_id`.
+    pub fn new(sensor_id: &SensorId) -> Result<Self, DaemonError> {
+        let clamp_bounds = AdvisoryClampBounds::default();
+        let baseline_params = AdvisoryParameters {
+            inspection_depth: 2,
+            batch_size: 4,
+            candidate_count: 8,
+            path_allocation_bps: 5_000,
+            weakens_invariants: false,
+        };
+        let make_id = |suffix: &str| {
+            let mut label = format!("bocpd:{}:{suffix}", sensor_id.as_str());
+            if label.len() > 120 {
+                label.truncate(120);
+            }
+            label
+        };
+        let cadence_cfg = BocpdConfig {
+            monitor_id: make_id("cadence"),
+            initial_generation: Generation(1),
+            prior: BocpdPrior {
+                mu0: 100.0,
+                kappa0: 0.1,
+                alpha0: 2.0,
+                beta0: 100.0,
+            },
+            hazard_ppm: 100_000,
+            max_run_length: 64,
+            short_run_window: 6,
+            trigger_threshold_bps: 4_000,
+            hysteresis_min_steps: 2,
+            cooldown_ns: 1_000_000_000,
+            hypothesis_ttl_ns: 10_000_000_000,
+            min_coverage_bps: 5_000,
+            clamp_bounds,
+            baseline_params,
+        };
+        let luminance_cfg = BocpdConfig {
+            monitor_id: make_id("luminance"),
+            initial_generation: Generation(1),
+            prior: BocpdPrior {
+                mu0: 128.0,
+                kappa0: 0.1,
+                alpha0: 2.0,
+                beta0: 100.0,
+            },
+            hazard_ppm: 100_000,
+            max_run_length: 64,
+            short_run_window: 6,
+            trigger_threshold_bps: 4_000,
+            hysteresis_min_steps: 2,
+            cooldown_ns: 1_000_000_000,
+            hypothesis_ttl_ns: 10_000_000_000,
+            min_coverage_bps: 5_000,
+            clamp_bounds,
+            baseline_params,
+        };
+        let cadence = BocpdRegimeMonitor::new(cadence_cfg).map_err(|err| {
+            DaemonError::InvalidConfig {
+                detail: format!("failed initializing cadence BOCPD monitor: {err}"),
+            }
+        })?;
+        let luminance = BocpdRegimeMonitor::new(luminance_cfg).map_err(|err| {
+            DaemonError::InvalidConfig {
+                detail: format!("failed initializing luminance BOCPD monitor: {err}"),
+            }
+        })?;
+        Ok(Self {
+            cadence,
+            luminance,
+            cadence_nominal_samples: 0,
+            luminance_nominal_samples: 0,
+            cadence_active_shift: false,
+            luminance_active_shift: false,
+            last_cadence_ts_ns: None,
+            last_luma_ts_ns: None,
+            last_cadence_hypothesis: None,
+            last_luminance_hypothesis: None,
+            shifts_detected: 0,
+        })
+    }
+
+    /// Cleanly resets both BOCPD monitors on a sensor reconnect boundary (`ObservationCause::SensorReconnect`)
+    /// so reconnects never emit false regime-shift alarms.
+    pub fn observe_reconnect(&mut self, ts_ns: i128, source_digest: ContentDigest) {
+        let cad_ts = self
+            .last_cadence_ts_ns
+            .map_or(ts_ns, |prev| ts_ns.max(prev));
+        let lum_ts = self.last_luma_ts_ns.map_or(ts_ns, |prev| ts_ns.max(prev));
+        self.last_cadence_ts_ns = Some(cad_ts);
+        self.last_luma_ts_ns = Some(lum_ts);
+        let cad_obs = RegimeObservation {
+            timestamp_ns: TimestampNs(cad_ts),
+            value: 0.0,
+            coverage_bps: 10_000,
+            source_digest,
+            privacy_minimized: true,
+            cause: ObservationCause::SensorReconnect,
+        };
+        let lum_obs = RegimeObservation {
+            timestamp_ns: TimestampNs(lum_ts),
+            value: 0.0,
+            coverage_bps: 10_000,
+            source_digest,
+            privacy_minimized: true,
+            cause: ObservationCause::SensorReconnect,
+        };
+        if let Ok(hyp) = self.cadence.observe(&cad_obs, || false) {
+            self.last_cadence_hypothesis = Some(hyp);
+        }
+        if let Ok(hyp) = self.luminance.observe(&lum_obs, || false) {
+            self.last_luminance_hypothesis = Some(hyp);
+        }
+        self.cadence_nominal_samples = 0;
+        self.luminance_nominal_samples = 0;
+        self.cadence_active_shift = false;
+        self.luminance_active_shift = false;
+    }
+
+    /// Feeds one privacy-minimized frame cadence and already-masked mean-luma sample into the
+    /// live BOCPD monitors. Returns confirmed post-warmup regime-shift events (at most 2).
+    ///
+    /// Raw unmasked pixels are NEVER inspected (`INV-017`): when `masked_luma` is `None`
+    /// (privacy authority absent or refused), luminance monitoring is skipped fail-closed.
+    pub fn observe_frame(
+        &mut self,
+        frame: &CameraFrame,
+        masked_luma: Option<&[u8]>,
+        prev_received_ns: Option<i128>,
+        contiguous: bool,
+    ) -> Vec<RegimeShiftEvent> {
+        const WARMUP_MIN_SAMPLES: u64 = 8;
+        let mut events = Vec::new();
+        let cause = if contiguous {
+            ObservationCause::Nominal
+        } else {
+            ObservationCause::ClockGap
+        };
+        if cause != ObservationCause::Nominal {
+            self.cadence.reset_to_prior();
+            self.luminance.reset_to_prior();
+            self.cadence_nominal_samples = 0;
+            self.luminance_nominal_samples = 0;
+            self.cadence_active_shift = false;
+            self.luminance_active_shift = false;
+        }
+
+        // 1. Inter-frame cadence observation (milliseconds).
+        if let Some(prev_ns) = prev_received_ns {
+            let dt_ns = frame.host_receive_ns.saturating_sub(prev_ns).max(0);
+            let dt_ms = (dt_ns as f64) / 1_000_000.0;
+            let cad_ts = self
+                .last_cadence_ts_ns
+                .map_or(frame.host_receive_ns, |p| frame.host_receive_ns.max(p));
+            self.last_cadence_ts_ns = Some(cad_ts);
+            let obs = RegimeObservation {
+                timestamp_ns: TimestampNs(cad_ts),
+                value: dt_ms,
+                coverage_bps: 10_000,
+                source_digest: frame.source_digest,
+                privacy_minimized: true,
+                cause,
+            };
+            if let Ok(hyp) = self.cadence.observe(&obs, || false) {
+                if cause == ObservationCause::Nominal {
+                    self.cadence_nominal_samples = self.cadence_nominal_samples.saturating_add(1);
+                }
+                let warmed_up = self.cadence_nominal_samples >= WARMUP_MIN_SAMPLES;
+                let shifted =
+                    warmed_up && hyp.consecutive_triggers >= 2 && !hyp.reset_by_operational_cause;
+                if shifted && !self.cadence_active_shift {
+                    self.shifts_detected = self.shifts_detected.saturating_add(1);
+                    events.push(RegimeShiftEvent {
+                        kind: SensorRegimeKind::Cadence,
+                        hypothesis: hyp.clone(),
+                    });
+                }
+                self.cadence_active_shift = shifted;
+                self.last_cadence_hypothesis = Some(hyp);
+            }
+        }
+
+        // 2. Privacy-minimized scalar mean luminance observation from ALREADY-MASKED luma only.
+        if let Some(luma) = masked_luma {
+            let mean_luma = sample_privacy_minimized_luma(luma);
+            let lum_ts = self
+                .last_luma_ts_ns
+                .map_or(frame.host_receive_ns, |p| frame.host_receive_ns.max(p));
+            self.last_luma_ts_ns = Some(lum_ts);
+            let luma_obs = RegimeObservation {
+                timestamp_ns: TimestampNs(lum_ts),
+                value: mean_luma,
+                coverage_bps: 10_000,
+                source_digest: frame.source_digest,
+                privacy_minimized: true,
+                cause,
+            };
+            if let Ok(hyp) = self.luminance.observe(&luma_obs, || false) {
+                if cause == ObservationCause::Nominal {
+                    self.luminance_nominal_samples =
+                        self.luminance_nominal_samples.saturating_add(1);
+                }
+                let warmed_up = self.luminance_nominal_samples >= WARMUP_MIN_SAMPLES;
+                let shifted =
+                    warmed_up && hyp.consecutive_triggers >= 2 && !hyp.reset_by_operational_cause;
+                if shifted && !self.luminance_active_shift {
+                    self.shifts_detected = self.shifts_detected.saturating_add(1);
+                    events.push(RegimeShiftEvent {
+                        kind: SensorRegimeKind::Luminance,
+                        hypothesis: hyp.clone(),
+                    });
+                }
+                self.luminance_active_shift = shifted;
+                self.last_luminance_hypothesis = Some(hyp);
+            }
+        }
+        events
+    }
+
+    /// Cumulative confirmed regime shifts detected on this camera.
+    #[must_use]
+    pub const fn shifts_detected(&self) -> u64 {
+        self.shifts_detected
+    }
+
+    /// Latest cadence BOCPD hypothesis.
+    #[must_use]
+    pub const fn last_cadence_hypothesis(&self) -> Option<&RegimeHypothesis> {
+        self.last_cadence_hypothesis.as_ref()
+    }
+
+    /// Latest luminance BOCPD hypothesis.
+    #[must_use]
+    pub const fn last_luminance_hypothesis(&self) -> Option<&RegimeHypothesis> {
+        self.last_luminance_hypothesis.as_ref()
+    }
+}
+
+fn sample_privacy_minimized_luma(bytes: &[u8]) -> f64 {
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let stride = (bytes.len() / 256).max(1);
+    let mut sum = 0_u64;
+    let mut count = 0_u64;
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        sum = sum.saturating_add(u64::from(bytes[idx]));
+        count = count.saturating_add(1);
+        idx = idx.saturating_add(stride);
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum as f64) / (count as f64)
     }
 }

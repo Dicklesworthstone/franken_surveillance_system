@@ -11,6 +11,7 @@
 //! 5. Graceful IPC `Stop` (`request -> drain -> finalize`) with `active_tasks == 0`,
 //!    `leaked_obligations == 0`, full Merkle ledger verification, and socket cleanup.
 //! 6. Plaintext credential refusal in `site.json` (`ERR-DAEMON-SECRET-IN-MANIFEST-001`).
+//! 7. Cold CLI inspection of a distinct incident under standing-rule and queue pressure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -53,8 +54,14 @@ impl TempDirGuard {
         // Keep path well below macOS SUN_LEN (104 bytes) for `<root>/run/daemon.sock`.
         let dir =
             PathBuf::from("/tmp").join(format!("fssd-{short_label}-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
+        // Only take cleanup ownership of a directory this test actually created.
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
         Ok(Self(dir))
     }
 
@@ -192,8 +199,15 @@ fn assert_distinct_camera_sources(event: &fss_core::EventHypothesis, sensors: [&
         "support must bind the expected source cameras"
     );
     let capsules: BTreeSet<_> = support.iter().map(|edge| edge.capsule_digest).collect();
-    assert!(!capsules.contains(&None), "support must retain source identity");
-    assert_eq!(capsules.len(), 2, "camera labels must not alias one source capsule");
+    assert!(
+        !capsules.contains(&None),
+        "support must retain source identity"
+    );
+    assert_eq!(
+        capsules.len(),
+        2,
+        "camera labels must not alias one source capsule"
+    );
 }
 
 #[test]
@@ -454,7 +468,9 @@ fn multi_camera_supervision_corroboration_shared_domain_and_sub_500ms_ipc() -> T
         assert_distinct_camera_sources(event, ["sensor:wyze-39", "sensor:wyze-51"]);
         assert!(shared_domains.contains("wifi:home-2g"));
         assert!(
-            shared_domains.iter().all(|domain| !domain.starts_with("source:")),
+            shared_domains
+                .iter()
+                .all(|domain| !domain.starts_with("source:")),
             "the shared pair must be held by its WiFi dependency, not duplicated source bytes"
         );
         assert_eq!(event.state, EventState::Indeterminate);
@@ -937,6 +953,425 @@ fn disk_critical_pinned_quota_pauses_ingest_without_evicting_holds() -> TestResu
             0,
             "a storage shutdown refusal must still disconnect every source"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_history_cli_preserves_an_intermediate_withdrawal_and_rejects_stale_pages() -> TestResult
+{
+    use fss_core::{EventId, json_input::parse};
+    use fss_daemon::notification_outbox::{DurableNotificationOutbox, NotificationCandidate};
+    use fss_object::HostSpoolIo;
+
+    let dir = TempDirGuard::new("history")?;
+    let site = "--live";
+    let open = || DurableNotificationOutbox::open(dir.path(), site, Arc::new(HostSpoolIo));
+    let mut owner = open()?;
+    let id = EventId::parse("-h")?;
+    let candidate = |revision: u64, state| NotificationCandidate {
+        event_id: id.clone(),
+        event_revision: revision,
+        event_digest: ContentDigest::sha256(&revision.to_be_bytes()),
+        decision_fingerprint: ContentDigest::sha256(b"original decision"),
+        state,
+        prepare_alert: state == EventState::Corroborated,
+        commit_sequence: revision,
+        history_root: ContentDigest::sha256(b"history"),
+        state_root: ContentDigest::sha256(b"state"),
+    };
+    owner.observe(candidate(1, EventState::Corroborated))?;
+    let middle = candidate(3, EventState::Indeterminate);
+    owner.observe(middle.clone())?;
+    owner.observe(candidate(4, EventState::Resolved))?;
+    let summary = owner.inspect(1)?;
+    assert!(!summary.to_json().contains(&middle.event_digest.to_text()));
+    let history = |extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fss-daemon"))
+            .args(["notification-outbox", "--root"])
+            .arg(dir.path())
+            .arg(format!("--site-id={site}"))
+            .arg(format!("--history-event-id={}", id.as_str()))
+            .args(["--max-entries", "1", "--json"])
+            .args(extra)
+            .output()
+    };
+    assert!(!history(&[])?.status.success());
+    drop(owner);
+    let overview = std::process::Command::new(env!("CARGO_BIN_EXE_fss-daemon"))
+        .args(["notification-outbox", "--root"])
+        .arg(dir.path())
+        .arg(format!("--site-id={site}"))
+        .output()?;
+    assert!(overview.status.success(), "{overview:?}");
+    let overview = std::str::from_utf8(&overview.stdout)?;
+    assert!(overview.contains(&format!("head=4 head_root={}", summary.head.root.to_text())));
+    assert!(overview.contains("first_revision=1 observed_revisions=3 unobserved_revisions=1"));
+    assert!(!overview.contains(&middle.event_digest.to_text()));
+    let first = history(&[])?;
+    assert!(first.status.success(), "{first:?}");
+    let page = parse(std::str::from_utf8(&first.stdout)?)?;
+    let page = page.object().ok_or("missing history")?;
+    assert_eq!(page["next_cursor"].integer(), Some(2));
+    assert_eq!(page["total_observations"].integer(), Some(3));
+    assert_eq!(page["dispatch_authority"].boolean(), Some(false));
+    let root = summary.head.root.to_text();
+    let next = [
+        "--after-record",
+        "2",
+        "--head-sequence",
+        "4",
+        "--head-root",
+        &root,
+    ];
+    let second = history(&next)?;
+    assert!(second.status.success(), "{second:?}");
+    let second = parse(std::str::from_utf8(&second.stdout)?)?;
+    let page = second.object().ok_or("missing second page")?;
+    assert_eq!(page["next_cursor"].integer(), Some(3));
+    let [entry] = page["observations"].array().ok_or("missing observations")? else {
+        return Err("expected only one revision".into());
+    };
+    let entry = entry.object().ok_or("missing observation")?;
+    assert_eq!(entry["unobserved_revisions_before"].integer(), Some(1));
+    assert_eq!(
+        entry["event"].object().ok_or("missing event")?["event_digest"].text(),
+        Some(middle.event_digest.to_text().as_str())
+    );
+    assert_eq!(
+        entry["standing_admission"]
+            .object()
+            .ok_or("missing status")?["status"]
+            .text(),
+        Some("unknown")
+    );
+    let mut owner = open()?;
+    assert_eq!(owner.inspect(1)?.head, summary.head);
+    let mut other = candidate(5, EventState::Corroborated);
+    other.event_id = EventId::parse("event:other")?;
+    owner.observe(other)?;
+    drop(owner);
+    let stale = history(&next)?;
+    assert!(!stale.status.success());
+    assert!(std::str::from_utf8(&stale.stdout)?.contains("ERR-PRECONDITION-STALE-001"));
+    assert!(!std::str::from_utf8(&stale.stdout)?.contains("observations"));
+    Ok(())
+}
+
+#[test]
+fn cold_outbox_cli_recovers_a_distinct_incident_under_rate_and_queue_pressure() -> TestResult {
+    use fss_core::json_input::parse;
+    use fss_daemon::StandingAlertRule;
+
+    // Eight independent incidents fill 256 slots at 32 rules each. A single
+    // one-token rule instead hits its rate limit with room still in the queue.
+    for (reason, rules, burst, incidents, pending) in
+        [("rate_limited", 1, 1, 2, 1), ("queue_full", 32, 60, 9, 256)]
+    {
+        let dir = TempDirGuard::new("pressure")?;
+        let mut manifest = SiteManifest::parse_json(&three_camera_manifest_json(
+            dir.path(),
+            64 * 1024 * 1024,
+            64,
+        ))?;
+        for i in 0..rules {
+            let raw = parse(&format!(
+                r#"{{
+                    "rule_id":"rule:pressure:{i}", "target_id":"test-target",
+                    "webhook_url":"https://unused.invalid/review",
+                    "secret_id":"secret:webhook:pressure", "cooldown_ns":1000000000,
+                    "burst_capacity":{burst}, "refill_period_ns":60000000000,
+                    "approval_digest":"{}"
+                }}"#,
+                ContentDigest::sha256(b"initial unapproved configuration").to_text(),
+            ))?;
+            let mut rule = StandingAlertRule::from_json_value(&raw, i)?;
+            rule.approval_digest = rule.commitment_digest();
+            manifest.alert_rules.push(rule);
+        }
+        let generation = manifest.digest().to_text();
+        let (drivers, controls) = wire_synthetic_drivers(&manifest);
+        let mut cfg = DaemonStartConfig::new(manifest.clone());
+        cfg.custom_drivers = drivers;
+        cfg.perception_config.default_calibration = Some(make_calibrated_person_table()?);
+        let start = 1_700_000_000_000_000_000_i128;
+        cfg.started_at_ns = start;
+        cfg.enable_ipc = false;
+        let mut supervisor = DaemonSupervisor::start(cfg)?;
+        let mut committed = BTreeSet::new();
+        let mut latest = None;
+        for i in 0..incidents {
+            let now = start + i128::from(i) * 12_000_000_000;
+            supervisor.step_tick(now + 100_000_000)?;
+            supervisor.step_tick(now + 200_000_000)?;
+            // Use the independent Wi-Fi and wired witnesses from the
+            // corroboration contract, with distinct frame bytes and scores.
+            for (sensor, track, x, score) in [
+                ("sensor:wyze-51", 1, 10, 930_000),
+                ("sensor:unifi-g4-177", 2, 11, 940_000),
+            ] {
+                controls[sensor].inject_motion(
+                    ImageRect::new(x, 10, 12, 12)?,
+                    "person",
+                    score,
+                    None,
+                    (i + 1) * 100 + track,
+                );
+            }
+            let tick = supervisor.step_tick(now + 300_000_000)?;
+            let event = tick
+                .decisions
+                .iter()
+                .filter_map(|d| d.outcome.event())
+                .find(|event| event.state == EventState::Corroborated)
+                .ok_or_else(|| {
+                    format!(
+                        "{reason} incident {i} did not corroborate, {} decisions",
+                        tick.decisions.len()
+                    )
+                })?;
+            assert!(committed.insert(event.event_id.clone()));
+            latest = Some(event.revision_digest().to_text());
+        }
+        assert_eq!(supervisor.standing_alerts().pending_count(), pending);
+        let head = supervisor.notification_outbox(1)?.head;
+        assert_eq!(head.sequence, incidents + 1);
+        let shutdown = supervisor.shutdown_graceful()?;
+        assert_eq!((shutdown.active_tasks, shutdown.leaked_obligations), (0, 0));
+        let inspect = || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_fss-daemon"))
+                .args(["notification-outbox", "--root"])
+                .arg(dir.path())
+                .args([
+                    "--site-id",
+                    "site-home-east",
+                    "--max-entries",
+                    "1",
+                    "--json",
+                ])
+                .output()
+        };
+        let output = inspect()?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert_eq!(inspect()?, output);
+        let text = String::from_utf8(output.stdout)?;
+        for private in [
+            "secret:webhook:pressure",
+            "rule:pressure",
+            "unused.invalid",
+            "test-target",
+        ] {
+            assert!(!text.contains(private));
+        }
+        let response = parse(&text)?;
+        let report = response.object().ok_or("missing outbox report")?;
+        assert_eq!(report["dispatch_authority"].boolean(), Some(false));
+        assert_eq!(
+            report["head_root"].text(),
+            Some(head.root.to_text().as_str())
+        );
+        assert_eq!(
+            report["omitted_entries"].integer(),
+            Some(i128::from(incidents - 1))
+        );
+        let [entry] = report["entries"].array().ok_or("missing outbox entries")? else {
+            return Err("expected just the last incident".into());
+        };
+        let row = entry.object().ok_or("missing entry")?;
+        assert_eq!(row["recovered"].boolean(), Some(true));
+        assert_eq!(
+            row["latest"].object().ok_or("missing observation")?["event_digest"].text(),
+            latest.as_deref()
+        );
+        let admission = row["standing_admission"]
+            .object()
+            .ok_or("missing admission")?;
+        assert_eq!(
+            admission["manifest_digest"].text(),
+            Some(generation.as_str())
+        );
+        assert_eq!(admission["status"].text(), Some("attention_required"));
+        assert_eq!(admission["pending_before"].integer(), Some(pending as i128));
+        assert_eq!(admission["delivery"].text(), Some("unknown"));
+        assert_eq!(admission["severity"].text(), Some("unknown"));
+        let outcomes = admission["rules"].array().ok_or("missing decisions")?;
+        assert_eq!(outcomes.len(), rules);
+        for decision in outcomes {
+            assert_eq!(
+                decision.object().ok_or("missing outcome")?["outcome"].text(),
+                Some(reason)
+            );
+        }
+
+        // A stopped reader can discover the hold without the ID, even if
+        // the first page of the full history contains only admissions.
+        let history = |mode: &str| -> Result<_, Box<dyn std::error::Error>> {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_fss-daemon"))
+                .args(["notification-outbox", "--root"])
+                .arg(dir.path())
+                .args(["--site-id", "site-home-east", "--history", mode])
+                .args(["--max-entries", "1", "--json"])
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            let body = String::from_utf8(output.stdout)?;
+            for private in [
+                "manifest_digest",
+                "commitment",
+                "rule:pressure",
+                "unused.invalid",
+            ] {
+                assert!(!body.contains(private));
+            }
+            Ok(parse(&body)?)
+        };
+        let full = history("all")?;
+        let full = full.object().ok_or("missing site history")?;
+        assert_eq!(full["next_cursor"].integer(), Some(2));
+        let held = history("gaps-and-holds")?;
+        let held = held.object().ok_or("missing holds")?;
+        assert_eq!(held["matched_observations"].integer(), Some(1));
+        assert_eq!(
+            held["total_observations"].integer(),
+            Some(i128::from(incidents))
+        );
+        assert_eq!(held["head_root"], report["head_root"]);
+        assert_eq!(held["dispatch_authority"].boolean(), Some(false));
+        let [hit] = held["observations"].array().ok_or("missing holds")? else {
+            return Err("expected the single pressured incident".into());
+        };
+        let hit = hit.object().ok_or("missing incident")?;
+        assert_eq!(hit["candidate_id"], row["candidate_id"]);
+        let counts = hit["standing_admission"]
+            .object()
+            .ok_or("missing decision")?;
+        assert_eq!(counts["delivery"].text(), Some("unknown"));
+        assert_eq!(
+            counts["counts"].object().ok_or("missing counts")?[reason].integer(),
+            Some(rules as i128)
+        );
+
+        // A successor arrives after the announcement stream has gone away.
+        // Review while the restarted owner holds custody, with every rule revoked.
+        for rule in &mut manifest.alert_rules {
+            rule.revoked = true;
+        }
+        let (drivers, _) = wire_synthetic_drivers(&manifest);
+        let mut restart = DaemonStartConfig::new(manifest);
+        restart.custom_drivers = drivers;
+        restart.started_at_ns = start + 130_000_000_000;
+        let owner = DaemonSupervisor::start(restart)?;
+        let query = |args: &[&str]| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_fss-daemon"))
+                .args(["notification-outbox", "--live", "--root"])
+                .arg(dir.path())
+                .args(args)
+                .output()
+        };
+        let plain = query(&["--json"])?;
+        assert!(plain.status.success());
+        let plain_text = String::from_utf8(plain.stdout)?;
+        assert!(plain_text.contains("fss.daemon_notification_outbox_page.v1"));
+        assert!(!plain_text.contains("standing_admission"));
+        let live = query(&["--admissions", "--json"])?;
+        let live_text = String::from_utf8(live.stdout)?;
+        assert!(
+            live.status.success() && live.stderr.is_empty(),
+            "{live_text}"
+        );
+        let body = parse(&live_text)?;
+        let page = body.object().ok_or("missing live page")?;
+        assert_eq!(
+            page["schema"].text(),
+            Some("fss.daemon_notification_outbox_page.v2")
+        );
+        assert_eq!(page["head_root"].text(), report["head_root"].text());
+        assert_eq!(page["dispatch_authority"].boolean(), Some(false));
+        let rows = page["entries"].array().ok_or("missing live entries")?;
+        assert_eq!(rows.len(), incidents as usize);
+        let mut held = 0;
+        for item in rows {
+            let entry = item.object().ok_or("missing live entry")?;
+            let decision = entry["standing_admission"]
+                .object()
+                .ok_or("missing standing counts")?;
+            assert_eq!(entry["recovered"].boolean(), Some(true));
+            assert_eq!(decision["severity"].text(), Some("unknown"));
+            assert_eq!(decision["delivery"].text(), Some("unknown"));
+            let counts = decision["counts"].object().ok_or("missing outcomes")?;
+            assert_eq!(counts.len(), 1);
+            if entry["candidate_id"].text() == row["candidate_id"].text() {
+                held += 1;
+                assert_eq!(decision["status"].text(), Some("attention_required"));
+                assert_eq!(counts[reason].integer(), Some(rules as i128));
+            } else {
+                assert_eq!(decision["status"].text(), Some("queued"));
+                assert_eq!(counts["queued"].integer(), Some(rules as i128));
+            }
+        }
+        assert_eq!(held, 1);
+        let selected = query(&[
+            "--admissions",
+            "--filter",
+            "attention",
+            "--max-entries",
+            "1",
+            "--json",
+        ])?;
+        let selection = String::from_utf8(selected.stdout)?;
+        assert!(
+            selected.status.success() && selected.stderr.is_empty(),
+            "{selection}"
+        );
+        let result = parse(&selection)?;
+        let filtered = result.object().ok_or("missing filtered page")?;
+        assert_eq!(filtered["head_root"], page["head_root"]);
+        assert_eq!(filtered["matched_entries"].integer(), Some(1));
+        assert_eq!(filtered["total_entries"], page["total_entries"]);
+        assert_eq!(filtered["dispatch_authority"].boolean(), Some(false));
+        let [incident] = filtered["entries"]
+            .array()
+            .ok_or("missing filtered entries")?
+        else {
+            return Err("expected exactly one latest pressured incident".into());
+        };
+        assert!(rows.contains(incident));
+        assert_eq!(
+            incident.object().ok_or("missing incident")?["candidate_id"],
+            row["candidate_id"]
+        );
+        let unknown = query(&["--admissions", "--filter", "unknown", "--json"])?;
+        assert!(unknown.status.success());
+        assert_eq!(
+            parse(&String::from_utf8(unknown.stdout)?)?
+                .object()
+                .ok_or("missing page")?["matched_entries"]
+                .integer(),
+            Some(0)
+        );
+        let human = query(&["--admissions"])?;
+        assert!(human.status.success());
+        let human_text = String::from_utf8(human.stdout)?;
+        assert!(human_text.contains(&format!("{reason}={rules}")));
+        for private in [
+            "rule:pressure",
+            "secret:",
+            "test-target",
+            "unused.invalid",
+            "manifest_digest",
+            "commitment",
+            &generation,
+        ] {
+            assert!(
+                !live_text.contains(private)
+                    && !human_text.contains(private)
+                    && !selection.contains(private)
+            );
+        }
+        assert_eq!(owner.standing_alerts().pending_count(), 0);
+        assert_eq!(owner.notification_outbox(1)?.head, head);
+        let shutdown = owner.shutdown_graceful()?;
+        assert_eq!((shutdown.active_tasks, shutdown.leaked_obligations), (0, 0));
+        assert_eq!(inspect()?.stdout, text.as_bytes());
     }
     Ok(())
 }

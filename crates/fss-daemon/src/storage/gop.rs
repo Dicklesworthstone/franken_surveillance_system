@@ -259,7 +259,7 @@ impl StorageEngine {
         let chunk_seq = self.alloc_chunk_seq();
         let root_id = format!(
             "gop:{}:{}:{chunk_seq}",
-            native_sensor_component(&sensor_id),
+            native_sensor_component(sensor_id),
             first.stream_generation
         );
         let object_id = ObjectId::parse(format!("obj:footage:{root_id}"))?;

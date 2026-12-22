@@ -2,16 +2,23 @@
 //! Bounded reads of the canonical privacy authority consumed by native footage viewing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fss_core::{
-    CanonicalEncoder, ContentDigest, MAX_SENSOR_REGIONS, RegionTree, SensorId, TimestampNs,
+    CanonicalEncoder, CaptureInterval, ContentDigest, EvidenceDelta, MAX_SENSOR_REGIONS, Plane,
+    RegionTree, SensorId, TimestampNs,
 };
 use fss_pack::{
     PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PACK_RECORD_OVERHEAD_LEN, PackObjectInput,
     PackReadBudget,
 };
+use fss_projection_store::{
+    CommitProposal, FAMILY_PRIVACY_MASK_POLICY, OwnedPackObject, PrivacyMaskPayload,
+    ProjectionRecordPayload,
+};
 use fss_reference::ingest::privacy_mask::{
     MAX_MASK_POLICY_BYTES, MaskBinding, PrivacyMaskError, PrivacyMaskPolicy, RetainedMaskPolicy,
+    mask_object_id,
 };
 use fss_runtime::authority::AuthorityCx;
 
@@ -32,6 +39,85 @@ enum PerceptionRefusalKind {
 }
 
 impl StorageEngine {
+    /// Persists a canonical `PrivacyMaskPolicy` in the pack store and publishes its
+    /// `FAMILY_PRIVACY_MASK_POLICY` authority delta through the canonical combiner, returning
+    /// the newly committed mask generation.
+    pub(crate) fn declare_privacy_mask(
+        &self,
+        policy: &PrivacyMaskPolicy,
+        now: TimestampNs,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<u64, DaemonError> {
+        let policy_bytes = policy.to_bytes();
+        if policy_bytes.len() > MAX_MASK_POLICY_BYTES {
+            return Err(PrivacyMaskError::InvalidRecord.into());
+        }
+        let policy_digest = policy.digest();
+        let sensor = policy.sensor_id();
+        let object_id = mask_object_id(sensor)?;
+        let gate = Arc::clone(&self.retention_gate);
+        let _guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        let (prior_generation, generation) = self.next_object_generation(&object_id)?;
+        let payload_bytes = ProjectionRecordPayload::PrivacyMask(PrivacyMaskPayload {
+            sensor_id: sensor.clone(),
+            policy_digest,
+        })
+        .encode_bytes()?;
+        let payload_digest = ContentDigest::sha256(&payload_bytes);
+        let request = format!(
+            "privacy-mask:{}:{}:{generation}:{}:{}",
+            FAMILY_PRIVACY_MASK_POLICY,
+            sensor.as_str(),
+            policy_digest.to_text(),
+            payload_digest.to_text(),
+        );
+        let validity = CaptureInterval::point(now);
+        self.combiner.submit_with_authority(
+            cx,
+            tree,
+            CommitProposal {
+                request_digest: ContentDigest::sha256(request.as_bytes()),
+                sensor_scope: sensor.as_str().to_owned(),
+                objects: vec![
+                    OwnedPackObject::with_digest(
+                        PACK_KIND_METADATA,
+                        0,
+                        policy_bytes,
+                        policy_digest,
+                    ),
+                    OwnedPackObject::with_digest(
+                        PACK_KIND_METADATA,
+                        0,
+                        payload_bytes,
+                        payload_digest,
+                    ),
+                ],
+                deltas: vec![EvidenceDelta {
+                    delta_id: format!(
+                        "privacy-mask:{}:{}:{generation}",
+                        FAMILY_PRIVACY_MASK_POLICY,
+                        sensor.as_str()
+                    ),
+                    family: FAMILY_PRIVACY_MASK_POLICY.to_owned(),
+                    object_id: object_id.clone(),
+                    prior_generation,
+                    new_generation: generation,
+                    validity,
+                    plane: Plane::Authority,
+                    payload_digest,
+                    witness_digest: None,
+                    operation_id: None,
+                }],
+                batch_id_prefix: "privacy-mask".to_owned(),
+            },
+        )?;
+        self.record_object_generation(object_id, generation)?;
+        Ok(generation)
+    }
+
     /// Resolves all requested sensors from one immutable projection snapshot. Absence is an
     /// explicit NoPolicy binding; damaged, deleted, oversized or cross-sensor policy objects
     /// are refusals. No decoded source pixels are read or copied by this operation.

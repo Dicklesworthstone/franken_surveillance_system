@@ -127,7 +127,7 @@ pub enum NativeEventReviewError {
     /// Existing registered lifecycle, authority, stale-approval or custody refusal.
     Review(ReviewError),
     /// Native storage refusal; committed projection failures retain their original receipt.
-    Storage(DaemonError),
+    Storage(Box<DaemonError>),
     /// Missing, corrupt, busy or replaced effect custody; never an empty operation set.
     Effects(DurableEffectError),
 }
@@ -161,7 +161,7 @@ impl From<ReviewError> for NativeEventReviewError {
 }
 impl From<DaemonError> for NativeEventReviewError {
     fn from(value: DaemonError) -> Self {
-        Self::Storage(value)
+        Self::Storage(Box::new(value))
     }
 }
 impl From<DurableEffectError> for NativeEventReviewError {

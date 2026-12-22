@@ -374,11 +374,29 @@ impl ControlPlaneShared {
             priority,
             summary: summary.into(),
         };
+        self.publish_delta_with_status(commit_sequence, delta_digest, event, None);
+    }
+
+    /// The ordinary summary remains available to subscribers without outbox
+    /// access. Enqueue both projections atomically to preserve cursor semantics.
+    pub(crate) fn publish_delta_with_status(
+        &self,
+        commit_sequence: u64,
+        delta_digest: ContentDigest,
+        event: DeltaEventSummary,
+        status: Option<DeltaEventSummary>,
+    ) {
         let Ok(summary_canonical) = event.try_canonical_bytes() else {
             return;
         };
+        let status_summary = status.and_then(|detail| detail.try_canonical_bytes().ok());
         if let Ok(mut log) = self.delta_log.lock() {
-            log.push(commit_sequence, delta_digest, summary_canonical);
+            log.push(
+                commit_sequence,
+                delta_digest,
+                summary_canonical,
+                status_summary,
+            );
             // A subscriber opening against this head must also see its retained summary.
             self.head_commit_sequence
                 .fetch_max(commit_sequence, Ordering::AcqRel);
@@ -425,11 +443,6 @@ impl ControlPlaneShared {
         };
         self.shutdown_requested.store(true, Ordering::Release);
         self.delta_notify.notify_all();
-    }
-
-    /// Borrows the atomic shutdown flag for cooperative `CxTimerBoundary` tick waits.
-    pub(crate) fn shutdown_flag(&self) -> &AtomicBool {
-        &self.shutdown_requested
     }
 
     /// Transfers one bounded turn, retaining dispatch fences for durable owners.
@@ -694,13 +707,8 @@ impl ControlPlaneShared {
 
     fn alloc_operation_id(&self, op: BoundedControlOp) -> OperationId {
         let seq = self.next_op_seq.fetch_add(1, Ordering::Relaxed);
-        if let Ok(id) = OperationId::parse(format!("op:ctrl:{}:{seq}", op.as_str())) {
-            return id;
-        }
-        match OperationId::parse("op:ctrl:0") {
-            Ok(id) => id,
-            Err(_) => unreachable!("static fallback OperationId 'op:ctrl:0' is valid"),
-        }
+        OperationId::parse(format!("op:ctrl:{}:{seq}", op.as_str()))
+            .unwrap_or_else(|_| OperationId::fallback_control())
     }
 }
 
@@ -725,7 +733,17 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         after_event_id: Option<&fss_core::EventId>,
         expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
     ) -> IpcResponse {
-        self.notification_outbox_response(ctx, max_entries, after_event_id, expected_head)
+        self.notification_outbox_response(ctx, max_entries, after_event_id, expected_head, false)
+    }
+
+    fn query_notification_admissions(
+        &self,
+        ctx: &RequestContext,
+        max_entries: u32,
+        after_event_id: Option<&fss_core::EventId>,
+        expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
+    ) -> IpcResponse {
+        self.notification_outbox_response(ctx, max_entries, after_event_id, expected_head, true)
     }
 
     fn query_observer_status(
@@ -1063,6 +1081,10 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         }
 
         let deadline = Instant::now() + SUBSCRIBE_IDLE_WINDOW;
+        let can_observe_status = ctx
+            .granted_capabilities
+            .iter()
+            .any(|cap| cap == CAP_OBSERVE_STATUS);
         loop {
             if ctx.is_cancelled() {
                 return StreamEndReason::Cancelled;
@@ -1080,12 +1102,13 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
                 Err(_) => return StreamEndReason::DaemonShuttingDown,
             };
             for event in batch.events {
+                let summary = if can_observe_status {
+                    event.status_summary.unwrap_or(event.summary_canonical)
+                } else {
+                    event.summary_canonical
+                };
                 if sink
-                    .emit_delta(
-                        event.commit_sequence,
-                        event.delta_digest,
-                        event.summary_canonical,
-                    )
+                    .emit_delta(event.commit_sequence, event.delta_digest, summary)
                     .is_err()
                 {
                     return StreamEndReason::Cancelled;
@@ -1579,8 +1602,5 @@ fn make_refused(request_id: u64, error_id_str: &str, reason: &str, retryable: bo
 }
 
 fn fallback_error_id() -> ErrorId {
-    match ErrorId::parse("ERR-DAEMON-IPC-001") {
-        Ok(id) => id,
-        Err(_) => unreachable!("static fallback ErrorId 'ERR-DAEMON-IPC-001' is valid"),
-    }
+    ErrorId::fallback_daemon_ipc()
 }

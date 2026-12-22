@@ -858,6 +858,46 @@ fn interleaved_retention_and_source_losses_preserve_order_and_latest_arrival() -
 }
 
 #[test]
+fn continuity_only_final_segment_reaches_perception_after_two_losses() -> TestResult {
+    let mut fixture = Fixture::new(64)?;
+    fixture.queue([
+        Input::frame(),
+        Input::frame(),
+        Input::Frame(FrameMutation::Discontinuity),
+        Input::frame(),
+        Input::Frame(FrameMutation::Discontinuity),
+        Input::frame(),
+    ])?;
+    let tick = fixture.supervisor.step_tick(START_NS + 100_000_000)?;
+    assert_eq!(tick.coverage_gaps_emitted, 2);
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    assert_eq!(fixture.view()?.frames_ingested, 6);
+    assert_eq!(fixture.view()?.frames_decoded, 2);
+    fixture.finish()
+}
+
+#[test]
+fn continuity_eviction_keeps_retained_samples_out_of_new_perception_memory() -> TestResult {
+    let mut fixture = Fixture::new(3)?;
+    fixture.queue([
+        Input::frame(),
+        Input::frame(),
+        Input::frame(),
+        Input::frame(),
+    ])?;
+    let tick = fixture.supervisor.step_tick(START_NS + 100_000_000)?;
+    assert_eq!(tick.frames_shed, 1);
+    assert_eq!(fixture.view()?.frames_ingested, 3);
+    assert_eq!(fixture.view()?.frames_decoded, 1);
+    assert_ne!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.queue([Input::frame(), Input::frame()])?;
+    fixture.supervisor.step_tick(START_NS + 200_000_000)?;
+    assert_eq!(fixture.view()?.frames_decoded, 3);
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.finish()
+}
+
+#[test]
 fn same_poll_disconnect_cannot_publish_a_transient_recovery() -> TestResult {
     let mut fixture = Fixture::new(64)?;
     fixture.queue([Input::frame(), Input::frame()])?;

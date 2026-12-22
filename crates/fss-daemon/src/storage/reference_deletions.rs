@@ -44,6 +44,7 @@ pub(crate) fn migration_basis(
 /// Prepare only the offered canonical batch. A refusal never changes committed deletion
 /// authority. The caller must keep the publication gate until an exact receipt is installed
 /// or a possibly committed append has invalidated the owner.
+#[allow(clippy::result_large_err)]
 pub(crate) fn prepare<'a>(
     authority: &'a mut ReferenceDeletionAuthority,
     batch: &'a EvidenceDeltaBatch,
@@ -60,6 +61,7 @@ pub(crate) fn prepare<'a>(
 
 /// Hydrate bounded, digest-verified plan/completion metadata during committed history replay.
 /// The caller owns exclusive startup or the existing retention/publication gate.
+#[allow(clippy::result_large_err)]
 pub(crate) fn observe(
     authority: &mut ReferenceDeletionAuthority,
     batch: &EvidenceDeltaBatch,
@@ -111,6 +113,7 @@ impl PayloadResolver for ForwardDeletionPayloads<'_> {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn read_metadata(
     pack: &PackStore,
     budget: &PackReadBudget,

@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use fss_core::PrincipalId;
 use fss_daemon::notification_outbox::{
-    inspect_notification_outbox, render_notification_outbox_page_json,
+    NotificationHistoryError, inspect_notification_history, inspect_notification_outbox,
+    inspect_notification_site_history, query_filtered_admissions,
+    render_notification_admission_page, render_notification_outbox_page_json,
     render_notification_outbox_page_text,
 };
-use fss_daemon::{DaemonError, query_live_notification_outbox};
+use fss_daemon::{DaemonError, query_live_notification_admissions, query_live_notification_outbox};
 
 use args::NotificationOutboxArgs;
 
@@ -40,6 +42,46 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
             "invalid operator principal",
         );
     };
+    if let Some(filter) = options.filter {
+        return match query_filtered_admissions(
+            &options.root,
+            options.site_id.as_deref(),
+            principal,
+            filter,
+            options.max_entries,
+            options.after_event_id.as_ref(),
+            options.expected_head,
+        ) {
+            Ok(Some(page)) => {
+                println!("{}", page.render(options.json).trim_end());
+                ExitCode::SUCCESS
+            }
+            Ok(None) => crate::fail_json(
+                options.json,
+                "ERR-PRECONDITION-STALE-001",
+                "The cursor does not match this filter or recovery changed. Restart without the cursor or head pins",
+            ),
+            Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        };
+    }
+    if options.admissions {
+        let result = query_live_notification_admissions(
+            &options.root,
+            options.site_id.as_deref(),
+            principal,
+            options.max_entries,
+            options.after_event_id.as_ref(),
+            options.expected_head,
+        )
+        .and_then(|(_, page)| Ok(render_notification_admission_page(&page, options.json)?));
+        return match result {
+            Ok(output) => {
+                println!("{}", output.trim_end());
+                ExitCode::SUCCESS
+            }
+            Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        };
+    }
     let (_, page) = match query_live_notification_outbox(
         &options.root,
         options.site_id.as_deref(),
@@ -67,6 +109,62 @@ fn offline(options: &NotificationOutboxArgs) -> ExitCode {
             "offline inspection requires --site-id to bind notification custody",
         );
     };
+    let history = if let Some(mode) = options.history {
+        Some(
+            inspect_notification_site_history(
+                &options.root,
+                site_id,
+                Arc::new(fss_object::HostSpoolIo),
+                mode,
+                options.max_entries as usize,
+                options.after_record,
+                options.expected_head,
+            )
+            .map(|page| {
+                if options.json {
+                    page.to_json()
+                } else {
+                    page.to_text()
+                }
+            }),
+        )
+    } else {
+        options.history_event_id.as_ref().map(|event_id| {
+            inspect_notification_history(
+                &options.root,
+                site_id,
+                Arc::new(fss_object::HostSpoolIo),
+                event_id,
+                options.max_entries as usize,
+                options.after_record,
+                options.expected_head,
+            )
+            .map(|page| {
+                if options.json {
+                    page.to_json()
+                } else {
+                    page.to_text()
+                }
+            })
+        })
+    };
+    if let Some(result) = history {
+        return match result {
+            Ok(rendered) => {
+                println!("{}", rendered.trim_end());
+                ExitCode::SUCCESS
+            }
+            Err(error @ NotificationHistoryError::Stale) => crate::fail_json(
+                options.json,
+                "ERR-PRECONDITION-STALE-001",
+                &error.to_string(),
+            ),
+            Err(NotificationHistoryError::Persistence(error)) => {
+                let error = DaemonError::NotificationHistory(error);
+                crate::fail_json(options.json, error.error_id(), &error.to_string())
+            }
+        };
+    }
     let report = match inspect_notification_outbox(
         &options.root,
         site_id,
@@ -83,22 +181,33 @@ fn offline(options: &NotificationOutboxArgs) -> ExitCode {
         println!("{}", report.to_json());
     } else {
         println!(
-            "fss-daemon notification outbox site={} head={} entries={} review_required={} omitted={}",
+            "fss-daemon notification outbox site={} head={} head_root={} entries={} review_required={} omitted={}",
             report.deployment_id,
             report.head.sequence,
+            report.head.root.to_text(),
             report.total_entries,
             report.review_required_entries,
             report.omitted_entries,
         );
         for entry in &report.entries {
             println!(
-                "candidate={} event={} revision={} review_status={} event_digest={}",
+                "candidate={} event={} revision={} first_revision={} observed_revisions={} unobserved_revisions={} review_status={} event_digest={} standing_admission={} delivery=unknown",
                 entry.candidate_id.to_text(),
                 entry.latest.event_id,
                 entry.latest.event_revision,
+                entry.first.event_revision,
+                entry.observed_revisions,
+                entry
+                    .latest
+                    .event_revision
+                    .saturating_sub(entry.observed_revisions as u64),
                 entry.latest.review_status(),
                 entry.latest.event_digest.to_text(),
+                entry.standing_status(),
             );
+        }
+        if report.omitted_entries > 0 {
+            println!("Use --history all to page through retained observations for every incident.");
         }
         println!(
             "Review references only. Revalidate the current event and explicitly approve an exact notification route before delivery."

@@ -61,22 +61,58 @@ fn serve_ending(
     goodbye_source: Option<u32>,
 ) -> Result<(), String> {
     let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+    serve_stream(&mut stream, nals, goodbye_source, Offer::Video)
+}
+
+#[derive(Clone, Copy)]
+enum Offer {
+    Video,
+    SeparateAudio,
+    SharedAudio,
+    ChangedCrop,
+    InBand,
+    InBandChangedCrop,
+}
+
+fn serve_stream(
+    stream: &mut TcpStream,
+    nals: Vec<(Vec<u8>, bool)>,
+    goodbye_source: Option<u32>,
+    offer: Offer,
+) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
-    let sdp = format!(
+    let parameters = if matches!(offer, Offer::InBand | Offer::InBandChangedCrop) {
+        String::new()
+    } else {
+        format!(
+            ";sprop-parameter-sets={},{}",
+            base64(&sps_with_right_crop(
+                2,
+                u64::from(matches!(offer, Offer::ChangedCrop))
+            )),
+            base64(&Pps::default().nal()),
+        )
+    };
+    let mut sdp = format!(
         "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=daemon-test\r\nt=0 0\r\na=control:*\r\n\
          m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n\
-         a=fmtp:96 packetization-mode=1;sprop-parameter-sets={},{}\r\na=control:trackID=0\r\n",
-        base64(&sps(2)),
-        base64(&Pps::default().nal()),
+         a=fmtp:96 packetization-mode=1{parameters}\r\na=control:trackID=0\r\n"
     );
+    if !matches!(offer, Offer::Video) {
+        let track = u8::from(!matches!(offer, Offer::SharedAudio));
+        sdp.push_str(&format!(
+            "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=control:/trackID={track}\r\n"
+        ));
+    }
     let mut playing = false;
+    let mut setup = false;
     for _ in 0..4 {
-        let request = request(&mut stream)?;
+        let request = request(stream)?;
         let cseq = request
             .lines()
             .find_map(|line| line.strip_prefix("CSeq: "))
@@ -84,11 +120,31 @@ fn serve_ending(
         let (headers, body) = match request.split_whitespace().next() {
             Some("OPTIONS") => ("Public: OPTIONS, DESCRIBE, SETUP, PLAY\r\n", ""),
             Some("DESCRIBE") => ("Content-Type: application/sdp\r\n", sdp.as_str()),
-            Some("SETUP") => (
-                "Session: fixture;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=7\r\n",
-                "",
-            ),
+            Some("SETUP") => {
+                if setup
+                    || !request
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.ends_with("/trackID=0 RTSP/1.0"))
+                    || !request.contains("interleaved=0-1\r\n")
+                {
+                    return Err("expected only one video SETUP".into());
+                }
+                setup = true;
+                (
+                    "Session: fixture;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=7\r\n",
+                    "",
+                )
+            }
             Some("PLAY") => {
+                if !setup
+                    || !request
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.ends_with("/live RTSP/1.0"))
+                {
+                    return Err("expected aggregate PLAY after video SETUP".into());
+                }
                 playing = true;
                 ("Session: fixture\r\n", "")
             }
@@ -101,6 +157,14 @@ fn serve_ending(
         stream
             .write_all(response.as_bytes())
             .map_err(|e| e.to_string())?;
+        if matches!(offer, Offer::SharedAudio | Offer::ChangedCrop) && !body.is_empty() {
+            // Keep TCP open so EOF can only come from the client refusing DESCRIBE.
+            return match stream.read(&mut [0]) {
+                Ok(0) => Ok(()),
+                Ok(_) => Err("request after a refused video description".into()),
+                Err(error) => Err(error.to_string()),
+            };
+        }
         if playing {
             break;
         }
@@ -172,6 +236,98 @@ fn entry(addr: std::net::SocketAddr) -> Result<CameraManifestEntry, Box<dyn Erro
         allow_inband_sps_pps: false,
         setup_companion_tracks: false,
     })
+}
+
+#[test]
+fn video_only_reconnect_rechecks_sdp_before_setup_and_recovers() -> Test {
+    exercise_reconnect(
+        false,
+        [
+            Offer::SeparateAudio,
+            Offer::SharedAudio,
+            Offer::ChangedCrop,
+            Offer::SeparateAudio,
+        ],
+    )
+}
+
+#[test]
+fn video_only_inband_rechecks_geometry_before_decode_and_recovers() -> Test {
+    exercise_reconnect(
+        true,
+        [Offer::InBand, Offer::InBandChangedCrop, Offer::InBand],
+    )
+}
+
+fn exercise_reconnect<const N: usize>(inband: bool, offers: [Offer; N]) -> Test {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut camera = entry(listener.local_addr()?)?;
+    camera.allow_inband_sps_pps = inband;
+    assert!(!camera.setup_companion_tracks);
+    let mut driver = NetworkAdapterDriver::new(&camera);
+    for (attempt, offer) in offers.into_iter().enumerate() {
+        let generation = attempt as u64 + 1;
+        driver
+            .connect(generation)
+            .map_err(|reason| format!("{reason:?}"))?;
+        let (mut stream, _) = listener.accept()?;
+        let nals = vec![
+            (
+                sps_with_right_crop(2, u64::from(matches!(offer, Offer::InBandChangedCrop))),
+                false,
+            ),
+            (Pps::default().nal(), false),
+            (Frame::idr(10, false).nal(), true),
+            (Frame::reference(1, 2, 20).nal(), false),
+        ];
+        let server = thread::spawn(move || serve_stream(&mut stream, nals, None, offer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frames = Vec::new();
+        let mut disconnected = None;
+        while Instant::now() < deadline {
+            match driver.poll_frame(i128::from(generation) * 1_000_000_000) {
+                SensorDriverEvent::Frame(frame) => frames.push(frame),
+                SensorDriverEvent::Disconnected(reason) => {
+                    disconnected = Some(reason);
+                    break;
+                }
+                SensorDriverEvent::Idle => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        driver.disconnect();
+        server.join().map_err(|_| "RTSP fixture panicked")??;
+        let expected = match offer {
+            Offer::SharedAudio => {
+                SensorDisconnectReason::DriverError("RTSP description refused".into())
+            }
+            Offer::ChangedCrop | Offer::InBandChangedCrop => {
+                SensorDisconnectReason::FrameDimensionsMismatch
+            }
+            Offer::SeparateAudio | Offer::Video | Offer::InBand => {
+                SensorDisconnectReason::NetworkDrop
+            }
+        };
+        assert_eq!(disconnected, Some(expected));
+        assert_eq!(driver.active_session_count(), 0);
+        assert_eq!(driver.total_connections(), generation);
+        assert_eq!(
+            frames.len(),
+            if matches!(offer, Offer::SeparateAudio | Offer::InBand) {
+                2
+            } else {
+                0
+            }
+        );
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.stream_generation, generation);
+            assert_eq!(frame.dimensions, camera.dimensions);
+            assert_eq!(frame.sequence, index as u64 + 1);
+            if generation > 1 && index == 0 {
+                assert!(frame.discontinuity_before);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

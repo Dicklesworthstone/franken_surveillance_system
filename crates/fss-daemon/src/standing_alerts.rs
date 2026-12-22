@@ -210,18 +210,35 @@ impl AlertPolicyBasis {
     }
 }
 
-// Compatibility projection for callers that already verified the full fusion inputs. A scalar
-// EventEvidence domain is a normalized cluster identity, not a list of sensor/model/provider
-// dependencies. The daemon's live admission path must use verified_retained_support instead.
+fn parse_failure_domain_hull(raw: &str) -> BTreeSet<&str> {
+    raw.split(|c: char| matches!(c, ',' | ';' | '|') || c.is_ascii_whitespace())
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty() && !tok.starts_with("egress:"))
+        .collect()
+}
+
+// Compatibility projection for callers that already verified the full fusion inputs. Rejects
+// unverified `Assertion` provenance and requires at least one strictly pairwise-disjoint pair
+// of non-empty failure-domain hulls (so composite `"sensor:a|power:poe-1"` + `"sensor:b|power:poe-1"`
+// can never launder corroboration). The daemon's live admission path must use `verified_retained_support`.
 fn has_two_normalized_supporting_clusters(event: &EventHypothesis) -> bool {
-    let mut domains = BTreeSet::new();
+    let mut hulls: Vec<BTreeSet<&str>> = Vec::new();
     for ev in &event.evidence {
-        if ev.supports && ev.relation.as_str() == "supports" && !ev.failure_domain.is_empty() {
-            domains.insert(ev.failure_domain.as_str());
-            if domains.len() >= 2 {
-                return true;
-            }
+        if !ev.supports
+            || ev.relation.as_str() != "supports"
+            || ev.class == fss_core::EvidenceClass::Assertion
+            || ev.failure_domain.is_empty()
+        {
+            continue;
         }
+        let hull = parse_failure_domain_hull(&ev.failure_domain);
+        if hull.is_empty() {
+            continue;
+        }
+        if hulls.iter().any(|existing| existing.is_disjoint(&hull)) {
+            return true;
+        }
+        hulls.push(hull);
     }
     false
 }
@@ -250,20 +267,28 @@ fn verified_retained_support(
     // complete topology domains, clocks, calibration tables, and replayed fusion outcome.
     let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())
         .map_err(|_| SuppressionReason::InvalidRetainedEvidence)?;
-    let [left, right] = verified.fusion_query.evidence.as_slice() else {
+    let evidence = verified.fusion_query.evidence.as_slice();
+    let observations = verified.observations.as_slice();
+    if evidence.len() != observations.len() || evidence.len() < 2 {
         return Err(SuppressionReason::InvalidRetainedEvidence);
-    };
-    let [left_source, right_source] = verified.observations.as_slice() else {
-        return Err(SuppressionReason::InvalidRetainedEvidence);
-    };
+    }
     // Check the full domain sets, including transitive topology cluster identities, rather
     // than counting distinct strings on event edges. A reused source cannot corroborate itself.
+    let has_disjoint_pair = (0..evidence.len()).any(|i| {
+        ((i + 1)..evidence.len()).any(|j| {
+            evidence[i].sensor != evidence[j].sensor
+                && observations[i].source_capsule_digest != observations[j].source_capsule_digest
+                && !evidence[i].failure_domains.is_empty()
+                && !evidence[j].failure_domains.is_empty()
+                && evidence[i]
+                    .failure_domains
+                    .is_disjoint(&evidence[j].failure_domains)
+        })
+    });
     Ok(verified.fusion_outcome.supporting_clusters >= 2
         && verified.fusion_outcome.supporting_clusters
             >= verified.fusion_query.policy.min_independent_support
-        && left.sensor != right.sensor
-        && left_source.source_capsule_digest != right_source.source_capsule_digest
-        && left.failure_domains.is_disjoint(&right.failure_domains))
+        && has_disjoint_pair)
 }
 
 /// Operator-signed standing bounded alert rule stored in `site.json` (`alert_rules`).
@@ -809,7 +834,7 @@ pub enum StandingAlertDecision {
 /// Outcome recorded back into [`StandingAlertEngine`] after a live dispatch attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StandingDeliveryOutcome {
-    /// Target accepted the request (`2xx` HTTP response received).
+    /// Historical name for endpoint acceptance (`2xx`). Recipient delivery remains unknown.
     Delivered,
     /// Commitment crossed the wire boundary with ambiguous outcome; **NEVER resend**.
     Indeterminate,
@@ -2114,12 +2139,18 @@ pub fn dispatch_standing_alert_webhook_cancellable(
 pub struct StandingAlertDispatchReport {
     /// Total dispatch attempts issued during this tick step (`<= MAX_DISPATCHES_PER_TICK`).
     pub attempted: usize,
-    /// Attempts accepted by the remote endpoint (`2xx`).
+    /// Legacy counter of endpoint acceptances (`2xx`), without recipient delivery proof.
     pub delivered: usize,
     /// Attempts that failed strictly before wire commitment.
     pub failed_before_send: usize,
     /// Pre-send failures queued for a future bounded exponential-backoff retry.
     pub retry_scheduled: usize,
+    /// Confirmed pre-send failures at the rule's retry limit or with backoff disabled.
+    pub retry_exhausted: usize,
+    /// Confirmed, retryable failures blocked by the bounded retry queue.
+    pub retry_queue_full: usize,
+    /// Pre-send failures without durable Failed state. Never schedule an automatic retry.
+    pub retry_unconfirmed: usize,
     /// Post-write ambiguous outcomes permanently pinned against resend.
     pub indeterminate: usize,
     /// Intents dropped before dispatch because their rule was revoked, disabled, or modified.
@@ -2638,16 +2669,23 @@ impl StandingAlertDispatcher {
                     let confirmed_failed = journal
                         .operation(&dispatch_intent.operation_id)
                         .is_some_and(|op| op.state.as_str() == "failed");
-                    if confirmed_failed
-                        && self.retry_queue.len() < MAX_RETRY_QUEUE_LEN
-                        && let Some(delay_ns) = compute_retry_delay_ns(
-                            attempt,
-                            base_intent.max_retries,
-                            self.base_retry_delay_ns,
-                            self.max_retry_delay_ns,
-                            jitter_seed,
-                        )
-                    {
+                    if !confirmed_failed {
+                        report.retry_unconfirmed += 1;
+                        continue;
+                    }
+                    if let Some(delay_ns) = compute_retry_delay_ns(
+                        attempt,
+                        base_intent.max_retries,
+                        self.base_retry_delay_ns,
+                        self.max_retry_delay_ns,
+                        jitter_seed,
+                    ) {
+                        // A cancelled or breaker-deferred retry still owns its slot
+                        // until the front of the queue is restored below.
+                        if self.retry_queue.len() + requeue_retries.len() >= MAX_RETRY_QUEUE_LEN {
+                            report.retry_queue_full += 1;
+                            continue;
+                        }
                         base_intent.is_half_open_probe = false;
                         self.retry_queue.push_back(ScheduledStandingRetry {
                             base_intent,
@@ -2656,6 +2694,8 @@ impl StandingAlertDispatcher {
                             last_operation_id: dispatch_intent.operation_id,
                         });
                         report.retry_scheduled = report.retry_scheduled.saturating_add(1);
+                    } else {
+                        report.retry_exhausted += 1;
                     }
                 }
                 Err(_) => {
@@ -2679,9 +2719,10 @@ impl StandingAlertDispatcher {
             }
         }
         for retry in requeue_retries.into_iter().rev() {
-            if self.retry_queue.len() < MAX_RETRY_QUEUE_LEN {
-                self.retry_queue.push_front(retry);
-            }
+            // Due retries are processed before fresh work. Each due retry can
+            // return at most one entry and new retries reserve these slots.
+            debug_assert!(self.retry_queue.len() < MAX_RETRY_QUEUE_LEN);
+            self.retry_queue.push_front(retry);
         }
 
         report.deferred_remaining = engine

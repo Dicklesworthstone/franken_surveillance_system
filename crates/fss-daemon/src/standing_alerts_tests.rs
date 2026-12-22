@@ -602,6 +602,343 @@ fn revoked_tampered_and_plaintext_rules_fail_closed() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn two_committed_incidents_share_a_cooldown_but_keep_distinct_review_work_over_ipc()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        DaemonRuntimeDescriptor, DaemonStartConfig, DaemonSupervisor, SiteManifest,
+        SyntheticCameraControl, SyntheticCameraDriver,
+    };
+    use fss_core::{CanonicalDecode, DeltaPriority, MeaningfulDeltaClass, PrincipalId};
+    use fss_ipc::{
+        DeltaEventSummary, DeltaSubscriptionItem, IpcClient, IpcClientConfig, StreamEndReason,
+    };
+    use fss_reference::ingest::osd_mask::ImageRect;
+    use std::sync::Arc;
+
+    struct Root(PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = std::env::temp_dir().join(format!("fss-standing-cooldown-{}", std::process::id()));
+    fs::create_dir(&path)?;
+    let root = Root(path);
+    let camera = |name: &str| {
+        format!(
+            r#"{{
+        "sensor_id":"sensor:{name}", "adapter":"synthetic", "endpoint":"synthetic://{name}",
+        "zone_id":"entry", "dimensions":[32,32], "failure_domains":["power:{name}"],
+        "ring_max_frames":64, "ring_max_bytes":32768, "gop_frames":4
+    }}"#
+        )
+    };
+    let mut manifest = SiteManifest::parse_json(&format!(
+        r#"{{
+        "schema":"fss.site_manifest.v1", "site_id":"site-standing-cooldown",
+        "deployment_root":"{}", "ring_cap_bytes":67108864, "retain_hot_ns":86400000000000,
+        "soft_watermark_pct":75, "hard_watermark_pct":95,
+        "pack_target_bytes":65536, "scrub_budget_bytes_per_tick":1048576,
+        "cameras":[{},{}], "topology":{{"shared_zones":[{{
+            "zone_id":"entry", "cameras":["sensor:a","sensor:b"], "max_separation_ns":5000000000
+        }}]}}
+    }}"#,
+        escape_json(&root.0.to_string_lossy()),
+        camera("a"),
+        camera("b")
+    ))?;
+    let mut rule = sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?;
+    rule.zones = BTreeSet::from(["entry".to_owned()]);
+    rule.cooldown_ns = 60_000_000_000;
+    rule.pin_spki = Some(ContentDigest::sha256(b"local-dns-failure"));
+    rule.max_retries = 1;
+    rule.approval_digest = rule.commitment_digest();
+    let commitment = rule.approval_digest;
+    manifest.alert_rules.push(rule);
+    let original_manifest = manifest.digest();
+    let mut revoked_manifest = manifest.clone();
+    revoked_manifest.alert_rules[0].revoked = true;
+    assert_ne!(revoked_manifest.digest(), original_manifest);
+    let mut config = DaemonStartConfig::new(manifest);
+    let mut controls = Vec::new();
+    for camera in &config.manifest.cameras {
+        let control = SyntheticCameraControl::new(camera.sensor_id.clone());
+        config.custom_drivers.insert(
+            camera.sensor_id.clone(),
+            Box::new(SyntheticCameraDriver::new(camera, Arc::clone(&control))),
+        );
+        controls.push(control);
+    }
+    config.perception_config.default_calibration = Some(ScoreCalibration::from_counts(
+        "cal:live-person:v1",
+        &[0, 500_000, 800_000],
+        &[(2, 80), (15, 19), (95, 1)],
+    )?);
+    let start = 1_700_000_000_000_000_000_i128;
+    config.started_at_ns = start;
+    config.enable_ipc = true;
+    let mut supervisor = DaemonSupervisor::start(config)?;
+    let mut incidents = Vec::new();
+    let since = supervisor.storage().head_snapshot()?.commit_sequence;
+    for (offset, track) in [(0, 100), (12_000_000_000, 200)] {
+        let _ = supervisor.step_tick(start + offset + 100_000_000)?;
+        let _ = supervisor.step_tick(start + offset + 200_000_000)?;
+        controls[0].inject_motion(
+            ImageRect::new(10, 10, 12, 12)?,
+            "person",
+            930_000,
+            None,
+            track + 1,
+        );
+        controls[1].inject_motion(
+            ImageRect::new(11, 10, 12, 12)?,
+            "person",
+            940_000,
+            None,
+            track + 2,
+        );
+        let tick = supervisor.step_tick(start + offset + 300_000_000)?;
+        let event = tick
+            .decisions
+            .iter()
+            .filter_map(|d| d.outcome.event())
+            .find(|event| event.state == EventState::Corroborated)
+            .ok_or("independent sources must produce a committed incident")?;
+        incidents.push(event.event_id.clone());
+    }
+    assert_ne!(incidents[0], incidents[1]);
+    assert_eq!(supervisor.standing_alerts().pending_count(), 1);
+    let outbox = supervisor.notification_outbox(8)?;
+    // An admitted incident can still fail before sending. Observe both the
+    // scheduled retry and its exhaustion at the same canonical event head.
+    let rule = &supervisor.standing_alerts().rules()[0];
+    let vault = build_pass3_vault(
+        &root.0,
+        &rule.target_id,
+        "https://hooks.example.test:443/fss",
+        &rule.secret_id,
+        TimestampNs(start),
+    )?;
+    let mut entropy = fss_vault::LabEntropy::from_seed([0x59; 32]);
+    let mut journal = StandingAlertDispatcher::open_journal(&root.0)?;
+    let mut dispatcher =
+        StandingAlertDispatcher::new("principal:p3").with_retry_delays(1_000, 2_000);
+    for (offset, scheduled) in [(0, 1), (2_000, 0)] {
+        let report = supervisor.dispatch_standing_alerts_step(
+            &mut dispatcher,
+            &mut journal,
+            Some(&vault),
+            &FailingDnsResolver,
+            &mut entropy,
+            TimestampNs(start + 12_300_000_000 + offset),
+            &|| false,
+            |_| None,
+        );
+        assert_eq!(report.failed_before_send, 1, "{report:?}");
+        assert_eq!(report.retry_scheduled, scheduled);
+        assert_eq!(dispatcher.pending_retry_count(), scheduled);
+    }
+    drop(journal);
+    let descriptor = DaemonRuntimeDescriptor::read_from_root(&root.0)?;
+    for status in [true, false] {
+        let mut client = IpcClient::connect(IpcClientConfig {
+            deployment_root: root.0.clone(),
+            deployment_id: descriptor.site_id.clone(),
+            contract_basis_digest: descriptor.contract_basis_digest,
+            principal: PrincipalId::parse("principal:local-agent")?,
+            capabilities: if status {
+                vec!["CAP-OBSERVE-STATUS-001".to_owned()]
+            } else {
+                Vec::new()
+            },
+            io_timeout: Duration::from_secs(3),
+        })?;
+        let request_id = client.next_request_id();
+        let mut observed = Vec::new();
+        let mut dispatches = Vec::new();
+        let mut end = None;
+        for message in client.subscribe_deltas(request_id, since, 64)? {
+            match message? {
+                DeltaSubscriptionItem::Event {
+                    summary_canonical, ..
+                } => {
+                    let delta = DeltaEventSummary::from_canonical_bytes(&summary_canonical)?;
+                    if delta.summary.starts_with("standing_alerts_step ") {
+                        dispatches.push(delta);
+                        continue;
+                    }
+                    if delta.delta_class == MeaningfulDeltaClass::Hypothesis
+                        && delta.summary.starts_with("corroborated ")
+                    {
+                        observed.push(delta);
+                    }
+                }
+                DeltaSubscriptionItem::End { reason, .. } => end = Some(reason),
+            }
+        }
+        assert_eq!(end, Some(StreamEndReason::Completed));
+        assert_eq!(dispatches.len(), 2, "{dispatches:?}");
+        for (index, delta) in dispatches.iter().enumerate() {
+            assert_eq!(delta.delta_class, MeaningfulDeltaClass::Obligation);
+            assert!(delta.delta_class.is_non_coalescible());
+            assert_eq!(delta.priority, DeltaPriority::High);
+            assert!(!delta.summary.contains("hook-home"));
+            assert!(!delta.summary.contains("rule:front"));
+            assert!(!delta.summary.contains("https://"));
+            assert!(!delta.summary.contains("delivered="));
+            assert_eq!(delta.summary.contains("failed_pre_send=1"), status);
+            assert_eq!(delta.summary.contains("retries=1"), status && index == 0);
+            assert_eq!(
+                delta.summary.contains("retry_exhausted=1"),
+                status && index == 1
+            );
+        }
+        assert_eq!(observed.len(), 2, "{observed:?}");
+        for (i, delta) in observed.iter().enumerate() {
+            let candidate = outbox
+                .entries
+                .iter()
+                .find(|row| row.latest.event_id == incidents[i] && row.latest.is_review_required())
+                .ok_or("each incident requires its own retained candidate")?;
+            assert!(delta.summary.contains(incidents[i].as_str()));
+            assert_eq!(
+                delta.summary.contains(&candidate.candidate_id.to_text()),
+                status
+            );
+            assert_eq!(delta.summary.contains("standing_queued="), status);
+            assert_eq!(delta.summary.contains("cooldown=1"), status && i == 1);
+            assert!(!delta.summary.contains("hook-home"));
+            assert!(!delta.summary.contains("rule:front"));
+            assert_eq!(
+                delta.priority,
+                if status && i == 1 {
+                    DeltaPriority::Critical
+                } else {
+                    DeltaPriority::High
+                }
+            );
+        }
+    }
+    supervisor.shutdown_graceful()?;
+    // A reader arriving after shutdown missed every IPC update. The ordinary
+    // cold outbox must still distinguish queue admission from a held incident.
+    let cold = crate::notification_outbox::inspect_notification_outbox(
+        &root.0,
+        "site-standing-cooldown",
+        Arc::new(fss_object::HostSpoolIo),
+        8,
+    )?;
+    assert_eq!(cold.head, outbox.head);
+    assert_eq!(cold.review_required_entries, 2);
+    assert!(cold.entries.iter().all(|entry| entry.recovered));
+    let report = cold.to_json();
+    assert_eq!(
+        cold.head.sequence, 3,
+        "bootstrap and one append per incident"
+    );
+    assert_eq!(report.matches(&commitment.to_text()).count(), 2);
+    assert_eq!(report.matches(&original_manifest.to_text()).count(), 2);
+    assert_eq!(report.matches("\"outcome\":\"cooldown\"").count(), 1);
+    assert_eq!(report.matches("\"outcome\":\"queued\"").count(), 1);
+    assert_eq!(report.matches("\"severity\":\"unknown\"").count(), 2);
+    assert!(!report.contains("hook-home"));
+    assert!(!report.contains("rule:front"));
+    for (i, event_id) in incidents.iter().enumerate() {
+        let entry = cold
+            .entries
+            .iter()
+            .find(|e| &e.latest.event_id == event_id)
+            .ok_or("cold review lost a committed incident")?;
+        assert_eq!(entry.standing_status(), ["queued", "attention_required"][i]);
+        let original = outbox
+            .entries
+            .iter()
+            .find(|e| e.candidate_id == entry.candidate_id)
+            .ok_or("candidate identity changed on restart")?;
+        assert_eq!(entry.latest, original.latest);
+        assert_eq!(entry.latest_standing, original.latest_standing);
+    }
+    // A different live rule generation must neither rewrite the reason for
+    // the old hold nor turn the historical enqueue into permission to resend.
+    let mut restart = DaemonStartConfig::new(revoked_manifest);
+    restart.started_at_ns = start + 20_000_000_000;
+    for camera in &restart.manifest.cameras {
+        let control = SyntheticCameraControl::new(camera.sensor_id.clone());
+        restart.custom_drivers.insert(
+            camera.sensor_id.clone(),
+            Box::new(SyntheticCameraDriver::new(camera, control)),
+        );
+    }
+    let mut restarted = DaemonSupervisor::start(restart)?;
+    for _ in 0..3 {
+        restarted.catch_up_notification_outbox()?;
+    }
+    let status = restarted.notification_outbox_status();
+    assert_eq!(status.refusal, None);
+    assert_eq!(status.review_required_entries, Some(2));
+    let counts = status
+        .standing_reviews
+        .ok_or("missing standing review counts")?;
+    assert_eq!((counts.attention_required, counts.unknown), (1, 0));
+    assert_eq!(restarted.notification_outbox(8)?.to_json(), report);
+    assert_eq!(restarted.standing_alerts().pending_count(), 0);
+    assert_eq!(restarted.standing_alerts().total_admitted(), 0);
+    assert_eq!(restarted.standing_alerts().total_suppressed(), 0);
+    let shutdown = restarted.shutdown_graceful()?;
+    assert_eq!(shutdown.leaked_obligations, 0);
+    assert_eq!(shutdown.active_tasks, 0);
+    Ok(())
+}
+
+#[test]
+fn live_summary_preserves_distinct_cooldown_and_rate_refusals_without_leaking_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::supervisor_notifications::StandingAdmission;
+    use fss_core::DeltaPriority;
+
+    let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+    rule.burst_capacity = 1;
+    rule.approval_digest = rule.commitment_digest();
+    let mut engine = StandingAlertEngine::new(vec![rule]);
+    let root = ContentDigest::sha256(b"committed");
+    let review = ContentDigest::sha256(b"candidate");
+    for (id, kind, expected) in [
+        ("evt:a", EventKind::UnknownPresence, "standing_queued=1"),
+        ("evt:b", EventKind::UnknownPresence, "cooldown=1"),
+        ("evt:c", EventKind::SensorTamper, "rate_limited=1"),
+        (
+            "evt:a",
+            EventKind::UnknownPresence,
+            "duplicate_or_indeterminate=1",
+        ),
+    ] {
+        let event = sample_event(id, 1, kind, EventState::Witnessed, "zone:front")?;
+        let decisions = engine.evaluate_and_enqueue(&event, root, event.revision_digest(), 1_000);
+        let mut message = format!("event={id}");
+        let mut priority = DeltaPriority::High;
+        StandingAdmission::Evaluated(decisions).annotate(
+            &mut message,
+            &mut priority,
+            &event,
+            Some(review),
+        );
+        assert!(message.contains(expected), "{message}");
+        assert!(message.contains(&review.to_text()));
+        assert!(!message.contains("rule:front"));
+        assert!(!message.contains("hook-home"));
+        assert!(!message.contains("https://"));
+        assert!(!message.contains("secret:"));
+        if id == "evt:b" || id == "evt:c" {
+            assert_eq!(priority, DeltaPriority::Critical);
+            assert!(message.contains("standing_queued=0"));
+        }
+    }
+    assert_eq!(engine.pending_count(), 1);
+    assert_eq!(engine.total_admitted(), 1);
+    Ok(())
+}
+
+#[test]
 fn cooldown_rate_limit_circuit_breaker_half_open_probe_and_retry_bounds_hold()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
@@ -757,13 +1094,25 @@ fn high_m1_indeterminate_survives_fifo_eviction_and_queue_full_preserves_unsent(
         EventState::Witnessed,
         "zone:front",
     )?;
+    let overflow = qeng.evaluate_and_enqueue(&overflow_ev, root, rev, qt);
     assert_eq!(
-        qeng.evaluate_and_enqueue(&overflow_ev, root, rev, qt)[0],
+        overflow[0],
         StandingAlertDecision::Suppressed {
             rule_id: rule.rule_id,
             reason: SuppressionReason::QueueFull,
         }
     );
+    let mut summary = String::from("witnessed event=evt:q:overflow rev=1");
+    let mut priority = fss_core::DeltaPriority::High;
+    crate::supervisor_notifications::StandingAdmission::Evaluated(overflow).annotate(
+        &mut summary,
+        &mut priority,
+        &overflow_ev,
+        None,
+    );
+    assert!(summary.contains("queue_full=1"));
+    assert!(summary.contains("retained_review=unconfirmed"));
+    assert_eq!(priority, fss_core::DeltaPriority::Critical);
     // Oldest unsent intent (`evt:q:0`) MUST still be at the head of the queue!
     let first = qeng.pop_pending().ok_or("expected head intent")?;
     assert_eq!(first.event_id.as_str(), "evt:q:0");
@@ -1287,6 +1636,16 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
 #[test]
 fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_reload_revocation()
 -> Result<(), Box<dyn std::error::Error>> {
+    run_single_camera_receiver(false)
+}
+
+#[test]
+fn accepted_webhook_without_reply_is_indeterminate_across_journal_reopen_and_revocation()
+-> Result<(), Box<dyn std::error::Error>> {
+    run_single_camera_receiver(true)
+}
+
+fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std::error::Error>> {
     use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1404,6 +1763,8 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
     let stop_bg = Arc::clone(&stop_flag);
     let hit_count = Arc::new(AtomicUsize::new(0));
     let hit_bg = Arc::clone(&hit_count);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
     let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let bodies_bg = Arc::clone(&bodies);
     let key_bg = hmac_key.clone();
@@ -1416,6 +1777,7 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
             if stop_bg.load(Ordering::Acquire) {
                 break;
             }
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
             conn_idx = conn_idx.wrapping_add(1);
             tcp.set_read_timeout(Some(Duration::from_secs(10)))
                 .map_err(|e| e.to_string())?;
@@ -1450,6 +1812,11 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
             if let Ok(mut guard) = bodies_bg.lock() {
                 guard.push(String::from_utf8_lossy(&body).into_owned());
             }
+            // This receiver has verified and recorded the request. Drop the
+            // connection before writing a single response byte.
+            if lose_second_reply && conn_idx == 2 {
+                continue;
+            }
             let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
             tls.write_application_data(reply)
                 .map_err(|e| e.to_string())?;
@@ -1457,6 +1824,33 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
         }
         Ok(())
     });
+
+    // Stop and join the listener even when a client assertion unwinds.
+    struct Receiver {
+        addr: std::net::SocketAddr,
+        stop: Arc<AtomicBool>,
+        worker: Option<std::thread::JoinHandle<Result<(), String>>>,
+    }
+    impl Receiver {
+        fn finish(&mut self) -> Result<(), String> {
+            let Some(worker) = self.worker.take() else {
+                return Ok(());
+            };
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect(self.addr);
+            worker.join().map_err(|_| "RC-06 TLS server panicked")?
+        }
+    }
+    impl Drop for Receiver {
+        fn drop(&mut self) {
+            let _ = self.finish();
+        }
+    }
+    let mut receiver = Receiver {
+        addr,
+        stop: stop_flag,
+        worker: Some(server),
+    };
 
     // 3. Build 1-camera DaemonSupervisor manifest with approved OperatorStandingSingleSensorRule.
     let tmp = std::env::temp_dir().join(format!(
@@ -1663,6 +2057,12 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
     let _ = supervisor.step_tick(t0_ns + 1_500_000_000)?;
     cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, 102);
     let _ = supervisor.step_tick(t0_ns + 2_000_000_000)?;
+    let second = supervisor
+        .standing_alerts()
+        .pending_intents
+        .front()
+        .ok_or("second live intent missing")?
+        .clone();
     let rep2 = supervisor.dispatch_standing_alerts_step(
         &mut dispatcher,
         &mut journal,
@@ -1673,8 +2073,53 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
         &never_cancelled,
         |_| None,
     );
-    assert_eq!(rep2.delivered, 1, "{rep2:?}");
+    assert_eq!(rep2.delivered, usize::from(!lose_second_reply), "{rep2:?}");
+    assert_eq!(
+        rep2.indeterminate,
+        usize::from(lose_second_reply),
+        "{rep2:?}"
+    );
+    assert_eq!(rep2.retry_scheduled, 0);
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+    let state = if lose_second_reply {
+        "indeterminate"
+    } else {
+        "adapter_accepted"
+    };
+    assert_eq!(
+        journal
+            .operation(&second.operation_id)
+            .ok_or("no receipt")?
+            .state
+            .as_str(),
+        state
+    );
+    if lose_second_reply {
+        // Discard the dispatcher's in-memory certainty. Re-present the identical
+        // work to a fresh engine and dispatcher with only the replayed journal.
+        let path = tmp.join("effects/standing_alerts.fssj");
+        let before = fs::read(&path)?;
+        drop(journal);
+        journal = StandingAlertDispatcher::open_journal(&tmp)?;
+        let mut cold = StandingAlertEngine::new(vec![rule.clone()]);
+        assert!(cold.requeue_pending_front(second.clone()));
+        let mut replay = StandingAlertDispatcher::default();
+        let held = replay.dispatch_batch(
+            &mut cold,
+            &mut journal,
+            Some(&vault),
+            &SystemDnsResolver,
+            &mut client_entropy,
+            TimestampNs(t0_ns + 3_000_000_000),
+            &never_cancelled,
+            |_| panic!("replayed uncertainty must precede visual access"),
+        );
+        assert_eq!(held.indeterminate, 1);
+        assert_eq!(held.attempted, 0);
+        assert_eq!(replay.pending_retry_count(), 0);
+        assert_eq!(fs::read(path)?, before);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
 
     // Storm bursts #3 and #4 -> token bucket exhausted -> suppressed, zero wire POSTs.
     let suppressed_before = supervisor.standing_alerts().total_suppressed();
@@ -1743,6 +2188,14 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
     );
     assert_eq!(rep_after_revoke.attempted, 0);
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        journal
+            .operation(&second.operation_id)
+            .ok_or("lost receipt")?
+            .state
+            .as_str(),
+        state
+    );
 
     // Un-revoking the exact same commitment stays stickily refused!
     std::fs::write(&manifest_path, &manifest_text)?;
@@ -1788,12 +2241,8 @@ fn rc06_single_camera_supervisor_redacted_jpeg_live_tls13_rate_limit_and_live_re
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
 
     // Clean shutdown of loopback TLS listener thread and supervisor.
-    stop_flag.store(true, Ordering::Release);
-    let _ = TcpStream::connect(addr);
-    server
-        .join()
-        .map_err(|_| "RC-06 TLS server thread panicked")?
-        .map_err(|e| format!("RC-06 TLS server failed: {e}"))?;
+    receiver.finish()?;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
     let _ = supervisor.shutdown_graceful()?;
     vault.lock();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -2684,6 +3133,87 @@ mod dispatch_authority {
         assert_eq!(report.retry_scheduled, 0, "{report:?}");
         assert_eq!(report.indeterminate, 0, "{report:?}");
         assert_eq!(report.deferred_remaining, 0, "{report:?}");
+    }
+
+    #[test]
+    fn full_retry_queue_preserves_an_older_breaker_deferred_attempt() -> TestResult {
+        let f = NativeAlertFixture::new()?;
+        let mut rules = Vec::new();
+        for name in ["pair", "parked", "fresh"] {
+            let mut rule = sample_rule(AlertPolicyBasis::OperatorStandingSingleSensorRule)?;
+            rule.rule_id = format!("rule:{name}");
+            rule.zones = BTreeSet::from([format!("zone:{name}")]);
+            rule.pin_spki = Some(ContentDigest::sha256(b"retry-queue"));
+            rule.circuit_breaker_threshold = 3;
+            rule.approval_digest = rule.commitment_digest();
+            rule.validate_structure("retry_queue")?;
+            rules.push(rule);
+        }
+        let vault = build_pass3_vault(
+            f.root(),
+            &rules[0].target_id,
+            "https://hooks.example.test:443/fss",
+            &rules[0].secret_id,
+            TimestampNs(START_NS),
+        )?;
+        let mut journal = StandingAlertDispatcher::open_journal(f.root())?;
+        let mut engine = StandingAlertEngine::new(rules);
+        let mut entropy = LabEntropy::from_seed([0xc1; 32]);
+        let delay = 5_000_000_000_000;
+        let mut dispatcher =
+            StandingAlertDispatcher::new("principal:p3").with_retry_delays(delay, delay);
+        let spacing = 61_000_000_000_i128;
+        let mut dispatch = |name: &str, index: usize, now: i128| -> TestResult<_> {
+            let event = sample_event(
+                &format!("evt:pressure:{index}"),
+                1,
+                EventKind::UnknownPresence,
+                EventState::Witnessed,
+                &format!("zone:{name}"),
+            )?;
+            engine.evaluate_and_enqueue(
+                &event,
+                ContentDigest::sha256(b"queue-root"),
+                event.revision_digest(),
+                now,
+            );
+            assert_eq!(engine.pending_count(), 1);
+            Ok(dispatcher.dispatch_batch(
+                &mut engine,
+                &mut journal,
+                Some(&vault),
+                &FailingDnsResolver,
+                &mut entropy,
+                TimestampNs(now),
+                &|| false,
+                |_| None,
+            ))
+        };
+        for index in 0..MAX_RETRY_QUEUE_LEN {
+            let name = if index < 2 { "pair" } else { "parked" };
+            let report = dispatch(name, index, START_NS + index as i128 * spacing)?;
+            assert_eq!(report.retry_scheduled, 1, "index={index} {report:?}");
+            assert_eq!(report.deferred_remaining, index + 1);
+        }
+        // Both oldest entries are due. The first trips their shared breaker.
+        // The second still owns its retry slot when the fresh DNS attempt fails.
+        let now = START_NS + i128::from(delay) + spacing;
+        let report = dispatch("fresh", MAX_RETRY_QUEUE_LEN, now)?;
+        assert_eq!(report.failed_before_send, 2);
+        assert_eq!(report.retry_scheduled, 1);
+        assert_eq!(report.retry_queue_full, 1);
+        assert_eq!(report.retry_exhausted, 0);
+        assert_eq!(report.retry_unconfirmed, 0);
+        assert_eq!(report.deferred_remaining, MAX_RETRY_QUEUE_LEN);
+        let first = dispatcher
+            .retry_queue
+            .front()
+            .ok_or("lost deferred retry")?;
+        assert_eq!(first.base_intent.event_id.as_str(), "evt:pressure:1");
+        assert_eq!(first.attempt, 1);
+        assert_eq!(first.next_attempt_ns, now);
+        assert_eq!(journal.operations().count(), MAX_RETRY_QUEUE_LEN + 2);
+        Ok(())
     }
 
     #[test]
