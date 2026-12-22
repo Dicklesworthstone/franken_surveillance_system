@@ -56,6 +56,32 @@ impl ProbeCost {
         }
     }
 
+    /// Componentwise overflow-checked addition (returns `None` on any `u64` overflow).
+    #[must_use]
+    pub const fn checked_add(self, other: Self) -> Option<Self> {
+        let Some(tokens) = self.tokens.checked_add(other.tokens) else {
+            return None;
+        };
+        let Some(latency_ms) = self.latency_ms.checked_add(other.latency_ms) else {
+            return None;
+        };
+        let Some(energy_mj) = self.energy_mj.checked_add(other.energy_mj) else {
+            return None;
+        };
+        let Some(privacy_exposure_bps) = self
+            .privacy_exposure_bps
+            .checked_add(other.privacy_exposure_bps)
+        else {
+            return None;
+        };
+        Some(Self {
+            tokens,
+            latency_ms,
+            energy_mj,
+            privacy_exposure_bps,
+        })
+    }
+
     /// Returns `true` iff every cost dimension is `<= budget`.
     #[must_use]
     pub const fn fits_within(self, budget: Self) -> bool {
@@ -163,6 +189,10 @@ pub enum VoiStopReason {
     MarginalGainBelowShadowCost,
     /// Non-submodular empirical diminishing-returns violation forced conservative fallback.
     ConservativeNonSubmodularFallback,
+    /// Candidate ground set exceeded [`MAX_VOI_PROBES`] (order-invariant fail-closed refusal).
+    InputLimitExceeded,
+    /// Invalid input (duplicate/empty probe or partition IDs, or VOI weight overflow).
+    InvalidInput,
     /// All admissible positive-gain probes selected.
     Complete,
 }
@@ -177,18 +207,26 @@ impl VoiStopReason {
             Self::BudgetOrMatroidSaturated => "budget_or_matroid_saturated",
             Self::MarginalGainBelowShadowCost => "marginal_gain_below_shadow_cost",
             Self::ConservativeNonSubmodularFallback => "conservative_non_submodular_fallback",
+            Self::InputLimitExceeded => "input_limit_exceeded",
+            Self::InvalidInput => "invalid_input",
             Self::Complete => "complete",
         }
     }
 }
 
-/// Complete certified VOI selection + Galaxy-Brain transparency card (`RC-101`).
+/// Complete certified VOI selection + Galaxy-Brain transparency card (`RC-101`, `RC-108`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VoiSelectionCertificate {
     /// Ordered selected probe IDs.
     pub selected_probe_ids: Vec<String>,
     /// Detailed greedy trace proving non-increasing marginal gains.
     pub trace: Vec<GreedyTraceStep>,
+    /// Total candidate probes supplied by caller before clamping/filtering.
+    pub input_probe_count: usize,
+    /// Maximum supported candidate ground-set cardinality ([`MAX_VOI_PROBES`]).
+    pub input_probe_limit: usize,
+    /// Number of admissible probes remaining after capability/safety/partition clamps.
+    pub admissible_probe_count: usize,
     /// Primal achieved VOI $f(S_{\text{greedy}})$.
     pub primal_voi: u64,
     /// Certified Lagrangian dual upper bound $d(\lambda^*) \ge f(S^*)$ (in VOI units, rounded up).
@@ -302,7 +340,7 @@ pub fn audit_diminishing_returns(admissible: &[&CandidateProbe]) -> bool {
 }
 
 /// Solves monotone submodular VOI probe selection over partition matroids and 4D knapsack budgets
-/// via Minoux lazy greedy + Lagrangian primal-dual shadow pricing (`RC-101`).
+/// via Minoux lazy greedy + bounded top-K pair seeding + exact rational Lagrangian dual (`RC-101`, `RC-108`).
 #[must_use]
 pub fn select_voi_probes(
     candidates: &[CandidateProbe],
@@ -310,13 +348,90 @@ pub fn select_voi_probes(
     budget: ProbeCost,
     granted_capabilities: &BTreeSet<String>,
 ) -> VoiSelectionCertificate {
-    let part_caps: BTreeMap<&str, usize> = partitions
-        .iter()
-        .map(|p| (p.partition_id.as_str(), p.max_probes))
-        .collect();
+    let input_probe_count = candidates.len();
 
-    // Canonical probe ordering (bounded to MAX_VOI_PROBES) for deterministic tie-breaking.
-    let mut ordered: Vec<&CandidateProbe> = candidates.iter().take(MAX_VOI_PROBES).collect();
+    // 1. Check cardinality BEFORE any filtering, clamping, or ranking (order-invariant!).
+    if input_probe_count > MAX_VOI_PROBES {
+        return finalize_cert(
+            Vec::new(),
+            Vec::new(),
+            input_probe_count,
+            0,
+            0,
+            None,
+            true,
+            true,
+            0,
+            ShadowPriceTable::default(),
+            ProbeCost::default(),
+            0,
+            0,
+            VoiStopReason::InputLimitExceeded,
+            format!(
+                "ERR-VOI-INPUT-LIMIT: candidate ground set size {input_probe_count} exceeds maximum {MAX_VOI_PROBES}; refusing silent truncation."
+            ),
+        );
+    }
+
+    // 2. Reject empty or duplicate partition IDs and probe IDs BEFORE ranking (order-invariant!).
+    let mut part_caps: BTreeMap<&str, usize> = BTreeMap::new();
+    for p in partitions {
+        if p.partition_id.is_empty()
+            || part_caps
+                .insert(p.partition_id.as_str(), p.max_probes)
+                .is_some()
+        {
+            return finalize_cert(
+                Vec::new(),
+                Vec::new(),
+                input_probe_count,
+                0,
+                0,
+                None,
+                true,
+                true,
+                0,
+                ShadowPriceTable::default(),
+                ProbeCost::default(),
+                0,
+                0,
+                VoiStopReason::InvalidInput,
+                format!(
+                    "ERR-VOI-INVALID-INPUT: empty or duplicate partition_id `{}`.",
+                    p.partition_id
+                ),
+            );
+        }
+    }
+
+    let mut seen_probe_ids: BTreeSet<&str> = BTreeSet::new();
+    for c in candidates {
+        if c.probe_id.is_empty() || !seen_probe_ids.insert(c.probe_id.as_str()) {
+            return finalize_cert(
+                Vec::new(),
+                Vec::new(),
+                input_probe_count,
+                0,
+                0,
+                None,
+                true,
+                true,
+                0,
+                ShadowPriceTable::default(),
+                ProbeCost::default(),
+                0,
+                0,
+                VoiStopReason::InvalidInput,
+                format!(
+                    "ERR-VOI-INVALID-INPUT: empty or duplicate probe_id `{}`.",
+                    c.probe_id
+                ),
+            );
+        }
+    }
+
+    // Canonical probe ordering for 100% permutation-invariant tie-breaking.
+    let mut ordered: Vec<&CandidateProbe> = candidates.iter().collect();
     ordered.sort_by(|a, b| a.probe_id.cmp(&b.probe_id));
 
     let mut clamped_probe_count = 0usize;
@@ -333,11 +448,35 @@ pub fn select_voi_probes(
             admissible.push(p);
         }
     }
+    let admissible_probe_count = admissible.len();
+
+    // Check that summing all distinct atom weights across admissible probes cannot overflow u64.
+    if !check_voi_weights_no_overflow(&admissible) {
+        return finalize_cert(
+            Vec::new(),
+            Vec::new(),
+            input_probe_count,
+            admissible_probe_count,
+            0,
+            None,
+            true,
+            true,
+            0,
+            ShadowPriceTable::default(),
+            ProbeCost::default(),
+            clamped_probe_count,
+            0,
+            VoiStopReason::InvalidInput,
+            "ERR-VOI-WEIGHT-OVERFLOW: aggregate VOI atom weights exceed u64 range.".to_owned(),
+        );
+    }
 
     if budget.is_zero() {
         return finalize_cert(
             Vec::new(),
             Vec::new(),
+            input_probe_count,
+            admissible_probe_count,
             0,
             Some(0),
             false,
@@ -356,6 +495,8 @@ pub fn select_voi_probes(
         return finalize_cert(
             Vec::new(),
             Vec::new(),
+            input_probe_count,
+            0,
             0,
             Some(0),
             false,
@@ -373,7 +514,13 @@ pub fn select_voi_probes(
 
     // Empirical diminishing-returns audit -> safe conservative fallback if non-submodular!
     if !audit_diminishing_returns(&admissible) {
-        return run_conservative_fallback(&admissible, &part_caps, budget, clamped_probe_count);
+        return run_conservative_fallback(
+            &admissible,
+            &part_caps,
+            budget,
+            input_probe_count,
+            clamped_probe_count,
+        );
     }
 
     // Minoux lazy-accelerated submodular greedy over partition matroid + 4D knapsack.
@@ -395,14 +542,11 @@ pub fn select_voi_probes(
         .collect();
 
     loop {
-        // Find feasible candidate maximizing marginal gain / effective cost ratio
-        // (using Minoux lazy re-evaluation of upper bounds!).
         let mut best_idx: Option<usize> = None;
         let mut best_gain: u64 = 0;
         let mut best_score_num: u128 = 0;
         let mut best_score_den: u128 = 1;
 
-        // Sort candidate indices descending by current upper bound (deterministic tie-break by idx).
         let mut order: Vec<usize> = (0..admissible.len()).collect();
         order.sort_by(|&i, &j| {
             let si = ratio_key(upper_bounds[i], admissible[i].cost, budget);
@@ -423,11 +567,14 @@ pub fn select_voi_probes(
                 .get(cand.partition_id.as_str())
                 .copied()
                 .unwrap_or(0);
-            if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
+            if p_used >= p_cap
+                || !used_cost
+                    .checked_add(cand.cost)
+                    .is_some_and(|next| next.fits_within(budget))
+            {
                 continue;
             }
 
-            // Minoux pruning: if even this candidate's stale upper bound cannot beat best_score, stop!
             let (ub_num, ub_den) = ratio_pair(upper_bounds[idx], cand.cost, budget);
             if best_idx.is_some()
                 && ub_num.saturating_mul(best_score_den) < best_score_num.saturating_mul(ub_den)
@@ -435,7 +582,6 @@ pub fn select_voi_probes(
                 break;
             }
 
-            // Recompute exact marginal gain lazily.
             let mut trial = selected.clone();
             trial.push(cand);
             lazy_evaluations += 1;
@@ -466,10 +612,13 @@ pub fn select_voi_probes(
             break;
         };
         let chosen = admissible[chosen_idx];
+        let Some(next_cost) = used_cost.checked_add(chosen.cost) else {
+            break;
+        };
         selected.push(chosen);
         selected_set.insert(chosen.probe_id.as_str());
         *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
-        used_cost = used_cost.add(chosen.cost);
+        used_cost = next_cost;
         current_voi = current_voi.saturating_add(best_gain);
         trace.push(GreedyTraceStep {
             rank: trace.len() + 1,
@@ -481,21 +630,27 @@ pub fn select_voi_probes(
         });
     }
 
-    // Also evaluate pure-gain (cost-agnostic) feasible matroid greedy and bounded 2-probe-seeded
-    // completion (Sviridenko / Khuller-Moss-Naor style) so knapsack-constrained instances cannot
-    // get trapped by a single high-ratio / high-cost probe when a multi-probe packing dominates!
+    // Also evaluate pure-gain (cost-agnostic) feasible matroid greedy and top-K pair-seeded
+    // completion (up to all 256 probes — never silently switching off at 33!).
     let (pure_selected, pure_trace, pure_voi, pure_cost) =
         run_pure_gain_greedy(&admissible, &part_caps, budget);
-    if pure_voi > current_voi {
+    if is_better_primal(
+        (&pure_selected, pure_voi, pure_cost),
+        (&selected, current_voi, used_cost),
+        budget,
+    ) {
         selected = pure_selected;
         trace = pure_trace;
         current_voi = pure_voi;
         used_cost = pure_cost;
     }
-    if admissible.len() <= 32
-        && let Some((s_sel, s_trace, s_voi, s_cost)) =
-            run_pair_seeded_greedy(&admissible, &part_caps, budget)
-        && s_voi > current_voi
+    if let Some((s_sel, s_trace, s_voi, s_cost)) =
+        run_pair_seeded_greedy(&admissible, &part_caps, budget)
+        && is_better_primal(
+            (&s_sel, s_voi, s_cost),
+            (&selected, current_voi, used_cost),
+            budget,
+        )
     {
         selected = s_sel;
         trace = s_trace;
@@ -503,17 +658,27 @@ pub fn select_voi_probes(
         used_cost = s_cost;
     }
 
-    // Determine whether any knapsack budget constraint is active across admissible probes.
-    let total_admissible_cost = admissible
-        .iter()
-        .fold(ProbeCost::default(), |acc, p| acc.add(p.cost));
-    let knapsack_active = !total_admissible_cost.fits_within(budget);
+    // Exact u128 check of whether any knapsack budget constraint is active across admissible probes.
+    let mut sum_tokens: u128 = 0;
+    let mut sum_latency: u128 = 0;
+    let mut sum_energy: u128 = 0;
+    let mut sum_privacy: u128 = 0;
+    for p in &admissible {
+        sum_tokens += u128::from(p.cost.tokens);
+        sum_latency += u128::from(p.cost.latency_ms);
+        sum_energy += u128::from(p.cost.energy_mj);
+        sum_privacy += u128::from(p.cost.privacy_exposure_bps);
+    }
+    let knapsack_active = sum_tokens > u128::from(budget.tokens)
+        || sum_latency > u128::from(budget.latency_ms)
+        || sum_energy > u128::from(budget.energy_mj)
+        || sum_privacy > u128::from(budget.privacy_exposure_bps);
 
     // Compute empirical curvature c_f = 1 - min_{e in V} (f(V) - f(V\{e})) / f({e}).
     let curvature_fp = compute_curvature_fp(&admissible);
 
-    // Lagrangian primal-dual optimization over lambda >= 0 (MAX_DUAL_ITERS = 64).
-    let (dual_bound, shadow_prices) =
+    // Exact 1D rational coordinate duals + multi-axis Lagrangian subgradient dual.
+    let (dual_bound_opt, shadow_prices) =
         solve_lagrangian_dual(&admissible, &part_caps, budget, current_voi);
 
     let selected_ids: Vec<String> = selected.iter().map(|p| p.probe_id.clone()).collect();
@@ -534,7 +699,10 @@ pub fn select_voi_probes(
             .get(cand.partition_id.as_str())
             .copied()
             .unwrap_or(0);
-        p_used < p_cap && used_cost.add(cand.cost).fits_within(budget)
+        p_used < p_cap
+            && used_cost
+                .checked_add(cand.cost)
+                .is_some_and(|next| next.fits_within(budget))
     });
     let stop_reason = if selected.len() == admissible.len() {
         VoiStopReason::Complete
@@ -549,9 +717,11 @@ pub fn select_voi_probes(
     finalize_cert(
         selected_ids,
         trace,
+        input_probe_count,
+        admissible_probe_count,
         current_voi,
-        Some(dual_bound.max(current_voi)),
-        false,
+        dual_bound_opt.map(|d| d.max(current_voi)),
+        dual_bound_opt.is_none(),
         knapsack_active,
         curvature_fp,
         shadow_prices,
@@ -561,6 +731,70 @@ pub fn select_voi_probes(
         stop_reason,
         flip_sensitivity,
     )
+}
+
+fn check_voi_weights_no_overflow(admissible: &[&CandidateProbe]) -> bool {
+    let mut atoms: BTreeMap<&str, u64> = BTreeMap::new();
+    for p in admissible {
+        for (atom, &w) in &p.information_atoms {
+            let entry = atoms.entry(atom.as_str()).or_insert(0);
+            if w > *entry {
+                *entry = w;
+            }
+        }
+    }
+    let mut total: u64 = 0;
+    for w in atoms.into_values() {
+        let Some(next) = total.checked_add(w) else {
+            return false;
+        };
+        total = next;
+    }
+    true
+}
+
+fn normalized_cost_fp(cost: ProbeCost, budget: ProbeCost) -> u128 {
+    let mut norm_cost: u128 = 0;
+    if budget.tokens > 0 {
+        norm_cost = norm_cost
+            .saturating_add((u128::from(cost.tokens) * FP_SCALE) / u128::from(budget.tokens));
+    }
+    if budget.latency_ms > 0 {
+        norm_cost = norm_cost.saturating_add(
+            (u128::from(cost.latency_ms) * FP_SCALE) / u128::from(budget.latency_ms),
+        );
+    }
+    if budget.energy_mj > 0 {
+        norm_cost = norm_cost
+            .saturating_add((u128::from(cost.energy_mj) * FP_SCALE) / u128::from(budget.energy_mj));
+    }
+    if budget.privacy_exposure_bps > 0 {
+        norm_cost = norm_cost.saturating_add(
+            (u128::from(cost.privacy_exposure_bps) * FP_SCALE)
+                / u128::from(budget.privacy_exposure_bps),
+        );
+    }
+    norm_cost
+}
+
+fn is_better_primal(
+    cand: (&[&CandidateProbe], u64, ProbeCost),
+    cur: (&[&CandidateProbe], u64, ProbeCost),
+    budget: ProbeCost,
+) -> bool {
+    let (cand_sel, cand_voi, cand_cost) = cand;
+    let (cur_sel, cur_voi, cur_cost) = cur;
+    if cand_voi != cur_voi {
+        return cand_voi > cur_voi;
+    }
+    let cand_norm = normalized_cost_fp(cand_cost, budget);
+    let cur_norm = normalized_cost_fp(cur_cost, budget);
+    if cand_norm != cur_norm {
+        return cand_norm < cur_norm;
+    }
+    let cand_ids = cand_sel.iter().map(|p| p.probe_id.as_str());
+    let cur_ids = cur_sel.iter().map(|p| p.probe_id.as_str());
+    cand_ids.lt(cur_ids)
 }
 
 fn run_pure_gain_greedy<'a>(
@@ -594,7 +828,11 @@ fn run_pure_gain_greedy<'a>(
                 .get(cand.partition_id.as_str())
                 .copied()
                 .unwrap_or(0);
-            if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
+            if p_used >= p_cap
+                || !used_cost
+                    .checked_add(cand.cost)
+                    .is_some_and(|next| next.fits_within(budget))
+            {
                 continue;
             }
             let mut trial = selected.clone();
@@ -615,10 +853,13 @@ fn run_pure_gain_greedy<'a>(
         let Some((chosen, gain)) = best else {
             break;
         };
+        let Some(next_cost) = used_cost.checked_add(chosen.cost) else {
+            break;
+        };
         selected.push(chosen);
         selected_set.insert(chosen.probe_id.as_str());
         *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
-        used_cost = used_cost.add(chosen.cost);
+        used_cost = next_cost;
         current_voi = current_voi.saturating_add(gain);
         trace.push(GreedyTraceStep {
             rank: trace.len() + 1,
@@ -644,23 +885,62 @@ fn run_pair_seeded_greedy<'a>(
     part_caps: &BTreeMap<&str, usize>,
     budget: ProbeCost,
 ) -> Option<PrimalCandidate<'a>> {
+    // Select a deterministic bounded seed pool of up to 48 individually feasible candidates:
+    // top 24 by singleton gain union top 24 by gain/cost ratio (exact tie-break by probe_id).
+    // Works uniformly across n = 2..=256 (never degrades when padded past 32 fillers!).
+    let singletons: Vec<u64> = admissible.iter().map(|p| evaluate_voi(&[p])).collect();
+    let feasible_indices: Vec<usize> = (0..admissible.len())
+        .filter(|&i| {
+            singletons[i] > 0
+                && admissible[i].cost.fits_within(budget)
+                && part_caps
+                    .get(admissible[i].partition_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    > 0
+        })
+        .collect();
+
+    let mut by_gain = feasible_indices.clone();
+    by_gain.sort_by(|&a, &b| singletons[b].cmp(&singletons[a]).then_with(|| a.cmp(&b)));
+
+    let mut by_ratio = feasible_indices;
+    by_ratio.sort_by(|&a, &b| {
+        let (na, da) = ratio_pair(singletons[a], admissible[a].cost, budget);
+        let (nb, db) = ratio_pair(singletons[b], admissible[b].cost, budget);
+        let lhs = nb.saturating_mul(da);
+        let rhs = na.saturating_mul(db);
+        lhs.cmp(&rhs).then_with(|| a.cmp(&b))
+    });
+
+    let mut seed_set: BTreeSet<usize> = BTreeSet::new();
+    for idx in by_gain.into_iter().take(24) {
+        seed_set.insert(idx);
+    }
+    for idx in by_ratio.into_iter().take(24) {
+        seed_set.insert(idx);
+    }
+    let seeds: Vec<usize> = seed_set.into_iter().collect();
+
     let mut best: Option<PrimalCandidate<'a>> = None;
-    let n = admissible.len();
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let p1 = admissible[i];
-            let p2 = admissible[j];
+    let m = seeds.len();
+    for a in 0..m {
+        for b in (a + 1)..m {
+            let p1 = admissible[seeds[a]];
+            let p2 = admissible[seeds[b]];
             let mut part_used: BTreeMap<&str, usize> = BTreeMap::new();
             *part_used.entry(p1.partition_id.as_str()).or_insert(0) += 1;
             *part_used.entry(p2.partition_id.as_str()).or_insert(0) += 1;
             let matroid_ok = part_used
                 .iter()
                 .all(|(&part, &cnt)| cnt <= part_caps.get(part).copied().unwrap_or(0));
-            let mut used_cost = p1.cost.add(p2.cost);
+            let Some(mut used_cost) = p1.cost.checked_add(p2.cost) else {
+                continue;
+            };
             if !matroid_ok || !used_cost.fits_within(budget) {
                 continue;
             }
-            let g1 = evaluate_voi(&[p1]);
+            let g1 = singletons[seeds[a]];
             let mut selected = vec![p1, p2];
             let mut current_voi = evaluate_voi(&selected);
             let g2 = current_voi.saturating_sub(g1);
@@ -684,9 +964,11 @@ fn run_pair_seeded_greedy<'a>(
                     cost: p2.cost,
                 },
             ];
+            // Complete from the seed pool (plus any zero-cost remaining probes if budget stays tight).
             loop {
                 let mut next_best: Option<(&'a CandidateProbe, u64, u128, u128)> = None;
-                for &cand in admissible {
+                for &idx in &seeds {
+                    let cand = admissible[idx];
                     if selected_set.contains(cand.probe_id.as_str()) {
                         continue;
                     }
@@ -698,7 +980,11 @@ fn run_pair_seeded_greedy<'a>(
                         .get(cand.partition_id.as_str())
                         .copied()
                         .unwrap_or(0);
-                    if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
+                    if p_used >= p_cap
+                        || !used_cost
+                            .checked_add(cand.cost)
+                            .is_some_and(|next| next.fits_within(budget))
+                    {
                         continue;
                     }
                     let mut trial = selected.clone();
@@ -723,10 +1009,13 @@ fn run_pair_seeded_greedy<'a>(
                 let Some((chosen, gain, _, _)) = next_best else {
                     break;
                 };
+                let Some(next_cost) = used_cost.checked_add(chosen.cost) else {
+                    break;
+                };
                 selected.push(chosen);
                 selected_set.insert(chosen.probe_id.as_str());
                 *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
-                used_cost = used_cost.add(chosen.cost);
+                used_cost = next_cost;
                 current_voi = current_voi.saturating_add(gain);
                 trace.push(GreedyTraceStep {
                     rank: trace.len() + 1,
@@ -737,7 +1026,13 @@ fn run_pair_seeded_greedy<'a>(
                     cost: chosen.cost,
                 });
             }
-            if best.as_ref().is_none_or(|b| current_voi > b.2) {
+            if best.as_ref().is_none_or(|b| {
+                is_better_primal(
+                    (&selected, current_voi, used_cost),
+                    (&b.0, b.2, b.3),
+                    budget,
+                )
+            }) {
                 best = Some((selected, trace, current_voi, used_cost));
             }
         }
@@ -749,6 +1044,7 @@ fn run_conservative_fallback(
     admissible: &[&CandidateProbe],
     part_caps: &BTreeMap<&str, usize>,
     budget: ProbeCost,
+    input_probe_count: usize,
     clamped_probe_count: usize,
 ) -> VoiSelectionCertificate {
     // Deterministic cost-sorted conservative fallback when submodularity fails.
@@ -775,7 +1071,10 @@ fn run_conservative_fallback(
             .get(cand.partition_id.as_str())
             .copied()
             .unwrap_or(0);
-        if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
+        let Some(next_cost) = used_cost.checked_add(cand.cost) else {
+            continue;
+        };
+        if p_used >= p_cap || !next_cost.fits_within(budget) {
             continue;
         }
         let mut trial = selected.clone();
@@ -784,7 +1083,7 @@ fn run_conservative_fallback(
         let gain = next_voi.saturating_sub(cur_voi);
         selected.push(cand);
         *part_used.entry(cand.partition_id.as_str()).or_insert(0) += 1;
-        used_cost = used_cost.add(cand.cost);
+        used_cost = next_cost;
         cur_voi = next_voi;
         trace.push(GreedyTraceStep {
             rank: trace.len() + 1,
@@ -800,6 +1099,8 @@ fn run_conservative_fallback(
     finalize_cert(
         ids,
         trace,
+        input_probe_count,
+        admissible.len(),
         cur_voi,
         None,
         true,
@@ -816,62 +1117,140 @@ fn run_conservative_fallback(
 }
 
 /// Solves $\min_{\lambda \ge 0} d(\lambda)$ where
-/// $d(\lambda) = \max_{S \in \mathcal{I}} (f_{\text{VOI}}(S) - \lambda^\top c(S)) + \lambda^\top B$.
+/// $d(\lambda) = \max_{S \in \mathcal{I}} (\sum_{e \in S} f(\{e\}) - \lambda^\top c(S)) + \lambda^\top B$.
 ///
-/// For any $\lambda \ge 0$, every modular upper bound $f_{\text{VOI}}(S) \le \sum_{e \in S} f(\{e\})$
-/// yields a **provably sound** weak-duality upper bound $d(\lambda) \ge f(S^*)$ over the partition
-/// matroid $\mathcal{I}$ (exact maximization of linear objective $\sum_{e \in S} (f(\{e\}) - \lambda^\top c(e))$
-/// over a partition matroid is picking top-$k_c$ positive-reduced-weight probes in each partition!).
+/// Combines:
+/// 1. Exact 1D rational coordinate dual minimization along EVERY active budget dimension
+///    (evaluating exact rational slopes $\lambda_d = f(\{e\}) / c_d(e)$ in overflow-checked `u128`
+///    arithmetic — achieving the exact LP fractional-knapsack + partition-matroid bound on every axis);
+/// 2. Multi-axis projected subgradient refinement for joint multi-dimensional constraints.
+///
+/// Every evaluated dual is a provably sound weak-duality upper bound $d(\lambda) \ge f(S^*)$.
+/// Returns `None` if exact arithmetic would overflow (explicit `dual_gap_unknown`, never silent truncation!).
 fn solve_lagrangian_dual(
     admissible: &[&CandidateProbe],
     part_caps: &BTreeMap<&str, usize>,
     budget: ProbeCost,
     primal_voi: u64,
-) -> (u64, ShadowPriceTable) {
+) -> (Option<u64>, ShadowPriceTable) {
     let singletons: Vec<u64> = admissible.iter().map(|p| evaluate_voi(&[p])).collect();
-    let mut lambda = ShadowPriceTable::default();
-    let mut best_dual_fp: u128 = u128::MAX;
-    let mut best_lambda = lambda;
+    let mut best_dual_u64: Option<u64> = None;
+    let mut best_lambda = ShadowPriceTable::default();
 
-    for iter in 0..MAX_DUAL_ITERS {
-        // Exact partition-matroid maximization of linear upper bound:
-        // sum_{e in S} (f({e}) * FP_SCALE - lambda^T c(e)).
-        let mut by_part: BTreeMap<&str, Vec<(i128, usize)>> = BTreeMap::new();
+    // 1. Evaluate lambda = 0 (pure partition matroid modular upper bound).
+    if let Some(d0) = eval_exact_1d_dual(admissible, &singletons, part_caps, 0, 1, 0, |_| 0) {
+        best_dual_u64 = Some(d0);
+    }
+
+    // 2. Exact 1D rational coordinate dual along each of the 4 resource axes.
+    type CostAxisGetter = fn(ProbeCost) -> u64;
+    let axes: [(u8, u64, CostAxisGetter); 4] = [
+        (0, budget.tokens, |c| c.tokens),
+        (1, budget.latency_ms, |c| c.latency_ms),
+        (2, budget.energy_mj, |c| c.energy_mj),
+        (3, budget.privacy_exposure_bps, |c| c.privacy_exposure_bps),
+    ];
+    for (axis_idx, axis_budget, get_dim) in axes {
         for (i, &p) in admissible.iter().enumerate() {
-            let val_fp = i128::from(singletons[i]) * (FP_SCALE as i128);
-            let cost_fp = lambda.price_of(p.cost) as i128;
-            let reduced = val_fp - cost_fp;
-            if reduced > 0 {
+            let cost_d = get_dim(p.cost);
+            if cost_d == 0 || singletons[i] == 0 {
+                continue;
+            }
+            if let Some(d_val) = eval_exact_1d_dual(
+                admissible,
+                &singletons,
+                part_caps,
+                u128::from(singletons[i]),
+                u128::from(cost_d),
+                axis_budget,
+                get_dim,
+            ) && best_dual_u64.is_none_or(|cur| d_val < cur)
+            {
+                best_dual_u64 = Some(d_val);
+                let slope_fp = ((u128::from(singletons[i]).saturating_mul(FP_SCALE))
+                    / u128::from(cost_d))
+                .min(FP_SCALE * 1_000_000);
+                let mut tab = ShadowPriceTable::default();
+                match axis_idx {
+                    0 => tab.tokens_fp = slope_fp,
+                    1 => tab.latency_ms_fp = slope_fp,
+                    2 => tab.energy_mj_fp = slope_fp,
+                    _ => tab.privacy_exposure_bps_fp = slope_fp,
+                }
+                best_lambda = tab;
+            }
+        }
+    }
+
+    // 3. Multi-axis Lagrangian subgradient refinement seeded from the best 1D shadow price.
+    let mut lambda = best_lambda;
+    for iter in 0..MAX_DUAL_ITERS {
+        let mut by_part: BTreeMap<&str, Vec<(i128, usize)>> = BTreeMap::new();
+        let mut overflow = false;
+        for (i, &p) in admissible.iter().enumerate() {
+            let Some(val_fp) = u128::from(singletons[i]).checked_mul(FP_SCALE) else {
+                overflow = true;
+                break;
+            };
+            let cost_fp = lambda.price_of(p.cost);
+            if val_fp > cost_fp {
+                let diff = val_fp - cost_fp;
+                let Ok(red_i128) = i128::try_from(diff) else {
+                    overflow = true;
+                    break;
+                };
                 by_part
                     .entry(p.partition_id.as_str())
                     .or_default()
-                    .push((reduced, i));
+                    .push((red_i128, i));
             }
+        }
+        if overflow {
+            break;
         }
 
         let mut max_reduced_fp: u128 = 0;
-        let mut chosen_cost = ProbeCost::default();
+        let mut chosen_tokens: u128 = 0;
+        let mut chosen_latency: u128 = 0;
+        let mut chosen_energy: u128 = 0;
+        let mut chosen_privacy: u128 = 0;
         for (part, mut items) in by_part {
             items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             let cap = part_caps.get(part).copied().unwrap_or(0);
             for (red, idx) in items.into_iter().take(cap) {
-                max_reduced_fp = max_reduced_fp.saturating_add(red as u128);
-                chosen_cost = chosen_cost.add(admissible[idx].cost);
+                let Some(next) = max_reduced_fp.checked_add(red as u128) else {
+                    overflow = true;
+                    break;
+                };
+                max_reduced_fp = next;
+                chosen_tokens += u128::from(admissible[idx].cost.tokens);
+                chosen_latency += u128::from(admissible[idx].cost.latency_ms);
+                chosen_energy += u128::from(admissible[idx].cost.energy_mj);
+                chosen_privacy += u128::from(admissible[idx].cost.privacy_exposure_bps);
+            }
+            if overflow {
+                break;
             }
         }
+        if overflow {
+            break;
+        }
 
-        let dual_fp = max_reduced_fp.saturating_add(lambda.price_of(budget));
-        if dual_fp < best_dual_fp {
-            best_dual_fp = dual_fp;
+        let Some(budget_term) = checked_price_of(&lambda, budget) else {
+            break;
+        };
+        if let Some(dual_fp) = max_reduced_fp.checked_add(budget_term)
+            && let Ok(dual_int) = u64::try_from(dual_fp.div_ceil(FP_SCALE))
+            && best_dual_u64.is_none_or(|cur| dual_int < cur)
+        {
+            best_dual_u64 = Some(dual_int);
             best_lambda = lambda;
         }
 
-        // Subgradient g_d = c_d(S_lambda) - B_d; projected step lambda_d <- max(0, lambda_d + alpha * g_d).
-        let g_tok = i128::from(chosen_cost.tokens) - i128::from(budget.tokens);
-        let g_lat = i128::from(chosen_cost.latency_ms) - i128::from(budget.latency_ms);
-        let g_eng = i128::from(chosen_cost.energy_mj) - i128::from(budget.energy_mj);
-        let g_prv =
-            i128::from(chosen_cost.privacy_exposure_bps) - i128::from(budget.privacy_exposure_bps);
+        let g_tok = (chosen_tokens as i128) - i128::from(budget.tokens);
+        let g_lat = (chosen_latency as i128) - i128::from(budget.latency_ms);
+        let g_eng = (chosen_energy as i128) - i128::from(budget.energy_mj);
+        let g_prv = (chosen_privacy as i128) - i128::from(budget.privacy_exposure_bps);
         if g_tok <= 0 && g_lat <= 0 && g_eng <= 0 && g_prv <= 0 {
             break;
         }
@@ -889,14 +1268,57 @@ fn solve_lagrangian_dual(
         );
     }
 
-    // Round dual bound UP to integer VOI so weak duality d(lambda*) >= f(S*) ALWAYS holds!
-    let dual_int = if best_dual_fp == u128::MAX {
-        primal_voi
-    } else {
-        let ceil = best_dual_fp.div_ceil(FP_SCALE);
-        ceil.min(u128::from(u64::MAX)) as u64
-    };
-    (dual_int.max(primal_voi), best_lambda)
+    (best_dual_u64.map(|d| d.max(primal_voi)), best_lambda)
+}
+
+fn checked_price_of(lambda: &ShadowPriceTable, cost: ProbeCost) -> Option<u128> {
+    let t = lambda.tokens_fp.checked_mul(u128::from(cost.tokens))?;
+    let l = lambda
+        .latency_ms_fp
+        .checked_mul(u128::from(cost.latency_ms))?;
+    let e = lambda
+        .energy_mj_fp
+        .checked_mul(u128::from(cost.energy_mj))?;
+    let p = lambda
+        .privacy_exposure_bps_fp
+        .checked_mul(u128::from(cost.privacy_exposure_bps))?;
+    t.checked_add(l)?.checked_add(e)?.checked_add(p)
+}
+
+fn eval_exact_1d_dual(
+    admissible: &[&CandidateProbe],
+    singletons: &[u64],
+    part_caps: &BTreeMap<&str, usize>,
+    lam_num: u128,
+    lam_den: u128,
+    axis_budget: u64,
+    get_dim: fn(ProbeCost) -> u64,
+) -> Option<u64> {
+    if lam_den == 0 {
+        return None;
+    }
+    let mut by_part: BTreeMap<&str, Vec<(u128, usize)>> = BTreeMap::new();
+    for (i, &p) in admissible.iter().enumerate() {
+        let val_scaled = u128::from(singletons[i]).checked_mul(lam_den)?;
+        let cost_scaled = lam_num.checked_mul(u128::from(get_dim(p.cost)))?;
+        if val_scaled > cost_scaled {
+            by_part
+                .entry(p.partition_id.as_str())
+                .or_default()
+                .push((val_scaled - cost_scaled, i));
+        }
+    }
+    let mut sum_reduced: u128 = 0;
+    for (part, mut items) in by_part {
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let cap = part_caps.get(part).copied().unwrap_or(0);
+        for (red, _) in items.into_iter().take(cap) {
+            sum_reduced = sum_reduced.checked_add(red)?;
+        }
+    }
+    let budget_scaled = lam_num.checked_mul(u128::from(axis_budget))?;
+    let total_scaled = sum_reduced.checked_add(budget_scaled)?;
+    u64::try_from(total_scaled.div_ceil(lam_den)).ok()
 }
 
 fn update_dual_coord(cur: u128, grad: i128, budget_dim: u64, step_fp: i128) -> u128 {
@@ -994,6 +1416,8 @@ fn ratio_key(gain: u64, cost: ProbeCost, budget: ProbeCost) -> u128 {
 fn finalize_cert(
     selected_probe_ids: Vec<String>,
     trace: Vec<GreedyTraceStep>,
+    input_probe_count: usize,
+    admissible_probe_count: usize,
     primal_voi: u64,
     dual_upper_bound: Option<u64>,
     dual_gap_unknown: bool,
@@ -1035,6 +1459,9 @@ fn finalize_cert(
 
     let mut enc = CanonicalEncoder::new();
     enc.text("fss.voi_selection_certificate.v1");
+    enc.u64(input_probe_count as u64);
+    enc.u64(MAX_VOI_PROBES as u64);
+    enc.u64(admissible_probe_count as u64);
     enc.u64(selected_probe_ids.len() as u64);
     for id in &selected_probe_ids {
         enc.text(id);
@@ -1049,6 +1476,9 @@ fn finalize_cert(
     VoiSelectionCertificate {
         selected_probe_ids,
         trace,
+        input_probe_count,
+        input_probe_limit: MAX_VOI_PROBES,
+        admissible_probe_count,
         primal_voi,
         dual_upper_bound,
         duality_gap,

@@ -31,8 +31,9 @@ from pathlib import Path
 
 
 PY_RAN_RE = re.compile(r"^Ran ([1-9][0-9]*) tests? in ", re.MULTILINE)
-PY_OK_RE = re.compile(r"^OK\b", re.MULTILINE)
-CARGO_OK_RE = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed;")
+PY_OK_RE = re.compile(r"^OK(?:\s*\(([^)]*)\))?\s*$", re.MULTILINE)
+PY_SKIPPED_RE = re.compile(r"\bskipped=(\d+)\b")
+CARGO_OK_RE = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ignored;")
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -208,6 +209,23 @@ def run_steps(
     log_path = out_dir / log_name
     jsonl_path = out_dir / jsonl_name
 
+    # Refuse overwriting or appending into a previously used output slot (atomic exclusive create).
+    if jsonl_path.exists() or log_path.exists():
+        print(
+            f"ERR-RC-RUNNER-REUSED-OUTPUT: refusing to overwrite/append existing output in {out_dir}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        with jsonl_path.open("x", encoding="utf-8"):
+            pass
+    except FileExistsError:
+        print(
+            f"ERR-RC-RUNNER-REUSED-OUTPUT: refusing to reuse concurrent output slot {jsonl_path}",
+            file=sys.stderr,
+        )
+        return 2
+
     # Step list: every step is executed independently and checked fail-closed.
     steps: list[tuple[str, str, list[str]]] = []
     for script in pre_scripts:
@@ -275,7 +293,17 @@ def run_steps(
                     step_rc = 2
                     error_code = "ERR-RC-RUNNER-ZERO-TESTS"
                 else:
-                    test_count = int(m_ran.group(1))
+                    ran_count = int(m_ran.group(1))
+                    skipped_count = 0
+                    if m_ok.group(1):
+                        m_skip = PY_SKIPPED_RE.search(m_ok.group(1))
+                        if m_skip:
+                            skipped_count = int(m_skip.group(1))
+                    if skipped_count >= ran_count:
+                        step_rc = 2
+                        error_code = "ERR-RC-RUNNER-ALL-SKIPPED"
+                    else:
+                        test_count = ran_count - skipped_count
             elif kind == "cargo_test":
                 matches = [int(m.group(1)) for m in CARGO_OK_RE.finditer(out_text)]
                 if not matches or sum(matches) <= 0:

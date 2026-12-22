@@ -167,15 +167,16 @@ class TestRcRunnerGuard(unittest.TestCase):
             )
             _git(repo, "add", "tests/test_step_one.py")
             _git(repo, "commit", "-q", "-m", "break step 1 with import error")
+            out_import = Path(td) / "out_import"
             p_import = subprocess.run(
                 ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
                 capture_output=True,
                 text=True,
-                env=env,
+                env={**os.environ, "DEMO_OUT_DIR": str(out_import)},
                 check=False,
             )
             self.assertNotEqual(p_import.returncode, 0)
-            lines = (out_dir / "attempts.jsonl").read_text(encoding="utf-8").splitlines()
+            lines = (out_import / "attempts.jsonl").read_text(encoding="utf-8").splitlines()
             rec = json.loads(lines[-1])
             self.assertEqual(rec["observed_status"], "fail")
             self.assertEqual(len(rec["steps"]), 1, "must abort immediately after failing step 1")
@@ -184,18 +185,39 @@ class TestRcRunnerGuard(unittest.TestCase):
             (repo / "tests/test_step_one.py").write_text("# empty test file\n", encoding="utf-8")
             _git(repo, "add", "tests/test_step_one.py")
             _git(repo, "commit", "-q", "-m", "zero tests in step 1")
+            out_zero = Path(td) / "out_zero"
             p_zero = subprocess.run(
                 ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
                 capture_output=True,
                 text=True,
-                env=env,
+                env={**os.environ, "DEMO_OUT_DIR": str(out_zero)},
                 check=False,
             )
             self.assertNotEqual(p_zero.returncode, 0)
-            lines = (out_dir / "attempts.jsonl").read_text(encoding="utf-8").splitlines()
+            lines = (out_zero / "attempts.jsonl").read_text(encoding="utf-8").splitlines()
             rec_zero = json.loads(lines[-1])
             self.assertEqual(rec_zero["observed_status"], "fail")
             self.assertEqual(rec_zero["error_code"], "ERR-RC-RUNNER-ZERO-TESTS")
+
+            # (d) Committed all-skipped suite in step 1 -> fails closed with ERR-RC-RUNNER-ALL-SKIPPED.
+            (repo / "tests/test_step_one.py").write_text(
+                "import unittest\nclass T1(unittest.TestCase):\n    @unittest.skip('skipped')\n    def test_skip(self): pass\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tests/test_step_one.py")
+            _git(repo, "commit", "-q", "-m", "all skipped in step 1")
+            out_skip = Path(td) / "out_skip"
+            p_skip = subprocess.run(
+                ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "DEMO_OUT_DIR": str(out_skip)},
+                check=False,
+            )
+            self.assertNotEqual(p_skip.returncode, 0)
+            rec_skip = json.loads((out_skip / "attempts.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec_skip["observed_status"], "fail")
+            self.assertEqual(rec_skip["error_code"], "ERR-RC-RUNNER-ALL-SKIPPED")
 
     def test_04_dirty_test_vs_head_refused(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rc-guard-dirty-") as td:
@@ -231,6 +253,17 @@ class TestRcRunnerGuard(unittest.TestCase):
             self.assertEqual(rec["source_digest"], f"git:{head_commit}")
             self.assertEqual(len(rec["steps"]), 2)
             self.assertTrue(all(s["ok"] and s["tests"] == 1 for s in rec["steps"]))
+
+            # Reusing the exact same output directory MUST fail closed with ERR-RC-RUNNER-REUSED-OUTPUT!
+            proc_reuse = subprocess.run(
+                ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertNotEqual(proc_reuse.returncode, 0)
+            self.assertIn("ERR-RC-RUNNER-REUSED-OUTPUT", proc_reuse.stderr)
 
     def test_06_all_14_guarded_runners_reject_bogus_ref_and_rc_t66_list_is_faithful(self) -> None:
         for rel in GUARDED_RUNNERS:
