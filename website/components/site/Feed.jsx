@@ -114,14 +114,8 @@ const Feed = memo(function Feed({
   const decodingFailed = Boolean(source && decodeFailure === source);
   const picture = source && !decodingFailed && displayed?.source === source ? displayed.frame : null;
   const computedStyle = useMemo(
-    () =>
-      style ??
-      (slotIndex != null
-        ? large
-          ? { gridColumn: "1 / -1", gridRow: 1 }
-          : { gridColumn: slotIndex + 1, gridRow: 3 }
-        : undefined),
-    [style, large, slotIndex],
+    () => style ?? (slotIndex != null ? { "--slot": slotIndex + 1 } : undefined),
+    [style, slotIndex],
   );
   const reportPicture = useEffectEvent((frame) => {
     const timingAvailable = Boolean(video.current?.requestVideoFrameCallback);

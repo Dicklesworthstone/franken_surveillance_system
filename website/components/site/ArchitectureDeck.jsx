@@ -1,14 +1,12 @@
 "use client";
 import { useRef, useState } from "react";
-import { Badge, Figure, Section } from "./ui";
+import { Badge, Drawer, Figure, Section } from "./ui";
 
-const substrateStats = ({ domains, verbs, native, delegated, hybrid, implemented, registered }) => [
-  [String(domains), "CLI domains", "groups of commands in the unified fss help catalog"],
-  [String(verbs), "CLI verbs", "includes commands that require a companion executable"],
-  [String(native), "In-process verbs", `${delegated} more delegate to companions and ${hybrid} can use either route`],
-  [`${implemented} / ${registered}`, "Graph algorithms implemented", "registry status only, pending release qualification"],
-  ["14 / 8", "Agent ops and views", "shared fss/1 contract across CLI and local stdio MCP"],
-  ["0 ULP", "CPU kernel parity", "YOLOX-Nano executor 16x faster than the scalar reference and bit-identical to it (4.85 MB peak activations)"],
+const substrateStats = ({ verbs, implemented, registered }) => [
+  ["4", "outside crates", "Everything else in the program is written in this repository, in Rust with unsafe code forbidden."],
+  [String(verbs), "commands", "One fss program, grouped by task. Some hand over to a companion program."],
+  ["16x", "faster detector", "Than the plain reference version, on an ordinary CPU, with bit-identical answers."],
+  [`${implemented} of ${registered}`, "graph algorithms", "Marked implemented in the registry. None is qualified for release yet."],
 ];
 
 const PLANES = [
@@ -57,7 +55,7 @@ const PLANES = [
     forbids: "Never resends an unacknowledged dispatch blindly, never grants ambient credentials, and permanently rules out doors, weapons, pursuit or autonomous drone flight.",
     crates: ["fss-runtime", "fss-reference", "fss-cli"],
     binaries: ["fss-alert", "fss-review", "fss-export-package"],
-    proof: "Loopback HTTP webhook relay proves single POST on repeat approval and zero duplicate POSTs when the receiver drops the connection without replying; TLS and physical actuators are planned.",
+    proof: "Loopback HTTP webhook relay proves single POST on repeat approval and zero duplicate POSTs when the receiver drops the connection without replying; TLS relays are built and tried only against local servers. Physical actuators are planned.",
     standing: "runs",
   },
   {
@@ -69,60 +67,60 @@ const PLANES = [
     forbids: "Not a fourth truth plane. Cannot strengthen a knowledge state, erase a failure domain, drop a protected warning to fit a token budget, or bypass effect authority.",
     crates: ["fss-core", "fss-reference", "fss-cli"],
     binaries: ["fss", "fss-mcp", "fss-hydration-rehearsal"],
-    proof: "CLI and local stdio MCP share the diagnostic implementation. Authenticated remote MCP is planned.",
+    proof: "CLI and local stdio MCP share the diagnostic implementation. Authenticated remote MCP is built but not yet proven.",
     standing: "runs",
   },
 ];
 
 const COMPARISON = [
   {
-    dim: "Source custody",
-    nvr: "Transcodes or overwrites rolling clips; mutable database",
-    homelab: "Records clips via FFmpeg; no cryptographic source binding",
-    vlm: "Samples transient JPEGs or video URLs with no retention proof",
-    fss: "Seals raw stream bytes under SHA-256 before decode; child-first, root-last publication",
+    dim: "The original video",
+    nvr: "Usually re-encoded or overwritten on a loop",
+    homelab: "Saved as clips, with no way to prove they are unchanged",
+    vlm: "A few frames are sent and not kept",
+    fss: "Original bytes kept and fingerprinted before anything is decoded",
   },
   {
-    dim: "Camera gaps and absence",
-    nvr: "Quiet camera and failed camera both appear as no motion events",
-    homelab: "Missing detections look empty unless manually monitored",
-    vlm: "Prompts frequently hallucinate an all-clear across missed frames",
-    fss: "Separates working silence from missing input via CoverageWitness and 9 typed knowledge states",
+    dim: "A camera that goes blind",
+    nvr: "Often looks the same as a quiet night",
+    homelab: "Looks quiet unless you built a check for it",
+    vlm: "The model only knows about frames it was given",
+    fss: "Recorded as not seen, with the times. Never as nobody there",
   },
   {
-    dim: "Production runtime",
-    nvr: "Proprietary C/C++ appliances or closed Windows/Linux binaries",
-    homelab: "Glues Python, Node, FFmpeg, OpenCV, ONNX Runtime and MQTT",
-    vlm: "Cloud API calls plus Python/JS orchestration glue",
-    fss: "Safe pure Rust in every workspace crate (unsafe forbidden), 4 direct dependencies, no foreign production runtime",
+    dim: "How sure it is",
+    nvr: "A motion trigger, on or off",
+    homelab: "One confidence score per camera",
+    vlm: "A sentence that sounds confident",
+    fss: "A sum you can take apart, with shared faults counted once",
   },
   {
-    dim: "Belief and shared faults",
-    nvr: "Binary motion triggers or vendor alert toggles",
-    homelab: "Per-camera confidence thresholds trigger automations directly",
-    vlm: "Unverified prose confidence ('high confidence intruder')",
-    fss: "Integer milliban log-odds with Wilson intervals and common-cause failure-domain ablation",
+    dim: "What an AI agent gets",
+    nvr: "Usually nothing made for one",
+    homelab: "Scripts you write around an API",
+    vlm: "A prompt, and whatever it remembers",
+    fss: "14 set operations, short briefings and written handoffs",
   },
   {
-    dim: "AI agent control",
-    nvr: "No native agent control contract",
-    homelab: "Ad-hoc tool wrappers over REST/MQTT endpoints",
-    vlm: "Free-form prompt state lost across sessions; model calls act directly",
-    fss: "14 typed fss/1 ops, token-budgeted SituationCapsules, compression receipts and root-last handoffs",
+    dim: "Acting on it",
+    nvr: "A push message, sent as best it can",
+    homelab: "An automation tied straight to the detector",
+    vlm: "A tool call that runs at once",
+    fss: "Allowed in advance, checked before and after, and not blindly repeated",
   },
   {
-    dim: "Consequential effects",
-    nvr: "Best-effort push/email; retries can duplicate or silently drop",
-    homelab: "Fire-and-forget webhooks or automations tied to detector events",
-    vlm: "Tool call executes immediately with ambient API credentials",
-    fss: "Prepare, revalidate, commit by digest, observe, reconcile; lost ACK stays indeterminate, never resent",
+    dim: "Privacy and deleting",
+    nvr: "You delete clips by hand",
+    homelab: "Masks are optional, and cleanup is up to you",
+    vlm: "Frames of your home go to someone else's server",
+    fss: "Stays on your machine. Masks come first, and deletion follows every copy it tracks",
   },
   {
-    dim: "Privacy and deletion",
-    nvr: "Manual clip deletion; derived thumbnails/logs often linger",
-    homelab: "Optional zone masks; manual cleanup across DB and clips",
-    vlm: "Raw home frames uploaded to third-party model APIs",
-    fss: "Local-first; masks applied before analysis/export; graph-complete deletion closure with evidence holds",
+    dim: "Proven in real homes",
+    nvr: "Yes, for years, with many cameras",
+    homelab: "Yes, with a large community",
+    vlm: "Easy to try today",
+    fss: "No. It is unfinished and not qualified for release",
   },
 ];
 
@@ -134,9 +132,9 @@ const STANDING_LABEL = {
 
 // On a phone the comparison shows one other setup at a time beside this one.
 const AGAINST = [
-  ["nvr", "Ordinary NVR"],
-  ["homelab", "Home-lab glue"],
-  ["vlm", "VLM on frames"],
+  ["nvr", "Video recorder"],
+  ["homelab", "DIY home lab"],
+  ["vlm", "AI on snapshots"],
 ];
 
 export default function ArchitectureDeck({ counts }) {
@@ -160,17 +158,16 @@ export default function ArchitectureDeck({ counts }) {
   return (
     <Section
       id="architecture"
-      eyebrow="Closed pure-Rust substrate"
+      eyebrow="Under the hood"
       title="Built like a [flight recorder]."
       words={
         <p className="prose">
-          Most camera stacks bolt Python or Node glue onto FFmpeg, OpenCV, ONNX Runtime and a vendor cloud. Franken
-          Surveillance owns the packet parser, video decoders, CPU model executor, 3D geometry solvers, graph kernels and
-          crash-safe ledger in one safe Rust workspace, with zero unsafe code and four direct external crates.
+          Most setups join a camera app, a video library, a detector and a cloud account with scripts. Here one Rust
+          codebase covers the whole path on your own machine, from the first network packet to the last line of the record.
         </p>
       }
     >
-        <dl className="substrate reveal" aria-label="Verified workspace measurements">
+        <dl className="substrate reveal" aria-label="The program in numbers">
           {substrateStats(counts).map(([value, label, note]) => (
             <div key={label} className="substrate__item">
               <dt className="substrate__val num">{value}</dt>
@@ -183,100 +180,6 @@ export default function ArchitectureDeck({ counts }) {
         </dl>
 
         <Figure
-          className="fig--flush planes"
-          eyebrow="Four planes and a membrane"
-          title="Four separated planes and one agent operating membrane."
-          titleId="planes-title"
-          badge={<Badge kind="design">From the plan and the workspace</Badge>}
-          note={
-            <p>
-              A decoded frame does not prove source continuity, a model score does not establish a physical fact, and a
-              webhook reply does not verify delivery. Each layer states its own boundary.
-            </p>
-          }
-        >
-          <div className="planes__layout">
-            <div className="planes__tabs" role="tablist" aria-label="Operational planes" aria-orientation="vertical">
-              {PLANES.map((item, i) => {
-                const selected = item.id === plane.id;
-                return (
-                  <button
-                    key={item.id}
-                    ref={(el) => { tabRefs.current[i] = el; }}
-                    type="button"
-                    role="tab"
-                    id={`plane-tab-${item.id}`}
-                    tabIndex={selected ? 0 : -1}
-                    aria-selected={selected}
-                    aria-controls={selected ? `plane-panel-${item.id}` : undefined}
-                    className={"planes__tab" + (selected ? " is-active" : "")}
-                    onKeyDown={(e) => onTabKeyDown(e, i)}
-                    onClick={() => setActiveId(item.id)}
-                  >
-                    <span className="planes__code data">{item.code}</span>
-                    <span className="planes__name">{item.name}</span>
-                    <span className="planes__role">{item.role}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div
-              className="planes__panel"
-              role="tabpanel"
-              id={`plane-panel-${plane.id}`}
-              aria-labelledby={`plane-tab-${plane.id}`}
-            >
-              <div className="planes__panel-top">
-                <div>
-                  <p className="planes__code data">{plane.code}</p>
-                  <h4>{plane.name}</h4>
-                  <p className="planes__panel-role">{plane.role}</p>
-                </div>
-                <span className={"planes__standing planes__standing--" + plane.standing}>
-                  {STANDING_LABEL[plane.standing]}
-                </span>
-              </div>
-
-              <dl className="planes__facts">
-                <div>
-                  <dt>What it owns</dt>
-                  <dd>{plane.owns}</dd>
-                </div>
-                <div className="planes__forbids">
-                  <dt>Hard boundary</dt>
-                  <dd>{plane.forbids}</dd>
-                </div>
-                <div>
-                  <dt>Checked-in crates</dt>
-                  <dd className="planes__chips">
-                    {plane.crates.map((crateName) => (
-                      <span key={crateName} className="chip data">
-                        {crateName}
-                      </span>
-                    ))}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Key binaries</dt>
-                  <dd className="planes__chips">
-                    {plane.binaries.map((binName) => (
-                      <span key={binName} className="chip chip--bin data">
-                        {binName}
-                      </span>
-                    ))}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Current evidence</dt>
-                  <dd>{plane.proof}</dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-        </Figure>
-
-        <Figure
           className="fig--flush compare"
           eyebrow="Beside ordinary setups"
           title="How it differs from what you could run tonight."
@@ -284,8 +187,8 @@ export default function ArchitectureDeck({ counts }) {
           badge={<Badge kind="design">Our reading, not a benchmark</Badge>}
           note={
             <p>
-              Incumbent NVRs and home-lab stacks are mature, proven tools with broad camera ecosystems today. Franken
-              Surveillance is an unqualified reference implementation with a stricter design.
+              Recorders and home-lab setups are mature and support far more cameras. If you need something tonight, use one
+              of those.
             </p>
           }
         >
@@ -300,15 +203,15 @@ export default function ArchitectureDeck({ counts }) {
             <table className="compare__table" data-against={against}>
               <thead>
                 <tr>
-                  <th scope="col">Dimension</th>
+                  <th scope="col">What matters</th>
                   <th scope="col" className="is-nvr">
-                    Ordinary NVR
+                    Video recorder
                   </th>
                   <th scope="col" className="is-homelab">
-                    Home-lab glue
+                    DIY home lab
                   </th>
                   <th scope="col" className="is-vlm">
-                    VLM on frames
+                    AI on snapshots
                   </th>
                   <th scope="col" className="is-fss">
                     Franken Surveillance
@@ -319,13 +222,13 @@ export default function ArchitectureDeck({ counts }) {
                 {COMPARISON.map((row) => (
                   <tr key={row.dim}>
                     <th scope="row">{row.dim}</th>
-                    <td className="is-nvr" data-label="Ordinary NVR">
+                    <td className="is-nvr" data-label="Video recorder">
                       {row.nvr}
                     </td>
-                    <td className="is-homelab" data-label="Home-lab glue">
+                    <td className="is-homelab" data-label="DIY home lab">
                       {row.homelab}
                     </td>
-                    <td className="is-vlm" data-label="VLM on frames">
+                    <td className="is-vlm" data-label="AI on snapshots">
                       {row.vlm}
                     </td>
                     <td className="is-fss" data-label="Franken Surveillance">
@@ -337,6 +240,102 @@ export default function ArchitectureDeck({ counts }) {
             </table>
           </div>
         </Figure>
+
+        <Drawer kind="layers" detail="The five layers of the program: what each one does, what it may never do, and the crates and tests behind it.">
+          <Figure
+            className="fig--flush planes"
+            eyebrow="Four planes and a membrane"
+            title="Each layer has a job, and a line it cannot cross."
+            titleId="planes-title"
+            badge={<Badge kind="design">From the plan and the workspace</Badge>}
+            note={
+              <p>
+                A decoded frame does not prove source continuity, a model score does not establish a physical fact, and a
+                webhook reply does not verify delivery. Each layer states its own boundary.
+              </p>
+            }
+          >
+            <div className="planes__layout">
+              <div className="planes__tabs" role="tablist" aria-label="Operational planes" aria-orientation="vertical">
+                {PLANES.map((item, i) => {
+                  const selected = item.id === plane.id;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => { tabRefs.current[i] = el; }}
+                      type="button"
+                      role="tab"
+                      id={`plane-tab-${item.id}`}
+                      tabIndex={selected ? 0 : -1}
+                      aria-selected={selected}
+                      aria-controls={selected ? `plane-panel-${item.id}` : undefined}
+                      className={"planes__tab" + (selected ? " is-active" : "")}
+                      onKeyDown={(e) => onTabKeyDown(e, i)}
+                      onClick={() => setActiveId(item.id)}
+                    >
+                      <span className="planes__code data">{item.code}</span>
+                      <span className="planes__name">{item.name}</span>
+                      <span className="planes__role">{item.role}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="planes__panel"
+                role="tabpanel"
+                id={`plane-panel-${plane.id}`}
+                aria-labelledby={`plane-tab-${plane.id}`}
+              >
+                <div className="planes__panel-top">
+                  <div>
+                    <p className="planes__code data">{plane.code}</p>
+                    <h4>{plane.name}</h4>
+                    <p className="planes__panel-role">{plane.role}</p>
+                  </div>
+                  <span className={"planes__standing planes__standing--" + plane.standing}>
+                    {STANDING_LABEL[plane.standing]}
+                  </span>
+                </div>
+
+                <dl className="planes__facts">
+                  <div>
+                    <dt>What it owns</dt>
+                    <dd>{plane.owns}</dd>
+                  </div>
+                  <div className="planes__forbids">
+                    <dt>Hard boundary</dt>
+                    <dd>{plane.forbids}</dd>
+                  </div>
+                  <div>
+                    <dt>Checked-in crates</dt>
+                    <dd className="planes__chips">
+                      {plane.crates.map((crateName) => (
+                        <span key={crateName} className="chip data">
+                          {crateName}
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Key binaries</dt>
+                    <dd className="planes__chips">
+                      {plane.binaries.map((binName) => (
+                        <span key={binName} className="chip chip--bin data">
+                          {binName}
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Current evidence</dt>
+                    <dd>{plane.proof}</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          </Figure>
+        </Drawer>
     </Section>
   );
 }

@@ -120,6 +120,9 @@
 .drawer--design {
   --tone: #a9b6ff;
 }
+.drawer--layers {
+  --tone: var(--chapter);
+}
 .drawer__mark {
   flex: none;
   width: 10px;

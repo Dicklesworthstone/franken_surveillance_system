@@ -7,38 +7,40 @@ const COLUMNS = [
     "runs",
     "Runs in tests",
     [
-      "File import (MP4, fMP4, MKV, MPEG-TS, MJPEG, Annex-B) with SHA-256 custody of the raw bytes",
-      "Live capture over RTSP on TCP, HTTP MJPEG, and Wyze Cam v4 over pure-Rust TUTK-NEW/DTLS 1.2 on owner LAN",
-      "Pure-Rust decoding of baseline JPEG/MJPEG, and of H.264 (Baseline, Main, High) and 8-bit H.265 Main bit-exact against FFmpeg on fixtures",
-      "Model-free foreground watch, Kalman/Hungarian tracking, and two-camera corroboration",
-      "Frozen Model IR and a CPU executor 16x faster than the scalar reference and bit-identical to it, shipping YOLOX-Nano COCO-80",
-      "Integer milliban evidence fusion with Wilson intervals, split conformal prediction and common-cause ablation",
+      "File import (MP4, fMP4, MKV, MPEG-TS, MJPEG, Annex-B), keeping the original bytes under SHA-256",
+      "Live capture over RTSP on TCP and HTTP MJPEG, and from one Wyze Cam v4 on its owner's network",
+      "Pure-Rust decoding of baseline JPEG, and of H.264 (Baseline, Main, High) and 8-bit H.265 Main bit-exact against FFmpeg on fixtures",
+      "Motion watch, tracking, and matching one person across two cameras",
+      "The YOLOX-Nano detector on a CPU executor, 16x faster than the scalar reference and bit-identical to it",
+      "Evidence sums in whole millibans, with intervals and a recount without each shared source",
       graphStatus,
-      "Crash-safe append journal, root-last StagingSpool, owner privacy masks, graph-complete deletion closure, evidence holds and fenced local backup",
-      "One owner alert per corroborated event through an approved loopback HTTP webhook, never resent on lost ACK",
-      "CLI and local stdio MCP server with read-only doctor diagnostics and an optional agent envelope",
+      "A crash-safe journal, owner privacy masks, deletion that follows every reference, evidence holds and local backup",
+      "One owner alert per corroborated event through an approved local webhook, not blindly resent when the reply is lost",
+      "The command line and a local MCP server, with read-only health checks",
     ],
   ],
   [
     "built",
     "Built, not yet proven",
     [
-      "3-to-8 camera static matching and 4-to-16 exposure moving-point 3D fitting (fss-scene-fuse)",
-      "Schur-complement bundle adjustment, Brown-Conrady/fisheye rectification and FSATLAS1 camera localization",
-      "Tuya 3.4/3.5 LAN client, ONVIF Media1/Media2 onboarding, UniFi Protect bindings and atomic site probing",
-      "Factory-state camera onboarding plans across friction classes A to F (fss-provision)",
-      "Real-footage detection recall, AUPRC and score calibration for YOLOX-Nano",
+      "Matching across three to eight cameras, and 3D positions of moving points",
+      "Camera position solving, lens correction and saved landmark maps",
+      "Tuya, ONVIF and UniFi Protect support, and setup plans for cameras whose makers lock them down",
+      "10-bit H.265 (Main10) decoding",
+      "TLS alert relays, tried only against local test servers",
+      "Encrypted archives, S3 upload and restore, and repair codes",
+      "MCP over a network with authentication, and a live dashboard",
     ],
   ],
   [
     "planned",
     "Planned",
     [
-      "Live capture-time intervals aligned across cameras from shared physical events",
-      "Live property coverage maps with full 3D occlusion and FrankenNetworkX differential gates",
-      "Exterior lights, siren, PTZ and TLS production alert providers under explicit grants",
-      "Encryption at rest, RaptorQ repair symbols and off-site Backblaze B2 / Cloudflare R2 archive roots",
-      "Remote authenticated MCP, live operator TUI, USB UVC capture and local DSR release qualification",
+      "One clock for live streams, worked out from events that two cameras both saw",
+      "A live map of covered ground, with walls and trees in the way",
+      "Exterior lights, siren and pan-tilt cameras, each behind its own grant",
+      "Detection accuracy measured on real camera footage",
+      "USB cameras, RTP over UDP, and release qualification",
     ],
   ],
 ];
@@ -60,10 +62,9 @@ export default function Status({ measured, films }) {
       title="What [runs today]."
       words={
         <p className="prose">
-          Franken Surveillance is an unqualified Rust reference implementation. Tests use generated fixtures, offline
-          oracles and lab loopback rigs (plus one owner-LAN
-          Wyze Cam v4 capture proof). It has not been qualified for release, and no detection accuracy has been measured on
-          real camera footage.
+          Franken Surveillance is a reference implementation that has not been qualified for release. Its tests use generated
+          footage and local test servers, plus one capture from a real Wyze Cam v4. Nobody has yet measured how accurate its
+          detection is on real camera footage.
         </p>
       }
     >

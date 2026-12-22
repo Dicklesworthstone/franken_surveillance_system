@@ -1,6 +1,6 @@
 .substrate {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border-block: 1px solid var(--line);
 }
 .substrate__item {
@@ -205,13 +205,13 @@
 
 @media (max-width: 1080px) {
   .substrate {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .substrate__item:nth-child(3n + 1) {
+  .substrate__item:nth-child(odd) {
     padding-left: 0;
     border-left: 0;
   }
-  .substrate__item:nth-child(n + 4) {
+  .substrate__item:nth-child(n + 3) {
     border-top: 1px solid var(--line);
   }
   .planes__layout {
@@ -223,20 +223,8 @@
   }
 }
 @media (max-width: 640px) {
-  .substrate {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .substrate__item,
-  .substrate__item:nth-child(3n + 1) {
-    padding: 20px 12px 22px;
-    border-left: 1px solid var(--line);
-  }
-  .substrate__item:nth-child(odd) {
-    padding-left: 0;
-    border-left: 0;
-  }
-  .substrate__item:nth-child(n + 3) {
-    border-top: 1px solid var(--line);
+  .substrate__item {
+    padding-block: 20px 22px;
   }
   .planes__facts > div {
     grid-template-columns: minmax(0, 1fr);

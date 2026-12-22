@@ -69,7 +69,7 @@ export function Figure({ as: Tag = "section", id, eyebrow, title, titleId, badge
   );
 }
 
-const DRAWER = { measured: "Measured on these films", design: "From the design registry" };
+const DRAWER = { measured: "Measured on these films", design: "From the design registry", layers: "For engineers" };
 
 /**
  * The figures that back a section up, folded under one line so the section reads in a screen or
@@ -99,22 +99,17 @@ export function Drawer({ kind = "measured", detail, count = 1, children }) {
 
 const STANDING = { runs: "Runs in tests", built: "Built, not yet proven", planned: "Planned", demo: "This demo only" };
 
-/** What exists behind a section, by how far it has got. */
+/** What exists behind a section, by how far it has got: one line each, and the whole list is at #status. */
 export function Standing({ rows }) {
   return (
-    <div className="standing reveal">
-      <p className="standing__label micro" aria-hidden="true">
-        Where this stands
-      </p>
-      <ul aria-label="Where this stands" style={{ "--n": rows.length }}>
-        {rows.map(([kind, text]) => (
-          <li key={kind + text} className={"standing__row standing__row--" + kind}>
-            <strong>{STANDING[kind]}</strong>
-            <span>{text}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <ul className="standing reveal" aria-label="Where this stands" style={{ "--n": rows.length }}>
+      {rows.map(([kind, text]) => (
+        <li key={kind + text} className={"standing__row standing__row--" + kind}>
+          <strong>{STANDING[kind]}</strong>
+          <span>{text}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 export const standingLabel = (kind) => STANDING[kind];

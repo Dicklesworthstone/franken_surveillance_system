@@ -16,19 +16,20 @@ export default function ViewZoomBench({ native }) {
   const tabRefs = useRef([]);
   const view = VIEWS.find((v) => v.id === selectedId) ?? VIEWS[0];
 
-  const brief = native?.briefing ?? null;
+  // The session's first call that asked for this view under a stated token limit.
+  const call = native?.calls?.find((c) => c.view === view.name && c.outcome === "ok" && c.tokens && c.target) ?? null;
   const refusedPulse = native?.calls?.find((c) => c.view === "pulse" && c.outcome === "refused") ?? null;
 
   let takeNote = null;
   let isMeasuredNote = false;
   if (view.name === "pulse" && refusedPulse) {
     takeNote = `Refused on this take: ${refusedPulse.reason ?? refusedPulse.error ?? "critical facts exceeded the 300-token ceiling"} (fail-closed, never silently truncated).`;
-  } else if (view.name === "brief" && brief) {
-    const crit = brief.compression?.critical;
+  } else if (call) {
+    const crit = native.briefing?.call === call.call ? native.briefing.compression?.critical : null;
     const critText = crit
       ? ` with ${crit.omittedCriticalItems} of ${crit.knownCriticalItems} critical items omitted`
       : "";
-    takeNote = `Measured on this take: ${brief.tokens.toLocaleString("en")} of ${brief.target.toLocaleString("en")} tokens returned${critText}.`;
+    takeNote = `Measured on this take: ${call.tokens.toLocaleString("en")} of ${call.target.toLocaleString("en")} tokens returned${critText}.`;
     isMeasuredNote = true;
   }
 
@@ -55,7 +56,6 @@ export default function ViewZoomBench({ native }) {
         <p>
           Purposes, sections and token budgets from architecture/agent_views.json, drawn on a square-root scale so the
           smallest views stay visible.
-          {brief && ` Brief measured at ${brief.tokens.toLocaleString("en")} tokens on this take.`}
         </p>
       }
     >

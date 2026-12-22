@@ -96,6 +96,8 @@ export function loadTake() {
     // A frame from late in the loop, with the lights on, when the loop has been rendered.
     still: has("hero-still.jpg") ? `/watch/${id}/hero-still.jpg` : still ? `/watch/${id}/stills/${still}` : null,
     staged: Boolean(still),
+    // The five small screens beside the loop, as one film (scripts/make-wall.mjs).
+    wall: existsSync(join(root, "wall", "wall.mp4")) ? "/watch/wall/wall.mp4" : null,
   };
   const { tracks, boxes, ...summary } = take;
   let boxesFile = "native-boxes.json";

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { CHAPTERS } from "../components/site/chapters.js";
 import { SHARE, SHARE_LINE } from "../components/site/share.js";
+import { STILL_FRAME } from "../lib/watch/hero.js";
 import { loadTake } from "../lib/watch/load.js";
 import { stamp } from "../lib/watch/take.js";
 
@@ -24,7 +25,6 @@ const lit = (title) => esc(title).replace(/\[([^\]]+)\]/g, '<span class="lit">$1
 const plain = (title) => title.replace(/[[\]]/g, "");
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-const STILL_FRAME = 112; // components/site/Home.jsx: the frame of the hero loop the still was taken from
 const take = loadTake();
 const { summary, story, spans, heroTruth } = take;
 const at = heroTruth.frames[STILL_FRAME];

@@ -1,0 +1,85 @@
+{
+  "schema": "fss.site.wall.v1",
+  "made_by": "website/scripts/make-wall.mjs",
+  "first_scene_frame": 429,
+  "frames": 120,
+  "fps": 12,
+  "sources": {
+    "gate": {
+      "source": "watch/intrusion/gate.mp4",
+      "source_sha256": "ddd7695881ebb9308f2d994e5c37e0f7a1cbbbe51c0fa62f0cecffcd81beb061",
+      "crop": [
+        432,
+        84,
+        848,
+        636
+      ]
+    },
+    "driveway": {
+      "source": "watch/intrusion/driveway.mp4",
+      "source_sha256": "b39bc0ac2edffdcfde252d29bbbb601f0338d3389b250098577e777f62f25de8",
+      "crop": [
+        0,
+        140,
+        640,
+        480
+      ]
+    },
+    "doorbell": {
+      "source": "watch/intrusion/doorbell.mp4",
+      "source_sha256": "b4ff95111d20e93aa801e12ef9e5b3cfcf86ce840262a7be5dd931add74c0628",
+      "crop": [
+        0,
+        180,
+        960,
+        720
+      ]
+    },
+    "porch": {
+      "source": "watch/intrusion/porch.mp4",
+      "source_sha256": "34f0734c8ff3148eabdb3e27566e5cc6a99450a8cc7ffef439b9ca3b03e902fa",
+      "crop": [
+        432,
+        84,
+        848,
+        636
+      ]
+    },
+    "entry": {
+      "source": "watch/intrusion/entry.mp4",
+      "source_sha256": "d78b148e635ad42b37a8b526130f4beeb9c440923fe19fbeed50b92d82623e67",
+      "crop": [
+        236,
+        84,
+        848,
+        636
+      ]
+    }
+  },
+  "files": {
+    "wall.mp4": {
+      "sha256": "721893c296d2aad1683455f619667e78628c519c4bc5154a7e5703398fc0d641",
+      "bytes": 592568
+    },
+    "gate.webp": {
+      "sha256": "3a0f9162d72e18b175fc72be88c8623a6f2510835829b15d995671ff5ecfbfa1",
+      "bytes": 12078
+    },
+    "driveway.webp": {
+      "sha256": "de746170ae0b54a3e66c54f8fcb000d4ba4ca620f8b33defa03af3582be330bd",
+      "bytes": 8782
+    },
+    "doorbell.webp": {
+      "sha256": "ef0b44bb3abb9adc8c92a48be12090913a88d1f14b046e66ab46a16c0100e520",
+      "bytes": 5706
+    },
+    "porch.webp": {
+      "sha256": "c7de83e67a1ef88eca0dbb3d0290ecd3906296bf7bcba8cdd7dca2a6d291229d",
+      "bytes": 7822
+    },
+    "entry.webp": {
+      "sha256": "f379763750fb6be4e8ac66f9fbcdf93e8df3b43362a4c31993bfab9bf579ae7d",
+      "bytes": 6190
+    }
+  }
+}

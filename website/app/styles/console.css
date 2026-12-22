@@ -1,12 +1,30 @@
 .replay {
   padding: clamp(8px, 2vw, 28px) 0 clamp(64px, 8vw, 120px);
 }
+/* A control desk. In one window: the film, the other cameras, the map, Play and the timeline, what is
+   known about each person, and the newest thing the agent did. Everything is sized from the height of
+   the film, and that from what the window leaves once the bar above and the rows below have their
+   share, so nothing a visitor needs while it plays is ever a scroll away. */
 .console {
+  --w: min(100vw - 2 * var(--gutter), var(--wide));
+  --pad: 14px;
+  --film: max(330px, min(100svh - 438px, (0.79 * var(--w) - 20px) / 2.1333));
+  --bank: calc((var(--film) - 32px) / 5 * 1.7778 - 38px);
   position: relative;
   display: grid;
+  grid-template-columns: calc(var(--pad) + var(--film) * 1.7778 + 10px + var(--bank)) minmax(0, 1fr);
+  grid-template-areas:
+    "errors errors"
+    "caption controls"
+    "feeds site"
+    "time read"
+    "now now"
+    "agent ledger"
+    "key key";
+  column-gap: 14px;
   contain: layout style;
   border: 1px solid var(--line-strong);
-  border-radius: 30px;
+  border-radius: 26px;
   /* Not clipped to its corners: a rounded clip round five films makes the browser draw the whole
      console to one side on every frame. Nothing inside reaches a corner. */
   background: linear-gradient(180deg, rgb(255 255 255 / 0.035), transparent 240px), #070a0f;
@@ -14,6 +32,9 @@
 }
 .console:focus:not(:focus-visible) {
   outline: none;
+}
+.console__errors {
+  grid-area: errors;
 }
 .console__error {
   padding: 12px 22px;
@@ -26,68 +47,29 @@
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
-.console__bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 24px;
-  padding: 13px 20px 13px 24px;
-  border-bottom: 1px solid var(--line);
-}
-.console__id {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.console__rec {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--track-a);
-  box-shadow: 0 0 14px rgb(255 122 77 / 0.9);
-}
-.console__controls-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 20px;
-}
-.console__follow {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.86rem;
-  font-weight: 550;
+/* What is on the main screen, above it and not over it: anything drawn over a playing film is put
+   together again with every frame. */
+.console__caption {
+  grid-area: caption;
+  align-self: center;
+  min-width: 0;
+  padding: 8px 0 8px var(--pad);
+  font-size: 0.84rem;
+  line-height: 1.4;
   color: var(--soft);
-  white-space: nowrap;
-  cursor: pointer;
 }
-
-/* Films on the left; the site model and what is known about each person on the right. */
-.console__stage {
-  display: grid;
-  grid-template-columns: minmax(0, 2.15fr) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "feeds site"
-    "feeds read";
-  gap: 16px 18px;
-  padding: 18px;
+/* Room for two lines, so the rows below stay put when the sentence wraps. */
+.console__caption-info {
+  align-content: center;
+  min-height: 2.9em;
 }
-/* One element per camera. The selected one sits in the large slot on row 1. */
-.console__feeds {
-  grid-area: feeds;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0 10px;
-  align-items: start;
-  align-content: start;
+.console__caption strong {
+  font-weight: 700;
+  color: #fff;
 }
-/* Beside the film and not over it: anything drawn over a playing film is put together again with every frame. */
 .console__chip {
   display: inline-block;
-  margin-right: 9px;
+  margin-right: 8px;
   padding: 1px 8px;
   border-radius: 6px;
   background: var(--lamp);
@@ -97,28 +79,152 @@
   font-weight: 700;
   letter-spacing: 0;
 }
-.console__caption {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  margin: 13px 2px 14px;
-  font-size: 0.9rem;
-  line-height: 1.5;
+.console__controls-bar {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 14px;
+  min-width: 0;
+  min-height: 50px;
+  padding-right: var(--pad);
+}
+.console__controls-bar .switch {
+  flex-wrap: nowrap;
+}
+.console__controls-bar .switch button {
+  min-height: 30px;
+  padding: 3px 9px;
+  font-size: 0.75rem;
+}
+.console__follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 550;
+  color: var(--soft);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* One element per camera. The chosen one takes the main screen; the others keep their place in the
+   column beside it, in the timeline's own order. */
+.console__feeds {
+  grid-area: feeds;
+  display: grid;
+  grid-template-columns: calc(var(--film) * 1.7778) var(--bank);
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+  gap: 8px 10px;
+  height: var(--film);
+  margin-left: var(--pad);
+}
+.feed--large,
+.console__screen,
+.console__start {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+.console .feed:not(.feed--large),
+.slot {
+  grid-column: 2;
+  grid-row: var(--slot);
+  align-self: start;
+}
+.console__screen {
+  cursor: pointer;
+}
+.console__start {
+  z-index: 3;
+  place-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 28px 12px 12px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  border-radius: 999px;
+  background: rgb(5 7 11 / 0.82);
+  box-shadow: 0 20px 60px -10px rgb(0 0 0 / 0.9);
+  font-size: 1.08rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: #fff;
+  transition: border-color 180ms;
+}
+.console__start:hover {
+  border-color: var(--lamp);
+}
+.console__start svg {
+  box-sizing: border-box;
+  width: 52px;
+  height: 52px;
+  padding: 15px 14px 15px 16px;
+  border-radius: 50%;
+  background: var(--lamp);
+  color: var(--lamp-ink);
+  fill: currentColor;
+}
+/* A camera's place in the column. */
+.slot {
+  display: block;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Its outline runs just outside the film that covers it, so it needs no layer of its own above the film. */
+.slot__frame {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  outline: 1px solid var(--line-strong);
+  outline-offset: 0;
+  transition: outline-color 160ms;
+}
+.slot.is-selected .slot__frame {
+  outline: 2px solid var(--lamp);
+  outline-offset: -2px;
+  background: rgb(255 194 77 / 0.1);
+}
+.slot:hover:not(.is-selected) .slot__frame {
+  outline: 2px solid rgb(255 255 255 / 0.7);
+}
+.slot__active {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--lamp);
+  color: var(--lamp-ink);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.slot__name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding-inline: 1px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   color: var(--soft);
 }
-/* Two lines are kept so the strip below does not move when the sentence changes length. */
-.console__caption-info {
-  min-height: 3em;
-}
-.console__caption strong {
-  font-weight: 700;
+.slot.is-selected .slot__name {
   color: #fff;
 }
+.slot__name i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
 .console__site {
   grid-area: site;
   position: relative;
-  min-height: 340px;
+  min-width: 0;
+  margin-right: var(--pad);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 16px;
   overflow: hidden;
   background: #05070a;
 }
@@ -130,14 +236,26 @@
 }
 .console__view {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  background: rgb(5 7 11 / 0.78);
+  top: 9px;
+  right: 9px;
+  background: rgb(5 7 11 / 0.82);
+}
+.console__view button {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 0.74rem;
 }
 .console__readouts {
   grid-area: read;
   display: grid;
-  gap: 10px;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin-right: var(--pad);
+  padding-block: 12px;
+}
+.console__tabs {
+  display: none;
 }
 
 /* A camera */
@@ -176,70 +294,6 @@
   .feed:not(.feed--large) .feed__waiting {
     font-size: 0;
   }
-}
-/* The strip under the main screen: one fixed place per camera. */
-.slot {
-  grid-row: 3;
-  display: block;
-  text-align: left;
-  -webkit-tap-highlight-color: transparent;
-}
-/* Its outline runs just outside the film that covers it, so it needs no layer of its own above the film. */
-.slot__frame {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 16 / 9;
-  border-radius: 12px;
-  outline: 1px solid var(--line-strong);
-  outline-offset: 0;
-  text-align: center;
-  transition: outline-color 160ms;
-}
-.slot.is-selected .slot__frame {
-  outline: 2px solid var(--lamp);
-  outline-offset: -2px;
-  background: rgb(255 194 77 / 0.1);
-}
-.slot:hover:not(.is-selected) .slot__frame {
-  outline: 2px solid rgb(255 255 255 / 0.7);
-}
-.slot__active {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-}
-.slot__active b {
-  padding: 1px 8px;
-  border-radius: 6px;
-  background: var(--lamp);
-  color: var(--lamp-ink);
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-.slot__active span {
-  font-size: 0.7rem;
-  line-height: 1.25;
-  color: var(--soft);
-}
-.slot__name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 8px 2px 0;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--soft);
-}
-.slot.is-selected .slot__name {
-  color: #fff;
-}
-.slot__name i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
 }
 /* Full height of the frame at the film's own shape, so a square doorbell picture is not cropped. */
 .feed__picture {
@@ -423,7 +477,7 @@
 /* What is known about each person right now */
 .readout {
   position: relative;
-  padding: 12px 16px 13px 20px;
+  padding: 10px 14px 11px 18px;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: rgb(255 255 255 / 0.022);
@@ -459,39 +513,41 @@
   color: #fff;
 }
 .readout__detail {
-  min-height: 2.9em;
+  /* The longest sentence, so the rows below do not move when it changes. */
+  min-height: 4.26em;
   margin-top: 3px;
-  font-size: 0.85rem;
-  line-height: 1.45;
+  font-size: 0.8rem;
+  line-height: 1.42;
   color: var(--soft);
 }
 
 /* Who saw whom, when */
 .timeline {
+  grid-area: time;
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  gap: 18px 30px;
-  padding: 22px 26px 20px;
-  border-block: 1px solid var(--line);
-  background: rgb(0 0 0 / 0.28);
+  grid-template-columns: 178px minmax(0, 1fr);
+  gap: 14px 22px;
+  align-items: center;
+  min-width: 0;
+  padding: 12px 0 12px var(--pad);
 }
 .timeline__controls {
   display: grid;
-  gap: 14px;
-  align-content: start;
+  gap: 9px;
+  align-content: center;
 }
 .timeline__transport {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .timeline__play {
   flex: none;
   display: grid;
   place-items: center;
-  width: 62px;
-  height: 62px;
-  border-radius: 22px;
+  width: 58px;
+  height: 58px;
+  border-radius: 20px;
   background: var(--lamp);
   color: var(--lamp-ink);
   box-shadow: 0 0 44px -8px rgb(255 194 77 / 0.75);
@@ -506,8 +562,8 @@
   transform: scale(0.95);
 }
 .timeline__play svg {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   fill: currentColor;
 }
 .timeline__steppers {
@@ -536,35 +592,44 @@
 }
 .timeline__now .data {
   display: block;
-  font-size: 1.6rem;
+  font-size: 1.5rem;
   font-weight: 500;
-  line-height: 1.1;
-  letter-spacing: -0.04em;
+  line-height: 1.05;
+  letter-spacing: -0.045em;
   color: #fff;
 }
 .timeline__beat {
   display: block;
-  margin-top: 4px;
-  font-size: 0.9rem;
+  overflow: hidden;
+  margin-top: 3px;
+  font-size: 0.82rem;
   font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--soft);
 }
+/* A number and what it is the chance of, kept to two short lines whether or not there is one yet. */
 .timeline__case {
-  min-height: 2.7em;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  font-size: 0.76rem;
+  line-height: 1.28;
   color: var(--soft);
 }
 .timeline__case strong {
-  display: block;
-  font-size: 1.75rem;
+  flex: none;
+  font-size: 1.5rem;
   font-weight: 800;
-  line-height: 1.1;
+  line-height: 1;
   letter-spacing: -0.045em;
   color: var(--lamp);
 }
 .timeline__chart {
-  --name: 96px;
+  --name: 88px;
+  container-type: inline-size;
   position: relative;
   min-width: 0;
 }
@@ -572,7 +637,7 @@
 .timeline__marks {
   position: relative;
   z-index: 1;
-  height: 26px;
+  height: 21px;
   margin-left: var(--name);
   pointer-events: none;
 }
@@ -592,19 +657,20 @@
 }
 .timeline__marks button {
   display: block;
-  padding: 1px 4px 8px 8px;
-  font-size: 0.78rem;
+  padding: 0 4px 6px 7px;
+  font-size: 0.74rem;
   font-weight: 550;
   line-height: 1.2;
+  text-align: left;
   white-space: nowrap;
   color: var(--faint);
   transition: color 160ms;
 }
 .timeline__marks--below button {
-  padding: 11px 4px 1px 8px;
+  padding: 6px 4px 0 7px;
 }
 .timeline__marks li.is-end button {
-  padding-inline: 4px 8px;
+  padding-inline: 4px 7px;
   text-align: right;
 }
 .timeline__marks button.is-past {
@@ -616,7 +682,7 @@
 .timeline__lanes {
   position: relative;
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 .timeline__lane {
   display: grid;
@@ -624,19 +690,20 @@
   align-items: center;
 }
 .timeline__name {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   font-weight: 550;
+  line-height: 1.1;
   color: var(--soft);
 }
 .timeline__track {
   position: relative;
-  height: 16px;
-  border-radius: 5px;
+  height: 13px;
+  border-radius: 4px;
   background: rgb(255 255 255 / 0.05);
 }
 .timeline__lane--case .timeline__track {
-  height: 46px;
-  margin-bottom: 6px;
+  height: 30px;
+  margin-bottom: 3px;
   border-radius: 0;
   border-bottom: 1px solid rgb(255 255 255 / 0.2);
   background: none;
@@ -664,8 +731,8 @@
 }
 .timeline__head {
   position: absolute;
-  top: -8px;
-  bottom: -8px;
+  top: -6px;
+  bottom: -6px;
   left: calc(var(--name) + (100% - var(--name)) * var(--at));
   width: 2px;
   margin-left: -1px;
@@ -713,32 +780,98 @@
   outline: 2px solid var(--lamp);
   outline-offset: 3px;
 }
-.timeline__scale {
+
+/* The chart is as wide as the film above it, and beside the map that can be too narrow for every name on
+   one line. Each then wraps onto two short ones. */
+@container (max-width: 700px) {
+  .timeline__marks {
+    height: 34px;
+  }
+  .timeline__marks--below {
+    height: 36px;
+  }
+  .timeline__marks button {
+    width: max-content;
+    max-width: 7.6em;
+    white-space: normal;
+  }
+}
+@container (max-width: 600px) {
+  .timeline__marks,
+  .timeline__lanes {
+    --name: 74px;
+  }
+  .timeline__marks button {
+    font-size: 0.7rem;
+  }
+  .timeline__marks:not(.timeline__marks--below) button {
+    max-width: 5.6em;
+  }
+}
+
+/* The newest line of the agent's list and of the ledger's, one row under the desk. */
+.console__now {
+  grid-area: now;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block: 1px solid var(--line);
+  background: rgb(0 0 0 / 0.32);
+}
+.console__now > div {
   display: flex;
-  justify-content: space-between;
-  margin: 10px 0 0 var(--name);
-  font-size: 0.7rem;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 16px;
+  font-size: 0.82rem;
+}
+.console__now > div + div {
+  border-left: 1px solid var(--line);
+}
+.console__now dt {
+  flex: none;
+  font-weight: 750;
+  color: #fff;
+}
+.console__now dd {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  color: #dbe2ec;
+}
+.console__now dd > .data {
+  flex: none;
+  font-size: 0.74rem;
   color: var(--faint);
+}
+.console__now dd > b.data {
+  font-weight: 600;
+  color: var(--lamp-hot);
+}
+.console__now dd > span:last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* Lists that follow the clock */
-.console__logs {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-}
-.console__logs > section {
+.console__log {
+  grid-area: agent;
   min-width: 0;
-  padding: 24px 26px 26px;
+  padding: 22px 8px 22px 22px;
 }
-.console__logs > section + section {
-  border-left: 1px solid var(--line);
+.console__log--ledger {
+  grid-area: ledger;
+  padding: 22px 22px 22px 8px;
 }
 .console__log-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 .console__heading {
   font-size: 1.16rem;
@@ -821,10 +954,11 @@
   color: var(--faint);
 }
 .console__key {
+  grid-area: key;
   display: flex;
   flex-wrap: wrap;
   gap: 12px 30px;
-  padding: 18px 26px 22px;
+  padding: 16px 22px 20px;
   border-top: 1px solid var(--line);
   font-size: 0.82rem;
   color: var(--faint);
@@ -836,44 +970,160 @@
   gap: 6px 10px;
 }
 
-@media (max-width: 1080px) {
-  .console__stage {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    grid-template-areas: "feeds" "site" "read";
+/* At these widths the switches need the room beside the film, so they share the caption's row. */
+@media (min-width: 1081px) and (max-width: 1420px) {
+  .console {
+    grid-template-areas:
+      "errors errors"
+      "caption caption"
+      "feeds site"
+      "time read"
+      "now now"
+      "agent ledger"
+      "key key";
+  }
+  .console__caption {
+    padding-right: 400px;
+  }
+  .console__controls-bar {
+    grid-area: caption;
+    justify-self: end;
+  }
+}
+/* Windows so low for their width that the film leaves room for two columns beside it. The map keeps
+   its upright shape, which is the shape of the lot, and the timeline takes the whole width. Each pair
+   leaves what is known about each person a column wide enough for its longest sentence. */
+@media (min-width: 1221px) and (max-height: 720px), (min-width: 1323px) and (max-height: 768px),
+  (min-width: 1392px) and (max-height: 800px), (min-width: 1605px) and (max-height: 900px) {
+  .console {
+    grid-template-columns:
+      calc(var(--pad) + var(--film) * 1.7778 + 10px + var(--bank)) minmax(0, calc(var(--film) * 0.68))
+      minmax(0, 1fr);
+    grid-template-areas:
+      "errors errors errors"
+      "caption caption caption"
+      "feeds site read"
+      "time time time"
+      "now now now"
+      "agent ledger ledger"
+      "key key key";
+  }
+  .console__caption {
+    padding-right: 400px;
+  }
+  .console__controls-bar {
+    grid-area: caption;
+    justify-self: end;
   }
   .console__site {
-    aspect-ratio: 6 / 5;
-    min-height: 0;
+    margin-right: 0;
   }
   .console__readouts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 0;
   }
-  .console__logs {
-    grid-template-columns: minmax(0, 1fr);
+  .readout {
+    padding-block: 14px;
   }
-  .console__logs > section + section {
-    border-left: 0;
+  .readout__detail {
+    margin-top: 6px;
+    font-size: 0.86rem;
+    line-height: 1.5;
+  }
+  .timeline {
+    padding-right: var(--pad);
+  }
+}
+/* A small laptop's window once the browser has taken its share. The film gives up height before the
+   newest line of the agent and the ledger is pushed off the bottom. */
+@media (min-width: 1221px) and (max-height: 720px) {
+  .console {
+    --film: max(280px, 100svh - 392px);
+  }
+  .readout {
+    padding-block: 10px 11px;
+  }
+  .readout__detail {
+    margin-top: 3px;
+    font-size: 0.8rem;
+    line-height: 1.42;
+  }
+}
+/* Tablets: the film across the desk with the others under it, then the timeline, then the map beside
+   what is known. */
+@media (max-width: 1080px) {
+  .console {
+    --film: auto;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-areas:
+      "errors errors"
+      "caption caption"
+      "feeds feeds"
+      "time time"
+      "now now"
+      "tabs tabs"
+      "site read"
+      "controls controls"
+      "agent agent"
+      "ledger ledger"
+      "key key";
+  }
+  .console__feeds {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-rows: auto auto;
+    gap: 10px;
+    height: auto;
+    margin-inline: var(--pad);
+  }
+  .feed--large,
+  .console__screen,
+  .console__start {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+  .console .feed:not(.feed--large),
+  .slot {
+    grid-column: var(--slot);
+    grid-row: 2;
+  }
+  .slot__name {
+    height: 24px;
+    font-size: 0.78rem;
+  }
+  .console__caption {
+    padding: 12px var(--pad);
+  }
+  .timeline {
+    padding: 14px var(--pad) 16px;
+  }
+  .console__now {
+    margin-bottom: 14px;
+  }
+  .console__site {
+    aspect-ratio: 4 / 5;
+    margin: 0 0 0 var(--pad);
+  }
+  .console__readouts {
+    align-content: start;
+    grid-auto-rows: auto;
+    padding-block: 0;
+  }
+  .readout__detail {
+    font-size: 0.86rem;
+  }
+  .console__controls-bar {
+    justify-content: space-between;
+    padding: 14px var(--pad);
+  }
+  .console__log,
+  .console__log--ledger {
+    padding: 20px 22px;
     border-top: 1px solid var(--line);
   }
   .follow {
     max-height: 320px;
   }
-  /* The minute is too narrow here for every name on one line; each wraps onto two short ones. */
-  .timeline__marks {
-    height: 36px;
-  }
-  .timeline__marks--below {
-    height: 40px;
-  }
-  .timeline__marks button {
-    width: max-content;
-    max-width: 6.6em;
-    font-size: 0.74rem;
-    white-space: normal;
-  }
 }
-/* Narrower still, the names do not fit even wrapped: each moment is a tick to tap, named by its title. */
+/* On a small tablet or a phone the names do not fit even wrapped: each moment is a tick to tap, named by its title. */
 @media (max-width: 899px) {
   .timeline__marks,
   .timeline__marks--below {
@@ -894,155 +1144,199 @@
     padding: 0;
     font-size: 0;
   }
+  .console__now {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .console__now > div + div {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
 }
+/* Phones: the film, the other cameras, Play and the timeline fill about half the screen. Under them
+   the map, the tracks, the agent and the ledger take turns. */
 @media (max-width: 767px) {
   .console {
-    display: flex;
-    flex-direction: column;
-    border-radius: 22px;
-  }
-  /* The film, its controls and the timeline come first, so playing and watching fit one screen. */
-  .console__stage {
-    display: contents;
-  }
-  .console__bar {
-    order: 3;
-    padding: 14px;
-    border-bottom: 0;
-  }
-  .console__id {
-    display: none;
-  }
-  .console__error {
-    order: 0;
-  }
-  .console__controls-bar {
-    justify-content: space-between;
-    width: 100%;
-  }
-  .console__follow {
-    white-space: normal;
-    line-height: 1.3;
-  }
-  .console__overlay-switch {
-    flex: 1 1 100%;
-  }
-  .console__overlay-switch button {
-    flex: 1;
-    padding-inline: 8px;
+    --pad: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "errors"
+      "feeds"
+      "time"
+      "tabs"
+      "panel"
+      "caption"
+      "controls"
+      "key";
+    border-radius: 20px;
   }
   .console__feeds {
-    order: 1;
-    gap: 0 6px;
-    padding: 10px 10px 14px;
+    gap: 8px 6px;
+    margin: var(--pad) var(--pad) 0;
   }
   .feed--large {
-    border-radius: 14px;
-  }
-  .console__caption {
-    margin: 10px 4px 12px;
-    font-size: 0.85rem;
-  }
-  .console__caption-info {
-    min-height: 4.5em;
+    border-radius: 13px;
   }
   .slot__frame,
   .feed:not(.feed--large) {
-    border-radius: 9px;
+    border-radius: 8px;
+  }
+  .console__start {
+    padding: 8px 22px 8px 8px;
+    gap: 11px;
+    font-size: 0.98rem;
+  }
+  .console__start svg {
+    width: 44px;
+    height: 44px;
+    padding: 13px 12px 13px 14px;
   }
   .slot__name {
-    flex-wrap: wrap;
-    margin-top: 6px;
-    font-size: 0.68rem;
-    letter-spacing: -0.02em;
-    gap: 3px 4px;
-    line-height: 1.2;
+    height: 21px;
+    gap: 3px;
+    font-size: 0.66rem;
+    letter-spacing: -0.03em;
   }
-  .slot__active span {
-    display: none;
+  .slot__name i {
+    width: 6px;
+    height: 6px;
   }
-  .slot__active b {
+  .slot__active {
     padding: 1px 5px;
     font-size: 0.56rem;
   }
   .timeline {
-    order: 2;
     grid-template-columns: minmax(0, 1fr);
-    padding: 16px 14px 14px;
+    gap: 10px;
+    padding: 8px 12px 12px;
   }
   .timeline__controls {
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: 12px 16px;
+    gap: 6px 14px;
+  }
+  .timeline__play {
+    width: 52px;
+    height: 52px;
+    border-radius: 18px;
+  }
+  .timeline__transport {
+    gap: 8px;
   }
   /* Beside the transport buttons on a 320 px phone the clock has about 80 px. */
   .timeline__now .data {
-    font-size: clamp(1rem, 5vw, 1.4rem);
+    font-size: clamp(1rem, 5.4vw, 1.45rem);
+  }
+  .timeline__beat {
+    font-size: 0.78rem;
   }
   .timeline__case {
     grid-column: 1 / -1;
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    min-height: 2em;
+    min-height: 24px;
+    font-size: 0.8rem;
   }
   .timeline__case strong {
-    font-size: 1.4rem;
+    font-size: 1.25rem;
   }
   .timeline__chart {
-    --name: 78px;
+    --name: 72px;
   }
-  .timeline__marks {
+  .timeline__marks,
+  .timeline__marks--below {
     height: 24px;
-  }
-  .timeline__marks li,
-  .timeline__marks li.is-end {
-    border-right: 0;
-    border-left: 1px solid rgb(255 255 255 / 0.3);
-    transform: none;
-  }
-  .timeline__marks button,
-  .timeline__marks li.is-end button {
-    width: 24px;
-    height: 24px;
-    margin-left: -12px;
-    padding: 0;
-    font-size: 0;
   }
   .timeline__name {
-    font-size: 0.73rem;
+    font-size: 0.7rem;
   }
-  .timeline__track {
-    height: 18px;
+  .timeline__lanes {
+    gap: 3px;
+  }
+  .timeline__lane--case .timeline__track {
+    height: 26px;
+  }
+  .console__now {
+    display: none;
+  }
+  .console__tabs {
+    grid-area: tabs;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0 var(--pad);
+  }
+  .console__tabs button {
+    min-height: 42px;
+    padding: 5px 4px;
+    font-size: 0.84rem;
+  }
+  .console [data-panel] {
+    grid-area: panel;
+    margin: var(--pad) var(--pad) 0;
+  }
+  .console:not([data-shows="map"]) [data-panel="map"],
+  .console:not([data-shows="tracks"]) [data-panel="tracks"],
+  .console:not([data-shows="agent"]) [data-panel="agent"],
+  .console:not([data-shows="ledger"]) [data-panel="ledger"] {
+    display: none;
   }
   .console__site {
-    order: 4;
-    aspect-ratio: 5 / 6;
-    margin: 0 10px;
+    aspect-ratio: 1 / 1.08;
   }
-  .console__readouts {
-    order: 5;
-    grid-template-columns: minmax(0, 1fr);
-    margin: 10px 10px 14px;
+  .console__view button {
+    min-height: 36px;
+    padding: 4px 13px;
   }
-  .console__logs {
-    order: 6;
-    border-top: 1px solid var(--line);
-  }
-  .console__logs > section {
-    padding: 20px 14px;
-  }
-  .console__key {
-    order: 7;
-    padding: 16px 16px 20px;
+  .console__log,
+  .console__log--ledger {
+    padding: 6px 4px 0;
+    border-top: 0;
   }
   .follow {
-    max-height: 340px;
+    max-height: 372px;
   }
   .follow button {
     grid-template-columns: minmax(0, 1fr);
     gap: 3px;
     padding-inline: 14px 8px;
+  }
+  .console__caption {
+    padding: 16px 14px 0;
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+  /* Kept, so the page below does not move when the sentence changes length. */
+  .console__caption-info {
+    min-height: 6em;
+  }
+  .console__controls-bar {
+    flex-wrap: wrap;
+    padding: 12px 12px 16px;
+  }
+  .console__overlay-switch {
+    flex: 1 1 100%;
+  }
+  .console__controls-bar .switch button {
+    flex: 1;
+    min-height: 40px;
+    padding-inline: 8px;
+    font-size: 0.8rem;
+  }
+  .console__key {
+    padding: 16px 16px 20px;
+  }
+}
+
+/* The tabs need a script. Without one a phone gets the four panels one after another. */
+@media (max-width: 767px) and (scripting: none) {
+  .console__tabs {
+    display: none;
+  }
+  .console .console__site[data-panel],
+  .console .console__log[data-panel] {
+    display: block;
+    grid-area: auto;
+  }
+  .console .console__readouts[data-panel] {
+    display: grid;
+    grid-area: auto;
   }
 }
 
@@ -1069,13 +1363,21 @@
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
-/* A failed film sits above its slot button, and above the frame drawn over it, so that its own button can be pressed. */
+/* A failed film sits above the frame drawn over it. */
 .feed:has(.film-error) {
   z-index: 4;
 }
-.feed:not(.feed--large) .film-error:has(button) > span {
+/* A small screen has no room for the reason and a button. It says there is no picture, and pressing it
+   opens that camera large like any other, where both are. */
+.feed:not(.feed--large) .film-error {
+  pointer-events: none;
+}
+.feed:not(.feed--large) .film-error > * {
   display: none;
 }
-.feed:not(.feed--large) .film-error button {
+.feed:not(.feed--large) .film-error::after {
+  content: "No picture";
   font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--soft);
 }

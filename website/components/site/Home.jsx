@@ -1,5 +1,6 @@
 import { counts } from "../../lib/capability-counts.mjs";
 import { ArrowDown } from "lucide-react";
+import { STILL_FRAME } from "../../lib/watch/hero";
 import { loadTake } from "../../lib/watch/load";
 import ArchitectureDeck from "./ArchitectureDeck";
 import { CHAPTERS } from "./chapters";
@@ -46,9 +47,6 @@ const STEPS = [
   ["#record", "Keep an append-only record of all of it"],
 ];
 
-// The frame of the loop that the still was taken from.
-const STILL_FRAME = 112;
-
 /** Curves from each of `n` rows on one side to the middle of the other. */
 function Wires({ n, fan }) {
   const rows = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * 100);
@@ -75,8 +73,13 @@ export default function Home() {
     : null;
   const count = { 5: "Five" }[summary.cameras.length] ?? String(summary.cameras.length);
   const minute = CHAPTERS[0];
-  // What the hero needs to print a clock and name the cameras; not the whole take.
-  const heroTake = { start: summary.start, zone: summary.zone, cameras: summary.cameras.map(({ id, name }) => ({ id, name })) };
+  // What the hero needs to print a clock and name the cameras and the people; not the whole take.
+  const heroTake = {
+    start: summary.start,
+    zone: summary.zone,
+    cameras: summary.cameras.map(({ id, name }) => ({ id, name })),
+    actors: summary.actors.map(({ id }) => ({ id })),
+  };
   return (
     <>
       {/* On a phone the dock would sit over the hero's readout and buttons, so it waits until the buttons have gone by. */}
@@ -84,41 +87,45 @@ export default function Home() {
       <RevealController />
       <main id="top" data-take-digest={renderDigest}>
         <section className="hero" data-outside aria-labelledby="hero-title">
-          <div className="hero__grid">
-          <div className="hero__words">
-            <p className="hero__eyebrow rise">
-              <span className="sphere" aria-hidden="true" />
-              <span className="micro">Pure Rust · local first · open source</span>
-            </p>
-            <h1 className="display-1 rise" id="hero-title" style={{ "--delay": "60ms" }}>
-              <Lit text="A security room for your house, built from [$35 cameras]." glow />
-            </h1>
-            <p className="lede hero__lede rise" style={{ "--delay": "140ms" }}>
-              Franken Surveillance joins the cheap Wi-Fi cameras you already own, whatever the makers, into one calibrated
-              model of your property. It records what it saw, says what it could not see, and gives an AI agent a bounded
-              place to watch and act. No vendor cloud.
-            </p>
-            <div className="hero__actions rise" style={{ "--delay": "210ms" }} data-dock-after>
-              <a className="button button--lamp" href="#console">
-                Watch one minute at 02:14 <ArrowDown aria-hidden="true" />
-              </a>
-              <a className="button button--line" href="#architecture">
-                Inspect the Rust stack
-              </a>
+          <div className="hero__room">
+            <div className="hero__words">
+              <div className="hero__title">
+                <p className="hero__eyebrow rise">
+                  <span className="sphere" aria-hidden="true" />
+                  <span className="micro">Pure Rust · local first · open source</span>
+                </p>
+                <h1 className="display-1 rise" id="hero-title" style={{ "--delay": "60ms" }}>
+                  <Lit text="A security room for your house, built from [$35 cameras]." glow />
+                </h1>
+              </div>
+              <div className="hero__pitch">
+                <p className="hero__lede rise" style={{ "--delay": "140ms" }}>
+                  Franken Surveillance joins cheap Wi-Fi cameras from different makers into one model of your property. It
+                  says what it saw, what it could not see, and what an AI agent may do about it.
+                </p>
+                <div className="hero__actions rise" style={{ "--delay": "210ms" }} data-dock-after>
+                  <a className="button button--lamp" href="#console">
+                    Watch one minute at 02:14 <ArrowDown aria-hidden="true" />
+                  </a>
+                  <a className="button button--line" href="#architecture">
+                    How it is built
+                  </a>
+                </div>
+              </div>
             </div>
-            <p className="hero__foot rise" style={{ "--delay": "270ms" }}>
-              Open source and unfinished. The scene on this page is staged: a rendered house, motion-captured actors and a
-              scripted agent. Each figure says whether the software measured it. <a href="#status">What runs today</a>
+            <HeroMedia
+              video={hero.video}
+              still={hero.still}
+              stillFrame={STILL_FRAME}
+              wall={hero.wall}
+              truth={heroTruth}
+              take={heroTake}
+              alt="A large white clapboard house at night with its floodlights on. A man in dark clothes runs down the porch steps, away from the front door."
+            />
+            <p className="hero__foot">
+              Open source and unfinished. This scene is staged: a rendered house, motion-captured actors and a scripted
+              agent. Each figure says whether the software measured it. <a href="#status">What runs today</a>
             </p>
-          </div>
-          <HeroMedia
-            video={hero.video}
-            still={hero.still}
-            stillFrame={STILL_FRAME}
-            truth={heroTruth}
-            take={heroTake}
-            alt="A large white clapboard house at night with its floodlights on. A man in dark clothes runs down the porch steps, away from the front door."
-          />
           </div>
         </section>
 

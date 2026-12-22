@@ -1,6 +1,9 @@
 // Checks a running copy of the site in a real browser.
 //
-//   node scripts/check-site.mjs http://127.0.0.1:8000
+//   node scripts/check-site.mjs http://127.0.0.1:8000 [part]
+//
+// Without a part it checks everything in order. The parts, listed in PARTS below, need nothing from each
+// other, so a machine with cores to spare can run them side by side.
 //
 // Set FSS_SITE_SCREENSHOTS to a directory to keep a screenshot of each width.
 import assert from "node:assert/strict";
@@ -10,23 +13,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { checkArchivePause } from "./check-archive-pause-browser.mjs";
-import { checkBounceStrobes } from "./check-bounce-strobes-browser.mjs";
-import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
-import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
-import { checkDoorstepClocks } from "./check-doorstep-clocks-browser.mjs";
-import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
-import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
-import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
-import { checkNightDigest } from "./check-night-digest-browser.mjs";
-import { checkPrivateExport } from "./check-private-export-browser.mjs";
-import { checkResolutionGrid } from "./check-resolution-grid-browser.mjs";
-import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
-import { checkStereoEllipse } from "./check-stereo-ellipse-browser.mjs";
-import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
-import { checkThreeSurfaces } from "./check-three-surfaces-browser.mjs";
-import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -34,7 +21,11 @@ const shots = process.env.FSS_SITE_SCREENSHOTS;
 if (shots) await mkdir(shots, { recursive: true });
 const take = fileURLToPath(new URL("../public/watch/intrusion/", import.meta.url));
 const absolute = (path) => new URL(path, origin).href;
-const WIDTHS = [1440, 768, 390, 320];
+const PARTS = ["1440", "768", "390", "320", "page", "faults", "overlays", "decoder", "calm", "addresses", "courier"];
+const only = process.argv[3];
+if (only && !PARTS.includes(only)) throw Error("No such part. The parts are " + PARTS.join(", ") + ".");
+const wants = (part) => !only || only === part;
+const WIDTHS = [1440, 768, 390, 320].filter((width) => wants(String(width)));
 const RETIRED = ["/incidents/after-hours/", "/exhibits/camera-wall/", "/v2/"];
 
 const browser = await chromium.launch({
@@ -68,6 +59,8 @@ const films = (page) =>
 const clockText = (page) => page.locator(".timeline__now .data").textContent();
 
 try {
+  const scene = await (await fetch(absolute("/watch/intrusion/scene.json"))).json();
+
   // The page at each width: one headline, nothing wider than the window, no failed request.
   for (const width of WIDTHS) {
     const context = await browser.newContext({
@@ -79,7 +72,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "doorstep-clocks", "survey-marks", "shutter-blur", "three-surfaces", "fusion", "stereo-ellipse", "bounce-strobes", "coverage", "belief", "resolution-grid", "inference-budget", "wildlife-unclassified", "compare-takes", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "contact-sheet", "status"])
+    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "delivery-dropout", "belief", "agent", "effects", "record", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     // Before any scrolling the page has fetched only what its first screen needs: the site renders
     // further down wait until their section comes near, and the one image it preloads is the hero still.
@@ -173,6 +166,25 @@ try {
     );
     assert.deepEqual(outside, [], `header and dock inside the window at ${width}`);
     if (width < 600) {
+      // Below the film a phone shows one of the map, the people, the agent and the ledger at a time.
+      for (const [label, part] of [["Tracks", "tracks"], ["Agent", "agent"], ["Ledger", "ledger"], ["Map", "map"]]) {
+        await page.locator(".console__tabs").getByRole("button", { name: label, exact: true }).tap();
+        const visible = await page.evaluate(() =>
+          [...document.querySelectorAll(".console [data-panel]")].filter((el) => el.getBoundingClientRect().height > 0).map((el) => el.dataset.panel),
+        );
+        assert.deepEqual(visible, [part], `the ${label} tab at ${width}`);
+      }
+      // A list that was hidden while the clock moved opens on the current line, not at its top.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("fss:seek", { detail: 55 })));
+      for (const [label, part] of [["Agent", "agent"], ["Ledger", "ledger"], ["Map", "map"]]) {
+        await page.locator(".console__tabs").getByRole("button", { name: label, exact: true }).tap();
+        if (part === "map") continue;
+        await page.waitForFunction((id) => {
+          const list = document.querySelector(`[data-panel="${id}"] .follow`);
+          const [box, now] = [list, list.querySelector(".is-now")].map((el) => el?.getBoundingClientRect());
+          return now && list.scrollTop > 0 && now.top >= box.top - 1 && now.bottom <= box.bottom + 1;
+        }, part, { timeout: 5000 }).catch(() => assert.fail(`the ${label} tab opens on the current line at ${width}`));
+      }
       // On a touch screen a tap on the fusion plan places the person there.
       const plan = page.locator(".bench__plan");
       await plan.scrollIntoViewIfNeeded();
@@ -187,8 +199,9 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `home-${width}.png`) });
     await context.close();
   }
-  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by. Up to 1080 px the evidence sum and the position bench keep their answer in view beside their controls.`);
+  if (WIDTHS.length) pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by. Up to 1080 px the evidence sum and the position bench keep their answer in view beside their controls.`);
 
+  if (wants("page")) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const { page, errors } = await open(context);
 
@@ -257,7 +270,6 @@ try {
         .filter((u) => u && !u.startsWith("blob:") && !u.startsWith("data:")),
     ),
   ]);
-  const scene = await (await page.request.get(absolute("/watch/intrusion/scene.json"))).json();
   const inventory = await page.request.get(absolute("/capabilities.json"));
   assert.equal(inventory.status(), 200);
   assert.match(inventory.headers()["content-type"] ?? "", /^application\/json\b/);
@@ -298,8 +310,62 @@ try {
     const list = [...document.querySelectorAll(".console video")];
     return list.length === 5 && list.every((v) => v.readyState >= 2 && v.src.startsWith("blob:"));
   });
+  // Pressing Play and watching what it does take one screen: with the console under the header, the film,
+  // the map, both people, the timeline and the latest agent and ledger lines are all inside the window.
+  for (const [width, height] of [[1221, 720], [1280, 680], [1280, 720], [1280, 800], [1366, 680], [1366, 768], [1920, 1080], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => document.querySelector("#console").scrollIntoView({ behavior: "instant", block: "start" }));
+    await page.waitForTimeout(400);
+    const cut = await page.evaluate(() => {
+      const header = document.querySelector(".topbar").getBoundingClientRect().bottom;
+      return [".feed--large", ".console__site", ".console__readouts", ".timeline__play", ".timeline", ".console__now"].flatMap((sel) => {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        return r.height > 0 && r.top >= header - 1 && r.bottom <= innerHeight + 1 ? [] : [`${sel} ${Math.round(r.top)} to ${Math.round(r.bottom)}`];
+      });
+    });
+    assert.deepEqual(cut, [], `the whole console fits a ${width} by ${height} window`);
+  }
+  // The names of the moments over and under the lanes keep clear of each other.
+  for (const [width, height] of [[900, 1200], [1024, 768], [1081, 768], [1180, 820], [1280, 720], [1280, 800], [1280, 1000], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(200);
+    const touching = await page.evaluate(() =>
+      [...document.querySelectorAll(".timeline__marks")].flatMap((list) => {
+        const names = [...list.querySelectorAll("button")].map((button) => {
+          const range = document.createRange();
+          range.selectNodeContents(button);
+          return [button.textContent, range.getBoundingClientRect()];
+        }).sort((a, b) => a[1].left - b[1].left);
+        return names.slice(1).filter(([, r], i) => r.left - names[i][1].right < 4).map(([name]) => name);
+      }),
+    );
+    assert.deepEqual(touching, [], `the timeline's names keep apart at ${width} by ${height}`);
+  }
+  // The sentences in it change all through the minute, and no row may move or lose a line when they do.
+  for (const [width, height] of [[1221, 720], [1280, 680], [1280, 720], [1366, 768], [1024, 768], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(200);
+    const { rows, clipped } = await page.evaluate(async () => {
+      const rows = new Set();
+      const clipped = new Set();
+      const top = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().top - document.querySelector("#console").getBoundingClientRect().top);
+      for (let t = 0; t <= 60; t++) {
+        window.dispatchEvent(new CustomEvent("fss:seek", { detail: t }));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        rows.add([".console__feeds", ".timeline", ".console__now"].map(top).join("/"));
+        for (const el of document.querySelectorAll(".readout")) if (el.scrollHeight > el.clientHeight + 1) clipped.add(t + " s");
+      }
+      window.dispatchEvent(new CustomEvent("fss:seek", { detail: 0 }));
+      return { rows: [...rows], clipped: [...clipped] };
+    });
+    assert.equal(rows.length, 1, `the console's rows stay put through the minute at ${width} by ${height}: ${rows.join(", ")}`);
+    assert.deepEqual(clipped, [], `what is known about each person fits its card at ${width} by ${height}`);
+  }
+  // At the start of the minute there is a Play over the film as well. It goes once the clock has moved.
+  assert.equal(await page.locator(".console__start").count(), 1, "Play over the film at the start");
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await page.waitForTimeout(3500);
+  assert.equal(await page.locator(".console__start").count(), 0, "no Play over a film that is playing");
   let state = await films(page);
   assert.ok(state.every((v) => !v.paused && v.t > 1), "all five films are playing");
   assert.ok(Math.max(...state.map((v) => v.t)) - Math.min(...state.map((v) => v.t)) < 0.35, "films within 0.35 s of each other while playing");
@@ -362,6 +428,24 @@ try {
   const measured = await page.locator(".measured").count();
   if (existsSync(join(take, "native.json"))) assert.ok(measured >= 5, "measured panels present");
   else assert.equal(measured, 0, "no measured panel without native output");
+  // The chart of the agent's views prints a token count only for a view the session asked for, and that view's own.
+  if (existsSync(join(take, "native.json"))) {
+    const { calls } = JSON.parse(await readFile(join(take, "native.json"), "utf8")).agent;
+    await page.evaluate(() => document.querySelectorAll("#agent details").forEach((d) => (d.open = true)));
+    let checked = 0;
+    for (const tab of await page.locator(".views__bar").all()) {
+      await tab.click();
+      const id = (await tab.getAttribute("id")).replace("view-tab-", "");
+      const call = calls.find((c) => c.view === id && c.outcome === "ok" && c.tokens && c.target_tokens);
+      const note = page.locator(".views__note.is-measured");
+      assert.equal(await note.count(), call ? 1 : 0, `a measurement beside ${id} only if the session asked for it`);
+      if (!call) continue;
+      const says = `${call.tokens.toLocaleString("en")} of ${call.target_tokens.toLocaleString("en")} tokens`;
+      assert.ok((await note.textContent()).includes(says), `${id} prints its own measurement, ${says}`);
+      checked++;
+    }
+    pass(`${checked} of the agent's views print the token count the session measured for them.`);
+  }
   pass(measured ? `${measured} measured panels are shown.` : "No measured output is published, and no measured panel is shown.");
 
   if (existsSync(join(take, "fusion-replay.json"))) {
@@ -517,10 +601,12 @@ try {
 
   assert.deepEqual([...new Set(errors)], [], "no errors during the console checks");
   await context.close();
+  }
 
   // Both a readable film from the wrong camera and a temporary outage can be retried in place.
   const recordedGate = scene.cameras.find((camera) => camera.id === "gate");
   const driveway = scene.cameras.find((camera) => camera.id === "driveway");
+  if (wants("faults")) {
   for (const fault of ["wrong film", "unavailable"]) {
     const faultPage = await browser.newPage();
     const wrongFilm = await faultPage.request.get(absolute(driveway.video));
@@ -582,6 +668,7 @@ try {
     await faultPage.close();
   }
   pass("A missing capture digest or unavailable WebCrypto keeps unverified frames, outlines and labels hidden.");
+  }
 
   const nativePath = join(take, "native.json");
   const nativeReport = existsSync(nativePath) ? JSON.parse(await readFile(nativePath, "utf8")) : null;
@@ -596,6 +683,7 @@ try {
   const rectangles = (feed, style) => feed.locator(style).evaluateAll((nodes) =>
     nodes.map((node) => ["x", "y", "width", "height"].map((name) => Number(node.getAttribute(name)))),
   );
+  if (wants("overlays")) {
   for (const file of measuredBoxes ? ["scene.json", boxesFile] : ["scene.json"]) {
     const verifyingScene = file === "scene.json";
     const altered = structuredClone(verifyingScene ? scene : measuredBoxes);
@@ -642,7 +730,9 @@ try {
     await tab.close();
   }
   pass("The console rejects substituted overlay files. Retry restores the retained coordinates over verified footage.");
+  }
 
+  if (wants("decoder")) {
   const stalled = await browser.newPage();
   await stalled.goto(absolute("/"));
   await stalled.locator("#minute").scrollIntoViewIfNeeded();
@@ -772,7 +862,9 @@ try {
   assert.equal(await untimed.locator(".console .feed__marks,.console .feed__label").count(), 0);
   await untimed.close();
   pass("Native and staged outlines follow the decoder through independent seeks, stalled playback and decoder recovery.");
+  }
 
+  if (wants("calm")) {
   // Reduced motion: the still stays and no loop is started.
   const calm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
   const quiet = await open(calm);
@@ -781,6 +873,19 @@ try {
   assert.equal(await quiet.page.locator(".hero__plate img").count(), 1, "hero still present");
   const readout = (page) => page.evaluate(() => document.querySelector(".hero__hud dl").innerText);
   const atRest = await readout(quiet.page);
+  // The small screens: five stills, no film fetched for them, and as many lit for him as the readout counts.
+  const wallState = (page) =>
+    page.evaluate(() => ({
+      stills: [...document.querySelectorAll(".hero__wall img")].filter((img) => img.complete && img.naturalWidth > 0).length,
+      moving: document.querySelectorAll(".hero__wall canvas[data-shown]").length,
+      films: document.querySelectorAll(".hero__strip").length,
+      lit: document.querySelectorAll(".hero__wall li[data-a]").length,
+      outlined: [...document.querySelectorAll(".hero__mark--a")].filter((mark) => mark.style.opacity !== "0").length,
+      held: Number(document.querySelector(".hero__hud").textContent.match(/(\d) of 5 cameras/)[1]),
+    }));
+  const resting = await wallState(quiet.page);
+  assert.ok(resting.held > 0, "somebody has him in the still");
+  assert.deepEqual(resting, { stills: 5, moving: 0, films: 0, lit: resting.held, outlined: resting.held, held: resting.held }, "small screens at rest");
   // The readout over the picture never covers the words beside it.
   for (const [width, height] of [[1024, 768], [1280, 720], [1366, 768], [1440, 900], [1920, 1080]]) {
     await quiet.page.setViewportSize({ width, height });
@@ -807,12 +912,37 @@ try {
       document.querySelector(".hero__hud dl").innerText !== still,
     atRest,
   );
+  // The small screens follow the film: all five move, and what drives them keeps to the film's own time.
+  await loop.waitForFunction(() => document.querySelectorAll(".hero__wall canvas[data-shown]").length === 5);
+  await loop.waitForFunction(() => {
+    const [film, strip] = [document.querySelector(".hero__plate video"), document.querySelector(".hero__strip")];
+    const slip = Math.abs(film.currentTime - strip.currentTime);
+    return Math.min(slip, film.duration - slip) < 0.25;
+  });
   await loop.emulateMedia({ reducedMotion: "reduce" });
   await loop.waitForFunction(() => !document.querySelector(".hero__plate video"));
   assert.equal(await readout(loop), atRest, "the readout returns to the still's moment");
+  assert.deepEqual(await wallState(loop), resting, "the small screens return to the still's moment");
   await turned.close();
-  pass("Reduced motion shows the still and starts no loop. The readout agrees with the picture on screen and covers no words.");
+  pass("Reduced motion shows the still and starts no loop. The readout agrees with the picture on screen and covers no words. As many small screens light as the readout counts, and all five keep to the film while it plays.");
+  }
 
+  if (wants("calm")) {
+    // Without a script the tabs on a phone cannot work, so the four panels are all there, one after another.
+    const plain = await browser.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false });
+    const page = await plain.newPage();
+    await page.goto(absolute("/"), { waitUntil: "load" });
+    let end = 0;
+    for (const part of ["map", "tracks", "agent", "ledger"]) {
+      const box = await page.locator(`.console [data-panel="${part}"]`).boundingBox();
+      assert.ok(box?.height > 40 && box.y >= end - 1, `without a script a phone shows the ${part} panel, under the one before`);
+      end = box.y + box.height;
+    }
+    await plain.close();
+    pass("Without a script a phone shows the map, the people, the agent and the ledger one after another.");
+  }
+
+  if (wants("addresses")) {
   // Retired addresses are gone.
   const probe = await browser.newContext();
   for (const path of RETIRED) {
@@ -854,40 +984,11 @@ try {
   assert.ok(!missing.sideways, "the missing page fits a phone");
   await probe.close();
   pass(`${RETIRED.length} retired addresses return 404. A missing address shows the site's own page, legible, with a way back to the top and to all 5 chapters.`);
+  }
+  if (wants("courier")) {
   await checkDeliveryDropout(browser, origin);
   pass("The courier recording loses and regains its picture at the measured gap boundaries. Swapped previews are rejected and retry restores both.");
-  await checkHandoffChange(browser, origin);
-  pass("The handoff exhibit displays only changed fields, native invalidations, and valid proof links across both anchors.");
-  await checkEvidenceRead(browser, origin);
-  pass("The evidence-read exhibit compares charged vs delivered bytes across sufficient and exhausted native budgets.");
-  await checkNightDigest(browser, origin);
-  pass("The night-digest exhibit links all three encounters, the dropout camera gap, explicit unknowns, and review bytes.");
-  await checkPrivateExport(browser, origin);
-  pass("The private-export exhibit verifies the masked frame wipe, zero disallowed pixels, lineage, and raw refusal.");
-  await checkInferenceBudget(browser, origin);
-  pass("The inference-budget exhibit compares charged MACs, newly evaluated segment, and native YOLOX-Nano watch reports.");
-  await checkWildlifeUnclassified(browser, origin);
-  pass("The wildlife-unclassified exhibit pairs the scripted path with unchanged zero confirmed zone tracks and native YOLOX-Nano probes.");
-  await checkContactSheet(browser, origin);
-  pass("The printable contact-sheet exhibit pairs the architectural site plan with all three verified cameras, frame numbers, source digests, and offline PDF output.");
-  await checkCompareTakes(browser, origin);
-  pass("The compare-takes exhibit synchronizes both independent garden takes at 1.00 s and 1.75 s, isolates the earlier bicycle proposal, exposes missing motion-triggered samples, and switches cleanly while paused.");
-  await checkShutterBlur(browser, origin);
-  pass("The shutter-blur exhibit compares 1/30, 1/120, and 1/480 s linear-light renders with stationary-point stability, projected blur alignment, reduced-motion phone toggles, and per-window sources.");
-  await checkThreeSurfaces(browser, origin);
-  pass("The three-surfaces exhibit compares hard court (e=0.82), damped rubber (e=0.62), and soft turf (e=0.39) with verified free-flight contact times, synchronized contact/miss film strips, keyboard cues, and a no-WebGL side elevation.");
-  await checkStereoEllipse(browser, origin);
-  pass("The stereo covariance ellipsoid exhibit compares 1x vs 25x magnification across frames, hides missing estimates, and discloses all 9 native noise exclusions.");
-  await checkBounceStrobes(browser, origin);
-  pass("The bounce strobes chronophotograph composites six exposures over one static floor plate, supports keyboard pose selection, and opens each verified Garden and Patio camera pair.");
-  await checkDoorstepClocks(browser, origin);
-  pass("The doorstep clocks exhibit steps capture clocks across both sides of the fixed 500 ms gate while holding pixels and live policy identical.");
-  await checkSurveyMarks(browser, origin);
-  pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");
-  await checkArchivePause(browser, origin);
-  pass("The archive pause exhibit stops after the first child object on a disposable archive, verifies the old root remains readable mid-write, and resumes to publish one audited root.");
-  await checkResolutionGrid(browser, origin);
-  pass("The resolution grid exhibit compares native MOD-YOLOXNANO-001 boxes across four scales (4 -> 2 -> 1 -> 0 proposals) and retains all three ERR-DECODE-001 unsupported-size refusals.");
+  }
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

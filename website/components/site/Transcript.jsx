@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 /**
  * A list that follows the clock: entries already reached are solid, the rest
@@ -8,13 +8,24 @@ import { useEffect, useRef } from "react";
 function Follow({ rows, t, clock, children, label }) {
   const list = useRef(null);
   const index = rows.reduce((last, row, i) => (row.t <= t + 0.01 ? i : last), -1);
-  useEffect(() => {
-    const el = list.current?.children[Math.max(index, 0)];
-    if (!el) return;
+  const place = useEffectEvent((behavior) => {
     const box = list.current;
-    const top = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
-    box.scrollTo({ top, behavior: clock.playing() ? "smooth" : "auto" });
-  }, [index, clock]);
+    const el = box?.children[Math.max(index, 0)];
+    if (!el) return;
+    box.scrollTo({ top: el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2, behavior });
+  });
+  useEffect(() => place(clock.playing() ? "smooth" : "auto"), [index, clock]);
+  // On a phone the list is hidden until its tab is pressed, and a hidden list has no scroll position to keep.
+  useEffect(() => {
+    const box = list.current;
+    let height = box.clientHeight;
+    const watcher = new ResizeObserver(() => {
+      if (!height && box.clientHeight) place("auto");
+      height = box.clientHeight;
+    });
+    watcher.observe(box);
+    return () => watcher.disconnect();
+  }, []);
   return (
     <ol className="follow" ref={list} aria-label={label}>
       {rows.map((row, i) => (

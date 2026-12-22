@@ -12,6 +12,7 @@ The home page plays one staged take on a single clock: the camera films, a model
 | `evidence.js` | The weights behind the staged assessment. |
 | `native.js` | Reduces `native.json` to the figures the measured panels print. |
 | `hero.js` | Server side. The staged outline, camera lamps and action for each frame of the hero loop, from `scene.json` projected through the loop's own lens. `scripts/test-hero-truth.mjs` checks it against `take_hero.py`, `takes.py` and the scene file. |
+| `wall.js` | The part of each camera's picture that its small screen beside the hero loop shows, and who is outlined on it for each frame. `scripts/make-wall.mjs` cuts the film with the same numbers. |
 | `load.js` | Server side. Reads the published take at build time. |
 | `retained.mjs` | Server side. Reads the tools' retained reports by their SHA-256, checks the summary in `native.json` against them, and computes the digest that ties the rendered page to its inputs. |
 | `fusion-excerpt.mjs` | Server side. Reads the edited two-camera fusion replay and refuses it unless it matches the scene file, the films and its own recorded digests. |

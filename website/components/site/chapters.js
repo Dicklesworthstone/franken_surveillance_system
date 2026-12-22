@@ -26,13 +26,7 @@ export const CHAPTERS = [
       "Cheap cameras disagree about the time and each sees one angle. Their streams go onto one record first. Then every sighting goes onto one model of the property, where a person is counted once.",
     sections: [
       ["inputs", "Five makers, five clocks"],
-      ["doorstep-clocks", "Two clocks at the doorstep"],
-      ["survey-marks", "Line up the survey marks"],
-      ["shutter-blur", "Expose a moving ball for longer"],
-      ["three-surfaces", "One pass on three surfaces"],
       ["fusion", "One person, counted once"],
-      ["stereo-ellipse", "See the uncertainty around a point"],
-      ["bounce-strobes", "Freeze a bounce into six poses"],
     ],
   },
   {
@@ -49,10 +43,6 @@ export const CHAPTERS = [
       ["coverage", "What it cannot see"],
       ["delivery-dropout", "The missing two seconds"],
       ["belief", "A probability in pieces"],
-      ["resolution-grid", "How small can objects appear"],
-      ["inference-budget", "Buy a second inference"],
-      ["wildlife-unclassified", "Why the raccoon went unclassified"],
-      ["compare-takes", "Compare two performances of the same pass"],
     ],
   },
   {
@@ -67,9 +57,6 @@ export const CHAPTERS = [
       "Nobody, human or AI, should have to watch five video streams all night. The agent asks for the situation, gets a briefing sized to its budget, and may act only inside what you granted.",
     sections: [
       ["agent", "A briefing with a budget"],
-      ["evidence-read", "Spend one evidence read"],
-      ["handoff-change", "Return to a changed case"],
-      ["night-digest", "Review a night in three moments"],
       ["effects", "Acting inside its grants"],
     ],
   },
@@ -86,10 +73,7 @@ export const CHAPTERS = [
       "Everything above lands in one append-only record, held by one safe-Rust workspace. The chapter ends with a list of what runs today, what is built but unproven, and what is planned.",
     sections: [
       ["record", "Every byte has a fingerprint"],
-      ["archive-pause", "Pause an archive publication"],
-      ["private-export", "A private evidence export"],
-      ["contact-sheet", "Print the property contact sheet"],
-      ["architecture", "Planes and the membrane"],
+      ["architecture", "Under the hood"],
       ["status", "What runs today"],
     ],
   },

@@ -1,44 +1,12 @@
 import { join } from "node:path";
-import { readArchivePause } from "../../lib/watch/archive-pause.mjs";
-import { readBounceStrobes } from "../../lib/watch/bounce-strobes.mjs";
-import { readCompareTakes } from "../../lib/watch/compare-takes.mjs";
-import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
-import { readDoorstepClocks } from "../../lib/watch/doorstep-clocks.mjs";
-import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
-import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
-import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
-import { readNightDigest } from "../../lib/watch/night-digest.mjs";
-import { readPrivateExport } from "../../lib/watch/private-export.mjs";
-import { readResolutionGrid } from "../../lib/watch/resolution-grid.mjs";
-import { readShutterBlur } from "../../lib/watch/shutter-blur.mjs";
-import { readStereoEllipse } from "../../lib/watch/stereo-ellipse.mjs";
-import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
-import { readThreeSurfaces } from "../../lib/watch/three-surfaces.mjs";
-import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
-import ArchivePause from "./ArchivePause";
-import BounceStrobes from "./BounceStrobes";
-import CompareTakes from "./CompareTakes";
-import ContactSheet from "./ContactSheet";
 import DeliveryDropout from "./DeliveryDropout";
-import DoorstepClocks from "./DoorstepClocks";
-import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
-import HandoffChange from "./HandoffChange";
-import InferenceBudget from "./InferenceBudget";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
-import NightDigest from "./NightDigest";
-import PrivateExport from "./PrivateExport";
-import ResolutionGrid from "./ResolutionGrid";
-import ShutterBlur from "./ShutterBlur";
-import StereoEllipse from "./StereoEllipse";
-import SurveyMarks from "./SurveyMarks";
-import ThreeSurfaces from "./ThreeSurfaces";
-import WildlifeUnclassified from "./WildlifeUnclassified";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -93,11 +61,11 @@ const OPERATIONS = [
 ];
 
 const EFFECTS = [
-  ["Alert the owner", "runs", "One alert per corroborated event, through a webhook you approve. Plain HTTP loopback relay so far."],
+  ["Alert the owner", "runs", "One alert per corroborated event, through a webhook you approve. Tried only against a receiver on the same machine."],
   ["Exterior lights", "planned", "Off until you grant it. A model cannot switch them directly."],
   ["Siren", "planned", "Off until you grant it. A model cannot sound it directly."],
   ["Point a camera", "planned", "Pan, tilt and zoom on cameras that support it, with lease fences and readback."],
-  ["Close the gate", "demo", "Shown in this scene. Not in the project plan yet."],
+  ["Close the gate", "demo", "Shown in this scene only. It is not in the project plan."],
 ];
 
 /** A shape for each knowledge state, so no two are told apart by colour alone. */
@@ -225,21 +193,19 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="Five makers, [five clocks]."
           when={when(story.first.from, "The first camera sees movement")}
           standing={[
-            ["runs", "First-party pure-Rust decoders for H.264 (Baseline, Main, High), H.265 Main and JPEG/MJPEG; RTSP over TCP, HTTP MJPEG, MP4/fMP4/MKV/MPEG-TS import, LAN discovery, and a live-proven Wyze Cam v4 TUTK-NEW/DTLS 1.2 LAN path."],
-            ["built", "Tuya 3.4/3.5 LAN client (loopback-verified against HomebaseSim), ONVIF Media1/Media2 onboarding, UniFi Protect bindings, and fss-provision A-to-F onboarding plans separating software flashing from data capture."],
-            ["planned", "Capture times kept as conservative intervals aligned across live streams from shared visual events. Today the demo films share one synthetic clock."],
+            ["runs", "Capture over RTSP and HTTP, and from one Wyze Cam v4 on its owner's network. H.264, H.265 and JPEG decoding, all in Rust."],
+            ["built", "Tuya, ONVIF and UniFi Protect support, and setup plans for cameras whose makers lock them down."],
+            ["planned", "One clock for live streams, worked out from events that two cameras both saw. The films here share a synthetic clock."],
           ]}
           words={
             <>
               <p className="prose">
-                A cheap camera is built to work with its maker's app and nothing else. This scene uses five kinds of
-                consumer product, two of them filming in infrared. Their clocks disagree by up to {skew.toFixed(1)}{" "}
-                seconds, which is ordinary for devices that set the time over Wi-Fi.
+                A cheap camera is built for its maker's app and nothing else. These five are five kinds of product, two of
+                them filming in infrared, and their clocks disagree by up to {skew.toFixed(1)} seconds. That is ordinary
+                for devices that set the time over Wi-Fi.
               </p>
               <p className="prose">
-                Franken Surveillance pulls each stream itself in first-party safe Rust and stores the original bytes
-                under a SHA-256 digest before anything is decoded. Where a vendor locks down firmware, the onboarding
-                model keeps custom software separate from live video capture.
+                Franken Surveillance reads each stream itself and keeps the original bytes before it decodes anything.
               </p>
             </>
           }
@@ -271,48 +237,24 @@ export default function Story({ summary, story, native, architecture, status }) 
           </Figure>
         </Section>
 
-        <DoorstepClocks
-          replay={readDoorstepClocks(join(process.cwd(), "public/watch/doorstep-clocks"))}
-        />
-
-        <SurveyMarks
-          replay={readSurveyMarks(join(process.cwd(), "public/watch/survey-marks"))}
-        />
-
-        <ShutterBlur
-          replay={readShutterBlur(
-            join(process.cwd(), "public/watch/shutter-blur"),
-            join(process.cwd(), "public/court"),
-          )}
-        />
-
-        <ThreeSurfaces
-          replay={readThreeSurfaces(
-            join(process.cwd(), "public/watch/three-surfaces"),
-            join(process.cwd(), "public/court"),
-          )}
-        />
-
         <Section
           id="fusion"
           eyebrow="Joining the views"
           title="One person, [counted once]."
           when={when(story.corroborated.t, "A second camera picks up the same person")}
           standing={[
-            ["runs", "Two-camera corroboration through ground-plane homographies or calibrated poses, with a distance gate, time gate and covariance-aware visibility guard."],
-            ["built", "Schur-complement bundle adjustment, Horn absolute orientation, Brown-Conrady and fisheye lens rectification, 3-to-8 camera static matching, 4-to-16 exposure moving-point 3D fitting, and portable FSATLAS1 camera localization."],
+            ["runs", "Matching one person across two cameras, with limits on distance and time, and a check that both could see the spot."],
+            ["built", "Working out where each camera is, correcting its lens, and matching across three to eight cameras."],
           ]}
           words={
             <>
               <p className="prose">
-                Five cameras that each see a person raise five alerts. Franken Surveillance maps every image onto the
-                ground of a surveyed digital twin, so two sightings that land on the same patch of ground at the same
-                time become one track.
+                Five cameras that each see one man would raise five alerts. Here every view is placed on one map of the
+                property, so two sightings of the same spot at the same time become one track.
               </p>
               <p className="prose">
-                One camera fixes the bearing to a person well and the range badly. A second camera at another angle
-                closes the weak axis. Drag the person around the plan, try the presets, or switch cameras off and watch
-                the ellipse change.
+                One camera is good at direction and poor at distance. A second one from another angle fixes that. Drag the
+                person around, or switch cameras off, and watch the error change.
               </p>
             </>
           }
@@ -324,14 +266,6 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Drawer>
           )}
         </Section>
-
-        <StereoEllipse
-          replay={readStereoEllipse(join(process.cwd(), "public/watch/stereo-ellipse"))}
-        />
-
-        <BounceStrobes
-          replay={readBounceStrobes(join(process.cwd(), "public/watch/bounce-strobes"))}
-        />
       </Chapter>
 
       <Chapter chapter={chapter("evidence")}>
@@ -341,19 +275,18 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="It says what it [cannot see]."
           when={when(story.unseen?.t ?? b.a_leaves_drive, story.unseen?.moment ?? "The person leaves the drive")}
           standing={[
-            ["runs", "Nine orthogonal knowledge states, CoverageWitness intervals bound to authenticated movie presentation times, conservative screen for frozen/dark/washed-out cameras, and graph queries for single points of failure and temporal reachability."],
-            ["planned", "Live physical coverage maps drawn across the property twin with full occlusion geometry and FrankenNetworkX differential qualification."],
+            ["runs", "The nine states, the watched intervals, and a check for cameras that are frozen, dark or washed out."],
+            ["planned", "A live map of the ground each camera covers, with walls and trees in the way."],
           ]}
           words={
             <>
               <p className="prose">
-                A camera that saw nothing and a patch of ground that no camera covers are different facts. Absence is
-                only claimed inside a coverage witness: a stretch of time in which a working camera decoded its zone
-                without a gap and saw no confirmed entry.
+                “The camera saw nobody” and “no camera was looking” are different facts, and a motion log shows both as
+                silence. This one only says nobody came when a working camera watched that ground without a gap.
               </p>
               <p className="prose">
-                Every statement carries one of nine typed knowledge states, orthogonal to provenance. Only one of them,
-                known, can authorize an action that cannot be undone.
+                Every fact in the record carries one of nine labels. Only one of them, known, can justify an action that cannot
+                be undone.
               </p>
             </>
           }
@@ -398,19 +331,18 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="A probability you can [take apart]."
           when={when(b.a_leaves_drive + 2.2, "The agent weighs what this is")}
           standing={[
-            ["runs", "Exact integer milliban fusion with Wilson score intervals, split conformal prediction, sequential e-processes and automatic counterfactual recomputation without each shared failure domain. A pure-Rust frozen Model IR, offline ONNX importer and a CPU executor 16x faster than the scalar reference and bit-identical to it (0 ULP), shipping YOLOX-Nano COCO-80."],
-            ["built", "Real-footage detection recall, AUPRC and score calibration for YOLOX-Nano. Accuracy on real camera footage has not been measured."],
+            ["runs", "The sum, its error bars, and the recount without each shared source. The person detector runs on an ordinary CPU."],
+            ["planned", "Measuring how often that detector is right on real camera footage. Nobody has yet."],
           ]}
           words={
             <>
               <p className="prose">
-                A conclusion is a sum of evidence, counted in integer millibans so no floating-point drift reaches a
-                decision. The ban is the log-odds unit Bletchley Park codebreakers used for weighing evidence.
+                A conclusion here is a sum. Each sighting adds or takes away a stated amount, so you can see what moved the
+                number and take any piece out.
               </p>
               <p className="prose">
-                Two cameras that share a failure domain, such as the same detector fooled by the same floodlight glare,
-                collapse into one cluster. The native fusion engine recomputes its answer without each source group it
-                used.
+                Two cameras using the same detector can be fooled by the same glare, so they do not count as two independent
+                witnesses.
               </p>
             </>
           }
@@ -428,32 +360,6 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Drawer>
           )}
         </Section>
-
-        <ResolutionGrid
-          replay={readResolutionGrid(join(process.cwd(), "public/watch/resolution-grid"))}
-        />
-
-        <InferenceBudget
-          replay={readInferenceBudget(
-            join(process.cwd(), "public/watch/inference-budget"),
-            join(process.cwd(), "public/watch/delivery-dropout"),
-            join(process.cwd(), "public/watch/intrusion"),
-          )}
-        />
-
-        <WildlifeUnclassified
-          replay={readWildlifeUnclassified(
-            join(process.cwd(), "public/watch/wildlife-unclassified"),
-            join(process.cwd(), "public/evidence"),
-          )}
-        />
-
-        <CompareTakes
-          replay={readCompareTakes(
-            join(process.cwd(), "public/watch/compare-takes"),
-            join(process.cwd(), "public/court"),
-          )}
-        />
       </Chapter>
 
       <Chapter chapter={chapter("watch")}>
@@ -463,19 +369,18 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="A briefing with a [token budget]."
           when={when(story.corroborated.t + 1.8, "The agent asks for the situation")}
           standing={[
-            ["runs", "CLI and local stdio MCP queries, bounded views with compression receipts, and root-last handoffs. Doctor supports a read-only agent projection on request."],
-            ["planned", "Remote, authenticated MCP transport and live operator TUI."],
+            ["runs", "Every question and action by command line or local MCP, with size limits and written handoffs."],
+            ["built", "The same over a network with authentication, and a live dashboard for people."],
           ]}
           words={
             <>
               <p className="prose">
-                The agent asks what is going on and gets one briefing back, pinned to a single point in the record:
-                what is established, which costly possibilities are still open, what is unknown, what it may do next
-                and what each option costs.
+                The agent asks what is going on and gets one short briefing: what is known, what is not, what it may do
+                next and what each option costs.
               </p>
               <p className="prose">
-                Every short briefing lists what it left out, with a price on fetching each piece of deeper evidence.
-                Nothing the next agent needs may live only in a chat transcript. It goes into a written handoff.
+                Every briefing also lists what it left out and the price of fetching it. When a session ends, the next agent
+                picks up from a written handoff.
               </p>
             </>
           }
@@ -512,29 +417,6 @@ export default function Story({ summary, story, native, architecture, status }) 
           </Drawer>
         </Section>
 
-        <EvidenceRead
-          replay={readEvidenceRead(
-            join(process.cwd(), "public/watch/evidence-read"),
-            join(process.cwd(), "public/watch/delivery-dropout"),
-            join(process.cwd(), "public/watch/intrusion"),
-          )}
-        />
-
-        <HandoffChange
-          replay={readHandoffChange(
-            join(process.cwd(), "public/watch/handoff-change"),
-            join(process.cwd(), "public/watch/intrusion"),
-          )}
-        />
-
-        <NightDigest
-          replay={readNightDigest(
-            join(process.cwd(), "public/watch/night-digest"),
-            join(process.cwd(), "public/watch/delivery-dropout"),
-            join(process.cwd(), "public/watch/intrusion"),
-          )}
-        />
-
         <Section
           id="effects"
           eyebrow="Effects"
@@ -543,14 +425,12 @@ export default function Story({ summary, story, native, architecture, status }) 
           words={
             <>
               <p className="prose">
-                A recommendation from a model carries no authority. An action is a written plan that names its
-                preconditions and is tied by digest to the exact picture of the world it was made from. It is prepared,
-                committed, dispatched once, and then checked against what the cameras show.
+                A model can suggest an action. It cannot authorize one. You decide in advance what the agent may do, and each
+                action is checked again just before it happens and once more afterwards.
               </p>
               <p className="prose">
-                In this scene the owner had granted two actions in advance: alerting them, and exterior lights at night
-                for a corroborated person near the house. Closing the gate needed their approval. If an acknowledgement
-                is lost, the outcome is recorded as indeterminate and the action is not blindly sent again.
+                In this scene the owner had allowed two things: alerts, and the outside lights at night. Closing the gate
+                needed a yes. If a reply gets lost, the record says so and the action is not blindly sent again.
               </p>
             </>
           }
@@ -598,20 +478,19 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="Every byte has [a fingerprint]."
           when={when(summary.duration - 2.5, "The session is handed off")}
           standing={[
-            ["runs", "Append-only journal with torn-tail quarantine recovery, SHA-256 source custody, child-first/root-last StagingSpool, owner privacy masks before decode/export, graph-complete local deletion closure, evidence holds and fenced local backup/restore."],
-            ["planned", "Encryption at rest, RaptorQ repair symbols, off-site Backblaze B2 and Cloudflare R2 archive roots, and hash-chained/signed journals."],
+            ["runs", "The journal and its crash recovery, fingerprints, privacy masks, deletion, evidence holds, and local backup and restore."],
+            ["built", "Encrypted archives, off-site copies on S3 storage, and repair codes for damaged ones."],
           ]}
           words={
             <>
               <p className="prose">
-                Each source segment, sighting, decision and action enters an append-only journal. Every large object is
-                stored under the SHA-256 of its own bytes, and the root naming those objects is published last, so a
-                crash mid-write leaves the previous root intact.
+                Every clip, sighting, decision and action goes into a record that is only ever added to. Each file is named by
+                its own SHA-256 fingerprint, so a changed byte shows. A crash part way through a write leaves the last
+                good version in place.
               </p>
               <p className="prose">
-                Owner-defined masks apply before pixels reach analysis or exports, evidence holds block premature
-                removal, and deletion walks every derived reference before writing a tombstone root. A correction is
-                always a new revision. The old one stays where it was.
+                You can mask areas, hold evidence, or delete it along with everything made from it. A correction is a new
+                entry and the old one stays.
               </p>
             </>
           }
@@ -621,26 +500,6 @@ export default function Story({ summary, story, native, architecture, status }) 
             {native && <Custody native={native} names={names} />}
           </div>
         </Section>
-
-        <ArchivePause
-          replay={readArchivePause(join(process.cwd(), "public/watch/archive-pause"))}
-        />
-
-        <PrivateExport
-          replay={readPrivateExport(
-            join(process.cwd(), "public/watch/private-export"),
-            join(process.cwd(), "public/watch/delivery-dropout"),
-            join(process.cwd(), "public/watch/intrusion"),
-          )}
-        />
-
-        <ContactSheet
-          replay={readContactSheet(
-            join(process.cwd(), "public/watch/contact-sheet"),
-            join(process.cwd(), "public/evidence"),
-            join(process.cwd(), "public/films"),
-          )}
-        />
         {architecture}
         {status}
       </Chapter>

@@ -157,11 +157,6 @@ export default function Timeline({ summary, spans, markers, belief, clock, frame
           />
         </div>
         <Marks markers={markers} t={t} clock={clock} pct={pct} duration={summary.duration} row={1} />
-        <div className="timeline__scale data" aria-hidden="true">
-          <span>{stamp(summary, 0)}</span>
-          <span>{stamp(summary, summary.duration / 2)}</span>
-          <span>{stamp(summary, summary.duration)}</span>
-        </div>
       </div>
     </div>
   );

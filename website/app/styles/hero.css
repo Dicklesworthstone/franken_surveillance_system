@@ -1,68 +1,84 @@
-/* The first screen is a security room: the words on the left, and on the right one main monitor
-   with the house's five cameras under it, each lit while the man is in its view. */
+/* The first screen is a security room: the words across the top, and under them a bank of screens. One
+   large film, five small ones showing what each of the house's cameras has at that instant, and a
+   readout in the place of a sixth. */
 .hero {
   position: relative;
   isolation: isolate;
   overflow: clip;
+  padding-bottom: 26px;
   background:
-    radial-gradient(60rem 40rem at 78% 34%, rgb(255 194 77 / 0.09), transparent 62%),
-    radial-gradient(40rem 30rem at 6% 6%, rgb(255 194 77 / 0.07), transparent 64%),
+    radial-gradient(70rem 44rem at 36% 62%, rgb(255 194 77 / 0.1), transparent 64%),
+    radial-gradient(46rem 30rem at 4% 0%, rgb(255 194 77 / 0.06), transparent 64%),
     var(--ink);
 }
-.hero__grid {
+/* As wide as the window allows while the screens still end above its foot. The screens are 2.68 times
+   as wide as they are tall, and the bar, the words and the line under the screens take about 330 px. */
+.hero__room {
   position: relative;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  align-items: center;
-  gap: clamp(36px, 4.4vw, 80px);
-  width: min(100% - 2 * var(--gutter), 1440px);
-  min-height: min(100svh, 1000px);
+  container-type: inline-size;
+  width: min(100% - 2 * var(--gutter), max(1168px, (100svh - 330px) * 2.68), 1880px);
   margin-inline: auto;
-  padding: 112px 0 64px;
+  padding-top: 88px;
 }
-/* The surveyor's grid, faded at its edges. */
-.hero::before {
-  content: "";
-  position: absolute;
-  inset: 0 50% 0 0;
-  z-index: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgb(196 214 255 / 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(196 214 255 / 0.04) 1px, transparent 1px);
-  background-size: 52px 52px;
-  mask-image: radial-gradient(ellipse at 22% 30%, black 10%, transparent 66%);
-  -webkit-mask-image: radial-gradient(ellipse at 22% 30%, black 10%, transparent 66%);
+.hero__words {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 33cqw);
+  align-items: end;
+  gap: 24px clamp(28px, 4cqw, 72px);
 }
-.hero__media {
-  position: relative;
-  min-width: 0;
+.hero__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
-/* The main monitor. The film fills it edge to edge (--from: 0 leaves no share of it to words). */
+.hero__eyebrow .micro {
+  color: var(--lamp-hot);
+}
+.hero h1 {
+  margin-top: 14px;
+  font-size: clamp(2.6rem, 4.72cqw, 5.6rem);
+}
+.hero__lede {
+  font-size: clamp(0.98rem, 0.8rem + 0.36cqw, 1.2rem);
+  line-height: 1.52;
+  color: #cfd7e3;
+  text-wrap: pretty;
+}
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.hero__actions .button {
+  min-height: 46px;
+  padding-inline: 1.15em;
+  border-radius: 14px;
+  font-size: 0.92rem;
+}
+
+/* The screens. The film takes two thirds; the small ones stack in two columns of three beside it, which
+   leaves each a hair wider than 4:3, the shape of the picture in it. */
+.hero__screens {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 22px;
+}
 .hero__plate {
-  --from: 0;
   position: relative;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  container-type: size;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  border-radius: 20px;
+  border-radius: 18px;
   background: #000;
   box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.13),
     0 50px 120px -40px rgb(0 0 0 / 0.95),
-    0 0 90px -34px rgb(255 194 77 / 0.45);
+    0 0 120px -30px rgb(255 194 77 / 0.5);
 }
-/* The film's own 16:9 frame, sized to cover the right of the hero, so the outline drawn in it lands on the man. */
 .hero__frame {
-  --room: calc((100 - var(--from)) * 1cqw);
-  --w: max(var(--room), 177.78cqh);
-  --h: max(100cqh, calc(var(--room) * 0.5625));
   position: absolute;
-  width: var(--w);
-  height: var(--h);
-  left: calc(var(--from) * 1cqw + (var(--room) - var(--w)) * 0.66);
-  top: calc((100cqh - var(--h)) * 0.5);
+  inset: 0;
 }
 .hero__frame img,
 .hero__frame video {
@@ -92,7 +108,7 @@
   background: var(--track-a);
   color: #170500;
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-weight: 700;
   line-height: 1.5;
   letter-spacing: 0;
@@ -104,161 +120,211 @@
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse at 50% 45%, transparent 58%, rgb(0 0 0 / 0.38) 100%),
-    linear-gradient(to bottom, rgb(5 7 11 / 0.45) 0%, transparent 16%);
+    radial-gradient(ellipse at 50% 45%, transparent 62%, rgb(0 0 0 / 0.34) 100%),
+    linear-gradient(to bottom, rgb(5 7 11 / 0.4) 0%, transparent 14%);
 }
 .hero .hero__reticle {
   --reticle: rgb(255 255 255 / 0.55);
-  inset: 12px;
+  inset: 14px;
 }
 .hero .hero__reticle i {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
-/* The other screens of the room: one per camera, lit in the track's colour while the script has the
-   man in that camera's view. No transition, for the same reason as the lamps below. */
-.hero__wall {
+.hero__credit {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  z-index: 5;
+}
+.hero__credit .badge {
+  background: rgb(5 7 11 / 0.74);
+  border-color: rgb(255 255 255 / 0.16);
+}
+
+.hero__bank {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin-top: 10px;
+  min-width: 0;
 }
+.hero__wall {
+  display: contents;
+}
+/* One screen per camera, lit in a person's colour while the picture on it has that person. No
+   transition: a lamp that fades would disagree with the picture and the clock beside it. */
 .hero__wall li {
   position: relative;
   overflow: hidden;
-  aspect-ratio: 16 / 10;
-  border: 1px solid rgb(255 255 255 / 0.12);
+  min-width: 0;
   border-radius: 12px;
   background: #000;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.13);
 }
-.hero__wall img {
+/* The picture's own 4:3 frame, so an outline placed in it lands on the person. */
+.hero__shot {
+  position: absolute;
+  inset: 50% 0 auto;
+  aspect-ratio: 4 / 3;
+  translate: 0 -50%;
+}
+.hero__shot img,
+.hero__shot canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  filter: brightness(0.62) saturate(0.6);
 }
-.hero__wall li::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(to top, rgb(5 7 11 / 0.9), transparent 58%);
+.hero__shot canvas {
+  visibility: hidden;
 }
-.hero__wall span {
+.hero__shot canvas[data-shown] {
+  visibility: visible;
+}
+.hero__mark {
   position: absolute;
-  left: 9px;
-  right: 6px;
-  bottom: 6px;
-  z-index: 1;
+  border: 1.5px dashed var(--who);
+  border-radius: 2px;
+}
+.hero__mark--a {
+  --who: var(--track-a);
+}
+.hero__mark--b {
+  --who: var(--track-b);
+}
+.hero__cam {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
   display: flex;
   align-items: center;
   gap: 6px;
-  overflow: hidden;
-  font-size: 0.7rem;
+  padding: 3px 9px 3px 7px;
+  border-radius: 7px;
+  background: rgb(5 7 11 / 0.8);
+  font-size: 0.72rem;
   font-weight: 650;
-  line-height: 1.2;
+  line-height: 1.35;
   white-space: nowrap;
-  color: #aeb8c7;
+  color: #c5cedb;
 }
-.hero__wall span::before {
+.hero__cam::before {
   content: "";
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #4a5361;
+  background: #566073;
 }
-.hero__wall li[data-on] {
-  border-color: rgb(255 122 77 / 0.9);
+.hero__wall li[data-a],
+.hero__wall li[data-b] {
   box-shadow:
-    inset 0 0 0 1px rgb(255 122 77 / 0.55),
-    0 0 26px -6px rgb(255 122 77 / 0.75);
+    0 0 0 2px var(--who),
+    0 0 34px -4px var(--who);
 }
-.hero__wall li[data-on] img {
-  filter: none;
+.hero__wall li[data-b] {
+  --who: var(--track-b);
 }
-.hero__wall li[data-on] span {
+.hero__wall li[data-a] {
+  --who: var(--track-a);
+}
+.hero__wall li[data-a] .hero__cam,
+.hero__wall li[data-b] .hero__cam {
   color: #fff;
 }
-.hero__wall li[data-on] span::before {
-  background: var(--track-a);
-  box-shadow: 0 0 8px var(--track-a);
+.hero__wall li[data-a] .hero__cam::before,
+.hero__wall li[data-b] .hero__cam::before {
+  background: var(--who);
 }
+/* Where the five pictures come from. It is only ever copied, so it is kept a speck behind the readout. */
+.hero__strip {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
+}
+
 .hero__hud {
   position: relative;
-  z-index: 3;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  margin-top: 10px;
-  padding: 12px 12px 12px 20px;
-  border: 1px solid rgb(255 255 255 / 0.1);
-  border-radius: 20px;
-  /* Not glass: a blur over the film would be worked out again for every frame of it. */
-  background: rgb(7 10 15 / 0.86);
-  box-shadow: 0 10px 40px -10px rgb(0 0 0 / 0.75);
+  align-items: stretch;
+  min-width: 0;
+  padding: clamp(10px, 1.05cqw, 20px) clamp(12px, 1.15cqw, 22px);
+  border-radius: 12px;
+  /* Not glass: a blur beside the film would be worked out again for every frame of it. */
+  background: linear-gradient(180deg, #10151e, #0a0e15);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.13);
 }
 .hero__hud dl {
+  flex: 1;
   display: flex;
-  flex-wrap: wrap;
-  gap: 12px 26px;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+}
+.hero__hud dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: clamp(0.74rem, 0.94cqw, 0.98rem);
+  line-height: 1.35;
 }
 .hero__hud dt {
-  font-size: 0.62rem;
+  color: var(--faint);
 }
 .hero__hud dd {
-  margin-top: 5px;
-  font-size: 0.95rem;
-  font-weight: 600;
-  line-height: 1.25;
+  overflow: hidden;
+  font-weight: 650;
   color: #fff;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
-.hero__hud dd.data {
+.hero__hud .hero__clock {
+  display: block;
+}
+.hero__clock dt {
+  font-size: 0.62rem;
+}
+.hero__clock dd {
+  margin-top: 2px;
+  font-size: clamp(1.15rem, 1.95cqw, 2.1rem);
   font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.05em;
 }
-.hero__lights {
-  min-width: 3.2ch;
+.hero__hud .hero__who dt {
+  font-family: var(--mono);
+  font-weight: 700;
+  color: var(--track-a);
+}
+.hero__action::first-letter {
+  text-transform: uppercase;
+}
+.hero__hud .hero__lights {
+  overflow: visible;
 }
 .hero__lights[data-on] {
   color: var(--lamp);
   text-shadow: 0 0 16px rgb(255 194 77 / 0.8);
 }
-.hero__action {
-  min-width: 14.5ch;
-}
-.hero__action::first-letter {
-  text-transform: uppercase;
-}
-.hero__seen ol {
-  display: flex;
-  gap: 5px;
-}
-.hero__seen li {
-  padding: 2px 9px;
-  border: 1px solid rgb(255 255 255 / 0.12);
-  border-radius: 8px;
-  font-size: 0.74rem;
-  font-weight: 600;
-  line-height: 1.45;
-  /* No transition: a lamp that fades would disagree with the clock beside it. */
-  color: #8f9bad;
-}
-.hero__seen li[data-on] {
-  color: #ffd9cb;
-  border-color: rgb(255 122 77 / 0.7);
-  background: rgb(255 122 77 / 0.2);
-}
 .hero__pause {
-  flex: none;
+  position: absolute;
+  top: 8px;
+  right: 8px;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border: 1px solid rgb(255 255 255 / 0.14);
-  border-radius: 14px;
+  border-radius: 11px;
   color: #fff;
   transition:
     border-color 180ms,
@@ -269,51 +335,13 @@
   color: var(--lamp-hot);
 }
 .hero__pause svg {
-  width: 17px;
-  height: 17px;
+  width: 14px;
+  height: 14px;
   fill: currentColor;
 }
-.hero__credit {
-  position: absolute;
-  top: 18px;
-  left: 38px;
-  z-index: 5;
-}
-.hero__credit .badge {
-  background: rgb(5 7 11 / 0.74);
-  border-color: rgb(255 255 255 / 0.16);
-}
-.hero__words {
-  position: relative;
-  min-width: 0;
-}
-.hero__eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.hero__eyebrow .micro {
-  color: var(--lamp-hot);
-}
-.hero h1 {
-  margin-top: 22px;
-  font-size: clamp(2.6rem, 0.5rem + 3.7vw, 4.9rem);
-}
-.hero__lede {
-  max-width: 34rem;
-  margin-top: 24px;
-  font-size: clamp(1.04rem, 0.98rem + 0.22vw, 1.18rem);
-}
-.hero__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 30px;
-}
 .hero__foot {
-  max-width: 34rem;
-  margin-top: 22px;
-  font-size: 0.87rem;
+  margin-top: 16px;
+  font-size: 0.84rem;
   line-height: 1.55;
   color: #a5b0c0;
 }
@@ -367,51 +395,52 @@
   color: var(--soft);
 }
 
-/* Beside the wall of screens the camera names would be said twice, so the readout keeps them for
-   screen readers only. Phones have no wall and show them. */
-.hero__seen {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 @media (max-width: 1180px) {
-  .hero__grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 36px;
-  }
-  .hero__wall {
-    gap: 7px;
-  }
-  .hero__wall span {
-    left: 7px;
-    font-size: 0.62rem;
-  }
-  .hero__wall span::before {
+  /* The clock and three lines have to fit a screen about 110 px tall and 140 wide. */
+  .hero__unit {
     display: none;
+  }
+  .hero__pause {
+    top: 6px;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+  }
+  .hero__cam {
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 7px 2px 6px;
+    font-size: 0.64rem;
+  }
+}
+/* No room for the clock's label there, but a screen reader still gets it. */
+@media (min-width: 900px) and (max-width: 1180px) {
+  .hero__clock dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 @media (max-width: 899px) {
-  /* The headline, then the monitor across the full width with its readout, then the two buttons
-     straight after it, then the rest of the words. The words' box steps aside (display: contents)
-     so its parts and the monitor share one column; the reading order in the page stays words
-     first. Every part takes the column's width, so they share one left edge and the monitor runs
-     from edge to edge; centred, each shrank to its own width. */
-  .hero__grid {
+  /* The headline, then the screens from edge to edge, then the two buttons straight after them, then
+     the rest of the words. The words' boxes step aside (display: contents) so their parts and the
+     screens share one column; the reading order in the page stays words first. */
+  .hero {
+    padding-bottom: 0;
+  }
+  .hero__room {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 0;
-    min-height: 0;
-    padding: 100px 0 8px;
+    padding: 84px 0 8px;
   }
-  /* The readout overlaps the foot of the picture, so the frame's lower corners sit above it. */
-  .hero .hero__reticle {
-    inset: 12px 12px 58px;
-  }
-  .hero__words {
+  .hero__words,
+  .hero__title,
+  .hero__pitch {
     display: contents;
   }
   .hero__eyebrow {
@@ -419,118 +448,121 @@
   }
   .hero h1 {
     order: 2;
+    margin-top: 14px;
+    font-size: clamp(2.5rem, 11cqw, 4.6rem);
   }
-  .hero__media {
+  .hero__screens {
     order: 3;
-    margin: 26px calc(-1 * var(--gutter)) 0;
+    display: block;
+    margin: 22px calc(-1 * var(--gutter)) 0;
   }
   .hero__actions {
     order: 4;
-  }
-  .hero__lede {
-    order: 5;
-  }
-  .hero__foot {
-    order: 6;
-    margin-bottom: 48px;
-  }
-  /* No taller than about half the window, so a tablet in a short window still shows the buttons
-     under the picture and a phone on its side is not all picture. */
-  .hero__plate {
-    aspect-ratio: auto;
-    height: clamp(260px, 62vw, 470px);
-    height: clamp(260px, min(62vw, 48svh), 470px);
-    border-width: 1px 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-  .hero__frame {
-    left: calc((100cqw - var(--w)) * 0.62);
-  }
-  .hero__wall {
-    display: none;
-  }
-  .hero__credit {
-    top: 14px;
-    right: var(--gutter);
-    left: var(--gutter);
-  }
-  .hero__credit .badge {
-    flex-shrink: 1;
-    border-radius: 12px;
-    font-size: 0.62rem;
-  }
-  .hero__hud {
-    position: relative;
-    right: auto;
-    bottom: auto;
-    max-width: none;
-    margin: -46px var(--gutter) 0;
-    padding: 12px 12px 12px 16px;
-    gap: 10px;
-    align-items: flex-start;
-    justify-content: space-between;
-    border-radius: 18px;
-  }
-  .hero__hud dl {
-    flex: 1;
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 11px 22px;
-  }
-  .hero__hud dt {
-    letter-spacing: 0.12em;
-  }
-  .hero__hud dd {
-    margin-top: 3px;
-    font-size: 0.88rem;
-  }
-  /* What he is doing gets a line of its own, so it is never cut short. */
-  .hero__hud dl > div:nth-child(3) {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-  }
-  .hero__action {
-    min-width: 0;
-  }
-  .hero__seen {
-    position: static;
-    display: block;
-    width: auto;
-    height: auto;
-    overflow: visible;
-    clip-path: none;
-    white-space: normal;
-    grid-column: 1 / -1;
-  }
-  /* The camera row sits below the pause button, so it may run on under it (44 px button + 10 px
-     gap). With reduced motion there is no button, and the same margin would push the row out of
-     the card. */
-  .hero__hud:has(.hero__pause) .hero__seen {
-    margin-right: -54px;
-  }
-  .hero__seen ol {
-    flex-wrap: wrap;
-    margin-top: 3px;
-  }
-  .hero__seen li {
-    padding: 2px 8px;
-    font-size: 0.7rem;
-  }
-  .hero h1 {
-    max-width: 13ch;
     margin-top: 16px;
-  }
-  .hero__actions {
-    margin-top: 22px;
-  }
-  .hero__lede {
-    margin-top: 30px;
   }
   .hero__actions .button {
     flex: 1 1 auto;
+    min-height: 50px;
+    font-size: 0.97rem;
+  }
+  .hero__lede {
+    order: 5;
+    margin-top: 28px;
+    font-size: 1.05rem;
+    line-height: 1.6;
+  }
+  .hero__foot {
+    order: 6;
+    margin: 18px 0 44px;
+    font-size: 0.87rem;
+  }
+  .hero__plate {
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .hero__credit {
+    top: 12px;
+    left: 12px;
+  }
+  .hero__credit .badge {
+    font-size: 0.6rem;
+  }
+  .hero .hero__reticle {
+    display: none;
+  }
+  /* Five across under the film, then the readout as one card. */
+  .hero__bank {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-rows: auto auto;
+    gap: 3px;
+    margin-top: 3px;
+  }
+  .hero__wall li {
+    border-radius: 0;
+    box-shadow: none;
+    aspect-ratio: 4 / 3;
+  }
+  .hero__wall li[data-a],
+  .hero__wall li[data-b] {
+    box-shadow: inset 0 0 0 2px var(--who);
+  }
+  /* The lit edge is drawn over the picture: inside the box, a shadow would sit under it. */
+  .hero__wall li[data-a]::after,
+  .hero__wall li[data-b]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--who);
+  }
+  .hero__cam {
+    left: 3px;
+    bottom: 3px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-size: 0.56rem;
+    letter-spacing: -0.02em;
+  }
+  .hero__cam::before {
+    display: none;
+  }
+  .hero__hud {
+    grid-column: 1 / -1;
+    margin: 9px var(--gutter) 0;
+    padding: 12px 58px 12px 16px;
+    border-radius: 16px;
+  }
+  .hero__hud dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px 24px;
+  }
+  .hero__hud dl > div,
+  .hero__hud .hero__clock {
+    display: block;
+    font-size: 0.92rem;
+  }
+  .hero__hud dt,
+  .hero__clock dt {
+    display: block;
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .hero__hud dd,
+  .hero__clock dd {
+    margin-top: 1px;
+    font-size: 0.95rem;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+  }
+  .hero__pause {
+    top: 50%;
+    right: 10px;
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    translate: 0 -50%;
   }
   .specs dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -548,13 +580,35 @@
     font-size: 0.8rem;
   }
 }
-/* At 360 px the headline would break onto a fourth line and the eyebrow onto a second. A step
-   smaller keeps both to the lines they take on wider phones. */
-@media (max-width: 374px) {
+/* A tablet, or a phone on its side: the film no taller than about half the window, so the buttons
+   under the screens stay on the first one. */
+@media (min-width: 600px) and (max-width: 899px) {
   .hero h1 {
-    font-size: 2.5rem;
+    font-size: 7.4cqw;
   }
+  .hero__hud dl {
+    grid-template-columns: repeat(4, auto);
+  }
+  .hero__plate {
+    aspect-ratio: auto;
+    height: clamp(240px, 40svh, 470px);
+    container-type: size;
+  }
+  .hero__frame {
+    inset: auto;
+    left: 0;
+    top: calc((100cqh - 56.25cqw) * 0.62);
+    width: 100cqw;
+    height: 56.25cqw;
+  }
+}
+@media (max-width: 374px) {
   .hero__eyebrow .micro {
-    letter-spacing: 0.12em;
+    font-size: 0.58rem;
+    letter-spacing: 0.06em;
+  }
+  .hero__credit .badge {
+    font-size: 0.54rem;
+    letter-spacing: -0.02em;
   }
 }
