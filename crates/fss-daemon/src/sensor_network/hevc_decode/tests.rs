@@ -213,8 +213,27 @@ fn hevc_refuses_changed_configuration_truncated_picture_and_unsupported_profile(
         decoder.push(&changed[0], 0),
         Err("HEVC configuration changed within a stream generation")
     );
-    let unsupported =
+    // RC-98: Main10 (10-bit 4:2:0) is accepted on live ingest, while unsupported chroma
+    // subsampling (4:2:2) and Range Extensions (RExt) profiles remain refused fail-closed.
+    let main10 =
         include_bytes!("../../../../fss-codec-h265/tests/fixtures/decode/unsupported_main10.h265");
-    assert!(HevcSourceDecoder::new(configuration(unsupported)?).is_err());
+    assert!(HevcSourceDecoder::new(configuration(main10)?).is_ok());
+    let unsupported_422 =
+        include_bytes!("../../../../fss-codec-h265/tests/fixtures/decode/unsupported_422.h265");
+    assert!(
+        configuration(unsupported_422)
+            .map_err(|_| "unsupported HEVC configuration")
+            .and_then(HevcSourceDecoder::new)
+            .is_err()
+    );
+    let unsupported_rext = include_bytes!(
+        "../../../../fss-codec-h265/tests/fixtures/decode/unsupported_rext_main_intra.h265"
+    );
+    assert!(
+        configuration(unsupported_rext)
+            .map_err(|_| "unsupported HEVC configuration")
+            .and_then(HevcSourceDecoder::new)
+            .is_err()
+    );
     Ok(())
 }

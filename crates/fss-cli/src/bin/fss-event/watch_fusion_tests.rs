@@ -67,6 +67,12 @@ fn short_dwell_admits_fusion_without_changing_native_rerun_or_rule() -> Test {
     assert!(fused.approvals.is_empty());
     assert!(fused.retain_coverage.is_none());
     assert!(fused.retain_health.is_none());
+    // Health-screened short dwell admits conservative-v1 without breaking fusion admission.
+    let mut screened_args = DWELL.to_vec();
+    screened_args.extend(["--sensor-health", "conservative-v1"]);
+    let screened = parse(&with_profile(args(&screened_args)))?;
+    assert!(screened.health_screen);
+    assert_eq!(screened.dwell, fused.dwell);
     Ok(())
 }
 
@@ -91,7 +97,16 @@ fn dwell_fusion_keeps_temporal_health_and_range_admission() {
             "--dwell-max-gap-ns",
             "100000000",
             "--sensor-health",
-            "conservative-v1",
+            "latest",
+        ],
+        vec![
+            "--dwell-for-ns",
+            "200000000",
+            "--dwell-max-gap-ns",
+            "100000000",
+            "--stream-dwell",
+            "--sensor-health",
+            "conservative-optical-v1",
         ],
         vec![
             "--dwell-for-ns",

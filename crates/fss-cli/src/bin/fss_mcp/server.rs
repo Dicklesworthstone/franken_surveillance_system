@@ -11,13 +11,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[cfg(any(not(unix), test))]
 use fss_cli::execute_live_fss_with_exit;
-#[cfg(any(not(unix), test))]
-use fss_cli::mcp_region::{McpRegionError, McpRequestRegion};
 use fss_cli::mcp_region::{
     BoundedToolOutput, DEFAULT_REQUEST_DRAIN_TIMEOUT_NS, McpExecutionOutcome,
     McpRequestRegionManager, OUTPUT_CEILING_REFUSAL_TEXT, default_request_budget,
     default_server_budget, wire_frame_within_ceiling,
 };
+#[cfg(any(not(unix), test))]
+use fss_cli::mcp_region::{McpRegionError, McpRequestRegion};
 use fss_cli::protocol_taint::{EGRESS_CONTAINMENT_REFUSAL, verify_protocol_egress_clean};
 use fss_cli::session_cmd::SessionCommand;
 use fss_cli::{ExitIdentity, FssCommand, escape_json_str, parse_fss_args};
@@ -611,7 +611,11 @@ impl Server {
             "tools/call" => match self.call(p) {
                 Ok((tool_name, command)) => {
                     let cancel_key = id.canonical_key();
-                    if self.region_manager.cancellation_reason(&cancel_key).is_some() {
+                    if self
+                        .region_manager
+                        .cancellation_reason(&cancel_key)
+                        .is_some()
+                    {
                         let open_ts = self.next_timestamp();
                         if let Ok(region) = self.region_manager.open_request_region(
                             &cancel_key,
@@ -1909,7 +1913,7 @@ mod tests {
                 .get("oneOf")
                 .and_then(Input::array)
                 .ok_or("action variants")?;
-            assert_eq!(variants.len(), [11, 15, 7][index]);
+            assert_eq!(variants.len(), [11, 15, 9][index]);
             if index == 0 {
                 assert_eq!(
                     family.get("additionalProperties").and_then(Input::boolean),
@@ -2011,6 +2015,8 @@ mod tests {
                 "probe-discard",
                 "probe-advance",
                 "probe-citation",
+                "probe-detect",
+                "probe-corroborate",
             ])
         );
         let annotations = tool
@@ -3873,7 +3879,10 @@ mod tests {
         let inline_reply = inline_srv
             .handle(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
             .ok_or("missing inline tools/list reply")?;
-        assert!(inline_reply.len() > 100_000, "inline tools/list unexpectedly small");
+        assert!(
+            inline_reply.len() > 100_000,
+            "inline tools/list unexpectedly small"
+        );
 
         // 3. Static `resources/list` enumerates all 14 schema URIs, and `resources/read`
         //    returns byte-exact full schemas matching `tools_list()`.
@@ -3922,7 +3931,9 @@ mod tests {
                 Some(*tool_name)
             );
             assert!(
-                parsed_schema.object().is_some_and(|o| o.contains_key("inputSchema")),
+                parsed_schema
+                    .object()
+                    .is_some_and(|o| o.contains_key("inputSchema")),
                 "hydrated schema missing inputSchema for {tool_name}"
             );
         }
@@ -4303,8 +4314,8 @@ mod tests {
     fn extract_full_tool_schema_ignores_nested_description_lookalikes_and_unknown_uri_returns_code()
     -> Result<(), Box<dyn std::error::Error>> {
         let synthetic = r#"{"tools":[{"name":"decoy","description":"mentions {\"name\":\"query\",\"x\":1} inside text"},{"name":"query","description":"real query tool"}]}"#;
-        let extracted = extract_full_tool_schema(synthetic, "query")
-            .ok_or("expected real query object")?;
+        let extracted =
+            extract_full_tool_schema(synthetic, "query").ok_or("expected real query object")?;
         assert!(extracted.contains("real query tool"), "{extracted}");
         assert!(!extracted.contains("decoy"), "{extracted}");
 

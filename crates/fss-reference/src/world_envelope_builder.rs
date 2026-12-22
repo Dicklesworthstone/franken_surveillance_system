@@ -228,7 +228,10 @@ impl fmt::Display for WorldEnvelopeBuilderError {
             Self::InvalidIdentifier(id) => write!(f, "invalid world-envelope identifier: {id}"),
             Self::DuplicateWorldId(id) => write!(f, "duplicate candidate world_id: {id}"),
             Self::UnprotectedAdversarialResidual(id) => {
-                write!(f, "adversarial residual {id} must be protected with severity > 0")
+                write!(
+                    f,
+                    "adversarial residual {id} must be protected with severity > 0"
+                )
             }
             Self::ProtectedResidualBudgetExceeded { count, maximum } => write!(
                 f,
@@ -393,10 +396,7 @@ impl WorldEnvelopeBuilder {
 
     /// Adds explicit common invariants holding across all retained worlds.
     #[must_use]
-    pub fn with_common_invariants(
-        mut self,
-        invariants: impl IntoIterator<Item = String>,
-    ) -> Self {
+    pub fn with_common_invariants(mut self, invariants: impl IntoIterator<Item = String>) -> Self {
         self.common_invariants.extend(invariants);
         self
     }
@@ -628,7 +628,18 @@ impl WorldEnvelopeBuilder {
 
         // If any absence domain is uncertified and no residual already covers it, insert the
         // mandatory protected unobserved-activity residual so absence is NEVER laundered.
-        if any_uncertified_absence && !seen_world_ids.contains(UNCERTIFIED_ABSENCE_RESIDUAL_ID) {
+        // Callers such as `agent_orient` that already carry an explicit protected unobserved
+        // residual (`WORLD_UNOBSERVED_ACTIVITY` or `WORLD_PROTECTED_SUMMARY`) satisfy this
+        // invariant without duplicating a second uncertified-absence residual.
+        let already_has_unobserved_residual = seen_world_ids
+            .contains(UNCERTIFIED_ABSENCE_RESIDUAL_ID)
+            || protected_residuals.iter().any(|cand| {
+                cand.world.protected
+                    && cand.world.consequence_severity > 0
+                    && (cand.world.world_id == crate::agent_orient::WORLD_UNOBSERVED_ACTIVITY
+                        || cand.world.world_id == crate::agent_orient::WORLD_PROTECTED_SUMMARY)
+            });
+        if any_uncertified_absence && !already_has_unobserved_residual {
             let mut claim_ids = BTreeSet::new();
             claim_ids.insert("claim:coverage:uncertified-absence".to_owned());
             protected_residuals.push(WorldCandidate {
@@ -661,8 +672,9 @@ impl WorldEnvelopeBuilder {
             });
         }
 
-        let candidate_world_count =
-            protected_residuals.len() + protected_alternatives.len() + non_protected_alternatives.len();
+        let candidate_world_count = protected_residuals.len()
+            + protected_alternatives.len()
+            + non_protected_alternatives.len();
 
         // Canonical CGSE ordering:
         // - Protected residuals: sorted by (desc severity, world_id). NEVER pruned.
@@ -864,8 +876,10 @@ pub fn classify_world_envelope_transition(
         .filter(|w| w.protected)
         .map(|w| w.world_id.clone())
         .collect();
-    let removed_protected_worlds: BTreeSet<String> =
-        prior_protected.difference(&next_protected).cloned().collect();
+    let removed_protected_worlds: BTreeSet<String> = prior_protected
+        .difference(&next_protected)
+        .cloned()
+        .collect();
 
     let kind = if prior_digest == next_digest {
         WorldEnvelopeTransitionKind::Unchanged
@@ -958,7 +972,9 @@ fn durable_world_envelope_format() -> DurableFormat {
     )
 }
 
-fn decode_string_set(decoder: &mut CanonicalDecoder<'_>) -> Result<BTreeSet<String>, ContractError> {
+fn decode_string_set(
+    decoder: &mut CanonicalDecoder<'_>,
+) -> Result<BTreeSet<String>, ContractError> {
     let count = decoder.u64()? as usize;
     let mut out = BTreeSet::new();
     for _ in 0..count {
@@ -974,7 +990,9 @@ fn encode_string_set(set: &BTreeSet<String>, encoder: &mut CanonicalEncoder) {
     }
 }
 
-fn decode_possible_world(decoder: &mut CanonicalDecoder<'_>) -> Result<PossibleWorld, ContractError> {
+fn decode_possible_world(
+    decoder: &mut CanonicalDecoder<'_>,
+) -> Result<PossibleWorld, ContractError> {
     let world_id = decoder.text()?.to_owned();
     let description = decoder.text()?.to_owned();
     let claim_ids = decode_string_set(decoder)?;

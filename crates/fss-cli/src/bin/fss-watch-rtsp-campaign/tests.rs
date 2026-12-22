@@ -152,7 +152,8 @@ fn all_null_and_mixed_campaign_previews_are_pure_and_wrong_approval_has_no_io() 
 
 #[test]
 fn shared_campaign_admission_preserves_published_watch_preview_bytes() -> Test {
-    // Independently captured from the published 51f45e20 production binary before extraction.
+    // Independently captured from the published 51f45e20 production binary before extraction
+    // (when WatchLimits::default().jpeg_work_units was 100_000_000 prior to luma_work_bound()).
     for (children, expected) in [
         (
             vec![None],
@@ -163,10 +164,19 @@ fn shared_campaign_admission_preserves_published_watch_preview_bytes() -> Test {
             "sha256:8d105028da67e5479103d331d5c506b1c1467fe9ca274cb7d9ad8e0241dc8d71",
         ),
     ] {
-        let preview = plan::Options::parse(&args(&children))?.preview()?;
+        let mut pinned = args(&children);
+        set(&mut pinned, "--work-units", "100000000");
+        let preview = plan::Options::parse(&pinned)?.preview()?;
         assert_eq!(
             ContentDigest::sha256(preview.as_bytes()).to_text(),
             expected
+        );
+        // Default `--work-units` now tracks `WatchLimits::default().jpeg_work_units`
+        // (`DecodeLimits::default().luma_work_bound()`).
+        let default_options = plan::Options::parse(&args(&children))?;
+        assert_eq!(
+            default_options.limits.watch.decode.jpeg_work_units,
+            fss_reference::ingest::recorded_watch::WatchLimits::default().jpeg_work_units
         );
     }
     Ok(())
