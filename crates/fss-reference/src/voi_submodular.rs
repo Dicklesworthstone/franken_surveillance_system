@@ -341,6 +341,7 @@ pub fn select_voi_probes(
             0,
             Some(0),
             false,
+            false,
             0,
             ShadowPriceTable::default(),
             ProbeCost::default(),
@@ -357,6 +358,7 @@ pub fn select_voi_probes(
             Vec::new(),
             0,
             Some(0),
+            false,
             false,
             0,
             ShadowPriceTable::default(),
@@ -413,8 +415,14 @@ pub fn select_voi_probes(
             if selected_set.contains(cand.probe_id.as_str()) {
                 continue;
             }
-            let p_used = part_used.get(cand.partition_id.as_str()).copied().unwrap_or(0);
-            let p_cap = part_caps.get(cand.partition_id.as_str()).copied().unwrap_or(0);
+            let p_used = part_used
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            let p_cap = part_caps
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
             if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
                 continue;
             }
@@ -473,7 +481,9 @@ pub fn select_voi_probes(
         });
     }
 
-    // Also evaluate pure-gain (cost-agnostic) feasible matroid greedy and keep the better primal!
+    // Also evaluate pure-gain (cost-agnostic) feasible matroid greedy and bounded 2-probe-seeded
+    // completion (Sviridenko / Khuller-Moss-Naor style) so knapsack-constrained instances cannot
+    // get trapped by a single high-ratio / high-cost probe when a multi-probe packing dominates!
     let (pure_selected, pure_trace, pure_voi, pure_cost) =
         run_pure_gain_greedy(&admissible, &part_caps, budget);
     if pure_voi > current_voi {
@@ -482,6 +492,23 @@ pub fn select_voi_probes(
         current_voi = pure_voi;
         used_cost = pure_cost;
     }
+    if admissible.len() <= 32 {
+        if let Some((s_sel, s_trace, s_voi, s_cost)) =
+            run_pair_seeded_greedy(&admissible, &part_caps, budget)
+            && s_voi > current_voi
+        {
+            selected = s_sel;
+            trace = s_trace;
+            current_voi = s_voi;
+            used_cost = s_cost;
+        }
+    }
+
+    // Determine whether any knapsack budget constraint is active across admissible probes.
+    let total_admissible_cost = admissible
+        .iter()
+        .fold(ProbeCost::default(), |acc, p| acc.add(p.cost));
+    let knapsack_active = !total_admissible_cost.fits_within(budget);
 
     // Compute empirical curvature c_f = 1 - min_{e in V} (f(V) - f(V\{e})) / f({e}).
     let curvature_fp = compute_curvature_fp(&admissible);
@@ -504,7 +531,10 @@ pub fn select_voi_probes(
             .get(cand.partition_id.as_str())
             .copied()
             .unwrap_or(0);
-        let p_cap = part_caps.get(cand.partition_id.as_str()).copied().unwrap_or(0);
+        let p_cap = part_caps
+            .get(cand.partition_id.as_str())
+            .copied()
+            .unwrap_or(0);
         p_used < p_cap && used_cost.add(cand.cost).fits_within(budget)
     });
     let stop_reason = if selected.len() == admissible.len() {
@@ -523,6 +553,7 @@ pub fn select_voi_probes(
         current_voi,
         Some(dual_bound.max(current_voi)),
         false,
+        knapsack_active,
         curvature_fp,
         shadow_prices,
         used_cost,
@@ -537,7 +568,12 @@ fn run_pure_gain_greedy<'a>(
     admissible: &[&'a CandidateProbe],
     part_caps: &BTreeMap<&str, usize>,
     budget: ProbeCost,
-) -> (Vec<&'a CandidateProbe>, Vec<GreedyTraceStep>, u64, ProbeCost) {
+) -> (
+    Vec<&'a CandidateProbe>,
+    Vec<GreedyTraceStep>,
+    u64,
+    ProbeCost,
+) {
     let mut selected: Vec<&'a CandidateProbe> = Vec::new();
     let mut selected_set: BTreeSet<&str> = BTreeSet::new();
     let mut part_used: BTreeMap<&str, usize> = BTreeMap::new();
@@ -551,8 +587,14 @@ fn run_pure_gain_greedy<'a>(
             if selected_set.contains(cand.probe_id.as_str()) {
                 continue;
             }
-            let p_used = part_used.get(cand.partition_id.as_str()).copied().unwrap_or(0);
-            let p_cap = part_caps.get(cand.partition_id.as_str()).copied().unwrap_or(0);
+            let p_used = part_used
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            let p_cap = part_caps
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
             if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
                 continue;
             }
@@ -591,6 +633,119 @@ fn run_pure_gain_greedy<'a>(
     (selected, trace, current_voi, used_cost)
 }
 
+type PrimalCandidate<'a> = (
+    Vec<&'a CandidateProbe>,
+    Vec<GreedyTraceStep>,
+    u64,
+    ProbeCost,
+);
+
+fn run_pair_seeded_greedy<'a>(
+    admissible: &[&'a CandidateProbe],
+    part_caps: &BTreeMap<&str, usize>,
+    budget: ProbeCost,
+) -> Option<PrimalCandidate<'a>> {
+    let mut best: Option<PrimalCandidate<'a>> = None;
+    let n = admissible.len();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let p1 = admissible[i];
+            let p2 = admissible[j];
+            let mut part_used: BTreeMap<&str, usize> = BTreeMap::new();
+            *part_used.entry(p1.partition_id.as_str()).or_insert(0) += 1;
+            *part_used.entry(p2.partition_id.as_str()).or_insert(0) += 1;
+            let matroid_ok = part_used
+                .iter()
+                .all(|(&part, &cnt)| cnt <= part_caps.get(part).copied().unwrap_or(0));
+            let mut used_cost = p1.cost.add(p2.cost);
+            if !matroid_ok || !used_cost.fits_within(budget) {
+                continue;
+            }
+            let g1 = evaluate_voi(&[p1]);
+            let mut selected = vec![p1, p2];
+            let mut current_voi = evaluate_voi(&selected);
+            let g2 = current_voi.saturating_sub(g1);
+            let mut selected_set: BTreeSet<&str> =
+                BTreeSet::from([p1.probe_id.as_str(), p2.probe_id.as_str()]);
+            let mut trace = vec![
+                GreedyTraceStep {
+                    rank: 1,
+                    probe_id: p1.probe_id.clone(),
+                    partition_id: p1.partition_id.clone(),
+                    marginal_gain: g1,
+                    cumulative_voi: g1,
+                    cost: p1.cost,
+                },
+                GreedyTraceStep {
+                    rank: 2,
+                    probe_id: p2.probe_id.clone(),
+                    partition_id: p2.partition_id.clone(),
+                    marginal_gain: g2,
+                    cumulative_voi: current_voi,
+                    cost: p2.cost,
+                },
+            ];
+            loop {
+                let mut next_best: Option<(&'a CandidateProbe, u64, u128, u128)> = None;
+                for &cand in admissible {
+                    if selected_set.contains(cand.probe_id.as_str()) {
+                        continue;
+                    }
+                    let p_used = part_used
+                        .get(cand.partition_id.as_str())
+                        .copied()
+                        .unwrap_or(0);
+                    let p_cap = part_caps
+                        .get(cand.partition_id.as_str())
+                        .copied()
+                        .unwrap_or(0);
+                    if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
+                        continue;
+                    }
+                    let mut trial = selected.clone();
+                    trial.push(cand);
+                    let gain = evaluate_voi(&trial).saturating_sub(current_voi);
+                    if gain == 0 {
+                        continue;
+                    }
+                    let (cn, cd) = ratio_pair(gain, cand.cost, budget);
+                    let better = match next_best {
+                        None => true,
+                        Some((prev, _, pn, pd)) => {
+                            let lhs = cn.saturating_mul(pd);
+                            let rhs = pn.saturating_mul(cd);
+                            lhs > rhs || (lhs == rhs && cand.probe_id < prev.probe_id)
+                        }
+                    };
+                    if better {
+                        next_best = Some((cand, gain, cn, cd));
+                    }
+                }
+                let Some((chosen, gain, _, _)) = next_best else {
+                    break;
+                };
+                selected.push(chosen);
+                selected_set.insert(chosen.probe_id.as_str());
+                *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
+                used_cost = used_cost.add(chosen.cost);
+                current_voi = current_voi.saturating_add(gain);
+                trace.push(GreedyTraceStep {
+                    rank: trace.len() + 1,
+                    probe_id: chosen.probe_id.clone(),
+                    partition_id: chosen.partition_id.clone(),
+                    marginal_gain: gain,
+                    cumulative_voi: current_voi,
+                    cost: chosen.cost,
+                });
+            }
+            if best.as_ref().is_none_or(|b| current_voi > b.2) {
+                best = Some((selected, trace, current_voi, used_cost));
+            }
+        }
+    }
+    best
+}
+
 fn run_conservative_fallback(
     admissible: &[&CandidateProbe],
     part_caps: &BTreeMap<&str, usize>,
@@ -613,8 +768,14 @@ fn run_conservative_fallback(
     let mut cur_voi = 0u64;
 
     for cand in sorted {
-        let p_used = part_used.get(cand.partition_id.as_str()).copied().unwrap_or(0);
-        let p_cap = part_caps.get(cand.partition_id.as_str()).copied().unwrap_or(0);
+        let p_used = part_used
+            .get(cand.partition_id.as_str())
+            .copied()
+            .unwrap_or(0);
+        let p_cap = part_caps
+            .get(cand.partition_id.as_str())
+            .copied()
+            .unwrap_or(0);
         if p_used >= p_cap || !used_cost.add(cand.cost).fits_within(budget) {
             continue;
         }
@@ -642,6 +803,7 @@ fn run_conservative_fallback(
         trace,
         cur_voi,
         None,
+        true,
         true,
         FP_SCALE as u64,
         ShadowPriceTable::default(),
@@ -681,7 +843,10 @@ fn solve_lagrangian_dual(
             let cost_fp = lambda.price_of(p.cost) as i128;
             let reduced = val_fp - cost_fp;
             if reduced > 0 {
-                by_part.entry(p.partition_id.as_str()).or_default().push((reduced, i));
+                by_part
+                    .entry(p.partition_id.as_str())
+                    .or_default()
+                    .push((reduced, i));
             }
         }
 
@@ -787,7 +952,12 @@ fn compute_flip_sensitivity(
     match runner_up {
         Some(alt) => format!(
             "Top probe `{}` (tokens={}) flips to `{}` (tokens={}) if token shadow price rises above {}e-6 or `{}` capability is revoked.",
-            top.probe_id, top.cost.tokens, alt.probe_id, alt.cost.tokens, shadow.tokens_fp, top.probe_id
+            top.probe_id,
+            top.cost.tokens,
+            alt.probe_id,
+            alt.cost.tokens,
+            shadow.tokens_fp,
+            top.probe_id
         ),
         None => format!(
             "All {} admissible probes selected; revoking `{}` capability removes it from matroid.",
@@ -828,6 +998,7 @@ fn finalize_cert(
     primal_voi: u64,
     dual_upper_bound: Option<u64>,
     dual_gap_unknown: bool,
+    knapsack_active: bool,
     curvature_fp: u64,
     shadow_prices: ShadowPriceTable,
     total_cost: ProbeCost,
@@ -837,13 +1008,30 @@ fn finalize_cert(
     flip_sensitivity: String,
 ) -> VoiSelectionCertificate {
     let duality_gap = dual_upper_bound.map(|d| d.saturating_sub(primal_voi));
-    // Over a general partition matroid, greedy guarantees >= 1 / (1 + c_f) >= 5000 bps (1/2);
-    // for c_f = 0 (modular), guarantee is 10_000 bps (100% optimal).
+    // Sound approximation certificate in basis points:
+    // - When a knapsack constraint is active across admissible probes, the pure-matroid
+    //   1 / (1 + c_f) formula does NOT hold (even modular 0-1 knapsack is not 100% optimal under
+    //   greedy!). Certify strictly by the provably sound weak-duality ratio floor(primal / dual).
+    // - When no knapsack constraint binds (pure partition matroid), both 1 / (1 + c_f) and the
+    //   weak-duality ratio are mathematically valid, so we report their maximum.
     let approx_guarantee_bps = if dual_gap_unknown {
         0
     } else {
-        let denom = FP_SCALE + u128::from(curvature_fp);
-        ((10_000u128 * FP_SCALE) / denom).clamp(5_000, 10_000) as u16
+        let dual_cert_bps = match dual_upper_bound {
+            Some(0) => 10_000,
+            Some(dual) => {
+                ((u128::from(primal_voi) * 10_000u128) / u128::from(dual.max(primal_voi)))
+                    .min(10_000) as u16
+            }
+            None => 0,
+        };
+        if knapsack_active {
+            dual_cert_bps
+        } else {
+            let denom = FP_SCALE + u128::from(curvature_fp);
+            let matroid_bps = ((10_000u128 * FP_SCALE) / denom).clamp(5_000, 10_000) as u16;
+            matroid_bps.max(dual_cert_bps)
+        }
     };
 
     let mut enc = CanonicalEncoder::new();

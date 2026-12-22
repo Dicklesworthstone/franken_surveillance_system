@@ -105,6 +105,16 @@ fn case_1_200_randomized_instances_vs_brute_force_oracle_and_weak_duality() {
         if opt > 0 {
             let ratio_bps = ((u128::from(cert.primal_voi) * 10_000) / u128::from(opt)) as u64;
             worst_ratio_bps = worst_ratio_bps.min(ratio_bps);
+            // Soundness invariant: advertised guarantee MUST NEVER exceed actual ratio vs opt!
+            assert!(
+                u64::from(cert.approx_guarantee_bps) <= ratio_bps,
+                "trial {trial}: unsound certificate {} bp exceeded achieved {} bp (primal={}, opt={}, dual={})",
+                cert.approx_guarantee_bps,
+                ratio_bps,
+                cert.primal_voi,
+                opt,
+                dual
+            );
             // General partition matroid + 4D knapsack: greedy >= 1/2 opt on every instance!
             assert!(
                 ratio_bps >= 5_000,
@@ -166,10 +176,7 @@ fn case_2_ns15_probe_repricing_and_capability_revocation_flip() {
             },
         ]
     };
-    let caps_both = BTreeSet::from([
-        "CAP-CAM-DRIVEWAY".to_owned(),
-        "CAP-CAM-PORCH".to_owned(),
-    ]);
+    let caps_both = BTreeSet::from(["CAP-CAM-DRIVEWAY".to_owned(), "CAP-CAM-PORCH".to_owned()]);
     let budget = ProbeCost {
         tokens: 200,
         latency_ms: 100,
@@ -190,8 +197,12 @@ fn case_2_ns15_probe_repricing_and_capability_revocation_flip() {
 
     // Capability revocation: revoke CAP-CAM-DRIVEWAY -> only verifier_porch legal!
     let caps_porch_only = BTreeSet::from(["CAP-CAM-PORCH".to_owned()]);
-    let cert_revoked = select_voi_probes(&make_probes(100, 10), &partitions, budget, &caps_porch_only);
-    assert_eq!(cert_revoked.selected_probe_ids, vec!["probe:verifier_porch"]);
+    let cert_revoked =
+        select_voi_probes(&make_probes(100, 10), &partitions, budget, &caps_porch_only);
+    assert_eq!(
+        cert_revoked.selected_probe_ids,
+        vec!["probe:verifier_porch"]
+    );
     assert_eq!(cert_revoked.clamped_probe_count, 1);
 }
 
@@ -244,9 +255,15 @@ fn case_3_non_submodular_adversarial_synergy_triggers_conservative_fallback() {
     };
 
     let cert = select_voi_probes(&probes, &partitions, budget, &caps);
-    assert!(cert.dual_gap_unknown, "must flag dual_gap_unknown on supermodular synergy");
+    assert!(
+        cert.dual_gap_unknown,
+        "must flag dual_gap_unknown on supermodular synergy"
+    );
     assert_eq!(cert.dual_upper_bound, None);
-    assert_eq!(cert.approx_guarantee_bps, 0, "must NOT claim (1-1/e) guarantee");
+    assert_eq!(
+        cert.approx_guarantee_bps, 0,
+        "must NOT claim (1-1/e) guarantee"
+    );
     assert_eq!(
         cert.stop_reason,
         VoiStopReason::ConservativeNonSubmodularFallback
@@ -314,4 +331,59 @@ fn case_4_and_5_zero_budget_abstain_and_rc90_escrow_ledger_integration() {
     // Must pick cheap_crop (120 <= 300) and NEVER recommend unaffordable expensive_vlm (600 > 300)!
     assert_eq!(cert.selected_probe_ids, vec!["probe:cheap_crop"]);
     assert!(cert.total_cost.tokens <= avail.tokens);
+}
+
+#[test]
+fn case_6_knapsack_counterexample_6_73_5_60_5_60_exact_optima_and_sound_certificate() {
+    let caps = BTreeSet::from(["CAP-PROBE-001".to_owned()]);
+    let partitions = vec![MatroidPartition {
+        partition_id: "part:single".to_owned(),
+        max_probes: 3,
+    }];
+    let mk = |id: &str, atom: &str, tokens: u64, val: u64| CandidateProbe {
+        probe_id: id.to_owned(),
+        partition_id: "part:single".to_owned(),
+        required_capabilities: caps.clone(),
+        safety_clamped: false,
+        cost: ProbeCost {
+            tokens,
+            latency_ms: 0,
+            energy_mj: 0,
+            privacy_exposure_bps: 0,
+        },
+        information_atoms: BTreeMap::from([(atom.to_owned(), val)]),
+        adversarial_synergy_atoms: BTreeMap::new(),
+    };
+    let probes = vec![
+        mk("probe:a", "atom:a", 6, 73),
+        mk("probe:b", "atom:b", 5, 60),
+        mk("probe:c", "atom:c", 5, 60),
+    ];
+
+    for (tok_budget, expected_opt) in [(6, 73), (10, 120), (11, 133), (16, 193)] {
+        let budget = ProbeCost {
+            tokens: tok_budget,
+            latency_ms: 0,
+            energy_mj: 0,
+            privacy_exposure_bps: 0,
+        };
+        let opt = brute_force_optimal_voi(&probes, &partitions, budget, &caps);
+        assert_eq!(opt, expected_opt, "budget {tok_budget} brute-force opt");
+
+        let cert = select_voi_probes(&probes, &partitions, budget, &caps);
+        assert_eq!(
+            cert.primal_voi, expected_opt,
+            "budget {tok_budget} must achieve exact opt {expected_opt}, got {}",
+            cert.primal_voi
+        );
+        let dual = cert.dual_upper_bound.expect("dual bound");
+        assert!(dual >= opt, "weak duality failed at budget {tok_budget}");
+        let actual_ratio_bps = ((u128::from(cert.primal_voi) * 10_000) / u128::from(opt)) as u64;
+        assert!(
+            u64::from(cert.approx_guarantee_bps) <= actual_ratio_bps,
+            "budget {tok_budget}: certificate {} bp exceeded achieved {} bp",
+            cert.approx_guarantee_bps,
+            actual_ratio_bps
+        );
+    }
 }
