@@ -4069,6 +4069,10 @@ name = "foo"
         """Case F10: Non-member crate with build = [a, b] flags each custom build script."""
         with tempfile.TemporaryDirectory() as td:
             tmp_root = Path(td)
+            (tmp_root / "rust-toolchain.toml").write_text(
+                (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
             root_manifest = tmp_root / "Cargo.toml"
             root_manifest.write_text(
                 """[workspace]
@@ -4130,6 +4134,10 @@ unsafe_code = "forbid"
         """Case F10 member: Member crate with build = [a, b] does not treat stale build.rs as built."""
         with tempfile.TemporaryDirectory() as td:
             tmp_root = Path(td)
+            (tmp_root / "rust-toolchain.toml").write_text(
+                (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
             root_manifest = tmp_root / "Cargo.toml"
             root_manifest.write_text(
                 """cargo-features = ["multiple-build-scripts"]
