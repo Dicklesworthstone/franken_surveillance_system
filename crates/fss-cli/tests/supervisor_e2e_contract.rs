@@ -204,7 +204,7 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
     let plan_file = dir.0.join("unique-plan.json");
     fs::write(&plan_file, &plan_json)?;
     drop(deployment);
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(dir.root())
         .args(["--site", SITE, "--plan"])
@@ -238,7 +238,7 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
         Some(2)
     );
     let refused_path = dir.0.join("refused-report.json");
-    let refused = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let refused = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(dir.root())
         .args(["--site", SITE, "--plan"])
@@ -256,7 +256,7 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
     let conflict_plan = dir.0.join("conflicting-source-plan.json");
     fs::write(&conflict_plan, conflict_json)?;
     let conflict_path = dir.0.join("conflicting-source-report.json");
-    let conflict = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let conflict = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(dir.root())
         .args(["--site", SITE, "--plan"])
@@ -304,7 +304,7 @@ fn unique_source_cli_rejects_ambiguous_and_incompatible_selectors_before_io() ->
             "--transcript and --unique-sources are supported only with --plan",
         ),
     ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let result = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .arg("supervise")
             .args(arguments)
             .output()?;
@@ -382,7 +382,7 @@ fn initialize_deployment(dir: &OwnedDirectory) -> TestResult<ReferenceDeployment
     let input = dir.0.join("seed.mjpeg");
     fs::write(&input, frame)?;
 
-    let out = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(dir.root())
@@ -572,7 +572,7 @@ fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> Te
     // Drop open deployment lock before spawning child CLI process on the same root!
     drop(deployment);
 
-    let cli_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let cli_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(dir.root())
         .args(["--site", SITE, "--plan"])
@@ -613,7 +613,7 @@ fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> Te
     assert!(!labels.contains_key("fusion_transcripts"));
     assert!(report_out.is_file());
 
-    let transcript_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let transcript_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(dir.root())
         .args(["--site", SITE, "--plan"])

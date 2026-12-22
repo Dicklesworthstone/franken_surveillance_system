@@ -408,7 +408,7 @@ fn import_media(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.{format}"));
     fs::write(&input, bytes)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("import")
         .arg("--root")
@@ -438,7 +438,7 @@ fn import_media(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -487,7 +487,7 @@ fn negative_witnesses_follow_retained_matroska_presentations_across_packet_loss(
             Some("1000000000"),
             "mkvavc",
         )?;
-        let movie = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        let movie = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("select-movie")
             .arg("--root")
             .arg(&root)
@@ -979,7 +979,7 @@ fn robust_placement_uses_cold_whole_window_custody_without_writing_or_claiming_l
     success(&watch(&root, &id, &["--retain-coverage", approval])?);
     let original = tree_digest(&root)?;
     let run = |during: &str, extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-cover"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-cover"))
             .arg("placement")
             .arg("--root")
             .arg(&root)
@@ -1233,7 +1233,7 @@ fn stream_capacity_uses_cold_custody_and_reports_routing_failures_without_changi
     assert!(!directory.0.join("capacity.mjpeg").try_exists()?);
     let original = tree_digest(&root)?;
     let run = |during: &str, extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["graph", "capacity", "--root"])
             .arg(&root)
             .args([
@@ -1754,7 +1754,7 @@ fn corroborate_retains_one_record_per_camera_over_the_visible_ground_zone() -> T
 /// authority batch that retains no source evidence, coverage, event, or effect. Returns the
 /// authority sequence it committed at.
 fn decode_segment(root: &Path, import_id: &str) -> TestResult<u64> {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("decode")
         .arg("--root")
         .arg(root)

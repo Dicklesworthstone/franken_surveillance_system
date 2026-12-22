@@ -2,7 +2,6 @@
 //! Native event inspection and preparation through immutable custody, without a publisher or recovery.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use fss_reference::ingest::analysis::{AnalysisPlan, AnalysisReport};
 use fss_reference::ingest::package_event::{PackageEvent, PackageEventError};
@@ -31,8 +30,8 @@ pub(super) fn run(mut options: Options, destination: &mut impl Write) -> RunResu
     })?;
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, options.root.clone())?;
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= retained_read::DEADLINE;
+    let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let result = (|| -> RunResult<()> {
         let deployment = ImmutableRetainedSource::open_cancellable(
             &options.root,
@@ -203,6 +202,7 @@ pub(super) fn run(mut options: Options, destination: &mut impl Write) -> RunResu
         // the same nonrenewing allowance. No report or export escapes a failed final check.
         deployment.revalidate_snapshot_metadata()?;
         deployment.revalidate()?;
+        deadline.admit_delivery()?;
         for (path, bytes) in exports {
             export(&path, &bytes, &options.root, &cx)?;
         }
@@ -210,7 +210,7 @@ pub(super) fn run(mut options: Options, destination: &mut impl Write) -> RunResu
         Ok(())
     })();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 #[allow(clippy::too_many_arguments)]

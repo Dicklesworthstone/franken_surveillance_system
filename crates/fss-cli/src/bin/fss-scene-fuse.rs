@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded, owner-local reconstruction of source-linked multi-camera scene hypotheses.
 //!
 //! This command composes the imported twin, camera-rig reader and native geometry solvers.
@@ -364,7 +365,7 @@ fn execute(options: &Options, out: &mut impl Write) -> Result<bool> {
     result
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = if args.first().and_then(|arg| arg.to_str()) == Some("handoffs") {
         handoffs::run(&args[1..], &mut io::stdout().lock())

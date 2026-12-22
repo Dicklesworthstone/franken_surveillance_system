@@ -170,7 +170,7 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 }
 
 fn import_output(root: &Path, input: &Path, sensor: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(root)
@@ -193,7 +193,7 @@ fn import_output(root: &Path, input: &Path, sensor: &str) -> TestResult<Output> 
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -203,7 +203,7 @@ fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
 }
 
 fn file(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -635,7 +635,7 @@ fn field(output: &Output, key: &str) -> TestResult<String> {
 // ---------------------------------------------------------------------------------------------
 
 fn delete_plan(root: &Path, scope: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(root)
         .args(["--site", SITE])
@@ -644,7 +644,7 @@ fn delete_plan(root: &Path, scope: &[&str]) -> TestResult<Output> {
 }
 
 fn delete_commit(root: &Path, plan: &str, approval: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(root)
         .args(["--site", SITE, "--plan", plan, "--approve", approval])
@@ -1221,7 +1221,7 @@ fn a_hold_on_one_member_import_blocks_the_whole_scoped_commit() -> TestResult {
     // The owner's approval-gated evidence hold (fss-hold) on one import.
     let hold =
         |action: &str, id: &str, import: &str, approve: Option<&str>| -> TestResult<Output> {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_fss-hold"));
+            let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"));
             command.arg(action).arg("--root").arg(&root).args([
                 "--site",
                 SITE,
@@ -1582,7 +1582,7 @@ fn the_plan_scope_is_exactly_one_of_import_sensor_or_event() -> TestResult {
         assert!(stderr.contains(reason), "{args:?}: {stderr}");
     }
     // Scope options belong to plan, never to commit.
-    let commit = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let commit = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(&root)
         .args([

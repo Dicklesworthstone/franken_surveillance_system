@@ -3,17 +3,17 @@
 //! The calibration and clock observations are authored numeric controls, not physical evidence.
 
 use super::*;
-use crate::retained_matching::temporal_clock::fixtures as clock_fixtures;
+use crate::legacy_bins::fss_scene_fuse::retained_matching::temporal_clock::fixtures as clock_fixtures;
 use fss_core::CanonicalEncode;
 
-pub(in crate::retained_matching) fn fixture(
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn fixture(
     label: &str,
     radial: bool,
 ) -> Test<(AdoptedFixture, PathBuf, Vec<u8>)> {
     let mut f = if radial {
         rectification::fixture(label, rectification::Mode::Temporal)?
     } else {
-        let base = crate::retained_matching::temporal::tests::fixture(label, false)?;
+        let base = crate::legacy_bins::fss_scene_fuse::retained_matching::temporal::tests::fixture(label, false)?;
         AdoptedFixture::from_source(base, true)?
     };
     let rig_bytes = fs::read(&f.base.options.rig)?;

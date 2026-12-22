@@ -182,7 +182,7 @@ fn base(root: &std::path::Path, identity: ContentDigest) -> Vec<OsString> {
     ]
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(args)
         .output()?)
 }
@@ -307,7 +307,7 @@ fn trained_dwell_cli_publishes_and_cold_replays_without_loose_source_or_model() 
         event.into(),
     ];
     let inspected = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-replay-dwell"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
             .args(&replay_args)
             .output()?,
     )?;
@@ -324,7 +324,7 @@ fn trained_dwell_cli_publishes_and_cold_replays_without_loose_source_or_model() 
         "yes".into(),
     ]);
     let verified = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-replay-dwell"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
             .args(&replay_args)
             .output()?,
     )?;

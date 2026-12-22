@@ -77,8 +77,8 @@ fn argv(value: &Value) -> Test<Vec<String>> {
 fn run_continuation(args: &[String]) -> Test<Output> {
     // Execute only the named, compiled owner. No shell interprets the emitted argv.
     let binary = match args.first().map(String::as_str) {
-        Some("fss-sentinel-http-history") => env!("CARGO_BIN_EXE_fss-sentinel-http-history"),
-        Some("fss-infer") => env!("CARGO_BIN_EXE_fss-infer"),
+        Some("fss-sentinel-http-history") => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-sentinel-http-history"),
+        Some("fss-infer") => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"),
         _ => return Err("unexpected continuation owner".into()),
     };
     Ok(Command::new(binary).args(&args[1..]).output()?)
@@ -206,7 +206,7 @@ impl Fixture {
         .collect())
     }
     fn run(&self, args: &[OsString]) -> Test<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-capture-reconnect"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
             .args(args)
             .output()?)
     }

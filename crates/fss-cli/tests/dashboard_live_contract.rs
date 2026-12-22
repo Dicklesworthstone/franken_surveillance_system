@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use fss_cli::json_input::{Value, parse};
 use fss_core::SensorId;
+use fss_daemon::standing_alerts::StandingAlertDispatcher;
 use fss_daemon::{
     DaemonStartConfig, DaemonSupervisor, PerceptionConfig, SensorDriver, SiteManifest,
     SyntheticCameraControl, SyntheticCameraDriver,
@@ -187,7 +188,16 @@ fn start_test_daemon(
     site_id: &str,
     t_base: i128,
 ) -> Result<(DaemonSupervisor, ControlMap), Box<dyn Error>> {
-    let manifest = SiteManifest::parse_json(&three_camera_manifest_json(root, site_id))?;
+    start_with_manifest(
+        SiteManifest::parse_json(&three_camera_manifest_json(root, site_id))?,
+        t_base,
+    )
+}
+
+fn start_with_manifest(
+    manifest: SiteManifest,
+    t_base: i128,
+) -> Result<(DaemonSupervisor, ControlMap), Box<dyn Error>> {
     let (drivers, controls) = wire_synthetic_drivers(&manifest);
     let mut cfg = DaemonStartConfig::new(manifest);
     cfg.custom_drivers = drivers;
@@ -214,7 +224,22 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     let dir = TempDirGuard::new("live-ipc")?;
     let site = "site-live-ipc";
     let t_base: i128 = 1_700_000_000_000_000_000;
-    let (mut sup, controls) = start_test_daemon(dir.path(), site, t_base)?;
+    // Status readers receive an admission annotation on the same hypothesis.
+    // No vault is available. The dispatcher must refuse without network I/O.
+    let mut manifest = SiteManifest::parse_json(&three_camera_manifest_json(dir.path(), site))?;
+    let input = fss_core::json_input::parse(&format!(
+        r#"{{
+            "rule_id":"rule:dashboard", "target_id":"dashboard-target",
+            "webhook_url":"https://hooks.example.test/fss", "secret_id":"secret:hook:test",
+            "pin_spki":"{}", "approval_digest":"{}"
+        }}"#,
+        fss_core::ContentDigest::sha256(b"dashboard-pin").to_text(),
+        fss_core::ContentDigest::sha256(b"placeholder").to_text()
+    ))?;
+    let mut rule = fss_daemon::StandingAlertRule::from_json_value(&input, 0)?;
+    rule.approval_digest = rule.commitment_digest();
+    manifest.alert_rules.push(rule);
+    let (mut sup, controls) = start_with_manifest(manifest, t_base)?;
 
     let ctrl_39 = controls.get("sensor:wyze-39").ok_or("missing wyze-39")?;
     let ctrl_51 = controls.get("sensor:wyze-51").ok_or("missing wyze-51")?;
@@ -223,7 +248,14 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
         .ok_or("missing unifi-g4-177")?;
     let motion_rect = ImageRect::new(10, 10, 12, 12)?;
 
-    let child = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    // Identical encoded bytes share a source even on different sensors.
+    // Keep identical motion and vary the source payload as in the daemon contract.
+    ctrl_39.set_default_extra_payload_bytes(1);
+    ctrl_51.set_default_extra_payload_bytes(2);
+    ctrl_177.set_default_extra_payload_bytes(3);
+    let mut dispatcher = StandingAlertDispatcher::default();
+    let mut journal = StandingAlertDispatcher::open_journal(dir.path())?;
+    let child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args([
@@ -232,7 +264,7 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
             "--allow-local-metadata",
             "yes",
             "--once-events",
-            "2",
+            "6",
             "--json",
             "--serve-seconds",
             "10",
@@ -258,10 +290,11 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     // Delta 1: Shared-WiFi pair -> SharedFailureDomainHeld.
     ctrl_39.inject_motion(motion_rect, "person", 920_000, None, 101);
     ctrl_51.inject_motion(motion_rect, "person", 920_000, None, 102);
-    let _ = sup.step_tick(t_base + 400_000_000)?;
+    let held = sup.step_tick(t_base + 400_000_000)?;
 
     // Keep quiescent observations continuous while advancing past the sliding window.
-    // The two-delta subscription then observes the two intended motion decisions.
+    // The cadence change emits three sensor warnings at one commit. Include
+    // the entire group, both hypotheses and the dispatch refusal.
     let t_indep = t_base + 12_000_000_000;
     for elapsed_s in (2_i128..=12).step_by(2) {
         let _ = sup.step_tick(t_base + elapsed_s * 1_000_000_000)?;
@@ -269,10 +302,26 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     let emit_started = Instant::now();
     ctrl_51.inject_motion(motion_rect, "person", 930_000, None, 201);
     ctrl_177.inject_motion(motion_rect, "person", 940_000, None, 202);
-    let _ = sup.step_tick(t_indep + 100_000_000)?;
+    let now = t_indep + 100_000_000;
+    let corroborated = sup.step_tick(now)?;
+    let report = sup.dispatch_standing_alerts_step(
+        &mut dispatcher,
+        &mut journal,
+        None,
+        &fss_reference::notify::SystemDnsResolver,
+        &mut fss_vault::LabEntropy::from_seed([5; 32]),
+        fss_core::TimestampNs(now),
+        &|| false,
+        |_| panic!("vault refusal must precede visual access"),
+    );
 
     let output = child.wait_with_output()?;
     let wall_after_emit_ms = emit_started.elapsed().as_millis();
+    assert_eq!(held.shared_domain_held_events, 1);
+    assert_eq!(held.corroborated_events, 0);
+    assert_eq!(corroborated.corroborated_events, 1);
+    assert_eq!(report.skipped_no_vault, 1);
+    assert_eq!(report.attempted, 0);
     assert!(
         output.status.success(),
         "fss-dashboard --live failed: {}",
@@ -301,7 +350,7 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     let deltas_rx = obj_field(&frame, "deltas_received")?
         .integer()
         .ok_or("deltas_received")?;
-    assert!(deltas_rx >= 2, "expected >= 2 live deltas, got {deltas_rx}");
+    assert_eq!(deltas_rx, 6);
     let max_lat = obj_field(&frame, "max_delta_latency_ms")?
         .integer()
         .ok_or("max_delta_latency_ms")?;
@@ -319,6 +368,12 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
 
     // Pane 2: Active Situation & Attention Frontier
     let sit = obj_field(&frame, "situation")?;
+    let attention = obj_field(sit, "attention_frontier")?
+        .array()
+        .ok_or("attention")?;
+    assert!(attention.iter().any(|item| {
+        obj_field(item, "category").ok().and_then(Value::text) == Some("standing_alert_review")
+    }));
     assert!(
         obj_field(sit, "anchor_commit_sequence")?
             .integer()
@@ -354,6 +409,8 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
         has_corr,
         "expected Corroborated multi-cluster event in Pane 3: {body}"
     );
+    assert!(!body.contains("dashboard-target"));
+    assert!(!body.contains("rule:dashboard"));
     for ev in events {
         let handle = obj_field(ev, "privacy_masked_handle")?;
         assert_eq!(
@@ -379,11 +436,29 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     // Pane 6: Agent Activity Log & Preview->Approve Workflows
     let log = obj_field(&frame, "agent_log")?;
     assert_eq!(as_bool(obj_field(log, "read_only")?), Some(true));
-    assert!(
-        obj_field(log, "recent_deltas")?
-            .array()
-            .map_or(0, <[Value]>::len)
-            >= 2
+    let deltas = obj_field(log, "recent_deltas")?.array().ok_or("deltas")?;
+    assert_eq!(deltas.len(), 6);
+    let summary = |i: usize| obj_field(&deltas[i], "summary").ok().and_then(Value::text);
+    assert!(summary(0).is_some_and(|s| s.starts_with("shared_failure_domain_held ")));
+    let group = obj_field(&deltas[1], "commit_sequence")?
+        .integer()
+        .ok_or("group")?;
+    for i in 1..=3 {
+        assert_eq!(
+            obj_field(&deltas[i], "commit_sequence")?.integer(),
+            Some(group)
+        );
+        assert!(summary(i).is_some_and(|s| s.starts_with("bocpd_regime_shift ")));
+    }
+    let decision = summary(4).ok_or("missing corroboration")?;
+    assert!(decision.starts_with("corroborated "));
+    assert!(decision.contains("standing_queued=1 retained_review=sha256:"));
+    let refusal = summary(5).ok_or("missing refusal")?;
+    assert!(refusal.starts_with("standing_alerts_step status=review delivery=unknown "));
+    assert!(refusal.contains(" skipped_no_vault=1 "));
+    assert_eq!(
+        obj_field(&deltas[5], "delta_class")?.text(),
+        Some("Obligation")
     );
     let workflows = obj_field(log, "operator_workflows")?
         .array()
@@ -423,7 +498,7 @@ fn live_cockpit_headless_tui_and_stopped_daemon_mvcc_fallback_are_readonly() -> 
     let before = inventory(dir.path())?;
 
     // 1. Offline MVCC JSON fallback (`daemon_live == false`).
-    let json_out = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let json_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args([
@@ -473,7 +548,7 @@ fn live_cockpit_headless_tui_and_stopped_daemon_mvcc_fallback_are_readonly() -> 
     }
 
     // 2. Headless `--live --tui` 6-pane terminal cockpit snapshot.
-    let tui_out = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let tui_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args(["--site", site, "--allow-local-metadata", "yes", "--tui"])
@@ -517,7 +592,7 @@ fn live_cockpit_http_api_live_and_sse_stream_push_updates() -> TestResult {
     let t_base: i128 = 1_700_000_000_000_000_000;
     let (mut sup, controls) = start_test_daemon(dir.path(), site, t_base)?;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args([
@@ -727,7 +802,7 @@ fn offline_mvcc_readonly_loader_replays_post_checkpoint_wal_batches() -> TestRes
     // 3. Run `fss-dashboard --live --json` offline (no daemon.sock -> MVCC read-only fallback)
     //    and verify it observes ALL post-checkpoint WAL commits (`head_after`), not stale `snap_seq`!
     let before = inventory(dir.path())?;
-    let json_out = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let json_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args([
@@ -884,7 +959,7 @@ fn one_shot_observes_stale_stream_end_after_its_event_target() -> TestResult {
     };
     descriptor.write_atomic(dir.path())?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--live", "--root"])
         .arg(dir.path())
         .args([

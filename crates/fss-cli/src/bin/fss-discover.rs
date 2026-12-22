@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! fss-discover — owner-network camera discovery service (SVC `fss discover`,
 //! bead family fss-yodhk): census + Tuya beacons + standards probes → typed
 //! DeviceCandidate table with adapter dispatch and exact owner-auth
@@ -627,7 +628,7 @@ impl SweepClock {
     }
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         print!("{HELP}");

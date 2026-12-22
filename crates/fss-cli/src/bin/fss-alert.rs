@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local alert status, retained wire inspection, cancellation and reconciliation without dispatch.
 
 use std::collections::BTreeMap;
@@ -574,7 +575,7 @@ fn cancel(options: &Options) -> RunResult<String> {
     result
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let help = matches!(args.as_slice(), [flag] if matches!(flag.to_str(), Some("--help" | "-h" | "help")))
         || matches!(args.as_slice(), [command, flag] if matches!(command.to_str(), Some("status" | "evidence" | "cancel" | "reconcile")) && matches!(flag.to_str(), Some("--help" | "-h")));

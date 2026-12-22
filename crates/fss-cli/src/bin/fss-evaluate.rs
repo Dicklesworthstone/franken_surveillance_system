@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Offline, read-only adapter for the reference event-level evaluator.
 //!
 //! The legacy mode scores caller-declared labels and candidates. `retained-package` derives
@@ -41,6 +42,7 @@ const HELP: &str = "fss-evaluate --labels LABELS.tsv --candidates CANDIDATES.tsv
 Read-only event evaluation; emits JSON to stdout. No threshold is activated.\n\
 With --holdout-manifest, require exact holdout clip membership, disjoint declared properties,\n\
 sessions and recording digests, and the manifest's fixed threshold; calibration is refused.\n\
+The holdout error ledger lists misses, false alerts and excluded truths at that threshold.\n\
 With --baseline-candidates and --baseline-model-generation, compare both models on the same held-out\n\
 labels, pipeline, policy, and fixed threshold. The comparison lists gained and lost truth events.\n\
 Use --fixed-threshold-ppm to measure a threshold chosen before inspecting these labels.\n\
@@ -959,7 +961,9 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<String> {
         let body = json
             .strip_suffix('}')
             .ok_or_else(|| Failure::new("evaluation.cli.internal"))?;
-        json = format!("{body},\"holdout\":{}}}", holdout.receipt(report.digest)?);
+        let membership = holdout.receipt(report.digest)?;
+        let ledger = holdout.error_ledger(&report, &candidates)?;
+        json = format!("{body},\"holdout\":{membership},\"holdout_error_ledger\":{ledger}}}");
         if let Some((path, model_generation)) = options.baseline {
             let baseline_identity = EvaluationIdentity {
                 model_generation,
@@ -1025,7 +1029,7 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<String> {
     Ok(json)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     match run(std::env::args_os().skip(1)) {
         Ok(output) => {
             let mut stdout = io::stdout().lock();

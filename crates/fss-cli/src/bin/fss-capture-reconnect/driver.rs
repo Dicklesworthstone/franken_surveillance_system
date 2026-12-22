@@ -139,7 +139,11 @@ impl CaptureClock for WallClock {
     }
     fn sleep(&self, ns: u64) {
         if ns > 0 {
-            std::thread::sleep(Duration::from_nanos(ns));
+            let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+                Duration::from_nanos(ns),
+                Duration::from_millis(1),
+                || false,
+            );
         }
     }
 }

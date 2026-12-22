@@ -70,7 +70,11 @@ impl ClockIo for CaptureClockIo<'_, '_, '_> {
             return Err(Failure::Deadline.code());
         }
         self.network_admit()?;
-        std::thread::sleep(Duration::from_nanos((deadline_ns - now).min(1_000_000)));
+        let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+            Duration::from_nanos((deadline_ns - now).min(1_000_000)),
+            Duration::from_millis(1),
+            || false,
+        );
         self.network_admit()
     }
 }

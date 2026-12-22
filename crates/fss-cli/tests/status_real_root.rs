@@ -27,8 +27,8 @@
 //! 10. the last published handoff and the situation root it sealed are reported from the agent
 //!     plane, follow a newer handoff, and a tampered handoff record is refused as corrupt.
 //!
-//! Each case prints one `CAPLOG` record after its assertions passed. Directories are allocated
-//! under the cargo target tmpdir and never removed.
+//! Each case prints one `CAPLOG` record after its assertions pass. Offline fixtures remain in
+//! Cargo's target tmpdir. The live health fixture owns a short private Unix socket directory.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -57,6 +57,9 @@ use fss_reference::{
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+#[path = "status_real_root/health.rs"]
+mod health;
 
 const SITE: &str = "site:status-real-root";
 /// Committed rtpdump fixtures (tests/fixtures/media/rtp), SSRC 0x11223344, payload type 96.
@@ -372,6 +375,8 @@ fn line_field(output: &Output, name: &str) -> TestResult<String> {
 /// Runs `fss status` with `args`; returns (exit code, stdout, stderr).
 fn fss(args: &[&str]) -> TestResult<(i32, String, String)> {
     let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+        // Use the default, complete orientation on both CLI generations.
+        .env_remove("FSS_COMPACT_ENVELOPE")
         .args(args)
         .output()?;
     Ok((
@@ -595,7 +600,7 @@ fn only_stream(document: &Json) -> TestResult<(&str, &Json)> {
 }
 
 fn import(root: &Path, input: &Path, sensor: &str, extra: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(root)
@@ -681,7 +686,7 @@ fn lab_scenario_roots_report_their_committed_inventory() -> TestResult {
     let mut observed = Vec::new();
     for scenario in ["quiet", "intrusion"] {
         let root = dir.join(scenario);
-        let ran = Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+        let ran = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
             .args(["run", scenario, "--root"])
             .arg(&root)
             .output()?;
@@ -1232,7 +1237,50 @@ fn incomplete_import_is_listed_and_excluded_until_it_completes() -> TestResult {
     Ok(())
 }
 
-/// While a writer holds the deployment locks the report is possibly stale; after it drops, the
+/// A failed lock observation must survive rendering on either side of the read.
+#[test]
+fn unknown_writer_preserves_each_observation_reason() -> TestResult {
+    use fss_publication::UnknownLockReason;
+    use fss_reference::deployment_status::{StatusLimits, inspect_deployment_status};
+
+    let (_, root) = imported_root("writer-reasons")?;
+    let limits = StatusLimits::default();
+    let mut status = inspect_deployment_status(&root, &limits)?;
+    let before = tree_digest(&root)?;
+    status.writer_before = WriterState::Unknown {
+        reason: UnknownLockReason::DeviceMismatch,
+    };
+    status.writer_after = WriterState::Unknown {
+        reason: UnknownLockReason::LockFileReplaced,
+    };
+    let render = |status: &fss_reference::deployment_status::DeploymentStatus| {
+        Json::parse(&fss_cli::status_cmd::render_status(
+            status,
+            &limits,
+            MAX_STATUS_OUTPUT_BYTES,
+        ))
+    };
+    let document = render(&status)?;
+    let writer = document.get("writer")?;
+    assert_eq!(writer.get("state_before")?.text()?, "unknown");
+    assert_eq!(writer.get("state_after")?.text()?, "unknown");
+    assert_eq!(writer.get("reason_before")?.text()?, "device_mismatch");
+    assert_eq!(writer.get("reason_after")?.text()?, "lock_file_replaced");
+    assert!(writer.get("possibly_stale")?.boolean()?);
+    assert!(degraded_kinds(&document)?.contains(&"possibly_stale"));
+
+    status.writer_after = WriterState::not_observed();
+    let changed = render(&status)?;
+    let writer = changed.get("writer")?;
+    assert_eq!(writer.get("reason_before")?.text()?, "device_mismatch");
+    assert!(!writer.has("reason_after"));
+    assert!(writer.get("possibly_stale")?.boolean()?);
+    assert_eq!(before, tree_digest(&root)?);
+    caplog("writer_reasons", "device_mismatch lock_file_replaced");
+    Ok(())
+}
+
+/// While a writer holds the deployment locks the report is possibly stale. After it drops, the
 /// lock table shows no writer.
 #[test]
 fn held_writer_marks_the_report_possibly_stale_until_it_drops() -> TestResult {
@@ -1291,6 +1339,7 @@ fn root_args(root: &Path) -> StatusArgs {
     StatusArgs {
         root: Some(root.to_path_buf()),
         max_journal_bytes: None,
+        site: None,
     }
 }
 

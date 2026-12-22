@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Owner-scoped UniFi discovery laboratory command. Results are untrusted
 //! observations, not authentication, setup authority, or evidence of absence.
 
@@ -8,7 +9,7 @@ use fss_cli::unifi_discover::{
 };
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_cli_args(&args) {
         CliAction::Help => {

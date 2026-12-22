@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! fss-capture-tutk — operator command: acquire a live TUTK/IOTC NEW-protocol
 //! (0xCC51) owner-authorized camera into a durable FSS deployment.
 //!
@@ -517,7 +518,7 @@ fn write_bounded<W: Write>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
     w.write_all(bytes)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         return match write_bounded(&mut io::stdout().lock(), HELP.as_bytes()) {

@@ -5,7 +5,7 @@ use std::error::Error;
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_fss-hydration-rehearsal"))
+    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hydration-rehearsal"))
         .args(args)
         .output()
 }

@@ -3,7 +3,7 @@
 //! These tests verify image composition and binding, not retained custody or calibration quality.
 
 use super::*;
-use crate::matching::fixtures::{HEIGHT, LEFT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, LEFT, WIDTH};
 use fss_cli::json_input;
 use fss_cli::json_output::{object, string};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeLimits, decode_luma};

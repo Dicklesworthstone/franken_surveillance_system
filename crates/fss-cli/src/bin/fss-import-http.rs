@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Exact, owner-approved conversion of retained HTTP originals into a recording import.
 
 use std::io::{self, Write};
@@ -213,7 +214,7 @@ fn emit(text: &str) -> io::Result<()> {
     }
     out.flush()
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(65).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "help")) {
         return ExitCode::from(if emit(HELP).is_ok() {

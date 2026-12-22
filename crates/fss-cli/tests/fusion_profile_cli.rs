@@ -46,7 +46,7 @@ fn args(paired: bool, bytes: &[u8]) -> Vec<String> {
     ]
 }
 fn run(args: &[String], bytes: &[u8]) -> Test<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-fusion-profile"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fusion-profile"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

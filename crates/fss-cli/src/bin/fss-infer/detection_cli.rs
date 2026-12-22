@@ -24,7 +24,6 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
 
 const MAX_FRAMES: usize = 128;
 const MAX_RUN_LIST_BYTES: usize = 65536;
@@ -414,8 +413,8 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<bool> {
     })?;
     auth.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&auth, options.root.clone())?;
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
+    let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let result = (|| -> RunResult<bool> {
         let deployment = ImmutableRetainedSource::open_cancellable(
             &options.root,
@@ -537,6 +536,7 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<bool> {
         )?;
         cx.checkpoint("detector_cli:report")?;
         deployment.revalidate()?;
+        deadline.admit_delivery()?;
         if let Some(path) = &options.report {
             export(path, report.as_bytes(), &options.root, &cx)?;
         }
@@ -544,7 +544,7 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<bool> {
         Ok(complete)
     })();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 /// Handles only the two registered local operator subcommands, preserving existing run/read/replay parsing.
 pub(super) fn dispatch(args: &[OsString], out: &mut impl Write) -> Option<ExitCode> {

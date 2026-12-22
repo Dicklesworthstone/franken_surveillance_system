@@ -238,7 +238,7 @@ pub fn import_corroboration_pair(ws: &TempWorkspace) -> TestResult<(String, Stri
     ] {
         let input = ws.base.join(format!("{label}.mjpeg"));
         fs::write(&input, encode_corroboration_mjpeg(rightward)?)?;
-        let out = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["import", "--root"])
             .arg(&ws.deploy_root)
             .args(["--site", SITE_ID, "--input"])
@@ -299,7 +299,7 @@ pub fn publish_corroborated_event(
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(args)
             .output()?)
     };

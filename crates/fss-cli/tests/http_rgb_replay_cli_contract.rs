@@ -20,7 +20,7 @@ use fss_twin::image_tracking::ImageTrackingPolicy;
 use fss_twin::image_zones::{ImageZoneBasis, ImageZonePolicy, ImageZoneSpec};
 
 type Test<T = ()> = std::result::Result<T, Box<dyn Error>>;
-const REPLAY: &str = env!("CARGO_BIN_EXE_fss-replay");
+fn replay_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay") }
 const SITE: &str = "site:history-replay-cli";
 struct Directory(PathBuf);
 impl Directory {
@@ -157,7 +157,7 @@ fn archive(root: &std::path::Path) -> Test {
 
 #[test]
 fn help_exposes_inspection_and_exact_tip_replay_without_contacting_a_camera() -> Test {
-    let help = success(Command::new(REPLAY).arg("--help").output()?)?;
+    let help = success(Command::new(replay_bin()).arg("--help").output()?)?;
     assert!(help.contains("inspect-http-rgb"));
     assert!(help.contains("--expected-root"));
     assert!(help.contains("--read-originals yes"));
@@ -170,7 +170,7 @@ fn missing_or_malformed_inputs_do_not_create_replacement_deployments() -> Test {
     let root = directory.0.join("absent");
     let id = ContentDigest::sha256(b"session").to_text();
     for session in ["not-a-digest", id.as_str()] {
-        let output = Command::new(REPLAY)
+        let output = Command::new(replay_bin())
             .arg("inspect-http-rgb")
             .arg("--root")
             .arg(&root)
@@ -181,7 +181,7 @@ fn missing_or_malformed_inputs_do_not_create_replacement_deployments() -> Test {
         assert!(!root.exists());
     }
     let originals = directory.0.join("also-absent");
-    let output = Command::new(REPLAY)
+    let output = Command::new(replay_bin())
         .arg("http-rgb")
         .arg("--root")
         .arg(&root)
@@ -232,7 +232,7 @@ fn actual_cli_discovers_and_replays_configuration_without_claiming_inference_or_
     archive(&original)?;
     let selected = tip.session.to_text();
     let inspected = success(
-        Command::new(REPLAY)
+        Command::new(replay_bin())
             .arg("inspect-http-rgb")
             .arg("--root")
             .arg(&root)
@@ -243,7 +243,7 @@ fn actual_cli_discovers_and_replays_configuration_without_claiming_inference_or_
     assert!(inspected.contains("\"numerical_execution\":\"not_run\""));
     assert!(inspected.contains("\"pending_not_executed\":null"));
     let verify = |expected: ContentDigest| -> Test<Output> {
-        Ok(Command::new(REPLAY)
+        Ok(Command::new(replay_bin())
             .arg("http-rgb")
             .arg("--root")
             .arg(&root)

@@ -2,7 +2,7 @@
 //! Deterministic campaign contracts. No files, credentials, sockets or timers are opened.
 
 use super::*;
-use crate::driver::RetryReason;
+use crate::legacy_bins::fss_capture_rtsp::driver::RetryReason;
 use std::collections::VecDeque;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;

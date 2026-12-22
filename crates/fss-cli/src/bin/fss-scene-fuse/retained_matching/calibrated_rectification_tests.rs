@@ -20,7 +20,7 @@ const RAW_DIGESTS: [&str; 3] = [
 const RADIAL: [f64; 2] = [-0.08, 0.01];
 
 #[derive(Clone, Copy)]
-pub(in crate::retained_matching) enum Mode {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) enum Mode {
     Pair,
     Multi,
     Temporal,
@@ -263,13 +263,13 @@ fn configure_images(f: &mut AdoptedFixture, mode: Mode, radial: [f64; 2]) -> Tes
     Ok(())
 }
 
-pub(in crate::retained_matching) fn fixture(label: &str, mode: Mode) -> Test<AdoptedFixture> {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn fixture(label: &str, mode: Mode) -> Test<AdoptedFixture> {
     fixture_model(label, mode, RADIAL)
 }
 
 /// A complete native analysis may retain unresolved alternatives alongside solved points.
 /// Atlas tests select actual solved pins without requiring that every component resolve.
-pub(in crate::retained_matching) fn preview_report(f: &AdoptedFixture) -> Test<String> {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn preview_report(f: &AdoptedFixture) -> Test<String> {
     let cx = context(&f.base.options.root)?;
     let report = checked(analyze(&f.base.options, &f.base.options.root, &cx))?;
     let bytes = report.json.clone();
@@ -281,7 +281,7 @@ pub(in crate::retained_matching) fn preview_report(f: &AdoptedFixture) -> Test<S
 }
 
 /// Optional laboratory export of exact executed owner output for full-schema validation.
-pub(in crate::retained_matching) fn export_fixture(name: &str, bytes: &[u8]) -> Test {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn export_fixture(name: &str, bytes: &[u8]) -> Test {
     if let Some(directory) = std::env::var_os("FSS_ADOPTED_RADIAL_FIXTURE_DIR") {
         let directory = PathBuf::from(directory);
         fs::create_dir_all(&directory)?;
@@ -293,8 +293,8 @@ pub(in crate::retained_matching) fn export_fixture(name: &str, bytes: &[u8]) -> 
 fn fixture_model(label: &str, mode: Mode, radial: [f64; 2]) -> Test<AdoptedFixture> {
     let base = match mode {
         Mode::Pair => Fixture::new(label)?,
-        Mode::Multi => crate::retained_matching::multiview::tests::atlas_fixture_preview(label)?.0,
-        Mode::Temporal => crate::retained_matching::temporal::tests::fixture(label, false)?,
+        Mode::Multi => crate::legacy_bins::fss_scene_fuse::retained_matching::multiview::tests::atlas_fixture_preview(label)?.0,
+        Mode::Temporal => crate::legacy_bins::fss_scene_fuse::retained_matching::temporal::tests::fixture(label, false)?,
     };
     let base = source_inputs(base, mode)?;
     let mut f = AdoptedFixture::from_source(base, false)?;

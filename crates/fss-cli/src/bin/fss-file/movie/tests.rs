@@ -2,7 +2,7 @@
 //! Exercise the actual argument parser, retained import and cold selection command together.
 
 use super::{MovieInterval, interval_text};
-use crate::{Action, parse, run};
+use crate::legacy_bins::fss_file::{Action, parse, run};
 use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits};
 use fss_reference::{ReferenceDeployment, ReplayCx};

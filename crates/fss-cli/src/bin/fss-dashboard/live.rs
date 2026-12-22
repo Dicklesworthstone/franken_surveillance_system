@@ -25,6 +25,29 @@ use super::{Lease, Options};
 
 const MAX_RECENT_DELTAS: usize = 64;
 
+/// Only these fixed diagnostics can cross the CLI boundary. I/O errors may
+/// include private paths, server-supplied text or other deployment details.
+#[derive(Debug)]
+pub(super) enum LiveReadFailure {
+    IncompleteHistory,
+    ProjectionUnavailable,
+}
+
+impl std::fmt::Display for LiveReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::IncompleteHistory => {
+                "live delta history is incomplete. Resnapshot before requesting more events."
+            }
+            Self::ProjectionUnavailable => {
+                "live events could not be matched to a readable projection. Check the retained snapshot and journal."
+            }
+        })
+    }
+}
+
+impl std::error::Error for LiveReadFailure {}
+
 fn live_principal() -> io::Result<PrincipalId> {
     PrincipalId::parse("principal:local-operator")
         .map_err(|err| io::Error::other(format!("invalid operator principal: {err}")))
@@ -163,25 +186,17 @@ pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCo
                             end_reason = Some(reason);
                             break;
                         }
-                        Err(_) => {
-                            end_reason = Some(StreamEndReason::Cancelled);
-                            break;
-                        }
+                        Err(_) => return Err(io::Error::other(LiveReadFailure::IncompleteHistory)),
                     }
                 }
             }
-            Err(_) => break,
+            Err(_) => return Err(io::Error::other(LiveReadFailure::IncompleteHistory)),
         }
-        if end_reason == Some(StreamEndReason::CursorStale) {
-            return Err(io::Error::other(
-                "live delta history is incomplete; resnapshot before requesting more events",
-            ));
-        }
-        if matches!(
+        if !matches!(
             end_reason,
-            Some(StreamEndReason::DaemonShuttingDown | StreamEndReason::Cancelled)
+            Some(StreamEndReason::Completed | StreamEndReason::BatchLimitReached)
         ) {
-            break;
+            return Err(io::Error::other(LiveReadFailure::IncompleteHistory));
         }
         if let Some(refreshed) = query_status_on_client(&mut client) {
             status = refreshed;
@@ -203,6 +218,7 @@ pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCo
         max_latency_ms,
         last_latency_ms,
     )
+    .map_err(|_| io::Error::other(LiveReadFailure::ProjectionUnavailable))
 }
 
 /// Shared lock-free broadcast hub feeding `/api/live` and `/api/live/stream` (SSE) inside a
@@ -301,10 +317,15 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
         return;
     };
     let basis = reference_contract_basis();
-    let mut recent: VecDeque<LiveDeltaEntry> = VecDeque::new();
-    let (mut deltas_received, mut max_latency_ms, mut last_latency_ms) = (0u64, 0u64, None);
+    let Ok(runtime) = asupersync::runtime::RuntimeBuilder::current_thread().build() else {
+        return;
+    };
 
     while !hub.is_shutdown() && lease.check().is_ok() {
+        // A new connection can be a different recorder generation at the
+        // same commit. Never attach prior summaries to this snapshot.
+        let mut recent = VecDeque::<LiveDeltaEntry>::new();
+        let (mut deltas_received, mut max_latency_ms, mut last_latency_ms) = (0u64, 0u64, None);
         let live_probe = query_live_daemon_status(root, Some(site), principal.clone());
         let channel = DeploymentClient::connect_or_direct_with_capabilities(
             root,
@@ -332,7 +353,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                cooperative_asupersync_sleep(&runtime, hub, lease, Duration::from_millis(200));
                 continue;
             }
             (
@@ -357,14 +378,14 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                cooperative_asupersync_sleep(&runtime, hub, lease, Duration::from_millis(200));
                 continue;
             }
             (_, Err(_)) => {
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                cooperative_asupersync_sleep(&runtime, hub, lease, Duration::from_millis(250));
                 continue;
             }
         };
@@ -480,4 +501,33 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
             }
         }
     }
+}
+
+fn cooperative_asupersync_sleep(
+    runtime: &asupersync::runtime::Runtime,
+    hub: &LiveCockpitHub,
+    lease: &Lease,
+    total: Duration,
+) {
+    runtime.block_on(async {
+        let Some(cx) = asupersync::Cx::current() else {
+            return;
+        };
+        let slice = Duration::from_millis(20);
+        let mut remaining = total;
+        while !remaining.is_zero()
+            && !hub.is_shutdown()
+            && lease.check().is_ok()
+            && !cx.is_cancel_requested()
+        {
+            let wait = remaining.min(slice);
+            if fss_runtime::asupersync_ops::CxTimerBoundary::sleep(&cx, wait)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            remaining = remaining.saturating_sub(wait);
+        }
+    });
 }

@@ -116,14 +116,15 @@ export function evidenceSummary(event) {
   edges.forEach((edge,index)=>{
     objects.add(edge.digest);
     supports+=Number(edge.relation==='supports');contradictions+=Number(edge.relation==='contradicts');
-    const name=edge.failureDomain||'';
+    const name=edge.failureDomain?.trim()?edge.failureDomain:'';
     if(!domains.has(name))domains.set(name,[]);
     domains.get(name).push({edge,index});
   });
-  return {supports,contradictions,neutral:edges.length-supports-contradictions,references:edges.length,
+  const unassigned=domains.get('')?.length??0;
+  return {edges,supports,contradictions,neutral:edges.length-supports-contradictions,references:edges.length,
     uniqueObjects:objects.size,duplicateReferences:edges.length-objects.size,
     namedDomains:[...domains.keys()].filter(Boolean).length,
-    unassigned:domains.get('')?.length??0,
+    unassigned,assignedReferences:edges.length-unassigned,
     groups:[...domains].map(([name,items])=>({name,items}))};
 }
 export function frontierItems(threats,filter='all') {
@@ -143,16 +144,25 @@ export function sensorPage(sensors,query='',filter='all',page=0,limit=6) {
 export function evidenceConstellation(event) {
   const summary=evidenceSummary(event);
   const domains=summary.groups.map(group=>{
-    const supports=group.items.filter(edge=>edge.relation==='supports').length;
-    const contradictions=group.items.filter(edge=>edge.relation==='contradicts').length;
+    let supports=0,contradictions=0;
+    const objects=new Set();
+    for(const {edge} of group.items){
+      objects.add(edge.digest);
+      supports+=Number(edge.relation==='supports');
+      contradictions+=Number(edge.relation==='contradicts');
+    }
     const neutral=group.items.length-supports-contradictions;
-    const uniqueObjects=new Set(group.items.map(edge=>edge.digest)).size;
+    const uniqueObjects=objects.size;
     return {
-      name:group.name||'Failure domain not recorded',
+      name:group.name||'Failure domain not recorded',assigned:Boolean(group.name),
       supports,contradictions,neutral,references:group.items.length,uniqueObjects,
       repeatedReferences:group.items.length-uniqueObjects,
     };
   });
-  domains.sort((a,b)=>b.references-a.references||b.contradictions-a.contradictions||a.name.localeCompare(b.name));
-  return {domains,references:summary.references,uniqueObjects:summary.uniqueObjects,duplicateReferences:summary.duplicateReferences,supports:summary.supports,contradictions:summary.contradictions,neutral:summary.neutral};
+  // Surface missing attribution first on ties, then contradictions and stable name order.
+  domains.sort((a,b)=>b.references-a.references||Number(a.assigned)-Number(b.assigned)||
+    b.contradictions-a.contradictions||(a.name<b.name?-1:a.name>b.name?1:0));
+  return {domains,namedDomains:summary.namedDomains,unassigned:summary.unassigned,
+    references:summary.references,uniqueObjects:summary.uniqueObjects,duplicateReferences:summary.duplicateReferences,
+    supports:summary.supports,contradictions:summary.contradictions,neutral:summary.neutral};
 }

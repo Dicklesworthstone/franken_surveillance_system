@@ -11,7 +11,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_cli::agent_json::{digests, evidence_anchor, object, string};
 use fss_cli::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
@@ -602,8 +601,8 @@ fn run(options: Options) -> Run<String> {
     })?;
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
+    let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let result = (|| -> Run<String> {
         let deployment =
             ImmutableRetainedSource::open_cancellable(&root, options.read_limits, &cx, &cancelled)?;
@@ -632,10 +631,11 @@ fn run(options: Options) -> Run<String> {
         cx.checkpoint("long_event_replay:delivery")?;
         deployment.revalidate_snapshot_metadata()?;
         deployment.revalidate()?;
+        deadline.admit_delivery()?;
         finish(&options, &root, inspection, output, &cx)
     })();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 fn finish(
     options: &Options,

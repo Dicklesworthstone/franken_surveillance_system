@@ -8,7 +8,7 @@ use fss_reference::ingest::rtpdump::recovery::decode::{
 use fss_reference::ingest::rtpdump::recovery::{RtpRecoveryPolicy, inspect_rtp_import};
 
 fn native(mode: &str, root: &Path, source: ContentDigest, package: &Path, class: usize) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
     command
         .args([mode, "--root"])
         .arg(root)

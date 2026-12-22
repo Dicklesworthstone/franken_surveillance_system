@@ -146,6 +146,8 @@ fn test_live_crosswalk_passes_validation() -> TestResult {
     let allowed_errors = [
         "ERR-AUTH-DENIED-001",
         "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-HANDOFF-NOT-FOUND-001",
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-OP-EXECUTION-FAILED-001",
         "ERR-AGENT-HANDOFF-INVALID-001",
@@ -369,14 +371,47 @@ fn test_all_missing_surfaces_fail_closed() -> TestResult {
 #[test]
 fn test_parity_against_json_crosswalk() -> TestResult {
     let json_str = include_str!("../../../architecture/operation_crosswalk.json");
+    let document = parse_json(json_str)?;
+    let rows = document
+        .as_obj()?
+        .get("crosswalk")
+        .ok_or("missing crosswalk")?
+        .as_arr()?;
+    assert_eq!(rows.len(), REGISTERED_OPERATION_CROSSWALK.len());
     for entry in REGISTERED_OPERATION_CROSSWALK {
-        assert!(json_str.contains(entry.operation_id));
-        assert!(json_str.contains(entry.operation_name));
-        assert!(json_str.contains(entry.cli_command));
-        assert!(json_str.contains(entry.mcp_tool_name));
-        assert!(json_str.contains(entry.library_entry_point));
-        assert!(json_str.contains(entry.primary_error_id));
-        assert!(json_str.contains(entry.status));
+        let row = rows
+            .iter()
+            .filter_map(|value| value.as_obj().ok())
+            .find(|row| {
+                row.get("operation_id").and_then(|id| id.as_str().ok()) == Some(entry.operation_id)
+            })
+            .ok_or(entry.operation_id)?;
+        for (key, expected) in [
+            ("operation_name", entry.operation_name),
+            ("owner", entry.owner),
+            ("cli_command", entry.cli_command),
+            ("mcp_tool_name", entry.mcp_tool_name),
+            ("library_entry_point", entry.library_entry_point),
+            ("primary_error_id", entry.primary_error_id),
+            ("status", entry.status),
+        ] {
+            let actual = row.get(key).ok_or(key)?.as_str()?;
+            assert_eq!(actual, expected, "{} {key}", entry.operation_id);
+        }
+        let exits = entry.exit_identities.iter().map(|exit| exit.identifier);
+        for (key, expected) in [
+            ("error_identities", entry.error_identities.to_vec()),
+            ("exit_identities", exits.collect()),
+        ] {
+            let actual = row
+                .get(key)
+                .ok_or(key)?
+                .as_arr()?
+                .iter()
+                .map(JsonVal::as_str)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(actual, expected, "{} {key}", entry.operation_id);
+        }
     }
     Ok(())
 }

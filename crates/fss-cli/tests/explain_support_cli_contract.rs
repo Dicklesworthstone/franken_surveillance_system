@@ -102,7 +102,7 @@ fn published(label: &str) -> TestResult<(Directory, PathBuf, String)> {
         media.extend(encode_jpeg(96, 48, &pixels, &config)?);
     }
     fs::write(&source, media)?;
-    let imported = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .args(["import", "--root"])
         .arg(&root)
         .args(["--site", SITE, "--input"])
@@ -126,7 +126,7 @@ fn published(label: &str) -> TestResult<(Directory, PathBuf, String)> {
         .to_owned();
     fs::remove_file(&source)?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(&root)
             .args([

@@ -15,7 +15,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn command(labels: &str, candidates: &str, maximum: &str, period: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-evaluate"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"));
     command
         .arg("--labels")
         .arg(fixture(labels))
@@ -218,7 +218,7 @@ fn dangling_clip_and_missing_file_are_typed_refusals() -> TestResult {
 
 #[test]
 fn help_is_available_without_opening_inputs() -> TestResult {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-evaluate"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"))
         .arg("--help")
         .output()?;
     assert!(output.status.success());
@@ -429,6 +429,53 @@ fn heldout_cli_binds_the_threshold_and_refuses_calibration_on_holdout() -> TestR
             .output()?,
         "evaluation.holdout.options",
     )
+}
+
+#[test]
+fn holdout_records_every_fixed_threshold_error_without_exposing_split_keys() -> TestResult {
+    let score = |candidates: &str| {
+        command("class-labels.tsv", candidates, "0", "1000")
+            .args(["--fixed-threshold-ppm", "800000", "--holdout-manifest"])
+            .arg(fixture("comparison-holdout.tsv"))
+            .output()
+    };
+    let output = score("class-candidates.tsv")?;
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let json = std::str::from_utf8(&output.stdout)?;
+    let ledger = json
+        .split_once("\"holdout_error_ledger\":")
+        .ok_or("no holdout error ledger")?
+        .1;
+    assert!(ledger.contains("\"unmatched_event_ids\":[\"missed\",\"vehicle\"]"));
+    assert!(ledger.contains("\"below_threshold_event_ids\":[\"person-b\"]"));
+    assert!(
+        ledger.contains("\"false_alert_candidate_ids\":[\"orphan\",\"person-fp\",\"wrong-class\"]")
+    );
+    assert!(ledger.contains("\"not_observable_event_ids\":[\"hidden\"]"));
+    assert!(ledger.contains("\"threshold_ppm\":800000"));
+    assert!(ledger.contains("\"fixed_point_digest\":\"sha256:"));
+    assert!(ledger.contains("\"digest\":\"sha256:"));
+    for private in [
+        "east",
+        "west",
+        "cal-property",
+        "cal-session",
+        "sha256:111111111111",
+        "sha256:222222222222",
+        "sha256:333333333333",
+    ] {
+        assert!(!json.contains(private));
+    }
+    assert_eq!(output.stdout, score("class-candidates.tsv")?.stdout);
+    let other = score("comparison-baseline.tsv")?;
+    assert!(other.status.success());
+    let prior = std::str::from_utf8(&other.stdout)?;
+    assert!(prior.contains("\"below_threshold_event_ids\":[]"));
+    assert!(prior.contains("\"false_alert_candidate_ids\":[\"person-a\"]"));
+    assert!(prior.contains("\"unmatched_event_ids\":[\"missed\",\"person-a\"]"));
+    // Only public synthetic IDs appear in this retained qualification log.
+    println!("FSS-100 {json}");
+    Ok(())
 }
 
 #[test]

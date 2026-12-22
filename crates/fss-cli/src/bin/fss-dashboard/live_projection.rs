@@ -143,7 +143,22 @@ fn fusion_decision<'a>(
         if d.commit_sequence != sequence || d.delta_class != "Hypothesis" {
             return None;
         }
-        let mut fields = d.summary.split_ascii_whitespace();
+        // A status-capable subscriber gets the same hypothesis followed
+        // by the daemon's standing admission. Keep only the fusion fields
+        // here. The activity log retains the complete original delta.
+        let summary = match d.summary.find(" standing_") {
+            Some(index) => {
+                let (base, annotation) = d.summary.split_at(index);
+                if !fss_daemon::notification_outbox::StandingReview::valid_live_annotation(
+                    annotation, revision,
+                ) {
+                    return None;
+                }
+                base
+            }
+            None => d.summary.as_str(),
+        };
+        let mut fields = summary.split_ascii_whitespace();
         let kind = fields.next()?;
         if fields.next()?.strip_prefix("event=")? != event_id {
             return None;
@@ -156,7 +171,7 @@ fn fusion_decision<'a>(
                     .parse::<u32>()
                     .ok()?;
                 let rev = fields.next()?.strip_prefix("rev=")?.parse::<u64>().ok()?;
-                if clusters == 0 || rev != revision {
+                if clusters < 2 || rev != revision {
                     return None;
                 }
             }
@@ -166,8 +181,49 @@ fn fusion_decision<'a>(
             "insufficient_evidence_held" if !corroborated => {}
             _ => return None,
         }
-        fields.next().is_none().then_some(d.summary.as_str())
+        fields.next().is_none().then_some(summary)
     })
+}
+
+// These are recent observations, not a census of outstanding obligations.
+// A successful step for another incident cannot resolve an ambiguous send.
+fn add_dispatch_attention(items: &mut Vec<LiveAttentionItem>, recent: &[LiveDeltaEntry]) {
+    let mut uncertain = false;
+    let mut review = false;
+    for delta in recent {
+        let mut fields = delta.summary.split_ascii_whitespace();
+        if fields.next() != Some("standing_alerts_step") {
+            continue;
+        }
+        match (delta.delta_class.as_str(), fields.next()) {
+            ("EffectUncertainty", _) => uncertain = true,
+            ("Obligation", Some("status=review")) => review = true,
+            _ => {}
+        }
+    }
+    if uncertain {
+        items.push(LiveAttentionItem {
+            priority: "critical".to_owned(),
+            category: "standing_alert_uncertainty".to_owned(),
+            summary:
+                "A recent standing alert may have reached its endpoint. Reconcile before retrying."
+                    .to_owned(),
+        });
+    }
+    if review {
+        items.push(LiveAttentionItem {
+            priority: "high".to_owned(),
+            category: "standing_alert_review".to_owned(),
+            summary: "A recent standing alert was blocked or failed before sending. Check the activity log for retries and refusals.".to_owned(),
+        });
+    }
+    if uncertain || review {
+        items.sort_by_key(|item| match item.priority.as_str() {
+            "critical" => 0,
+            "high" => 1,
+            _ => 2,
+        });
+    }
 }
 
 fn build_events_from_mvcc(
@@ -666,7 +722,7 @@ pub fn assemble_live_frame(
             let cameras = build_cameras_from_mvcc(live_status, &snapshot, recent_deltas);
             let events =
                 build_events_from_mvcc(root, &snapshot, orient.privacy_masks, recent_deltas);
-            let (situation, storage_ring) = build_situation_and_storage(
+            let (mut situation, storage_ring) = build_situation_and_storage(
                 &orient,
                 snapshot.state_digest().to_text(),
                 live_status,
@@ -674,6 +730,9 @@ pub fn assemble_live_frame(
                 &events,
                 daemon_live,
             );
+            if daemon_live {
+                add_dispatch_attention(&mut situation.attention_frontier, recent_deltas);
+            }
             let mut log_deltas = recent_deltas.to_vec();
             if log_deltas.is_empty() && orient.anchor.commit_sequence > 0 {
                 let start = orient.anchor.commit_sequence.saturating_sub(16);
@@ -757,6 +816,84 @@ mod fusion_tests {
     use super::*;
 
     #[test]
+    fn standing_annotations_preserve_fusion_without_accepting_trailing_claims() {
+        let original = "corroborated event=event:a clusters=2 rev=3";
+        let decision = |suffix: &str| {
+            let delta = LiveDeltaEntry {
+                commit_sequence: 17,
+                delta_digest: String::new(),
+                delta_class: "Hypothesis".to_owned(),
+                priority: "Critical".to_owned(),
+                summary: format!("{original} {suffix}"),
+                latency_ms: None,
+            };
+            fusion_decision(&[delta], "event:a", 3, 17, true).map(str::to_owned)
+        };
+        let id = fss_core::ContentDigest::sha256(b"retained review").to_text();
+        for counts in [
+            "standing_queued=1 cooldown=1 rate_limited=1",
+            "standing_queued=32",
+            "standing_unknown=snapshot_unavailable",
+            "standing_unknown=event_unavailable",
+        ] {
+            let suffix = format!("{counts} retained_review={id}");
+            assert_eq!(decision(&suffix).as_deref(), Some(original));
+        }
+        assert!(decision("standing_superseded_by_rev=4 retained_review=see_latest").is_some());
+        assert!(decision("standing_queued=1 retained_review=unconfirmed").is_some());
+        for malformed in [
+            "standing_queued=1",
+            "standing_queued=1 retained_review=bad",
+            "standing_queued=1 retained_review=unconfirmed rev=4",
+            "standing_queued=1 clusters=9 retained_review=unconfirmed",
+            "standing_queued=0 cooldown=1 cooldown=1 retained_review=unconfirmed",
+            "standing_queued=32 cooldown=1 retained_review=unconfirmed",
+            "standing_queued=0 retained_review=unconfirmed",
+            "standing_unknown=unknown retained_review=unconfirmed",
+            "standing_superseded_by_rev=3 retained_review=see_latest",
+        ] {
+            assert!(decision(malformed).is_none(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn dispatch_warnings_remain_distinct_from_acceptance_and_unrelated_activity() {
+        let delta = |class: &str, status: &str| LiveDeltaEntry {
+            commit_sequence: 17,
+            delta_digest: String::new(),
+            delta_class: class.to_owned(),
+            priority: "High".to_owned(),
+            summary: format!("standing_alerts_step status={status} delivery=unknown"),
+            latency_ms: None,
+        };
+        let mut items = vec![LiveAttentionItem {
+            priority: "normal".to_owned(),
+            category: "scrub_status".to_owned(),
+            summary: String::new(),
+        }];
+        let accepted = delta("Obligation", "adapter_accepted");
+        add_dispatch_attention(
+            &mut items,
+            &[accepted.clone(), delta("Hypothesis", "review")],
+        );
+        assert_eq!(items.len(), 1);
+        let review = delta("Obligation", "review");
+        add_dispatch_attention(
+            &mut items,
+            &[
+                review.clone(),
+                delta("EffectUncertainty", "reconcile_before_retry"),
+                accepted,
+                review,
+            ],
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].category, "standing_alert_uncertainty");
+        assert_eq!(items[1].category, "standing_alert_review");
+        assert_eq!(items[2].category, "scrub_status");
+    }
+
+    #[test]
     fn only_the_exact_committed_decision_can_explain_a_revision() {
         let mut delta = LiveDeltaEntry {
             commit_sequence: 17,
@@ -784,6 +921,7 @@ mod fusion_tests {
             "corroborated event=event:b clusters=2 rev=3",
             "uncorroborated event=event:a clusters=2 rev=3",
             "corroborated event=event:a clusters=? rev=3",
+            "corroborated event=event:a clusters=1 rev=3",
             "corroborated event=event:a clusters=2 rev=3 clusters=9",
         ] {
             delta.summary = summary.to_owned();

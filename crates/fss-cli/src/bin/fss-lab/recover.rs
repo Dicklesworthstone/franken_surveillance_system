@@ -50,8 +50,8 @@ use fss_reference::{
     inspect_deployment,
 };
 
-use crate::scenario::make_named_cx;
-use crate::sim_provider::{self, ObservationKind, SIMULATED_LABEL};
+use crate::legacy_bins::fss_lab::scenario::make_named_cx;
+use crate::legacy_bins::fss_lab::sim_provider::{self, ObservationKind, SIMULATED_LABEL};
 
 /// Output schema of `fss-lab recover`.
 pub const RECOVER_REPORT_SCHEMA: &str = "fss.lab.recover_report.v1";
@@ -1093,8 +1093,8 @@ fn push_string(out: &mut String, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::{RecoverOutcome, RecoverReport, Refusal, StepStatus, run};
-    use crate::scenario::{Injection, ScenarioKind, make_cx, run_injected};
-    use crate::sim_provider::{self, ObservationKind, ProviderObservation};
+    use crate::legacy_bins::fss_lab::scenario::{Injection, ScenarioKind, make_cx, run_injected};
+    use crate::legacy_bins::fss_lab::sim_provider::{self, ObservationKind, ProviderObservation};
     use fss_cli::{LabAction, RecoverJournal, RecoverRequest, parse_lab_args};
     use fss_core::{CanonicalEncode, ContentDigest, EffectState, OperationId};
     use fss_object::{SpoolError, SpoolIoOperation};
@@ -1244,7 +1244,7 @@ mod tests {
 
         // A record under the same key that is not about exactly this intent resolves nothing.
         let conflicting = scratch.0.join("conflicting");
-        crate::crash_matrix::copy_tree(&root, &conflicting)?;
+        crate::legacy_bins::fss_lab::crash_matrix::copy_tree(&root, &conflicting)?;
         let mut other = intent.clone();
         other.request_digest = ContentDigest::sha256(b"another request");
         sim_provider::append(
@@ -1674,7 +1674,7 @@ mod tests {
         let root = corpus(
             &scratch,
             "cancel.publish_root",
-            Injection::CancelAt(crate::scenario::stage::PUBLISH_ROOT),
+            Injection::CancelAt(crate::legacy_bins::fss_lab::scenario::stage::PUBLISH_ROOT),
         );
         let request = RecoverRequest {
             discard_orphaned_staging: true,

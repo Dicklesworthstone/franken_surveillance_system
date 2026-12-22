@@ -1294,7 +1294,7 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
     )?;
     let mirror = dir.path().join("offline-mirror");
     fss_vault::fs_guard::ensure_secure_dir(&mirror)?;
-    let mirrored = std::process::Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let mirrored = std::process::Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .arg("mirror-sealed")
         .arg("--manifest").arg(&manifest_file)
         .arg("--expected-manifest").arg(&manifest_pin)
@@ -2868,7 +2868,7 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos()
             + 60_000_000_000;
-        let out = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
             .args([
                 "restore-s3-object",
                 "--https",
@@ -2931,7 +2931,7 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
         assert_eq!(fs::read(&restored_cipher)?, expected_cipher);
 
         // Standalone `fss-archive` refuses mixing --https with --plaintext-approval.
-        let bad = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        let bad = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
             .args([
                 "verify-s3-object",
                 "--https",

@@ -15,6 +15,7 @@ use fss_core::{
 };
 use fss_daemon::SiteManifest;
 use fss_reference::DurableEffectJournal;
+use fss_reference::agent_follow::{AnchorToken, resolve_anchor, snapshot_anchor_token};
 use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
 use fss_reference::deployment_status::{
     HostStatusReadIo, StatusError, StatusLimits, inspect_deployment_status,
@@ -60,11 +61,56 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     let read = || inspect_deployment_status(&root, &limits);
     assert!(read()?.standing.is_none());
     assert!(!path.exists());
+    let history = || DeploymentHistory::read(&root, &limits.snapshot);
+    let missing = history()?;
+    let missing_head = missing.snapshot_at(missing.head())?;
+    let absent_token = AnchorToken::parse(&snapshot_anchor_token(&missing_head))
+        .ok_or("missing absent journal token")?;
+    let pulse = || {
+        Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["orient", "--view", "pulse", "--json", "--root"])
+            .arg(&root)
+            .output()
+    };
+    let absent = pulse()?;
+    assert!(absent.status.success());
+    assert!(String::from_utf8(absent.stdout)?.contains("standing alerts unknown"));
 
     fs::write(&path, b"truncated")?;
     assert!(matches!(read(), Err(StatusError::Corrupt)));
+    assert!(history().is_err());
+    assert!(missing.snapshot_at(missing.head()).is_err());
+    for command in [
+        &["orient", "--view", "pulse"][..],
+        &["orient", "--view", "brief", "--compact"],
+        &["doctor", "--agent"],
+    ] {
+        let response = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(command)
+            .args(["--json", "--root"])
+            .arg(&root)
+            .output()?;
+        assert!(
+            !response.status.success(),
+            "{command:?} accepted a torn journal"
+        );
+        assert!(!String::from_utf8(response.stdout)?.contains("0 obligations open"));
+    }
     assert_eq!(fs::read(&path)?, b"truncated");
     fs::write(&path, [])?;
+    let empty = history()?;
+    assert_eq!(empty.head(), missing.head());
+    assert!(resolve_anchor(&empty, &absent_token).is_err());
+    let scoped = empty.snapshot_at(empty.head())?;
+    assert_ne!(
+        scoped.effect_journal_digest,
+        missing_head.effect_journal_digest
+    );
+    assert!(scoped.open_obligations().is_empty());
+    assert_eq!(scoped.files_read, missing_head.files_read + 2);
+    let known = pulse()?;
+    assert!(known.status.success());
+    assert!(!String::from_utf8(known.stdout)?.contains("standing alerts unknown"));
     assert!(
         read()?
             .standing
@@ -86,6 +132,7 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
         fs::remove_file(&path)?;
         std::os::unix::fs::symlink(root.join("effects/journal.fssj"), &path)?;
         assert!(matches!(read(), Err(StatusError::Corrupt)));
+        assert!(history().is_err());
     }
     Ok(())
 }
@@ -207,6 +254,29 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     let id = &accepted.intent.operation_id;
     assert_eq!(id.as_str(), text("operation")?);
     assert_eq!(accepted.state, EffectState::AdapterAccepted);
+    let pending = history.snapshot_at(head)?;
+    let before =
+        AnchorToken::parse(&snapshot_anchor_token(&pending)).ok_or("missing standing token")?;
+    assert_eq!(resolve_anchor(&history, &before), Ok(head));
+    assert_eq!(pending.open_obligations().len(), 1);
+    assert_eq!(&pending.open_obligations()[0].operation_id, id);
+    assert_eq!(pending.operations, vec![accepted.clone()]);
+    let limited = OrientLimits {
+        max_journal_bytes: usize::try_from(fs::metadata(&path)?.len())? - 1,
+        ..OrientLimits::default()
+    };
+    assert!(DeploymentHistory::read(&root, &limited).is_err());
+    for view in ["pulse", "brief"] {
+        let response = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["orient", "--view", view, "--full", "--json", "--root"])
+            .arg(&root)
+            .args(["--principal", "principal:commission"])
+            .output()?;
+        assert!(response.status.success(), "orientation failed for {view}");
+        let rendered = String::from_utf8(response.stdout)?;
+        assert!(rendered.contains(pending.open_obligations()[0].obligation_id.as_str()));
+        assert!(!rendered.contains(&rule.webhook_url));
+    }
     assert_eq!(
         accepted.receipt_digest().to_text(),
         text("accepted_receipt")?
@@ -231,7 +301,16 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(obligations[0].state, ObligationState::Verified);
     drop(journal);
 
+    assert!(history.snapshot_at(head).is_err());
+    let reloaded = DeploymentHistory::read(&root, &OrientLimits::default())?;
+    assert_eq!(reloaded.head(), head);
+    assert!(resolve_anchor(&reloaded, &before).is_err());
+    let reconciled = reloaded.snapshot_at(head)?;
+    assert!(reconciled.open_obligations().is_empty());
+    assert_eq!(reconciled.operations, vec![verified.clone()]);
+    assert_ne!(pending.effect_journal_root, reconciled.effect_journal_root);
     let reread = inspect_deployment_status(&root, &StatusLimits::default())?;
+    assert!(reread.snapshot.operations.is_empty());
     assert_eq!(reread.snapshot.position, head);
     let standing = reread.standing.ok_or("lost verified operation")?;
     assert_eq!(standing.operations.len(), 1);

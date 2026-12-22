@@ -328,7 +328,7 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let capture_start = now_ns.saturating_sub(10_000_000_000);
-    let imp = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let imp = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .args(["import", "--root"])
         .arg(&dep.root)
         .args(["--site", SITE_ID, "--input"])
@@ -362,7 +362,7 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
         .find_map(|line| line.strip_prefix("import_identity=").map(str::to_owned))
         .ok_or("missing import_identity from fss-file")?;
     let watch_args = ["watch", "--root"];
-    let preview = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(watch_args)
         .arg(&dep.root)
         .args([
@@ -385,7 +385,7 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
     }
     let preview_val = parse_mcp_reply(String::from_utf8(preview.stdout)?.trim_end())?;
     let approval = text(&preview_val, &["coverage", "approval_digest"])?.to_owned();
-    let retained = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let retained = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(watch_args)
         .arg(&dep.root)
         .args([

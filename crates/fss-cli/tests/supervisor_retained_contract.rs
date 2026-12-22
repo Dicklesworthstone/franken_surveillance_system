@@ -337,7 +337,7 @@ impl Fixture {
         let mut selectors = Vec::new();
         for (position, &index) in selected.iter().enumerate() {
             let c = &self.cameras[index];
-            let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+            let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
                 .args(["read", "--root"])
                 .arg(&self.root)
                 .args(["--site", SITE, "--event-id", c.event.as_str()])
@@ -455,7 +455,7 @@ impl Fixture {
         let bytes = encode(request);
         let path = self.directory.0.join("discovery-plan.json");
         fs::write(&path, &bytes)?;
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["supervise", "--root"])
             .arg(&self.root)
             .args(["--site", SITE, "--discover-plan"])
@@ -471,7 +471,7 @@ impl Fixture {
         let bytes = encode(plan);
         let path = self.directory.0.join("retained-plan.json");
         fs::write(&path, &bytes)?;
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["supervise", "--root"])
             .arg(&self.root)
             .args(["--site", SITE, "--retained-plan"])
@@ -655,7 +655,7 @@ fn cold_real_package_events_preserve_exact_scores_and_do_not_multiply_repeated_e
     let admitted_plan = f.directory.0.join("admitted-plan.json");
     let admitted_bytes = encode(&plan);
     fs::write(&admitted_plan, &admitted_bytes)?;
-    let absent = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let absent = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--root"])
         .arg(&absent_root)
         .args(["--site", SITE, "--retained-plan"])
@@ -918,7 +918,7 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
             .any(|source| { source.event_id == f.cameras[0].event && source.source_verified })
     );
     revalidate_sources(&f, &excluded_request, &excluded_sources)?;
-    let preview = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["privacy-mask", "declare", "--root"])
         .arg(&f.root)
         .args([
@@ -934,7 +934,7 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
         .output()?;
     success(&preview);
     let preview = report(&preview)?;
-    let declared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let declared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["privacy-mask", "declare", "--root"])
         .arg(&f.root)
         .args([
@@ -992,7 +992,7 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
     success(&f.run_discovered(&f.discovery(&[1])?)?);
     let (before_delete, delete_sources) = historical_sources(&f, &f.discovery(&[1])?)?;
     revalidate_sources(&f, &before_delete, &delete_sources)?;
-    let deletion = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let deletion = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(&f.root)
         .args([
@@ -1004,7 +1004,7 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
         .output()?;
     success(&deletion);
     let deletion = report(&deletion)?;
-    let committed = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let committed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(&f.root)
         .args([
@@ -1031,7 +1031,7 @@ fn mode_and_exact_plan_digest_are_admitted_before_an_absent_deployment_is_touche
     let plan = directory.0.join("not-a-plan.json");
     fs::write(&plan, b"not JSON")?;
     let base = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
         command
             .args(["supervise", "--root"])
             .arg(&root)
@@ -1063,7 +1063,7 @@ fn mode_and_exact_plan_digest_are_admitted_before_an_absent_deployment_is_touche
     assert!(!mixed.status.success());
     assert!(std::str::from_utf8(&mixed.stderr)?.contains("mutually exclusive"));
     assert!(!root.exists());
-    let help = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let help = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--help"])
         .output()?;
     success(&help);
@@ -1361,7 +1361,7 @@ fn discovery_digest_and_mode_admission_precede_opening_an_absent_deployment() ->
     let plan = directory.0.join("not-a-discovery-plan.json");
     fs::write(&plan, b"not JSON")?;
     let command = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
         command
             .args(["supervise", "--root"])
             .arg(&root)
@@ -1400,7 +1400,7 @@ fn discovery_digest_and_mode_admission_precede_opening_an_absent_deployment() ->
         assert!(std::str::from_utf8(&mixed.stderr)?.contains("mutually exclusive"));
     }
     assert!(!root.exists());
-    let help = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let help = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["supervise", "--help"])
         .output()?;
     success(&help);

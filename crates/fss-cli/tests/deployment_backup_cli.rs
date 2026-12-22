@@ -44,7 +44,7 @@ fn arguments(
 }
 
 fn run(directory: &Path, arguments: &[OsString]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-backup"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-backup"))
         .current_dir(directory)
         .args(arguments)
         .output()?)

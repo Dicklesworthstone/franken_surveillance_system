@@ -126,31 +126,55 @@ function renderSelection(){
  probability(t,host);
  const facts=el('dl');fact(facts,'Revision',`${t.record.revision} · exact retained record`);fact(facts,'Spatial basis',t.localization?human(t.knowledge):'Not supplied / not matched');fact(facts,'Freshness',t.localization?`${human(t.age)} · declared time`:'Unknown');
  const summary=evidenceSummary(t);fact(facts,'References',`${summary.supports} supporting / ${summary.contradictions} contradicting`);host.append(facts);
- if(summary.namedDomains===1&&summary.references>1){const note=el('div','selection-warning');note.append(el('strong','','Shared failure domain'),el('span', '',`${summary.references} references name one domain. They must not be counted as independent corroboration.`));host.append(note);}
+ if(summary.namedDomains===1&&summary.assignedReferences>1){const note=el('div','selection-warning');note.append(el('strong','','Shared failure domain'),el('span', '',`${summary.assignedReferences} references name one domain. They must not be counted as independent corroboration.`));host.append(note);}
+ if(summary.unassigned)host.append(el('p','basis',`Failure domain missing for ${summary.unassigned} of ${summary.references} references.`));
  const actions=el('div','selection-actions');actions.append(button('Trace the evidence',()=>{selectionTab='evidence';renderSelection();},'primary-button','branch'),button('',()=>showRecord(t),'','external'));host.append(actions);
 }
 function renderConstellation(t,host){
- const c=evidenceConstellation(t),height=Math.max(184,126+c.domains.length*10),chart=svg('svg',{viewBox:`0 0 296 ${height}`,class:'evidence-constellation',role:'img','aria-label':`Failure-domain constellation for ${t.id}. ${c.domains.length} declared domains and ${c.references} references. Domain separation is not an independence certificate.`});
- const cx=148,cy=58,count=Math.max(1,c.domains.length),radius=Math.min(92,58+count*5);
- chart.append(svg('circle',{cx,cy,r:29,class:'constellation-core'}),svg('text',{x:cx,y:cy-3,'text-anchor':'middle',class:'constellation-core-title'},'EVENT'),svg('text',{x:cx,y:cy+11,'text-anchor':'middle',class:'constellation-core-sub'},`${c.references} refs`));
- c.domains.forEach((domain,i)=>{
-  const angle=-Math.PI/2+i*Math.PI*2/count,x=cx+Math.cos(angle)*radius,y=cy+72+Math.sin(angle)*Math.min(radius*.7,62);
-  const cls=domain.contradictions&&domain.supports?'mixed':domain.contradictions?'counter':domain.supports?'support':'neutral';
-  chart.append(svg('path',{d:`M ${cx} ${cy+27} Q ${cx+(x-cx)*.42} ${cy+48} ${x} ${y-18}`,class:`constellation-link ${cls}`}));
-  const g=svg('g',{class:'constellation-domain'}),label=domain.name.length>24?domain.name.slice(0,22)+'…':domain.name;
-  g.append(svg('rect',{x:x-54,y:y-17,width:108,height:34,rx:7,class:`constellation-domain-box ${cls}`}),svg('text',{x,y:y-3,'text-anchor':'middle',class:'constellation-domain-title'},label),svg('text',{x,y:y+10,'text-anchor':'middle',class:'constellation-domain-sub'},`+${domain.supports}  −${domain.contradictions}  ·${domain.neutral}`));
-  g.append(svg('title',{},`${domain.name}\n${domain.references} declared references · ${domain.uniqueObjects} unique objects · ${domain.repeatedReferences} repeated references\n+${domain.supports} supporting · −${domain.contradictions} contradicting · ${domain.neutral} neutral\nFailure-domain grouping is correlation structure, not proof of independence.`));
-  chart.append(g);
- });
- host.append(el('div','constellation-heading','Failure-domain constellation'),chart);
- const note=el('p','constellation-note');note.textContent=c.domains.length?`${c.domains.length} declared failure-domain group${c.domains.length===1?'':'s'}. Separate groups remain correlation structure; this view does not certify independent witnesses.`:'No named failure-domain structure is available.';host.append(note);
+ const c=evidenceConstellation(t),size=4;
+ const attribution=`${c.namedDomains} named failure domain${c.namedDomains===1?'':'s'}. ${c.unassigned} of ${c.references} references lack a recorded domain. Separate domains do not establish independence.`;
+ host.append(el('div','constellation-heading','Failure-domain constellation'));
+ if(!c.references){host.append(el('p','constellation-note','No evidence references are recorded.'));return;}
+ const chart=svg('svg',{class:'evidence-constellation',role:'img'});
+ const nav=el('div','detail-page'),range=el('span');
+ range.setAttribute('aria-live','polite');
+ let start=0;
+ const prev=button('←',()=>draw(start-size)),next=button('→',()=>draw(start+size));
+ prev.setAttribute('aria-label','Previous evidence groups');
+ next.setAttribute('aria-label','Next evidence groups');
+ function draw(offset){
+  start=offset;
+  const groups=c.domains.slice(start,start+size);
+  range.textContent=`${start+1}–${start+groups.length} of ${c.domains.length} groups`;
+  prev.disabled=start===0;
+  next.disabled=start+size>=c.domains.length;
+  chart.setAttribute('viewBox',`0 0 296 ${80+groups.length*44}`);
+  const labels=[`Failure-domain constellation for ${t.id}. ${attribution} ${c.supports} supporting, ${c.contradictions} contradicting, ${c.neutral} neutral. ${range.textContent}.`];
+  chart.replaceChildren(svg('circle',{cx:148,cy:38,r:29,class:'constellation-core'}),svg('text',{x:148,y:35,'text-anchor':'middle',class:'constellation-core-title'},'EVENT'),svg('text',{x:148,y:49,'text-anchor':'middle',class:'constellation-core-sub'},`${c.references} refs`));
+  groups.forEach((domain,i)=>{
+   const y=96+i*44;
+   const cls=domain.contradictions&&domain.supports?'mixed':domain.contradictions?'counter':domain.supports?'support':'neutral';
+   chart.append(svg('path',{d:`M 119 38 H 16 V ${y} H 32`,class:`constellation-link ${cls}`}));
+   const g=svg('g',{class:'constellation-domain'}),chars=Array.from(domain.name);
+   const title=`${domain.assigned?'Recorded domain · ':''}${domain.name}\n${domain.references} declared references · ${domain.uniqueObjects} unique objects · ${domain.repeatedReferences} repeated references\n+${domain.supports} supporting · −${domain.contradictions} contradicting · ${domain.neutral} neutral`;
+   labels.push(title);
+   const label=chars.length>28?chars.slice(0,27).join('')+'…':domain.name;
+   g.append(svg('title',{},title),svg('rect',{x:32,y:y-17,width:252,height:34,rx:7,class:`constellation-domain-box ${cls}`}),svg('text',{x:158,y:y-3,'text-anchor':'middle',class:'constellation-domain-title'},label),svg('text',{x:158,y:y+10,'text-anchor':'middle',class:'constellation-domain-sub'},`+${domain.supports}  −${domain.contradictions}  ·${domain.neutral}`));
+   chart.append(g);
+  });
+  chart.setAttribute('aria-label',labels.join(' '));
+ }
+ draw(0);
+ host.append(chart);
+ if(c.domains.length>size){nav.append(prev,range,next);host.append(nav);}
+ host.append(el('p','constellation-note',attribution));
 }
 function renderEvidence(t,host){
  const summary=evidenceSummary(t),totals=el('div','evidence-totals');
  for(const[value,label,cls]of[[summary.supports,'supporting',''],[summary.contradictions,'contradicting','counter'],[summary.namedDomains,'named domains','']]){const row=el('div',cls);row.append(el('strong','',String(value)),el('span','',label));totals.append(row);}host.append(totals);
  host.append(el('p','basis','Declared relationships only. Objects have not been hydrated. Counts are not independent observations.'));
  renderConstellation(t,host);
- const size=4,edges=t.edges??[],pages=Math.max(1,Math.ceil(edges.length/size));referencePage=Math.max(0,Math.min(referencePage,pages-1));const visible=edges.slice(referencePage*size,(referencePage+1)*size);
+ const size=4,edges=summary.edges,pages=Math.max(1,Math.ceil(edges.length/size));referencePage=Math.max(0,Math.min(referencePage,pages-1));const visible=edges.slice(referencePage*size,(referencePage+1)*size);
  const height=70+visible.length*56,s=svg('svg',{viewBox:`0 0 296 ${height}`,class:'evidence-network',role:'group','aria-label':'Exact declared event evidence references'});
  s.append(svg('rect',{x:55,y:8,width:186,height:39,rx:7,fill:'#2a4039',stroke:'#507365'}),svg('text',{x:148,y:24,'text-anchor':'middle',fill:'#d6e9e2','font-size':10},human(t.kind)),svg('text',{x:148,y:37,'text-anchor':'middle',fill:'#a7bfbd','font-size':8},`revision ${t.record.revision} · ${shortDigest(t.revisionDigest)}`));
  visible.forEach((edge,i)=>{
@@ -162,7 +186,7 @@ function renderEvidence(t,host){
  if(!edges.length)host.append(el('p','basis','No declared evidence references.'));
  if(edges.length>size){const nav=el('div','detail-page'),prev=button('←',()=>{referencePage--;renderSelection();}),next=button('→',()=>{referencePage++;renderSelection();});prev.disabled=!referencePage;next.disabled=referencePage+1>=pages;prev.setAttribute('aria-label','Previous evidence references');next.setAttribute('aria-label','Next evidence references');nav.append(prev,el('span','',`${referencePage*size+1}–${Math.min((referencePage+1)*size,edges.length)} of ${edges.length} references`),next);host.append(nav);}
  for(const group of summary.groups.slice(0,3)){const row=el('div','evidence-domain');row.append(el('strong','',group.name||'Failure domain not recorded'),el('span','',`${group.items.length} declared reference${group.items.length===1?'':'s'} · not an independence certificate`));host.append(row);}
- if(summary.groups.length>3)host.append(el('p','basis',`${summary.groups.length-3} additional domains are retained in the exact record.`));
+ if(summary.groups.length>3)host.append(el('p','basis',`${summary.groups.length-3} additional reference groups are retained in the exact record.`));
  if(summary.duplicateReferences)host.append(el('p','selection-warning',`${summary.duplicateReferences} repeated object references. Distinct rows do not establish distinct observations.`));
  const actions=el('div','selection-actions');actions.append(button('Open exact record',()=>showRecord(t),'primary-button','external'));host.append(actions);
 }

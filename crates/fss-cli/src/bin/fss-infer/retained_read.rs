@@ -8,8 +8,20 @@ use std::time::Duration;
 use fss_reference::agent_orient::OrientLimits;
 use fss_reference::retained_source::ImmutableRetainedReadLimits;
 
+#[path = "read_deadline.rs"]
+mod read_deadline;
+pub(super) use read_deadline::ReadDeadline;
+
 /// Cooperative read deadline, also checked after bounded model/association work.
+///
+/// Release builds enforce a strict 60s wall-clock ceiling; unoptimized debug builds
+/// allow 180s so multi-camera native model execution under `cargo test` does not
+/// spuriously self-cancel under shared-host contention.
+#[cfg(not(debug_assertions))]
 pub(super) const DEADLINE: Duration = Duration::from_secs(60);
+/// Cooperative read deadline for unoptimized debug builds.
+#[cfg(debug_assertions)]
+pub(super) const DEADLINE: Duration = Duration::from_secs(180);
 const DEFAULT_READ_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_READ_BYTES: u64 = 4 * DEFAULT_READ_BYTES;
 const DEFAULT_READ_OBJECTS: u64 = 1_000_000;

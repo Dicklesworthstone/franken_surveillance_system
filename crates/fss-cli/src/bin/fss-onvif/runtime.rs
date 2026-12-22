@@ -130,7 +130,11 @@ impl Scope<'_, '_> {
             return Err(DEADLINE);
         }
         let delay = (deadline - now).min(WAIT_QUANTUM_NS);
-        std::thread::sleep(Duration::from_nanos(delay));
+        let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+            Duration::from_nanos(delay),
+            Duration::from_millis(1),
+            || false,
+        );
         self.admit(RuntimeGrant::AdapterNet, false).map(|_| ())
     }
 }

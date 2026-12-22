@@ -25,7 +25,7 @@ fn pins(record: &Record) -> [ContentDigest; 3] {
 }
 
 fn command(root: &Path, site: &str, pins: [ContentDigest; 3]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("read-localization")
         .arg("--root")

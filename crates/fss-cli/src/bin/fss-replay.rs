@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local operator discovery and exact-tip native reconstruction of retained HTTP/RGB histories.
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -693,7 +694,7 @@ fn emit(writer: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(66).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "help" | "-h")) {
         print!("{HELP}");

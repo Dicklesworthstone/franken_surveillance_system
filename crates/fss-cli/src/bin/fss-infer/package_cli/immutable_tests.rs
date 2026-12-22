@@ -287,17 +287,57 @@ fn final_custody_reads_share_exact_byte_and_attempt_limits_without_partial_outpu
     for mode in MODES {
         let mut options = f.options(mode)?;
         let mut expected = Vec::new();
-        let used = super::run(&options, &model, &f.cx, &scalar, &|| false, &mut expected)?;
+        let used = super::run(
+            &options,
+            &model,
+            &f.cx,
+            &scalar,
+            &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+            &|| false,
+            &mut expected,
+        )?;
         options.read_limits.max_read_bytes = usize::try_from(used.read_bytes)?;
         options.read_limits.max_read_objects = usize::try_from(used.read_objects)?;
         let mut exact = Vec::new();
         assert_eq!(
-            super::run(&options, &model, &f.cx, &scalar, &|| false, &mut exact)?,
+            super::run(
+                &options,
+                &model,
+                &f.cx,
+                &scalar,
+                &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+                &|| false,
+                &mut exact
+            )?,
             used
         );
         assert_eq!(exact, expected);
         let exact_limits = options.read_limits;
         options.report = Some(f.directory.0.join(format!("refused-{mode:?}.json")));
+        // Model the last read completing after its final cancellation probe.
+        // All reads are admitted, including revalidation. Only delivery sees expiry.
+        let mut late = Vec::new();
+        let expired = retained_read::ReadDeadline::start(std::time::Duration::ZERO);
+        let refusal = super::run(
+            &options,
+            &model,
+            &f.cx,
+            &scalar,
+            &expired,
+            &|| false,
+            &mut late,
+        );
+        let Err(error) = refusal else {
+            return Err("delivered package preview after deadline".into());
+        };
+        assert!(
+            error
+                .to_string()
+                .lines()
+                .any(|line| line == "refusal_id=ERR-RETAINED-READ-DEADLINE-001")
+        );
+        assert!(late.is_empty());
+        assert!(!options.report.as_ref().ok_or("report path")?.exists());
         for bytes_short in [true, false] {
             options.read_limits = exact_limits;
             if bytes_short {
@@ -307,7 +347,16 @@ fn final_custody_reads_share_exact_byte_and_attempt_limits_without_partial_outpu
             }
             let mut out = Vec::new();
             assert!(
-                super::run(&options, &model, &f.cx, &scalar, &|| false, &mut out).is_err(),
+                super::run(
+                    &options,
+                    &model,
+                    &f.cx,
+                    &scalar,
+                    &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+                    &|| false,
+                    &mut out
+                )
+                .is_err(),
                 "{mode:?}, bytes={bytes_short}"
             );
             assert!(out.is_empty());
@@ -444,7 +493,18 @@ fn cancellation_and_retain_requests_cannot_release_immutable_reports() -> Test {
         let mut options = f.options(mode)?;
         options.report = Some(f.directory.0.join(format!("cancelled-{mode:?}.json")));
         let mut out = Vec::new();
-        assert!(super::run(&options, &model, &f.cx, &scalar, &|| true, &mut out).is_err());
+        assert!(
+            super::run(
+                &options,
+                &model,
+                &f.cx,
+                &scalar,
+                &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+                &|| true,
+                &mut out
+            )
+            .is_err()
+        );
         assert!(out.is_empty());
         assert!(!options.report.as_ref().ok_or("report path")?.exists());
         let cancelled = context(&f.root)?;
@@ -453,12 +513,34 @@ fn cancellation_and_retain_requests_cannot_release_immutable_reports() -> Test {
         } else {
             "package_detect:complete"
         });
-        assert!(super::run(&options, &model, &cancelled, &scalar, &|| false, &mut out).is_err());
+        assert!(
+            super::run(
+                &options,
+                &model,
+                &cancelled,
+                &scalar,
+                &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+                &|| false,
+                &mut out
+            )
+            .is_err()
+        );
         assert!(out.is_empty());
         assert!(!options.report.as_ref().ok_or("report path")?.exists());
         cancelled.drain_and_finalize();
         options.retain = true;
-        assert!(super::run(&options, &model, &f.cx, &scalar, &|| false, &mut out).is_err());
+        assert!(
+            super::run(
+                &options,
+                &model,
+                &f.cx,
+                &scalar,
+                &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+                &|| false,
+                &mut out
+            )
+            .is_err()
+        );
         assert!(out.is_empty());
         // The public retained path still requires the exclusive publisher already held by f.
         assert!(super::super::run(options, &mut out).is_err());
@@ -541,6 +623,7 @@ fn scalar_cancellation_at_the_last_read_withholds_all_preview_outputs() -> Test 
             &model,
             &f.cx,
             &scalar,
+            &retained_read::ReadDeadline::start(retained_read::DEADLINE),
             &|| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 false
@@ -558,6 +641,7 @@ fn scalar_cancellation_at_the_last_read_withholds_all_preview_outputs() -> Test 
             &model,
             &f.cx,
             &scalar,
+            &retained_read::ReadDeadline::start(retained_read::DEADLINE),
             &|| {
                 if calls.fetch_add(1, Ordering::SeqCst) + 1 == last {
                     scalar.request_cancellation();
@@ -597,6 +681,7 @@ fn late_effect_journal_damage_is_refused_before_preview_delivery_without_repair(
                 &model,
                 &calibrate,
                 &scalar,
+                &retained_read::ReadDeadline::start(retained_read::DEADLINE),
                 &|| {
                     calls.fetch_add(1, Ordering::SeqCst);
                     false
@@ -615,6 +700,7 @@ fn late_effect_journal_damage_is_refused_before_preview_delivery_without_repair(
             &model,
             &f.cx,
             &scalar,
+            &retained_read::ReadDeadline::start(retained_read::DEADLINE),
             &|| {
                 if calls.fetch_add(1, Ordering::SeqCst) == before_delivery {
                     fs::write(&journal, &torn).expect("damage temporary journal");

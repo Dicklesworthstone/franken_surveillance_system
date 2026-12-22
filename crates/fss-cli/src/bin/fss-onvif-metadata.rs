@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded live ONVIF acquisition, retained vendor claims, and independent cold verification.
 
 use std::collections::BTreeMap;
@@ -915,7 +916,7 @@ fn write_output(
     ExitCode::from(1)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(101).collect();
     let result = if args.first().is_some_and(|arg| arg == "tracks") {
         tracks::run_args(&args)

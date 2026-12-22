@@ -20,7 +20,7 @@ const REFERENCE: u64 = EPOCH + 500_000_000;
 const POINTS: [[f64; 3]; 2] = [[0.2, 0.3, 10.0], [2.0, 1.5, 12.0]];
 const VELOCITIES: [[f64; 3]; 2] = [[0.7, 0.4, 0.2], [-0.3, 0.2, -0.1]];
 
-fn checked<T>(value: crate::Result<T>) -> Test<T> {
+fn checked<T>(value: crate::legacy_bins::fss_scene_fuse::Result<T>) -> Test<T> {
     value.map_err(|error| format!("calibrated geometry: {error:?}").into())
 }
 fn field<'a>(value: &'a Value, path: &[&str]) -> Test<&'a Value> {

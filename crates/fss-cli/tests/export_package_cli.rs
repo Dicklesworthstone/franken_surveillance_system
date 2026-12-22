@@ -212,7 +212,7 @@ impl Fixture {
 }
 
 fn execute(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-export-package"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export-package"))
         .args(args)
         .output()?)
 }

@@ -829,7 +829,7 @@ fn cli_empty_whitespace_and_invalid_bind_ip_contract() -> TestResult {
             "{{\"uid\":\"{MOCK_UID}\",\"enr\":\"{MOCK_ENR}\",\"mac\":\"{MOCK_MAC}\",\"camera_ip\":\"127.0.0.1\",\"camera_port\":32761,\"bind_ip\":\"not-an-ip\"}}"
         ),
     )?;
-    let bad_out = Command::new(env!("CARGO_BIN_EXE_fss-capture-tutk"))
+    let bad_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-tutk"))
         .args(["--root"])
         .arg(&bad_root)
         .args(["--cfg"])
@@ -868,7 +868,7 @@ fn cli_empty_whitespace_and_invalid_bind_ip_contract() -> TestResult {
             ),
         )?;
 
-        let capture_out = Command::new(env!("CARGO_BIN_EXE_fss-capture-tutk"))
+        let capture_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-tutk"))
             .args(["--root"])
             .arg(&dep_root)
             .args(["--cfg"])

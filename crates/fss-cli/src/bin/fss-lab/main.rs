@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic reference surveillance laboratory CLI.
 //!
 //! Laboratory scenarios drive the real pure-Rust stack through [`ReferenceDeployment`](fss_reference::ReferenceDeployment)
@@ -35,7 +36,7 @@ const ALL_SCENARIOS: [ScenarioKind; 6] = [
     ScenarioKind::CorruptSource,
 ];
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     match parse_lab_args(env::args_os().skip(1)) {
         Ok(LabAction::Recover {
             root,

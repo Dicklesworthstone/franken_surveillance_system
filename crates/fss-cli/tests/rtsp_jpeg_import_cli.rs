@@ -254,7 +254,7 @@ impl Fixture {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
         .args(args)
         .output()?)
 }
@@ -307,7 +307,7 @@ fn fixture_output(name: &str, bytes: &[u8]) -> Test {
     Ok(())
 }
 fn file(root: &Path, command: &str, identity: &str) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut cmd = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     cmd.arg(command)
         .arg("--root")
         .arg(root)

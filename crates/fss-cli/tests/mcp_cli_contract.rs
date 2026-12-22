@@ -74,7 +74,7 @@ impl Directory {
         }
         let input = self.0.join("retained-footage.mjpeg");
         fs::write(&input, recording)?;
-        let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["import", "--root"])
             .arg(root)
             .args(["--site", "site:mcp-contract", "--input"])
@@ -184,6 +184,87 @@ fn orientation_anchor(envelope: &str) -> TestResult<&str> {
         rest = &envelope[offset..];
     }
     Err("orientation emitted no well-formed anchor token".into())
+}
+
+#[test]
+fn doctor_envelope_uses_launcher_principal_and_preserves_legacy_diagnostics() -> TestResult {
+    let directory = Directory::new("doctor-envelope")?;
+    let blank = directory.0.join("blank");
+    fs::create_dir(&blank)?;
+    for root in [blank.canonicalize()?, directory.deployment()?] {
+        let before = snapshot(&root)?;
+        let (legacy, exit) = cli(&root, "doctor", &[])?;
+        let (wrapped, envelope_exit) = cli(
+            &root,
+            "doctor",
+            &["--agent", "--principal=principal:review"],
+        )?;
+        assert_eq!(exit, envelope_exit);
+        assert!(wrapped.contains(r#""operationId":"AOP-014""#));
+        assert!(wrapped.contains(r#""principalId":"principal:review""#));
+        assert!(wrapped.contains(r#""effectiveCapabilities":[]"#));
+        assert!(wrapped.contains(r#""payloadSchema":"fss.agent_cognitive_envelope.v1""#));
+        assert!(!wrapped.contains(root.to_str().ok_or("non-UTF8 test root")?));
+        if root.ends_with("blank") {
+            assert!(wrapped.contains("ERR-DOCTOR-NOT-A-DEPLOYMENT-001"));
+            assert!(wrapped.contains("not_observable"));
+        } else {
+            assert!(wrapped.contains("deployment.layout"));
+        }
+        for inline in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
+            cmd.arg("--root")
+                .arg(&root)
+                .args(["--principal", "principal:review"]);
+            if inline {
+                cmd.arg("--inline-schemas");
+            }
+            let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            let mut stdin = child.stdin.take().ok_or("missing stdin")?;
+            writeln!(stdin, "{INIT}\n{READY}")?;
+            for (i, args) in [
+                "{}",
+                r#"{"envelope":true}"#,
+                r#"{"envelope":false}"#,
+                r#"{"envelope":"true"}"#,
+                r#"{"envelope":null}"#,
+                r#"{"envelope":true,"principal":"principal:other"}"#,
+                r#"{"envelope":true,"root":"/other"}"#,
+                r#"{"envelope":true,"repair":true}"#,
+            ]
+            .iter()
+            .enumerate()
+            {
+                writeln!(stdin, "{}", call(i as u64 + 2, "doctor", args))?;
+            }
+            drop(stdin);
+            let output = child.wait_with_output()?;
+            assert!(output.status.success());
+            let replies = String::from_utf8(output.stdout)?;
+            // Immediate validation failures may overtake queued diagnostics.
+            let mut lines = BTreeMap::new();
+            for line in replies.lines() {
+                let reply = fss_core::json_input::parse(line)?;
+                let Some(fss_core::json_input::Value::Number(id)) =
+                    reply.object().and_then(|obj| obj.get("id"))
+                else {
+                    return Err("missing JSON-RPC response id".into());
+                };
+                assert!(lines.insert(id.parse::<usize>()?, line).is_none());
+            }
+            assert!(lines.keys().copied().eq(1..=9));
+            for (id, expected) in (2..=4).zip([&legacy, &wrapped, &legacy]) {
+                let line = lines[&id];
+                assert!(line.contains(&format!("\"text\":{}", quote(expected))));
+                assert!(line.contains(&format!("\"isError\":{}", exit.code != 0)));
+            }
+            for (_, refusal) in lines.range(5..) {
+                assert!(refusal.contains(r#""code":-32602"#));
+            }
+            assert_eq!(snapshot(&root)?, before);
+        }
+    }
+    Ok(())
 }
 
 #[test]

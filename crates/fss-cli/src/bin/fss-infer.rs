@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local operator bridge from retained recordings to exact model execution and replay.
 
 use fss_cli::{ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
@@ -24,7 +25,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
-use std::time::Instant;
 
 #[path = "fss-infer/activity_cli.rs"]
 mod activity_cli;
@@ -264,8 +264,8 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
     {
         return Err(io::Error::other("existing non-symlink deployment required").into());
     }
-    let started = Instant::now();
-    let stopped = || started.elapsed() >= retained_read::DEADLINE;
+    let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+    let stopped = || deadline.stopped();
     let read_only = !matches!(options.action, Action::Run { .. });
     if read_only {
         options.root = fs::canonicalize(&options.root)?;
@@ -358,6 +358,7 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
                 // No export or stdout prefix is visible until source, model, current privacy,
                 // publication and authority have passed the same nonrenewing read allowance.
                 owner.revalidate()?;
+                deadline.admit_delivery()?;
                 (result, operation, Some(owner.usage()))
             }
         };
@@ -407,9 +408,9 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
     })();
     exec_cx.drain_and_finalize();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(exit) = onnx_cli::dispatch(&args, &mut io::stdout().lock()) {
         return exit;

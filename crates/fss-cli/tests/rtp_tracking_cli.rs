@@ -68,7 +68,7 @@ fn setup(label: &str, damaged: bool) -> Result<(PathBuf, PathBuf, ContentDigest,
 }
 
 fn command(root: &Path, source: ContentDigest, package: &Path, report: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
     command
         .args(["track", "--root"])
         .arg(root)

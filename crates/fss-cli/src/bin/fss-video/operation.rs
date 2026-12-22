@@ -27,10 +27,10 @@ use fss_reference::ingest::video_publication::{
 };
 use fss_reference::{ReferenceDeployment, ReplayCx, RetainedSource};
 
-use crate::plan::{
+use crate::legacy_bins::fss_video::plan::{
     Codec, Command, MANIFEST_RESERVE, Plan, REPORT_LIMIT, SCHEMA, STORAGE_OPERATIONS,
 };
-use crate::{Result, fail, write_bounded};
+use crate::legacy_bins::fss_video::{Result, fail, write_bounded};
 
 #[path = "immutable.rs"]
 mod immutable;

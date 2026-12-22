@@ -8,7 +8,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_cli::agent_json::{evidence_anchor, object, string};
 use fss_cli::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
@@ -539,8 +538,8 @@ fn read_only(options: Options) -> Run<String> {
     })?;
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
+    let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let result = (|| -> Run<String> {
         let deployment =
             ImmutableRetainedSource::open_cancellable(&root, options.read_limits, &cx, &cancelled)?;
@@ -551,13 +550,14 @@ fn read_only(options: Options) -> Run<String> {
         let output = report(&options, &root, &retained)?;
         deployment.revalidate_snapshot_metadata()?;
         deployment.revalidate()?;
+        deadline.admit_delivery()?;
         if let Some(path) = &options.report_out {
             super::export(path, output.as_bytes(), &root, &cx)?;
         }
         Ok(output)
     })();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 /// Preserve the existing whole-recording JSON shape and add one explicit, independently

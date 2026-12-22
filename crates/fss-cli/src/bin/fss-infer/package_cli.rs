@@ -6,7 +6,6 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_codec_mjpeg::color::RgbDecodeLimits;
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
@@ -386,8 +385,8 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
         ReplayCx::from_context_authority_read_only(&authority, options.root.clone())?
     };
     let scalar = ScalarExecCx::new();
-    let started = Instant::now();
-    let stopped = || started.elapsed() >= retained_read::DEADLINE;
+    let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+    let stopped = || deadline.stopped();
     let result = (|| -> RunResult<()> {
         let bytes = read_package(&options.package)?;
         let package = RgbDetectorPackage::load_with_backend(
@@ -400,7 +399,7 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
         )?
         .with_execution_threads(options.threads);
         if !options.retain {
-            let usage = immutable::run(&options, &package, &cx, &scalar, &stopped, out)?;
+            let usage = immutable::run(&options, &package, &cx, &scalar, &deadline, &stopped, out)?;
             eprintln!(
                 "payload_read_bytes={}\npayload_read_attempts={}\ndeployment_mutated=false",
                 usage.read_bytes, usage.read_objects,
@@ -512,7 +511,7 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
     })();
     scalar.drain_and_finalize();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 /// Handles only `package-detect`, preserving every existing subcommand.

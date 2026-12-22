@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Explicit local archive operator utility, not a second agent protocol.
 use fss_cli::ExitIdentity;
 use fss_cli::archive_cmd::{ArchiveCommandError, HELP, execute_archive, parse_archive_args};
@@ -26,7 +27,7 @@ mod upload;
 #[path = "fss-archive/work.rs"]
 mod work;
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(97).collect();
     if args.len() > 96 {
         eprintln!(

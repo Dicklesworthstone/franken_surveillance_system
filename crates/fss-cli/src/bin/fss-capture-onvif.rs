@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! One owner-approved Media1 snapshot through the native scoped HTTP transport,
 //! followed by private staging and a verified durable file-import custody record.
 
@@ -457,7 +458,7 @@ fn parse(args: &[String]) -> Result<Options, &'static str> {
     Ok(options)
 }
 
-fn main() -> std::process::ExitCode {
+pub(crate) fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).take(MAX_ARGS + 1).collect();
     if args.is_empty()
         || matches!(

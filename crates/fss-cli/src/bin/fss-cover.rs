@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Read-only reference sensor/evidence selection over one pinned common capture window.
 //! This is an operator query, not the universal fss/1 plan operation or an effect grant.
 use std::collections::{BTreeMap, BTreeSet};
@@ -471,7 +472,7 @@ fn emit(writer: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     let result = if args.first().and_then(|value| value.to_str()) == Some("placement") {
         placement::run(&args)

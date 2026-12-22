@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local operator preparation, exact publication, and recovery of unresolved recorded events.
 
 use std::collections::BTreeMap;
@@ -1230,7 +1231,7 @@ fn print_package_event(
     Ok(())
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|command| command == "qsr") {
         return qsr::main(&args[1..]);
@@ -1268,7 +1269,11 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::from(0),
             Err(e) => {
                 eprintln!("{ERR_CLI_RUNTIME_FAILURE}: {e}");
-                if let Some(refusal) = e.downcast_ref::<fss_reference::ingest::recorded_watch::WatchError>() {
+                if let Some(refusal) = e.downcast_ref::<fss_reference::ingest::FileIngestError>() {
+                    if let Some(id) = refusal.stable_id() {
+                        eprintln!("refusal_id={id}");
+                    }
+                } else if let Some(refusal) = e.downcast_ref::<fss_reference::ingest::recorded_watch::WatchError>() {
                     eprintln!("refusal_id={}", refusal.stable_id());
                 } else if let Some(refusal) = e.downcast_ref::<fss_reference::ingest::recorded_corroboration::CorroborationError>() {
                     eprintln!("refusal_id={}", refusal.stable_id());

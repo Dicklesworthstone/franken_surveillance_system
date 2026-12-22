@@ -52,7 +52,7 @@ impl Fixture {
         let mut recording = background.clone();
         recording.extend_from_slice(if quiet { &background } else { &changed });
         fs::write(&source, recording)?;
-        let imported = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["import", "--root"])
             .arg(&root)
             .args(["--site", SITE, "--input"])
@@ -151,7 +151,7 @@ fn success(output: &Output) {
 }
 
 fn execute(args: &[OsString]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
         .args(args)
         .output()?)
 }
@@ -188,7 +188,7 @@ fn recipe(value: &Value) -> TestResult<Vec<OsString>> {
 }
 
 fn cold_verify(value: &Value) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-evidence"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evidence"))
         .args(recipe(value)?)
         .output()?)
 }
@@ -270,7 +270,7 @@ fn real_import_activity_survives_restart_and_emits_an_exact_cold_verification_re
 
     let mut wrong_policy = recipe(&produced)?;
     replace(&mut wrong_policy, "--threshold-bits", "3f800000")?;
-    let refused = Command::new(env!("CARGO_BIN_EXE_fss-evidence"))
+    let refused = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evidence"))
         .args(wrong_policy)
         .output()?;
     assert!(!refused.status.success());
@@ -378,7 +378,7 @@ fn current_privacy_mask_blocks_original_pixel_activity_and_preserves_evidence() 
         ]
         .map(OsString::from),
     );
-    let preview = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(&args)
         .output()?;
     success(&preview);
@@ -387,7 +387,7 @@ fn current_privacy_mask_blocks_original_pixel_activity_and_preserves_evidence() 
         "--approve".into(),
         text(&preview, "approval_digest")?.into(),
     ]);
-    let declared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let declared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(&args)
         .output()?;
     success(&declared);
@@ -406,14 +406,14 @@ fn deleting_the_import_prevents_activity_reuse_and_cold_source_verification() ->
     let produced = fixture.run()?;
     success(&produced);
     let produced = report(&produced)?;
-    let plan = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let plan = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(&fixture.root)
         .args(["--site", SITE, "--import-id", &fixture.import])
         .output()?;
     success(&plan);
     let plan = report(&plan)?;
-    let deleted = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let deleted = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(&fixture.root)
         .args([

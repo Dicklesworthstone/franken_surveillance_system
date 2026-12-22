@@ -10,10 +10,10 @@ fn native_http_capture_cold_replay_privacy_and_refusals() -> Result<(), Box<dyn 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("python3")
         .arg(root.join("tests/fixtures/http_capture_cli.py"))
-        .arg(env!("CARGO_BIN_EXE_fss-capture"))
-        .arg(env!("CARGO_BIN_EXE_fss-archive"))
-        .arg(env!("CARGO_BIN_EXE_fss-event"))
-        .arg(env!("CARGO_BIN_EXE_fss-file"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg(root.join("../fss-codec-mjpeg/tests/fixtures/gray.jpg"))
         .output()?;
     assert!(

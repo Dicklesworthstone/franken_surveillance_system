@@ -207,7 +207,7 @@ fn lab_failure_classes_distinguished() {
 
 #[test]
 fn public_commands_are_deterministic_integration() -> Result<(), Box<dyn std::error::Error>> {
-    let bin_path = env!("CARGO_BIN_EXE_fss-lab");
+    let bin_path = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab");
     let base_temp = std::env::temp_dir().join(format!(
         "fss-lab-integ-{}-{}",
         std::process::id(),
@@ -225,7 +225,7 @@ fn public_commands_are_deterministic_integration() -> Result<(), Box<dyn std::er
     let mat_2_str = mat_2.to_str().ok_or("invalid mat_2 path")?;
 
     // matrix output is deterministic across two runs
-    let first = Command::new(bin_path)
+    let first = Command::new(&bin_path)
         .args(["matrix", "--root", mat_1_str])
         .output()?;
     assert!(
@@ -233,7 +233,7 @@ fn public_commands_are_deterministic_integration() -> Result<(), Box<dyn std::er
         "matrix 1 failed: {}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let second = Command::new(bin_path)
+    let second = Command::new(&bin_path)
         .args(["matrix", "--root", mat_2_str])
         .output()?;
     assert!(
@@ -249,7 +249,7 @@ fn public_commands_are_deterministic_integration() -> Result<(), Box<dyn std::er
     // self-test returns status: pass
     let st_root = base_temp.join("self-test");
     let st_root_str = st_root.to_str().ok_or("invalid st_root path")?;
-    let st = Command::new(bin_path)
+    let st = Command::new(&bin_path)
         .args(["self-test", "--root", st_root_str])
         .output()?;
     assert!(
@@ -266,7 +266,7 @@ fn public_commands_are_deterministic_integration() -> Result<(), Box<dyn std::er
     // replay returns deterministic: true
     let rep_root = base_temp.join("replay");
     let rep_root_str = rep_root.to_str().ok_or("invalid rep_root path")?;
-    let rep = Command::new(bin_path)
+    let rep = Command::new(&bin_path)
         .args([
             "replay",
             "intrusion",
@@ -350,10 +350,10 @@ fn test_lab_replay_repeat_option_shaped_vs_value() {
 
 #[test]
 fn real_process_lab_execution() -> Result<(), Box<dyn std::error::Error>> {
-    let bin_path = env!("CARGO_BIN_EXE_fss-lab");
+    let bin_path = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab");
 
     // Valid list command
-    let output = Command::new(bin_path).arg("list").output()?;
+    let output = Command::new(&bin_path).arg("list").output()?;
     assert!(output.status.success());
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
@@ -361,7 +361,7 @@ fn real_process_lab_execution() -> Result<(), Box<dyn std::error::Error>> {
     assert!(stdout.contains("\"schema\":\"fss.lab.scenarios.v1\""));
 
     // Trailing argument on list
-    let output = Command::new(bin_path).args(["list", "extra"]).output()?;
+    let output = Command::new(&bin_path).args(["list", "extra"]).output()?;
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());

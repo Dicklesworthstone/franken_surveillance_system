@@ -41,7 +41,7 @@ impl Drop for Directory {
 }
 
 fn lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .args(args)
         .arg("--root")
         .arg(root)
@@ -346,7 +346,7 @@ fn reports_are_byte_identical_across_fresh_roots() -> TestResult {
 
 #[test]
 fn a_missing_root_and_an_unknown_scenario_are_refused() -> TestResult {
-    let missing = Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    let missing = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .args(["run", "quiet"])
         .output()?;
     assert_eq!(missing.status.code(), Some(2));

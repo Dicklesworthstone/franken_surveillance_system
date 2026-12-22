@@ -68,7 +68,7 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
     }
     let input = directory.0.join(format!("{name}.mjpeg"));
     fs::write(&input, stream)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -97,7 +97,7 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
 }
 
 fn watch(root: &Path, import_id: &str, zones: &[&str], extra: &[&str]) -> TestResult<Value> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command.arg("watch").arg("--root").arg(root).args([
         "--site",
         SITE,
@@ -136,7 +136,7 @@ fn retain(root: &Path, import_id: &str, zones: &[&str]) -> TestResult {
 }
 
 fn reliability(root: &Path, extra: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("graph")
         .arg("reliability")
         .arg("--root")
@@ -276,7 +276,7 @@ fn blindness_bounds_follow_shared_and_separate_circuits() -> TestResult {
 }
 
 fn blind_paths(root: &Path, extra: &[&str]) -> TestResult<Value> {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("graph")
         .arg("blind-paths")
         .arg("--root")

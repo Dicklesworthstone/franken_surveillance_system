@@ -2,7 +2,7 @@
 //! Cold native journal floors and unchanged single-capture authority.
 
 use super::*;
-use crate::single::SinglePlan;
+use crate::legacy_bins::fss_capture_rtsp::single::SinglePlan;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU64, Ordering};
 

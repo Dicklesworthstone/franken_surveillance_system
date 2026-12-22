@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Operator-local current-format recovery, with separate explicit original custody authority.
 
 use std::collections::BTreeSet;
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fss_cli::ERR_CLI_MALFORMED_VALUE;
-use fss_cli::agent_json::{evidence_anchor, object, string};
+use fss_cli::agent_json::{evidence_anchor, object, optional_string, string, strings};
 use fss_core::{
     BudgetVector, ContentDigest, ContextAuthority, DigestAlgorithm, OperationId, PrincipalId,
     RootAuthoritySpec,
@@ -35,9 +36,12 @@ fss-backup create --root DEPLOYMENT --bundle NEW_BUNDLE --expect sha256:HEX --al
 fss-backup inspect --bundle BUNDLE --expect sha256:HEX --allow-originals [BACKUP_LIMITS]\n\
 fss-backup restore --bundle BUNDLE --root NEW_DEPLOYMENT --expect sha256:HEX --allow-originals [BACKUP_LIMITS]\n\
 \n\
-  Profiles: reference-core-local-v1 and reference-local-with-agent-v1. Capture\n\
-  exact core journals, objects, holds and deletion state, plus the native agent\n\
-  journal and publications when populated. Unknown or incomplete state refuses.\n\
+  Profiles: reference-core-local-v1, reference-local-with-agent-v1,\n\
+  reference-native-v2 and reference-native-with-agent-v2. Dispatches by\n\
+  authenticated LAYOUT before locking. Captures exact core or native v2\n\
+  journals, packs, roots, holds, deletion, observer, standing effects, and\n\
+  native agent state when populated. Excludes secret vaults and derived caches\n\
+  (rebuilding certified derived stores on restore). Unknown or mixed roots refuse.\n\
   Source must be quiescent with no pending recovery. New destinations only.\n\
   Create/restore support Linux (procfs descriptor-pinned) and macOS (O_NOFOLLOW + identity-pinned).\n\
   Bundles retain unredacted original evidence and private cognition:\n\
@@ -413,6 +417,32 @@ fn report(
             string(&manifest.effects_root().to_text()),
         ),
         (
+            "standing_effects_root",
+            optional_string(
+                manifest
+                    .standing_effects()
+                    .map(|(digest, _)| digest.to_text())
+                    .as_deref(),
+            ),
+        ),
+        (
+            "supported_roots",
+            strings(&manifest.scope().supported_roots),
+        ),
+        ("excluded_roots", strings(&manifest.scope().excluded_roots)),
+        (
+            "rebuilt_derived_roots",
+            strings(&manifest.scope().rebuilt_derived_roots),
+        ),
+        (
+            "external_dependencies",
+            strings(&manifest.scope().external_dependencies),
+        ),
+        (
+            "key_recovery_requirements",
+            strings(&manifest.scope().key_recovery_requirements),
+        ),
+        (
             "agent_state",
             manifest
                 .agent_state()
@@ -605,7 +635,7 @@ fn failure(error: Error) -> (String, u8) {
         exit,
     )
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     let result = parse(&args).and_then(|request| match request {
         None => Ok(None),

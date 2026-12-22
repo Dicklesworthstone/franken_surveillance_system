@@ -97,7 +97,7 @@ impl Fixture {
         Ok(Self { root, import, dir })
     }
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
         command.args(["watch", "--root"]).arg(&self.root).args([
             "--site",
             SITE,
@@ -267,7 +267,7 @@ fn incomplete_unbounded_and_coverage_rules_fail_before_opening_a_root() -> Test 
         ],
     ];
     for args in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(&root)
             .args([

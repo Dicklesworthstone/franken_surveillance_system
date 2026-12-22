@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local operator adapter for approval-gated redacted P5 event exports.
 
 use std::collections::BTreeMap;
@@ -479,7 +480,7 @@ fn event_report(
     }
     Ok(report)
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         print!("{HELP}\n{}\n{}", media::HELP, review::HELP);

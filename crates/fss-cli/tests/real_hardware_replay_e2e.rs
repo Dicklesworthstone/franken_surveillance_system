@@ -545,7 +545,7 @@ fn import_mjpeg_cli(
 ) -> TestResult<String> {
     fs::write(path, bytes)?;
     let out = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["import", "--root"])
             .arg(root)
             .args(["--site", site, "--input"])
@@ -1083,7 +1083,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
     .collect();
 
     let preview_out = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-capture-rtsp"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"))
             .args(&capture_args)
             .stdin(Stdio::null())
             .output()?,
@@ -1095,7 +1095,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
 
     let (capture_out, methods) = thread::scope(|scope| -> TestResult<(Output, Vec<String>)> {
         let srv = scope.spawn(move || serve_wyze_smolrtsp(listener));
-        let out = Command::new(env!("CARGO_BIN_EXE_fss-capture-rtsp"))
+        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"))
             .args(&capture_args)
             .stdin(Stdio::null())
             .output()?;
@@ -1169,7 +1169,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
     .map(OsString::from)
     .collect();
     let imp_preview = parse_json(&ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
             .args(&import_args)
             .output()?,
         "fss-import-rtsp preview",
@@ -1177,7 +1177,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
     import_args.push(OsString::from("--approve"));
     import_args.push(OsString::from(json_text(&imp_preview, "approval_digest")?));
     let imported = parse_json(&ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
             .args(&import_args)
             .output()?,
         "fss-import-rtsp execute",
@@ -1187,7 +1187,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
 
     // 3. Run real `fss-infer activity` on the retained Wyze H.264 import.
     let activity_out = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
             .args(["activity", "--root"])
             .arg(&deployment_root)
             .args([
@@ -1243,7 +1243,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
         &build_wyze_osd_mjpeg_scene(false)?,
     )?;
     let osd_unmasked = parse_json(&ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(&deployment_root)
             .args([
@@ -1265,7 +1265,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
     );
 
     let osd_masked = parse_json(&ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(&deployment_root)
             .args([
@@ -1303,7 +1303,7 @@ fn scenario_1_wyze_smolrtsp_import_osd_watch_and_yolox_cascade() -> TestResult {
         &build_wyze_osd_mjpeg_scene(true)?,
     )?;
     let motion_masked = parse_json(&ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(&deployment_root)
             .args([
@@ -1506,7 +1506,7 @@ fn scenario_2_wyze_tutk_direct_capture_unified_footage_and_doctor_healthy() -> T
     )?;
 
     let capture_stdout = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-capture-tutk"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-tutk"))
             .args(["--root"])
             .arg(&dep_root)
             .args(["--cfg"])
@@ -1616,7 +1616,7 @@ fn scenario_3_unifi_g4_4mp_444_jpeg_default_decode_detect_and_activity() -> Test
     // 2. Default `fss-file decode` (ZERO manual `--work-units` flags!) must succeed cleanly on 4MP.
     let decode_t0 = Instant::now();
     let decode_stdout = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["decode", "--root"])
             .arg(&root)
             .args([
@@ -1654,7 +1654,7 @@ fn scenario_3_unifi_g4_4mp_444_jpeg_default_decode_detect_and_activity() -> Test
     //    must succeed cleanly on 4MP 2688x1512 4:4:4 without hitting ERR-CODEC-MJPEG-BUDGET-001.
     let detect_t0 = Instant::now();
     let detect_stdout = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
             .args(["package-detect", "--root"])
             .arg(&root)
             .args([
@@ -1710,7 +1710,7 @@ fn scenario_3_unifi_g4_4mp_444_jpeg_default_decode_detect_and_activity() -> Test
 
     let act_t0 = Instant::now();
     let act_stdout = ok_stdout(
-        Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
             .args(["activity", "--root"])
             .arg(&root)
             .args([

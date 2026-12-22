@@ -160,7 +160,7 @@ fn publish_hypothesis(root: &Path) -> TestResult<PathBuf> {
 
 fn invoke(root: &Path, mode: &str, args: &[&str]) -> TestResult<Output> {
     for _ in 0..100 {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss-alert"))
+        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-alert"))
             .arg(mode)
             .arg("--root")
             .arg(root)
@@ -455,7 +455,7 @@ fn invalid_commands_fail_before_creating_a_deployment_or_printing_json() -> Test
     let valid_but_missing = invoke(&missing, "cancel", &["--operation-id", OPERATION])?;
     assert!(!valid_but_missing.status.success());
     assert!(!missing.exists());
-    let help = Command::new(env!("CARGO_BIN_EXE_fss-alert"))
+    let help = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-alert"))
         .args(["cancel", "--help"])
         .output()?;
     assert!(success(help)?.contains("never-committed alert"));

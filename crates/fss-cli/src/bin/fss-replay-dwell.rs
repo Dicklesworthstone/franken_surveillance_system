@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Explicit local-owner inspection and source-backed replay of committed long-dwell events.
 
 use fss_cli::agent_json::{array, evidence_anchor, object, string};
@@ -20,7 +21,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 #[path = "fss-infer/retained_read.rs"]
 mod retained_read;
@@ -497,8 +497,8 @@ fn report(
     Ok(format!("{body}\n"))
 }
 fn run(options: Options) -> Run<String> {
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= retained_read::DEADLINE;
+    let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:dwell-replay-cli".into(),
         operation_id: OperationId::parse("operation:dwell-replay-cli")?,
@@ -518,9 +518,12 @@ fn run(options: Options) -> Run<String> {
     authority.validate()?;
     let root = preflight(&options.root, &options.site, &authority)?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
-    let result = read(&options, &root, &cx, &cancelled);
+    let result = read(&options, &root, &cx, &cancelled).and_then(|json| {
+        deadline.admit_delivery()?;
+        Ok(json)
+    });
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 fn read(
@@ -562,7 +565,7 @@ fn read(
     deployment.revalidate()?;
     Ok(output)
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && ["help", "--help", "-h"].iter().any(|s| args[0] == *s) {
         return match io::stdout().lock().write_all(HELP.as_bytes()) {

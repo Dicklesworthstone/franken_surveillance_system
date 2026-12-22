@@ -528,7 +528,7 @@ pub fn render_live_tui(frame: &LiveCockpitFrame, ansi: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live_model::{
+    use crate::legacy_bins::fss_dashboard::live_model::{
         LIVE_FRAME_SCHEMA, LiveAgentActivityLog, LiveObligationsHolds, LiveSituationFrontier,
         LiveStorageRingTelemetry, PrivacyMaskedEventHandle,
     };

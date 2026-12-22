@@ -55,7 +55,7 @@ impl Drop for Directory {
 // A missing executable is an error; process qualification is never silently skipped.
 fn binary() -> Test<PathBuf> {
     std::env::var_os("FSS_ONVIF_METADATA_BIN")
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss-onvif-metadata").map(OsString::from))
+        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-onvif-metadata").into_os_string()))
         .map(PathBuf::from)
         .ok_or_else(|| "missing metadata binary; set FSS_ONVIF_METADATA_BIN".into())
 }

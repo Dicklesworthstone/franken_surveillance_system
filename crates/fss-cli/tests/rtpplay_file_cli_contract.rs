@@ -42,7 +42,7 @@ fn directory(label: &str) -> io::Result<PathBuf> {
 }
 
 fn import(root: &Path, source: &Path, extra: &[&str]) -> io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(root)
@@ -268,7 +268,7 @@ fn import_and_cold_inspection_agree_on_fragment_retirement() -> TestResult {
     fs::remove_file(&source)?;
     let source_root = field(&imported, "import_root")?;
     let inspect = |offset: &str| {
-        Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"))
             .arg("inspect")
             .arg("--root")
             .arg(&root)

@@ -31,7 +31,7 @@ use fss_reference::ingest::ground_visibility::{
     ZoneVisibility, assess_ground_zone, import_scene_mesh, rectangle,
 };
 
-use crate::scenario::ScenarioError;
+use crate::legacy_bins::fss_lab::scenario::ScenarioError;
 
 /// Digest domain of the lab scene's source identity, camera pose digests and coverage basis
 /// (`SCHEMA-DOMAIN-LAB-GEOMETRIC-COVERAGE-001`).

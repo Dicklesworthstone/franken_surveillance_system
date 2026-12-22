@@ -67,17 +67,21 @@ impl Drop for TempDir {
 }
 
 fn bin_path(native: bool) -> TestResult<PathBuf> {
-    let (env_key, built) = if native {
-        (
-            "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss-capture-rtsp"),
-        )
+    let env_key = if native {
+        "FSS_CAPTURE_RTSP_BIN"
     } else {
-        ("FSS_BIN", option_env!("CARGO_BIN_EXE_fss"))
+        "FSS_BIN"
     };
     std::env::var_os(env_key)
         .map(PathBuf::from)
-        .or_else(|| built.map(PathBuf::from))
+        .or_else(|| {
+            let bin = option_env!("CARGO_BIN_EXE_fss")?;
+            Some(if native {
+                fss_cli::multicall::test_shim_path(bin, "fss-capture-rtsp")
+            } else {
+                PathBuf::from(bin)
+            })
+        })
         .ok_or_else(|| format!("required CLI binary unavailable: {env_key}").into())
 }
 

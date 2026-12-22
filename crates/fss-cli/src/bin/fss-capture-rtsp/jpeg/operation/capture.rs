@@ -3,7 +3,7 @@
 //! before media progress. A bounded prebinding RTCP prefix keeps its original order/time.
 
 use super::*;
-use crate::authentication::{CredentialLease, Entropy, SecretError};
+use crate::legacy_bins::fss_capture_rtsp::authentication::{CredentialLease, Entropy, SecretError};
 use fss_reference::rtsp::RtspEvent;
 use fss_reference::rtsp::client::{ClientCommand, ClientProgress, ClientState};
 use fss_reference::rtsp::jpeg_client::{JpegClientPoll, JpegClientRetirement};

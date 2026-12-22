@@ -207,7 +207,7 @@ impl Fixture {
     }
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-replay-dwell"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
         .args(args)
         .output()?)
 }

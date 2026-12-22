@@ -58,7 +58,7 @@ fn import_bytes(base: &Path, bytes: &[u8]) -> Result<(PathBuf, String), Error> {
     std::fs::write(&source, bytes)?;
     let root = base.join("deployment");
     let report = success(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("import")
             .arg("--root")
             .arg(&root)
@@ -91,7 +91,7 @@ fn import_bytes(base: &Path, bytes: &[u8]) -> Result<(PathBuf, String), Error> {
     Ok((root, imported))
 }
 fn command(mode: &str, root: &Path, imported: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
     command.arg(mode).arg("--root").arg(root).args([
         "--site",
         "site:rtp-cli",

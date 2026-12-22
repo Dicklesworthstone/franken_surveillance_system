@@ -50,7 +50,7 @@ fn good(output: Output) -> Test<String> {
 }
 fn run(args: &[OsString]) -> Test<Output> {
     Ok(
-        Command::new(env!("CARGO_BIN_EXE_fss-sentinel-http-history"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-sentinel-http-history"))
             .args(args)
             .output()?,
     )
@@ -158,7 +158,7 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
     .map(Into::into)
     .collect();
     let preview = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-capture-reconnect"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
             .args(&args)
             .output()?,
     )?;
@@ -203,7 +203,7 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
         }
         Ok(())
     });
-    let captured = Command::new(env!("CARGO_BIN_EXE_fss-capture-reconnect"))
+    let captured = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
         .args(&args)
         .output()?;
     // Native capture owns a finite run; on a refusal its stderr is the primary diagnostic.
@@ -409,7 +409,7 @@ fn native_stationary_http_history_is_budgeted_retried_and_replayed_without_loose
     for (command, generation) in commands.iter().zip(generations) {
         let words = command_words(command)?;
         let replay = good(
-            Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
                 .args(&words[1..])
                 .output()?,
         )?;

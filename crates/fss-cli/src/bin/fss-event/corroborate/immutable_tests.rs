@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Two-camera corroboration remains available without acquiring the active capture publisher.
 
-use crate::cascade_support as support;
+use crate::legacy_bins::fss_event::cascade_support as support;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -223,9 +223,9 @@ fn active_writer_previews(whole: bool) -> Test {
         )?;
         // Exercise the actual command dispatch while the original publisher remains open.
         args.insert(0, "corroborate".into());
-        let options = crate::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
         let mut preview = Vec::new();
-        crate::run(options, &mut preview)?;
+        crate::legacy_bins::fss_event::run(options, &mut preview)?;
         assert_eq!(preview, native, "{interpretation}, mode={mode}");
         assert_eq!(tree(&root)?, before, "preview mutated an active deployment");
     }
@@ -250,9 +250,9 @@ fn active_writer_previews(whole: bool) -> Test {
             ContentDigest::sha256(b"explicit approval").to_text().into(),
         ]);
         approval.insert(0, "corroborate".into());
-        let options = crate::parse(&approval)?.ok_or("corroborate unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&approval)?.ok_or("corroborate unexpectedly parsed as help")?;
         let mut output = Vec::new();
-        let refused = crate::run(options, &mut output)
+        let refused = crate::legacy_bins::fss_event::run(options, &mut output)
             .err()
             .ok_or("approval bypassed active publisher")?;
         assert!(matches!(
@@ -690,9 +690,9 @@ fn torn_tail(whole: bool) -> Test {
         .open(journal)?
         .write_all(b"torn native journal tail")?;
     let before = tree(root)?;
-    let options = crate::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
     let mut output = Vec::new();
-    assert!(crate::run(options, &mut output).is_err());
+    assert!(crate::legacy_bins::fss_event::run(options, &mut output).is_err());
     assert!(output.is_empty());
     assert!(!report.exists());
     assert_eq!(

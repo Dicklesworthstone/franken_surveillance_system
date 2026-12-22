@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{CanonicalEncoder, ContentDigest};
-use fss_reference::evaluation::{LabelSet, MAX_EVALUATION_CLIPS, MAX_EVALUATION_ID_BYTES};
+use fss_reference::evaluation::{
+    CandidateSet, EvaluationReport, LabelSet, MAX_EVALUATION_CLIPS, MAX_EVALUATION_ID_BYTES,
+};
 
-use super::{Failure, Result, integer, object, rows, text};
+use super::{Failure, Result, array, integer, object, rows, text};
 #[path = "holdout/comparison.rs"]
 mod comparison;
 
@@ -36,6 +38,45 @@ fn digest(encoder: CanonicalEncoder) -> Result<ContentDigest> {
 }
 
 impl Holdout {
+    pub(super) fn error_ledger(
+        &self,
+        report: &EvaluationReport,
+        candidates: &CandidateSet,
+    ) -> Result<String> {
+        const SCHEMA: &str = "fss.evaluation.holdout_errors.v1";
+        let errors = report.errors_at_threshold(candidates, self.threshold_ppm, &|| false)?;
+        let mut binding = CanonicalEncoder::new();
+        binding.text(SCHEMA);
+        binding.digest(self.manifest_digest);
+        binding.digest(errors.point.digest);
+        let mut fields = vec![
+            ("schema", text(SCHEMA)),
+            ("threshold_ppm", self.threshold_ppm.to_string()),
+            ("manifest_digest", text(&self.manifest_digest.to_string())),
+            ("fixed_point_digest", text(&errors.point.digest.to_string())),
+        ];
+        for (name, ids) in [
+            ("unmatched_event_ids", errors.unmatched_event_ids),
+            (
+                "below_threshold_event_ids",
+                errors.below_threshold_event_ids,
+            ),
+            (
+                "false_alert_candidate_ids",
+                errors.false_alert_candidate_ids,
+            ),
+            ("not_observable_event_ids", errors.not_observable_event_ids),
+        ] {
+            binding.u64(ids.len() as u64);
+            for id in &ids {
+                binding.text(id);
+            }
+            fields.push((name, array(ids.into_iter().map(text))));
+        }
+        fields.push(("digest", text(&digest(binding)?.to_string())));
+        Ok(object(&fields))
+    }
+
     pub(super) fn receipt(&self, report: ContentDigest) -> Result<String> {
         let mut binding = CanonicalEncoder::new();
         binding.text(RECEIPT_SCHEMA);

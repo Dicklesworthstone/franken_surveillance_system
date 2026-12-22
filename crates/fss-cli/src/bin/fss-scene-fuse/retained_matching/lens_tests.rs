@@ -5,7 +5,7 @@
 
 use super::tests::{Fixture, checked, context, field, h, json, put};
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH};
 use fss_cli::json_input::{Value, parse};
 use fss_cli::json_output::{object, string};
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};

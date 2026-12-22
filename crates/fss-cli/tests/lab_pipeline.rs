@@ -181,7 +181,7 @@ fn run_fss(args: &[&str], root: &Path) -> TestResult<Output> {
 }
 
 fn run_file(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg(subcmd)
         .arg("--root")
         .arg(root)
@@ -191,7 +191,7 @@ fn run_file(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
 }
 
 fn run_event(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(subcmd)
         .arg("--root")
         .arg(root)
@@ -201,7 +201,7 @@ fn run_event(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
 }
 
 fn run_lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .args(args)
         .arg("--root")
         .arg(root)

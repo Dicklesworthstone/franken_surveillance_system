@@ -129,7 +129,7 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(motion)?)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("import")
         .arg("--root")
@@ -154,7 +154,7 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -352,7 +352,7 @@ fn import_hevc(directory: &OwnedDirectory, sensor: &str) -> TestResult<String> {
         &input,
         include_bytes!("../../fss-reference/tests/fixtures/hevc_ingest/watch_96x48_moving.h265"),
     )?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())

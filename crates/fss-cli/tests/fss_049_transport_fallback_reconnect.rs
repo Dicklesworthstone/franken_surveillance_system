@@ -570,7 +570,7 @@ fn reconnect_args(dir: &OwnedDir, peer: SocketAddr) -> Vec<OsString> {
 #[test]
 fn fss_049_live_loopback_rtsp_reconnect_and_auth_stop_end_to_end() -> Test {
     let start = Instant::now();
-    let bin = env!("CARGO_BIN_EXE_fss-capture-rtsp");
+    let bin = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp");
 
     // Scenario A: Attempt 1 sees early EOF after 1 picture -> Attempt 2 reconnects with fresh
     // independent generation 8 + directory capture.attempt-0002 and settles with 2 pictures!
@@ -580,7 +580,7 @@ fn fss_049_live_loopback_rtsp_reconnect_and_auth_stop_end_to_end() -> Test {
     let addr = listener.local_addr()?;
 
     let base_args = reconnect_args(&dir_ok, addr);
-    let preview_out = Command::new(bin)
+    let preview_out = Command::new(&bin)
         .args(&base_args)
         .stdin(Stdio::null())
         .output()?;
@@ -600,7 +600,7 @@ fn fss_049_live_loopback_rtsp_reconnect_and_auth_stop_end_to_end() -> Test {
         serve_rtsp_attempt(&listener, 2, false)?; // Attempt 2: full 2 pics + TEARDOWN!
         Ok(())
     });
-    let run_out = Command::new(bin)
+    let run_out = Command::new(&bin)
         .args(&approved_args)
         .stdin(Stdio::null())
         .output()?;
@@ -619,7 +619,7 @@ fn fss_049_live_loopback_rtsp_reconnect_and_auth_stop_end_to_end() -> Test {
     listener_auth.set_nonblocking(true)?;
     let addr_auth = listener_auth.local_addr()?;
     let auth_base = reconnect_args(&dir_auth, addr_auth);
-    let auth_prev = Command::new(bin)
+    let auth_prev = Command::new(&bin)
         .args(&auth_base)
         .stdin(Stdio::null())
         .output()?;

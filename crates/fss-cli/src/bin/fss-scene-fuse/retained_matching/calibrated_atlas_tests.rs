@@ -8,7 +8,7 @@
 use super::super::calibrated::tests::{AdoptedFixture, preview_json};
 use super::super::tests::{checked, context, field, h, json, put};
 use super::*;
-use crate::matching::fixtures::{HEIGHT, LEFT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, LEFT, WIDTH};
 use fss_cli::json_input::{Value, parse, parse_reconstruction_atlas_report as parse_report};
 use fss_cli::json_output::{array, object, string};
 use fss_cli::retained_continuity_query::anchor_digest;

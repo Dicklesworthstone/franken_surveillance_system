@@ -2,7 +2,7 @@
 //! Actual parser, source-binding and native image types; synthetic snapshots confer no custody.
 
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
 use fss_cli::json_input::Value;
 use fss_core::{
     CanonicalEncode, CapsuleId, CaptureInterval, ClockBasis, SensorCapsule, SensorId,

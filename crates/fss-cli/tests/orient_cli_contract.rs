@@ -368,7 +368,7 @@ fn published_deployment(name: &str) -> TestResult<(OwnedDirectory, PathBuf, Stri
     let root = directory.0.join("deployment");
     let input = directory.0.join("recording.bin");
     fs::write(&input, moving_scene()?)?;
-    let imported = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -392,7 +392,7 @@ fn published_deployment(name: &str) -> TestResult<(OwnedDirectory, PathBuf, Stri
         .ok_or("import identity missing")?;
     fs::remove_file(input)?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .arg("watch")
             .arg("--root")
             .arg(&root)
@@ -446,7 +446,7 @@ fn deployment_with_events(
     let root = directory.0.join("deployment");
     let input = directory.0.join("recording.bin");
     fs::write(&input, moving_scene()?)?;
-    let imported = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -476,7 +476,7 @@ fn deployment_with_events(
             .map(|index| format!("z{index:03}:64,0,32,32"))
             .collect();
         let watch = |extra: &[&str]| -> TestResult<Output> {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+            let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
             command.arg("watch").arg("--root").arg(&root).args([
                 "--site",
                 SITE,

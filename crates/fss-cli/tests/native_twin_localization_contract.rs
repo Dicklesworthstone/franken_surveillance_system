@@ -339,7 +339,7 @@ fn native_command(fixture: &Fixture, archives: &Archives, prefix: &str) -> Test<
     let atlas = fixture.directory.join("property.fssatlas");
     fs::write(&twin, &archives.twin_bytes)?;
     fs::write(&atlas, &archives.atlas_bytes)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .args(["localize-native", "--root"])
         .arg(&fixture.root)

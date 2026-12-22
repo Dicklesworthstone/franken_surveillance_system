@@ -13,7 +13,7 @@ use fss_reference::rtsp::recording_archive::checkpoint::write_ahead::{
 use fss_reference::rtsp::recording_archive::hevc::HevcArchiveNamespace;
 use std::cell::Cell;
 
-use crate::hevc_recording_support as source;
+use crate::legacy_bins::fss_capture_rtsp::hevc_recording_support as source;
 
 struct SavedWork {
     minimum: ArchivePinAnchor,

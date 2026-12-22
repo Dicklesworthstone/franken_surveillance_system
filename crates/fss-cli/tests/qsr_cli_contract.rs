@@ -12,7 +12,7 @@ use fss_core::ContentDigest;
 use support::{Directory, Fixture, PRINCIPAL, SITE, Test};
 
 fn command(root: &Path, report: ContentDigest) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command
         .arg("qsr")
         .arg("--root")
@@ -92,7 +92,7 @@ fn missing_or_foreign_roots_are_not_created_and_help_has_no_storage_effect() -> 
     refused(&command(&root, report).output()?);
     assert_eq!(fs::read(root.join("foreign-data"))?, b"unrelated data");
     assert_eq!(fs::read_dir(&root)?.count(), 1);
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["qsr", "--help"])
         .output()?;
     assert!(output.status.success());

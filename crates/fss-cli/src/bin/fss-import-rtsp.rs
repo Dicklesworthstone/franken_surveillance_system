@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Owner-approved, source-preserving import of an exact native RTSP recording window or complete catalog.
 
 use std::io::{self, Write};
@@ -93,7 +94,7 @@ fn emit_bounded(text: &str, maximum: usize) -> io::Result<()> {
     out.flush()
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(

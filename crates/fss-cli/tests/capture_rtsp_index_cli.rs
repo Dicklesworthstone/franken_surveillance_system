@@ -59,9 +59,9 @@ impl Drop for Process {
 }
 fn run(directory: &Directory, name: &str, args: &[OsString]) -> Test<Output> {
     let binary = match name {
-        "capture" => env!("CARGO_BIN_EXE_fss-capture-rtsp"),
-        "import" => env!("CARGO_BIN_EXE_fss-import-rtsp"),
-        "file" => env!("CARGO_BIN_EXE_fss-file"),
+        "capture" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"),
+        "import" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"),
+        "file" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"),
         _ => return Err("unknown fixture binary".into()),
     };
     let out = directory.0.join("stdout");

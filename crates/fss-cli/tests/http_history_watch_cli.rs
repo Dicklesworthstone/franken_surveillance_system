@@ -49,7 +49,7 @@ fn good(output: Output) -> Test<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-watch-http-history"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-watch-http-history"))
         .args(args)
         .output()?)
 }
@@ -157,7 +157,7 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
     .map(Into::into)
     .collect();
     let preview = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-capture-reconnect"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
             .args(&args)
             .output()?,
     )?;
@@ -202,7 +202,7 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
         }
         Ok(())
     });
-    let captured = Command::new(env!("CARGO_BIN_EXE_fss-capture-reconnect"))
+    let captured = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
         .args(&args)
         .output()?;
     // Native capture owns a finite run; on a refusal its stderr is the primary diagnostic.
@@ -340,14 +340,14 @@ fn native_two_generation_history_reconciles_then_exact_commands_publish_from_des
             .0;
         let words = command_words(text)?;
         let published = good(
-            Command::new(env!("CARGO_BIN_EXE_fss-event"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
                 .args(&words[1..])
                 .output()?,
         )?;
         assert!(published.contains("\"status\":\"published\""));
         let after = snapshot()?;
         let repeated = good(
-            Command::new(env!("CARGO_BIN_EXE_fss-event"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
                 .args(&words[1..])
                 .output()?,
         )?;

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Exercise the actual argument parser, retained import and cold selection command together.
 
-use crate::{Action, parse, run};
+use crate::legacy_bins::fss_file::{Action, parse, run};
 use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits};
 use fss_reference::{ReferenceDeployment, ReplayCx};
@@ -483,7 +483,7 @@ fn matroska_arguments_require_presentation_nanoseconds_and_bounded_selection() -
     let valid = selection(&identity);
     assert!(matches!(
         parse(&arguments(root, "select-matroska", &valid)),
-        Ok(Some(crate::Options {
+        Ok(Some(crate::legacy_bins::fss_file::Options {
             action: Action::Matroska(_),
             ..
         }))

@@ -4,7 +4,7 @@
 use std::process::{Command, Output};
 
 fn invoke(args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(args)
         .output()
 }

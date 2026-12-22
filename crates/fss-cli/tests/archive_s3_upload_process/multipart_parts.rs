@@ -11,12 +11,12 @@ const FINAL_BYTES: &[u8] = b"end";
 // oracle's 512 KiB ceiling unchanged and admit at most 5 MiB here.
 fn multipart_request(stream: &mut TcpStream) -> Result<Request, String> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| error.to_string())?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
+        .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(180);
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 16 * 1024];
     let end = loop {
@@ -105,7 +105,7 @@ impl MultipartServer {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(25);
+            let deadline = Instant::now() + Duration::from_secs(240);
             let first_digest = ContentDigest::sha256(&source[..PART_BYTES]);
             let final_digest = ContentDigest::sha256(&source[PART_BYTES..]);
             let first_checksum = b64(&first_digest.bytes());

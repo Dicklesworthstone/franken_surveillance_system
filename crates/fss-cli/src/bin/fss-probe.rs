@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! fss-probe: bounded container-family, Annex-B, MP4 or Matroska initialization inspection.
 //!
 //! Reads at most --bytes from stdin. The default is 189 bytes for signatures,
@@ -23,7 +24,7 @@ const EXIT_LIMIT: i32 = 14;
 const EXIT_CANCELLED: i32 = 15;
 const EXIT_USAGE: i32 = 2;
 
-fn main() {
+pub(crate) fn main() -> std::process::ExitCode {
     let mut out = std::io::stdout();
     let code = run(std::env::args().skip(1), &mut std::io::stdin(), &mut out);
     let code = if out.flush().is_ok() {
@@ -31,7 +32,7 @@ fn main() {
     } else {
         EXIT_USAGE
     };
-    std::process::exit(code);
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(2))
 }
 
 /// Runs one probe. A failed output write never reports successful inspection.

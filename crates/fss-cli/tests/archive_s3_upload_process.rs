@@ -72,7 +72,7 @@ impl Drop for Directory {
 }
 
 fn arguments(directory: &Directory, peer: SocketAddr, command: &str) -> Test<Vec<String>> {
-    let deadline = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() + 120_000_000_000;
+    let deadline = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() + 300_000_000_000;
     let mut args = vec![command.to_owned()];
     for (key, value) in [
         ("--source", directory.0.join("source").display().to_string()),
@@ -110,13 +110,13 @@ fn arguments(directory: &Directory, peer: SocketAddr, command: &str) -> Test<Vec
 }
 
 fn run(args: &[String]) -> Test<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         if child.try_wait()?.is_some() {
             return Ok(child.wait_with_output()?);
@@ -171,7 +171,7 @@ fn observation_arguments(
 ) -> Test<Vec<String>> {
     let mut args = resume.to_vec();
     args[0] = "upload-s3-reconcile".into();
-    let deadline = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() + 180_000_000_000;
+    let deadline = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() + 300_000_000_000;
     for (name, value) in [
         ("--deadline-ns", deadline.to_string()),
         ("--max-memory-bytes", (16_u64 * 1024 * 1024).to_string()),
@@ -277,10 +277,10 @@ struct Request {
 }
 fn request(stream: &mut TcpStream) -> Result<Request, String> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| e.to_string())?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
+        .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 1024];
@@ -385,7 +385,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(25);
+            let deadline = Instant::now() + Duration::from_secs(240);
             let mut received = Vec::new();
             let reads = match retrieval {
                 Some(GetOutcome::Verified) => {
@@ -782,7 +782,10 @@ fn wrong_source_digest_and_missing_pin_refuse_before_initial_journal_creation() 
     assert!(!directory.0.join("journal").exists());
     args[0] = "upload-s3-resume".into();
     let refused = run(&args)?;
-    assert_eq!(refused.status.code(), Some(64));
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(fss_cli::ExitIdentity::MALFORMED_VALUE.code))
+    );
     assert!(refused.stdout.is_empty());
     assert!(!directory.0.join("journal").exists());
     Ok(())

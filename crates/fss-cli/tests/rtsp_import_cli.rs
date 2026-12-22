@@ -47,7 +47,7 @@ impl Drop for Directory {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
         .args(args)
         .output()?)
 }
@@ -207,7 +207,7 @@ fn cold_hevc_import_reconciles_and_decodes_without_the_source_archive() -> Test 
     .map(OsString::from)
     .collect();
     let verified = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("verify")
             .args(&common)
             .output()?,
@@ -217,7 +217,7 @@ fn cold_hevc_import_reconciles_and_decodes_without_the_source_archive() -> Test 
     assert!(verified.contains("capture_time_class=unknown"));
     assert!(verified.contains("absence_certifiable=false"));
     let decoded = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("decode")
             .args(&common)
             .args([

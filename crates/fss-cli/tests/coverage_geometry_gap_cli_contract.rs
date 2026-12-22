@@ -499,7 +499,7 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.media"));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -528,7 +528,7 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)

@@ -534,10 +534,10 @@ fn execute_codec_validated<C: ArchiveCodec>(
 pub(super) fn execute_index(plan: &impl RecoveryPlan, timeout: u64) -> Result<()> {
     match plan.attempts().first().ok_or(STATE)?.codec() {
         "avc" => {
-            execute_codec::<AvcArchiveCodec>(plan, timeout, crate::write_bounded, &NeverCancel)
+            execute_codec::<AvcArchiveCodec>(plan, timeout, crate::legacy_bins::fss_capture_rtsp::write_bounded, &NeverCancel)
         }
         "hevc" => {
-            execute_codec::<HevcArchiveCodec>(plan, timeout, crate::write_bounded, &NeverCancel)
+            execute_codec::<HevcArchiveCodec>(plan, timeout, crate::legacy_bins::fss_capture_rtsp::write_bounded, &NeverCancel)
         }
         _ => Err(STATE),
     }
@@ -552,14 +552,14 @@ pub(super) fn execute_index_validated(
         "avc" => execute_codec_validated::<AvcArchiveCodec>(
             plan,
             timeout,
-            crate::write_bounded,
+            crate::legacy_bins::fss_capture_rtsp::write_bounded,
             &NeverCancel,
             validate_approval,
         ),
         "hevc" => execute_codec_validated::<HevcArchiveCodec>(
             plan,
             timeout,
-            crate::write_bounded,
+            crate::legacy_bins::fss_capture_rtsp::write_bounded,
             &NeverCancel,
             validate_approval,
         ),

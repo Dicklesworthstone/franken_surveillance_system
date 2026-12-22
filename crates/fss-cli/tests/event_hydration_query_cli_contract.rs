@@ -161,6 +161,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Test<Self> {
+        Self::with_recording(tag, 0)
+    }
+
+    fn with_recording(tag: &str, frames: usize) -> Test<Self> {
         let mut directory = None;
         for attempt in 0..100 {
             let candidate = std::env::temp_dir().join(format!(
@@ -205,7 +209,7 @@ impl Fixture {
             deployment.stage_payload(SUPPORTING_ASSERTION)?;
             deployment.stage_payload(CONTRADICTING_ASSERTION)?;
         }
-        let event = EventHypothesis {
+        let mut event = EventHypothesis {
             schema: EventHypothesis::SCHEMA.to_owned(),
             event_id: EventId::parse(EVENT)?,
             revision: 1,
@@ -247,6 +251,29 @@ impl Fixture {
                 ),
             },
         };
+        if frames > 0 {
+            let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
+            for frame in 0..frames {
+                // Same payload twice, once with a different capsule. A change in either
+                // identity or failure domain must start a new group on its own.
+                let source = if frame == 1 { 0 } else { frame };
+                event.evidence.push(EventEvidence {
+                    digest: deployment.stage_payload(format!("frame-{source}").as_bytes())?,
+                    class: EvidenceClass::Assertion,
+                    failure_domain: if frame < 32 {
+                        "sensor:porch"
+                    } else {
+                        "sensor:gate"
+                    }
+                    .to_owned(),
+                    supports: false,
+                    relation: EvidenceEdgeRelation::DerivedFrom,
+                    capsule_digest: (frame != 2)
+                        .then(|| ContentDigest::sha256(format!("capsule-{frame}").as_bytes())),
+                    identity_digest: (frame < 15).then(|| ContentDigest::sha256(b"porch")),
+                });
+            }
+        }
         fixture.publish(event)?;
         fixture.prepare("initial", 100)?;
         Ok(fixture)
@@ -317,8 +344,8 @@ impl Fixture {
         Ok((snapshot_anchor_token(&snapshot), revision.to_text()))
     }
 
-    fn open(&self, tag: &str, budget: u64) -> Test<String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+    fn open_output(&self, tag: &str, budget: u64) -> Test<std::process::Output> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_fss"))
             .args(["session", "open", "--json", "--root"])
             .arg(&self.root)
             .args([
@@ -331,7 +358,11 @@ impl Fixture {
                 "--budget-tokens",
                 &budget.to_string(),
             ])
-            .output()?;
+            .output()?)
+    }
+
+    fn open(&self, tag: &str, budget: u64) -> Test<String> {
+        let output = self.open_output(tag, budget)?;
         assert!(
             output.status.success(),
             "stdout={} stderr={}",
@@ -340,7 +371,13 @@ impl Fixture {
         );
         assert!(output.stderr.is_empty());
         let reply = parse(&String::from_utf8(output.stdout)?)?;
-        Ok(text(&reply, "sessionId")?.to_owned())
+        let session = text(&reply, "sessionId")?;
+        let expected = budget
+            .checked_sub(self.spent(session)?)
+            .ok_or("overspend")?;
+        assert_eq!(available_tokens(&reply)?, expected);
+        assert_account(&reply, budget, budget - expected)?;
+        Ok(session.to_owned())
     }
 
     fn inspect(&self) -> Test<SessionRecoveryState> {
@@ -426,8 +463,12 @@ impl Fixture {
     }
 
     fn cli(&self, session: &str, level: &str, extras: &[(&str, String)]) -> Test<(String, i32)> {
+        Self::run_cli(&self.args(session, level, extras)?)
+    }
+
+    fn run_cli(args: &[OsString]) -> Test<(String, i32)> {
         let output = Command::new(env!("CARGO_BIN_EXE_fss"))
-            .args(self.args(session, level, extras)?)
+            .args(args)
             .output()?;
         assert!(
             output.stderr.is_empty(),
@@ -447,6 +488,10 @@ impl Fixture {
         principal: &str,
         extras: &[(&str, Value)],
     ) -> Test<Value> {
+        self.run_mcp(principal, &self.mcp_request(session, level, extras)?)
+    }
+
+    fn mcp_request(&self, session: &str, level: &str, extras: &[(&str, Value)]) -> Test<String> {
         let (anchor, revision) = self.selection()?;
         let mut values: BTreeMap<String, Value> = [
             ("target", Value::Text("evidence-hydration".to_owned())),
@@ -468,10 +513,13 @@ impl Fixture {
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), value.clone())),
         );
-        let request = format!(
+        Ok(format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"query","arguments":{}}}}}"#,
             json(&Value::Object(values))
-        );
+        ))
+    }
+
+    fn run_mcp(&self, principal: &str, request: &str) -> Test<Value> {
         let mut child = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
             .arg("--root")
             .arg(&self.root)
@@ -611,6 +659,10 @@ fn accepted(
         text(&envelope, "recoveryClass")?,
         if field(receipt, "continuation")? == &Value::Null {
             "never_unchanged"
+        } else if integer(field(payload, "admission")?, "remainingTokens")?
+            < EVENT_HYDRATION_H1_TOKENS
+        {
+            "operator_action_required"
         } else {
             "resume_from_continuation"
         }
@@ -748,6 +800,7 @@ fn accepted(
         }
     );
     assert_eq!(fixture.spent(session)?, previous_spent + charged);
+    assert_account(&envelope, SESSION_BUDGET, previous_spent + charged)?;
     assert_eq!(
         integer(field(payload, "admission")?, "remainingTokens")?,
         SESSION_BUDGET - previous_spent - charged
@@ -797,6 +850,282 @@ fn refused(fixture: &Fixture, body: &str) -> Test {
     Ok(())
 }
 
+fn refused_before_binding(reply: &Value) -> Test {
+    let boundary = field(reply, "executionBoundary")?;
+    assert!(array(boundary, "possiblyOccurred")?.is_empty());
+    assert!(json(field(boundary, "preservedTruth")?).contains("clock"));
+    assert!(!json(boundary).contains("may follow an agent-journal append"));
+    assert!(array(boundary, "invalidated")?.is_empty());
+    assert!(array(boundary, "notStarted")?.iter().any(|item| {
+        item.text().is_some_and(|note| {
+            note.contains("binding") && note.contains("charge") && note.contains("cursor")
+        })
+    }));
+    assert_eq!(
+        integer(field(field(reply, "budgets")?, "consumed")?, "tokens")?,
+        0
+    );
+    assert!(!json(field(reply, "degradation")?).contains("uncertain journal append"));
+    Ok(())
+}
+
+#[test]
+fn recording_metadata_fits_without_losing_counterevidence_or_charging_twice() -> Test {
+    use fss_reference::deployment_session::{SESSION_ROOT_PIN_FILE, SESSIONS_RELPATH};
+
+    let fixture = Fixture::with_recording("recording", 63)?;
+    let session = fixture.open("recording", SESSION_BUDGET)?;
+    let before = authority_tree(&fixture.root)?;
+    let (body, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0, "{body}");
+    let expected = fixture.expected(&session)?;
+    let encoded = expected.synopsis.to_canonical_bytes()?;
+    assert!(encoded.len() <= 64 * 1024);
+    let decoded = fss_core::H1SemanticSynopsis::from_canonical_bytes(&encoded)?;
+    let groups: Vec<_> = decoded
+        .facts()
+        .iter()
+        .filter(|fact| fact.statement.contains("(evidence-run,"))
+        .map(|fact| fact.statement.as_str())
+        .collect();
+    assert_eq!(groups.len(), 3);
+    let identity = ContentDigest::sha256(b"porch");
+    for (header, count, id, domain) in [
+        (groups[0], 15, identity.to_text(), "sensor:porch"),
+        (groups[1], 17, "none".to_owned(), "sensor:porch"),
+        (groups[2], 31, "none".to_owned(), "sensor:gate"),
+    ] {
+        assert!(header.ends_with(&format!(
+            "{count} ordered evidence/capsule pairs, class assertion, relation derived_from, supports=false, identity {id}, failure domain {domain}"
+        )));
+    }
+    let mut retained = expected.explanation.event.event.evidence.iter().skip(2);
+    for (group, count) in [(3, 15), (4, 17), (5, 31)] {
+        let prefix = format!("Retained event metadata (evidence-pairs, part 1/1): Group {group}: ");
+        let pairs: Vec<_> = decoded
+            .facts()
+            .iter()
+            .filter_map(|fact| fact.statement.strip_prefix(&prefix))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let original: Vec<_> = retained
+            .by_ref()
+            .take(count)
+            .map(|edge| {
+                format!(
+                    "{}/{}",
+                    edge.digest,
+                    edge.capsule_digest
+                        .map_or_else(|| "none".to_owned(), |digest| digest.to_text())
+                )
+            })
+            .collect();
+        assert_eq!(pairs, original);
+    }
+    assert_eq!(retained.next(), None);
+    let pin = fixture
+        .root
+        .join(SESSIONS_RELPATH)
+        .join(SESSION_ROOT_PIN_FILE);
+    let before_h1 = fs::read(&pin)?;
+    let (descriptor, cursor) = next(&accepted(&fixture, &session, &body, &expected, "H0", 0)?)?;
+    let options = [
+        ("descriptor_digest", Value::Text(descriptor)),
+        ("continuation", Value::Text(cursor)),
+    ];
+    let wire = fixture.mcp(&session, "H1", PRINCIPAL, &options)?;
+    let body = mcp_body(&wire, false)?;
+    accepted(
+        &fixture,
+        &session,
+        &body,
+        &expected,
+        "H1",
+        EVENT_HYDRATION_H0_TOKENS,
+    )?;
+    // A committed disclosure can outlive the writer before the root pin is replaced.
+    // Reopen with the older verified prefix and enough funds for another H1.
+    assert_ne!(fs::read(&pin)?, before_h1);
+    fs::write(&pin, before_h1)?;
+    let replay = fixture.mcp(&session, "H1", PRINCIPAL, &options)?;
+    refused(&fixture, &mcp_body(&replay, true)?)?;
+    assert_eq!(fixture.spent(&session)?, 21_000);
+    assert_eq!(
+        fs::read_to_string(&pin)?.trim_end(),
+        fixture.inspect()?.inspection.root.to_text()
+    );
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn oversized_recording_refuses_both_transports_before_any_debit() -> Test {
+    let fixture = Fixture::with_recording("oversize", 240)?;
+    let session = fixture.open("oversize", SESSION_BUDGET)?;
+    let before = authority_tree(&fixture.root)?;
+    let (cli, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 5);
+    let wire = fixture.mcp(&session, "H0", PRINCIPAL, &[])?;
+    let mcp = mcp_body(&wire, true)?;
+    for body in [&cli, &mcp] {
+        refused(&fixture, body)?;
+        assert_eq!(
+            text(&parse(body)?, "errorId")?,
+            "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+        );
+        assert!(body.contains("complete H0/H1 metadata catalog exceeds its fixed limit"));
+        refused_before_binding(&parse(body)?)?;
+    }
+    assert_eq!(fixture.spent(&session)?, 0);
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+fn assert_account(reply: &Value, grant: u64, settled: u64) -> Test {
+    let budget = field(reply, "budgets")?;
+    assert_eq!(integer(field(budget, "requested")?, "tokens")?, grant);
+    assert_eq!(integer(field(budget, "consumed")?, "tokens")?, settled);
+    assert_eq!(
+        integer(field(budget, "remaining")?, "tokens")?,
+        grant - settled
+    );
+    Ok(())
+}
+
+fn available_tokens(reply: &Value) -> Test<u64> {
+    let resources = field(field(reply, "payload")?, "resourceState")?;
+    assert_eq!(integer(field(resources, "reserved")?, "tokens")?, 0);
+    integer(field(resources, "available")?, "tokens")
+}
+
+#[test]
+fn exhausted_grant_cannot_be_refreshed_or_disclosed_to_another_principal() -> Test {
+    let fixture = Fixture::new("exhausted")?;
+    let grant = EVENT_HYDRATION_H0_TOKENS;
+    let session = fixture.open("exhausted", grant)?;
+    let before = authority_tree(&fixture.root)?;
+    let (body, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0, "{body}");
+    let orient = |principal: &str| {
+        Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["session", "orient", "--json", "--root"])
+            .arg(&fixture.root)
+            .args(["--principal", principal, "--session", &session])
+            .output()
+    };
+    let exhausted = "ERR-BUDGET-EXHAUSTED-001";
+    for (output, expected) in [
+        (orient(PRINCIPAL)?, exhausted),
+        (fixture.open_output("exhausted", grant)?, exhausted),
+        (orient(STRANGER)?, "ERR-AGENT-SESSION-NOT-FOUND-001"),
+    ] {
+        assert_eq!(output.status.code(), Some(5));
+        assert!(output.stderr.is_empty());
+        let reply = parse(std::str::from_utf8(&output.stdout)?)?;
+        assert_eq!(text(&reply, "errorId")?, expected);
+        assert_eq!(field(&reply, "payload")?, &Value::Null);
+        assert_eq!(text(&reply, "safeRetry")?, "no");
+        assert_eq!(text(&reply, "recoveryClass")?, "operator_action_required");
+        assert_eq!(field(&reply, "resnapshotRequired")?, &Value::Bool(false));
+        let used = field(field(&reply, "budgets")?, "consumed")?;
+        assert_eq!(integer(used, "tokens")?, 0);
+    }
+    assert_eq!(fixture.spent(&session)?, grant);
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn positive_grant_shortfall_requires_a_smaller_view_not_a_rebase() -> Test {
+    let fixture = Fixture::new("one-short-view")?;
+    let paid = EVENT_HYDRATION_H0_TOKENS;
+    let session = fixture.open("one-short-view", paid + 1_599)?;
+    let before = authority_tree(&fixture.root)?;
+    assert_eq!(fixture.cli(&session, "H0", &[])?.1, 0);
+    let orient = |budget: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fss"));
+        command
+            .args(["session", "orient", "--json", "--root"])
+            .arg(&fixture.root)
+            .args(["--principal", PRINCIPAL, "--session", &session]);
+        if let Some(value) = budget {
+            command.args(["--budget-tokens", value]);
+        }
+        command.output()
+    };
+    let output = orient(Some("1600"))?;
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stderr.is_empty());
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_orient","arguments":{{"session":{},"budget_tokens":1600}}}}}}"#,
+        quote(&session)
+    );
+    let wire = fixture.run_mcp(PRINCIPAL, &request)?;
+    for raw in [String::from_utf8(output.stdout)?, mcp_body(&wire, true)?] {
+        let reply = parse(raw.trim())?;
+        assert_eq!(text(&reply, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
+        assert_eq!(text(&reply, "safeRetry")?, "no");
+        assert_eq!(field(&reply, "resnapshotRequired")?, &Value::Bool(false));
+        assert_eq!(field(&reply, "payload")?, &Value::Null);
+        let budgets = field(&reply, "budgets")?;
+        assert_eq!(integer(field(budgets, "requested")?, "tokens")?, 1_600);
+        assert_eq!(integer(field(budgets, "consumed")?, "tokens")?, 0);
+        assert_eq!(text(&reply, "recoveryClass")?, "never_unchanged");
+        assert!(raw.contains("omit") && !raw.contains("grant is exhausted"));
+    }
+    let denied = fixture.run_mcp(STRANGER, &request)?;
+    let denied = parse(&mcp_body(&denied, true)?)?;
+    assert_eq!(text(&denied, "errorId")?, "ERR-AGENT-SESSION-NOT-FOUND-001");
+    for budget in [None, Some("1599")] {
+        let output = orient(budget)?;
+        assert!(output.status.success());
+        let reply = parse(std::str::from_utf8(&output.stdout)?)?;
+        assert_eq!(available_tokens(&reply)?, 1_599);
+    }
+    assert_eq!(fixture.spent(&session)?, paid);
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn session_views_quote_the_admitted_balance_without_spending_or_replenishing_it() -> Test {
+    let fixture = Fixture::new("balance")?;
+    let session = fixture.open("balance", SESSION_BUDGET)?;
+    let before = authority_tree(&fixture.root)?;
+    let (body, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0, "{body}");
+    let balance = SESSION_BUDGET - EVENT_HYDRATION_H0_TOKENS;
+    assert_eq!(fixture.open("balance", SESSION_BUDGET)?, session);
+    for ceiling in [1_600, 1_500] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["session", "orient", "--json", "--root"])
+            .arg(&fixture.root)
+            .args([
+                "--principal",
+                PRINCIPAL,
+                "--session",
+                &session,
+                "--view",
+                "brief",
+                "--budget-tokens",
+                &ceiling.to_string(),
+            ])
+            .output()?;
+        let body = String::from_utf8(output.stdout)?;
+        assert!(output.status.success(), "{body}");
+        let reply = parse(&body)?;
+        assert_eq!(available_tokens(&reply)?, balance);
+        assert_account(&reply, SESSION_BUDGET, EVENT_HYDRATION_H0_TOKENS)?;
+        let view = field(field(&reply, "payload")?, "compressionReceipt")?;
+        assert_eq!(integer(view, "targetTokens")?, ceiling);
+        let used = integer(view, "actualTokens")?;
+        assert!(used > 0 && used <= ceiling);
+        assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    }
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
 #[test]
 fn library_cli_and_cold_mcp_deliver_exact_h0_h1_and_preserve_durable_accounting() -> Test {
     let fixture = Fixture::new("roundtrip")?;
@@ -834,6 +1163,16 @@ fn library_cli_and_cold_mcp_deliver_exact_h0_h1_and_preserve_durable_accounting(
     assert_eq!(authority_tree(&fixture.root)?, before);
 
     let expected = fixture.expected(&second)?;
+    // Freeze a handoff before the disclosures. A cold resume must re-admit the
+    // session at the paid balance even when both projections use this same anchor.
+    let handoff = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"handoff","arguments":{{"session":{}}}}}}}"#,
+        quote(&second)
+    );
+    let wire = fixture.run_mcp(PRINCIPAL, &handoff)?;
+    let handed = parse(&mcp_body(&wire, false)?)?;
+    assert_account(&handed, SESSION_BUDGET, 0)?;
+    let handoff_id = text(field(&handed, "payload")?, "handoffId")?;
     let wire = fixture.mcp(&second, "H0", PRINCIPAL, &[])?;
     let body = mcp_body(&wire, false)?;
     let h0 = accepted(&fixture, &second, &body, &expected, "H0", 0)?;
@@ -860,6 +1199,15 @@ fn library_cli_and_cold_mcp_deliver_exact_h0_h1_and_preserve_durable_accounting(
         spent,
         "consumed cursor cannot debit again"
     );
+    let resume = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_resume","arguments":{{"handoff":{}}}}}}}"#,
+        quote(handoff_id)
+    );
+    let wire = fixture.run_mcp(PRINCIPAL, &resume)?;
+    let resumed = parse(&mcp_body(&wire, false)?)?;
+    assert_account(&resumed, SESSION_BUDGET, spent)?;
+    assert_eq!(available_tokens(&resumed)?, SESSION_BUDGET - spent);
+    assert_eq!(fixture.spent(&second)?, spent);
     assert_eq!(authority_tree(&fixture.root)?, before);
     Ok(())
 }
@@ -1005,6 +1353,266 @@ fn both_event_revision_and_effect_history_changes_require_a_fresh_exact_anchor()
 }
 
 #[test]
+fn lost_stdout_after_paid_read_reports_uncertainty_and_preserves_the_debit() -> Test {
+    let fixture = Fixture::new("closed-output")?;
+    let session = fixture.open("closed output", EVENT_HYDRATION_H0_TOKENS)?;
+    let before = authority_tree(&fixture.root)?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(fixture.args(&session, "H0", &[])?)
+        .stdout(Stdio::from(writer))
+        .output()?;
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(ExitIdentity::RUNTIME_FAILURE.code))
+    );
+    let diagnostic = std::str::from_utf8(&output.stderr)?;
+    assert!(diagnostic.len() < 1024);
+    for private in [
+        session.as_str(),
+        PRINCIPAL,
+        EVENT,
+        "payloadBase64",
+        "panicked",
+        fixture.root.to_str().ok_or("fixture path")?,
+    ] {
+        assert!(!diagnostic.contains(private));
+    }
+    let reason = parse(diagnostic.trim())?;
+    conforms(&fixture, "cli_diagnostic.v1.json", &reason)?;
+    assert_eq!(text(&reason, "error_id")?, fss_cli::ERR_CLI_RUNTIME_FAILURE);
+    assert_eq!(
+        text(&reason, "exit_id")?,
+        ExitIdentity::RUNTIME_FAILURE.identifier
+    );
+    assert_eq!(text(&reason, "recovery_class")?, "reconciliation_required");
+    assert_eq!(field(&reason, "retryable")?.boolean(), Some(false));
+    assert!(text(&reason, "recovery_hint")?.contains("journal"));
+    assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    let wire = fixture.mcp(&session, "H0", PRINCIPAL, &[])?;
+    let refusal = parse(&mcp_body(&wire, true)?)?;
+    assert_eq!(text(&refusal, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
+    assert_eq!(field(&refusal, "payload")?, &Value::Null);
+    assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn invalid_paid_history_is_distinct_from_denial_and_never_repaired_on_query() -> Test {
+    use fss_reference::deployment_session::{
+        SESSION_JOURNAL_FILE, SESSION_ROOT_PIN_FILE, SESSIONS_RELPATH,
+    };
+
+    let fixture = Fixture::new("invalid-history")?;
+    let session = fixture.open("paid history", SESSION_BUDGET)?;
+    let directory = fixture.root.join(SESSIONS_RELPATH);
+    let journal = directory.join(SESSION_JOURNAL_FILE);
+    let pin = directory.join(SESSION_ROOT_PIN_FILE);
+    let earlier = fs::read(&journal)?;
+    let (_, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0);
+    let paid = fs::read(&journal)?;
+    let current = fs::read(&pin)?;
+    assert!(paid.starts_with(&earlier) && paid.len() > earlier.len());
+    // Resolve the generation while the history is valid. A fresh process must
+    // encounter each fault itself, without a successful fixture read first.
+    let cli_args = fixture.args(&session, "H0", &[])?;
+    let mcp_request = fixture.mcp_request(&session, "H0", &[])?;
+    // A complete append with the previous session snapshot has valid framing.
+    // Neither a lagging pin nor a fully published tip may turn it into a refund.
+    let history = fss_ledger::recover_bytes(&earlier)?;
+    let checkpoint = history
+        .records()
+        .iter()
+        .rev()
+        .find(|record| {
+            record.kind()
+                == fss_reference::agent_session::checkpoint::journal::SESSION_CHECKPOINT_RECORD_KIND
+        })
+        .ok_or("missing opening checkpoint")?;
+    let mut writer = fss_ledger::Journal::open(&journal, fss_ledger::IncompleteTailPolicy::Reject)?;
+    writer.append(checkpoint.kind(), checkpoint.payload())?;
+    let regressed_tip = writer.last_root().to_text();
+    drop(writer);
+    let regressed = fs::read(&journal)?;
+    assert_eq!(
+        fss_ledger::recover_bytes(&regressed)?.last_root().to_text(),
+        regressed_tip
+    );
+    let foreign = ContentDigest::sha256(b"unrelated journal").to_text();
+    for (bytes, root) in [
+        (&paid[..paid.len() - 1], current.as_slice()),
+        (earlier.as_slice(), current.as_slice()),
+        (paid.as_slice(), foreign.as_bytes()),
+        (regressed.as_slice(), current.as_slice()),
+        (regressed.as_slice(), regressed_tip.as_bytes()),
+    ] {
+        fs::write(&journal, bytes)?;
+        fs::write(&pin, root)?;
+        let before = tree(&fixture.root)?;
+        let (body, exit) = Fixture::run_cli(&cli_args)?;
+        assert_eq!(exit, 5);
+        let mcp = mcp_body(&fixture.run_mcp(PRINCIPAL, &mcp_request)?, true)?;
+        for reply in [body, mcp] {
+            let diagnostic = parse(&reply)?;
+            assert_eq!(text(&diagnostic, "schema")?, "fss.cli_diagnostic.v1");
+            assert_eq!(
+                text(&diagnostic, "error_id")?,
+                "ERR-AGENT-SESSION-STORE-INVALID-001"
+            );
+            assert_eq!(field(&diagnostic, "retryable")?.boolean(), Some(false));
+            assert!(text(&diagnostic, "recovery_hint")?.contains("journal"));
+            assert!(!reply.contains(&session) && !reply.contains("payloadBase64"));
+            assert!(!reply.contains(fixture.root.to_str().ok_or("fixture path")?));
+            conforms(&fixture, "cli_diagnostic.v1.json", &diagnostic)?;
+        }
+        assert_eq!(tree(&fixture.root)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_session_owner_is_distinct_from_a_bad_grant_and_consumes_no_credit() -> Test {
+    use fss_reference::deployment_session::{SESSION_LOCK_FILE, SESSIONS_RELPATH};
+
+    let fixture = Fixture::new("busy")?;
+    let session = fixture.open("one lookup", EVENT_HYDRATION_H0_TOKENS)?;
+    let before = tree(&fixture.root)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.root.join(SESSIONS_RELPATH).join(SESSION_LOCK_FILE))?;
+    lock.try_lock()?;
+    let (body, exit) = fixture.cli(&session, "H0", &[])?;
+    drop(lock);
+    let diagnostic = parse(&body)?;
+    assert_eq!(exit, 5, "{body}");
+    assert_eq!(text(&diagnostic, "schema")?, "fss.cli_diagnostic.v1");
+    assert_eq!(
+        text(&diagnostic, "error_id")?,
+        "ERR-AGENT-SESSION-STORE-LOCKED-001"
+    );
+    assert_eq!(tree(&fixture.root)?, before);
+    assert_eq!(fixture.spent(&session)?, 0);
+    // A fresh process can still buy exactly one lookup when the owner leaves.
+    let (body, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0, "{body}");
+    assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    Ok(())
+}
+
+#[test]
+fn a_durable_cursor_only_recommends_h1_when_the_remaining_grant_covers_it() -> Test {
+    for (remaining, via_mcp) in [(0, false), (15_999, true), (16_000, false), (16_001, true)] {
+        let fixture = Fixture::new("next-level")?;
+        let session = fixture.open("next-level", EVENT_HYDRATION_H0_TOKENS + remaining)?;
+        let before = authority_tree(&fixture.root)?;
+        let body = if via_mcp {
+            mcp_body(&fixture.mcp(&session, "H0", PRINCIPAL, &[])?, false)?
+        } else {
+            // The request ceiling can exceed the actual H0 charge.
+            let ceiling = if remaining == 0 { 5_000 } else { 16_000 };
+            let (body, exit) =
+                fixture.cli(&session, "H0", &[("--budget-tokens", ceiling.to_string())])?;
+            assert_eq!(exit, 0, "{body}");
+            body
+        };
+        let reply = parse(&body)?;
+        let (descriptor, cursor) = next(&reply)?;
+        let admission = field(field(&reply, "payload")?, "admission")?;
+        assert_eq!(integer(admission, "remainingTokens")?, remaining);
+        assert_eq!(text(&reply, "safeRetry")?, "no");
+        assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+        let affordable = remaining >= EVENT_HYDRATION_H1_TOKENS;
+        assert_eq!(
+            text(&reply, "recoveryClass")?,
+            if affordable {
+                "resume_from_continuation"
+            } else {
+                "operator_action_required"
+            }
+        );
+        if !affordable {
+            assert!(array(&reply, "degradation")?.iter().any(|item| {
+                item.text().is_some_and(|note| {
+                    note.contains("H1") && note.contains("16000") && note.contains("grant")
+                })
+            }));
+        }
+        let wire = fixture.mcp(
+            &session,
+            "H1",
+            PRINCIPAL,
+            &[
+                ("descriptor_digest", Value::Text(descriptor)),
+                ("continuation", Value::Text(cursor)),
+            ],
+        )?;
+        let result = parse(&mcp_body(&wire, !affordable)?)?;
+        if affordable {
+            assert_eq!(text(&result, "recoveryClass")?, "never_unchanged");
+            assert_eq!(field(&result, "continuation")?, &Value::Null);
+            assert_eq!(fixture.spent(&session)?, 21_000);
+        } else {
+            assert_eq!(text(&result, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
+            assert_eq!(field(&result, "payload")?, &Value::Null);
+            refused_before_binding(&result)?;
+            assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+        }
+        assert_eq!(authority_tree(&fixture.root)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_affordable_level_with_an_oversized_ceiling_needs_a_smaller_request() -> Test {
+    let fixture = Fixture::new("ceiling")?;
+    let session = fixture.open("ceiling", EVENT_HYDRATION_H0_TOKENS)?;
+    let before = authority_tree(&fixture.root)?;
+    let (body, exit) = fixture.cli(&session, "H0", &[("--budget-tokens", "5001".to_owned())])?;
+    assert_eq!(exit, 5);
+    let wire = fixture.mcp(
+        &session,
+        "H0",
+        PRINCIPAL,
+        &[("budget_tokens", Value::Number("16000".to_owned()))],
+    )?;
+    for refusal in [body, mcp_body(&wire, true)?] {
+        refused(&fixture, &refusal)?;
+        let reply = parse(&refusal)?;
+        assert_eq!(text(&reply, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
+        assert_eq!(text(&reply, "recoveryClass")?, "never_unchanged");
+        assert_eq!(text(&reply, "safeRetry")?, "no");
+        assert_eq!(field(&reply, "resnapshotRequired")?.boolean(), Some(false));
+        refused_before_binding(&reply)?;
+        let boundary = field(&reply, "executionBoundary")?;
+        assert!(array(boundary, "completed")?.iter().any(|item| {
+            item.text()
+                .is_some_and(|note| note.contains("5000") && note.contains("ceiling"))
+        }));
+    }
+    assert_eq!(fixture.spent(&session)?, 0);
+    let (paid, exit) = fixture.cli(&session, "H0", &[])?;
+    assert_eq!(exit, 0, "{paid}");
+    assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    let (empty, exit) = fixture.cli(&session, "H0", &[("--budget-tokens", "5001".to_owned())])?;
+    assert_eq!(exit, 5);
+    let wire = fixture.mcp(&session, "H0", PRINCIPAL, &[])?;
+    for body in [empty, mcp_body(&wire, true)?] {
+        refused(&fixture, &body)?;
+        let reply = parse(&body)?;
+        refused_before_binding(&reply)?;
+        assert_eq!(text(&reply, "recoveryClass")?, "operator_action_required");
+        assert!(!body.contains("fit at admission"));
+    }
+    assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
+    assert_eq!(authority_tree(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
 fn insufficient_request_and_cumulative_session_budgets_never_degrade_h1_to_h0() -> Test {
     let fixture = Fixture::new("budget")?;
     let session = fixture.open("limited disclosure", EVENT_HYDRATION_H1_TOKENS)?;
@@ -1040,7 +1648,21 @@ fn insufficient_request_and_cumulative_session_budgets_never_degrade_h1_to_h0() 
             );
             assert_eq!(tree(&fixture.root)?, before_attempt);
         } else {
-            refused(&fixture, &mcp_body(&wire, true)?)?;
+            let mcp = mcp_body(&wire, true)?;
+            refused(&fixture, &mcp)?;
+            assert_eq!(text(&parse(&mcp)?, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
+            let (cli, exit) = fixture.cli(
+                &session,
+                "H1",
+                &[
+                    ("--descriptor-digest", descriptor.clone()),
+                    ("--continuation", cursor.clone()),
+                    ("--budget-tokens", budget.to_string()),
+                ],
+            )?;
+            assert_eq!(exit, 5, "{cli}");
+            refused(&fixture, &cli)?;
+            assert_eq!(text(&parse(&cli)?, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
         }
         assert_eq!(fixture.spent(&session)?, EVENT_HYDRATION_H0_TOKENS);
         assert_eq!(authority_tree(&fixture.root)?, before);

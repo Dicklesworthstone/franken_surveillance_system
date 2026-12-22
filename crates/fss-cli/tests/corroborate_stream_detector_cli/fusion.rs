@@ -119,7 +119,7 @@ fn with_authored_profile(
     let roots = request
         .long_corroboration_analysis_roots()
         .ok_or("paired roots")?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-fusion-profile"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fusion-profile"))
         .args([
             "--scope",
             "corroborate",

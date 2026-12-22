@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const BIN: &str = env!("CARGO_BIN_EXE_fss-archive");
+fn bin_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive") }
 const MALFORMED: i32 = 2;
 const RUNTIME: i32 = 1;
 
@@ -33,7 +33,7 @@ const REST: [(&str, &str); 7] = [
 ];
 
 fn run(journal: Option<&Path>, with_defaults: bool) -> TestResult<Output> {
-    let mut command = Command::new(BIN);
+    let mut command = Command::new(bin_bin());
     command.arg("upload-inspect");
     if let Some(journal) = journal {
         command.arg("--journal").arg(journal);
@@ -80,7 +80,7 @@ fn absent_journal_directory_fails_typed_without_output() -> TestResult {
 fn bare_invocation_lists_the_inspect_subcommand() -> TestResult {
     // `fss-archive` prints the whole surface (including every subcommand's own help) when it is given
     // no arguments; `upload-inspect --help` is not special-cased, so this is the surface a caller sees.
-    let output = Command::new(BIN).output()?;
+    let output = Command::new(bin_bin()).output()?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

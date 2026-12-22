@@ -18,7 +18,7 @@ use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
-const REVIEW: &str = env!("CARGO_BIN_EXE_fss-review");
+fn review_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review") }
 const SITE: &str = "site:review-cli";
 const REASON: &str = "Owner reviewed this synthetic moving-square candidate";
 struct Directory(PathBuf);
@@ -154,7 +154,7 @@ fn native_watch_candidate_is_reviewable_across_processes_and_old_approvals_canno
     let (root, event_id, original) = seed(&directory)?;
     let show = || -> Test<String> {
         success(
-            Command::new(REVIEW)
+            Command::new(review_bin())
                 .arg("show")
                 .arg("--root")
                 .arg(&root)
@@ -171,7 +171,7 @@ fn native_watch_candidate_is_reviewable_across_processes_and_old_approvals_canno
     };
     let call =
         |action: &str, expected: &str, reason: &str, approval: Option<&str>| -> Test<Output> {
-            let mut c = Command::new(REVIEW);
+            let mut c = Command::new(review_bin());
             c.arg(action).arg("--root").arg(&root).args([
                 "--site",
                 SITE,
@@ -247,7 +247,7 @@ fn malformed_or_missing_deployment_requests_never_create_the_root() -> Test {
             "No",
         ],
     ] {
-        let output = Command::new(REVIEW)
+        let output = Command::new(review_bin())
             .args(args)
             .arg("--root")
             .arg(&absent)

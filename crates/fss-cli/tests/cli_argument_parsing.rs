@@ -23,18 +23,20 @@ fn registered_commands_decode_successfully() {
         (&["capabilities", "--json"], FssCommand::Capabilities),
         (
             &["doctor", "--json"],
-            FssCommand::Doctor(fss_cli::DoctorArgs { root: None }),
+            FssCommand::Doctor(fss_cli::DoctorArgs::default()),
         ),
         (
             &["doctor", "--json", "--root", "/path/to/dep"],
             FssCommand::Doctor(fss_cli::DoctorArgs {
                 root: Some(std::path::PathBuf::from("/path/to/dep")),
+                ..fss_cli::DoctorArgs::default()
             }),
         ),
         (
             &["doctor", "--root=/path/to/dep", "--json"],
             FssCommand::Doctor(fss_cli::DoctorArgs {
                 root: Some(std::path::PathBuf::from("/path/to/dep")),
+                ..fss_cli::DoctorArgs::default()
             }),
         ),
         (
@@ -46,6 +48,7 @@ fn registered_commands_decode_successfully() {
             FssCommand::Status(fss_cli::StatusArgs {
                 root: Some(std::path::PathBuf::from("/path/to/dep")),
                 max_journal_bytes: None,
+                site: None,
             }),
         ),
         (

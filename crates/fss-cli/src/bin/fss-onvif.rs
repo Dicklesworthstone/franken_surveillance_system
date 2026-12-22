@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded owner-authorized ONVIF Media1/Media2 onboarding and private RTSP handoff.
 
 use std::io::{self, Write};
@@ -16,7 +17,7 @@ mod plan;
 #[path = "fss-onvif/recorder.rs"]
 mod recorder;
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(plan::MAX_ARGUMENTS + 1)

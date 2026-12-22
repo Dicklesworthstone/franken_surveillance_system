@@ -8,6 +8,7 @@ authors.workspace = true
 license-file.workspace = true
 repository.workspace = true
 default-run = "fss"
+autobins = false
 
 [lib]
 path = "src/lib.rs"
@@ -17,168 +18,8 @@ name = "fss"
 path = "src/main.rs"
 
 [[bin]]
-name = "fss-file"
-path = "src/bin/fss-file.rs"
-
-[[bin]]
-name = "fss-decode-rtp"
-path = "src/bin/fss-decode-rtp.rs"
-
-[[bin]]
-name = "fss-video"
-path = "src/bin/fss-video.rs"
-
-[[bin]]
-name = "fss-infer"
-path = "src/bin/fss-infer.rs"
-
-[[bin]]
-name = "fss-event"
-path = "src/bin/fss-event.rs"
-
-[[bin]]
-name = "fss-evaluate"
-path = "src/bin/fss-evaluate.rs"
-
-[[bin]]
-name = "fss-fuse"
-path = "src/bin/fss-fuse.rs"
-
-[[bin]]
-name = "fss-archive"
-path = "src/bin/fss-archive.rs"
-
-[[bin]]
 name = "fss-mcp"
 path = "src/bin/fss-mcp.rs"
-
-[[bin]]
-name = "fss-hold"
-path = "src/bin/fss-hold.rs"
-
-[[bin]]
-name = "fss-review"
-path = "src/bin/fss-review.rs"
-
-[[bin]]
-name = "fss-capture"
-path = "src/bin/fss-capture.rs"
-
-[[bin]]
-name = "fss-capture-rtsp"
-path = "src/bin/fss-capture-rtsp.rs"
-
-[[bin]]
-name = "fss-capture-tutk"
-path = "src/bin/fss-capture-tutk.rs"
-
-[[bin]]
-name = "fss-capture-tuya"
-path = "src/bin/fss-capture-tuya.rs"
-
-[[bin]]
-name = "fss-discover"
-path = "src/bin/fss-discover.rs"
-
-[[bin]]
-name = "fss-unifi-discover"
-path = "src/bin/fss-unifi-discover.rs"
-
-[[bin]]
-name = "fss-onvif"
-path = "src/bin/fss-onvif.rs"
-
-[[bin]]
-name = "fss-onvif-metadata"
-path = "src/bin/fss-onvif-metadata.rs"
-
-[[bin]]
-name = "fss-capture-onvif"
-path = "src/bin/fss-capture-onvif.rs"
-
-[[bin]]
-name = "fss-capture-reconnect"
-path = "src/bin/fss-capture-reconnect.rs"
-
-[[bin]]
-name = "fss-recover-http"
-path = "src/bin/fss-recover-http.rs"
-
-[[bin]]
-name = "fss-import-http"
-path = "src/bin/fss-import-http.rs"
-
-[[bin]]
-name = "fss-import-rtsp"
-path = "src/bin/fss-import-rtsp.rs"
-
-[[bin]]
-name = "fss-import-s3"
-path = "src/bin/fss-import-s3.rs"
-
-[[bin]]
-name = "fss-watch-http-history"
-path = "src/bin/fss-watch-http-history.rs"
-
-[[bin]]
-name = "fss-sentinel-http-history"
-path = "src/bin/fss-sentinel-http-history.rs"
-
-[[bin]]
-name = "fss-watch-rtsp-selected"
-path = "src/bin/fss-watch-rtsp-selected.rs"
-
-[[bin]]
-name = "fss-watch-rtsp-campaign"
-path = "src/bin/fss-watch-rtsp-campaign.rs"
-
-[[bin]]
-name = "fss-sentinel-rtsp-campaign"
-path = "src/bin/fss-sentinel-rtsp-campaign.rs"
-
-[[bin]]
-name = "fss-replay"
-path = "src/bin/fss-replay.rs"
-
-[[bin]]
-name = "fss-export"
-path = "src/bin/fss-export.rs"
-
-[[bin]]
-name = "fss-cover"
-path = "src/bin/fss-cover.rs"
-
-[[bin]]
-name = "fss-alert"
-path = "src/bin/fss-alert.rs"
-
-[[bin]]
-name = "fss-export-package"
-path = "src/bin/fss-export-package.rs"
-
-[[bin]]
-name = "fss-replay-dwell"
-path = "src/bin/fss-replay-dwell.rs"
-
-[[bin]]
-name = "fss-evidence"
-path = "src/bin/fss-evidence.rs"
-
-[[bin]]
-name = "fss-custody"
-path = "src/bin/fss-custody.rs"
-
-[[bin]]
-name = "fss-backup"
-path = "src/bin/fss-backup.rs"
-
-[[bin]]
-name = "fss-provision"
-path = "src/bin/fss-provision.rs"
-
-[[bin]]
-name = "fss-fusion-profile"
-path = "src/bin/fss-fusion-profile.rs"
 
 [dependencies]
 asupersync = { version = "=0.7.0", default-features = false }
@@ -200,13 +41,14 @@ fss-provision = { path = "../fss-provision" }
 fss-publication = { path = "../fss-publication" }
 fss-reference = { path = "../fss-reference" }
 fss-runtime = { path = "../fss-runtime" }
+fss-search = { path = "../fss-search" }
 fss-tutk = { path = "../fss-tutk" }
 fss-tuya = { path = "../fss-tuya" }
 fss-twin = { path = "../fss-twin" }
 fss-vault = { path = "../fss-vault" }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32.0", default-features = false, features = ["fs", "net"] }
+nix = { version = "=0.31.4", default-features = false, features = ["fs", "net"] }
 
 [lints]
 workspace = true

@@ -116,25 +116,25 @@ fn binary(name: &str) -> Test<PathBuf> {
     let (override_name, compiled) = match name {
         "capture" => (
             "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss-capture-rtsp"),
+            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
         ),
-        "archive" => ("FSS_ARCHIVE_BIN", option_env!("CARGO_BIN_EXE_fss-archive")),
+        "archive" => ("FSS_ARCHIVE_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-archive"))),
         "import" => (
             "FSS_IMPORT_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss-import-rtsp"),
+            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-import-rtsp")),
         ),
-        "file" => ("FSS_FILE_BIN", option_env!("CARGO_BIN_EXE_fss-file")),
-        "onvif" => ("FSS_ONVIF_BIN", option_env!("CARGO_BIN_EXE_fss-onvif")),
+        "file" => ("FSS_FILE_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-file"))),
+        "onvif" => ("FSS_ONVIF_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-onvif"))),
         "watch-campaign" => (
             "FSS_WATCH_RTSP_CAMPAIGN_BIN",
-            option_env!("CARGO_BIN_EXE_fss-watch-rtsp-campaign"),
+            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-watch-rtsp-campaign")),
         ),
         "sentinel-campaign" => (
             "FSS_SENTINEL_RTSP_CAMPAIGN_BIN",
-            option_env!("CARGO_BIN_EXE_fss-sentinel-rtsp-campaign"),
+            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-sentinel-rtsp-campaign")),
         ),
-        "infer" => ("FSS_INFER_BIN", option_env!("CARGO_BIN_EXE_fss-infer")),
-        "event" => ("FSS_EVENT_BIN", option_env!("CARGO_BIN_EXE_fss-event")),
+        "infer" => ("FSS_INFER_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-infer"))),
+        "event" => ("FSS_EVENT_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-event"))),
         _ => return Err("unknown fixture binary".into()),
     };
     std::env::var_os(override_name)

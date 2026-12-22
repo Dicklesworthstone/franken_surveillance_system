@@ -2,7 +2,7 @@
 //! Bounded independently retainable receipts; compressed bytes and secrets never enter JSON.
 
 use super::*;
-use crate::jpeg::plan::SCHEMA;
+use crate::legacy_bins::fss_capture_rtsp::jpeg::plan::SCHEMA;
 use fss_packet::StreamKey;
 use fss_reference::rtsp::datagram_archive::{DatagramPin, DatagramRecord};
 use fss_reference::rtsp::tcp::SsrcPolicy;

@@ -17,7 +17,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 fn executable_help_exposes_both_codecs_and_explicit_export_boundary() -> TestResult {
     let _serial = serial();
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .arg("help")
         .output()?;
     assert!(output.status.success());
@@ -40,7 +40,7 @@ fn executable_help_exposes_both_codecs_and_explicit_export_boundary() -> TestRes
 #[test]
 fn refused_flags_emit_no_success_stdout_and_do_not_echo_secret_values() -> TestResult {
     let _serial = serial();
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(["export", "--force", "PRIVATE_PASSWORD_SENTINEL"])
         .output()?;
     assert_eq!(
@@ -62,7 +62,7 @@ fn executable_inspect_does_not_create_a_misspelled_archive() -> TestResult {
     ));
     assert!(!missing.exists());
     let digest = fss_core::ContentDigest::sha256(b"explicit test scope").to_text();
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(["inspect", "--root"])
         .arg(&missing)
         .args([
@@ -128,7 +128,7 @@ fn utc_query_argument_refusal_precedes_storage_open_and_emits_no_report() -> Tes
         "--end-utc-ns",
         "1800000000000000001",
     ];
-    let refused = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let refused = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(["query-utc", "--root"])
         .arg(&missing)
         .args(base)
@@ -143,7 +143,7 @@ fn utc_query_argument_refusal_precedes_storage_open_and_emits_no_report() -> Tes
     assert!(!missing.exists());
     // The complete UTC argument set reaches existing-root validation. A missing
     // archive remains missing, rather than being initialized by a metadata query.
-    let missing_archive = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let missing_archive = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(["query-utc", "--root"])
         .arg(&missing)
         .args(base)

@@ -24,7 +24,7 @@ use fss_runtime::obligation::{ObligationTerminal, new_obligation};
 
 use super::operation::{self, Effect, Owner, Report};
 use super::plan::Options;
-use crate::authentication::MAX_CREDENTIAL_BYTES;
+use crate::legacy_bins::fss_capture_rtsp::authentication::MAX_CREDENTIAL_BYTES;
 
 const CONFIG: &str = "ERR-CAPTURE-RTSP-CONFIG-001";
 const AUTHORITY: &str = "ERR-CAPTURE-RTSP-AUTHORITY-001";
@@ -153,7 +153,11 @@ impl Owner for NativeOwner<'_, '_> {
             .min(remaining)
             .min(wake_at_ns.map_or(u64::MAX, |wake| wake.saturating_sub(now)));
         if delay != 0 {
-            std::thread::sleep(Duration::from_nanos(delay));
+            let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+                Duration::from_nanos(delay),
+                Duration::from_millis(1),
+                || false,
+            );
         }
         self.checkpoint(Effect::Clock)?;
         Ok(())

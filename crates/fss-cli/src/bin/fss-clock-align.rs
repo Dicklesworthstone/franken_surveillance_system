@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Read-only, digest-pinned moving-feature clock hypothesis scans.
 
 #[cfg(test)]
@@ -76,8 +77,12 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>> 
     }))
 }
 fn checkpoint(cx: &ReplayCx, stage: &'static str) -> Result<()> {
-    cx.checkpoint(stage)
-        .map_err(|_| failure("authority", "local analysis admission refused"))
+    cx.checkpoint(stage).map_err(|error| match error {
+        fss_reference::ReplayAdapterError::CancellationRequested => {
+            failure("cancelled", "clock analysis cancelled")
+        }
+        _ => failure("authority", "local analysis admission refused"),
+    })
 }
 fn read_input(path: &Path, cx: &ReplayCx) -> Result<Vec<u8>> {
     checkpoint(cx, "clock_alignment:before_read")?;
@@ -114,7 +119,7 @@ fn analyze(bytes: &[u8], expected: ContentDigest, work_limit: u64) -> Result<(St
     clock_alignment::analyze_with_probe(bytes, expected, work_limit, &|| false)
 }
 
-fn execute(options: &Options, out: &mut impl Write) -> Result<bool> {
+fn replay_context() -> Result<ReplayCx> {
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:clock-alignment".into(),
         operation_id: OperationId::parse("operation:clock-alignment")
@@ -137,15 +142,18 @@ fn execute(options: &Options, out: &mut impl Write) -> Result<bool> {
     // working directory preserves this standalone reader's scope without creating a store.
     let root = std::env::current_dir()
         .map_err(|_| failure("authority", "local working directory unavailable"))?;
-    let cx = ReplayCx::from_context_authority_read_only(&authority, root)
-        .map_err(|_| failure("authority", "local file context refused"))?;
+    ReplayCx::from_context_authority_read_only(&authority, root)
+        .map_err(|_| failure("authority", "local file context refused"))
+}
+
+fn execute(options: &Options, cx: &ReplayCx, out: &mut impl Write) -> Result<bool> {
     let result = (|| {
-        let bytes = read_input(&options.input, &cx)?;
-        checkpoint(&cx, "clock_alignment:before_scan")?;
+        let bytes = read_input(&options.input, cx)?;
+        checkpoint(cx, "clock_alignment:before_scan")?;
         let cancelled = || cx.is_cancelled();
         let (report, supported) =
             clock_alignment::analyze_with_probe(&bytes, options.digest, options.work, &cancelled)?;
-        checkpoint(&cx, "clock_alignment:before_output")?;
+        checkpoint(cx, "clock_alignment:before_output")?;
         out.write_all(report.as_bytes())
             .and_then(|_| out.write_all(b"\n"))
             .and_then(|_| out.flush())
@@ -155,14 +163,14 @@ fn execute(options: &Options, out: &mut impl Write) -> Result<bool> {
     cx.drain_and_finalize();
     result
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let result = options(std::env::args_os().skip(1)).and_then(|options| match options {
         None => io::stdout()
             .lock()
             .write_all(HELP.as_bytes())
             .map(|_| true)
             .map_err(|_| failure("output", "help output failed")),
-        Some(options) => execute(&options, &mut io::stdout().lock()),
+        Some(options) => execute(&options, &replay_context()?, &mut io::stdout().lock()),
     });
     match result {
         Ok(true) => ExitCode::SUCCESS,

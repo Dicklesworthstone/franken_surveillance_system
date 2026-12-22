@@ -26,7 +26,7 @@ use fss_reference::rtsp::archive_pins::{
 use fss_reference::rtsp::recording_archive::{ArchiveCodec, AvcArchiveCodec, HevcArchiveCodec};
 
 use super::{Options, ReconnectPlan};
-use crate::source_mode::SourceConfig;
+use crate::legacy_bins::fss_capture_rtsp::source_mode::SourceConfig;
 
 #[path = "minimum_pins.rs"]
 mod minimum_pins;
@@ -934,10 +934,10 @@ pub(crate) fn execute(plan: &impl RecoveryPlan, timeout: u64) -> Result<()> {
     }
     match plan.attempts().first().ok_or(STATE)?.codec() {
         "avc" => {
-            execute_codec::<AvcArchiveCodec>(plan, timeout, crate::write_bounded, &NeverCancel)
+            execute_codec::<AvcArchiveCodec>(plan, timeout, crate::legacy_bins::fss_capture_rtsp::write_bounded, &NeverCancel)
         }
         "hevc" => {
-            execute_codec::<HevcArchiveCodec>(plan, timeout, crate::write_bounded, &NeverCancel)
+            execute_codec::<HevcArchiveCodec>(plan, timeout, crate::legacy_bins::fss_capture_rtsp::write_bounded, &NeverCancel)
         }
         _ => Err(STATE),
     }
@@ -958,14 +958,14 @@ pub(crate) fn execute_validated(
         "avc" => execute_codec_validated::<AvcArchiveCodec>(
             plan,
             timeout,
-            crate::write_bounded,
+            crate::legacy_bins::fss_capture_rtsp::write_bounded,
             &NeverCancel,
             validate_approval,
         ),
         "hevc" => execute_codec_validated::<HevcArchiveCodec>(
             plan,
             timeout,
-            crate::write_bounded,
+            crate::legacy_bins::fss_capture_rtsp::write_bounded,
             &NeverCancel,
             validate_approval,
         ),

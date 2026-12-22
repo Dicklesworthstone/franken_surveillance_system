@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local evidence preservation: indefinite holds, minimum deadlines and approved release/expiry.
 
 use std::collections::BTreeMap;
@@ -520,7 +521,7 @@ fn response(
     object(&fields)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(help) = subcommand_help(&args) {
         print!("{help}");

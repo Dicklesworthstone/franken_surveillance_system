@@ -133,7 +133,7 @@ fn approved_avc_and_hevc_replays_reconcile_and_decode_with_the_source_offline() 
         ];
         for command in ["inspect", "verify"] {
             let report = good(
-                Command::new(env!("CARGO_BIN_EXE_fss-file"))
+                Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
                     .arg(command)
                     .args(&common)
                     .output()?,
@@ -149,7 +149,7 @@ fn approved_avc_and_hevc_replays_reconcile_and_decode_with_the_source_offline() 
             assert_replay_origin(&report, &fixture)?;
         }
         let decoded = good(
-            Command::new(env!("CARGO_BIN_EXE_fss-file"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
                 .arg("decode")
                 .args(&common)
                 .args([

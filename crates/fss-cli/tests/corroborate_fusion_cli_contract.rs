@@ -101,7 +101,7 @@ fn import(directory: &OwnedDirectory, motion: Motion, sensor: &str) -> TestResul
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(motion)?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -159,7 +159,7 @@ fn corroborate(root: &Path, pair: &Pair, extra: &[&str]) -> TestResult<Output> {
         "16",
     ];
     args.extend_from_slice(extra);
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("corroborate")
         .arg("--root")
         .arg(root)

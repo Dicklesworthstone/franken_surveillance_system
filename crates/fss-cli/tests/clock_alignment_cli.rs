@@ -12,7 +12,7 @@ fn fixture() -> PathBuf {
 }
 fn command() -> Result<Command, Box<dyn std::error::Error>> {
     let bytes = std::fs::read(fixture())?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-clock-align"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"));
     command
         .arg("--input")
         .arg(fixture())
@@ -97,7 +97,7 @@ fn relative_input_runs_in_a_read_only_directory_without_changing_files_or_report
         std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o400))?;
         std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o500))?;
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-clock-align"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
         .current_dir(&directory.0)
         .args(["--input", "./query.json", "--input-digest"])
         .arg(ContentDigest::sha256(&original).to_text())
@@ -143,7 +143,7 @@ fn insufficient_work_is_nonzero_without_a_successful_prefix() -> Test {
 }
 #[test]
 fn wrong_independent_digest_refuses_before_analysis() -> Test {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-clock-align"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
         .arg("--input")
         .arg(fixture())
         .arg("--input-digest")

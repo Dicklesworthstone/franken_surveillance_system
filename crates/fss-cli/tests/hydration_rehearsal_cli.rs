@@ -79,7 +79,7 @@ fn test_hydration_accepts_scenario_equals_syntax() {
 
 #[test]
 fn test_hydration_cli_stderr_no_duplicate_error() -> Result<(), Box<dyn std::error::Error>> {
-    let bin_path = env!("CARGO_BIN_EXE_fss-hydration-rehearsal");
+    let bin_path = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hydration-rehearsal");
     let output = Command::new(bin_path).arg("--invalid-flag").output()?;
     let stderr = String::from_utf8(output.stderr)?;
     let count = stderr.matches("unknown option `--invalid-flag`").count();
@@ -148,10 +148,10 @@ fn hydration_failure_classes_distinguished() {
 
 #[test]
 fn real_process_hydration_execution() -> Result<(), Box<dyn std::error::Error>> {
-    let bin_path = env!("CARGO_BIN_EXE_fss-hydration-rehearsal");
+    let bin_path = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hydration-rehearsal");
 
     // Valid run
-    let output = Command::new(bin_path)
+    let output = Command::new(&bin_path)
         .args(["--scenario", "success"])
         .output()?;
     assert!(output.status.success());
@@ -161,7 +161,9 @@ fn real_process_hydration_execution() -> Result<(), Box<dyn std::error::Error>> 
     assert!(stdout.contains("\"schema\":\"fss.hydration_rehearsal.v1\""));
 
     // Trailing argument
-    let output = Command::new(bin_path).args(["success", "extra"]).output()?;
+    let output = Command::new(&bin_path)
+        .args(["success", "extra"])
+        .output()?;
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());

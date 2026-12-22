@@ -84,6 +84,7 @@ fn append_incomplete_tail(dep: &Path) -> TestResult {
 fn doctor(root: &Path) -> (String, ExitIdentity) {
     execute_fss_with_exit(FssCommand::Doctor(DoctorArgs {
         root: Some(root.to_path_buf()),
+        ..DoctorArgs::default()
     }))
 }
 
@@ -122,7 +123,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 fn test_doctor_without_root_reports_honest_no_deployment_root_status() -> TestResult {
     let _serial = serial();
-    let (stdout, exit_id) = execute_fss_with_exit(FssCommand::Doctor(DoctorArgs { root: None }));
+    let (stdout, exit_id) = execute_fss_with_exit(FssCommand::Doctor(DoctorArgs::default()));
     assert_eq!(exit_id, ExitIdentity::SUCCESS);
     let expected = format!(
         "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}",
@@ -234,18 +235,20 @@ fn test_doctor_cli_parsing_coverage() -> TestResult {
     let parse = |args: &[&str]| parse_fss_args(args.iter().map(OsString::from));
     assert_eq!(
         parse(&["doctor", "--json"]).ok(),
-        Some(FssCommand::Doctor(DoctorArgs { root: None }))
+        Some(FssCommand::Doctor(DoctorArgs::default()))
     );
     assert_eq!(
         parse(&["doctor", "--json", "--root", "/deploy/root"]).ok(),
         Some(FssCommand::Doctor(DoctorArgs {
             root: Some(PathBuf::from("/deploy/root")),
+            ..DoctorArgs::default()
         }))
     );
     assert_eq!(
         parse(&["doctor", "--root=/deploy/root", "--json"]).ok(),
         Some(FssCommand::Doctor(DoctorArgs {
             root: Some(PathBuf::from("/deploy/root")),
+            ..DoctorArgs::default()
         }))
     );
     assert!(

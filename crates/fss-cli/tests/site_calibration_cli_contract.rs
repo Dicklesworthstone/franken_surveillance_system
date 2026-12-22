@@ -414,7 +414,7 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.media"));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -443,7 +443,7 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -779,7 +779,7 @@ fn build_site(directory: &OwnedDirectory, variant: Variant) -> TestResult<Site> 
 }
 
 fn calibrate(site: &Site, out: &Path, extra: &[&str]) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command
         .arg("calibrate")
         .arg("--twin")
@@ -1524,7 +1524,7 @@ const WEST_BIND: &str = "west:sensor:west";
 
 /// `fss-event calibration <operation> --root ROOT --site SITE ARGS...`.
 fn calibration(root: &Path, operation: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["calibration", operation, "--root"])
         .arg(root)
         .args(["--site", SITE])
@@ -2440,7 +2440,7 @@ fn owner_invalidation_withdraws_retained_coverage_and_requires_fresh_newer_recov
                 .is_ok_and(|v| v.contains(&withdrawal_digest)))
     );
     // A cold graph read must keep both sensors and remove only the withdrawn witness edges.
-    let analysis = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let analysis = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["graph", "analyze", "--root"])
         .arg(&root)
         .args([

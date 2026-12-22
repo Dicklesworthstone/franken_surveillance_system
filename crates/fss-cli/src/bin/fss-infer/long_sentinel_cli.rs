@@ -6,7 +6,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, ContentDigest, OperationId, PrincipalId};
@@ -330,8 +329,8 @@ fn read(mut options: ReplayOptions, numerical_replay: bool, out: &mut impl Write
         return Err(io::Error::other("existing non-symlink deployment required").into());
     }
     options.root = fs::canonicalize(&options.root)?;
-    let started = Instant::now();
-    let stopped = || started.elapsed() >= retained_read::DEADLINE;
+    let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+    let stopped = || deadline.stopped();
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:long-sentinel-read".into(),
         operation_id: OperationId::parse("operation:long-sentinel-read")?,
@@ -397,6 +396,7 @@ fn read(mut options: ReplayOptions, numerical_replay: bool, out: &mut impl Write
         // The original allowance pays for the final source/model/publication/privacy rereads.
         // No stdout prefix or export is visible until this immutable observation is complete.
         source.revalidate()?;
+        deadline.admit_delivery()?;
         if let Some(path) = &options.report {
             export(path, &report_json, &options.root, &cx)?;
         }
@@ -417,7 +417,7 @@ fn read(mut options: ReplayOptions, numerical_replay: bool, out: &mut impl Write
     })();
     scalar.drain_and_finalize();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 pub(super) fn dispatch(args: &[OsString], out: &mut impl Write) -> Option<ExitCode> {

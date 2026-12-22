@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! fss-capture-tuya — operator command: open a direct, owner-authorized Tuya
 //! LAN (3.4/3.5) session to a camera/homebase on the operator's network and
 //! capture its live data points, WITHOUT the vendor cloud.
@@ -330,7 +331,13 @@ fn pump(
                 out.error = Some("session closed during negotiation".to_owned());
                 return out;
             }
-            ReadStep::More => std::thread::sleep(Duration::from_millis(10)),
+            ReadStep::More => {
+                let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+                    Duration::from_millis(10),
+                    Duration::from_millis(10),
+                    || Instant::now() >= neg_deadline,
+                );
+            }
             ReadStep::Frame(frame) => {
                 out.frames_recv += 1;
                 match client.negotiate_finish(&frame, nonce.next12()) {
@@ -519,7 +526,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
         let device_json = json_string(&format!("{ip}:{port}"));
         let root_json = json_string(&root_str);
         Ok(format!(
-            "{{\"schema\":\"{FORMAT}\",\"device\":{device_json},\"proto\":\"{proto_label}\",\"owner_authorized\":true,\"root\":{root_json},\"established\":{established},\"frames_sent\":{frames_sent},\"frames_recv\":{frames_recv},\"heartbeats\":{heartbeats},\"dp_queries\":{dp_queries},\"dps_reports\":{reports},\"map_errors\":{map_errors},\"dps\":{dps},\"batches_committed\":{batches},\"payloads_staged\":{payloads},\"batch_ids\":[{ids}],\"error\":{error},\"media_continuity\":\"unverified\",\"note\":\"direct LAN session; each dps mapped through TuyaEventMapper and sealed into the deployment; Tuya video rides the OEM iotbing stream (not wired here)\"}}",
+            "{{\"schema\":\"{FORMAT}\",\"device\":{device_json},\"proto\":\"{proto_label}\",\"owner_authorized\":true,\"root\":{root_json},\"established\":{established},\"frames_sent\":{frames_sent},\"frames_recv\":{frames_recv},\"heartbeats\":{heartbeats},\"dp_queries\":{dp_queries},\"dps_reports\":{reports},\"map_errors\":{map_errors},\"dps\":{dps},\"batches_committed\":{batches},\"payloads_staged\":{payloads},\"batch_ids\":[{ids}],\"error\":{error},\"media_continuity\":\"unverified\",\"video_capability_status\":\"{video_cap}\",\"video_stream_supported\":false,\"note\":\"direct LAN session; each dps mapped through TuyaEventMapper and sealed into the deployment; Tuya video rides the OEM iotbing stream (unsupported_oem_iotbing)\"}}",
             established = outcome.established,
             frames_sent = outcome.frames_sent,
             frames_recv = outcome.frames_recv,
@@ -532,6 +539,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
             payloads = seal.payloads_staged,
             ids = batch_ids_csv.join(","),
             error = json_or_null(&outcome.error),
+            video_cap = fss_reference::ingest::tuya::TUYA_VIDEO_CAPABILITY_STATUS,
         ))
     })();
     cx.drain_and_finalize();
@@ -564,7 +572,7 @@ fn write_bounded<W: Write>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
     w.write_all(bytes)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         return match write_bounded(&mut io::stdout().lock(), HELP.as_bytes()) {

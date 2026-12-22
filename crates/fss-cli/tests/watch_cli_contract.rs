@@ -87,7 +87,7 @@ fn import(name: &str, bytes: &[u8], format: &str) -> TestResult<(OwnedDirectory,
     let root = directory.0.join("deployment");
     let input = directory.0.join("recording.bin");
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -120,7 +120,7 @@ fn watch(
     zone: &str,
     extra: &[&str],
 ) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("watch")
         .arg("--root")
         .arg(root)
@@ -360,7 +360,7 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
     assert_eq!(json_field(&published, "status")?, "published");
 
     // 1. fss-event read verifies the published event:watch: custody chain directly.
-    let read_before = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let read_before = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["read", "--root"])
         .arg(&root)
         .args(["--site", "site:watch-cli", "--event-id", &event_id])
@@ -388,7 +388,7 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
 
     // 2. Declare a later privacy mask on the same sensor; fss-event read must NOT misreport
     //    history corruption and must explicitly surface historical_mask_generation_changed=true.
-    let mask_preview = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let mask_preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["privacy-mask", "declare", "--root"])
         .arg(&root)
         .args([
@@ -404,7 +404,7 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
         .output()?;
     success(&mask_preview);
     let approval = json_field(&mask_preview, "approval_digest")?;
-    let mask_commit = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let mask_commit = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["privacy-mask", "declare", "--root"])
         .arg(&root)
         .args([
@@ -422,7 +422,7 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
         .output()?;
     success(&mask_commit);
 
-    let read_after = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let read_after = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["read", "--root"])
         .arg(&root)
         .args(["--site", "site:watch-cli", "--event-id", &event_id])

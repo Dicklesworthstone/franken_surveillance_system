@@ -11,7 +11,7 @@ use fss_geometry::temporal_alignment::drift::validation::{
 };
 use fss_geometry::{GeometryError, WorkBudget};
 
-use super::{Result, drift, failure};
+use super::{Result, checkpoint, drift, failure};
 
 #[path = "validation/report.rs"]
 mod report;
@@ -226,64 +226,33 @@ pub(super) fn evaluate(query: &Query, work: &mut WorkBudget<'_>) -> Result<Clock
 }
 
 fn native_failure(error: ClockValidationError) -> super::Failure {
-    // The native owners wrap GeometryError through alignment, drift, validation and fit
-    // layers. Inspect that finite typed cause chain so a late cancellation is never turned
-    // into an ordinary unresolved clock or a generic malformed-input error.
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    for _ in 0..8 {
-        let Some(current) = cause else {
-            break;
-        };
-        if current.downcast_ref::<GeometryError>() == Some(&GeometryError::Cancelled) {
-            return failure(
-                "cancelled",
-                "clock validation cancelled before a complete report",
-            );
-        }
-        if current.downcast_ref::<GeometryError>() == Some(&GeometryError::BudgetExhausted) {
-            return failure(
-                "limit",
-                "clock validation exhausted its shared work allowance",
-            );
-        }
-        cause = current.source();
-    }
-    failure("scan", error.to_string())
-}
-
-pub(super) fn checkpoint(work: &mut WorkBudget<'_>) -> Result<()> {
-    work.charge(0).map_err(|error| match error {
-        GeometryError::Cancelled => failure(
+    match super::geometry_cause(&error) {
+        Some(GeometryError::Cancelled) => failure(
             "cancelled",
             "clock validation cancelled before a complete report",
         ),
+        Some(GeometryError::BudgetExhausted) => failure(
+            "limit",
+            "clock validation exhausted its shared work allowance",
+        ),
         _ => failure("scan", error.to_string()),
-    })
+    }
 }
 
 pub fn analyze(
     value: &Value,
     digest: ContentDigest,
-    work_limit: u64,
+    work: &mut WorkBudget<'_>,
     input_bytes: usize,
-    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(String, bool)> {
-    let mut work = WorkBudget::with_cancellation_probe(work_limit, cancelled);
-    checkpoint(&mut work)?;
+    let work_limit = work.remaining();
     let query = query(value)?;
-    let evaluated = evaluate(&query, &mut work)?;
+    let evaluated = evaluate(&query, work)?;
     let supported = evaluated
         .support
         .iter()
         .any(|row| row.supported_in_every_session());
-    let report = report::render(
-        &query,
-        &evaluated,
-        digest,
-        work_limit,
-        input_bytes,
-        &mut work,
-    )?;
+    let report = report::render(&query, &evaluated, digest, work_limit, input_bytes, work)?;
     Ok((report, supported))
 }
 

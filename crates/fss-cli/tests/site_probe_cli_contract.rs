@@ -1217,7 +1217,7 @@ fn all_native_codec_receipts_feed_the_site_planner_after_teardown() -> Test {
         // The separate existing site_cli_contract lane requires the native binary.
         // When supplied here too, compare the exact preview bytes from that owner.
         if let Some(native) = std::env::var_os("FSS_CAPTURE_RTSP_BIN")
-            .or_else(|| option_env!("CARGO_BIN_EXE_fss-capture-rtsp").map(OsString::from))
+            .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp").into_os_string()))
         {
             let args = field(&sources[0], "argv")?
                 .array()

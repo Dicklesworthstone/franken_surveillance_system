@@ -680,7 +680,7 @@ fn deleted_source_cannot_escape_through_probe_projection_or_ack_and_work_remains
     success(&poll(&f, &request, &session, "agent-probe", 8, None)?);
     let original = state(&f, "agent-probe")?;
     let receipt = original.pending().ok_or("pending delivery")?.receipt();
-    let planned = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let planned = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(&f.root)
         .args([
@@ -692,7 +692,7 @@ fn deleted_source_cannot_escape_through_probe_projection_or_ack_and_work_remains
         .output()?;
     success(&planned);
     let planned = report(&planned)?;
-    let deleted = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let deleted = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(&f.root)
         .args([

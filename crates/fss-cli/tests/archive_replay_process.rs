@@ -199,7 +199,7 @@ fn change(args: &mut Vec<OsString>, key: &str, value: Option<&str>) -> Test {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(args)
         .output()?)
 }
@@ -230,7 +230,7 @@ fn report(output: Output) -> Test<Value> {
 fn help_exposes_exact_cold_pins_and_keeps_utc_claims_separate() -> Test {
     let _serial = serial();
     for args in [vec!["help"], vec!["inspect-replay", "--help"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
             .args(args)
             .output()?;
         assert!(output.status.success());

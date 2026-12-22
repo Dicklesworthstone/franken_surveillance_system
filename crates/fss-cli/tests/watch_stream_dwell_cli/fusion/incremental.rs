@@ -36,7 +36,7 @@ fn emitted(command: &str, extra: &[OsString]) -> Test<Output> {
             "program=$1; shift; exec \"$program\" {arguments} \"$@\""
         ))
         .arg("fss-completed-checkpoint-fusion-test")
-        .arg(env!("CARGO_BIN_EXE_fss-event"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(extra)
         .output()?)
 }

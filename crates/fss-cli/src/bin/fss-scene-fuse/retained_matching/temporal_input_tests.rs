@@ -2,7 +2,7 @@
 //! Real native types and geometry over synthetic snapshots; no retained custody is asserted.
 
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
 use fss_cli::json_output::{array, object, string};
 use fss_core::{
     CanonicalEncode, CapsuleId, CaptureInterval, ClockBasis, DigestAlgorithm, SensorCapsule,

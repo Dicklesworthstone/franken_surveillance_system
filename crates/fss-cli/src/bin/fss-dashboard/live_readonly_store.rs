@@ -47,14 +47,14 @@ pub enum ReadonlyStoreState {
     /// Materialized v2 MVCC snapshot plus packfile disk telemetry.
     Mvcc {
         /// Reconstructed or decoded immutable projection snapshot.
-        snapshot: ProjectionSnapshot,
+        snapshot: Box<ProjectionSnapshot>,
         /// Read-only packfile disk telemetry.
         packs: PackDiskScan,
     },
     /// Legacy v1 reference deployment read-only snapshot.
     V1 {
         /// Verified read-only v1 snapshot.
-        snapshot: fss_reference::agent_orient::DeploymentSnapshot,
+        snapshot: Box<fss_reference::agent_orient::DeploymentSnapshot>,
     },
 }
 
@@ -256,12 +256,17 @@ pub fn load_readonly_store(root: &Path, site: &str) -> io::Result<ReadonlyStoreS
                 "projection directory has no readable mvcc.snap or mvcc.wal",
             ));
         };
-        return Ok(ReadonlyStoreState::Mvcc { snapshot, packs });
+        return Ok(ReadonlyStoreState::Mvcc {
+            snapshot: Box::new(snapshot),
+            packs,
+        });
     }
     let v1 = read_deployment(root, &OrientLimits::default())
         .map_err(|err| io::Error::other(format!("readonly deployment open failed: {err}")))?;
     if v1.site_lineage != site {
         return Err(io::Error::other("deployment site lineage mismatch"));
     }
-    Ok(ReadonlyStoreState::V1 { snapshot: v1 })
+    Ok(ReadonlyStoreState::V1 {
+        snapshot: Box::new(v1),
+    })
 }

@@ -11,7 +11,7 @@ use fss_twin::temporal_feature_association::{
     TemporalFeatureDisposition, TemporalPairReference,
 };
 
-use crate::{Failure, Result, fail};
+use crate::legacy_bins::fss_scene_fuse::{Failure, Result, fail};
 
 pub(super) struct GeometryReport {
     pub(super) json: String,

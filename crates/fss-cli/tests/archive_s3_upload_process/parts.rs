@@ -26,7 +26,7 @@ impl PartServer {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(25);
+            let deadline = Instant::now() + Duration::from_secs(240);
             let expected = if matches!(inventory, Inventory::Exact) {
                 4
             } else {

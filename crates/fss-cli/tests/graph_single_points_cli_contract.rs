@@ -308,7 +308,7 @@ fn success(output: &Output) {
 fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.mjpeg"));
     fs::write(&input, quiet_scene(level)?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -334,7 +334,7 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
 }
 
 fn watch(root: &Path, import_id: &str, zones: &[&str], extra: &[&str]) -> TestResult<Json> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command.arg("watch").arg("--root").arg(root).args([
         "--site",
         SITE,
@@ -367,7 +367,7 @@ fn retain(root: &Path, import_id: &str, zones: &[&str]) -> TestResult {
 }
 
 fn graph(args: &[&std::ffi::OsStr]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("graph")
         .args(args)
         .output()?)

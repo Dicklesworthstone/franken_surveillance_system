@@ -374,7 +374,7 @@ fn import(directory: &OwnedDirectory, sensor: &str, capture_hint: bool) -> TestR
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene()?)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("import")
         .arg("--root")
@@ -402,7 +402,7 @@ fn import(directory: &OwnedDirectory, sensor: &str, capture_hint: bool) -> TestR
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -874,6 +874,52 @@ fn copy_tree(from: &Path, to: &Path) -> TestResult {
 // Tests.
 // ---------------------------------------------------------------------------------------------
 
+fn assert_session_tokens(answer: &Json, grant: u64, spent: u64) -> TestResult {
+    let tokens = |field: &str| answer.path(&["budgets", field, "tokens"])?.number();
+    assert_eq!(tokens("requested")?, grant);
+    assert_eq!(tokens("consumed")?, spent);
+    assert_eq!(tokens("remaining")?, grant - spent);
+    if answer.get("operationId")?.text()? != "AOP-012" {
+        let state = payload(answer)?.get("resourceState")?;
+        assert_eq!(
+            state.path(&["available", "tokens"])?.number()?,
+            grant - spent
+        );
+        assert_eq!(state.path(&["reserved", "tokens"])?.number()?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn session_conserves_one_grant_across_two_reconstructions() -> TestResult {
+    let directory = OwnedDirectory::new("one-grant")?;
+    let root = empty_deployment(&directory, SITE)?;
+    let scratch = &directory.0;
+    let (_, opened) = session_ok(
+        &root,
+        "open",
+        &[
+            "--mission",
+            MISSION,
+            "--objective",
+            OBJECTIVE,
+            "--budget-tokens",
+            "800",
+        ],
+        scratch,
+    )?;
+    let session = opened.get("sessionId")?.text()?;
+    let (_, handed) = handoff(&root, session, scratch)?;
+    let id = payload(&handed)?.get("handoffId")?.text()?;
+    let (_, resumed) = session_ok(&root, "resume", &["--handoff", id], scratch)?;
+    let (_, oriented) = orient_ok(&root, &["--session", session], scratch)?;
+    for answer in [&resumed, &opened, &handed, &oriented] {
+        assert_session_tokens(answer, 800, 0)?;
+    }
+    assert_eq!(retained_session_state(&root)?.sessions[0].spent_tokens, 0);
+    Ok(())
+}
+
 #[test]
 fn open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing() -> TestResult {
     let directory = OwnedDirectory::new("unchanged")?;
@@ -920,9 +966,54 @@ fn open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing() -> TestR
     );
     let handoff_id = capsule.get("handoffId")?.text()?.to_owned();
 
+    let journal_before = retained_session_state(&root)?;
     let (_, resumed) = session_ok(&root, "resume", &["--handoff", &handoff_id], &scratch)?;
     assert_eq!(resumed.get("sessionId")?.text()?, session);
     assert_eq!(resumed.get("workspaceRevision")?.number()?, 0);
+    // Both reconstructions are work. Neither is a new grant or a settled charge.
+    let receipt = payload(&resumed)?.get("compressionReceipt")?;
+    let used = receipt.get("actualTokens")?.number()?;
+    let target = receipt.get("targetTokens")?.number()?;
+    assert!(used > 0 && used <= target);
+    let comparison = format!(
+        "Context reconstruction used {} of {} tokens",
+        2 * used,
+        2 * target
+    );
+    assert!(
+        resumed
+            .get("degradation")?
+            .texts()?
+            .iter()
+            .any(|s| s.contains(&comparison))
+    );
+    let (_, retry) = session_ok(&root, "resume", &["--handoff", &handoff_id], &scratch)?;
+    assert_eq!(retry.get("budgets")?, resumed.get("budgets")?);
+    let grant = capsule.path(&["budgets", "tokens"])?.number()?;
+    let balance = format!("The session journal has {grant} tokens available at admission.");
+    for answer in [&opened, &handed, &resumed, &retry] {
+        assert_session_tokens(answer, grant, 0)?;
+        assert!(
+            answer
+                .get("degradation")?
+                .texts()?
+                .iter()
+                .any(|line| line.starts_with(&balance))
+        );
+    }
+    let journal_after = retained_session_state(&root)?;
+    let account =
+        |snapshot: &fss_reference::agent_session::checkpoint::journal::SessionRecoveryState| {
+            snapshot
+                .sessions
+                .iter()
+                .map(|entry| (entry.session.token_budget, entry.spent_tokens))
+                .collect::<Vec<_>>()
+        };
+    assert_eq!(account(&journal_before), vec![(grant, 0)]);
+    assert_eq!(account(&journal_after), account(&journal_before));
+    let (_, later) = handoff(&root, &session, &scratch)?;
+    assert_eq!(payload(&later)?.get("budgets")?, capsule.get("budgets")?);
     assert!(
         resumed
             .path(&["executionBoundary", "invalidated"])?

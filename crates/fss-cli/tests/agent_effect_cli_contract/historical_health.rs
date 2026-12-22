@@ -89,7 +89,7 @@ fn import_bytes(
 ) -> TestResult<ContentDigest> {
     let input = directory.0.join(format!("{label}.mjpeg"));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())

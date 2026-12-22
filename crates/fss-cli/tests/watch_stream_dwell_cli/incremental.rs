@@ -49,7 +49,7 @@ fn emitted(command: &str) -> Test<Output> {
         .arg("-c")
         .arg(format!("exec \"$1\" {args}"))
         .arg("fss-incremental-test")
-        .arg(env!("CARGO_BIN_EXE_fss-event"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .output()?)
 }
 

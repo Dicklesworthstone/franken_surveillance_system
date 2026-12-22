@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Operator utility for importing, verifying, decoding and analyzing retained camera files.
 //! Uses canonical source custody and the production JPEG codec; it is not an alternate agent
 //! protocol, a calibrated threat classifier, or a production camera/model service.
@@ -1115,7 +1116,7 @@ fn report_rtsp_transcript_import(
     Ok(())
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let mut input = std::env::args_os().skip(1);
     let first = input.next();
     if first.as_deref() == Some(OsStr::new("query-replay-utc")) {

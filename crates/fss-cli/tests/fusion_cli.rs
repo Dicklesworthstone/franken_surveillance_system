@@ -57,7 +57,7 @@ fn evaluate(dir: &Path) -> TestResult<PathBuf> {
 
 fn evaluate_as(dir: &Path, generation: &str, name: &str) -> TestResult<PathBuf> {
     let (labels, candidates) = write_evaluation_inputs(dir)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-evaluate"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"))
         .arg("--labels")
         .arg(&labels)
         .arg("--candidates")
@@ -158,7 +158,7 @@ fn fuse(dir: &Path, query_text: &str, calibration: Option<&Path>) -> TestResult<
 fn fuse_many(dir: &Path, query_text: &str, calibrations: &[&Path]) -> TestResult<Output> {
     let path = dir.join("query.json");
     fs::write(&path, query_text)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-fuse"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"));
     command.arg("--query").arg(&path);
     for calibration in calibrations {
         command.arg("--calibration").arg(calibration);
@@ -605,7 +605,7 @@ fn explicit_llrs_remain_readable_and_conflicting_stdin_is_refused() -> TestResul
         outcome.contains("\"score_calibration_bindings\":[]"),
         "{outcome}"
     );
-    let conflict = Command::new(env!("CARGO_BIN_EXE_fss-fuse"))
+    let conflict = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
         .args(["--query", "-", "--calibration", "-"])
         .output()?;
     assert_refusal(&conflict, "fusion.cli.stdin_conflict");

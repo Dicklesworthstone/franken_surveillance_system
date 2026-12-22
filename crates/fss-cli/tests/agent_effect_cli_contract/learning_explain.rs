@@ -56,9 +56,17 @@ fn open_with_budget(directory: &OwnedDirectory, mission: &str, budget: &str) -> 
 }
 
 fn capture(directory: &OwnedDirectory, event: &str) -> TestResult<Captured> {
+    capture_with_budget(directory, event, "64000")
+}
+
+fn capture_with_budget(
+    directory: &OwnedDirectory,
+    event: &str,
+    budget: &str,
+) -> TestResult<Captured> {
     // The view limits a single orientation; the explicit grant separately admits a larger
     // selected forensic answer. The test never assumes that the two ceilings are the same.
-    let agent = open_with_budget(directory, CAPTURE_MISSION, "64000")?;
+    let agent = open_with_budget(directory, CAPTURE_MISSION, budget)?;
     let relay = Relay::spawn(None)?;
     let (code, planned) = agent.plan(event, relay.address, &[])?;
     assert_eq!(code, Some(0), "{planned:?}");
@@ -533,6 +541,60 @@ fn assert_private_refusal(
 }
 
 #[test]
+fn selected_learning_respects_the_live_grant_at_the_exact_forensic_boundary() -> TestResult {
+    let (directory, event) = corroborated_event("learning-one-short")?;
+    let captured = capture_with_budget(&directory, &event, "15999")?;
+    let agent = &captured.agent;
+    let before = clock_independent_tree(&agent.root)?;
+    let refused = assert_private_refusal(agent, captured.root, &["--budget-tokens", "16000"])?;
+    let remote = mcp_answer(
+        agent,
+        &captured.principal,
+        captured.root,
+        r#","budget_tokens":16000"#,
+        true,
+    )?;
+    for raw in [refused.trim_end(), remote.as_str()] {
+        let reply = parse(raw)?;
+        assert_eq!(text(&reply, &["errorId"])?, "ERR-BUDGET-EXHAUSTED-001");
+        assert_eq!(text(&reply, &["safeRetry"])?, "no");
+        assert_eq!(text(&reply, &["recoveryClass"])?, "never_unchanged");
+        assert_eq!(field(&reply, &["payload"])?, &Value::Null);
+        assert_eq!(
+            field(&reply, &["budgets", "requested", "tokens"])?.integer(),
+            Some(16000)
+        );
+        assert_eq!(
+            field(&reply, &["budgets", "consumed", "tokens"])?.integer(),
+            Some(0)
+        );
+        assert!(raw.contains("default"));
+        assert!(!raw.contains("publication locks protected this read"));
+        assert!(!raw.contains("PRIVATE_LEARNING_CANDIDATE_91c"));
+    }
+    let (code, local) = run_fss(&args(agent, captured.root, &["--budget-tokens", "15999"]))?;
+    assert_eq!(code, Some(0));
+    let remote = mcp_answer(
+        agent,
+        &captured.principal,
+        captured.root,
+        r#","budget_tokens":15999"#,
+        false,
+    )?;
+    for raw in [local.trim_end(), remote.as_str()] {
+        let reply = parse(raw)?;
+        assert_eq!(
+            field(&reply, &["budgets", "requested", "tokens"])?.integer(),
+            Some(15999)
+        );
+        assert!(raw.contains("PRIVATE_LEARNING_CANDIDATE_91c"));
+    }
+    assert_eq!(clock_independent_tree(&agent.root)?, before);
+    assert_eq!(captured.relay.connections(), 0);
+    Ok(())
+}
+
+#[test]
 fn selected_learning_explain_recovers_exact_details_without_request_or_full_inventory() -> TestResult
 {
     let (directory, event) = corroborated_event("selected-learning-explain")?;
@@ -580,6 +642,10 @@ fn selected_learning_explain_recovers_exact_details_without_request_or_full_inve
         true,
     )?;
     assert_eq!(tiny_mcp, tiny.trim_end());
+    assert_eq!(
+        field(&parse(&tiny_mcp)?, &["budgets", "requested", "tokens"])?.integer(),
+        Some(1)
+    );
     assert_eq!(clock_independent_tree(&captured.agent.root)?, before);
 
     // Possession of a root grants neither another mission nor another principal its contents.

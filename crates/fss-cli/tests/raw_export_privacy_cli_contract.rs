@@ -117,7 +117,7 @@ fn import(directory: &OwnedDirectory, sensor: &str, bytes: &[u8]) -> TestResult<
         .0
         .join(format!("{}.mjpeg", sensor.replace(':', "-")));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.deployment())
@@ -139,7 +139,7 @@ fn import(directory: &OwnedDirectory, sensor: &str, bytes: &[u8]) -> TestResult<
 }
 
 fn extract(directory: &OwnedDirectory, import_id: &str, output: &Path) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("extract")
         .arg("--root")
         .arg(directory.deployment())
@@ -152,7 +152,7 @@ fn extract(directory: &OwnedDirectory, import_id: &str, output: &Path) -> TestRe
 /// Declares (preview, then exact approval) a one-rectangle mask for `sensor`.
 fn declare_mask(directory: &OwnedDirectory, sensor: &str) -> TestResult {
     let run = |approve: Option<&str>| -> TestResult<Output> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
         command
             .args(["privacy-mask", "declare", "--root"])
             .arg(directory.deployment())
@@ -254,7 +254,7 @@ fn archive_command(
     extra: &[&str],
 ) -> TestResult<Output> {
     let scope = scope()?;
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .arg(command)
         .arg("--root")
         .arg(directory.archive())

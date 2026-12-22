@@ -67,7 +67,7 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, Box<dyn Error>> 
     Ok(result)
 }
 fn snapshot(root: &Path, site: &str) -> Result<Output, Box<dyn Error>> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .arg("--snapshot")
         .arg("--root")
         .arg(root)
@@ -140,7 +140,7 @@ fn missing_deployment_is_not_created_and_demo_cannot_select_one() -> Test {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(!root.exists());
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-dashboard"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
         .args(["--demo", "--snapshot", "--root"])
         .arg(&root)
         .output()?;

@@ -28,7 +28,7 @@ const EPOCH: u64 = u64::MAX - 4_000_000_000;
 const POINTS: [[f64; 3]; 2] = [[0.2, 0.3, 10.], [2., 1.5, 12.]];
 const VELOCITIES: [[f64; 3]; 2] = [[0.7, 0.4, 0.2], [-0.3, 0.2, -0.1]];
 
-fn checked<T>(result: crate::Result<T>) -> Test<T> {
+fn checked<T>(result: crate::legacy_bins::fss_scene_fuse::Result<T>) -> Test<T> {
     result.map_err(|error| format!("temporal report: {error:?}").into())
 }
 

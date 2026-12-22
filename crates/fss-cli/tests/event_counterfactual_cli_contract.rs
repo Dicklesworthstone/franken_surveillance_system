@@ -125,7 +125,7 @@ fn import(
 ) -> TestResult<String> {
     let input = temp.join(format!("{name}.mjpeg"));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .args(["import", "--root"])
         .arg(root)
         .args(["--site", SITE, "--input"])
@@ -179,7 +179,7 @@ fn published_corroborated(
         &recording(3, 80, -8, 8)?,
     )?;
     let run_corroborate = |extra: &[&str]| -> TestResult<Output> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+        let mut cmd = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
         cmd.args(["corroborate", "--root"]).arg(&root).args([
             "--site",
             SITE,

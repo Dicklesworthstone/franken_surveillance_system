@@ -12,6 +12,7 @@ pub(super) fn run(
     package: &RgbDetectorPackage,
     cx: &ReplayCx,
     scalar: &ScalarExecCx,
+    deadline: &retained_read::ReadDeadline,
     cancelled: &(dyn Fn() -> bool + Sync),
     out: &mut impl Write,
 ) -> RunResult<RetainedReadUsage> {
@@ -73,6 +74,8 @@ pub(super) fn run(
     // publication/journal basis under the same budget before any stdout or export is released.
     source.revalidate_snapshot_metadata()?;
     source.revalidate()?;
+    // Keep the original start, including the package load before this call.
+    deadline.admit_delivery()?;
     if let Some(path) = &options.report {
         export(path, json.as_bytes(), &options.root, cx)?;
     }

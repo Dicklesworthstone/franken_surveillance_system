@@ -83,7 +83,7 @@ pub(super) fn query_args(fixture: &Fixture, identity: Option<&str>) -> Vec<OsStr
 }
 
 fn retained_query(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .args(args)
         .output()?)
 }
@@ -101,7 +101,7 @@ fn retained_queries_match_archive_reports_for_both_codecs_with_the_archive_offli
     for codec in [RtspImportCodec::Avc, RtspImportCodec::Hevc] {
         let fixture = Fixture::new(codec, 2, 0)?;
         let archived = parse(&good(
-            Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
                 .args(query_args(&fixture, None))
                 .output()?,
         )?)?;
@@ -306,14 +306,14 @@ fn committed_deletion_prevents_later_retained_recorder_time_queries() -> Test {
     good(retained_query(&args)?)?;
 
     let plan = parse(&good(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["delete", "plan", "--root"])
             .arg(fixture.target())
             .args(["--site", SITE, "--import-id", &identity])
             .output()?,
     )?)?;
     let committed = parse(&good(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["delete", "commit", "--root"])
             .arg(fixture.target())
             .args([

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::driver::RetryReason;
+use crate::legacy_bins::fss_capture_rtsp::driver::RetryReason;
 use std::collections::VecDeque;
 
 fn args() -> Vec<OsString> {

@@ -49,7 +49,7 @@ impl Drop for Process {
 
 fn run(directory: &Directory, args: &[OsString]) -> Test<Output> {
     let binary = std::env::var_os("FSS_CAPTURE_RTSP_BIN")
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss-capture-rtsp").map(OsString::from))
+        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp").into_os_string()))
         .ok_or("missing native capture binary")?;
     let mut outputs = None;
     for ordinal in 0..100 {

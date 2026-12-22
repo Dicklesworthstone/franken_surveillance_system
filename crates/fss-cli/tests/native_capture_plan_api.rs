@@ -51,7 +51,7 @@ fn args(codec: &str) -> Vec<OsString> {
 fn binary() -> Test<PathBuf> {
     std::env::var_os("FSS_CAPTURE_RTSP_BIN")
         .map(PathBuf::from)
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss-capture-rtsp").map(PathBuf::from))
+        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")))
         .ok_or_else(|| "native capture binary is required for plan equivalence".into())
 }
 

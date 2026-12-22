@@ -107,7 +107,7 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 fn import(directory: &OwnedDirectory, bytes: &[u8], format: &str) -> TestResult<String> {
     let input = directory.0.join("recording.bin");
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -130,7 +130,7 @@ fn import(directory: &OwnedDirectory, bytes: &[u8], format: &str) -> TestResult<
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -344,7 +344,7 @@ fn retained_package_detection_flows_through_report_prepare_and_publish() -> Test
     let id = import(&directory, &jpeg(Some(180))?, "mjpeg")?;
     let package = directory.0.join("detector.fmpk");
     fs::copy(package_path(), &package)?;
-    let detect = Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+    let detect = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
         .arg("package-detect")
         .arg("--root")
         .arg(&root)

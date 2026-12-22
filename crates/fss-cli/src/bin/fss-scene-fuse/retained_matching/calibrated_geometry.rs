@@ -19,7 +19,7 @@ use fss_twin::temporal_feature_association::{
     TemporalFeatureAssociation, associate_temporal_features,
 };
 
-use crate::{Failure, Result, fail, input_error};
+use crate::legacy_bins::fss_scene_fuse::{Failure, Result, fail, input_error};
 
 #[derive(Clone, Copy)]
 pub(super) enum GeometryPolicy {

@@ -45,7 +45,7 @@ impl Drop for Directory {
 fn run(label: &str) -> TestResult<String> {
     let directory = Directory::new(label)?;
     let root = directory.0.join("root");
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .args(["run", "file-activity", "--root"])
         .arg(&root)
         .output()?;

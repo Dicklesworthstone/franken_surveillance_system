@@ -375,7 +375,7 @@ fn point_options(value: Option<&Value>) -> Result<TriangulationOptions> {
                     options.max_iterations = usize::try_from(integer(value)?)
                         .map_err(|_| input_error("iteration count overflow"))?
                 }
-                _ => unreachable!("checked keys"),
+                _ => return Err(input_error("unexpected triangulation option key")),
             }
         }
     }
@@ -403,7 +403,7 @@ fn temporal_options(value: Option<&Value>) -> Result<TemporalTriangulationOption
                     options.max_iterations = usize::try_from(integer(value)?)
                         .map_err(|_| input_error("iteration count overflow"))?
                 }
-                _ => unreachable!("checked keys"),
+                _ => return Err(input_error("unexpected triangulation option key")),
             }
         }
     }

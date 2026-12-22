@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic process-level rehearsal of the reference hydration catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,20 +28,23 @@ const SCENARIOS: [&str; 6] = [
     "h4-qualified",
 ];
 
-fn main() {
+pub(crate) fn main() -> std::process::ExitCode {
     match parse_hydration_args(env::args_os().skip(1)) {
         Ok(HydrationAction::Help) => {
             println!("{}", fss_cli::hydration_help_text());
+            std::process::ExitCode::SUCCESS
         }
         Ok(HydrationAction::Run { scenario }) => {
             if let Err(error) = run(scenario) {
                 eprintln!("fss-hydration-rehearsal: {error}");
-                std::process::exit(1);
+                std::process::ExitCode::FAILURE
+            } else {
+                std::process::ExitCode::SUCCESS
             }
         }
         Err(error) => {
             emit_diagnostic(&error, "fss-hydration-rehearsal", None);
-            std::process::exit(error.exit_identity().code as i32);
+            std::process::ExitCode::from(error.exit_identity().code)
         }
     }
 }
@@ -293,7 +297,7 @@ fn success_record(
     };
     // All text values below come from the closed scenario set and fixed portable fixture IDs.
     format!(
-        "{{\"schema\":\"fss.hydration_rehearsal.v1\",\"scenario\":\"{scenario}\",\"outcome\":\"{outcome}\",\"handleId\":\"{}\",\"descriptorDigest\":\"{}\",\"subjectDigest\":\"{}\",\"requestDigest\":\"{}\",\"receiptDigest\":\"{}\",\"availability\":\"{}\",\"requestedLevel\":\"{}\",\"deliveredLevel\":{},\"artifactDigest\":{},\"continuationDigest\":{},\"completeness\":\"{}\",\"serviceTimeNs\":{},\"reproduction\":\"cargo run -q -p fss-cli --bin fss-hydration-rehearsal -- --scenario {scenario}\"}}",
+        "{{\"schema\":\"fss.hydration_rehearsal.v1\",\"scenario\":\"{scenario}\",\"outcome\":\"{outcome}\",\"handleId\":\"{}\",\"descriptorDigest\":\"{}\",\"subjectDigest\":\"{}\",\"requestDigest\":\"{}\",\"receiptDigest\":\"{}\",\"availability\":\"{}\",\"requestedLevel\":\"{}\",\"deliveredLevel\":{},\"artifactDigest\":{},\"continuationDigest\":{},\"completeness\":\"{}\",\"serviceTimeNs\":{},\"reproduction\":\"fss-hydration-rehearsal --scenario {scenario}\"}}",
         handle.handle_id,
         handle.descriptor_digest,
         handle.subject_digest,

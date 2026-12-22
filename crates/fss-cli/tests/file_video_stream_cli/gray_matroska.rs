@@ -330,7 +330,7 @@ fn timed_avc_setup() -> Test<(Directory, String)> {
     let path = directory.0.join("timed-source.h264");
     fs::write(&path, AVC)?;
     let output = run_command(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("import")
             .arg("--root")
             .arg(directory.root())

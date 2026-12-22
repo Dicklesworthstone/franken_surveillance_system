@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Offline adapter for the reference evidence fusion rule (`fss-fusion`).
 //!
 //! Reads one fusion query (JSON) and up to sixteen score calibrations (the `fss-evaluate
@@ -944,7 +945,7 @@ fn run(args: Vec<OsString>) -> Result<String> {
     ))
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args = std::env::args_os()
         .skip(1)
         .take(2 * (MAX_CALIBRATIONS + fss_fusion::MAX_ABLATION_TARGETS + 5) + 1)

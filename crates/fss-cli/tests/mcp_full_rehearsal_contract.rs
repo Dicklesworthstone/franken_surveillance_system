@@ -121,7 +121,7 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(rightward)?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -204,7 +204,7 @@ fn publish_corroborated_event(
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .arg("corroborate")
             .arg("--root")
             .arg(&root)
@@ -444,10 +444,17 @@ fn pulse_price(reply: &Reply) -> TestResult<u64> {
     let receipt = field(payload, &["compressionReceipt"])?;
     let cost = count(payload, &["contextPack", "tokenCount"])?;
     assert_eq!(cost, count(receipt, &["actualTokens"])?);
+    assert_eq!(count(&reply.value, &["budgets", "consumed", "tokens"])?, 0);
+    let grant = count(&reply.value, &["budgets", "requested", "tokens"])?;
     assert_eq!(
-        cost,
-        count(&reply.value, &["budgets", "consumed", "tokens"])?
+        count(&reply.value, &["budgets", "remaining", "tokens"])?,
+        grant
     );
+    assert_eq!(
+        count(payload, &["resourceState", "available", "tokens"])?,
+        grant
+    );
+    assert!(cost <= grant);
     assert!(cost <= count(receipt, &["targetTokens"])?);
     assert!(count(receipt, &["targetTokens"])? <= 300);
     assert_eq!(
@@ -527,11 +534,11 @@ fn full_14_operation_mcp_rehearsal_and_explain_parity() -> TestResult {
     assert_eq!(pulse_price(&retry)?, cost);
     let pulse_id = text(&exact.value, &["sessionId"])?;
     assert_eq!(text(&retry.value, &["sessionId"])?, pulse_id);
-    // MCP session_orient is stateless. Use the native session-bound grammar to
-    // distinguish a response too small from a request above the retained grant.
-    for (tokens, error_id, refresh) in [
-        ("1", "ERR-AGENT-CONTEXT-INCOMPLETE-001", false),
-        ("300", "ERR-AGENT-SESSION-STALE-001", true),
+    // The retained workspace is current. Neither a tiny context nor an
+    // allowance above the grant can be repaired by rebasing it.
+    for (tokens, error_id) in [
+        ("1", "ERR-AGENT-CONTEXT-INCOMPLETE-001"),
+        ("300", "ERR-BUDGET-EXHAUSTED-001"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_fss"))
             .args(["session", "orient", "--json", "--root"])
@@ -549,12 +556,22 @@ fn full_14_operation_mcp_rehearsal_and_explain_parity() -> TestResult {
             .output()?;
         assert_eq!(output.status.code(), Some(5));
         let refusal = parse(std::str::from_utf8(&output.stdout)?.trim())?;
-        assert_eq!(text(&refusal, &["errorId"])?, error_id);
-        assert_eq!(
-            field(&refusal, &["resnapshotRequired"])?,
-            &Value::Bool(refresh)
-        );
-        assert_eq!(field(&refusal, &["payload"])?, &Value::Null);
+        let remote = mcp.call(
+            "session_orient",
+            &object(&[
+                ("session", string(pulse_id)),
+                ("view", string("pulse")),
+                ("budget_tokens", tokens.to_owned()),
+            ]),
+            Some("AOP-003"),
+        )?;
+        assert!(remote.failed);
+        for reply in [&refusal, &remote.value] {
+            assert_eq!(text(reply, &["errorId"])?, error_id);
+            assert_eq!(text(reply, &["safeRetry"])?, "no");
+            assert_eq!(field(reply, &["resnapshotRequired"])?, &Value::Bool(false));
+            assert_eq!(field(reply, &["payload"])?, &Value::Null);
+        }
     }
     let handed = mcp.call(
         "handoff",

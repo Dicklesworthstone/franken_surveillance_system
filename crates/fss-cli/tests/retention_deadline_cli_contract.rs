@@ -40,8 +40,8 @@ impl OutputUnlocked for std::process::Command {
 }
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
-const HOLD: &str = env!("CARGO_BIN_EXE_fss-hold");
-const EVENT: &str = env!("CARGO_BIN_EXE_fss-event");
+fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
+fn event_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event") }
 const SITE: &str = "site:retention-cli";
 
 struct Directory(PathBuf);
@@ -141,7 +141,7 @@ fn due_is_read_only_and_only_approved_expiry_unblocks_native_deletion() -> TestR
 
     let mutation =
         |action: &str, now: Option<&str>, approval: Option<&str>| -> TestResult<Output> {
-            let mut command = Command::new(HOLD);
+            let mut command = Command::new(hold_bin());
             command.arg(action).arg("--root").arg(&root).args([
                 "--site",
                 SITE,
@@ -165,7 +165,7 @@ fn due_is_read_only_and_only_approved_expiry_unblocks_native_deletion() -> TestR
         };
     let deletion = || -> TestResult<String> {
         success(
-            Command::new(EVENT)
+            Command::new(event_bin())
                 .args(["delete", "plan"])
                 .arg("--root")
                 .arg(&root)
@@ -191,7 +191,7 @@ fn due_is_read_only_and_only_approved_expiry_unblocks_native_deletion() -> TestR
         ("1000:1002", "eligible_for_expiry", 1),
     ] {
         let due = success(
-            Command::new(HOLD)
+            Command::new(hold_bin())
                 .arg("due")
                 .arg("--root")
                 .arg(&root)
@@ -242,7 +242,7 @@ fn due_is_read_only_and_only_approved_expiry_unblocks_native_deletion() -> TestR
     let plan = deletion()?;
     assert!(!plan.contains("\"kind\":\"evidence_hold\""));
     let deleted = success(
-        Command::new(EVENT)
+        Command::new(event_bin())
             .args(["delete", "commit"])
             .arg("--root")
             .arg(&root)
@@ -258,7 +258,7 @@ fn due_is_read_only_and_only_approved_expiry_unblocks_native_deletion() -> TestR
     )?;
     assert!(deleted.contains("\"outcome\":\"completed\""));
     let listed = success(
-        Command::new(HOLD)
+        Command::new(hold_bin())
             .arg("list")
             .arg("--root")
             .arg(&root)
@@ -281,7 +281,7 @@ fn absent_clock_malformed_bounds_and_cross_command_options_never_create_a_root()
         vec!["--attested-now-ns", "1:2:3"],
         vec!["--attested-now-ns", "1:2", "--approve", "sha256:bad"],
     ] {
-        let result = Command::new(HOLD)
+        let result = Command::new(hold_bin())
             .arg("due")
             .arg("--root")
             .arg(&absent)
@@ -291,7 +291,7 @@ fn absent_clock_malformed_bounds_and_cross_command_options_never_create_a_root()
         assert!(!result.status.success());
         assert!(!absent.exists());
     }
-    let result = Command::new(HOLD)
+    let result = Command::new(hold_bin())
         .arg("due")
         .arg("--root")
         .arg(&absent)

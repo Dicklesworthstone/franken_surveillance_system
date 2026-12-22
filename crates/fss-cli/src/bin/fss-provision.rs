@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! fss-provision — factory-state camera onboarding substrate
 //! (LAB-PROVISION-001, bead family `fss-provision`).
 //!
@@ -337,7 +338,7 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         print!("{HELP}");

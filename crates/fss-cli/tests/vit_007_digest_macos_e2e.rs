@@ -91,9 +91,9 @@ fn bin_path(name: &str) -> TestResult<PathBuf> {
     let (env_key, compiled) = match name {
         "capture" => (
             "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss-capture-rtsp"),
+            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
         ),
-        "onvif" => ("FSS_ONVIF_BIN", option_env!("CARGO_BIN_EXE_fss-onvif")),
+        "onvif" => ("FSS_ONVIF_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-onvif"))),
         _ => return Err(format!("unknown binary {name}").into()),
     };
     std::env::var_os(env_key)

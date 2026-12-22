@@ -392,7 +392,7 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(motion)?)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("import")
         .arg("--root")
@@ -420,7 +420,7 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -725,6 +725,13 @@ fn orient(root: &Path, view: &str) -> TestResult<(Json, String)> {
             .ok_or("brief lists the follow affordance")?;
         assert_eq!(follow.get("operationId")?.text()?, "AOP-004");
         assert_eq!(follow.get("robustnessClass")?.text()?, "wait_and_watch");
+        assert_eq!(follow.get("outputView")?.text()?, "AVIEW-002");
+        assert!(
+            envelope
+                .path(&["payload", "affordances"])?
+                .items()?
+                .contains(follow)
+        );
         let targets = follow.get("targets")?.texts()?;
         assert_eq!(targets.len(), 1);
         // affordance_cost_repricing compares targets, so the target is anchor-invariant: the anchor followed from
@@ -1377,12 +1384,23 @@ fn ordinary_follow_projects_the_same_metadata_without_an_original_recording_chun
 }
 
 fn mcp_follow(root: &Path, since: &str, wait_ms: u64) -> TestResult<(String, Json)> {
+    mcp_follow_view(root, since, "brief", Some(wait_ms))
+}
+
+fn mcp_follow_view(
+    root: &Path,
+    since: &str,
+    view: &str,
+    wait_ms: Option<u64>,
+) -> TestResult<(String, Json)> {
     let quote = |value: &str| format!("\"{}\"", fss_cli::escape_json_str(value));
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"follow-wait-contract","version":"1"}}}"#;
     let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let wait = wait_ms.map_or_else(String::new, |ms| format!(r#","wait_ms":{ms}"#));
     let request = format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_follow","arguments":{{"since":{},"view":"brief","wait_ms":{wait_ms}}}}}}}"#,
-        quote(since)
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_follow","arguments":{{"since":{},"view":{}{wait}}}}}}}"#,
+        quote(since),
+        quote(view)
     );
     let mut process = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
         .arg("--root")
@@ -1410,6 +1428,139 @@ fn mcp_follow(root: &Path, since: &str, wait_ms: u64) -> TestResult<(String, Jso
         .text()?
         .to_owned();
     Ok((body, wire))
+}
+
+#[test]
+fn commissioned_site_can_follow_the_advertised_view_without_inventing_history() -> TestResult {
+    let _serial = serial();
+    let directory = OwnedDirectory::new("offered-view")?;
+    let root = directory.root();
+    let (code, _, stderr) = run_fss(&command_args(
+        "quickstart",
+        &root,
+        &[
+            "rtsp://127.0.0.1:1/synthetic",
+            "--site",
+            SITE,
+            "--camera-id",
+            "sensor:fixed",
+            "--dimensions",
+            "160x128",
+            "--no-model",
+        ],
+    ))?;
+    assert_eq!(code, Some(0), "{stderr}");
+    let journal = root.join("effects/standing_alerts.fssj");
+    assert!(!journal.exists());
+    for missing in [true, false] {
+        if !missing {
+            fs::File::create_new(&journal)?;
+        }
+        let before = tree_digest(&root)?;
+        let (orientation, token) = orient(&root, "brief")?;
+        let offer = orientation
+            .get("affordances")?
+            .items()?
+            .iter()
+            .find(|item| {
+                item.get("operationId")
+                    .and_then(Json::text)
+                    .is_ok_and(|id| id == "AOP-004")
+            })
+            .ok_or("missing follow offer")?;
+        let view_id = offer.get("outputView")?.text()?;
+        let view = match view_id {
+            "AVIEW-001" => "pulse",
+            "AVIEW-002" => "brief",
+            _ => return Err("follow offered an unsupported view".into()),
+        };
+        // A recommendation must not silently raise the limit of an ordinary
+        // Pulse request, or turn a verified empty journal into missing history.
+        let (code, raw, stderr) = run_fss(&follow_args(&root, &token, &[]))?;
+        let default = assert_follow_envelope(&raw, "AVIEW-001")?;
+        let (pulse, _) = mcp_follow_view(&root, &token, "pulse", None)?;
+        assert_eq!(Json::parse(&pulse)?, default);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(default.get("outcome")?.text()?, "ok");
+        assert_eq!(
+            default
+                .path(&["budgets", "requested", "tokens"])?
+                .number()?,
+            600
+        );
+        let used = default.path(&["budgets", "consumed", "tokens"])?.number()?;
+        assert!(used > 0 && used <= 600);
+        assert_eq!(
+            default
+                .get("warnings")?
+                .texts()?
+                .iter()
+                .any(|s| s.contains("Standing alerts unknown")),
+            missing
+        );
+        if missing {
+            let (code, raw, stderr) = run_fss(&command_args(
+                "orient",
+                &root,
+                &["--view", "pulse", "--budget-tokens", "1"],
+            ))?;
+            let refusal = Json::parse(&raw)?;
+            assert_eq!(code, Some(5), "{stderr}");
+            assert_eq!(
+                refusal.get("errorId")?.text()?,
+                "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+            );
+            assert_eq!(refusal.get("payload")?, &Json::Null);
+            assert_eq!(refusal.get("safeRetry")?.text()?, "no");
+        }
+        let (stdout, response) = follow_ok(&root, &token, &["--view", view], view_id)?;
+        let (mcp, _) = mcp_follow_view(&root, &token, view, None)?;
+        assert_eq!(Json::parse(&mcp)?, response);
+        assert_eq!(
+            response
+                .get("warnings")?
+                .texts()?
+                .iter()
+                .any(|s| s.contains("Standing alerts unknown")),
+            missing
+        );
+        for dimension in ["tokens", "bytes", "storageOperations"] {
+            let consumed = response
+                .path(&["budgets", "consumed", dimension])?
+                .number()?;
+            let quote = offer.path(&["costVector", dimension])?.number()?;
+            assert!(
+                consumed > 0 && consumed <= quote,
+                "{dimension}: {consumed} vs {quote}"
+            );
+        }
+        let requested = response
+            .path(&["budgets", "requested", "tokens"])?
+            .number()?;
+        assert_eq!(
+            requested,
+            2 * orientation
+                .path(&["budgets", "requested", "tokens"])?
+                .number()?
+        );
+        let consumed = response
+            .path(&["budgets", "consumed", "tokens"])?
+            .number()?;
+        assert_eq!(
+            response
+                .path(&["budgets", "remaining", "tokens"])?
+                .number()?,
+            requested - consumed
+        );
+        assert_eq!(tree_digest(&root)?, before);
+        assert_answer_conforms(
+            &stdout,
+            "agent_meaningful_delta.v1.json",
+            &directory.0,
+            "offered follow",
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1459,7 +1610,7 @@ fn bounded_wait_cli_and_mcp_wake_immediately_for_protected_gaps_and_require_resn
     let root = quiet.root();
     let (import_id, since) = quiet_wait_fixture(&quiet)?;
     let (legacy, _) = follow_ok(&root, &since, &["--view", "brief"], "AVIEW-002")?;
-    let decoded = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let decoded = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("decode")
         .arg("--root")
         .arg(&root)

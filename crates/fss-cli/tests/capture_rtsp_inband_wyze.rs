@@ -91,9 +91,9 @@ fn bind_loopback() -> Test<(TcpListener, SocketAddr)> {
 
 fn run_bin(kind: &str, args: &[OsString]) -> Test<Output> {
     let bin = match kind {
-        "capture" => env!("CARGO_BIN_EXE_fss-capture-rtsp"),
-        "import" => env!("CARGO_BIN_EXE_fss-import-rtsp"),
-        "file" => env!("CARGO_BIN_EXE_fss-file"),
+        "capture" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"),
+        "import" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"),
+        "file" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"),
         other => return Err(format!("unknown binary {other}").into()),
     };
     let output = Command::new(bin)

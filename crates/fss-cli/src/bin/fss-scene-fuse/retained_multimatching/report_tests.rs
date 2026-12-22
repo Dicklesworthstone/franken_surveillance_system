@@ -25,7 +25,7 @@ const WORK: u64 = 300_000_000;
 const REPORT_BYTES: usize = 32 * 1024 * 1024;
 const POINTS: [[f64; 3]; 2] = [[0.2, 0.3, 10.], [2., 1.5, 12.]];
 
-fn checked<T>(value: crate::Result<T>) -> Test<T> {
+fn checked<T>(value: crate::legacy_bins::fss_scene_fuse::Result<T>) -> Test<T> {
     value.map_err(|error| format!("multi-camera report: {error:?}").into())
 }
 fn field<'a>(value: &'a Value, path: &[&str]) -> Test<&'a Value> {
@@ -60,7 +60,7 @@ fn close_position(value: &Value, expected: [f64; 3]) -> Test {
     Ok(())
 }
 fn twin() -> Test<PropertyTwin> {
-    let package = crate::matching::fixtures::package();
+    let package = crate::legacy_bins::fss_scene_fuse::matching::fixtures::package();
     Ok(import_twin(
         &package,
         ImportExpectation {

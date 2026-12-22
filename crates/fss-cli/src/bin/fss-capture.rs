@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Explicit, bounded local acquisition over the existing native HTTP recording owner.
 //! JSONL pins precede root publication; a deliberate count stop is NOT native EOF.
 
@@ -540,7 +541,11 @@ impl Owner<'_> {
     fn pause(&self) -> Result<(), HttpCameraDenial> {
         self.live("capture_http:wait")?;
         let remaining = self.deadline.saturating_sub(self.now()?);
-        std::thread::sleep(Duration::from_nanos(remaining.min(1_000_000)));
+        let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+            Duration::from_nanos(remaining.min(1_000_000)),
+            Duration::from_millis(1),
+            || self.authority.cancellation_reason.is_some(),
+        );
         self.live("capture_http:wait")
     }
 }
@@ -916,7 +921,7 @@ fn capture<W: Write>(o: &Options, out: &mut W) -> Result<bool, &'static str> {
     result
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(66).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         return match write_bounded(&mut io::stdout().lock(), HELP.as_bytes()) {

@@ -47,7 +47,7 @@ impl Drop for Directory {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
         .args(args)
         .output()?)
 }
@@ -365,7 +365,7 @@ fn assert_import_workflow(separate_pages: bool) -> Test {
         &identity,
     ];
     let verified = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("verify")
             .args(common)
             .output()?,
@@ -374,7 +374,7 @@ fn assert_import_workflow(separate_pages: bool) -> Test {
     assert!(verified.contains("segment_count=8"));
     assert!(verified.contains("absence_certifiable=false"));
     let decoded = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("decode")
             .args(common)
             .args([

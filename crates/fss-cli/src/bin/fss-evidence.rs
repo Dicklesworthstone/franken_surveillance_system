@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Read-only operator analysis of retained event support dependencies.
 //! This is not an agent-session operation, an evidence export, or an effect grant.
 
@@ -508,7 +509,7 @@ fn emit(writer: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(activity::MAX_ARGS + 1)

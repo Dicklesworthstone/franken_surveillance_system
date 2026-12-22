@@ -8,7 +8,7 @@
 
 use super::super::tests::{Fixture, checked, context, field, h, json, put};
 use super::*;
-use crate::matching::fixtures::{HEIGHT, LEFT, RIGHT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, LEFT, RIGHT, WIDTH};
 use fss_cli::json_input::{Value, parse, parse_reconstruction_atlas_report as parse_report};
 use fss_core::{CanonicalEncode, TimestampNs};
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
@@ -40,7 +40,7 @@ fn later_jpeg(original: &[u8], camera: usize) -> Test<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(in crate::retained_matching) fn fixture(label: &str, raw_left: bool) -> Test<Fixture> {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn fixture(label: &str, raw_left: bool) -> Test<Fixture> {
     let mut f = Fixture::new(label)?;
     let cx = context(&f.options.root)?;
     let mut deployment = ReferenceDeployment::reopen(&f.options.root, &f.options.site, &cx)?;

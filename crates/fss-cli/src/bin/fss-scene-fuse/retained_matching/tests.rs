@@ -3,7 +3,7 @@
 //! Original paired JPEGs encode a synthetic plane; this tests composition, not calibration.
 
 use super::*;
-use crate::matching::fixtures::{HEIGHT, LEFT, RIGHT, WIDTH, package, rig_document};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, LEFT, RIGHT, WIDTH, package, rig_document};
 use fss_cli::json_input::{Value, parse};
 use fss_cli::json_output::{array, object, string};
 use fss_core::{CanonicalEncode, LedgerAnchor, SensorCapsule, SensorId, StreamId, TimestampNs};

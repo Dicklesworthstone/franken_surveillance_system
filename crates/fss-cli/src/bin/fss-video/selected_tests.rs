@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::plan::{Command, Plan};
+use crate::legacy_bins::fss_video::plan::{Command, Plan};
 use fss_core::{CanonicalEncoder, ContentDigest};
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -46,21 +46,21 @@ fn legacy_digest(p: &Plan) -> Result<ContentDigest> {
         p.segments
     };
     let native = match p.codec {
-        crate::plan::Codec::Avc => format!("{:?}", p.avc_limits(count)?),
-        crate::plan::Codec::Hevc => format!("{:?}", p.hevc_limits(count)),
+        crate::legacy_bins::fss_video::plan::Codec::Avc => format!("{:?}", p.avc_limits(count)?),
+        crate::legacy_bins::fss_video::plan::Codec::Hevc => format!("{:?}", p.hevc_limits(count)),
     };
     e.text(&native);
     e.text(fss_reference::ingest::recorded_decode::video_budget::VIDEO_DECODE_WORK_MODEL);
     e.digest(match p.codec {
-        crate::plan::Codec::Avc => {
+        crate::legacy_bins::fss_video::plan::Codec::Avc => {
             fss_reference::ingest::recorded_decode::h264::h264_decoder_identity()
         }
-        crate::plan::Codec::Hevc => {
+        crate::legacy_bins::fss_video::plan::Codec::Hevc => {
             fss_reference::ingest::recorded_decode::h265::h265_decoder_identity()
         }
     });
-    e.u64(crate::plan::MANIFEST_RESERVE as u64);
-    e.u64(crate::plan::STORAGE_OPERATIONS);
+    e.u64(crate::legacy_bins::fss_video::plan::MANIFEST_RESERVE as u64);
+    e.u64(crate::legacy_bins::fss_video::plan::STORAGE_OPERATIONS);
     for s in [
         p.command.text(),
         p.root.to_str().ok_or_else(|| fail("root"))?,
@@ -90,7 +90,7 @@ fn legacy_digest(p: &Plan) -> Result<ContentDigest> {
         p.work,
         p.derived as u64,
         p.timeout_ms,
-        crate::plan::REPORT_LIMIT as u64,
+        crate::legacy_bins::fss_video::plan::REPORT_LIMIT as u64,
     ] {
         e.u64(n);
     }
@@ -146,7 +146,7 @@ fn tiled_hevc_admission_requires_a_new_operator_plan_identity() -> Result<()> {
     assert_ne!(plan.digest()?, old);
     plan.approval = Some(old);
     let mut output = Vec::new();
-    assert!(crate::operation::run(&plan, &mut output).is_err());
+    assert!(crate::legacy_bins::fss_video::operation::run(&plan, &mut output).is_err());
     assert!(
         output.is_empty(),
         "old admission approval must fail before storage or publication"
@@ -210,7 +210,7 @@ fn selection_cannot_be_used_on_reads_or_verified_with_an_all_frame_approval() ->
     selected.output_index = Some(1);
     selected.approval = Some(legacy.digest()?);
     let mut output = Vec::new();
-    assert!(crate::operation::run(&selected, &mut output).is_err());
+    assert!(crate::legacy_bins::fss_video::operation::run(&selected, &mut output).is_err());
     assert!(
         output.is_empty(),
         "wrong approval must precede storage and output"

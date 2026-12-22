@@ -14,7 +14,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_cli::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
@@ -315,20 +314,26 @@ fn run(options: &Options, out: &mut impl Write) -> Run<()> {
     })?;
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
-    let result = run_with(options, &root, &cx, &cancelled, out);
+    let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
+    let result = inspect(options, &root, &cx, &cancelled).and_then(|json| {
+        deadline.admit_delivery()?;
+        if let Some(path) = &options.report_out {
+            super::export(path, json.as_bytes(), &root, &cx)?;
+        }
+        out.write_all(json.as_bytes())?;
+        Ok(())
+    });
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
-fn run_with(
+fn inspect(
     options: &Options,
     root: &Path,
     cx: &ReplayCx,
     cancelled: &(dyn Fn() -> bool + Sync),
-    out: &mut impl Write,
-) -> Run<()> {
+) -> Run<String> {
     let source =
         ImmutableRetainedSource::open_cancellable(root, options.read_limits, cx, cancelled)?;
     if source.site_lineage() != options.site {
@@ -352,11 +357,7 @@ fn run_with(
     cx.checkpoint("detect_osd:delivery")?;
     source.revalidate_snapshot_metadata()?;
     source.revalidate()?;
-    if let Some(path) = &options.report_out {
-        super::export(path, json.as_bytes(), root, cx)?;
-    }
-    out.write_all(json.as_bytes())?;
-    Ok(())
+    Ok(json)
 }
 
 pub(super) fn main(args: &[OsString]) -> ExitCode {

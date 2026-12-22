@@ -8,8 +8,8 @@ use fss_twin::multiview_feature_association::{
     ComponentOutcome, FeatureComponent, MultiFeatureAssociation, PairReference,
 };
 
-use crate::matching::report::{AssociationRows, association_rows, point};
-use crate::{Result, fail};
+use crate::legacy_bins::fss_scene_fuse::matching::report::{AssociationRows, association_rows, point};
+use crate::legacy_bins::fss_scene_fuse::{Result, fail};
 
 pub(in super::super) struct GeometryReport {
     pub(in super::super) json: String,

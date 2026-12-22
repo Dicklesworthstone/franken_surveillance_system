@@ -67,7 +67,7 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     assert_eq!(ContentDigest::sha256(MODEL).to_text(), MODEL_DIGEST);
     fs::write(&source, [JPEG, JPEG, JPEG].concat())?;
     fs::write(&model, MODEL)?;
-    let result = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let result = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -95,7 +95,7 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     })
 }
 fn command(f: &Fixture, report: &Path, frames: usize, from_file: bool) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_fss-infer"));
+    let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
     c.arg("analyze")
         .arg("--root")
         .arg(&f.root)
@@ -196,7 +196,7 @@ fn one_command_report_replays_without_external_inputs_and_prepares_an_event() ->
     assert_eq!(field(&repeated, "model_work_charged")?, "0");
     assert_eq!(snapshot(&f.root)?, before);
     let event_path = f.dir.0.join("candidate.json");
-    let prepared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let prepared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("prepare")
         .arg("--root")
         .arg(&f.root)

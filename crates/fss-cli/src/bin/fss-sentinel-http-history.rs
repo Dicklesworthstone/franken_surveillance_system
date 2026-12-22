@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Exact retained HTTP history → native motion-independent trained detector bursts.
 
 #[path = "fss-watch-rtsp-campaign/archive_open.rs"]
@@ -78,7 +79,7 @@ fn emit(text: &str, maximum: usize) -> io::Result<()> {
     output.flush()
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(plan::MAX_ARGUMENTS + 1)

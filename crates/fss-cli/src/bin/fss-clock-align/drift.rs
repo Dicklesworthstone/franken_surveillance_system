@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Explicit affine-rate input and complete diagnostics; v1 offset bytes stay unchanged.
 
-use super::{MAX_REPORT_BYTES, Result, failure, input};
+use super::{Result, failure, input, report, scan_failure};
 use crate::agent_json::{object, string};
 use crate::json_input::Value;
 use fss_core::ContentDigest;
@@ -97,11 +97,11 @@ pub(super) fn query(value: &Value) -> Result<Query> {
 pub fn analyze(
     value: &Value,
     digest: ContentDigest,
-    work_limit: u64,
+    work: &mut WorkBudget<'_>,
     input_bytes: usize,
 ) -> Result<(String, bool)> {
     let query = query(value)?;
-    let mut work = WorkBudget::new(work_limit);
+    let work_limit = work.remaining();
     let scan = scan_clock_drift(
         query.common.pair,
         query.target_anchor_ns,
@@ -109,20 +109,14 @@ pub fn analyze(
         &query.common.validation,
         &query.hypotheses,
         query.common.options,
-        &mut work,
+        work,
     )
-    .map_err(|error| failure("scan", error.to_string()))?;
+    .map_err(scan_failure)?;
     let supported = scan
         .trials
         .iter()
         .any(|trial| trial.consistent_for_all_capture_times());
-    let report = render(&query, &scan, digest, work_limit, input_bytes);
-    if report.len() >= MAX_REPORT_BYTES {
-        return Err(failure(
-            "limit",
-            "complete drift report exceeds output bound",
-        ));
-    }
+    let report = render(&query, &scan, digest, work_limit, input_bytes, work)?;
     Ok((report, supported))
 }
 
@@ -259,9 +253,10 @@ fn render(
     digest: ContentDigest,
     work_limit: u64,
     input_bytes: usize,
-) -> String {
+    work: &mut WorkBudget<'_>,
+) -> Result<String> {
     let common = &query.common;
-    let trials = array(scan.trials.iter().map(render_trial));
+    let trials = report::render_trials(&scan.trials, work, render_trial)?;
     let report = object(&[
         ("schema", string("fss.clock_drift_report.v1")),
         ("input_digest", string(&digest.to_text())),
@@ -372,14 +367,7 @@ fn render(
         ),
         ("trials", trials),
     ]);
-    object(&[
-        ("schema", string("fss.clock_drift_response.v1")),
-        (
-            "report_digest",
-            string(&ContentDigest::sha256(report.as_bytes()).to_text()),
-        ),
-        ("report", report),
-    ])
+    report::response("fss.clock_drift_response.v1", report, work)
 }
 
 #[cfg(test)]
@@ -479,7 +467,7 @@ mod tests {
                 analyze(
                     &Value::Object(fields),
                     ContentDigest::sha256(FIXTURE),
-                    100_000_000,
+                    &mut WorkBudget::new(100_000_000),
                     FIXTURE.len()
                 )
                 .is_err()

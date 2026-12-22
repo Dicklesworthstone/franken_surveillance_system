@@ -175,7 +175,7 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 }
 
 fn import_output(root: &Path, input: &Path, sensor: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(root)
@@ -214,7 +214,7 @@ fn input_path(directory: &OwnedDirectory, sensor: &str) -> PathBuf {
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -224,7 +224,7 @@ fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
 }
 
 fn file(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg(command)
         .arg("--root")
         .arg(root)
@@ -266,7 +266,7 @@ fn package_path() -> PathBuf {
 }
 
 fn package_detect(root: &Path, import_id: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
         .arg("package-detect")
         .arg("--root")
         .arg(root)
@@ -292,7 +292,7 @@ fn package_detect(root: &Path, import_id: &str) -> TestResult<Output> {
 }
 
 fn delete_plan(root: &Path, import_id: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(root)
         .args(["--site", SITE, "--import-id", import_id])
@@ -300,7 +300,7 @@ fn delete_plan(root: &Path, import_id: &str) -> TestResult<Output> {
 }
 
 fn delete_commit(root: &Path, plan: &str, approval: &str) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(root)
         .args(["--site", SITE, "--plan", plan, "--approve", approval])

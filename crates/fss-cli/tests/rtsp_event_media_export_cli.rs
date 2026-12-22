@@ -461,7 +461,7 @@ impl Fixture {
 
     fn review_show(&self) -> Test<Value> {
         let report = success(&execute_binary(
-            env!("CARGO_BIN_EXE_fss-review"),
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
             &[
                 "show".into(),
                 "--root".into(),
@@ -493,13 +493,13 @@ impl Fixture {
             reason.into(),
         ];
         let before = self.journals()?;
-        let preview = success(&execute_binary(env!("CARGO_BIN_EXE_fss-review"), &args)?)?;
+        let preview = success(&execute_binary(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"), &args)?)?;
         let proposed = field(&preview, "result")?;
         assert_eq!(text(proposed, "status")?, "proposed");
         assert_eq!(field(proposed, "published")?.boolean(), Some(false));
         assert_eq!(self.journals()?, before, "review preview must not publish");
         let committed = success(&execute_binary(
-            env!("CARGO_BIN_EXE_fss-review"),
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
             &approved(args, text(proposed, "approval_digest")?),
         )?)?;
         let result = field(&committed, "result")?;
@@ -554,10 +554,10 @@ impl Drop for OwnedChild {
     }
 }
 fn execute(args: &[OsString]) -> Test<Output> {
-    execute_binary(env!("CARGO_BIN_EXE_fss-export"), args)
+    execute_binary(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export"), args)
 }
 
-fn execute_binary(binary: &str, args: &[OsString]) -> Test<Output> {
+fn execute_binary(binary: impl AsRef<std::ffi::OsStr>, args: &[OsString]) -> Test<Output> {
     let capture = Directory::new("process")?;
     let stdout = capture.0.join("stdout");
     let stderr = capture.0.join("stderr");
@@ -987,7 +987,7 @@ fn reviewed_native_avc_and_hevc_exports_keep_original_video_and_operator_asserti
         // Source export may follow verified review lineage. Native replay must still refuse
         // to present the operator's successor as the original sensor computation.
         let native_read = execute_binary(
-            env!("CARGO_BIN_EXE_fss-event"),
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"),
             &[
                 "read".into(),
                 "--root".into(),

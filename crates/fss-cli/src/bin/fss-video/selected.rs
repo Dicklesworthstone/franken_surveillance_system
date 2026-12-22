@@ -6,7 +6,7 @@ use super::{
     Frame, Gate, Plan, Range, RecordedVideoDecodeBudget, ReferenceDeployment, Reports, frame_json,
     publication_limits, scope,
 };
-use crate::{Result, fail};
+use crate::legacy_bins::fss_video::{Result, fail};
 use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 use fss_reference::ingest::recorded_decode::h264::MAX_H264_RANGE_SEGMENTS;
 use fss_reference::ingest::video_publication::PublishedVideoFrame;
@@ -97,8 +97,8 @@ pub(super) fn publish<W: Write>(
     if quote > plan.derived {
         return Err(fail("selected frame exceeds derived byte allowance"));
     }
-    if crate::plan::REPORT_LIMIT.saturating_sub(reports.bytes)
-        < crate::plan::SELECTED_REPORT_RESERVE
+    if crate::legacy_bins::fss_video::plan::REPORT_LIMIT.saturating_sub(reports.bytes)
+        < crate::legacy_bins::fss_video::plan::SELECTED_REPORT_RESERVE
     {
         return Err(fail("selected frame report reserve exhausted"));
     }

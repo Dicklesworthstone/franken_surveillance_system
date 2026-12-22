@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Operator-local custody audit of one exact current event's publication closure.
 //! No effect, export or universal agent-operation authority is granted.
 
@@ -476,7 +477,7 @@ fn emit(writer: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     let result = match parse(&args) {
         Ok(None) => Ok((HELP.to_owned(), true)),

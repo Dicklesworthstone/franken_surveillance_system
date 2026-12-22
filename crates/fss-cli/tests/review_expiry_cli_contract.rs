@@ -30,9 +30,9 @@ const SITE: &str = "site:review-expiry-cli";
 const SENSOR: &str = "sensor:review-expiry-cli";
 const OWNER: &str = "principal:local-operator";
 const READER: &str = "principal:reviewer";
-const EVENT: &str = env!("CARGO_BIN_EXE_fss-event");
-const HOLD: &str = env!("CARGO_BIN_EXE_fss-hold");
-const EXPORT: &str = env!("CARGO_BIN_EXE_fss-export");
+fn event_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event") }
+fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
+fn export_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export") }
 const SOURCE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../fss-container/tests/fixtures/indexed_avc.mp4"
@@ -193,7 +193,7 @@ impl Fixture {
     }
 
     fn cleanup(&self, command: &str, now: &str, exact: Option<(&str, &str)>) -> Test<Output> {
-        let mut process = Command::new(EVENT);
+        let mut process = Command::new(event_bin());
         process
             .args(["delete", command])
             .arg("--root")
@@ -213,7 +213,7 @@ impl Fixture {
     }
 
     fn hold(&self, command: &str, approval: Option<&str>) -> Test<Value> {
-        let mut process = Command::new(HOLD);
+        let mut process = Command::new(hold_bin());
         process.arg(command).arg("--root").arg(&self.root).args([
             "--site",
             SITE,
@@ -356,7 +356,7 @@ fn expiry_cli_preserves_originals_and_shared_live_media_with_exact_cold_retry() 
     assert_eq!(text(&completed, "outcome")?, "completed");
     f.verify_original_and_current_review()?;
     let shown = success(
-        &Command::new(EXPORT)
+        &Command::new(export_bin())
             .arg("review-show")
             .arg("--root")
             .arg(&f.root)
@@ -488,7 +488,7 @@ fn a_new_approved_review_can_recreate_expired_media_without_reviving_old_grants(
     cx.drain_and_finalize();
 
     let publish = |approval: Option<&str>| -> Test<Value> {
-        let mut process = Command::new(EXPORT);
+        let mut process = Command::new(export_bin());
         process.arg("review").arg("--root").arg(&f.root).args([
             "--site",
             SITE,
@@ -577,7 +577,7 @@ fn malformed_expiry_cli_refuses_before_opening_or_creating_a_deployment() -> Tes
             ],
         ),
     ] {
-        let output = Command::new(EVENT)
+        let output = Command::new(event_bin())
             .args(["delete", command])
             .arg("--root")
             .arg(&missing)

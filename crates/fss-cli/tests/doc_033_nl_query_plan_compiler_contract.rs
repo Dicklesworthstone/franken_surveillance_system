@@ -220,7 +220,7 @@ fn seed_deployment(scratch: &Path, dep_root: &Path) -> TestResult<(LedgerAnchor,
     ] {
         let mjpeg_path = scratch.join(format!("{label}.mjpeg"));
         fs::write(&mjpeg_path, encode_corroboration_mjpeg(rightward)?)?;
-        let out = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["import", "--root"])
             .arg(dep_root)
             .args(["--site", SITE_ID, "--input"])
@@ -269,7 +269,7 @@ fn seed_deployment(scratch: &Path, dep_root: &Path) -> TestResult<(LedgerAnchor,
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(args)
             .output()?)
     };

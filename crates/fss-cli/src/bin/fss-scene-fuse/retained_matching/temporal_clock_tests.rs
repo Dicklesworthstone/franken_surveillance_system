@@ -2,8 +2,8 @@
 //! Exact original clock replay reaches actual native retained-view binding and motion matching.
 //! The source snapshots are synthetic native values; these tests do not claim retained custody.
 use super::*;
-use crate::retained_matching::images::PreparedImage;
-use crate::retained_matching::temporal_clock::{self, fixtures};
+use crate::legacy_bins::fss_scene_fuse::retained_matching::images::PreparedImage;
+use crate::legacy_bins::fss_scene_fuse::retained_matching::temporal_clock::{self, fixtures};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn fixture() -> Test<(Fixture, Vec<u8>, Value)> {

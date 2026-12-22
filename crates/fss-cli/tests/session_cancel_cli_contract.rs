@@ -90,6 +90,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new(tag: &str) -> TestResult<Self> {
+        let fixture = Self::empty(tag)?;
+        drop(ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?);
+        Ok(fixture)
+    }
+    fn empty(tag: &str) -> TestResult<Self> {
         for serial in 0..100 {
             let directory = std::env::temp_dir().join(format!(
                 "fss-session-cancel-{tag}-{}-{serial}",
@@ -103,7 +108,6 @@ impl Fixture {
                         &authority,
                         directory.join("cx"),
                     )?);
-                    drop(ReferenceDeployment::open(&root, SITE, &cx)?);
                     return Ok(Self {
                         directory,
                         root,
@@ -302,6 +306,106 @@ fn tree(root: &Path, agent: bool) -> TestResult<FileState> {
     let mut state = BTreeMap::new();
     walk(root, root, agent, &mut state)?;
     Ok(state)
+}
+
+fn commissioned_fixture() -> TestResult<Fixture> {
+    let fixture = Fixture::empty("commissioned")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(["quickstart", "rtsp://127.0.0.1:1/synthetic", "--root"])
+        .arg(&fixture.root)
+        .args([
+            "--site",
+            SITE,
+            "--camera-id",
+            "sensor:fixed",
+            "--dimensions",
+            "160x128",
+            "--no-model",
+            "--json",
+        ])
+        .output()?;
+    assert!(output.status.success(), "synthetic quickstart failed");
+    Ok(fixture)
+}
+
+#[cfg(unix)]
+#[test]
+fn native_cancellation_never_falls_back_to_an_unrelated_or_linked_lock() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let fixture = commissioned_fixture()?;
+    let session = fixture.open("3000")?;
+    let journal = fixture.journal()?;
+    let decoy = fixture.root.join("objects/LOCK");
+    fs::File::create_new(&decoy)?;
+    let owner = fixture.root.join("LOCK");
+    let saved = fixture.directory.join("pack-owner");
+    fs::rename(&owner, &saved)?;
+    let refused = || -> TestResult {
+        let (code, _, reply) = fixture.cli_as(OWNER, &["cancel"], &["--session", &session])?;
+        assert_eq!(code, 5);
+        assert_eq!(
+            text(&reply, &["errorId"])?,
+            "ERR-AGENT-SESSION-STORE-INVALID-001"
+        );
+        assert_eq!(fixture.journal()?, journal);
+        Ok(())
+    };
+    refused()?;
+    assert!(!owner.try_exists()?);
+    symlink(&saved, &owner)?;
+    refused()?;
+    fs::rename(&owner, fixture.directory.join("symlink"))?;
+    fs::hard_link(&saved, &owner)?;
+    refused()?;
+    fs::rename(&owner, fixture.directory.join("hardlink"))?;
+    fs::write(&owner, b"unexpected lock data")?;
+    refused()?;
+    assert_eq!(fs::read(&owner)?, b"unexpected lock data");
+    Ok(())
+}
+
+#[test]
+fn commissioned_session_cancellation_excludes_native_writers_and_recovers() -> TestResult {
+    let fixture = commissioned_fixture()?;
+    let session = fixture.open("3000")?;
+    let cancel = || fixture.cli_as(OWNER, &["cancel"], &["--session", &session]);
+    let authority_before = tree(&fixture.root, false)?;
+    let before = tree(&fixture.root, true)?;
+    assert!(!fixture.root.join("objects/LOCK").exists());
+    for writer in ["LOCK", "ledger/LOCK", "effects/journal.fssj"] {
+        let file = fs::File::open(fixture.root.join(writer))?;
+        file.try_lock()?;
+        let (code, _, refused) = cancel()?;
+        assert_eq!(code, 5);
+        assert_eq!(
+            text(&refused, &["errorId"])?,
+            "ERR-AGENT-SESSION-STORE-LOCKED-001",
+            "{writer}"
+        );
+        drop(file);
+        assert_eq!(tree(&fixture.root, true)?, before);
+    }
+    let preview = fixture.cancel(&session, None)?;
+    let approval = pointer(&preview, "session-cancellation-approval:")?;
+    let wrong = ContentDigest::sha256(b"unapproved").to_text();
+    let journal = fixture.journal()?;
+    let (code, _, refused) = fixture.cli_as(
+        OWNER,
+        &["cancel"],
+        &["--session", &session, "--approve", &wrong],
+    )?;
+    assert_eq!(code, 5);
+    assert_eq!(text(&refused, &["errorId"])?, "ERR-PRECONDITION-STALE-001");
+    assert_eq!(fixture.journal()?, journal);
+    let committed = fixture.cancel(&session, Some(approval))?;
+    let receipt = pointer(&committed, "session-cancellation-receipt:")?;
+    let settled = tree(&fixture.root, true)?;
+    let retry = fixture.cancel(&session, Some(approval))?;
+    assert_eq!(pointer(&retry, "session-cancellation-receipt:")?, receipt);
+    assert_eq!(tree(&fixture.root, true)?, settled);
+    assert_eq!(tree(&fixture.root, false)?, authority_before);
+    Ok(())
 }
 
 #[test]

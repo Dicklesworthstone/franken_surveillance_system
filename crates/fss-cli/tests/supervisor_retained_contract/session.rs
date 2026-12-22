@@ -57,7 +57,7 @@ fn poll_with_flags(
     let file = f.directory.0.join("session-discovery.json");
     fs::write(&file, &bytes)?;
     let digest = ContentDigest::sha256(bytes.as_bytes()).to_text();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command
         .args(["supervise", "--root"])
         .arg(&f.root)
@@ -456,7 +456,7 @@ fn deleted_generation_excluded_source_blocks_pending_replay_and_ack_but_allows_e
             .any(|source| { source.event_id == f.cameras[0].event && source.source_verified })
     );
 
-    let deletion = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let deletion = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "plan", "--root"])
         .arg(&f.root)
         .args([
@@ -468,7 +468,7 @@ fn deleted_generation_excluded_source_blocks_pending_replay_and_ack_but_allows_e
         .output()?;
     success(&deletion);
     let deletion = report(&deletion)?;
-    let committed = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let committed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["delete", "commit", "--root"])
         .arg(&f.root)
         .args([

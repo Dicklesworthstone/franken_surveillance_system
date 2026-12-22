@@ -73,7 +73,7 @@ impl Drop for Process {
 fn binary() -> PathBuf {
     std::env::var_os("FSS_CAPTURE_RTSP_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_fss-capture-rtsp")))
+        .unwrap_or_else(|| fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"))
 }
 impl Process {
     fn start(dir: &Directory, args: &[OsString]) -> Test<Self> {

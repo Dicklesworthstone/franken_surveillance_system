@@ -11,7 +11,7 @@ fn policy_change(
     expected: Option<ContentDigest>,
     approval: Option<ContentDigest>,
 ) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command.args(["delete", verb, "--root"]).arg(root).args([
         "--site",
         SITE,
@@ -43,7 +43,7 @@ fn policy_cleanup(
     now: i128,
     approval: Option<(ContentDigest, ContentDigest)>,
 ) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     command.args(["delete", verb, "--root"]).arg(root).args([
         "--site",
         SITE,
@@ -60,7 +60,7 @@ fn policy_cleanup(
 
 fn policy_show(root: &Path) -> TestResult<Output> {
     output(
-        Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["delete", "policy-show", "--root"])
             .arg(root)
             .args(["--site", SITE, "--sensor-id", SENSOR]),
@@ -204,7 +204,7 @@ fn filtered_policy_show_refuses_missing_custody_and_torn_history_without_partial
     let writer = open(&root, &cx)?;
     let filtered = || -> TestResult<Output> {
         output(
-            Command::new(env!("CARGO_BIN_EXE_fss-event"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
                 .args(["delete", "policy-show", "--root"])
                 .arg(&root)
                 .args(["--site", SITE, "--sensor-id", "sensor:unrelated"]),

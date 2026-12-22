@@ -62,7 +62,6 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use fss_cli::event_fusion::{EventFusionError, EventFusionProfile, EventFusionReport};
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
@@ -1124,8 +1123,8 @@ fn run_immutable_ignore_preview(action: &WatchAction, out: &mut impl Write) -> R
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
     let scalar = ScalarExecCx::new();
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
+    let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+    let cancelled = || deadline.stopped();
     let result = (|| -> RunResult<()> {
         super::optical_health::short_only(
             action.health_screen.then_some(action.health_policy),
@@ -1174,6 +1173,7 @@ fn run_immutable_ignore_preview(action: &WatchAction, out: &mut impl Write) -> R
         cx.checkpoint("watch_preview:delivery")?;
         source.revalidate_snapshot_metadata()?;
         source.revalidate()?;
+        deadline.admit_delivery()?;
         if let Some(path) = &action.report_out {
             export(path, json.as_bytes(), &root, &cx)?;
         }
@@ -1182,7 +1182,7 @@ fn run_immutable_ignore_preview(action: &WatchAction, out: &mut impl Write) -> R
     })();
     scalar.drain_and_finalize();
     cx.drain_and_finalize();
-    result
+    deadline.finish(result)
 }
 
 #[cfg(test)]

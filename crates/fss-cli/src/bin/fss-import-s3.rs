@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! `fss-import-s3`: fetch a bounded object from an owner-provided presigned URL
 //! (S3-compatible store / NAS) over plain HTTP, stage it to a transient file, and
 //! import it through the real `FileIngestAdapter` path into an owner-named deployment
@@ -524,7 +525,7 @@ fn parse_format(s: &str) -> Result<Option<FileFormatHint>, &'static str> {
 }
 
 /// Exit identity: runtime failure (parse, network, authority, or ingest refused).
-fn main() -> std::process::ExitCode {
+pub(crate) fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty()
         || matches!(

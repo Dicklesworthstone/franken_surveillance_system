@@ -190,7 +190,7 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     })
 }
 fn command(f: &Fixture, action: &str) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     c.arg(action)
         .arg("--root")
         .arg(&f.root)
@@ -497,7 +497,7 @@ fn malformed_approval_and_missing_deployment_do_not_create_storage() -> TestResu
     let directory = Directory::new("absent")?;
     let root = directory.0.join("absent");
     let digest = ContentDigest::sha256(b"absent").to_text();
-    let parsed = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let parsed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("publish")
         .arg("--root")
         .arg(&root)
@@ -514,7 +514,7 @@ fn malformed_approval_and_missing_deployment_do_not_create_storage() -> TestResu
         .output()?;
     assert_eq!(parsed.status.code(), Some(2));
     assert!(!root.exists());
-    let missing = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let missing = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg("read")
         .arg("--root")
         .arg(&root)

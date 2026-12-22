@@ -221,7 +221,7 @@ fn run_doctor_read_only(root: &Path) -> TestResult<DoctorRun> {
 }
 
 fn run_lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .args(args)
         .arg("--root")
         .arg(root)
@@ -229,7 +229,7 @@ fn run_lab(args: &[&str], root: &Path) -> TestResult<Output> {
 }
 
 fn run_lab_recover(root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .arg("recover")
         .arg("--root")
         .arg(root)

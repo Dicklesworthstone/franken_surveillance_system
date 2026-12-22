@@ -232,7 +232,7 @@ fn catalog_recovery_is_explicit_and_does_not_change_the_original_capture_identit
 }
 
 #[cfg(unix)]
-use crate::hevc_recording_support as source;
+use crate::legacy_bins::fss_capture_rtsp::hevc_recording_support as source;
 
 #[cfg(unix)]
 mod native {

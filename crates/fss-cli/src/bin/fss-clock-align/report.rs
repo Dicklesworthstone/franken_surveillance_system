@@ -2,8 +2,10 @@
 //! Full finite-scan diagnostics; no score-based pruning or clock activation.
 
 use super::input::Query;
+use super::{MAX_REPORT_BYTES, Result, checkpoint, failure};
 use crate::agent_json::{object, string};
 use fss_core::ContentDigest;
+use fss_geometry::WorkBudget;
 use fss_geometry::temporal_alignment::ClockAlignmentScan;
 use fss_geometry::temporal_validation::{TemporalCompatibility, TemporalValidationOutcome};
 
@@ -17,14 +19,58 @@ fn times(values: [i128; 2]) -> String {
     array(values.map(|v| string(&v.to_string())))
 }
 
+/// Append whole trials in scan order, checking cancellation between hypotheses.
+pub(super) fn render_trials<T>(
+    trials: &[T],
+    work: &mut WorkBudget<'_>,
+    render: impl Fn(&T) -> String,
+) -> Result<String> {
+    let mut rows = String::from("[");
+    for (index, trial) in trials.iter().enumerate() {
+        checkpoint(work)?;
+        let row = render(trial);
+        let extra = row.len() + usize::from(index != 0);
+        if rows.len() + extra >= MAX_REPORT_BYTES {
+            return Err(failure("limit", "clock trials exceed output bound"));
+        }
+        rows.try_reserve(extra + 1)
+            .map_err(|_| failure("limit", "trial allocation refused"))?;
+        if index != 0 {
+            rows.push(',');
+        }
+        rows.push_str(&row);
+    }
+    rows.push(']');
+    Ok(rows)
+}
+
+pub(super) fn response(schema: &str, report: String, work: &mut WorkBudget<'_>) -> Result<String> {
+    checkpoint(work)?;
+    let response = object(&[
+        ("schema", string(schema)),
+        (
+            "report_digest",
+            string(&ContentDigest::sha256(report.as_bytes()).to_text()),
+        ),
+        ("report", report),
+    ]);
+    checkpoint(work)?;
+    // Reserve the command's final newline.
+    if response.len() >= MAX_REPORT_BYTES {
+        return Err(failure("limit", "complete report exceeds output bound"));
+    }
+    Ok(response)
+}
+
 pub fn render(
     query: &Query,
     scan: &ClockAlignmentScan,
     input_digest: ContentDigest,
     work_limit: u64,
     input_bytes: usize,
-) -> String {
-    let trials = array(scan.trials.iter().map(|trial| {
+    work: &mut WorkBudget<'_>,
+) -> Result<String> {
+    let trials = render_trials(&scan.trials, work, |trial| {
         let mut fields = vec![
             (
                 "target_minus_reference_ns",
@@ -122,7 +168,7 @@ pub fn render(
             }
         }
         object(&fields)
-    }));
+    })?;
     let supported = scan
         .trials
         .iter()
@@ -205,13 +251,5 @@ pub fn render(
         ),
         ("trials", trials),
     ]);
-    // The schema is included in these exact bytes. This integrity receipt is not authority.
-    object(&[
-        ("schema", string("fss.clock_alignment_response.v1")),
-        (
-            "report_digest",
-            string(&ContentDigest::sha256(report.as_bytes()).to_text()),
-        ),
-        ("report", report),
-    ])
+    response("fss.clock_alignment_response.v1", report, work)
 }

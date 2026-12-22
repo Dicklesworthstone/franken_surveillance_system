@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Explicit cold recovery of a saved HTTP original-read key. Never connects to a camera.
 
 use std::collections::BTreeMap;
@@ -448,7 +449,7 @@ fn recover(options: &Options, out: &mut impl Write) -> Result<(), &'static str> 
     cx.drain_and_finalize();
     result
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(MAX_ARGS + 1).collect();
     let mut out = io::stdout().lock();
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h" | "help")) {

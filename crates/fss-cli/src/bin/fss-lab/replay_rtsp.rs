@@ -504,12 +504,11 @@ fn replay_epoch(
     let c = client.as_mut().ok_or("missing recorded session")?;
     let ssrc = c.bound_key().map(|key| key.ssrc);
     let closed = c.state() == ClientState::Closed && summary.ended;
-    if let Some(tail) = &mut teardown {
-        if !tail.feed(&[]).map_err(|e| e.to_string())?.is_empty()
-            || (final_response && (tail.buffered_bytes() != 0 || !closed))
-        {
-            return Err("truncated or undrained teardown response".into());
-        }
+    if let Some(tail) = &mut teardown
+        && (!tail.feed(&[]).map_err(|e| e.to_string())?.is_empty()
+            || (final_response && (tail.buffered_bytes() != 0 || !closed)))
+    {
+        return Err("truncated or undrained teardown response".into());
     }
     let acknowledged_teardown = teardown.is_some()
         && final_response

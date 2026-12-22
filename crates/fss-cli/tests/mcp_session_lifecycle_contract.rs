@@ -15,8 +15,8 @@ use std::process::{Command, Stdio};
 use fss_cli::json_input::{self, Value};
 use fss_core::{
     AgentView, BatchId, BudgetVector, CaptureInterval, ContentDigest, ContextAuthority,
-    ContractError, EffectIntent, EvidenceDelta, IdempotencyKey, ObjectId, ObligationId,
-    OperationId, Plane, RootAuthoritySpec, TimestampNs,
+    ContractError, EffectIntent, EffectState, EvidenceDelta, IdempotencyKey, ObjectId,
+    ObligationId, OperationId, Plane, RootAuthoritySpec, TimestampNs,
 };
 use fss_object::ObjectManifest;
 use fss_reference::agent_follow::AnchorToken;
@@ -70,6 +70,12 @@ fn integer(value: &Value, name: &str) -> TestResult<i128> {
     field(value, name)?
         .integer()
         .ok_or_else(|| format!("{name} is not an exact integer").into())
+}
+
+fn available_tokens(reply: &Reply) -> TestResult<i128> {
+    let resources = field(reply.payload()?, "resourceState")?;
+    assert_eq!(integer(field(resources, "reserved")?, "tokens")?, 0);
+    integer(field(resources, "available")?, "tokens")
 }
 
 fn pointer<'a>(value: &'a Value, prefix: &str) -> TestResult<&'a str> {
@@ -537,9 +543,36 @@ fn authority_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, ContentDigest>> {
 }
 
 #[test]
+fn session_conserves_one_grant_across_cold_mcp_calls() -> TestResult {
+    let fixture = Fixture::new("one-grant")?;
+    let opened = fixture.open(MISSION, Some(800))?;
+    let session = text(&opened.value, "sessionId")?;
+    let args = format!("{{\"session\":{}}}", quote(session));
+    let handed = fixture.call(PRINCIPAL, "handoff", &args, "AOP-012", false)?;
+    let resume = format!(
+        "{{\"handoff\":{}}}",
+        quote(text(handed.payload()?, "handoffId")?)
+    );
+    let resumed = fixture.call(PRINCIPAL, "session_resume", &resume, "AOP-002", false)?;
+    let oriented = fixture.call(PRINCIPAL, "session_orient", &args, "AOP-003", false)?;
+    for reply in [&resumed, &opened, &handed, &oriented] {
+        let budgets = field(&reply.value, "budgets")?;
+        assert_eq!(integer(field(budgets, "requested")?, "tokens")?, 800);
+        assert_eq!(integer(field(budgets, "consumed")?, "tokens")?, 0);
+        assert_eq!(integer(field(budgets, "remaining")?, "tokens")?, 800);
+    }
+    for reply in [&opened, &resumed, &oriented] {
+        assert_eq!(available_tokens(reply)?, 800);
+    }
+    assert_eq!(fixture.inspect()?.sessions[0].spent_tokens, 0);
+    Ok(())
+}
+
+#[test]
 fn mcp_open_follow_ack_handoff_and_cold_resume_preserve_durable_identity() -> TestResult {
     let mut fixture = Fixture::new("lifecycle")?;
     let opened = fixture.open(MISSION, Some(100_000))?;
+    assert_eq!(available_tokens(&opened)?, 100_000);
     let session = text(&opened.value, "sessionId")?.to_owned();
     let mission = text(&opened.value, "missionId")?.to_owned();
     opened.success(&session, &mission)?;
@@ -560,6 +593,16 @@ fn mcp_open_follow_ack_handoff_and_cold_resume_preserve_durable_identity() -> Te
     let arguments = follow_args(&since, &session, None);
     let first = fixture.call(PRINCIPAL, "session_follow", &arguments, "AOP-004", false)?;
     first.success(&session, &mission)?;
+    let follow_budget = field(&first.value, "budgets")?;
+    assert_eq!(
+        integer(field(follow_budget, "requested")?, "tokens")?,
+        100_000
+    );
+    assert_eq!(integer(field(follow_budget, "consumed")?, "tokens")?, 0);
+    assert_eq!(
+        integer(field(follow_budget, "remaining")?, "tokens")?,
+        100_000
+    );
     assert_eq!(first.sequence("basisAnchor")?, 0);
     assert_eq!(first.sequence("resultAnchor")?, 1);
     let receipt = first.receipt()?;
@@ -628,6 +671,7 @@ fn mcp_open_follow_ack_handoff_and_cold_resume_preserve_durable_identity() -> Te
     // state. The head moved, so native session/workspace rebase and invalidations must survive.
     let resume_args = format!("{{\"handoff\":{}}}", quote(&handoff_id));
     let resumed = fixture.call(PRINCIPAL, "session_resume", &resume_args, "AOP-002", false)?;
+    assert_eq!(available_tokens(&resumed)?, 100_000);
     resumed.success(&session, &mission)?;
     assert_eq!(resumed.sequence("previousAnchor")?, 0);
     assert_eq!(resumed.sequence("anchor")?, 3);
@@ -660,6 +704,7 @@ fn mcp_open_follow_ack_handoff_and_cold_resume_preserve_durable_identity() -> Te
     assert_eq!(recovered.follows, retained_follow);
     let resumed_journal = fixture.journal()?;
     let repeated = fixture.call(PRINCIPAL, "session_resume", &resume_args, "AOP-002", false)?;
+    assert_eq!(available_tokens(&repeated)?, 100_000);
     assert_same_projection(&fixture.root, &resumed, &repeated)?;
     assert_only_clock_progress(&fixture.root, &resumed_journal)?;
 
@@ -863,6 +908,121 @@ fn assert_only_clock_files(
 }
 
 #[test]
+fn cli_and_mcp_keep_pending_effect_risk_separate_from_local_terminal_proof() -> TestResult {
+    let fixture = Fixture::new("obligation-attention")?;
+    fixture.prepare()?;
+    let opened = fixture.open(MISSION, Some(100_000))?;
+    let session = text(&opened.value, "sessionId")?;
+    let mission = text(&opened.value, "missionId")?;
+    let args = format!(r#"{{"session":{}}}"#, quote(session));
+    let read = || -> TestResult<Reply> {
+        let before = authority_tree(&fixture.root)?;
+        let mcp = fixture.call(PRINCIPAL, "session_orient", &args, "AOP-003", false)?;
+        mcp.success(session, mission)?;
+        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["session", "orient", "--json", "--root"])
+            .arg(&fixture.root)
+            .args(["--principal", PRINCIPAL, "--session", session])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let cli = Reply::parse(
+            String::from_utf8(output.stdout)?,
+            &fixture.directory.0,
+            "AOP-003",
+        )?;
+        cli.success(session, mission)?;
+        assert_eq!(mcp.payload()?, cli.payload()?);
+        assert_eq!(
+            field(&mcp.value, "decisionFingerprint")?,
+            field(&cli.value, "decisionFingerprint")?
+        );
+        assert_eq!(authority_tree(&fixture.root)?, before);
+        assert!(!mcp.body.contains("synthetic observation verified"));
+        Ok(mcp)
+    };
+
+    let operation = OperationId::parse("operation:mcp-session:synthetic")?;
+    let prepared = read()?;
+    assert!(
+        !text(
+            &array(prepared.payload()?, "attentionFrontier")?[0],
+            "reason"
+        )?
+        .contains("may have occurred")
+    );
+    {
+        let mut writer = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
+        writer.effects_mut().transition(
+            &operation,
+            EffectState::Committed,
+            TimestampNs(101),
+            None,
+            None,
+        )?;
+    }
+    let committed = read()?;
+    assert_eq!(
+        array(committed.payload()?, "obligations")?,
+        [Value::Text("obligation:mcp-session:synthetic".to_owned())]
+    );
+    let open = &array(committed.payload()?, "attentionFrontier")?[0];
+    assert_eq!(text(open, "priorityClass")?, "critical");
+    let reason = text(open, "reason")?;
+    assert!(reason.contains(operation.as_str()));
+    assert!(reason.contains("pending"));
+    assert!(reason.contains("may have occurred"));
+    assert!(reason.contains("Reconcile"));
+    // Writer recovery has no provider receipt. It must make the uncertainty durable
+    // before either client can report a terminal outcome.
+    drop(ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?);
+    let recovered = read()?;
+    let rows = array(recovered.payload()?, "attentionFrontier")?;
+    assert_eq!(text(&rows[0], "kind")?, "indeterminate_effect");
+    assert_eq!(text(&rows[1], "itemId")?, text(open, "itemId")?);
+    assert!(text(&rows[1], "reason")?.contains("indeterminate"));
+    assert_eq!(
+        array(recovered.payload()?, "obligations")?,
+        array(committed.payload()?, "obligations")?
+    );
+
+    let proof = ContentDigest::sha256(b"observed terminal outcome");
+    {
+        let mut writer = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
+        writer.effects_mut().transition(
+            &operation,
+            EffectState::Observed,
+            TimestampNs(103),
+            Some(proof),
+            None,
+        )?;
+    }
+    let observed = read()?;
+    assert_eq!(
+        array(observed.payload()?, "obligations")?,
+        array(committed.payload()?, "obligations")?
+    );
+    let observed_row = &array(observed.payload()?, "attentionFrontier")?[0];
+    assert_eq!(text(observed_row, "itemId")?, text(open, "itemId")?);
+    assert!(text(observed_row, "reason")?.contains("may have occurred"));
+    assert!(!text(observed_row, "reason")?.contains(&proof.to_text()));
+    {
+        let mut writer = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
+        writer
+            .effects_mut()
+            .reconcile_verified(&operation, proof, TimestampNs(104))?;
+    }
+    let resolved = read()?;
+    assert!(array(resolved.payload()?, "obligations")?.is_empty());
+    let closed = array(resolved.payload()?, "attentionFrontier")?
+        .last()
+        .ok_or("missing proof")?;
+    assert_eq!(text(closed, "itemId")?, text(open, "itemId")?);
+    assert_eq!(text(closed, "priorityClass")?, "low");
+    assert!(text(closed, "reason")?.contains(&proof.to_text()));
+    Ok(())
+}
+
+#[test]
 fn mcp_bound_orientation_reads_current_head_without_rebase_or_semantic_changes() -> TestResult {
     let mut fixture = Fixture::new("bound-orient")?;
     let opened = fixture.open(MISSION, Some(100_000))?;
@@ -875,6 +1035,7 @@ fn mcp_bound_orientation_reads_current_head_without_rebase_or_semantic_changes()
     let before = retained_tree(&fixture.root)?;
     let first = fixture.call(PRINCIPAL, "session_orient", &args, "AOP-003", false)?;
     first.success(&session, &mission)?;
+    assert_eq!(available_tokens(&first)?, 100_000);
     assert_eq!(integer(&first.value, "workspaceRevision")?, 0);
     assert_eq!(field(&first.value, "idempotencyKey")?, &Value::Null);
     assert_eq!(field(first.payload()?, "anchor")?, &opening_anchor);
@@ -902,6 +1063,12 @@ fn mcp_bound_orientation_reads_current_head_without_rebase_or_semantic_changes()
     );
     let current = fixture.call(PRINCIPAL, "session_orient", &args, "AOP-003", false)?;
     current.success(&session, &mission)?;
+    assert_eq!(available_tokens(&current)?, 100_000);
+    let requested = field(field(&current.value, "budgets")?, "requested")?;
+    assert_eq!(integer(requested, "tokens")?, 100_000);
+    let receipt = field(current.payload()?, "compressionReceipt")?;
+    assert_eq!(integer(receipt, "targetTokens")?, 3_000);
+    assert!(integer(receipt, "actualTokens")? <= 3_000);
     assert_eq!(current.sequence("anchor")?, 2);
     assert_eq!(
         field(current.payload()?, "previousAnchor")?,
@@ -936,6 +1103,7 @@ fn mcp_bound_orientation_reads_current_head_without_rebase_or_semantic_changes()
         false,
     )?;
     assert_ne!(text(&stateless.value, "sessionId")?, session);
+    assert_eq!(available_tokens(&stateless)?, 3_000);
     assert_ne!(text(&stateless.value, "missionId")?, mission);
     assert_eq!(field(&stateless.value, "workspaceRevision")?, &Value::Null);
     assert!(!stateless.body.contains(MISSION));

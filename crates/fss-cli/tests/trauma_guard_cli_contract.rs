@@ -119,7 +119,7 @@ fn publish_event(directory: &OwnedDirectory) -> TestResult<String> {
     let root = directory.root();
     let input = directory.0.join("east.mjpeg");
     fs::write(&input, scene()?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -134,7 +134,7 @@ fn publish_event(directory: &OwnedDirectory) -> TestResult<String> {
         .find_map(|line| line.strip_prefix("import_identity=").map(str::to_owned))
         .ok_or("import identity missing")?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .arg("watch")
             .arg("--root")
             .arg(&root)

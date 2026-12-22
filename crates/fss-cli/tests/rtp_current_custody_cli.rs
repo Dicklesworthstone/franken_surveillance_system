@@ -36,7 +36,7 @@ fn command(
     output: &Path,
     extra: &[&str],
 ) -> Result<Output, Error> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"))
         .args(["decode", "--root"])
         .arg(root)
         .args(["--site", "site:current-custody-cli", "--source-root"])

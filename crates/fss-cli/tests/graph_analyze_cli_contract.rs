@@ -4,6 +4,7 @@
 //! Exercises the registered deployment projections on a cold recording fixture and checks
 //! the coverage and active-support topology against the retained records.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -103,7 +104,7 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(moving)?)?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg("import")
         .arg("--root")
@@ -133,7 +134,7 @@ fn run_analyze(
     algorithm: &str,
     extra: &[&str],
 ) -> TestResult<Value> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-event"));
+    let mut cmd = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
     cmd.args(["graph", "analyze", "--root"])
         .arg(directory.root())
         .args([
@@ -198,7 +199,7 @@ fn registered_deployment_pairs_preserve_current_evidence_and_refuse_invalid_requ
         "--failure-domain".to_owned(),
         "power:circuit-b=west".to_owned(),
     ];
-    let prepared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let prepared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -211,7 +212,7 @@ fn registered_deployment_pairs_preserve_current_evidence_and_refuse_invalid_requ
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .ok_or("missing proposal_digest")?;
-    let corr_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let corr_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -292,7 +293,7 @@ fn registered_deployment_pairs_preserve_current_evidence_and_refuse_invalid_requ
         ("EvidenceClaimGraph", "ALG-TOPO-001"),
         ("ArchiveObjectGraph", "ALG-MST-001"), // registered, but the archive view is directed
     ] {
-        let refused = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let refused = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["graph", "analyze", "--root"])
             .arg(directory.root())
             .args([
@@ -310,7 +311,7 @@ fn registered_deployment_pairs_preserve_current_evidence_and_refuse_invalid_requ
     }
 
     // 3b. Site mismatch
-    let bad_site = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let bad_site = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["graph", "analyze", "--root"])
         .arg(directory.root())
         .args([
@@ -349,7 +350,7 @@ fn cold_graph_uses_only_positive_retained_zone_witnesses() -> TestResult {
     for (sensor, timed) in [("sensor:unknown", false), ("sensor:known", true)] {
         let id = import(&directory, sensor, timed, false)?;
         let watch = |extra: &[&str]| {
-            Command::new(env!("CARGO_BIN_EXE_fss-event"))
+            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
                 .args(["watch", "--root"])
                 .arg(directory.root())
                 .args([
@@ -409,15 +410,65 @@ fn cold_graph_uses_only_positive_retained_zone_witnesses() -> TestResult {
     Ok(())
 }
 
+fn zset_changes(
+    directory: &OwnedDirectory,
+    projection: &str,
+    base: i128,
+) -> TestResult<(i128, BTreeMap<String, i64>)> {
+    let doc = run_analyze(
+        directory,
+        projection,
+        "ALG-ZSET-001",
+        &["--from-commit", &base.to_string()],
+    )?;
+    let result = get(&doc, "result")?;
+    assert_eq!(get(result, "base_commit_sequence")?.integer(), Some(base));
+    assert_eq!(get(result, "incremental")?.boolean(), Some(base != 0));
+    let head = get(result, "head_commit_sequence")?
+        .integer()
+        .ok_or("missing head sequence")?;
+    let records = get(result, "delta_records")?
+        .array()
+        .ok_or("missing Z-set records")?;
+    let mut rows = BTreeMap::new();
+    let mut previous = None;
+    for row in records {
+        assert_eq!(get(row, "commit_sequence")?.integer(), Some(head));
+        let key = get(row, "tuple_key")?.text().ok_or("missing tuple key")?;
+        assert!(previous.is_none_or(|prior| prior < key), "{projection}");
+        previous = Some(key);
+        let weight = get(row, "delta_weight")?
+            .integer()
+            .ok_or("missing signed weight")?;
+        assert_ne!(weight, 0, "{projection}");
+        rows.insert(key.to_owned(), i64::try_from(weight)?);
+    }
+    Ok((head, rows))
+}
+
 #[test]
 fn all_seven_newly_wired_algorithms_and_incremental_zset_work_end_to_end() -> TestResult {
     let directory = OwnedDirectory::new("wired-seven-and-incremental-zset")?;
     let east_id = import(&directory, "sensor:east", true, true)?;
     let west_id = import(&directory, "sensor:west", true, true)?;
 
+    // Capture the actual cold state before publishing coverage and corroboration.
+    let mut snapshots = Vec::new();
+    for projection in [
+        "SensorCoverageGraph",
+        "EvidenceClaimGraph",
+        "DeviceFailureGraph",
+        "ArchiveObjectGraph",
+        "PlanObligationGraph",
+    ] {
+        let (base, rows) = zset_changes(&directory, projection, 0)?;
+        assert!(base > 0);
+        snapshots.push((projection, base, rows));
+    }
+
     // Retain positive coverage on both sensors so SensorCoverageGraph has plane -> sensor -> zone edges.
     for import_id in [&east_id, &west_id] {
-        let preview = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(directory.root())
             .args([
@@ -436,7 +487,7 @@ fn all_seven_newly_wired_algorithms_and_incremental_zset_work_end_to_end() -> Te
         let approval = get(get(&doc, "coverage")?, "approval_digest")?
             .text()
             .ok_or("missing coverage approval")?;
-        let retain = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let retain = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(["watch", "--root"])
             .arg(directory.root())
             .args([
@@ -476,7 +527,7 @@ fn all_seven_newly_wired_algorithms_and_incremental_zset_work_end_to_end() -> Te
         "--failure-domain".to_owned(),
         "power:circuit-b=west".to_owned(),
     ];
-    let prepared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let prepared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -489,7 +540,7 @@ fn all_seven_newly_wired_algorithms_and_incremental_zset_work_end_to_end() -> Te
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .ok_or("missing proposal_digest")?;
-    let corr_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let corr_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -579,17 +630,23 @@ fn all_seven_newly_wired_algorithms_and_incremental_zset_work_end_to_end() -> Te
         .ok_or("missing head_commit_sequence")?;
     assert!(base_seq > 0 && base_seq < head_seq);
 
-    // Explicit --from-commit 0 runs full cold-start baseline for comparison.
-    let zset_cold = run_analyze(
-        &directory,
-        "ArchiveObjectGraph",
-        "ALG-ZSET-001",
-        &["--from-commit", "0"],
-    )?;
-    assert_eq!(
-        get(get(&zset_cold, "result")?, "incremental")?.boolean(),
-        Some(false)
-    );
+    // Apply the reported multi-commit change without using the graph library.
+    for (projection, base, mut rows) in snapshots {
+        let (head, changes) = zset_changes(&directory, projection, base)?;
+        assert!(head > base);
+        assert_eq!(head, head_seq);
+        if projection != "PlanObligationGraph" {
+            assert!(!changes.is_empty(), "{projection}");
+        }
+        for (key, change) in changes {
+            let total = rows.entry(key).or_default();
+            *total = total.checked_add(change).ok_or("replay overflow")?;
+        }
+        rows.retain(|_, weight| *weight != 0);
+        let (cold_head, cold) = zset_changes(&directory, projection, 0)?;
+        assert_eq!(cold_head, head);
+        assert_eq!(rows, cold, "{projection}");
+    }
     Ok(())
 }
 
@@ -601,7 +658,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
 
     // 1. Run `fss-event health optical` against the retained MJPEG import and verify `--report-out`.
     let report_path = directory.0.join("optical_report.json");
-    let opt_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let opt_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["health", "optical", "--root"])
         .arg(directory.root())
         .args([
@@ -627,7 +684,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
     assert_eq!(fs::read_to_string(&report_path)?, opt_text);
 
     // Out-of-range optical threshold must fail closed with non-zero exit.
-    let bad_opt = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let bad_opt = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["health", "optical", "--root"])
         .arg(directory.root())
         .args([
@@ -664,7 +721,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
         "--failure-domain".to_owned(),
         "power:circuit-b=west".to_owned(),
     ];
-    let prepared = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let prepared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -677,7 +734,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .ok_or("missing proposal_digest")?;
-    let corr_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let corr_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["corroborate", "--root"])
         .arg(directory.root())
         .args(["--site", SITE, "--zone", DOOR])
@@ -695,7 +752,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
     let event_id = first_event.event.event_id.as_str();
     let rev_digest = first_event.event.revision_digest().to_text();
 
-    let h2_out = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let h2_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["graph", "hydrate-h2", "--root"])
         .arg(directory.root())
         .args([
@@ -730,7 +787,7 @@ fn optical_health_and_h2_graph_hydration_work_through_fss_event_binary() -> Test
     );
 
     // Mismatched revision digest must fail closed with non-zero exit.
-    let bad_h2 = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    let bad_h2 = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .args(["graph", "hydrate-h2", "--root"])
         .arg(directory.root())
         .args([

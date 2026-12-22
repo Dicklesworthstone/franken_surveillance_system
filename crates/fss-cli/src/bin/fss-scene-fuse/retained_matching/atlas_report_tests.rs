@@ -31,7 +31,7 @@ type Test<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WORK: u64 = 1_000_000_000;
 const REPORT_BYTES: usize = 32 * 1024 * 1024;
 
-fn checked<T>(result: crate::Result<T>) -> Test<T> {
+fn checked<T>(result: crate::legacy_bins::fss_scene_fuse::Result<T>) -> Test<T> {
     result.map_err(|error| format!("atlas report: {error:?}").into())
 }
 

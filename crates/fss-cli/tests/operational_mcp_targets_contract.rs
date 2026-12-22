@@ -39,14 +39,12 @@ use fss_daemon::control::{
     ControlPlaneServer, ControlPlaneShared, ControlStatusSnapshot, ForwardBatchWriter,
 };
 use fss_daemon::error::DaemonError;
-use fss_ipc::{
-    ActiveScrubStatus, CameraLiveStatus, RingWatermarkStatus,
-    deployment_root_digest,
-};
+use fss_ipc::{ActiveScrubStatus, CameraLiveStatus, RingWatermarkStatus, deployment_root_digest};
 use fss_reference::agent_orient::{
     AFFORDANCE_PLAN, OrientLimits, OrientRequest, orient_deployment, read_deployment,
 };
 use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestRequest};
+use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
 use fss_reference::ingest::recorded_watch::{
     WatchDetectorConfig, WatchLimits, WatchPlan, WatchReport, WatchTrackerConfig, WatchZone,
 };
@@ -127,12 +125,12 @@ fn encode_motion_frame(frame_idx: u32) -> Test<Vec<u8>> {
     .into_bytes())
 }
 
-fn write_authority(root: &Path) -> Test<(ContextAuthority, ReplayCx)> {
-    let authority = ContextAuthority::new_root(RootAuthoritySpec {
+fn test_authority(capability: &str) -> Test<ContextAuthority> {
+    Ok(ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:ops-mcp-contract".into(),
         operation_id: OperationId::parse("operation:ops-mcp-contract")?,
         principal: PRINCIPAL.into(),
-        capabilities: vec![ADP_REPLAY_ROW_ID.into()],
+        capabilities: vec![capability.into()],
         deadline: None,
         priority: 10,
         budgets: BudgetVector::builder()
@@ -143,7 +141,11 @@ fn write_authority(root: &Path) -> Test<(ContextAuthority, ReplayCx)> {
         retention_scope: "retention:current-deletion-restrictions".into(),
         anchor_universe: ContentDigest::sha256(SITE.as_bytes()),
         generation: 1,
-    })?;
+    })?)
+}
+
+fn write_authority(root: &Path) -> Test<(ContextAuthority, ReplayCx)> {
+    let authority = test_authority(ADP_REPLAY_ROW_ID)?;
     let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
         &authority,
         root.to_path_buf(),
@@ -446,6 +448,266 @@ fn dynamic_orient_plan_affordance_tracks_real_deployment_corroboration() -> Test
 }
 
 #[test]
+fn mask_inventory_withholds_rows_on_cancellation_and_last_probe_session_revocation() -> Test {
+    use fss_cli::error::ExitIdentity;
+    use fss_cli::query_cmd::ops_targets::holds_masks::PrivacyMasksQueryRequest;
+    use fss_cli::query_cmd::ops_targets::{OpsDispatch, execute_with_control};
+    use fss_reference::deployment_session::cancellation::{CAP_SESSION_CANCEL, cancel_session};
+    use fss_reference::deployment_session::{OpenSessionRequest, open_session};
+    use std::sync::atomic::AtomicBool;
+
+    let fixture = OpsFixture::build("revoke")?;
+    let principal = PrincipalId::parse(PRINCIPAL)?;
+    let opened = open_session(
+        &fixture.root,
+        &OpenSessionRequest {
+            mission: "Inspect current privacy masks".into(),
+            objective: "Check that revoked sessions cannot receive a result".into(),
+            principal: principal.clone(),
+            view: AgentView::Brief,
+            token_budget: 100_000,
+        },
+    )?;
+    let id = opened.session.session_id;
+    let query = OpsDispatch::PrivacyMasks(PrivacyMasksQueryRequest {
+        root: fixture.root.clone(),
+        principal,
+        session_id: Some(id.clone()),
+        sensor: None,
+        granted_capabilities: [CAP_AGENT_QUERY.to_owned()].into(),
+    });
+    let run = |probe: &(dyn Fn() -> bool + Sync)| {
+        execute_with_control(&query, &fss_cli::RequestControl::new(probe))
+    };
+    let calls = AtomicU64::new(0);
+    let (body, exit) = run(&|| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+    assert!(body.contains("sensor:driveway-cam"));
+    let last = calls.load(Ordering::Relaxed);
+    assert!(last > 1);
+    for stop in 1..=last {
+        calls.store(0, Ordering::Relaxed);
+        let (body, exit) = run(&|| calls.fetch_add(1, Ordering::Relaxed) + 1 == stop);
+        assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "probe {stop}/{last}");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            stop,
+            "polled after cancellation"
+        );
+        assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
+    }
+
+    let grant = test_authority(CAP_SESSION_CANCEL)?;
+    let preview = cancel_session(&fixture.root, &id, &grant, None)?;
+    let approval = preview.plan.approval_digest()?;
+    calls.store(0, Ordering::Relaxed);
+    let revoked = AtomicBool::new(false);
+    let (body, exit) = run(&|| {
+        if calls.fetch_add(1, Ordering::Relaxed) + 1 == last {
+            let result = cancel_session(&fixture.root, &id, &grant, Some(approval));
+            revoked.store(result.is_ok(), Ordering::Relaxed);
+        }
+        false
+    });
+    assert!(revoked.load(Ordering::Relaxed));
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert_eq!(
+        text(&parse_mcp_reply(&body)?, "errorId")?,
+        ERR_CAPABILITY_DENIED
+    );
+    assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
+    Ok(())
+}
+
+#[test]
+fn mask_inventory_never_publishes_a_superseded_generation_at_the_final_probe() -> Test {
+    use fss_cli::error::ExitIdentity;
+    use fss_cli::query_cmd::ops_targets::holds_masks::PrivacyMasksQueryRequest;
+    use fss_cli::query_cmd::ops_targets::{OpsDispatch, execute_with_control};
+    use std::sync::atomic::AtomicBool;
+
+    let fixture = OpsFixture::build("drift")?;
+    let sensor = SensorId::parse("sensor:driveway-cam")?;
+    let commit = |width| -> Test {
+        let policy = PrivacyMaskPolicy::new(sensor.clone(), [96, 64], &[[0, 0, width, 24]])?;
+        let (_, cx) = write_authority(&fixture.root)?;
+        let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &cx)?;
+        let preview = preview_mask(&deployment, &policy)?;
+        declare_mask(&mut deployment, &policy, preview.approval, &cx)?;
+        cx.drain_and_finalize();
+        Ok(())
+    };
+    commit(16)?;
+    let query = OpsDispatch::PrivacyMasks(PrivacyMasksQueryRequest {
+        root: fixture.root.clone(),
+        principal: PrincipalId::parse(PRINCIPAL)?,
+        session_id: None,
+        sensor: Some(sensor.clone()),
+        granted_capabilities: [CAP_AGENT_QUERY.to_owned()].into(),
+    });
+    let run = |probe: &(dyn Fn() -> bool + Sync)| {
+        execute_with_control(&query, &fss_cli::RequestControl::new(probe))
+    };
+    let calls = AtomicU64::new(0);
+    let (body, exit) = run(&|| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+    assert!(body.contains(r#""policy_generation":1"#));
+    let last = calls.swap(0, Ordering::Relaxed);
+    let replaced = AtomicBool::new(false);
+    let (body, exit) = run(&|| {
+        if calls.fetch_add(1, Ordering::Relaxed) + 1 == last {
+            replaced.store(commit(32).is_ok(), Ordering::Relaxed);
+        }
+        false
+    });
+    assert!(replaced.load(Ordering::Relaxed));
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
+    let (fresh, exit) = run(&|| false);
+    assert_eq!(exit, ExitIdentity::SUCCESS);
+    assert!(fresh.contains(r#""policy_generation":2"#));
+    assert!(fresh.contains(r#""maskedPixels":768"#));
+    Ok(())
+}
+
+#[test]
+fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensors() -> Test {
+    let fixture = OpsFixture::build("mask")?;
+    // This sensor has a declared policy but no enrollment or coverage rows.
+    let policy = PrivacyMaskPolicy::new(
+        SensorId::parse("sensor:private-room")?,
+        [96, 64],
+        &[[0, 0, 32, 24], [16, 8, 32, 24]],
+    )?;
+    let (_, cx) = write_authority(&fixture.root)?;
+    {
+        let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &cx)?;
+        let preview = preview_mask(&deployment, &policy)?;
+        declare_mask(&mut deployment, &policy, preview.approval, &cx)?;
+    }
+    cx.drain_and_finalize();
+    let all = r#"{"target":"privacy-masks"}"#;
+    let driveway = r#"{"target":"privacy-masks","sensor":"sensor:driveway-cam"}"#;
+    let grants = &[CAP_AGENT_QUERY];
+    let replies = fixture.run_mcp_session(grants, &[(2, "query", all.to_owned())])?;
+    let (failed, inventory) = extract_envelope(&replies[0])?;
+    assert!(!failed, "{inventory:?}");
+    let payload = field(&inventory, "payload")?;
+    assert_eq!(field(payload, "sensorCount")?.integer(), Some(2));
+    assert!(!bool_field(payload, "effectsAuthorized")?);
+    let masks = field(payload, "masks")?
+        .array()
+        .ok_or("expected mask rows")?;
+    assert_eq!(masks.len(), 2);
+    assert_eq!(text(&masks[0], "sensorId")?, "sensor:driveway-cam");
+    let no_policy = field(&masks[0], "coverageImpact")?;
+    assert_eq!(text(no_policy, "coverageState")?, "unknown");
+    assert_eq!(text(no_policy, "reason")?, "no_policy_declared");
+    assert!(!bool_field(no_policy, "absenceAuthorized")?);
+    assert!(field(no_policy, "maskedPixels").is_err());
+    assert_eq!(text(&masks[1], "sensorId")?, "sensor:private-room");
+    let binding = field(&masks[1], "mask")?;
+    assert_eq!(field(binding, "policy_generation")?.integer(), Some(1));
+    assert_eq!(text(binding, "policy_digest")?, policy.digest().to_text());
+    let impact = field(&masks[1], "coverageImpact")?;
+    assert_eq!(field(impact, "framePixels")?.integer(), Some(6144));
+    // The 16 x 16 intersection counts once.
+    assert_eq!(field(impact, "maskedPixels")?.integer(), Some(1280));
+    assert_eq!(field(impact, "outsideMaskPixels")?.integer(), Some(4864));
+    assert_eq!(text(impact, "maskedZoneState")?, "not_observable");
+    assert_eq!(text(impact, "outsideMaskCoverage")?, "unknown");
+    assert!(!bool_field(impact, "absenceAuthorized")?);
+    for args in [
+        &["query", "--target", "privacy-masks"][..],
+        &["privacy", "list"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(args)
+            .args([
+                "--json",
+                "--principal",
+                PRINCIPAL,
+                "--capability",
+                CAP_AGENT_QUERY,
+                "--root",
+            ])
+            .arg(&fixture.root)
+            .output()?;
+        let cli = parse_mcp_reply(std::str::from_utf8(&output.stdout)?.trim())?;
+        assert!(output.status.success(), "{cli:?}");
+        assert_eq!(field(&cli, "payload")?, payload);
+    }
+    let refusals = fixture.run_mcp_session(
+        grants,
+        &[
+            (
+                5,
+                "query",
+                r#"{"target":"privacy-masks","sensor":"sensor:unknown"}"#.to_owned(),
+            ),
+            (
+                6,
+                "query",
+                r#"{"target":"privacy-masks","session":"session:missing"}"#.to_owned(),
+            ),
+        ],
+    )?;
+    for (reply, error) in refusals
+        .iter()
+        .zip([fss_cli::ERR_AGENT_CONTEXT_INCOMPLETE, ERR_CAPABILITY_DENIED])
+    {
+        let (failed, refusal) = extract_envelope(reply)?;
+        assert!(failed);
+        assert_eq!(text(&refusal, "errorId")?, error);
+        assert!(!format!("{refusal:?}").contains("sensorCount"));
+    }
+
+    let digest = policy.digest().to_text();
+    let path = fixture
+        .root
+        .join(fss_reference::reference_deployment::RELATIVE_PATH_OBJECTS)
+        .join(fss_publication::LOCAL_SPOOL_DIR)
+        .join(fss_object::SPOOL_OBJECTS_DIR)
+        .join(digest.strip_prefix("sha256:").ok_or("expected SHA-256")?);
+    let mut bytes = fs::read(&path)?;
+    *bytes.last_mut().ok_or("empty policy")? ^= 1;
+    fs::write(path, bytes)?;
+    let replies = fixture.run_mcp_session(
+        grants,
+        &[
+            (3, "query", all.to_owned()),
+            (4, "query", driveway.to_owned()),
+        ],
+    )?;
+    let (failed, refusal) = extract_envelope(&replies[0])?;
+    assert!(
+        failed,
+        "corrupt policy disappeared from a successful inventory"
+    );
+    assert_eq!(
+        text(&refusal, "errorId")?,
+        fss_cli::orient_cmd::ERR_AGENT_CONTEXT_INCOMPLETE
+    );
+    let (failed, scoped) = extract_envelope(&replies[1])?;
+    assert!(!failed, "{scoped:?}");
+    assert_eq!(
+        field(field(&scoped, "payload")?, "sensorCount")?.integer(),
+        Some(1)
+    );
+    for response in [&refusal, &scoped] {
+        let rendered = format!("{response:?}");
+        assert!(!rendered.contains("private-room") && !rendered.contains(&digest));
+    }
+    Ok(())
+}
+
+#[test]
 fn pure_mcp_operational_session_queries_probes_and_approval_gated_intents() -> Test {
     let fixture = OpsFixture::build("e2e")?;
     let import_hex = fixture.import_id.to_text();
@@ -604,12 +866,15 @@ fn pure_mcp_operational_session_queries_probes_and_approval_gated_intents() -> T
         text(&extract_envelope(&r2c[2])?.1, "errorId")?,
         ERR_DAEMON_OFFLINE
     );
-    assert_eq!(
-        field(field(&extract_envelope(&r2c[3])?.1, "payload")?, "masks")?
-            .array()
-            .map(<[Value]>::len),
-        Some(1)
-    );
+    let (failed, inventory) = extract_envelope(&r2c[3])?;
+    assert!(!failed);
+    let rows = field(field(&inventory, "payload")?, "masks")?
+        .array()
+        .ok_or("missing masks")?;
+    assert_eq!(rows.len(), 1);
+    let impact = field(&rows[0], "coverageImpact")?;
+    assert_eq!(field(impact, "maskedPixels")?.integer(), Some(768));
+    assert_eq!(field(impact, "outsideMaskPixels")?.integer(), Some(5376));
     assert_eq!(
         field(field(&extract_envelope(&r2c[4])?.1, "payload")?, "holds")?
             .array()

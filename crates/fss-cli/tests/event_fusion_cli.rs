@@ -94,7 +94,7 @@ impl Invocation {
     }
 
     fn refused(&self, reason: &str) -> Test {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss-event"))
+        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
             .args(&self.args)
             .output()?;
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -131,7 +131,7 @@ impl Fixture {
         ]
     }
     fn call(&self, extra: &[&str]) -> Test<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
             .args(self.args())
             .args(extra)
             .output()?)
@@ -282,7 +282,7 @@ fn wrong_approval_or_stale_draft_cannot_publish_and_stale_draft_does_not_open_so
     let absent = f.root.with_file_name("must-not-create");
     let mut args = f.args();
     args[2] = absent.to_string_lossy().into_owned();
-    let out = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(args)
         .output()?;
     refused(&out);
@@ -449,7 +449,7 @@ fn draft_and_source_symlinks_are_refused_without_following_them() -> Test {
     let mut args = f.args();
     args[2] = alias.to_string_lossy().into_owned();
     refused(
-        &Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        &Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
             .args(args)
             .output()?,
     );

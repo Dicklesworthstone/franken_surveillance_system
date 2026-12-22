@@ -29,7 +29,7 @@ fn prepared(label: &str) -> Test<(Directory, PathBuf, PathBuf, ReplayCx, HttpRgb
     Ok((directory, root, original, cx, tip))
 }
 fn command(root: &std::path::Path, original: &std::path::Path, tip: HttpRgbHistoryTip) -> Command {
-    let mut c = Command::new(REPLAY);
+    let mut c = Command::new(replay_bin());
     c.arg("http-rgb")
         .arg("--root")
         .arg(root)

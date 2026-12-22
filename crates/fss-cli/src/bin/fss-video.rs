@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Explicit native frame publication, cold reads and full-range replay verification.
 
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ mod plan;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(plan::MAX_ARGUMENTS + 1)

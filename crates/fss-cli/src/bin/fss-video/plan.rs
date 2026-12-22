@@ -10,7 +10,7 @@ use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm, PrincipalId};
 use fss_reference::ingest::RetainedReadLimits;
 use fss_reference::retained_source::ImmutableRetainedReadLimits;
 
-use crate::{Result, fail};
+use crate::legacy_bins::fss_video::{Result, fail};
 
 pub(crate) const MAX_ARGUMENTS: usize = 71;
 pub(crate) const SELECTED_REPORT_RESERVE: usize = 8192;

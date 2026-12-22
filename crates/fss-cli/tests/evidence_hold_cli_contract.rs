@@ -14,8 +14,8 @@ use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
-const HOLD: &str = env!("CARGO_BIN_EXE_fss-hold");
-const EVENT: &str = env!("CARGO_BIN_EXE_fss-event");
+fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
+fn event_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event") }
 const SITE: &str = "site:hold-cli";
 
 struct Directory(PathBuf);
@@ -131,7 +131,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
         .to_text();
     drop(deployment);
     let hold = |action: &str, approval: Option<&str>| -> TestResult<String> {
-        let mut command = Command::new(HOLD);
+        let mut command = Command::new(hold_bin());
         command.arg(action).arg("--root").arg(&root).args([
             "--site",
             SITE,
@@ -157,7 +157,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
     fs::write(&temporary, b"inspection must not run recovery")?;
     let before_inspection = tree(&root)?;
     let listed = success(
-        Command::new(HOLD)
+        Command::new(hold_bin())
             .arg("list")
             .arg("--root")
             .arg(&root)
@@ -166,7 +166,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
     )?;
     assert!(listed.contains("\"active_holds\":1"));
     let due = success(
-        Command::new(HOLD)
+        Command::new(hold_bin())
             .arg("due")
             .arg("--root")
             .arg(&root)
@@ -181,7 +181,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
     drop(writer);
     let deletion = || -> TestResult<String> {
         success(
-            Command::new(EVENT)
+            Command::new(event_bin())
                 .args(["delete", "plan"])
                 .arg("--root")
                 .arg(&root)
@@ -197,7 +197,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
     assert!(hold("release", Some(&release))?.contains("\"state\":\"released\""));
     assert!(!deletion()?.contains("\"kind\":\"evidence_hold\""));
     let listed = success(
-        Command::new(HOLD)
+        Command::new(hold_bin())
             .arg("list")
             .arg("--root")
             .arg(&root)
@@ -213,7 +213,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
     fs::write(journal, bytes)?;
     let before = tree(&root)?;
     for verb in ["list", "due"] {
-        let mut command = Command::new(HOLD);
+        let mut command = Command::new(hold_bin());
         command
             .arg(verb)
             .arg("--root")
@@ -235,7 +235,7 @@ fn binary_hold_release_and_deletion_preview_share_authority() -> TestResult {
 fn malformed_cli_does_not_create_a_deployment() -> TestResult {
     let directory = Directory::new()?;
     let absent = directory.0.join("not-a-deployment");
-    let output = Command::new(HOLD)
+    let output = Command::new(hold_bin())
         .arg("place")
         .arg("--root")
         .arg(&absent)
@@ -252,7 +252,7 @@ fn malformed_cli_does_not_create_a_deployment() -> TestResult {
         .output()?;
     assert!(!output.status.success());
     assert!(!absent.exists());
-    let output = Command::new(HOLD)
+    let output = Command::new(hold_bin())
         .arg("list")
         .arg("--root")
         .arg(&absent)

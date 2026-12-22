@@ -886,7 +886,7 @@ impl Inspection {
                 return Err(OUTPUT);
             }
             authority.check()?;
-            crate::write_bounded(report.as_bytes())
+            crate::legacy_bins::fss_capture_rtsp::write_bounded(report.as_bytes())
         })();
         cx.drain_and_finalize();
         result

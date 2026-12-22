@@ -335,7 +335,7 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.bin"));
     fs::write(&input, bytes)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(directory.root())
@@ -358,7 +358,7 @@ fn import(
 
 fn event(root: &Path, args: &[&str]) -> TestResult<Output> {
     let (command, rest) = args.split_first().ok_or("empty event command")?;
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .arg(command)
         .args(rest.iter().take_while(|a| !a.starts_with("--")))
         .arg("--root")
@@ -407,7 +407,7 @@ fn watch(root: &Path, import_id: &str, interpretation: &str, extra: &[&str]) -> 
 }
 
 fn file(root: &Path, action: &str, args: &[&str], output: Option<&Path>) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
     command
         .arg(action)
         .arg("--root")
@@ -1003,7 +1003,7 @@ const PACKAGE_SHA256: &str =
     "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74";
 
 fn package_detect(root: &Path, id: &str) -> TestResult<Json> {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-infer"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
         .arg("package-detect")
         .arg("--root")
         .arg(root)

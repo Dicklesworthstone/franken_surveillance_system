@@ -159,6 +159,17 @@ impl Reply {
 
     fn assert_bound(&self, fixture: &Fixture) -> TestResult {
         assert_eq!(text(&self.value, "sessionId")?, fixture.session);
+        let budgets = field(&self.value, "budgets")?;
+        for (key, expected) in [
+            ("requested", 100_000),
+            ("consumed", 0),
+            ("remaining", 100_000),
+        ] {
+            assert_eq!(
+                field(field(budgets, key)?, "tokens")?.integer(),
+                Some(expected)
+            );
+        }
         assert_eq!(text(&self.value, "missionId")?, fixture.mission);
         assert_eq!(text(&self.value, "outcome")?, "ok");
         assert_eq!(field(&self.value, "errorId")?, &Value::Null);
@@ -552,6 +563,11 @@ fn waiting_cli_and_mcp_replay_exact_pending_receipts_and_only_explicitly_acknowl
         );
         assert!(retry.body.contains("0 completed parks"));
         assert!(retry.body.contains("Durable bounded wait"));
+        let budget = field(&retry.value, "budgets")?;
+        assert_eq!(
+            field(field(budget, "requested")?, "latencyMs")?.integer(),
+            Some(10_000)
+        );
     }
     assert_only_clock_progress(&fixture.root, &before)?;
     let mut args = fixture.args("wait-watch", 64, Some(receipt));

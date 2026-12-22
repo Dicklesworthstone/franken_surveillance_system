@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 //! Entry and dwell previews over sealed custody while the capture publisher remains open.
 
-use std::time::Instant;
-
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, OperationId};
 use fss_reference::retained_source::{ImmutableRetainedSource, RetainedReadUsage};
@@ -36,9 +34,7 @@ pub(crate) fn run(action: &WatchAction, out: &mut impl Write) -> RunResult<()> {
     authority.validate()?;
     let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
     let scalar = ScalarExecCx::new();
-    let started = Instant::now();
-    let cancelled = || started.elapsed() >= super::super::retained_read::DEADLINE;
-    let result = run_with(action, &root, &cx, &scalar, &cancelled, out);
+    let result = run_with(action, &root, &cx, &scalar, &|| cx.is_cancelled(), out);
     scalar.drain_and_finalize();
     cx.drain_and_finalize();
     result.map(|_| ())
@@ -52,6 +48,26 @@ fn run_with(
     cancelled: &(dyn Fn() -> bool + Sync),
     out: &mut impl Write,
 ) -> RunResult<RetainedReadUsage> {
+    use super::super::retained_read::{DEADLINE, ReadDeadline};
+    let deadline = ReadDeadline::start(DEADLINE);
+    let stopped = || deadline.stopped() || cancelled();
+    let result = inspect(action, root, cx, scalar, &stopped);
+    let (json, usage) = deadline.finish(result)?;
+    deadline.admit_delivery()?;
+    if let Some(path) = &action.report_out {
+        export(path, json.as_bytes(), root, cx)?;
+    }
+    out.write_all(json.as_bytes())?;
+    Ok(usage)
+}
+
+fn inspect(
+    action: &WatchAction,
+    root: &Path,
+    cx: &ReplayCx,
+    scalar: &ScalarExecCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> RunResult<(String, RetainedReadUsage)> {
     // Repeat admission for internal callers before model, profile or source reads. No
     // immutable operation can acquire a publisher through this path.
     if !action.is_immutable_preview() {
@@ -190,11 +206,7 @@ fn run_with(
     cx.checkpoint("watch_preview:delivery")?;
     source.revalidate_snapshot_metadata()?;
     source.revalidate()?;
-    if let Some(path) = &action.report_out {
-        export(path, json.as_bytes(), root, cx)?;
-    }
-    out.write_all(json.as_bytes())?;
-    Ok(source.usage())
+    Ok((json, source.usage()))
 }
 
 enum PreviewInputs {

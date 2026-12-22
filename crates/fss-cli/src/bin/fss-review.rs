@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Local operator event review; exact core transitions, no alert or retention effects.
 
 use std::collections::BTreeMap;
@@ -267,9 +268,12 @@ fn run(options: &Options) -> RunResult<String> {
 }
 fn run_with(options: &Options, authority: &ContextAuthority, cx: &ReplayCx) -> RunResult<String> {
     if options.approval.is_none() {
-        let started = std::time::Instant::now();
-        let cancelled = || started.elapsed() >= retained_read::DEADLINE;
-        return immutable::run_with(options, authority, cx, &cancelled).map(|(json, _)| json);
+        let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
+        let cancelled = || deadline.stopped();
+        let result = immutable::run_with(options, authority, cx, &cancelled);
+        let (json, _) = deadline.finish(result)?;
+        deadline.admit_delivery()?;
+        return Ok(json);
     }
     let mut deployment = ReferenceDeployment::open(&options.root, &options.site, cx)?;
     let request = options.request.as_ref().ok_or(ReviewError::InvalidRequest(
@@ -369,7 +373,7 @@ fn envelope(options: &Options, anchor: &fss_core::LedgerAnchor, result: String) 
         ("qualification", string("implemented_not_qualified")),
     ])
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && matches!(args[0].to_str(), Some("help" | "--help" | "-h")) {
         print!("{HELP}");

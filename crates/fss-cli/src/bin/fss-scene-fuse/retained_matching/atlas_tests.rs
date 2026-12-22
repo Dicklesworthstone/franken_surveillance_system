@@ -4,7 +4,7 @@
 
 use super::super::tests::{Fixture, checked, context, field, h, json, put};
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH};
 use fss_cli::json_input::{Value, parse, parse_reconstruction_atlas_report};
 use fss_core::CanonicalEncode;
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};

@@ -268,7 +268,7 @@ fn run(f: &Fixture, changes: &[(&str, String)]) -> TestResult<Output> {
     for (key, value) in changes {
         options.insert(key, value.clone());
     }
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-evidence"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evidence"));
     command.arg("verify-activity").arg("--root").arg(&f.root);
     for (key, value) in options {
         command.arg(key).arg(value);
@@ -678,7 +678,7 @@ fn unknown_or_duplicate_origin_profiles_refuse_before_opening_deployment() -> Te
     );
     refused(output);
     assert!(!f.root.exists());
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-evidence"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evidence"))
         .args([
             "verify-activity",
             "--report-profile",

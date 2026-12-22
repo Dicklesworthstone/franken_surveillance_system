@@ -2,7 +2,7 @@
 //! Real native types and geometry over synthetic source snapshots, without custody claims.
 
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
 use fss_cli::json_input::{self, Value};
 use fss_cli::json_output::{array, object, string};
 use fss_core::{

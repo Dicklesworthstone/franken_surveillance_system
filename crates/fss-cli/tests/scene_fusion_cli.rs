@@ -8,7 +8,7 @@ use fss_cli::json_input::{Value, parse};
 use std::process::{Command, Output};
 
 fn run(f: &Fixture, write_report: bool) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-scene-fuse"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-scene-fuse"));
     command
         .arg("--twin")
         .arg(&f.twin)

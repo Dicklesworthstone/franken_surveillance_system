@@ -290,7 +290,7 @@ impl CatalogMovie {
         if gap != 0 {
             args.extend(["--decode-gaps".into(), "preserve".into()]);
         }
-        let preview = Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+        let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
             .args(&args)
             .output()?;
         success(&preview);
@@ -299,7 +299,7 @@ impl CatalogMovie {
             "--approve".into(),
             json_field(&preview, "approval_digest")?.into(),
         ]);
-        let imported = Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+        let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
             .args(&args)
             .output()?;
         success(&imported);

@@ -17,8 +17,8 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use crate::file_activity::{self, FileActivityOptions, FileActivityReport};
-use crate::scene::{GeometricCoverage, LabScene};
+use crate::legacy_bins::fss_lab::file_activity::{self, FileActivityOptions, FileActivityReport};
+use crate::legacy_bins::fss_lab::scene::{GeometricCoverage, LabScene};
 use fss_core::{
     AgentView, CanonicalEncode, CapsuleId, CaptureInterval, ClockBasis, Completeness,
     ContentDigest, ContractBasis, ContractBasisRegistryBytes, CoverageContinuity,
@@ -1323,7 +1323,7 @@ fn run_scenario_impl(
             // The simulated provider's side of the dispatch is made durable before this step
             // returns, whatever the dispatch outcome (fss-2h5zq.15): a separate `fss-lab recover`
             // process reconciles only against this record.
-            crate::sim_provider::persist_dispatch(
+            crate::legacy_bins::fss_lab::sim_provider::persist_dispatch(
                 deployment.root(),
                 deployment.alert_provider(),
                 &plan.intent,
@@ -1947,7 +1947,7 @@ mod tests {
         SituationAbsence, certification, class_for, make_cx, run_file_activity_with, run_scenario,
         run_scenario_with, run_sneaky_in, verify_reopen,
     };
-    use crate::scene::LabScene;
+    use crate::legacy_bins::fss_lab::scene::LabScene;
     use fss_core::{EffectState, KnowledgeState, ObligationState, OperationId};
     use fss_reference::ReferenceDeployment;
     use std::collections::BTreeSet;
@@ -2962,7 +2962,7 @@ mod tests {
 
     fn file_activity_executor(
         report: &super::ScenarioReport,
-    ) -> Result<&crate::file_activity::FileActivityReport, Box<dyn std::error::Error>> {
+    ) -> Result<&crate::legacy_bins::fss_lab::file_activity::FileActivityReport, Box<dyn std::error::Error>> {
         Ok(report
             .executor
             .as_ref()
@@ -3131,7 +3131,7 @@ mod tests {
         let root = temp_test_root("file-activity-starved");
         let report = run_file_activity_with(
             &root,
-            crate::file_activity::FileActivityOptions {
+            crate::legacy_bins::fss_lab::file_activity::FileActivityOptions {
                 policy: ActivityThresholdPolicy::reference()?,
                 starve_frame: Some(2),
             },
@@ -3179,7 +3179,7 @@ mod tests {
         let strict = ActivityThresholdPolicy::new(2, observed)?;
         let report = run_file_activity_with(
             &root,
-            crate::file_activity::FileActivityOptions {
+            crate::legacy_bins::fss_lab::file_activity::FileActivityOptions {
                 policy: strict,
                 starve_frame: None,
             },

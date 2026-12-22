@@ -7,7 +7,7 @@
 
 use super::super::tests::{Fixture, checked, context, field, h, json, put};
 use super::*;
-use crate::matching::fixtures::{HEIGHT, WIDTH};
+use crate::legacy_bins::fss_scene_fuse::matching::fixtures::{HEIGHT, WIDTH};
 use fss_cli::json_input::{Value, parse, parse_reconstruction_atlas_report as parse_report};
 use fss_cli::json_output::{array, object, string};
 use fss_core::{ContentDigest, SensorId};
@@ -35,9 +35,9 @@ const WORK: u64 = 8_000_000_000;
 const OUTPUT: usize = 32 * 1024 * 1024;
 
 #[path = "calibrated_clock_tests.rs"]
-pub(in crate::retained_matching) mod clock;
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) mod clock;
 #[path = "calibrated_rectification_tests.rs"]
-pub(in crate::retained_matching) mod rectification;
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) mod rectification;
 
 fn number(value: &Value) -> Test<f64> {
     match value {

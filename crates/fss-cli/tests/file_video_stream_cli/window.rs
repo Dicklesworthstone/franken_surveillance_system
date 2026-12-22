@@ -14,7 +14,7 @@ fn timed_setup(codec: &str) -> Test<(Directory, String, usize)> {
     let input = directory.0.join("timed-source.bin");
     fs::write(&input, bytes)?;
     let output = run_command(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .arg("import")
             .arg("--root")
             .arg(directory.root())

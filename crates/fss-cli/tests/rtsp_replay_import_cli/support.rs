@@ -264,7 +264,7 @@ impl Fixture {
 }
 
 pub fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-import-rtsp"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
         .args(args)
         .output()?)
 }

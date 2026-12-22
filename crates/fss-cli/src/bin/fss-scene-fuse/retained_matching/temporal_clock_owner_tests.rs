@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Real retained imports, exact clock sidecar, and the production temporal command.
 use super::*;
-use crate::retained_matching::temporal_clock::fixtures as clock_fixtures;
+use crate::legacy_bins::fss_scene_fuse::retained_matching::temporal_clock::fixtures as clock_fixtures;
 
 fn clock_fixture(label: &str) -> Test<(Fixture, PathBuf, Vec<u8>)> {
     let mut f = fixture(label, false)?;

@@ -52,8 +52,8 @@ use fss_core::{EffectState, ObligationState, OperationId};
 use fss_publication::{LedgerCutPoint, PublishCutPoint};
 use fss_reference::{AppendPhase, ReferenceDeployment, ReferenceError};
 
-use crate::recover::{self, RecoverOutcome, Refusal};
-use crate::scenario::{Injection, ScenarioKind, make_cx, run_injected, stage};
+use crate::legacy_bins::fss_lab::recover::{self, RecoverOutcome, Refusal};
+use crate::legacy_bins::fss_lab::scenario::{Injection, ScenarioKind, make_cx, run_injected, stage};
 
 /// Output schema of the crash matrix.
 pub const CRASH_MATRIX_SCHEMA: &str = "fss.lab.crash_matrix.v1";
@@ -1258,7 +1258,7 @@ mod tests {
     fn every_cancel_injection_names_a_registered_stage() {
         for row in fault_table() {
             if let Exercise::Run {
-                injection: crate::scenario::Injection::CancelAt(stage),
+                injection: crate::legacy_bins::fss_lab::scenario::Injection::CancelAt(stage),
                 ..
             } = row.exercise
             {
@@ -1506,7 +1506,7 @@ mod tests {
 
         // The operator reconciliation resolved the lost acknowledgement from the durable
         // simulated provider record, and left the never-dispatched commit indeterminate.
-        let cx = crate::scenario::make_cx(super::MATRIX_SCENARIO).map_err(|e| e.to_string())?;
+        let cx = crate::legacy_bins::fss_lab::scenario::make_cx(super::MATRIX_SCENARIO).map_err(|e| e.to_string())?;
         let alert =
             fss_core::OperationId::parse("op:alert:intrusion:1").map_err(|e| e.to_string())?;
         for (slug, state) in [

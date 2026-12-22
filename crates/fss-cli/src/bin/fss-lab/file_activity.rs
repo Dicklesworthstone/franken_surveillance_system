@@ -28,7 +28,7 @@ use fss_reference::{
     ExecBudget, ReferenceDeployment, ReferenceModelObservation, ReplayCx, ScalarExecCx,
 };
 
-use crate::scenario::ScenarioError;
+use crate::legacy_bins::fss_lab::scenario::ScenarioError;
 
 /// Sensor of the recorded file.
 pub const FILE_SENSOR: &str = "file-cam";
@@ -409,7 +409,7 @@ pub fn verify_retained(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario::{ScenarioKind, make_cx};
+    use crate::legacy_bins::fss_lab::scenario::{ScenarioKind, make_cx};
     use fss_core::TimestampNs;
 
     struct Root(std::path::PathBuf);

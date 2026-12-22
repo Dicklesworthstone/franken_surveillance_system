@@ -35,7 +35,7 @@ impl Input {
     }
     fn run(&self, work: u64) -> Test<Output> {
         let path = self.0.join("query.json");
-        Ok(Command::new(env!("CARGO_BIN_EXE_fss-clock-align"))
+        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
             .arg("--input")
             .arg(&path)
             .arg("--input-digest")
@@ -218,7 +218,7 @@ fn insufficient_work_or_relabelled_evidence_returns_no_successful_json_prefix() 
 
 #[test]
 fn help_names_the_validation_profile_and_its_unpruned_interval_policy() -> Test {
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-clock-align"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
         .arg("--help")
         .output()?;
     assert_eq!(output.status.code(), Some(0));

@@ -33,7 +33,7 @@ fn parse(args: &[OsString]) -> Option<Inputs<'_>> {
     let mut pin = None;
     let mut ciphertext = None;
     let mut destination = None;
-    for pair in args[1..].chunks_exact(2) {
+    for pair in args[1..].as_chunks::<2>().0 {
         match pair[0].to_str()? {
             "--manifest" if manifest.is_none() => manifest = Some(Path::new(&pair[1])),
             "--expected-manifest" if pin.is_none() => {

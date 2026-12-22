@@ -58,7 +58,7 @@ fn read_output(reader: impl Read, exceeded: &AtomicBool) -> io::Result<Vec<u8>> 
 }
 fn run(args: &[OsString]) -> Test<Output> {
     let binary = std::env::var_os("FSS_CAPTURE_RTSP_BIN")
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss-capture-rtsp").map(OsString::from))
+        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp").into_os_string()))
         .ok_or("missing native capture binary; set FSS_CAPTURE_RTSP_BIN")?;
     let mut child = Command::new(binary)
         .args(args)

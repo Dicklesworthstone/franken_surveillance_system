@@ -2,7 +2,7 @@
 //! Real native journals and media, with the original writer dropped before recovery.
 
 use super::*;
-use crate::plan::Options;
+use crate::legacy_bins::fss_capture_rtsp::plan::Options;
 use fss_reference::rtsp::archive_pins::{ArchivePinError, HevcArchivePinJournal};
 use fss_reference::rtsp::recording::hevc::{
     PreparedHevcRecording, local::load_hevc_recording, prepare_hevc_recording,
@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::hevc_recording_support as source;
+use crate::legacy_bins::fss_capture_rtsp::hevc_recording_support as source;
 
 type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TIMEOUT: u64 = 30_000_000_000;

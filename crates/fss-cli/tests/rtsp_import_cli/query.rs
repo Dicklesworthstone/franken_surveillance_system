@@ -265,7 +265,7 @@ fn selected_query_import_reapproves_current_state_and_reuses_closed_native_windo
     drop(source);
     fs::rename(&archive, directory.0.join("offline archive"))?;
     let verified = good(
-        Command::new(env!("CARGO_BIN_EXE_fss-file"))
+        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
             .args(["verify", "--root"])
             .arg(&root)
             .args(["--site", "site:rtsp-import-cli", "--import-id", &identity])

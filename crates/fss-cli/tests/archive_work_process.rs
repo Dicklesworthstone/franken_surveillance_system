@@ -131,7 +131,7 @@ fn args(f: &Fixture, command: &str) -> Vec<OsString> {
     ]
 }
 fn run(args: Vec<OsString>) -> Result<Output, Box<dyn std::error::Error>> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(args)
         .output()?)
 }

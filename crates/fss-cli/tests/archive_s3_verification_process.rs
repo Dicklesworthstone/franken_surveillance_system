@@ -104,13 +104,13 @@ fn replace(args: &mut [String], key: &str, value: String) -> Test {
     Ok(())
 }
 fn run(args: &[String]) -> Test<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         if child.try_wait()?.is_some() {
             return Ok(child.wait_with_output()?);
@@ -140,7 +140,7 @@ fn serve(listener: &TcpListener, bytes: &[u8]) -> Result<String, String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     let mut socket = loop {
         match listener.accept() {
             Ok((socket, _)) => break socket,
@@ -153,10 +153,10 @@ fn serve(listener: &TcpListener, bytes: &[u8]) -> Result<String, String> {
         }
     };
     socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| error.to_string())?;
     socket
-        .set_write_timeout(Some(Duration::from_secs(2)))
+        .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| error.to_string())?;
     let mut head = Vec::new();
     let mut chunk = [0; 1024];

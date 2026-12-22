@@ -56,8 +56,8 @@ fn common_failure_reports_preserve_windows_custody_and_unknowns() -> Result<(), 
         .arg("-c")
         .arg(include_str!("fixtures/shared_failure_domains_cli.py"))
         .arg(&scratch.0)
-        .arg(env!("CARGO_BIN_EXE_fss-file"))
-        .arg(env!("CARGO_BIN_EXE_fss-event"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
+        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
         .output()?;
     assert!(
         output.status.success(),

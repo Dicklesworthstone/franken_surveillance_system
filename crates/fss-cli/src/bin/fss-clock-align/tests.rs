@@ -28,6 +28,33 @@ fn row_mut<'a>(
 }
 
 #[test]
+fn cancellation_at_file_scan_and_output_boundaries_drains_without_output() -> Test {
+    let options = Options {
+        input: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/clock-alignment/moving_feature.json"),
+        digest: ContentDigest::sha256(FIXTURE),
+        work: DEFAULT_WORK,
+    };
+    for stage in [
+        "clock_alignment:before_read",
+        "clock_alignment:after_read",
+        "clock_alignment:before_scan",
+        "clock_alignment:before_output",
+    ] {
+        let cx = replay_context().map_err(|e| e.detail)?;
+        cx.set_cancel_at_checkpoint(stage);
+        let mut output = Vec::new();
+        let error = execute(&options, &cx, &mut output)
+            .err()
+            .ok_or("cancelled command succeeded")?;
+        assert_eq!(error.code, "ERR-CLOCK-ALIGNMENT-CANCELLED-001", "{stage}");
+        assert!(output.is_empty(), "{stage}");
+        assert!(cx.is_drain_completed(), "{stage}");
+    }
+    Ok(())
+}
+
+#[test]
 fn complete_native_scan_reports_every_hypothesis_and_preserves_claim_limits() -> Test {
     let (report, supported) =
         analyze(FIXTURE, ContentDigest::sha256(FIXTURE), DEFAULT_WORK).map_err(|e| e.detail)?;

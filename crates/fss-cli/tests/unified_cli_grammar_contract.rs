@@ -17,10 +17,10 @@ use fss_reference::{ReferenceDeployment, ReplayCx};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const FSS: &str = env!("CARGO_BIN_EXE_fss");
-const HOLD: &str = env!("CARGO_BIN_EXE_fss-hold");
-const FILE: &str = env!("CARGO_BIN_EXE_fss-file");
-const BACKUP: &str = env!("CARGO_BIN_EXE_fss-backup");
+fn fss_bin() -> std::path::PathBuf { std::path::PathBuf::from(env!("CARGO_BIN_EXE_fss")) }
+fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
+fn file_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file") }
+fn backup_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-backup") }
 const SITE: &str = "site:unified-cli-contract";
 
 struct TempWorkspace(PathBuf);
@@ -108,7 +108,7 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
     for domain in UNIFIED_DOMAINS {
         for flag in ["--help", "-h"] {
             let stdout = require_success(
-                Command::new(FSS).args([domain.name, flag]).output()?,
+                Command::new(fss_bin()).args([domain.name, flag]).output()?,
                 &format!("fss {} {flag}", domain.name),
             )?;
             assert!(
@@ -128,7 +128,7 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
         }
         for verb in domain.verbs {
             let stdout = require_success(
-                Command::new(FSS)
+                Command::new(fss_bin())
                     .args([domain.name, verb.verb, "--help"])
                     .output()?,
                 &format!("fss {} {} --help", domain.name, verb.verb),
@@ -192,7 +192,7 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
 
     for argv in fss1_cases {
         let stdout = require_success(
-            Command::new(FSS).args(*argv).output()?,
+            Command::new(fss_bin()).args(*argv).output()?,
             &format!("fss {}", argv.join(" ")),
         )?;
         assert!(
@@ -209,7 +209,7 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
         &["verify", "--help"],
     ] {
         let stdout = require_success(
-            Command::new(FILE).args(argv).output()?,
+            Command::new(file_bin()).args(argv).output()?,
             &format!("fss-file {}", argv.join(" ")),
         )?;
         assert!(stdout.contains("USAGE:"));
@@ -222,13 +222,13 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
         &["list", "-h"],
     ] {
         let stdout = require_success(
-            Command::new(HOLD).args(argv).output()?,
+            Command::new(hold_bin()).args(argv).output()?,
             &format!("fss-hold {}", argv.join(" ")),
         )?;
         assert!(stdout.contains("fss-hold"));
     }
     let backup_help = require_success(
-        Command::new(BACKUP).args(["plan", "--help"]).output()?,
+        Command::new(backup_bin()).args(["plan", "--help"]).output()?,
         "fss-backup plan --help",
     )?;
     assert!(backup_help.contains("fss-backup"));
@@ -240,7 +240,7 @@ fn graph_queries_emit_decodable_witnesses_for_every_algorithm() -> TestResult {
     let ws = TempWorkspace::new("graph-witness")?;
     let root = ws.init_deployment("deploy")?;
     let query = |verb: &str, algorithm: &str| {
-        let mut command = Command::new(FSS);
+        let mut command = Command::new(fss_bin());
         command
             .args(["graph", verb, "--root"])
             .arg(&root)
@@ -357,7 +357,7 @@ fn live_unified_read_commands_execute_in_process_and_return_valid_envelopes() ->
 
     for (argv, expected_schema) in cases {
         let stdout = require_success(
-            Command::new(FSS).args(*argv).output()?,
+            Command::new(fss_bin()).args(*argv).output()?,
             &format!("fss {}", argv.join(" ")),
         )?;
         let doc = parse_json(stdout.trim())
@@ -376,7 +376,7 @@ fn live_unified_read_commands_execute_in_process_and_return_valid_envelopes() ->
 
     // `fss fuse evaluate --root ... --json` without `--event-id` or `--query` fails closed inside
     // a valid `AgentResponseEnvelope` (`fss.agent_ops_fusion.v1`), never fabricating evidence.
-    let fuse_out = Command::new(FSS)
+    let fuse_out = Command::new(fss_bin())
         .args(["fuse", "evaluate", "--root", &root_str, "--json"])
         .output()?;
     assert!(!fuse_out.status.success());
@@ -397,7 +397,7 @@ fn live_unified_read_commands_execute_in_process_and_return_valid_envelopes() ->
     );
 
     // Archive-only capture command refuses `--root` to guarantee `--root` is never aliased to archive.
-    let bad_rtsp = Command::new(FSS)
+    let bad_rtsp = Command::new(fss_bin())
         .args(["camera", "capture-rtsp", "--root", &root_str])
         .output()?;
     assert!(!bad_rtsp.status.success());
@@ -419,7 +419,7 @@ fn fss_file_import_json_and_legacy_kv_and_unified_media_import() -> TestResult {
 
     // 1. Direct `fss-file import --json` emits valid JSON (`fss.file_cli.v1`).
     let json_stdout = require_success(
-        Command::new(FILE)
+        Command::new(file_bin())
             .args([
                 "import",
                 "--root",
@@ -456,7 +456,7 @@ fn fss_file_import_json_and_legacy_kv_and_unified_media_import() -> TestResult {
 
     // 2. Default `fss-file import` (without `--json`) stays 100% backwards-compatible `key=value`.
     let kv_stdout = require_success(
-        Command::new(FILE)
+        Command::new(file_bin())
             .args([
                 "import",
                 "--root",
@@ -483,7 +483,7 @@ fn fss_file_import_json_and_legacy_kv_and_unified_media_import() -> TestResult {
     // 3. Unified `fss media verify --root ... --import-id ... --json` delegates cleanly and
     // auto-resolves `--site` from the existing deployment root.
     let verify_stdout = require_success(
-        Command::new(FSS)
+        Command::new(fss_bin())
             .args([
                 "media",
                 "verify",
@@ -515,7 +515,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
     write_test_jpeg(&jpeg_path)?;
 
     let import_out = require_success(
-        Command::new(FILE)
+        Command::new(file_bin())
             .args([
                 "import",
                 "--root",
@@ -547,7 +547,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
     // Test both canonical `hold:front-door-001` and legacy `hold_legacy_001` end-to-end.
     for hold_id in ["hold:front-door-001", "hold_legacy_001"] {
         let preview_raw = require_success(
-            Command::new(HOLD)
+            Command::new(hold_bin())
                 .args([
                     "place",
                     "--root",
@@ -590,7 +590,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
 
         // Commit via unified `fss hold place` (auto-resolving `--site`).
         let committed_raw = require_success(
-            Command::new(FSS)
+            Command::new(fss_bin())
                 .args([
                     "hold",
                     "place",
@@ -623,7 +623,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
 
     // `fss-hold list` displays both canonical `hold:front-door-001` and legacy `hold_legacy_001`.
     let listed = require_success(
-        Command::new(HOLD)
+        Command::new(hold_bin())
             .args([
                 "list",
                 "--root",
@@ -641,7 +641,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
 
     // Unsafe hold IDs fail closed with exit 2.
     for bad in ["../escape", "hold:../escape", "hold:a/b", "hold:"] {
-        let out = Command::new(HOLD)
+        let out = Command::new(hold_bin())
             .args([
                 "place",
                 "--root",
@@ -663,7 +663,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
     // Unified `fss backup plan` normalizes `manifest_digest` into top-level `approval_digest` +
     // `approve_command` while preserving `manifest_digest`.
     let backup_plan = require_success(
-        Command::new(FSS)
+        Command::new(fss_bin())
             .args([
                 "backup",
                 "plan",

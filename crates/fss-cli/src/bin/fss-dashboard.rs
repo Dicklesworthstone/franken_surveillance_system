@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Loopback-only operator visualization of retained deployments and explicit local scene inputs.
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -238,7 +239,7 @@ impl Lease {
         }
     }
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(25).collect();
     if args.is_empty()
         || (args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h" | "help")))
@@ -294,11 +295,18 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(_) => {
-            eprintln!(
-                "{}: dashboard stopped or selected inputs could not be read within their bounds; no deployment writes requested.",
-                fss_cli::ERR_CLI_RUNTIME_FAILURE
-            );
+        Err(error) => {
+            if let Some(reason) = error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<live::LiveReadFailure>())
+            {
+                eprintln!("{}: {reason}", fss_cli::ERR_CLI_RUNTIME_FAILURE);
+            } else {
+                eprintln!(
+                    "{}: dashboard stopped or selected inputs could not be read within their bounds; no deployment writes requested.",
+                    fss_cli::ERR_CLI_RUNTIME_FAILURE
+                );
+            }
             ExitCode::FAILURE
         }
     }

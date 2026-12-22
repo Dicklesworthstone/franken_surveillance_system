@@ -49,7 +49,9 @@ fn request<'a>(head: &'a str, host: &str) -> Result<&'a str, u16> {
     {
         return Err(400);
     }
-    if (matches!(parts[1], "/api/snapshot" | "/api/spatial") || parts[1].starts_with("/api/frame/"))
+    if (matches!(parts[1], "/api/snapshot" | "/api/spatial")
+        || parts[1].starts_with("/api/frame/")
+        || parts[1].starts_with("/api/live/mjpeg/"))
         && (headers.get("x-fss-read") != Some(&"1")
             || headers
                 .get("sec-fetch-site")
@@ -250,23 +252,34 @@ pub(super) fn run(options: &Options, lease: &Lease) -> io::Result<()> {
         },
         options.seconds
     );
-    while lease.check().is_ok() {
-        match listener.accept() {
-            Ok((mut stream, peer)) if peer.ip().is_loopback() => {
-                let _ = handle(&mut stream, &host, options, lease);
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if lease.check().is_err() {
-                    break;
+    let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+        .build()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    runtime.block_on(async {
+        let cx = asupersync::Cx::current()
+            .ok_or_else(|| io::Error::other("asupersync runtime missing active Cx"))?;
+        while lease.check().is_ok() && !cx.is_cancel_requested() {
+            match listener.accept() {
+                Ok((mut stream, peer)) if peer.ip().is_loopback() => {
+                    let _ = handle(&mut stream, &host, options, lease);
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if lease.check().is_err() {
+                        break;
+                    }
+                    let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(
+                        &cx,
+                        Duration::from_millis(20),
+                    )
+                    .await;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 fn write_all_bounded(stream: &mut TcpStream, mut bytes: &[u8], lease: &Lease) -> io::Result<()> {
     let deadline = (Instant::now() + Duration::from_secs(2)).min(lease.deadline);
@@ -431,21 +444,32 @@ pub(super) fn run_live(options: &Options, lease: &Lease) -> io::Result<()> {
                 }
             });
         }
-        while lease.check().is_ok() {
-            match listener.accept() {
-                Ok((stream, peer)) if peer.ip().is_loopback() => {
-                    let _ = tx.try_send(stream);
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if lease.check().is_err() {
-                        break;
+        if let Ok(runtime) = asupersync::runtime::RuntimeBuilder::current_thread().build() {
+            runtime.block_on(async {
+                let Some(cx) = asupersync::Cx::current() else {
+                    return;
+                };
+                while lease.check().is_ok() && !cx.is_cancel_requested() {
+                    match listener.accept() {
+                        Ok((stream, peer)) if peer.ip().is_loopback() => {
+                            let _ = tx.try_send(stream);
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            if lease.check().is_err() {
+                                break;
+                            }
+                            let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(
+                                &cx,
+                                Duration::from_millis(20),
+                            )
+                            .await;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
                     }
-                    std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+            });
         }
         hub.signal_shutdown();
         drop(tx);

@@ -73,7 +73,7 @@ impl Drop for Scratch {
 }
 
 fn lab_decode(input: &Path, root: &Path, interpretation: &str, json: bool) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-lab"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"));
     command
         .arg("decode")
         .arg("--input")
@@ -330,7 +330,7 @@ fn non_empty_root_and_missing_interpretation_are_refused() -> TestResult {
     let entries = fs::read_dir(&root)?.count();
     assert_eq!(entries, 1, "nothing written into an occupied root");
 
-    let missing = Command::new(env!("CARGO_BIN_EXE_fss-lab"))
+    let missing = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
         .arg("decode")
         .arg("--input")
         .arg(&input)

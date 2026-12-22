@@ -7,7 +7,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use fss_cli::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
@@ -322,11 +321,14 @@ fn run(options: Options) -> Run<String> {
         }
         let root = std::fs::canonicalize(&options.root)?;
         let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
-        let started = Instant::now();
-        let cancelled = || started.elapsed() >= super::retained_read::DEADLINE;
-        let result = run_immutable_with(&options, &root, &cx, &cancelled);
+        let deadline = super::retained_read::ReadDeadline::start(super::retained_read::DEADLINE);
+        let cancelled = || deadline.stopped();
+        let result = run_immutable_with(&options, &root, &cx, &cancelled).and_then(|report| {
+            deadline.admit_delivery()?;
+            Ok(report)
+        });
         cx.drain_and_finalize();
-        return result.map(|(json, _)| json);
+        return deadline.finish(result).map(|(json, _)| json);
     }
     let root = super::replay::preflight(&options.root, &options.site, &authority)?;
     let cx = ReplayCx::from_context_authority(&authority, root.clone())?;

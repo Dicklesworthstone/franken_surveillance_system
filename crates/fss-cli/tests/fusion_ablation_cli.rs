@@ -35,7 +35,7 @@ impl Drop for Scratch {
 }
 
 fn invoke(query: &str, options: &[&str]) -> Test<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-fuse"))
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
         .args(["--query", "-"])
         .args(options)
         .stdin(Stdio::piped())
@@ -360,7 +360,7 @@ fn malformed_unmatched_duplicate_excessive_and_sequence_selectors_refuse_without
     }
     let scratch = Scratch::new()?;
     let checkpoint = scratch.0.join("must-not-exist.checkpoint");
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-fuse"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
         .args(["--sequence", "does-not-exist.json", "--checkpoint-out"])
         .arg(&checkpoint)
         .args(["--without-sensor", "camera-a"])

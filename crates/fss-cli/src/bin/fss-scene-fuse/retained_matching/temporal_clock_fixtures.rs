@@ -32,13 +32,13 @@ fn at<'a>(value: &'a mut Value, keys: &[&str]) -> Test<&'a mut Value> {
     }
 }
 
-pub(in crate::retained_matching) fn calibration(camera: u64) -> ContentDigest {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn calibration(camera: u64) -> ContentDigest {
     h(format!("temporal-clock-calibration-{camera}"))
 }
 
 /// Two explicitly separate passages: a stationary search and a moving validation session.
 /// Projection requests use the complete independently supplied retained capture intervals.
-pub(in crate::retained_matching) fn query(
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn query(
     rig: &SceneRig,
     domains: [ContentDigest; 2],
     captures: &[CaptureInterval],
@@ -150,7 +150,7 @@ pub(in crate::retained_matching) fn query(
 }
 
 /// Opt into v2 without changing a retained fact. The caller creates the original query first.
-pub(in crate::retained_matching) fn attach(
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn attach(
     document: &mut Value,
     rig: &SceneRig,
     capsules: &[SensorCapsule],

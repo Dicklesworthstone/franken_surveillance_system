@@ -96,17 +96,21 @@ impl Drop for Directory {
 }
 
 fn binary(native: bool) -> Test<PathBuf> {
-    let (override_name, built) = if native {
-        (
-            "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss-capture-rtsp"),
-        )
+    let override_name = if native {
+        "FSS_CAPTURE_RTSP_BIN"
     } else {
-        ("FSS_BIN", option_env!("CARGO_BIN_EXE_fss"))
+        "FSS_BIN"
     };
     std::env::var_os(override_name)
         .map(PathBuf::from)
-        .or_else(|| built.map(PathBuf::from))
+        .or_else(|| {
+            let bin = option_env!("CARGO_BIN_EXE_fss")?;
+            Some(if native {
+                fss_cli::multicall::test_shim_path(bin, "fss-capture-rtsp")
+            } else {
+                PathBuf::from(bin)
+            })
+        })
         .ok_or_else(|| format!("required CLI binary unavailable: {override_name}").into())
 }
 

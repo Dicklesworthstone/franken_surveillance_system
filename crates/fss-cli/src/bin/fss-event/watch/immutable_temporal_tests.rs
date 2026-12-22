@@ -60,8 +60,8 @@ fn temporal_scene(frames: usize, motion_start: Option<usize>) -> Test<Vec<u8>> {
 fn invoke(args: &[OsString], output: &mut Vec<u8>) -> Test {
     let mut args = args.to_vec();
     args.insert(0, "watch".into());
-    let options = crate::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
-    crate::run(options, output)
+    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    crate::legacy_bins::fss_event::run(options, output)
 }
 
 #[test]
@@ -94,10 +94,10 @@ fn active_writer_temporal_previews_preserve_native_reports_and_cross_the_old_fra
         (hevc, "ycbcr", "door:64,0,32,32", Mode::LongDwell),
     ] {
         let args = temporal_args(&root, import, interpretation, zone, mode);
-        let action = crate::watch::parse(&args)?;
+        let action = crate::legacy_bins::fss_event::watch::parse(&args)?;
         assert!(action.is_immutable_preview());
         let mut native = Vec::new();
-        crate::watch::run(
+        crate::legacy_bins::fss_event::watch::run(
             &action,
             &mut fixture.deployment,
             &root,
@@ -181,10 +181,10 @@ fn active_writer_screened_dwell_matches_native_and_keeps_complete_health_diagnos
                 "1000000".into(),
             ]);
         }
-        let action = crate::watch::parse(&args)?;
+        let action = crate::legacy_bins::fss_event::watch::parse(&args)?;
         assert!(action.is_immutable_preview());
         let mut native = Vec::new();
-        crate::watch::run(
+        crate::legacy_bins::fss_event::watch::run(
             &action,
             &mut fixture.deployment,
             &root,
@@ -231,9 +231,9 @@ fn degraded_whole_recording_diagnostics_remain_readable_without_publication() ->
     for mode in [Mode::LongWatch, Mode::LongDwell] {
         let mut args = temporal_args(&root, import, "gray", "door:64,0,32,32", mode);
         args.extend(["--sensor-health".into(), "conservative-v1".into()]);
-        let action = crate::watch::parse(&args)?;
+        let action = crate::legacy_bins::fss_event::watch::parse(&args)?;
         let mut native = Vec::new();
-        crate::watch::run(
+        crate::legacy_bins::fss_event::watch::run(
             &action,
             &mut fixture.deployment,
             &root,
@@ -271,7 +271,7 @@ fn quiet_temporal_reports_share_exact_final_read_limits_and_cancel_without_outpu
     let scalar = ScalarExecCx::new();
     for mode in [Mode::ShortDwell, Mode::LongWatch, Mode::LongDwell] {
         let args = temporal_args(root, import, "gray", "door:64,0,32,32", mode);
-        let mut action = crate::watch::parse(&args)?;
+        let mut action = crate::legacy_bins::fss_event::watch::parse(&args)?;
         let calls = AtomicUsize::new(0);
         let count = || {
             calls.fetch_add(1, Ordering::SeqCst);
@@ -336,7 +336,7 @@ fn quiet_whole_recording_final_validation_detects_late_capsule_and_source_damage
             )?;
             let root = fixture.deployment.root();
             let args = temporal_args(root, import, "gray", "door:64,0,32,32", mode);
-            let mut action = crate::watch::parse(&args)?;
+            let mut action = crate::legacy_bins::fss_event::watch::parse(&args)?;
             action.options.tolerate_decode_refusals = !capsule;
             let retained = RetainedFileImport::open(
                 &fixture.deployment,

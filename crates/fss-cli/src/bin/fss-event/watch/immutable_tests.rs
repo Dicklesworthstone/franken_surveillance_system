@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Short native watch results remain stable while one recorder owns the publisher.
 
-use crate::cascade_support as support;
+use crate::legacy_bins::fss_event::cascade_support as support;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -155,9 +155,9 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
         )?;
         // Exercise the actual command dispatch while the original publisher remains open.
         args.insert(0, "watch".into());
-        let options = crate::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
         let mut preview = Vec::new();
-        crate::run(options, &mut preview)?;
+        crate::legacy_bins::fss_event::run(options, &mut preview)?;
         assert_eq!(preview, native, "{interpretation}, screened={screened}");
         assert_eq!(tree(&root)?, before, "preview mutated an active deployment");
     }
@@ -167,9 +167,9 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
         ContentDigest::sha256(b"explicit approval").to_text().into(),
     ]);
     approval.insert(0, "watch".into());
-    let options = crate::parse(&approval)?.ok_or("watch unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&approval)?.ok_or("watch unexpectedly parsed as help")?;
     let mut output = Vec::new();
-    let refused = crate::run(options, &mut output)
+    let refused = crate::legacy_bins::fss_event::run(options, &mut output)
         .err()
         .ok_or("approval bypassed active publisher")?;
     assert!(matches!(
@@ -394,9 +394,9 @@ fn an_uncommitted_journal_tail_refuses_without_recovery_or_a_partial_report() ->
         .open(journal)?
         .write_all(b"torn native journal tail")?;
     let before = tree(root)?;
-    let options = crate::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
     let mut output = Vec::new();
-    assert!(crate::run(options, &mut output).is_err());
+    assert!(crate::legacy_bins::fss_event::run(options, &mut output).is_err());
     assert!(output.is_empty());
     assert!(!report.exists());
     assert_eq!(
@@ -529,9 +529,9 @@ fn optical_watch_preserves_exact_policy_and_native_report_beside_capture() -> Te
     assert!(action.rerun.contains("--min-laplacian-variance-x1000"));
     assert!(action.rerun.contains(&u64::MAX.to_string()));
     args.insert(0, "watch".into());
-    let options = crate::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
     let mut preview = Vec::new();
-    crate::run(options, &mut preview)?;
+    crate::legacy_bins::fss_event::run(options, &mut preview)?;
     assert_eq!(preview, native);
     assert_eq!(
         tree(&root)?,

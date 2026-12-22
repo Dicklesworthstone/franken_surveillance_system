@@ -414,7 +414,11 @@ impl Owner<'_, '_> {
         if delay != 0 {
             // One explicit owner-clock wait, only following a Pending network poll.
             self.clock.network(self.task, self.resources)?;
-            std::thread::sleep(Duration::from_nanos(delay));
+            let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+                Duration::from_nanos(delay),
+                Duration::from_millis(1),
+                || false,
+            );
         }
         self.now()?;
         Ok(())

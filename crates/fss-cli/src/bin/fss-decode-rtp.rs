@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Cold retained-RTP inspection and privacy-projected native pixel export.
 //! This utility uses the existing recovery, decoder, privacy and PGM export owners.
 
@@ -626,7 +627,7 @@ fn execute(
     }
     Ok(())
 }
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(exit) = detect_cmd::dispatch(&args) {
         return exit;

@@ -55,7 +55,7 @@ fn import(directory: &OwnedDirectory) -> TestResult<(PathBuf, String)> {
     let root = directory.0.join("deployment");
     let input = directory.0.join("camera.jpg");
     fs::write(&input, JPEG)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
         .arg("import")
         .arg("--root")
         .arg(&root)
@@ -90,7 +90,7 @@ fn detect_with(
     report: Option<&Path>,
     extra: &[&str],
 ) -> TestResult<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss-infer"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
     command
         .arg("package-detect")
         .arg("--root")

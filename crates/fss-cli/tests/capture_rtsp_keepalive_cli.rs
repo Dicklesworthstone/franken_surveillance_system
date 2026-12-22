@@ -67,7 +67,7 @@ fn run(directory: &Directory, args: &[OsString]) -> Test<Output> {
             .open(path.join(name))
     };
     let binary = std::env::var_os("FSS_CAPTURE_RTSP_BIN")
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss-capture-rtsp").map(OsString::from))
+        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp").into_os_string()))
         .ok_or("capture executable unavailable")?;
     let mut child = Process(
         Command::new(binary)

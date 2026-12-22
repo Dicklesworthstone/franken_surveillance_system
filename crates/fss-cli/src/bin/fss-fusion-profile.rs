@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded, offline profile authoring from explicit scope pins and labelled counts on stdin.
 //! Produces inert control input only; never opens a deployment, model, source file or network.
 
@@ -303,7 +304,7 @@ fn write_output(out: &mut impl Write, bytes: &[u8], owner: &StdioOwner) -> Resul
     Err(Failure::Output)
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .take(MAX_ARGUMENTS + 1)

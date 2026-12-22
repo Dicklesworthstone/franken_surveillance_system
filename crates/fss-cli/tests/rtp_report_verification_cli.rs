@@ -66,7 +66,7 @@ impl Fixture {
         Err("fixture directory ceiling".into())
     }
     fn command(&self, mode: &str) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_fss-decode-rtp"));
+        let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
         c.args([mode, "--root"])
             .arg(&self.root)
             .args(["--site", SITE, "--source-root"])
