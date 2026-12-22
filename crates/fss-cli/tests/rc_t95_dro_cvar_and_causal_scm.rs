@@ -54,12 +54,33 @@ fn case_1_rare_catastrophic_intruder_blocked_from_robust_dismissal_by_dro_and_cv
     let cert = evaluate_dro_cvar_guard("action:dismiss_alert", &worlds, config);
     // Nominal expected loss = 0.02 * 1000 = 20 (would fool naive point-estimate ranking!).
     assert_eq!(cert.nominal_expected_loss_bps, 20 * 10_000);
-    // Wasserstein-W1 DRO with eps=0.05 and d=0.50 shifts 0.10 mass -> R_DRO = 120 (> budget 50)!
-    assert!(
-        cert.dro_worst_case_loss_bps >= 100 * 10_000,
-        "DRO worst-case loss must exceed nominal 20: got {}",
+    // Wasserstein-W1 DRO with eps=0.05 and d=0.50 shifts 0.05/0.50 = 0.10 mass -> R_DRO = 120 EXACTLY!
+    assert_eq!(
+        cert.dro_worst_case_loss_bps,
+        120 * 10_000,
+        "DRO worst-case loss must equal exact Kantorovich-Rubinstein value 120: got {}",
         cert.dro_worst_case_loss_bps
     );
+    // Tiny radius eps=0.0001 (1 bp) shifts 0.0002 mass -> R_DRO = 20.2 EXACTLY (202_000 bps*loss)!
+    let cert_tiny = evaluate_dro_cvar_guard(
+        "action:dismiss_alert",
+        &worlds,
+        DroGuardConfig {
+            ambiguity_radius_bps: 1,
+            ..config
+        },
+    );
+    assert_eq!(cert_tiny.dro_worst_case_loss_bps, 202_000);
+    // Saturation radius eps=0.50 (5_000 bp) shifts all 0.98 mass -> R_DRO = 1_000 EXACTLY!
+    let cert_sat = evaluate_dro_cvar_guard(
+        "action:dismiss_alert",
+        &worlds,
+        DroGuardConfig {
+            ambiguity_radius_bps: 5_000,
+            ..config
+        },
+    );
+    assert_eq!(cert_sat.dro_worst_case_loss_bps, 1_000 * 10_000);
     // CVaR_0.95 over worst 5% mass (2% at 1000 + 3% at 0) = 400 (> tail budget 100)!
     assert_eq!(cert.cvar_alpha_loss_bps, 400 * 10_000);
     // MUST downgrade out of Robust and preserve the unsafe protected world ID!
@@ -312,7 +333,10 @@ fn case_4_and_5_cyclic_dag_refusal_zero_radius_limit_and_plan_digest_invalidatio
             cvar_tail_budget: 150,
         },
     );
-    assert_eq!(c_zero.dro_worst_case_loss_bps, c_zero.nominal_expected_loss_bps);
+    assert_eq!(
+        c_zero.dro_worst_case_loss_bps,
+        c_zero.nominal_expected_loss_bps
+    );
     assert_eq!(c_zero.classified_as, AffordanceClass::Robust);
 
     // Case 5: Increasing shift radius eps between plan and commit changes certificate digest
@@ -327,6 +351,85 @@ fn case_4_and_5_cyclic_dag_refusal_zero_radius_limit_and_plan_digest_invalidatio
             cvar_tail_budget: 150,
         },
     );
+    assert_eq!(c_shifted.dro_worst_case_loss_bps, 37 * 10_000);
     assert_ne!(c_zero.certificate_digest, c_shifted.certificate_digest);
     assert_ne!(c_shifted.classified_as, AffordanceClass::Robust);
+}
+
+#[test]
+fn case_6_unobserved_confounder_blocked_only_by_observed_mediator_m_returns_m_not_empty() {
+    // Hidden U, observed M, X, Y with U -> M -> X -> Y and U -> Y:
+    // Empty adjustment set leaves backdoor path X <- M <- U -> Y OPEN!
+    // Valid minimal backdoor adjustment set MUST be {"M"}, NEVER empty!
+    let scm = StructuralCausalModel::new(vec![
+        ScmNode {
+            id: "U".into(),
+            unmeasured: true,
+            parents: BTreeSet::new(),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "M".into(),
+            unmeasured: false,
+            parents: BTreeSet::from(["U".into()]),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "X".into(),
+            unmeasured: false,
+            parents: BTreeSet::from(["M".into()]),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "Y".into(),
+            unmeasured: false,
+            parents: BTreeSet::from(["X".into(), "U".into()]),
+            threshold_parents: 1,
+        },
+    ])
+    .expect("u_m_x_y scm");
+
+    assert_eq!(
+        scm.check_backdoor_identifiability("X", "Y")
+            .expect("backdoor"),
+        BackdoorIdentifiability::Identifiable {
+            adjustment_set: BTreeSet::from(["M".into()]),
+        }
+    );
+
+    // If M is also unmeasured, no observed set blocks X <- M <- U -> Y -> NonIdentifiableConfounder!
+    let scm_unobs = StructuralCausalModel::new(vec![
+        ScmNode {
+            id: "U".into(),
+            unmeasured: true,
+            parents: BTreeSet::new(),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "M".into(),
+            unmeasured: true,
+            parents: BTreeSet::from(["U".into()]),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "X".into(),
+            unmeasured: false,
+            parents: BTreeSet::from(["M".into()]),
+            threshold_parents: 1,
+        },
+        ScmNode {
+            id: "Y".into(),
+            unmeasured: false,
+            parents: BTreeSet::from(["X".into(), "U".into()]),
+            threshold_parents: 1,
+        },
+    ])
+    .expect("u_m_unobs scm");
+
+    assert!(matches!(
+        scm_unobs
+            .check_backdoor_identifiability("X", "Y")
+            .expect("backdoor unobs"),
+        BackdoorIdentifiability::NonIdentifiableConfounder { .. }
+    ));
 }

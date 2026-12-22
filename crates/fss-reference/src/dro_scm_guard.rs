@@ -202,15 +202,15 @@ fn exact_wasserstein_w1_dro_bps(worlds: &[DroWorldPoint], eps_bps: u64) -> u128 
     let mut best_obj_bps = u128::MAX;
     let bps_i128 = i128::from(PROB_BPS_SCALE);
     for (lam_num, lam_den) in lambdas {
-        // Exact integer Kantorovich-Rubinstein dual objective scaled by `scale = lam_den * PROB_BPS_SCALE`:
-        //   scale * R_DRO(lam) = lam_num * eps_bps * PROB_BPS_SCALE^2
-        //                      + sum_i p_i * max_j (L_j * lam_den * PROB_BPS_SCALE - lam_num * d_bps(i,j))
+        // Exact integer Kantorovich-Rubinstein dual objective (in `PROB_BPS_SCALE * loss` units)
+        // scaled by `scale = lam_den * PROB_BPS_SCALE`:
+        //   10_000 * R_DRO(lam) * scale = lam_num * eps_bps * PROB_BPS_SCALE
+        //       + sum_i p_i_bps * max_j (L_j * lam_den * PROB_BPS_SCALE - lam_num * d_bps(i,j))
         // Keeping full precision across the sum and performing ONE final `div_ceil(scale)` eliminates
         // per-world integer truncation bias!
         let scale = lam_den * u128::from(PROB_BPS_SCALE);
         let mut obj_scaled: i128 = (lam_num as i128)
             .saturating_mul(i128::from(eps_bps))
-            .saturating_mul(bps_i128)
             .saturating_mul(bps_i128);
         for wi in worlds {
             let mut max_term: i128 = i128::MIN;
@@ -226,7 +226,8 @@ fn exact_wasserstein_w1_dro_bps(worlds: &[DroWorldPoint], eps_bps: u64) -> u128 
                     max_term = term;
                 }
             }
-            obj_scaled = obj_scaled.saturating_add(i128::from(wi.prob_bps).saturating_mul(max_term));
+            obj_scaled =
+                obj_scaled.saturating_add(i128::from(wi.prob_bps).saturating_mul(max_term));
         }
         // Single conservative ceiling division by `scale = lam_den * PROB_BPS_SCALE` yielding bps*loss units.
         if obj_scaled >= 0 {
@@ -242,7 +243,11 @@ fn exact_wasserstein_w1_dro_bps(worlds: &[DroWorldPoint], eps_bps: u64) -> u128 
 fn exact_cvar_bps(worlds: &[DroWorldPoint], alpha_bps: u64) -> u128 {
     let tail_mass = PROB_BPS_SCALE.saturating_sub(alpha_bps).max(1);
     let mut by_loss_desc: Vec<&DroWorldPoint> = worlds.iter().collect();
-    by_loss_desc.sort_by(|a, b| b.loss.cmp(&a.loss).then_with(|| a.world_id.cmp(&b.world_id)));
+    by_loss_desc.sort_by(|a, b| {
+        b.loss
+            .cmp(&a.loss)
+            .then_with(|| a.world_id.cmp(&b.world_id))
+    });
 
     let mut rem_mass = tail_mass;
     let mut weighted_tail_sum: u128 = 0;
@@ -429,8 +434,15 @@ impl StructuralCausalModel {
         })
     }
 
-    /// Computes minimal backdoor adjustment set $Z$ (or explicit `NonIdentifiableConfounder`
-    /// if an unmeasured common ancestor confounds `treatment` and `outcome`!).
+    /// Computes an inclusion-minimal verified backdoor adjustment set $Z$ (or explicit
+    /// `NonIdentifiableConfounder` if no observed non-descendant set d-separates `treatment` and
+    /// `outcome` in the backdoor graph $G_{\underline{X}}$!).
+    ///
+    /// Uses the constructive soundness-and-completeness theorem (van der Zander, Liśkiewicz &
+    /// Textor 2014): an observed backdoor adjustment set exists iff the canonical set
+    /// $Z_{\text{can}} = (\text{Anc}_{G_{\underline{X}}}(\{X, Y\}) \setminus (\{X, Y\} \cup
+    /// \text{Desc}_G(X))) \cap V_{\text{obs}}$ d-separates $X$ and $Y$ in $G_{\underline{X}}$,
+    /// verified directly via Bayes-Ball reachability before returning any set!
     pub fn check_backdoor_identifiability(
         &self,
         treatment: &str,
@@ -442,60 +454,184 @@ impl StructuralCausalModel {
         if !self.nodes.contains_key(outcome) {
             return Err(ScmError::UnknownVariable(outcome.to_owned()));
         }
-        let anc_x = self.ancestors(treatment);
-        // Backdoor paths to `outcome` MUST NOT traverse through `treatment` itself
-        // (an exogenous instrument `U -> X -> Y` is NOT a confounder of `X -> Y`!).
-        let anc_y_backdoor = self.ancestors_avoiding(outcome, treatment);
         let desc_x = self.descendants(treatment);
+        let mut anc_xy = self.ancestors_in_backdoor_graph(treatment, treatment);
+        anc_xy.extend(self.ancestors_in_backdoor_graph(outcome, treatment));
+        anc_xy.insert(treatment.to_owned());
+        anc_xy.insert(outcome.to_owned());
 
-        // Any common ancestor of X and Y (via a path into Y avoiding X) creates a backdoor path X <- ... -> Y!
-        let mut confounders: BTreeSet<String> = anc_x
-            .intersection(&anc_y_backdoor)
-            .filter(|v| v.as_str() != treatment && v.as_str() != outcome)
+        let z_can: BTreeSet<String> = anc_xy
+            .iter()
+            .filter(|v| {
+                v.as_str() != treatment
+                    && v.as_str() != outcome
+                    && !desc_x.contains(*v)
+                    && self.nodes.get(*v).is_some_and(|n| !n.unmeasured)
+            })
             .cloned()
             .collect();
-        // Direct parents of X that are also ancestors of Y via non-X paths must be blocked.
-        let mut unmeasured_confounders = BTreeSet::new();
-        let mut adjustment_set = BTreeSet::new();
 
-        // Check whether every backdoor path from `treatment` to `outcome` (entering `treatment` via
-        // an incoming edge `p -> treatment`) can be blocked by observed non-descendants of `treatment`.
-        for c in &confounders {
-            if let Some(node) = self.nodes.get(c) {
-                if node.unmeasured {
-                    // Can an observed intermediate node between `c` and `treatment` block this path?
-                    let blocked_by_observed_parent = self.nodes[treatment].parents.iter().any(|p| {
-                        let p_node = &self.nodes[p];
-                        !p_node.unmeasured
-                            && !desc_x.contains(p)
-                            && (p == c || self.ancestors(p).contains(c))
-                    });
-                    if !blocked_by_observed_parent {
-                        unmeasured_confounders.insert(c.clone());
-                    }
-                } else if !desc_x.contains(c) {
-                    adjustment_set.insert(c.clone());
-                }
+        let (separated, unmeasured_visited) =
+            self.bayes_ball_backdoor_dsep(treatment, outcome, &z_can);
+        if !separated {
+            let mut unmeasured_confounders: BTreeSet<String> = unmeasured_visited
+                .into_iter()
+                .filter(|v| anc_xy.contains(v))
+                .collect();
+            if unmeasured_confounders.is_empty() {
+                // Fallback: report every unmeasured ancestor in the backdoor graph.
+                unmeasured_confounders = anc_xy
+                    .into_iter()
+                    .filter(|v| self.nodes.get(v).is_some_and(|n| n.unmeasured))
+                    .collect();
             }
-        }
-        // Keep adjustment set minimal: keep only observed parents of X that lie on backdoor paths.
-        if !unmeasured_confounders.is_empty() {
             return Ok(BackdoorIdentifiability::NonIdentifiableConfounder {
                 unmeasured_confounders,
                 witness_code: "ERR-SCM-NON-IDENTIFIABLE-CONFOUNDER",
             });
         }
-        let minimal: BTreeSet<String> = adjustment_set
-            .into_iter()
-            .filter(|z| {
-                self.nodes[treatment].parents.contains(z)
-                    || confounders.contains(z)
-            })
-            .collect();
-        confounders.clear();
+
+        // Greedily prune Z_can to an inclusion-minimal verified adjustment set.
+        let mut minimal = z_can;
+        let ordered: Vec<String> = minimal.iter().cloned().collect();
+        for cand in ordered {
+            minimal.remove(&cand);
+            if !self
+                .bayes_ball_backdoor_dsep(treatment, outcome, &minimal)
+                .0
+            {
+                minimal.insert(cand);
+            }
+        }
         Ok(BackdoorIdentifiability::Identifiable {
             adjustment_set: minimal,
         })
+    }
+
+    /// Exact Bayes-Ball d-separation test between `treatment` and `outcome` given `z` in the
+    /// backdoor graph $G_{\underline{X}}$ (identical to $G$ except outgoing edges from `treatment`
+    /// are removed). Returns `(is_d_separated, unmeasured_nodes_visited)`.
+    fn bayes_ball_backdoor_dsep(
+        &self,
+        treatment: &str,
+        outcome: &str,
+        z: &BTreeSet<String>,
+    ) -> (bool, BTreeSet<String>) {
+        // Children map of G_{\underline{X}}: omit outgoing edges from `treatment`.
+        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (id, node) in &self.nodes {
+            for p in &node.parents {
+                if p.as_str() != treatment {
+                    children.entry(p.as_str()).or_default().push(id.as_str());
+                }
+            }
+        }
+        // Precompute ancestors of Z (including Z itself) in G_{\underline{X}} for collider activation.
+        let mut z_ancestors: BTreeSet<&str> = BTreeSet::new();
+        let mut z_stack: Vec<&str> = z.iter().map(String::as_str).collect();
+        while let Some(cur) = z_stack.pop() {
+            if z_ancestors.insert(cur)
+                && let Some(node) = self.nodes.get(cur)
+            {
+                for p in &node.parents {
+                    if p.as_str() != treatment {
+                        z_stack.push(p.as_str());
+                    }
+                }
+            }
+        }
+
+        // Direction: true = Up (arrived from a child), false = Down (arrived from a parent).
+        let mut visited: BTreeSet<(&str, bool)> = BTreeSet::new();
+        let mut queue: Vec<(&str, bool)> = Vec::new();
+        if let Some(t_node) = self.nodes.get(treatment) {
+            for p in &t_node.parents {
+                queue.push((p.as_str(), true));
+            }
+        }
+
+        let mut reached_outcome = false;
+        let mut unmeasured_visited: BTreeSet<String> = BTreeSet::new();
+
+        while let Some((v, dir_up)) = queue.pop() {
+            if !visited.insert((v, dir_up)) {
+                continue;
+            }
+            if v == outcome {
+                reached_outcome = true;
+                continue;
+            }
+            let Some(node) = self.nodes.get(v) else {
+                continue;
+            };
+            if node.unmeasured {
+                unmeasured_visited.insert(v.to_owned());
+            }
+            let in_z = z.contains(v);
+            if dir_up {
+                // Non-collider traversal when arriving from a child: passes iff v not in Z.
+                if !in_z {
+                    for p in &node.parents {
+                        if p.as_str() != treatment {
+                            queue.push((p.as_str(), true));
+                        }
+                    }
+                    if let Some(ch) = children.get(v) {
+                        for &c in ch {
+                            if c != treatment {
+                                queue.push((c, false));
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Arrived from a parent: chain down passes iff v not in Z; collider bounce up
+                // activates iff v is in Z or an ancestor of Z!
+                if !in_z && let Some(ch) = children.get(v) {
+                    for &c in ch {
+                        if c != treatment {
+                            queue.push((c, false));
+                        }
+                    }
+                }
+                if z_ancestors.contains(v) {
+                    for p in &node.parents {
+                        if p.as_str() != treatment {
+                            queue.push((p.as_str(), true));
+                        }
+                    }
+                }
+            }
+        }
+
+        (!reached_outcome, unmeasured_visited)
+    }
+
+    fn ancestors_in_backdoor_graph(&self, start: &str, treatment: &str) -> BTreeSet<String> {
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<String> = self
+            .nodes
+            .get(start)
+            .map(|n| {
+                n.parents
+                    .iter()
+                    .filter(|p| start == treatment || p.as_str() != treatment)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        while let Some(cur) = stack.pop() {
+            if visited.insert(cur.clone())
+                && let Some(node) = self.nodes.get(&cur)
+            {
+                for p in &node.parents {
+                    if cur == treatment || p.as_str() != treatment {
+                        stack.push(p.clone());
+                    }
+                }
+            }
+        }
+        visited
     }
 
     /// Evaluates a deterministic unit-level counterfactual `Y_{do(treatment = intervened_value)}(u)`
@@ -572,55 +708,6 @@ impl StructuralCausalModel {
             vals.insert(id.clone(), v);
         }
         vals
-    }
-
-    fn ancestors(&self, start: &str) -> BTreeSet<String> {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<String> = self
-            .nodes
-            .get(start)
-            .map(|n| n.parents.iter().cloned().collect())
-            .unwrap_or_default();
-        while let Some(cur) = stack.pop() {
-            if visited.insert(cur.clone())
-                && let Some(node) = self.nodes.get(&cur)
-            {
-                for p in &node.parents {
-                    stack.push(p.clone());
-                }
-            }
-        }
-        visited
-    }
-
-    fn ancestors_avoiding(&self, start: &str, blocked: &str) -> BTreeSet<String> {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<String> = self
-            .nodes
-            .get(start)
-            .map(|n| {
-                n.parents
-                    .iter()
-                    .filter(|p| p.as_str() != blocked)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        while let Some(cur) = stack.pop() {
-            if cur == blocked {
-                continue;
-            }
-            if visited.insert(cur.clone())
-                && let Some(node) = self.nodes.get(&cur)
-            {
-                for p in &node.parents {
-                    if p != blocked {
-                        stack.push(p.clone());
-                    }
-                }
-            }
-        }
-        visited
     }
 
     fn descendants(&self, start: &str) -> BTreeSet<String> {
