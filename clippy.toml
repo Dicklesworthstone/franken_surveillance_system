@@ -1,3 +1,9 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+disallowed-methods = [
+  { path = "std::thread::spawn", reason = "RC-94: detached OS threads are forbidden in production; use asupersync regions or fss_runtime::asupersync_ops::ScopedWorkerGroup" },
+  { path = "std::thread::Builder::spawn", reason = "RC-94: detached OS threads are forbidden in production; use asupersync regions or fss_runtime::asupersync_ops::ScopedWorkerGroup" },
+  { path = "std::thread::sleep", reason = "RC-94: ambient blocking thread::sleep is forbidden in production; use fss_runtime::asupersync_ops::CxTimerBoundary" },
+]

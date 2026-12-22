@@ -19,6 +19,22 @@ and exact V2 cognitive schema bytes. Basis-aware native selectors refuse mixed o
 unknown profiles; the default row codec and V1 schema stay frozen. Both generations
 have independent immutable pins checked by the registry validators.
 
+The `retryClasses` in `architecture/agent_operations.json` describe the recovery
+labels a response can carry. Use `response_recovery_classes_for_basis` to read
+that list. AOP-001, AOP-002, AOP-003, AOP-011 and AOP-012 include additional
+labels beyond those in the original persisted rows. The checker verifies both
+the frozen retry bytes and the complete ordered response list. A label alone
+never permits replay. Consult the actual safe-retry guidance, execution
+boundary, idempotency identity and outstanding obligations.
+
+Reference admission checks the protocol, ontology and all six registry pins.
+Each pin must use SHA-256. A changed, added or removed accepted nightly
+invalidates a resume even when the registries match. Refresh and rebase also
+require nondecreasing schema, policy, privacy and adapter epochs relative to
+the preceding anchor. A handoff must bind the exact negotiated basis, have a
+positive lifetime and contain its situation root. Publication accepts at most
+4,096 input handles and at most 4,096 distinct children including that root.
+
 The explicit `query --target evidence-hydration` target selects the separate
 `gen:fss1:event-hydration-v2` presentation basis. Its exact operation snapshot is
 `architecture/agent_hydration_profile.v2.json`, under operation generation

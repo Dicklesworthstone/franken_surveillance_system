@@ -1,6 +1,6 @@
 {
  "schema": "fss.franken_imports.v3",
- "asOf": "2026-08-31",
+ "asOf": "2026-12-19",
  "imports": [
   {
    "id": "IMP-AS-ATP-001",
@@ -78,7 +78,8 @@
    "failureBoundary": "Model misspecification can misclassify regimes; safe baseline remains valid",
    "gate": "INT-FSQL-001",
    "source": "frankensqlite bocpd",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FSQL-COMBINE-001",
@@ -91,7 +92,8 @@
    "failureBoundary": "Combiner callbacks and expensive work must execute after releasing the combiner boundary",
    "gate": "INT-FSQL-001",
    "source": "frankensqlite commit_combiner",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FSQL-MVCC-001",
@@ -104,7 +106,8 @@
    "failureBoundary": "The ledger serializes observed state and plans, not the independently changing physical world",
    "gate": "INT-FSQL-001",
    "source": "frankensqlite MVCC and begin-concurrent implementation",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FFS-PUBLISH-001",
@@ -117,7 +120,8 @@
    "failureBoundary": "Underlying filesystem/object-store guarantees remain platform/provider specific",
    "gate": "INT-FFS-001",
    "source": "frankenfs MVCC, writeback, and publication contracts",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FFS-REPAIR-001",
@@ -130,7 +134,8 @@
    "failureBoundary": "Some corruption can be detected but not repaired when independent symbols/replicas are absent",
    "gate": "INT-FFS-001",
    "source": "frankenfs repair and proof-bundle doctrine",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FFS-RQ-001",
@@ -143,7 +148,8 @@
    "failureBoundary": "Repair capacity is finite and must never be stated as unconditional durability",
    "gate": "INT-FFS-001",
    "source": "frankenfs RaptorQ and scrub design",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FSEARCH-GAUNTLET-001",
@@ -156,20 +162,21 @@
    "failureBoundary": "Oracle behavior may itself be undesirable; intentional divergences require explicit registry entries",
    "gate": "INT-FSEARCH-001",
    "source": "frankensearch Quill gauntlet and model registry",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FSEARCH-PROGRESS-001",
    "project": "frankensearch",
    "mechanism": "Progressive lexical/semantic retrieval over immutable pinned generations",
-   "mode": "direct dependency after admission",
+   "mode": "design transplant in first-party fss-search",
    "owner": "fss-search",
    "substituteProhibition": "Raw world dumps, mixed generations, or semantic model as mandatory first stage",
    "referenceModel": "Exact filter/lexical reference engine and deterministic top-k oracle",
    "failureBoundary": "Recall/absence is uncertified unless a coverage certificate exists",
    "gate": "INT-FSEARCH-001",
    "source": "frankensearch progressive pipeline",
-   "status": "censused"
+   "status": "adapter-implemented"
   },
   {
    "id": "IMP-FSEARCH-QUILL-001",
@@ -182,33 +189,34 @@
    "failureBoundary": "Tombstone-dense compaction still re-encodes and provisional deltas are not durable",
    "gate": "INT-FSEARCH-001",
    "source": "Quill comprehensive plan and FSLX implementation",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FMD-PUBLISH-001",
    "project": "franken_markdown",
    "mechanism": "One parsed representation with deterministic multi-output publication and sibling rollback",
-   "mode": "direct dependency after admission",
+   "mode": "design transplant in first-party markdown_report (upstream franken_markdown 0.9.0 declares cdylib for wasm which DEP-CLASS-F0 refuses)",
    "owner": "fss-report",
    "substituteProhibition": "Separate parsers for agent JSON, HTML, and PDF or partial sibling publication",
    "referenceModel": "Golden byte outputs and injected publication failures",
    "failureBoundary": "Fonts/images supplied by a host remain separate artifact generations",
    "gate": "INT-FMD-001",
    "source": "franken_markdown README and render contracts",
-   "status": "censused"
+   "status": "adapter-implemented"
   },
   {
    "id": "IMP-FMD-SPAN-001",
    "project": "franken_markdown",
    "mechanism": "Exact source spans, taint propagation, bounded explicit-stack parsing",
-   "mode": "direct dependency after admission",
+   "mode": "design transplant in first-party markdown_report (upstream franken_markdown 0.9.0 declares cdylib for wasm which DEP-CLASS-F0 refuses)",
    "owner": "fss-knowledge",
    "substituteProhibition": "Recursive unbounded parser or provenance-free normalized text",
    "referenceModel": "Byte/span round-trip corpus and malicious-depth generator",
    "failureBoundary": "Rendered prose can advise but never grant capabilities",
    "gate": "INT-FMD-001",
    "source": "franken_markdown parser and source-span contracts",
-   "status": "censused"
+   "status": "adapter-implemented"
   },
   {
    "id": "IMP-FGDB-BRANCH-001",
@@ -221,7 +229,8 @@
    "failureBoundary": "Branch conclusions are counterfactual and never canonical observations",
    "gate": "INT-FGDB-001",
    "source": "frankengraphdb branch/planner/certificate doctrine",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FGDB-LOOM-001",
@@ -234,7 +243,8 @@
    "failureBoundary": "Cost model error may hurt performance but cannot alter exact result membership",
    "gate": "INT-FGDB-001",
    "source": "frankengraphdb Loom",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FGDB-RIPPLE-001",
@@ -247,7 +257,8 @@
    "failureBoundary": "Unbounded recursion or negative cycles require explicit convergence/budget policy",
    "gate": "INT-FGDB-001",
    "source": "frankengraphdb Ripple",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FGDB-STRATA-001",
@@ -260,7 +271,8 @@
    "failureBoundary": "Tier migration is an optimization and cannot change iteration/tie semantics",
    "gate": "INT-FGDB-001",
    "source": "frankengraphdb Strata",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FGDB-VERSION-001",
@@ -273,7 +285,8 @@
    "failureBoundary": "Derived projections may lag but must state the exact consumed frontier",
    "gate": "INT-FGDB-001",
    "source": "frankengraphdb Chronicle",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FNX-ALG-001",
@@ -286,7 +299,8 @@
    "failureBoundary": "Only explicitly admitted algorithms/projections enter planning paths",
    "gate": "INT-FNX-001",
    "source": "franken_networkx algorithm catalog",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FNX-CGSE-001",
@@ -299,7 +313,8 @@
    "failureBoundary": "Approximate algorithms require separate IDs and declared error bounds",
    "gate": "INT-FNX-001",
    "source": "franken_networkx README and CGSE modules",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FNX-WITNESS-001",
@@ -312,7 +327,8 @@
    "failureBoundary": "Instrumentation failure cannot change the selected answer",
    "gate": "INT-FNX-001",
    "source": "franken_networkx complexity-witness contracts",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-DFMCP-ANCHOR-001",
@@ -325,7 +341,8 @@
    "failureBoundary": "Physical observation remains partial even when the ledger is complete",
    "gate": "INT-DFMCP-001",
    "source": "dwarf_fortress_mcp comprehensive plan and Frankenstack deep dive",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-DFMCP-EFFECT-001",
@@ -338,7 +355,8 @@
    "failureBoundary": "Some external effects can remain permanently indeterminate",
    "gate": "INT-DFMCP-001",
    "source": "dwarf_fortress_mcp effect and obligation model",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FMCP-BOUNDARY-001",
@@ -351,7 +369,8 @@
    "failureBoundary": "Transport-specific live cancellation may have narrower guarantees until separately qualified",
    "gate": "INT-FMCP-001",
    "source": "fastmcp_rust README and protocol plan",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FMCP-REQUEST-001",
@@ -364,7 +383,8 @@
    "failureBoundary": "Transport profiles with weaker live cancellation remain disabled or explicitly degraded",
    "gate": "INT-FMCP-001",
    "source": "fastmcp_rust request ownership and qualification boundaries",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FMCP-SCHEMA-001",
@@ -377,33 +397,34 @@
    "failureBoundary": "An operation absent from the capability/effect registry is not exposed",
    "gate": "INT-FMCP-002",
    "source": "fastmcp_rust macros/protocol plan and FSS semantic registry doctrine",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-EE-CURATION-001",
    "project": "eidetic_engine_cli",
    "mechanism": "Immutable proposal/review/apply curation, outcome provenance, revival conditions, hygiene scoring, and harmful-feedback anti-pattern inversion",
-   "mode": "design transplant after memory admission",
+   "mode": "design transplant in first-party fss memory",
    "owner": "fss-memory",
    "substituteProhibition": "Silent autonomous memory rewrites, untraceable confidence updates, or historical memory promoted to authority",
    "referenceModel": "Deterministic memory lifecycle fixtures and audit-log replay",
    "failureBoundary": "Uncorroborated or harmful memory is demoted, quarantined, retired, or inverted but never erased from audit history",
    "gate": "INT-EE-002",
    "source": "eidetic_engine_cli comprehensive plan, README, and memory lifecycle contracts",
-   "status": "censused"
+   "status": "adapter-implemented"
   },
   {
    "id": "IMP-EE-MEMORY-001",
    "project": "eidetic_engine_cli",
    "mechanism": "Provenance-bearing advisory memory, deterministic context packs, confidence decay, trauma guard, and anti-pattern inversion",
-   "mode": "direct dependency or design transplant after admission",
+   "mode": "design transplant in first-party fss memory",
    "owner": "fss-memory",
    "substituteProhibition": "Opaque autonomous rewriting or memory treated as current physical truth",
    "referenceModel": "Immutable memory/event fixtures and deterministic pack oracle",
    "failureBoundary": "Historical correlations can be stale or misleading and therefore remain advisory",
    "gate": "INT-EE-001",
    "source": "eidetic_engine_cli comprehensive plan and README",
-   "status": "censused"
+   "status": "adapter-implemented"
   },
   {
    "id": "IMP-FTORCH-001",
@@ -416,7 +437,8 @@
    "failureBoundary": "Unknown operators, shapes, numeric modes, licenses, or resource envelopes make the model package unsupported",
    "gate": "INT-FT-001",
    "source": "frankentorch README, operator/dispatch architecture, and FSS dedicated deep dive",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FTORCH-KERNEL-001",
@@ -429,7 +451,8 @@
    "failureBoundary": "Optimization failure falls back to the qualified scalar/safer implementation and cannot change event semantics silently",
    "gate": "INT-FT-003",
    "source": "frankentorch kernel/gauntlet mechanisms and FSS model-runtime deep dive",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FTORCH-PLAN-001",
@@ -442,7 +465,8 @@
    "failureBoundary": "A shape/resource/backend tuple without a verified plan is rejected before execution",
    "gate": "INT-FT-002",
    "source": "frankentorch execution and dispatch design plus PURE_RUST_MODEL_RUNTIME",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FTORCH-RECEIPT-001",
@@ -455,7 +479,8 @@
    "failureBoundary": "A missing or invalid receipt prevents output promotion into derived evidence",
    "gate": "INT-FT-004",
    "source": "frankentorch model identity/conformance design and FSS schemas",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-DSR-001",
@@ -468,7 +493,8 @@
    "failureBoundary": "Host/native platform behavior is qualified only on the machines named in receipts",
    "gate": "INT-DSR-001",
    "source": "doodlestein_self_releaser README and release contracts",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-DSR-CUSTODY-001",
@@ -481,7 +507,8 @@
    "failureBoundary": "Any asset mismatch or missing custody sibling withholds the aggregate release root",
    "gate": "INT-DSR-003",
    "source": "doodlestein_self_releaser release custody contract",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-DSR-MATRIX-001",
@@ -494,7 +521,8 @@
    "failureBoundary": "Unavailable or failing target blocks only the claims/release profile that requires it and remains explicit",
    "gate": "INT-DSR-002",
    "source": "doodlestein_self_releaser host-selection, resume, and partial-matrix contracts",
-   "status": "censused"
+   "status": "adapter-implemented",
+   "dispositionAdr": "ADR-0018"
   },
   {
    "id": "IMP-FSEARCH-CONTEXT-001",
@@ -612,6 +640,19 @@
    "gate": "GATE-115",
    "source": "franken_markdown span/multi-output mechanisms and agent robot-documentation contract",
    "status": "planned"
+  },
+  {
+   "id": "IMP-FTUI-COCKPIT-001",
+   "project": "frankentui",
+   "mechanism": "Elm/MVU buffered interactive terminal cockpit with non-blocking IPC reconnection, live camera health/BOCPD regime indicators, DBSP blind-spot cuts, and cost/budget meters",
+   "mode": "design transplant in first-party fss-dashboard (first-party fss-pack, fss-projection-store, fss-mcp, fss-model-ir remain authoritative for storage/MCP/ML)",
+   "owner": "fss-cli",
+   "substituteProhibition": "one-frame static text dump, blocking terminal I/O on daemon disconnect, or unmasked pixel preview",
+   "referenceModel": "deterministic virtual terminal cell buffer with scripted key navigation and injected IPC disconnect",
+   "failureBoundary": "daemon IPC disconnect degrades cleanly to non-blocking reconnecting/offline MVCC read-only mode with zero effect authority",
+   "gate": "GATE-115",
+   "source": "frankentui Elm/MVU virtual-buffer cockpit architecture and RC-11",
+   "status": "adapter-implemented"
   }
  ]
 }

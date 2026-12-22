@@ -606,6 +606,11 @@
      "name": "fss-agent-eval",
      "unsafe": "forbid",
      "status": "planned"
+    },
+    {
+     "name": "fss-qual-sim",
+     "unsafe": "forbid",
+     "status": "implemented"
     }
    ]
   }

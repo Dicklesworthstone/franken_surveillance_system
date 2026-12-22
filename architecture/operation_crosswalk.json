@@ -1,6 +1,6 @@
 {
   "schema": "fss.operation_crosswalk.v1",
-  "asOf": "2026-09-12",
+  "asOf": "2026-12-18",
   "description": "Machine-checked crosswalk mapping every registered fss/1 operation to its CLI command, library entry point, and MCP tool name with stable error and exit identities.",
   "crosswalk": [
     {
@@ -15,11 +15,13 @@
         "ERR-AUTH-DENIED-001",
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-OP-EXECUTION-FAILED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -36,11 +38,15 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-AGENT-RESUME-INDETERMINATE-001",
         "ERR-AUTH-DENIED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-HANDOFF-NOT-FOUND-001",
         "ERR-OP-EXECUTION-FAILED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -57,11 +63,13 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
         "ERR-OP-EXECUTION-FAILED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -224,12 +232,17 @@
         "ERR-REPLAY-DIVERGED-001",
         "ERR-EVIDENCE-MISSING-001",
         "ERR-AUTH-DENIED-001",
+        "ERR-AGENT-SESSION-STALE-001",
         "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-LEARNING-UNSUPPORTED-001",
         "ERR-OP-EXECUTION-FAILED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -245,11 +258,15 @@
         "ERR-AGENT-HANDOFF-INVALID-001",
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-AUTH-DENIED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
         "ERR-OP-EXECUTION-FAILED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },

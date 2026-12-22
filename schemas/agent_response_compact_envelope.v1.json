@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/agent_response_compact_envelope.v1.json",
+  "title": "Agent Response Compact Wire Envelope v1 (RC-80)",
+  "description": "Explicit additive, closed wire contract for compact_pulse (<= 1,536 B) and compact (<= 4,096 B) orientation projections, binding every compact reply to its full fss.agent_response_envelope.v1 digest, principal, anchor, contractBasisDigest, protected worlds, warnings, compression receipt, and priced hydration handle without weakening the strict 40-field full envelope.",
+  "type": "object",
+  "required": ["schema", "wireProfile"],
+  "properties": {
+    "schema": {
+      "const": "fss.agent_response_compact_envelope.v1"
+    }
+  },
+  "$defs": {
+    "sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "compactAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["site", "epoch", "seq", "root"],
+      "properties": {
+        "site": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "epoch": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "root": { "$ref": "#/$defs/sha256Digest" }
+      }
+    },
+    "hydrationOffer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "requires", "fullBytes", "estimatedTokens", "answer"],
+          "properties": {
+            "v": { "const": 2 },
+            "requires": { "type": "string", "minLength": 1 },
+            "fullBytes": { "type": "integer", "minimum": 1 },
+            "estimatedTokens": { "type": "integer", "minimum": 1 },
+            "answer": { "$ref": "#/$defs/sha256Digest" },
+            "budgetTokens": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "status", "reason", "operation"],
+          "properties": {
+            "v": { "const": 2 },
+            "status": { "const": "resnapshot_required" },
+            "reason": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "title": "Compact Pulse Profile (<= 1,536 B)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "wireProfile",
+        "op",
+        "outcome",
+        "principalId",
+        "view",
+        "contractBasisDigest",
+        "anchor",
+        "epistemicState",
+        "completeness",
+        "decisionFingerprint",
+        "payloadDigest",
+        "coverageStatus",
+        "absenceCertified",
+        "coverageGaps",
+        "protectedWorlds",
+        "contradictions",
+        "obligations",
+        "indeterminate",
+        "warnings",
+        "affordances",
+        "compressionReceipt",
+        "hydration"
+      ],
+      "properties": {
+        "schema": { "const": "fss.agent_response_compact_envelope.v1" },
+        "wireProfile": { "const": "compact_pulse" },
+        "op": { "type": "string", "pattern": "^AOP-[0-9]{3}$" },
+        "outcome": { "type": "string", "minLength": 1 },
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "view": { "const": "AVIEW-001" },
+        "contractBasisDigest": { "$ref": "#/$defs/sha256Digest" },
+        "anchor": { "$ref": "#/$defs/compactAnchor" },
+        "epistemicState": { "type": "string", "minLength": 1 },
+        "completeness": { "type": "string", "minLength": 1 },
+        "decisionFingerprint": { "$ref": "#/$defs/sha256Digest" },
+        "payloadDigest": { "$ref": "#/$defs/sha256Digest" },
+        "coverageStatus": { "type": "string", "minLength": 1 },
+        "absenceCertified": { "type": "boolean" },
+        "coverageGaps": { "type": "array", "items": { "type": "string" } },
+        "protectedWorlds": { "type": "array", "items": { "type": "string" } },
+        "contradictions": { "type": "array", "items": { "type": "string" } },
+        "obligations": { "type": "array", "items": { "type": "string" } },
+        "indeterminate": { "type": "array", "items": { "type": "string" } },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "affordances": { "type": "array", "items": { "type": "string" } },
+        "compressionReceipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "digest",
+            "stop",
+            "fullBytes",
+            "protectedWorlds",
+            "contradictions",
+            "coverageGaps",
+            "obligations",
+            "warnings",
+            "omittedClasses"
+          ],
+          "properties": {
+            "digest": { "$ref": "#/$defs/sha256Digest" },
+            "stop": { "type": "string", "minLength": 1 },
+            "fullBytes": { "type": "integer", "minimum": 1 },
+            "protectedWorlds": { "type": "integer", "minimum": 0 },
+            "contradictions": { "type": "integer", "minimum": 0 },
+            "coverageGaps": { "type": "integer", "minimum": 0 },
+            "obligations": { "type": "integer", "minimum": 0 },
+            "warnings": { "type": "integer", "minimum": 0 },
+            "omittedClasses": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "hydration": { "$ref": "#/$defs/hydrationOffer" }
+      }
+    },
+    {
+      "title": "Compact Open / Orient Profile (<= 4,096 B)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "wireProfile",
+        "fullSchema",
+        "fullResponseDigest",
+        "operationId",
+        "outcome",
+        "principalId",
+        "sessionId",
+        "missionId",
+        "workspaceRevision",
+        "effectiveViewId",
+        "contractBasisDigest",
+        "anchor",
+        "epistemicState",
+        "completeness",
+        "warnings",
+        "contradictions",
+        "payloadSchema",
+        "payloadDigest",
+        "decisionFingerprint",
+        "compressionReceipt",
+        "payload",
+        "hydrationHandles"
+      ],
+      "properties": {
+        "schema": { "const": "fss.agent_response_compact_envelope.v1" },
+        "wireProfile": { "const": "compact" },
+        "fullSchema": { "const": "fss.agent_response_envelope.v1" },
+        "fullResponseDigest": { "$ref": "#/$defs/sha256Digest" },
+        "operationId": { "type": "string", "pattern": "^AOP-[0-9]{3}$" },
+        "outcome": { "type": "string", "minLength": 1 },
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sessionId": { "type": ["string", "null"] },
+        "missionId": { "type": "string", "minLength": 1 },
+        "workspaceRevision": { "type": ["integer", "null"], "minimum": 0 },
+        "effectiveViewId": { "type": "string", "pattern": "^AVIEW-[0-9]{3}$" },
+        "contractBasisDigest": { "$ref": "#/$defs/sha256Digest" },
+        "contractBasis": { "type": "object" },
+        "anchor": { "$ref": "#/$defs/compactAnchor" },
+        "epistemicState": { "type": "string", "minLength": 1 },
+        "completeness": { "type": "string", "minLength": 1 },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "contradictions": { "type": "array", "items": { "type": "string" } },
+        "payloadSchema": { "const": "fss.situation_capsule.v1" },
+        "payloadDigest": { "$ref": "#/$defs/sha256Digest" },
+        "decisionFingerprint": { "$ref": "#/$defs/sha256Digest" },
+        "compressionReceipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema",
+            "receiptId",
+            "receiptDigest",
+            "stopReason",
+            "fullEnvelopeBytes",
+            "omittedClasses",
+            "preservedProtectedWorlds",
+            "preservedContradictions",
+            "preservedCoverageGaps",
+            "preservedObligations",
+            "preservedWarnings"
+          ],
+          "properties": {
+            "schema": { "const": "fss.semantic_compression_receipt.v1" },
+            "receiptId": { "type": "string", "minLength": 1 },
+            "receiptDigest": { "$ref": "#/$defs/sha256Digest" },
+            "stopReason": { "type": "string", "minLength": 1 },
+            "fullEnvelopeBytes": { "type": "integer", "minimum": 1 },
+            "omittedClasses": { "type": "integer", "minimum": 0 },
+            "preservedProtectedWorlds": { "type": "integer", "minimum": 0 },
+            "preservedContradictions": { "type": "integer", "minimum": 0 },
+            "preservedCoverageGaps": { "type": "integer", "minimum": 0 },
+            "preservedObligations": { "type": "integer", "minimum": 0 },
+            "preservedWarnings": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capsuleId",
+            "revision",
+            "coverageStatus",
+            "absenceClaimsCertified",
+            "coverageGaps",
+            "protectedWorlds",
+            "salientEvents",
+            "contradictions",
+            "obligations",
+            "indeterminateEffects",
+            "affordances"
+          ],
+          "properties": {
+            "capsuleId": { "type": "string", "minLength": 1 },
+            "revision": { "type": "integer", "minimum": 0 },
+            "coverageStatus": { "type": "string", "minLength": 1 },
+            "absenceClaimsCertified": { "type": "boolean" },
+            "coverageGaps": { "type": "array", "items": { "type": "string" } },
+            "protectedWorlds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "protected"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "protected": { "type": "boolean" }
+                }
+              }
+            },
+            "salientEvents": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "state", "handle"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "state": { "type": "string", "minLength": 1 },
+                  "handle": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "contradictions": { "type": "array", "items": { "type": "string" } },
+            "obligations": { "type": "array", "items": { "type": "string" } },
+            "indeterminateEffects": { "type": "array", "items": { "type": "string" } },
+            "affordances": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "op", "class"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "op": { "type": "string", "minLength": 1 },
+                  "class": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "hydrationHandles": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fullCapsule"],
+          "properties": {
+            "fullCapsule": { "$ref": "#/$defs/hydrationOffer" },
+            "contractBasis": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["via", "pointer"],
+              "properties": {
+                "via": { "const": "fullCapsule" },
+                "pointer": { "const": "/contractBasis" }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

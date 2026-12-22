@@ -17,3 +17,29 @@ files = [
 ]
 justification = "Loopback RST-on-close (set_linger(Duration::ZERO)) is the deterministic, wall-clock-free mechanism the reconnect-after-RST contract tests use to produce real TCP resets; no stable API produces RST on demand. Test-target only; no production source enables this feature."
 reviewed = "2026-10-16"
+
+[[rows]]
+feature = "portable_simd"
+files = [
+  "crates/fss-codec-h264/src/lib.rs",
+  "crates/fss-codec-h265/src/lib.rs",
+  "crates/fss-model-ir/src/lib.rs",
+  "crates/fss-model-ir/tests/model_differential_harness_contract.rs",
+  "crates/fss-model-ir/tests/model_invariants_contract.rs",
+  "crates/fss-model-ir/tests/model_runtime_contracts_suite.rs",
+  "crates/fss-model-ir/tests/model_scheduler_contract.rs",
+  "crates/fss-model-ir/tests/onnx_attention_execution.rs",
+  "crates/fss-model-ir/tests/onnx_batch_normalization_execution.rs",
+  "crates/fss-model-ir/tests/onnx_broadcast_execution.rs",
+  "crates/fss-model-ir/tests/onnx_clip_execution.rs",
+  "crates/fss-model-ir/tests/onnx_conv_transpose_execution.rs",
+  "crates/fss-model-ir/tests/onnx_hard_sigmoid_execution.rs",
+  "crates/fss-model-ir/tests/onnx_leaky_relu_execution.rs",
+  "crates/fss-model-ir/tests/onnx_normalization_execution.rs",
+  "crates/fss-model-ir/tests/onnx_pad_execution.rs",
+  "crates/fss-model-ir/tests/onnx_resize_execution.rs",
+  "crates/fss-model-ir/tests/unary_math_execution.rs",
+  "crates/fss-reference/src/lib.rs",
+]
+justification = "Safe, zero-unsafe portable SIMD (core::simd) acceleration for H.264/H.265 codec hot loops (RC-23) and pure-Rust ML F32/INT8/Group-INT4 GEMM, Conv2d, SiLU, and active-ROI motion kernels (RC-20) under #![forbid(unsafe_code)] with certified scalar parity and automatic scalar fallback, plus the 15 fss-model-ir integration tests that compile optimized_executor.rs directly via #[path]."
+reviewed = "2026-12-15"

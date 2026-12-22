@@ -140,38 +140,25 @@ crates = [
   "redox_syscall",
   "rustix",
   "rustversion",
-  "ryu",
-  "scoped-tls",
   "serde",
   "serde_json",
   "sha2",
-  "sha3",
   "signature",
   "slab",
   "smallvec",
   "socket2",
-  "stable_deref_trait",
   "subtle",
   "syn",
   "thiserror",
   "thiserror-impl",
-  "tracing",
-  "tracing-attributes",
-  "tracing-core",
-  "try-lock",
-  "twox-hash",
   "typenum",
   "unicode-ident",
-  "unindent",
-  "uuid",
   "version_check",
   "wasi",
   "wasm-bindgen",
-  "wasm-bindgen-backend",
   "wasm-bindgen-macro",
   "wasm-bindgen-macro-support",
   "wasm-bindgen-shared",
-  "wasmparser",
   "web-sys",
   "winapi",
   "winapi-i686-pc-windows-gnu",
@@ -306,12 +293,13 @@ rule = "Fundamental means bounded data-shape or mechanism-owned safe-Rust plumbi
 
 [exception_candidates]
 not_admitted_without_dep_record_adr_and_release_evidence = [
-  "blake3", "thiserror", "rustls", "webpki-roots",
-  "x25519-dalek", "hkdf", "sha2"
+  "blake3", "rustls", "webpki-roots",
+  "x25519-dalek", "hkdf"
 ]
 
 [resolved_drifts]
-thiserror = "not_admitted; an older comprehensive-plan sentence grouped it with the default exception set, but no DEP record, ADR admission, Cargo dependency, or release evidence exists. Machine policy remains authoritative per ADR-0012."
+thiserror = "transitive-only inside [asupersync_closure] (asupersync 0.7.0); direct FSS workspace dependency remains not admitted per ADR-0012/ADR-0015."
+sha2 = "transitive-only inside [asupersync_closure] (asupersync 0.7.0); FSS production hashing uses first-party fss_core::digest::sha256 and direct FSS dependency on sha2 remains not admitted."
 fss-ndxis = "resolved by ADR-0015 (2026-11-23): serde, serde_json, zmij, and the asupersync 0.5.0 transitive serde closure are admitted strictly for control-plane transitive closure; direct FSS manifest declarations and all Serde derives/uses/attributes in FSS Rust source remain forbidden (DEP-AUD-023)."
 
 [laboratory_oracles]

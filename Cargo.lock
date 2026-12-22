@@ -72,7 +72,7 @@ dependencies = [
  "js-sys",
  "libc",
  "memchr",
- "nix 0.31.4",
+ "nix",
  "nkeys",
  "parking_lot",
  "pin-project",
@@ -534,12 +534,13 @@ dependencies = [
  "fss-publication",
  "fss-reference",
  "fss-runtime",
+ "fss-search",
  "fss-tensor",
  "fss-tutk",
  "fss-tuya",
  "fss-twin",
  "fss-vault",
- "nix 0.32.0",
+ "nix",
 ]
 
 [[package]]
@@ -601,6 +602,7 @@ dependencies = [
  "fss-codec-mjpeg",
  "fss-core",
  "fss-fusion",
+ "fss-geometry",
  "fss-graph-algorithms",
  "fss-ipc",
  "fss-ledger",
@@ -612,7 +614,11 @@ dependencies = [
  "fss-publication",
  "fss-reference",
  "fss-runtime",
+ "fss-search",
  "fss-tensor",
+ "fss-tutk",
+ "fss-tuya",
+ "fss-twin",
  "fss-vault",
  "zeroize",
 ]
@@ -719,6 +725,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "fss-qual-sim"
+version = "0.0.1"
+dependencies = [
+ "asupersync",
+ "fss-cli",
+ "fss-codec-h264",
+ "fss-codec-h265",
+ "fss-codec-jpeg-encode",
+ "fss-codec-mjpeg",
+ "fss-container",
+ "fss-core",
+ "fss-daemon",
+ "fss-fusion",
+ "fss-geometry",
+ "fss-graph-algorithms",
+ "fss-ipc",
+ "fss-ledger",
+ "fss-model-ir",
+ "fss-object",
+ "fss-pack",
+ "fss-packet",
+ "fss-projection-store",
+ "fss-provision",
+ "fss-publication",
+ "fss-reference",
+ "fss-runtime",
+ "fss-search",
+ "fss-tensor",
+ "fss-tutk",
+ "fss-tuya",
+ "fss-twin",
+ "fss-vault",
+]
+
+[[package]]
 name = "fss-reference"
 version = "0.0.1"
 dependencies = [
@@ -742,6 +783,7 @@ dependencies = [
  "fss-provision",
  "fss-publication",
  "fss-runtime",
+ "fss-search",
  "fss-tensor",
  "fss-tutk",
  "fss-tuya",
@@ -1014,19 +1056,6 @@ name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
-dependencies = [
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "libc",
- "memoffset",
-]
-
-[[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",

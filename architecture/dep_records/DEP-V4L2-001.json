@@ -1,0 +1,47 @@
+{
+  "recordId": "DEP-V4L2-001",
+  "title": "Safe Linux V4L2/UVC Kernel Boundary and Hindsight Replay Contract",
+  "status": "admitted",
+  "date": "2026-12-19",
+  "bead": "RC-93",
+  "allowlistSection": "fundamental",
+  "admittedCrates": [
+    {
+      "name": "nix",
+      "version": "=0.31.4",
+      "purpose": "Allowlisted fundamental OS plumbing; FSS workspace crates remain 100% #![forbid(unsafe_code)]"
+    }
+  ],
+  "fssUnsafeCodePolicy": "forbid_zero_exceptions",
+  "ioctlContract": {
+    "VIDIOC_QUERYCAP": "0x80685600",
+    "VIDIOC_ENUM_FMT": "0xC0405602",
+    "VIDIOC_S_FMT": "0xC0D05605",
+    "VIDIOC_REQBUFS": "0xC0145608",
+    "VIDIOC_QBUF": "0xC058560F",
+    "VIDIOC_DQBUF": "0xC0585611",
+    "VIDIOC_STREAMON": "0x40045612",
+    "VIDIOC_STREAMOFF": "0x40045613"
+  },
+  "securityInvariants": [
+    "INV-003",
+    "INV-005",
+    "INV-008",
+    "INV-016"
+  ],
+  "refusalGuards": [
+    "ERR-UVC-QUERYCAP-FAILED on FIFO, regular file, socket, or non-major-81 character device",
+    "ERR-UVC-FORMAT-MISMATCH on any silent FourCC or dimension drift",
+    "INV-008 audio endpoint refusal before open and via /proc/self/fd audit",
+    "EAGAIN bounded anti-spin backoff",
+    "Truncated MJPEG SOS-without-EOI quarantine with explicit FrameTruncated health delta",
+    "fss-tensor BufferAccountant multi-camera ring memory ceiling"
+  ],
+  "hindsightLog": {
+    "magic": "FHV4",
+    "version": 1,
+    "codec": "fss_core::CanonicalEncoder/CanonicalDecoder",
+    "serdeUsed": false,
+    "offlineZeroDeviceReplay": true
+  }
+}
