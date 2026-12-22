@@ -94,12 +94,18 @@ def _check_u1_u2_mcp_intent_bijection(root: Path, obstructions: list[Obstruction
                     re.findall(r'Self::[A-Za-z0-9_]+\s*=>\s*"([a-z][a-z0-9_-]+)"', as_str_block)
                 )
     if not u1_plan_intents:
-        u1_plan_intents = {
-            "privacy-mask",
-            "evidence-hold",
-            "retention-policy",
-            "camera-supervision",
-        }
+        obstructions.append(
+            ObstructionWitness(
+                u_i="U1",
+                u_j="U2",
+                key="plan_intent_registry_unparseable",
+                digest_i=sha256_text("empty"),
+                digest_j=sha256_text("required_non_empty"),
+                detail="Failed to extract any PlanIntentId/CommitIntentId wire names from intents.rs; refusing silent fallback",
+                deterministic_remediation="Restore canonical `impl PlanIntentId` / `impl CommitIntentId` `as_str` arms in intents.rs.",
+            )
+        )
+        return
 
     # Scan all `.rs` files in `crates/fss-cli/src/bin/fss_mcp/` for schema & handler overlap.
     mcp_dir = root / "crates/fss-cli/src/bin/fss_mcp"
@@ -282,9 +288,33 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
     doc = json.loads(web_cap_json.read_text(encoding="utf-8"))
     caps = doc.get("capabilities", {})
 
-    # Extract static capability keys declared in capabilities_witness.rs.
-    witness_static_ids = set(re.findall(r'\(\s*"([a-z0-9_:,-]+)"\s*,\s*"[a-zA-Z0-9_:<> ]+"\s*\)', w_text))
-    web_all_ids = set(caps.get("implemented", [])) | set(caps.get("partial", [])) | set(caps.get("not_implemented", [])) | set(caps.get("qualified", []))
+    # Extract per-tier static capability keys declared in capabilities_witness.rs so swapping an ID
+    # across tiers (e.g., implemented <-> partial) cannot hide behind an equal set union and counts!
+    tier_blocks = re.findall(
+        r"for\s*\(\s*id\s*,\s*sym\s*\)\s*in\s*\[(.*?)\]\s*\{\s*push\([^;]*CapabilityTier::(Implemented|Partial|NotImplemented)",
+        w_text,
+        flags=re.DOTALL,
+    )
+    witness_by_tier: dict[str, set[str]] = {
+        "implemented": set(),
+        "partial": set(),
+        "not_implemented": set(),
+    }
+    tier_key_map = {
+        "Implemented": "implemented",
+        "Partial": "partial",
+        "NotImplemented": "not_implemented",
+    }
+    for body, rust_tier in tier_blocks:
+        ids = set(re.findall(r'\(\s*"([a-z0-9_:,-]+)"\s*,\s*"[a-zA-Z0-9_:<> ]+"\s*\)', body))
+        witness_by_tier[tier_key_map[rust_tier]].update(ids)
+    witness_static_ids = set().union(*witness_by_tier.values())
+    web_all_ids = (
+        set(caps.get("implemented", []))
+        | set(caps.get("partial", []))
+        | set(caps.get("not_implemented", []))
+        | set(caps.get("qualified", []))
+    )
 
     # 1. Legacy conflated h265_main10_rext must never reappear.
     if "h265_main10_rext" in web_all_ids:
@@ -300,12 +330,39 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
             )
         )
 
-    # 2. Check witness static entries vs website capabilities (ignoring the 3 dynamic catalog entries).
+    # 2. Check witness static entries vs website capabilities PER TIER (ignoring the 3 dynamic catalog entries
+    # in `implemented`). Preserving per-tier parity catches any cross-tier swap even when union & counts match.
     dynamic_prefixes = (
         "graph_algorithms_implemented_unqualified:",
         "unified_fss_backends:",
         "unified_fss_cli_grammar:",
     )
+    for tier_name, expected_ids in witness_by_tier.items():
+        if not expected_ids:
+            continue
+        raw_web_ids = set(caps.get(tier_name, []))
+        web_tier_ids = (
+            {x for x in raw_web_ids if not x.startswith(dynamic_prefixes)}
+            if tier_name == "implemented"
+            else raw_web_ids
+        )
+        if expected_ids != web_tier_ids:
+            only_witness = sorted(expected_ids - web_tier_ids)
+            only_web = sorted(web_tier_ids - expected_ids)
+            obstructions.append(
+                ObstructionWitness(
+                    u_i="U5",
+                    u_j="U5",
+                    key=f"capabilities:tier_drift:{tier_name}",
+                    digest_i=sha256_set(expected_ids),
+                    digest_j=sha256_set(web_tier_ids),
+                    detail=(
+                        f"Capability tier `{tier_name}` drift between capabilities_witness.rs and "
+                        f"website/public/capabilities.json (only_witness={only_witness[:5]}, only_web={only_web[:5]})"
+                    ),
+                    deterministic_remediation="Regenerate website/public/capabilities.json from compiled `fss capabilities --json`.",
+                )
+            )
     web_static_ids = {x for x in web_all_ids if not x.startswith(dynamic_prefixes)}
     if witness_static_ids and witness_static_ids != web_static_ids:
         only_witness = sorted(witness_static_ids - web_static_ids)

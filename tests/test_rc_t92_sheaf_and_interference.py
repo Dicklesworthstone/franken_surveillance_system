@@ -192,6 +192,44 @@ class TestSheafH1ContractAudit(unittest.TestCase):
                 f"expected U6 git index obstruction, got: {report2['h1_obstructions']}",
             )
 
+    def test_7_planted_u5_cross_tier_swap_equal_union_and_counts_detected(self) -> None:
+        """Swapping an implemented ID and a partial ID (keeping counts and union identical) MUST fail closed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            td = _make_isolated_copy(Path(tmp))
+            cap_path = td / "website/public/capabilities.json"
+            doc = json.loads(cap_path.read_text(encoding="utf-8"))
+            impl = doc["capabilities"]["implemented"]
+            partial = doc["capabilities"]["partial"]
+            impl_id = "affine_budget_conservation_monoid:9d_double_entry_escrow"
+            partial_id = "camera_pose_and_localization:site_calibration_cli_from_owner_correspondences_or_loose_jpeg_frames"
+            self.assertIn(impl_id, impl)
+            self.assertIn(partial_id, partial)
+            impl.remove(impl_id)
+            partial.remove(partial_id)
+            impl.append(partial_id)
+            partial.append(impl_id)
+            impl.sort()
+            partial.sort()
+            cap_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+            rc, report = _run_sheaf(td)
+            self.assertNotEqual(rc, 0)
+            keys = {ob["key"] for ob in report["h1_obstructions"]}
+            self.assertIn("capabilities:tier_drift:implemented", keys, f"got: {report['h1_obstructions']}")
+            self.assertIn("capabilities:tier_drift:partial", keys, f"got: {report['h1_obstructions']}")
+
+    def test_8_unparseable_plan_intent_registry_fails_closed_without_fallback(self) -> None:
+        """Blanking PlanIntentId/CommitIntentId arms in intents.rs MUST emit an obstruction instead of using a fallback list."""
+        with tempfile.TemporaryDirectory() as tmp:
+            td = _make_isolated_copy(Path(tmp))
+            intents_path = td / "crates/fss-cli/src/query_cmd/ops_targets/intents.rs"
+            intents_path.write_text("// intentionally emptied registry\n", encoding="utf-8")
+
+            rc, report = _run_sheaf(td)
+            self.assertNotEqual(rc, 0)
+            keys = {ob["key"] for ob in report["h1_obstructions"]}
+            self.assertIn("plan_intent_registry_unparseable", keys, f"got: {report['h1_obstructions']}")
+
 
 if __name__ == "__main__":
     unittest.main()
