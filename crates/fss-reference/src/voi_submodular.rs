@@ -492,16 +492,15 @@ pub fn select_voi_probes(
         current_voi = pure_voi;
         used_cost = pure_cost;
     }
-    if admissible.len() <= 32 {
-        if let Some((s_sel, s_trace, s_voi, s_cost)) =
+    if admissible.len() <= 32
+        && let Some((s_sel, s_trace, s_voi, s_cost)) =
             run_pair_seeded_greedy(&admissible, &part_caps, budget)
-            && s_voi > current_voi
-        {
-            selected = s_sel;
-            trace = s_trace;
-            current_voi = s_voi;
-            used_cost = s_cost;
-        }
+        && s_voi > current_voi
+    {
+        selected = s_sel;
+        trace = s_trace;
+        current_voi = s_voi;
+        used_cost = s_cost;
     }
 
     // Determine whether any knapsack budget constraint is active across admissible probes.
