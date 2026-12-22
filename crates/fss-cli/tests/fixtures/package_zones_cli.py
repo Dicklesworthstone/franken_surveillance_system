@@ -5,6 +5,24 @@ import sys
 from sentinel_detection_cli import document, one, run, snapshot
 
 
+def check_screening_work(report, *, passes, records, findings=0):
+    """Each pass compares every frame to every record, then charges matching findings."""
+    # These 14-frame fixtures have one distinct trace per diagnostic. A trace shared by
+    # multiple frames is verified once per pass. Preview and cold read revalidate at
+    # delivery. Retention additionally revalidates before publishing the new record.
+    expected = {
+        'catalog_loads': passes,
+        'records_loaded': passes * records,
+        'assessment_work': passes * (14 * records + findings),
+        'findings_returned': passes * findings,
+        'diagnostic_trace_reads': passes * records,
+    }
+    usage = report['historical_health']['operation_usage']
+    actual = {key: usage[key] for key in expected}
+    assert actual == expected, (report['operation'], expected, actual)
+    assert usage['included_in_report_digest'] is False
+
+
 def main():
     file_bin, infer_bin, event_bin, source, package, package_digest, scratch, repository = sys.argv[1:]
     source, package, scratch, repository = map(Path, (source, package, scratch, repository))
@@ -192,6 +210,9 @@ def main():
     unknown_cold = checked(run(unknown_read))
     assert unknown_cold['report_digest'] == unknown_retained['report_digest']
     assert unknown_cold['retention_anchor'] == unknown_retained['retention_anchor']
+    check_screening_work(unknown, passes=2, records=0)
+    check_screening_work(unknown_retained, passes=3, records=0)
+    check_screening_work(unknown_cold, passes=2, records=0)
     assert unknown_retained['historical_health']['operation_usage']['retention_indexed_read_attempts'] > 0
     assert unknown_cold['historical_health']['operation_usage']['retention_indexed_read_attempts'] == 0
     head = snapshot(root)
@@ -239,15 +260,19 @@ def main():
     exposed = partial['historical_health']['frames']
     assert all(f['zone_support_allowed'] for f in exposed[:7])
     assert all(not f['zone_support_allowed'] for f in exposed[7:])
-    usage = partial['historical_health']['operation_usage']
-    assert usage['catalog_loads'] == 1 and usage['assessment_work'] == 14
-    assert usage['diagnostic_trace_reads'] == 1
+    check_screening_work(partial, passes=2, records=1)
     assert any(e['kind'] == 'observation_interrupted' and e['at_frame'] == 7 for e in partial['events'])
     partial_dwells = [e for e in partial['events'] if e['kind'] == 'sampled_dwell']
     assert partial_dwells and all(e['through_frame'] < 7 for e in partial_dwells)
     assert snapshot(root) == head, 'read-only health join mutated custody'
     partial_retained = checked(run([*screened_command, '--retain', partial['approval_digest']]))
+    check_screening_work(partial_retained, passes=3, records=1)
     head = snapshot(root)
+    partial_cold = checked(run([event_bin, 'package-zones', 'read', *base,
+                                '--report-digest', partial_retained['report_digest']]))
+    check_screening_work(partial_cold, passes=2, records=1)
+    assert partial_cold['report_digest'] == partial_retained['report_digest'] == partial['report_digest']
+    assert partial_cold['historical_health']['frames'] == exposed
     qsr_partial = qsr(partial_retained['report_digest'])
     assert qsr_partial['zones'][0]['supported_frames'] == 7
     assert qsr_partial['zones'][0]['unknown_frames'] == 7
@@ -269,10 +294,14 @@ def main():
                      '--report-digest', retained_screened['report_digest']]
     head = snapshot(root)
     cold_screened = checked(run(screened_read))
+    # Both bright-field findings from the full diagnostic apply to every frame.
+    check_screening_work(constrained, passes=2, records=2, findings=28)
+    check_screening_work(retained_screened, passes=3, records=2, findings=28)
+    check_screening_work(cold_screened, passes=2, records=2, findings=28)
     cold_screened['operation'] = 'retained'
     retained_usage = retained_screened['historical_health'].pop('operation_usage')
     cold_usage = cold_screened['historical_health'].pop('operation_usage')
-    assert retained_usage['catalog_loads'] == 3 and cold_usage['catalog_loads'] == 1
+    assert cold_usage['retention_indexed_read_attempts'] == 0
     assert retained_usage['retention_indexed_read_bytes_reserved'] > 0
     assert retained_usage['retention_indexed_read_bytes_reserved'] <= retained_usage['retention_indexed_read_byte_limit']
     assert cold_screened == retained_screened, 'v2 cold proof/source/support changed'
