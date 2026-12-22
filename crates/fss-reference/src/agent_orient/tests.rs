@@ -755,6 +755,7 @@ fn direct_expansion_profile_is_preserved_through_128_events() -> TestResult {
         None,
         &[],
         super::ProjectionPurpose::Orientation,
+        super::VoiPlannerMode::Enabled,
     )?;
     assert_eq!(legacy.source.handles.len(), 128);
     assert!(
@@ -789,6 +790,7 @@ fn direct_expansion_profile_is_preserved_through_128_events() -> TestResult {
         None,
         &[],
         super::ProjectionPurpose::Orientation,
+        super::VoiPlannerMode::Enabled,
     )?;
     assert_eq!(grouped.hydration.len(), 129);
     assert_eq!(grouped.source.handles.len(), 2);
@@ -988,6 +990,7 @@ fn late_conflicts_and_tamper_remain_inline_and_never_disappear_into_inventory() 
         None,
         &[],
         super::ProjectionPurpose::Orientation,
+        super::VoiPlannerMode::Enabled,
     )?;
     for row in &snapshot.events[256..] {
         let slot = compiled

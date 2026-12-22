@@ -73,6 +73,9 @@ fn binding(entries: Option<Vec<SupervisionInventoryEntry>>) -> TestResult<Orient
         supervisions: entries,
         trauma_warnings: None,
         captured_learning: None,
+        available_tokens: None,
+        spent_tokens: None,
+        capabilities: None,
     })
 }
 

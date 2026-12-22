@@ -1648,6 +1648,9 @@ fn orient_bound(
             Some((root, head)) => plan::plan_briefs(root, head, mission_id, principal)?,
             None => Vec::new(),
         },
+        available_tokens: Some(remaining),
+        spent_tokens: briefs.session_ledger.map(SessionTokenLedger::settled),
+        capabilities: briefs.capabilities,
     };
     let mut orientation = match (briefs.session_view, briefs.session_ledger) {
         (true, Some(ledger)) => {
@@ -1686,6 +1689,7 @@ struct SessionBriefs {
     >,
     advisory_memory_allowed: bool,
     captured_learning: Option<learning::CapturedLearningInventory>,
+    capabilities: Option<BTreeSet<String>>,
 }
 
 impl SessionBriefs {
@@ -1724,6 +1728,7 @@ impl Default for SessionBriefs {
             supervisions: Some(Vec::new()),
             advisory_memory_allowed: true,
             captured_learning: Some(learning::CapturedLearningInventory::default()),
+            capabilities: None,
         }
     }
 }
@@ -1811,6 +1816,7 @@ fn session_briefs(
             .capabilities
             .contains("CAP-AGENT-SITUATION-READ-001")
             && session.privacy_scope.contains(SESSION_PRIVACY_SCOPE),
+        capabilities: Some(session.capabilities.clone()),
     })
 }
 

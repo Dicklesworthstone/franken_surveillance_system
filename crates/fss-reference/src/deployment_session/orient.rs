@@ -165,6 +165,9 @@ fn project_session_read_for(
             None
         },
         plans: plan::plan_briefs(root, head, &session.mission_id, &session.principal_id)?,
+        available_tokens: Some(remaining_tokens),
+        spent_tokens: Some(ledger.settled()),
+        capabilities: Some(session.capabilities.clone()),
     };
     let allowance = read
         .view_allowance(request.budget_tokens, maximum)

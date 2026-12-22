@@ -555,6 +555,9 @@ fn session_binding() -> TestResult<OrientSessionBinding> {
         supervisions: None,
         trauma_warnings: None,
         captured_learning: None,
+        available_tokens: None,
+        spent_tokens: None,
+        capabilities: None,
     })
 }
 

@@ -672,6 +672,9 @@ fn fss_206_cold_and_warm_reference_deployment_capsule_and_omission_counterfactua
         supervisions: Some(Vec::new()),
         trauma_warnings: Some(Vec::new()),
         captured_learning: Some(Vec::new()),
+        available_tokens: None,
+        spent_tokens: None,
+        capabilities: None,
     };
     let bound = orient_deployment_for(&snapshot, &brief_req, &limits, Some(&session_binding))?;
     assert_eq!(bound.capsule().mission_id, session_binding.mission_id);

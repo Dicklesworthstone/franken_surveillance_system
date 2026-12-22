@@ -82,6 +82,9 @@ fn binding() -> TestResult<OrientSessionBinding> {
         supervisions: Some(Vec::new()),
         trauma_warnings: Some(Vec::new()),
         captured_learning: None,
+        available_tokens: None,
+        spent_tokens: None,
+        capabilities: None,
     })
 }
 

@@ -30,6 +30,7 @@ pub(crate) fn contexts(
             world_envelope_id: &capsule.frame.world_envelope.envelope_id,
             expires_at_ns: orientation.validity.valid_until.0,
             invalidators: &orientation.validity.invalidators,
+            voi_plan: Some(&orientation.voi_plan),
         },
     )
 }

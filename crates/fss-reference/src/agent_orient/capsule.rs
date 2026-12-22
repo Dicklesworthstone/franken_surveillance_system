@@ -41,7 +41,8 @@ use super::types::{
     severity_rank, short_identity,
 };
 use super::{
-    historical_health, learning, liveness, mission, supervision, trauma_guard, world_absence,
+    historical_health, learning, liveness, mission, supervision, trauma_guard, voi_plan,
+    world_absence,
 };
 use crate::deployment_session::trauma_guard::AntiPatternWarning;
 use crate::doctor::DoctorVerdict;
@@ -79,6 +80,8 @@ pub(super) struct CompiledSituation {
     pub(super) composed_facet_count: usize,
     /// Order-invariant canonical digest of the composed [`CognitiveFacet`] narrow waist.
     pub(super) facet_manifest_digest: ContentDigest,
+    /// Certified `RC-101` submodular VOI + Lagrangian primal-dual probe plan for this anchor.
+    pub(super) voi_plan: voi_plan::OrientationVoiPlan,
 }
 
 pub(super) fn compile_capsule(
@@ -88,6 +91,7 @@ pub(super) fn compile_capsule(
     advisory_warnings: Option<&[AntiPatternWarning]>,
     workspace_invalidations: &[String],
     purpose: ProjectionPurpose,
+    voi_mode: voi_plan::VoiPlannerMode,
 ) -> Result<CompiledSituation, OrientError> {
     let cases = session.map_or(&[][..], |binding| binding.cases.as_slice());
     let plans = session.map_or(&[][..], |binding| binding.plans.as_slice());
@@ -927,7 +931,8 @@ pub(super) fn compile_capsule(
         .collect();
     let deployment_read = read_cost(snapshot.bytes_read, snapshot.files_read)?;
     let anchor_token = crate::agent_follow::snapshot_anchor_token(snapshot);
-    let (affordances, next, heartbeat_degradation) =
+    let hydration = event_hydration(snapshot, &planned)?;
+    let (affordances, raw_next, heartbeat_degradation) =
         build_capsule_affordances(AffordanceAssembly {
             heartbeat,
             deployment_handle: &deployment_handle,
@@ -942,6 +947,39 @@ pub(super) fn compile_capsule(
             indeterminate: &indeterminate,
             supervision_affordances: supervision.affordances,
         })?;
+    let available_tokens = session
+        .and_then(|binding| binding.available_tokens)
+        .unwrap_or_else(|| match purpose {
+            ProjectionPurpose::AdmittedSession { available_tokens }
+            | ProjectionPurpose::AdmittedWorkspace { available_tokens } => available_tokens,
+            ProjectionPurpose::Orientation | ProjectionPurpose::AdmittedProbe => request
+                .budget_tokens
+                .unwrap_or_else(|| u64::from(request.view.maximum_tokens())),
+        });
+    let session_spent_tokens = session
+        .and_then(|binding| binding.spent_tokens)
+        .unwrap_or(0);
+    let granted_capabilities = session
+        .and_then(|binding| binding.capabilities.clone())
+        .unwrap_or_else(|| voi_plan::default_granted_capabilities(session.is_some()));
+    let voi_plan = voi_plan::plan_orientation_probes(voi_plan::VoiPlanInput {
+        anchor: &anchor,
+        affordances: &affordances,
+        hydration: &hydration,
+        cases,
+        findings,
+        available_tokens,
+        session_spent_tokens,
+        granted_capabilities,
+        mode: voi_mode,
+    });
+    let next = voi_plan.select_next_affordances(&affordances, raw_next, heartbeat);
+    if voi_mode == voi_plan::VoiPlannerMode::DisabledUncertified {
+        degradation.push(
+            "VOI probe planner disabled (uncertified baseline); probe affordances are unranked and lack primal/dual bounds."
+                .to_owned(),
+        );
+    }
     if let Some(line) = heartbeat_degradation {
         degradation.push(line);
     }
@@ -1133,7 +1171,6 @@ pub(super) fn compile_capsule(
         }
     }
 
-    let hydration = event_hydration(snapshot, &planned)?;
     let folded_worlds = if heartbeat && !planned.is_empty() {
         // Name the protected classes in canonical order. A count and maximum loss alone
         // cannot reveal that a minority class disappeared or was replaced by another.
@@ -1203,6 +1240,7 @@ pub(super) fn compile_capsule(
         world_selection_witness_digest,
         composed_facet_count: composed_facets.facet_digests.len(),
         facet_manifest_digest: composed_facets.manifest_digest,
+        voi_plan,
     })
 }
 

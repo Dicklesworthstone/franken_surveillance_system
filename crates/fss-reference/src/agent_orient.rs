@@ -82,6 +82,7 @@ mod standing;
 mod supervision;
 mod trauma_guard;
 mod types;
+pub mod voi_plan;
 pub mod world_absence;
 
 #[cfg(test)]
@@ -110,7 +111,10 @@ pub use historical_health::{
 pub(crate) use io_budget::is_spool_size_limit;
 pub use learning::OrientLearningBrief;
 pub use mission::{OrientMissionBrief, OrientMissionProgress};
-pub use project::{orient_deployment, orient_deployment_for, orient_deployment_with_advisories};
+pub use project::{
+    orient_deployment, orient_deployment_for, orient_deployment_with_advisories,
+    orient_deployment_with_voi_mode,
+};
 pub(crate) use project::{
     orient_deployment_for_probe, orient_deployment_for_session, orient_deployment_for_workspace,
 };
@@ -135,6 +139,10 @@ pub use types::{
     RetainedEvent, RetainedObserverOutcomes, SOURCE_CLASS_EVENT_DETAIL, SOURCE_CLASS_WORLD_DETAIL,
     UNBOUND_SESSION_DEGRADATION, WORLD_EVENTS_PREFIX, WORLD_PROTECTED_SUMMARY,
     WORLD_UNOBSERVED_ACTIVITY, inline_event_budget, obligation_state_str,
+};
+pub use voi_plan::{
+    AffordanceVoiMetadata, OrientationVoiPlan, VoiPlanInput, VoiPlannerMode,
+    plan_orientation_probes, probe_partition, probe_token_cost,
 };
 use types::{cell, corrupt, digest_of, read_cost, short_identity};
 

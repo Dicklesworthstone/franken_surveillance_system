@@ -930,6 +930,9 @@ fn changed_mission_progress_refuses_ack_and_new_subscriptions_cannot_backproject
             supervisions: None,
             trauma_warnings: None,
             captured_learning: None,
+            available_tokens: None,
+            spent_tokens: None,
+            capabilities: None,
         };
         let refusal = follow_replay_step_for(
             &history,

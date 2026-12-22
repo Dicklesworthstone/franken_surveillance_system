@@ -392,6 +392,13 @@ impl SessionReplayScope<'_> {
             } else {
                 None
             },
+            available_tokens: briefs
+                .session_ledger
+                .map(fss_core::agent_response::SessionTokenLedger::available),
+            spent_tokens: briefs
+                .session_ledger
+                .map(fss_core::agent_response::SessionTokenLedger::settled),
+            capabilities: Some(self.session.capabilities.clone()),
         })
     }
 }
@@ -420,6 +427,9 @@ fn reconstruct(
         supervisions: None,
         trauma_warnings: None,
         captured_learning: None,
+        available_tokens: None,
+        spent_tokens: None,
+        capabilities: Some(session.capabilities.clone()),
     };
     let request = native_request(state, &session.principal_id, input);
     let step = if scope.populated {

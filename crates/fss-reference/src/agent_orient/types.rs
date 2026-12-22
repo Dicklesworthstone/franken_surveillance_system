@@ -650,6 +650,8 @@ pub struct DeploymentOrientation {
     pub supervision_inventory: Vec<SupervisionInventoryEntry>,
     /// False means inventory was unavailable to this projection, never observed empty.
     pub supervision_inventory_available: bool,
+    /// Anchor-pinned `RC-101` submodular VOI + Lagrangian primal-dual probe selection plan.
+    pub voi_plan: super::voi_plan::OrientationVoiPlan,
 }
 
 impl DeploymentOrientation {
@@ -737,6 +739,12 @@ pub struct OrientSessionBinding {
     /// Complete admitted captured-learning metadata for this exact session and mission.
     /// None is unavailable; Some(empty) alone is a successfully observed empty inventory.
     pub captured_learning: Option<Vec<OrientLearningBrief>>,
+    /// Verified remaining token balance from the live session journal (`RC-90`/`RC-101`).
+    pub available_tokens: Option<u64>,
+    /// Cumulative settled token spend recorded by the live session journal (`RC-90`/`RC-101`).
+    pub spent_tokens: Option<u64>,
+    /// Granted session capabilities enforced as hard pre-selection clamps by the VOI planner.
+    pub capabilities: Option<BTreeSet<String>>,
 }
 
 /// One active finding as a session-bound orientation lists it.

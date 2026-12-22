@@ -109,6 +109,29 @@ pub fn orient_deployment_for(
         session.and_then(|binding| binding.trauma_warnings.as_deref()),
         &[],
         ProjectionPurpose::Orientation,
+        super::voi_plan::VoiPlannerMode::Enabled,
+    )
+}
+
+/// Compiles an orientation with an explicit [`super::voi_plan::VoiPlannerMode`] for `RC-101`
+/// counterfactual ablation proofs (comparing enabled certified VOI planning against an explicitly
+/// disabled uncertified baseline at the exact same anchor).
+pub fn orient_deployment_with_voi_mode(
+    snapshot: &DeploymentSnapshot,
+    request: &OrientRequest,
+    limits: &OrientLimits,
+    session: Option<&OrientSessionBinding>,
+    voi_mode: super::voi_plan::VoiPlannerMode,
+) -> Result<DeploymentOrientation, OrientError> {
+    orient_deployment_for_with_advisories(
+        snapshot,
+        request,
+        limits,
+        session,
+        session.and_then(|binding| binding.trauma_warnings.as_deref()),
+        &[],
+        ProjectionPurpose::Orientation,
+        voi_mode,
     )
 }
 
@@ -131,6 +154,7 @@ pub fn orient_deployment_with_advisories(
         advisory_warnings,
         &[],
         ProjectionPurpose::Orientation,
+        super::voi_plan::VoiPlannerMode::Enabled,
     )
 }
 
@@ -150,6 +174,7 @@ pub(crate) fn orient_deployment_for_session(
         session.trauma_warnings.as_deref(),
         &[],
         ProjectionPurpose::AdmittedSession { available_tokens },
+        super::voi_plan::VoiPlannerMode::Enabled,
     )
 }
 
@@ -170,6 +195,7 @@ pub(crate) fn orient_deployment_for_workspace(
         session.trauma_warnings.as_deref(),
         workspace_invalidations,
         ProjectionPurpose::AdmittedWorkspace { available_tokens },
+        super::voi_plan::VoiPlannerMode::Enabled,
     )
 }
 
@@ -194,9 +220,11 @@ pub(crate) fn orient_deployment_for_probe(
         session.trauma_warnings.as_deref(),
         workspace_invalidations,
         ProjectionPurpose::AdmittedProbe,
+        super::voi_plan::VoiPlannerMode::Enabled,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn orient_deployment_for_with_advisories(
     snapshot: &DeploymentSnapshot,
     request: &OrientRequest,
@@ -205,6 +233,7 @@ fn orient_deployment_for_with_advisories(
     advisory_warnings: Option<&[AntiPatternWarning]>,
     workspace_invalidations: &[String],
     purpose: ProjectionPurpose,
+    voi_mode: super::voi_plan::VoiPlannerMode,
 ) -> Result<DeploymentOrientation, OrientError> {
     if !matches!(
         request.view,
@@ -246,6 +275,7 @@ fn orient_deployment_for_with_advisories(
         advisory_warnings,
         workspace_invalidations,
         purpose,
+        voi_mode,
     )?;
     if let Some(_binding) = session {
         compiled
@@ -409,6 +439,7 @@ fn orient_deployment_for_with_advisories(
             .unwrap_or_default(),
         supervision_inventory_available: session
             .is_some_and(|binding| binding.supervisions.is_some()),
+        voi_plan: compiled.voi_plan,
         publication,
     })
 }

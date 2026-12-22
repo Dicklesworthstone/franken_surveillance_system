@@ -39,6 +39,7 @@ fn orient_response(
     // The reusable anchor token of the committed position this answer is pinned to: the
     // `--since` argument of `fss follow`.
     proof_pointers.push(orientation.anchor_token.clone());
+    proof_pointers.push(orientation.voi_plan.witness_pointer());
     let (_, affordance_context) = contexts(orientation);
     let affordance_objects = agent_json::affordance_objects(
         &capsule.frame.next,

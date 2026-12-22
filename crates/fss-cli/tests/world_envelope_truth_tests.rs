@@ -143,6 +143,7 @@ fn conditional_listing_names_the_observation_and_exact_control_branch() -> TestR
         world_envelope_id: &envelope.envelope_id,
         expires_at_ns: 42,
         invalidators: &[],
+        voi_plan: None,
     };
     let predicate = "verify entry with independent evidence";
     let mut action = ActionAffordance {

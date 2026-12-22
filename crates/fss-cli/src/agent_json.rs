@@ -888,6 +888,8 @@ pub struct AffordanceContext<'a> {
     pub expires_at_ns: i128,
     /// Observable changes that invalidate the listing.
     pub invalidators: &'a [String],
+    /// Optional anchor-pinned `RC-101` submodular VOI probe selection plan.
+    pub voi_plan: Option<&'a fss_reference::agent_orient::OrientationVoiPlan>,
 }
 
 /// `ActionAffordance` as `fss.agent_affordance.v1`: a listed next move, never an executed one.
@@ -931,13 +933,41 @@ pub fn affordance(value: &ActionAffordance, context: &AffordanceContext<'_>) -> 
     } else {
         "[]".to_owned()
     };
-    let zero_value = object(&[
+    let voi_meta = context
+        .voi_plan
+        .and_then(|plan| plan.metadata_for(&value.affordance_id));
+    let info_gain = voi_meta
+        .as_ref()
+        .map_or_else(|| "0".to_owned(), |meta| meta.marginal_gain.to_string());
+    let value_vector = object(&[
         ("decisionLossReduction", "0".to_owned()),
-        ("informationGain", "0".to_owned()),
+        ("informationGain", info_gain),
         ("coverageGain", "0".to_owned()),
         ("obligationReduction", "0".to_owned()),
     ]);
-    Some(object(&[
+    let effective_cost = match &voi_meta {
+        Some(meta) if value.cost.tokens == 0 && meta.probe_cost_tokens > 0 => {
+            let mut priced = value.cost;
+            priced.tokens = meta.probe_cost_tokens;
+            priced
+        }
+        _ => value.cost,
+    };
+    let sensitivity_json = match &voi_meta {
+        Some(meta) => strings(&meta.sensitivity),
+        None => strings(["value and risk are not estimated by the reference frontier"]),
+    };
+    let stop_condition_json = match &voi_meta {
+        Some(meta) => string(&meta.stop_condition),
+        None => string(match value.class {
+            AffordanceClass::Wait => "The ledger head advances past the anchor.",
+            AffordanceClass::Blocked | AffordanceClass::Unavailable => {
+                "Not executable in this build."
+            }
+            _ => "One answer is returned.",
+        }),
+    };
+    let mut fields: Vec<(&str, String)> = vec![
         ("schema", string("fss.agent_affordance.v1")),
         ("affordanceId", string(&value.affordance_id)),
         ("operationId", string(operation.id())),
@@ -977,8 +1007,8 @@ pub fn affordance(value: &ActionAffordance, context: &AffordanceContext<'_>) -> 
             "expectedEvidence",
             strings(operation.response_payload_schemas().iter().copied()),
         ),
-        ("valueVector", zero_value),
-        ("costVector", budget(&value.cost)),
+        ("valueVector", value_vector),
+        ("costVector", budget(&effective_cost)),
         (
             "riskVector",
             object(&[
@@ -996,22 +1026,21 @@ pub fn affordance(value: &ActionAffordance, context: &AffordanceContext<'_>) -> 
                 ),
             ]),
         ),
-        (
-            "sensitivity",
-            strings(["value and risk are not estimated by the reference frontier"]),
-        ),
-        ("reason", string(&value.rationale)),
-        (
-            "stopCondition",
-            string(match value.class {
-                AffordanceClass::Wait => "The ledger head advances past the anchor.",
-                AffordanceClass::Blocked | AffordanceClass::Unavailable => {
-                    "Not executable in this build."
-                }
-                _ => "One answer is returned.",
-            }),
-        ),
-    ]))
+    ];
+    if let Some(meta) = &voi_meta {
+        fields.push((
+            "paretoRank",
+            meta.pareto_rank
+                .map_or_else(|| "null".to_owned(), |rank| rank.to_string()),
+        ));
+        if !meta.dominated_by.is_empty() {
+            fields.push(("dominatedBy", strings(&meta.dominated_by)));
+        }
+    }
+    fields.push(("sensitivity", sensitivity_json));
+    fields.push(("reason", string(&value.rationale)));
+    fields.push(("stopCondition", stop_condition_json));
+    Some(object(&fields))
 }
 
 /// Renders `ids` as affordance objects found in `affordances`; `None` if any id is missing or

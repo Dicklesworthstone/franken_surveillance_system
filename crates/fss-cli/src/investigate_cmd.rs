@@ -970,10 +970,16 @@ fn list_payload(
             },
             evidence_handles: handles,
             next_actions: capsule
-                .affordances
+                .frame
+                .next
                 .iter()
-                .filter(|affordance| capsule.frame.next.contains(&affordance.affordance_id))
-                .cloned()
+                .filter_map(|id| {
+                    capsule
+                        .affordances
+                        .iter()
+                        .find(|affordance| &affordance.affordance_id == id)
+                        .cloned()
+                })
                 .collect(),
             decision_digest: decision,
         },
@@ -1017,6 +1023,7 @@ fn case_response(
         answer.journal_root.to_text(),
         orientation.anchor_token.clone(),
         publication.publication_digest.to_text(),
+        orientation.voi_plan.witness_pointer(),
     ];
     let mut list_next = None;
     let (payload_schema, payload_json, decision_fingerprint, mut completed) = match &answer.revision
