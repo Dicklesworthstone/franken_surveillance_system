@@ -1,6 +1,6 @@
 # Franken Surveillance System roadmap
 
-This roadmap is an implementation-order guide. The bead graph, normative architecture, stable registries, qualification lanes, and release gates remain authoritative. Checked items describe reference work. For installed behavior and the evidence still required, see the [December 22 review](docs/REALITY_CHECK_BRIDGE_PLAN.md).
+This roadmap is an implementation-order guide. The bead graph, normative architecture, stable registries, qualification lanes, and release gates remain authoritative. A checked box means a reference capability exists. It does not imply production qualification. For installed behavior and the evidence still required, see the [December 22 review](docs/REALITY_CHECK_BRIDGE_PLAN.md).
 
 The accepted [Blender twin integration plan](BLENDER_TWIN_INTEGRATION_PLAN.md) is the
 detailed companion for existing-model import, automatic camera registration, world

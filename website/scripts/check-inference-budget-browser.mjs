@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { pathToFileURL } from "node:url";
+import { observeEvidenceStills } from "./check-evidence-read-browser.mjs";
 
 export async function checkInferenceBudget(browser, url) {
   const page = await browser.newPage({ baseURL: url });
+  const checkEvidenceStill = observeEvidenceStills(page);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -27,10 +29,7 @@ export async function checkInferenceBudget(browser, url) {
 
   // Both evaluated frame JPEGs load cleanly at 640x360.
   for (const src of ["/watch/inference-budget/frame-18.jpg", "/watch/inference-budget/frame-19.jpg"]) {
-    const img = section.locator(`img[src="${src}"]`);
-    await img.waitFor();
-    const dims = await img.evaluate((el) => ({ complete: el.complete, w: el.naturalWidth, h: el.naturalHeight }));
-    assert.ok(dims.complete && dims.w === 640 && dims.h === 360, `unexpected dims for ${src}: ${JSON.stringify(dims)}`);
+    await checkEvidenceStill(section, src);
   }
 
   // Switch to Budget 1 -> segment 19 becomes budget_skipped with ERR-DETECTOR-CASCADE-BUDGET-001.

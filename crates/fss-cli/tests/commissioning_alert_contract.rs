@@ -6,6 +6,7 @@
 mod person;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -250,12 +251,157 @@ fn verify_pulse_floors(
     Ok(())
 }
 
+// A cached test can outlive the export it was compiled under. Check the
+// currently selected peer and model before giving the receiver any work.
+fn check_fixture(path: &Path, expected: ContentDigest, size: u64) -> TestResult {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err("not a regular commissioning input".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(size.checked_add(1).ok_or("invalid fixture bound")?)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size || ContentDigest::sha256(&bytes) != expected {
+        return Err("commissioning input changed".into());
+    }
+    Ok(())
+}
+
+fn commissioning_inputs(repo: &Path) -> TestResult {
+    for (path, bytes) in [
+        (
+            "scripts/e2e/rc_standing.py",
+            include_bytes!("../../../scripts/e2e/rc_standing.py").as_slice(),
+        ),
+        (
+            "scripts/e2e/rc_site.py",
+            include_bytes!("../../../scripts/e2e/rc_site.py").as_slice(),
+        ),
+    ] {
+        check_fixture(
+            &repo.join(path),
+            ContentDigest::sha256(bytes),
+            bytes.len() as u64,
+        )?;
+    }
+    check_fixture(
+        &repo.join("models/yolox-nano/yolox_nano.fmpk"),
+        ContentDigest::parse(
+            "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+        )?,
+        3_746_286,
+    )
+}
+
+fn safe_receiver_failure(stderr: &[u8]) -> Option<String> {
+    if stderr.len() > 112 {
+        return None;
+    }
+    let line = std::str::from_utf8(stderr).ok()?;
+    let parts = line.split_ascii_whitespace().collect::<Vec<_>>();
+    let (stage, code, identity) = match parts.as_slice() {
+        ["RC_T22_REFUSED", "executable_set_changed"] => {
+            return Some("RC_T22_REFUSED executable_set_changed".to_owned());
+        }
+        [
+            "RC_T22_REFUSED",
+            "orient",
+            view @ ("pulse" | "brief"),
+            code,
+            identity,
+        ] if matches!(
+            *identity,
+            "ERR-AGENT-CONTEXT-INCOMPLETE-001" | "UNCLASSIFIED"
+        ) =>
+        {
+            (format!("orient {view}"), *code, *identity)
+        }
+        ["RC_T22_REFUSED", "commission", code, identity]
+            if matches!(
+                *identity,
+                "ERR-CLI-MALFORMED-VALUE-001"
+                    | "ERR-QUICKSTART-IO-001"
+                    | "ERR-QUICKSTART-MODEL-001"
+                    | "ERR-QUICKSTART-SECRET-001"
+                    | "ERR-QUICKSTART-EXISTS-001"
+                    | "UNCLASSIFIED"
+            ) =>
+        {
+            ("commission".to_owned(), *code, *identity)
+        }
+        ["RC_T22_REFUSED", stage, code, "UNCLASSIFIED"]
+            if matches!(
+                *stage,
+                "inputs"
+                    | "disconnected"
+                    | "receiver"
+                    | "evidence"
+                    | "pricing"
+                    | "restart"
+                    | "resumed"
+            ) =>
+        {
+            ((*stage).to_owned(), *code, "UNCLASSIFIED")
+        }
+        _ => return None,
+    };
+    let exit = code.parse::<i32>().ok()?;
+    (exit != 0).then(|| format!("RC_T22_REFUSED {stage} {exit} {identity}"))
+}
+
+#[test]
+fn receiver_refuses_missing_and_changed_inputs_and_only_reports_bounded_stages() -> TestResult {
+    let temp = scratch()?;
+    let path = temp.0.join("fixture");
+    let expected = ContentDigest::sha256(b"good");
+    assert!(check_fixture(&path, expected, 4).is_err());
+    fs::write(&path, b"good")?;
+    check_fixture(&path, expected, 4)?;
+    assert!(check_fixture(&path, ContentDigest::sha256(b"edit"), 4).is_err());
+    assert!(check_fixture(&path, expected, 3).is_err());
+    assert!(check_fixture(&path, expected, 5).is_err());
+    assert!(commissioning_inputs(&temp.0).is_err());
+    for line in [
+        "RC_T22_REFUSED commission 2 ERR-CLI-MALFORMED-VALUE-001",
+        "RC_T22_REFUSED orient pulse 2 ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "RC_T22_REFUSED receiver 1 UNCLASSIFIED",
+        "RC_T22_REFUSED evidence 1 UNCLASSIFIED",
+        "RC_T22_REFUSED restart 1 UNCLASSIFIED",
+    ] {
+        assert_eq!(
+            safe_receiver_failure(line.as_bytes()).as_deref(),
+            Some(line)
+        );
+        assert!(safe_receiver_failure(format!("{line}\nprivate").as_bytes()).is_none());
+    }
+    for line in [
+        "RC_T22_REFUSED receiver 0 UNCLASSIFIED",
+        "RC_T22_REFUSED orient brief 0 UNCLASSIFIED",
+        "RC_T22_REFUSED commission 0 UNCLASSIFIED",
+        "RC_T22_REFUSED orient arbitrary 1 UNCLASSIFIED",
+        "RC_T22_REFUSED receiver 9999999999999 UNCLASSIFIED",
+        "RC_T22_REFUSED receiver 2 ERR-CLI-MALFORMED-VALUE-001",
+        "RC_T22_REFUSED private 1 UNCLASSIFIED",
+        "RC_T22_REFUSED receiver 1 private",
+        "RC_T22_REFUSED orient pulse 1 private",
+    ] {
+        assert!(safe_receiver_failure(line.as_bytes()).is_none());
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "RC-T22 explicitly runs the local Python, OpenSSL and FFmpeg lab peers with both built binaries"]
 fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestResult {
     let temp = scratch()?;
     let root = temp.0.join("site");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+        .join("../..");
+    if commissioning_inputs(&repo).is_err() {
+        eprintln!("RC_T22_REFUSED inputs 1 UNCLASSIFIED");
+        return Err("missing or altered commissioning inputs".into());
+    }
     let bins = Path::new(env!("CARGO_BIN_EXE_fss"))
         .parent()
         .ok_or("missing binary path")?;
@@ -270,27 +416,8 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
         .output()?;
     if !receiver.status.success() {
         // Never relay the raw output of the receiver or its subprocesses.
-        let diagnostic = std::str::from_utf8(&receiver.stderr).unwrap_or_default();
-        let parts = diagnostic.split_ascii_whitespace().collect::<Vec<_>>();
-        if let ["RC_T22_REFUSED", "executable_set_changed"] = parts.as_slice() {
-            eprintln!("RC_T22_REFUSED executable_set_changed");
-            return Err("commissioning executable identity changed".into());
-        }
-        if let [
-            "RC_T22_REFUSED",
-            "orient",
-            view @ ("pulse" | "brief"),
-            code,
-            identity,
-        ] = parts.as_slice()
-            && matches!(
-                *identity,
-                "ERR-AGENT-CONTEXT-INCOMPLETE-001" | "UNCLASSIFIED"
-            )
-            && let Ok(exit) = code.parse::<i32>()
-        {
-            eprintln!("RC_T22_REFUSED orient {view} {exit} {identity}");
-            return Err("commissioning orientation refused".into());
+        if let Some(message) = safe_receiver_failure(&receiver.stderr) {
+            eprintln!("{message}");
         }
         return Err("loopback receiver failed".into());
     }

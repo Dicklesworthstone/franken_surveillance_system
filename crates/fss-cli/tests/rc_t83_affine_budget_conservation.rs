@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 use fss_runtime::affine_escrow::{
@@ -32,10 +33,8 @@ impl TempDir {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc-t83-{label}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc-t83-{label}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -86,30 +85,72 @@ fn run_fss(args: &[&str]) -> TestResult<(i32, String, String)> {
     ))
 }
 
-fn extract_json_u64_after(haystack: &str, needle: &str) -> Option<u64> {
-    let idx = haystack.find(needle)?;
-    let rest = &haystack[idx + needle.len()..];
-    let digits: String = rest
-        .chars()
-        .skip_while(|c| c.is_whitespace())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
+fn field<'a>(page: &'a Value, path: &[&str]) -> TestResult<&'a Value> {
+    path.iter()
+        .try_fold(page, |item, key| item.object()?.get(*key))
+        .ok_or_else(|| format!("missing {}", path.join(".")).into())
 }
 
-fn extract_tokens_in_section(haystack: &str, section: &str) -> Option<u64> {
-    let idx = haystack.find(section)?;
-    let rest = &haystack[idx + section.len()..];
-    extract_json_u64_after(rest, "\"tokens\":")
+// Value::integer also accepts decimal strings on other protocol surfaces.
+// These envelope counters and the IDs of the two calls below are JSON numbers.
+fn number(page: &Value, path: &[&str]) -> TestResult<i128> {
+    let value = field(page, path)?;
+    if let Value::Number(_) = value
+        && let Some(n) = value.integer()
+    {
+        return Ok(n);
+    }
+    Err(format!("invalid integer at {}", path.join(".")).into())
 }
 
-fn extract_json_str_after(haystack: &str, needle: &str) -> Option<String> {
-    let idx = haystack.find(needle)?;
-    let rest = &haystack[idx + needle.len()..];
-    let q1 = rest.find('"')?;
-    let after_q1 = &rest[q1 + 1..];
-    let q2 = after_q1.find('"')?;
-    Some(after_q1[..q2].to_owned())
+fn verify_grant(page: &Value, op: &str, session: &str) -> TestResult {
+    if field(page, &["sessionId"])?.text() != Some(session)
+        || field(page, &["operationId"])?.text() != Some(op)
+        || field(page, &["outcome"])?.text() != Some("ok")
+    {
+        return Err("wrong session, operation or outcome".into());
+    }
+    for (section, expected) in [("requested", 800), ("consumed", 0), ("remaining", 800)] {
+        if number(page, &["budgets", section, "tokens"])? != expected {
+            return Err(format!("unexpected {section} token balance").into());
+        }
+    }
+    if op == "AOP-012" {
+        if field(page, &["payload", "sourceSessionId"])?.text() != Some(session) {
+            return Err("handoff names another source".into());
+        }
+    } else if field(page, &["payload", "sessionId"])?.text() != Some(session)
+        || number(page, &["payload", "resourceState", "available", "tokens"])? != 800
+    {
+        return Err("session resource state disagrees with the ledger".into());
+    }
+    Ok(())
+}
+
+fn orient_reply(stdout: &str) -> TestResult<Value> {
+    let mut lines = stdout.lines();
+    let init = parse_mcp_reply(lines.next().ok_or("no initialization reply")?)?;
+    let call = parse_mcp_reply(lines.next().ok_or("no session_orient reply")?)?;
+    if lines.next().is_some()
+        || number(&init, &["id"])? != 1
+        || field(&init, &["jsonrpc"])?.text() != Some("2.0")
+        || init.object().is_some_and(|o| o.contains_key("error"))
+        || field(&init, &["result", "serverInfo"])?.object().is_none()
+        || number(&call, &["id"])? != 2
+        || field(&call, &["jsonrpc"])?.text() != Some("2.0")
+        || call.object().is_some_and(|o| o.contains_key("error"))
+        || field(&call, &["result", "isError"])?.boolean() != Some(false)
+    {
+        return Err("unexpected MCP reply sequence or tool error".into());
+    }
+    let Some([item]) = field(&call, &["result", "content"])?.array() else {
+        return Err("expected one session_orient response".into());
+    };
+    if field(item, &["type"])?.text() != Some("text") {
+        return Err("unexpected session_orient content type".into());
+    }
+    let body = field(item, &["text"])?.text().ok_or("missing text")?;
+    Ok(parse_mcp_reply(body)?)
 }
 
 fn tokens(n: u64) -> BudgetVector {
@@ -125,7 +166,7 @@ fn case_1_and_5_live_cli_and_mcp_800_token_regression_and_parity() -> TestResult
     let root_s = root.to_str().ok_or("non-utf8 root")?;
 
     // 1. session open --budget-tokens 800
-    let (rc_open, out_open, err_open) = run_fss(&[
+    let (rc_open, out_open, _) = run_fss(&[
         "session",
         "open",
         "--json",
@@ -138,88 +179,58 @@ fn case_1_and_5_live_cli_and_mcp_800_token_regression_and_parity() -> TestResult
         "--budget-tokens",
         "800",
     ])?;
-    assert_eq!(rc_open, 0, "open failed: stdout={out_open} stderr={err_open}");
-    let session_id = extract_json_str_after(&out_open, "\"sessionId\":")
+    assert_eq!(rc_open, 0);
+    let open = parse_mcp_reply(&out_open)?;
+    let session_id = field(&open, &["sessionId"])?
+        .text()
         .ok_or("missing sessionId in open")?;
-    assert_eq!(
-        extract_tokens_in_section(&out_open, "\"requested\":{"),
-        Some(800),
-        "open .budgets.requested.tokens must be 800: {out_open}"
-    );
-    assert_eq!(
-        extract_tokens_in_section(&out_open, "\"available\":{"),
-        Some(800),
-        "open resourceState.available.tokens must be 800: {out_open}"
-    );
+    verify_grant(&open, "AOP-001", session_id)?;
 
     // 2. session handoff
-    let (rc_handoff, out_handoff, err_handoff) = run_fss(&[
+    let (rc_handoff, out_handoff, _) = run_fss(&[
         "session",
         "handoff",
         "--json",
         "--root",
         root_s,
         "--session",
-        &session_id,
+        session_id,
         "--note",
         "shift handoff",
     ])?;
-    assert_eq!(
-        rc_handoff, 0,
-        "handoff failed: stdout={out_handoff} stderr={err_handoff}"
-    );
-    let handoff_id = extract_json_str_after(&out_handoff, "\"handoffId\":")
-        .or_else(|| extract_json_str_after(&out_handoff, "\"handoffDigest\":"))
+    assert_eq!(rc_handoff, 0);
+    let handoff = parse_mcp_reply(&out_handoff)?;
+    verify_grant(&handoff, "AOP-012", session_id)?;
+    let handoff_id = field(&handoff, &["payload", "handoffId"])?
+        .text()
         .ok_or("missing handoffId")?;
 
     // 3. session resume — MUST NEVER double requested tokens to 1600!
-    let (rc_resume, out_resume, err_resume) = run_fss(&[
+    let (rc_resume, out_resume, _) = run_fss(&[
         "session",
         "resume",
         "--json",
         "--root",
         root_s,
         "--handoff",
-        &handoff_id,
+        handoff_id,
     ])?;
-    assert_eq!(
-        rc_resume, 0,
-        "resume failed: stdout={out_resume} stderr={err_resume}"
-    );
-    assert_eq!(
-        extract_tokens_in_section(&out_resume, "\"requested\":{"),
-        Some(800),
-        "resume MUST NOT double .budgets.requested.tokens to 1600: {out_resume}"
-    );
-    assert_eq!(
-        extract_tokens_in_section(&out_resume, "\"remaining\":{"),
-        Some(800),
-        "resume .budgets.remaining.tokens must be 800: {out_resume}"
-    );
-    assert_eq!(
-        extract_tokens_in_section(&out_resume, "\"available\":{"),
-        Some(800),
-        "resume resourceState.available.tokens must be 800: {out_resume}"
-    );
+    assert_eq!(rc_resume, 0);
+    verify_grant(&parse_mcp_reply(&out_resume)?, "AOP-002", session_id)?;
 
     // 4. session orient on CLI
-    let (rc_orient, out_orient, err_orient) = run_fss(&[
+    let (rc_orient, out_orient, _) = run_fss(&[
         "session",
         "orient",
         "--json",
         "--root",
         root_s,
         "--session",
-        &session_id,
+        session_id,
     ])?;
-    assert_eq!(
-        rc_orient, 0,
-        "orient failed: stdout={out_orient} stderr={err_orient}"
-    );
-    let cli_remaining = extract_tokens_in_section(&out_orient, "\"remaining\":{");
-    let cli_available = extract_tokens_in_section(&out_orient, "\"available\":{");
-    assert_eq!(cli_remaining, Some(800));
-    assert_eq!(cli_available, Some(800));
+    assert_eq!(rc_orient, 0);
+    let cli = parse_mcp_reply(&out_orient)?;
+    verify_grant(&cli, "AOP-003", session_id)?;
 
     // 5. Case 5: Live `fss-mcp` stdio parity on the exact same session & root!
     let mut mcp = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
@@ -244,15 +255,34 @@ fn case_1_and_5_live_cli_and_mcp_800_token_regression_and_parity() -> TestResult
         )?;
     }
     let mcp_out = mcp.wait_with_output()?;
-    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
-    assert!(
-        mcp_stdout.contains(&session_id) && mcp_stdout.contains("800"),
-        "MCP orient must match CLI 800-token balance for {session_id}: {mcp_stdout}"
-    );
-    assert!(
-        !mcp_stdout.contains("1600"),
-        "MCP must NEVER report doubled 1600 grant: {mcp_stdout}"
-    );
+    assert!(mcp_out.status.success());
+    let mcp_page = orient_reply(std::str::from_utf8(&mcp_out.stdout)?)?;
+    verify_grant(&mcp_page, "AOP-003", session_id)?;
+    for path in [&["budgets"][..], &["payload", "resourceState", "available"]] {
+        assert_eq!(field(&cli, path)?, field(&mcp_page, path)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn grant_checks_do_not_search_ids_or_other_balances_for_digits() -> TestResult {
+    let sample = r#"{
+        "sessionId":"session:1600","operationId":"AOP-003","outcome":"ok",
+        "payloadDigest":"sha256:2a988f0b5c09f19c036120c31d8e65ee6e416001a6dd7f2eb92b1181627ea048",
+        "payload":{"sessionId":"session:1600","resourceState":{"available":{"tokens":800}}},
+        "budgets":{"requested":{"tokens":800},"consumed":{"tokens":0},"remaining":{"tokens":800}}
+    }"#;
+    let page = parse_mcp_reply(sample)?;
+    verify_grant(&page, "AOP-003", "session:1600")?;
+    assert!(verify_grant(&page, "AOP-003", "session:800").is_err());
+    for key in ["requested", "available", "remaining"] {
+        let field = format!(r#""{key}":{{"tokens":800}}"#);
+        for bad in ["1600", "799", "null", "\"800\""] {
+            let changed = sample.replace(&field, &field.replace("800", bad));
+            let parsed = parse_mcp_reply(&changed)?;
+            assert!(verify_grant(&parsed, "AOP-003", "session:1600").is_err());
+        }
+    }
     Ok(())
 }
 
@@ -347,7 +377,10 @@ fn case_4_h0_h1_hydration_and_handoff_cold_recovery_and_tamper_refusal() -> Test
     tampered[12] ^= 0xFF;
     let err = EscrowLedgerSnapshot::from_canonical_bytes(&tampered)
         .expect_err("tampered snapshot must fail closed");
-    assert!(err.to_string().contains("ERR-AGENT-SESSION-STORE-INVALID-001"));
+    assert!(
+        err.to_string()
+            .contains("ERR-AGENT-SESSION-STORE-INVALID-001")
+    );
     Ok(())
 }
 
@@ -419,7 +452,7 @@ fn case_7_property_based_1000_trace_conservation_fuzz_and_repro_pack() -> TestRe
                     let _ = ledger.add_grant(amt);
                 }
                 1 => {
-                    if let Ok(res) = ledger.reserve("r", "orient", amt.clone(), now_ns, 1_000) {
+                    if let Ok(res) = ledger.reserve("r", "orient", amt, now_ns, 1_000) {
                         let mut settled = BudgetVector::ZERO;
                         settled.tokens = amt.tokens / 2;
                         settled.bytes = amt.bytes / 2;
@@ -444,7 +477,7 @@ fn case_7_property_based_1000_trace_conservation_fuzz_and_repro_pack() -> TestRe
                     }
                 }
                 5 => {
-                    if let Ok(lid) = ledger.allocate_escrow("reader:x", amt.clone(), now_ns, 400) {
+                    if let Ok(lid) = ledger.allocate_escrow("reader:x", amt, now_ns, 400) {
                         let mut commit = BudgetVector::ZERO;
                         commit.tokens = amt.tokens / 3;
                         let _ = ledger.record_escrow_committed_unacked(lid, commit);

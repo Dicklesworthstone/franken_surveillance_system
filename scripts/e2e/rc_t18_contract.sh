@@ -74,7 +74,7 @@ START_NS="$(python3 -B -c 'import time; print(time.monotonic_ns())')"
 
 set +e
 (
-  cd "${WORK_DIR}"
+  cd "${WORK_DIR}" || exit 1
   cargo test --locked --offline --message-format=json-render-diagnostics -j "${JOBS}" --target-dir "${TARGET_DIR}" \
     -p fss-daemon --test rc_t18_supervisor_observer_routing_contract -- --nocapture
 ) >"${TRANSCRIPT}" 2>&1
@@ -127,9 +127,21 @@ for canary in FORBIDDEN_CANARIES:
 if "test result: ok." not in transcript_text or "test result: FAILED" in transcript_text:
     raise SystemExit("rc_t18_contract: missing passing test result or detected FAILED test")
 
-passed_tests = sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", transcript_text, re.M))
-if passed_tests != 6:
-    raise SystemExit(f"rc_t18_contract: expected 6 passing test functions, saw {passed_tests}")
+required_tests = {
+    "continuity_frame_identity_survives_masking_and_reconnect",
+    "continuity_http_snapshot_then_mode_drift_then_registered_stream",
+    "test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_handles",
+    "test_02_local_only_one_tick_reaches_one_session_and_preserves_base_ingest_and_detector",
+    "test_03_loopback_mjpeg_stream_into_ordinary_daemon_reaches_tls13_receiver_with_source_digest_match",
+    "test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_fences",
+}
+passed = re.findall(r"^test (\w+) \.\.\. ok$", transcript_text, re.M)
+passed_tests = len(passed)
+results = re.findall(r"^test result: .+$", transcript_text, re.M)
+if (sorted(passed) != sorted(required_tests) or len(results) != 1
+        or not results[0].startswith(
+            "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;")):
+    raise SystemExit("rc_t18_contract: missing, filtered or unexpected test")
 
 executables = []
 for line in transcript_text.splitlines():
@@ -145,23 +157,34 @@ if len(executables) != 1:
 with executables[0].open("rb") as test_binary:
     binary_sha256 = hashlib.file_digest(test_binary, "sha256").hexdigest()
 
+def fixture(name):
+    return "sha256:" + hashlib.sha256(f"rc-t18:{name}:v1".encode()).hexdigest()
+
+
+refusals = fixture("refusal-matrix")
+pair_fixture = "sha256:" + hashlib.sha256(b"rc-t18:two-camera-isolation:v4").hexdigest()
+# The three JPEGs are encoded in the test. Pin the ordered fixture separately
+# from the claimed success and the digest of the first received frame.
+stream = "sha256:f07338f1049c21349da02bc4b2285d5a5988df7412ebd43d739923e384337666"
 REQUIRED_CASES = {
-    "refusal_disabled",
-    "refusal_no_grant",
-    "refusal_revoked",
-    "refusal_expired_lease",
-    "refusal_missing_redaction_receipt",
-    "refusal_rotated_epoch",
-    "refusal_held_or_schedule_closed",
-    "refusal_unpriced_or_budget_exhausted",
-    "refusal_slow_consumer",
-    "refusal_cancellation",
-    "local_only_one_tick_and_base_preservation",
-    "loopback_stream_source_digest_match",
-    "two_camera_queue_isolation",
-    "preroll_revocation_sink_fence",
-    "inflight_revocation_sink_fence",
-    "inflight_revocation_cancelled",
+    "refusal_disabled": (1, "disabled", refusals),
+    "refusal_no_grant": (2, "no_grant", refusals),
+    "refusal_revoked": (3, "revoked", refusals),
+    "refusal_expired_lease": (4, "expired_lease", refusals),
+    "refusal_missing_redaction_receipt": (5, "missing_redaction_receipt", refusals),
+    "refusal_rotated_epoch": (6, "stale_mask_epoch", refusals),
+    "refusal_held_or_schedule_closed": (7, "held_or_schedule_closed", refusals),
+    "refusal_unpriced_or_budget_exhausted": (8, "unpriced_or_budget_exhausted", refusals),
+    "refusal_slow_consumer": (9, "dropped_queue_full", refusals),
+    "refusal_cancellation": (10, "disabled", refusals),
+    "local_only_one_tick_and_base_preservation": (11, "admitted_local_session", fixture("local-only-parity")),
+    "loopback_stream_source_digest_match": (12, "admitted_remote_queue", stream),
+    "two_camera_queue_isolation": (13, "admitted_remote_queue", pair_fixture),
+    "two_camera_slow": (13, "dropped_queue_full", pair_fixture),
+    "two_camera_fast": (13, "admitted_remote_queue", pair_fixture),
+    "preroll_revocation_sink_fence": (14, "admitted_remote_queue", fixture("preroll-revocation")),
+    "inflight_revocation_sink_fence": (15, "admitted_remote_queue", fixture("inflight-revocation")),
+    "inflight_revocation_cancelled": (16, "admitted_remote_queue", fixture("inflight-revocation:cancelled")),
 }
 
 REQUIRED_KEYS = {
@@ -200,18 +223,23 @@ for jf in jsonl_files:
         if not line:
             continue
         rec = json.loads(line)
-        missing = sorted(REQUIRED_KEYS - set(rec.keys()))
-        if missing:
-            raise SystemExit(f"rc_t18_contract: {jf.name}:{line_no} missing keys: {missing}")
+        if rec.keys() != REQUIRED_KEYS:
+            raise SystemExit(f"rc_t18_contract: invalid fields at {jf.name}:{line_no}")
         if rec["case"] not in REQUIRED_CASES or rec["case"] in seen_cases:
             raise SystemExit(f"rc_t18_contract: unexpected or duplicate case in {jf.name}:{line_no}")
+        offset, expected, fixture_digest = REQUIRED_CASES[rec["case"]]
+        if (rec["seed"] != 2_026_121_218 + offset or rec["fixture_digest"] != fixture_digest
+                or rec["expected_disposition"] != expected
+                or any(type(rec[k]) is not int or rec[k] <= 0 for k in (
+                    "seed", "stream_generation", "mask_epoch", "memory_epoch"))
+                or any(type(rec[k]) is not int or rec[k] < 0 for k in (
+                    "wall_time_ms", "peak_bytes", "delivery_age_ns", "frames_dropped_queue",
+                    "frames_dropped_stale_mask", "leaked_obligations"))):
+            raise SystemExit(f"rc_t18_contract: unbound or mislabelled case at {jf.name}:{line_no}")
         if rec["exit_identity"] != "EXIT-OK-000" or rec["replay_command"] != os.environ["FSS_RC_T18_REPLAY_CMD"]:
             raise SystemExit(f"rc_t18_contract: invalid replay or exit identity for {rec['case']}")
-        if rec["expected_disposition"] != rec["observed_disposition"]:
-            raise SystemExit(
-                f"rc_t18_contract: case={rec['case']} disposition mismatch: "
-                f"expected={rec['expected_disposition']} observed={rec['observed_disposition']}"
-            )
+        if rec["observed_disposition"] != expected:
+            raise SystemExit(f"rc_t18_contract: disposition mismatch for {rec['case']}")
         if rec["leaked_obligations"] != 0:
             raise SystemExit(
                 f"rc_t18_contract: case={rec['case']} leaked_obligations={rec['leaked_obligations']}"
@@ -227,9 +255,36 @@ for jf in jsonl_files:
         seen_cases.add(rec["case"])
         records.append(rec)
 
-missing_cases = sorted(REQUIRED_CASES - seen_cases)
+missing_cases = sorted(REQUIRED_CASES.keys() - seen_cases)
 if missing_cases:
     raise SystemExit(f"rc_t18_contract: missing required cases: {missing_cases}")
+
+rows = {row["case"]: row for row in records}
+if (rows["loopback_stream_source_digest_match"]["source_digest"]
+        != "sha256:962cc9b28ca326d6478c7b43c34fe12b1028ae6233d2d0861aa64ec2a6c354f6"):
+    raise SystemExit("rc_t18_contract: unexpected first loopback frame")
+pair = rows["two_camera_queue_isolation"]
+slow = rows["two_camera_slow"]
+fast = rows["two_camera_fast"]
+for camera, last_seq, disposition in (
+    (slow, 7, "dropped_queue_full"),
+    (fast, 3, "admitted_remote_queue"),
+):
+    # Both feeds carry generation 1, quiescent 32x32 frames. Check the final
+    # trial for each camera independently of Rust's source digest helper.
+    pixels = b"FSSA" + (1).to_bytes(8, "big") + last_seq.to_bytes(8, "big") + bytes([32]) * 1024
+    if (camera["source_digest"] != "sha256:" + hashlib.sha256(pixels).hexdigest()
+            or camera["observed_disposition"] != disposition
+            or any(camera[k] != pair[k] for k in (
+                "seed", "fixture_digest", "stream_generation", "mask_epoch", "memory_epoch"))
+            or camera["peak_bytes"] <= 0 or camera["delivery_age_ns"] < 0
+            or camera["frames_dropped_stale_mask"] != 0):
+        raise SystemExit(f"rc_t18_contract: invalid camera observation for {camera['case']}")
+if (slow["frames_dropped_queue"] != pair["frames_dropped_queue"]
+        or fast["frames_dropped_queue"] != 0
+        or pair["peak_bytes"] != max(slow["peak_bytes"], fast["peak_bytes"])
+        or pair["delivery_age_ns"] != fast["delivery_age_ns"]):
+    raise SystemExit("rc_t18_contract: per-camera pressure disagrees with the paired observation")
 
 summary = {
     "bead_ids": ["fss-rc-bridge-epic-tzu2o.30", "fss-rc-bridge-epic-tzu2o.31"],
@@ -260,9 +315,10 @@ if receipt_dir is not None:
     receipt_dir.mkdir(parents=True, exist_ok=True)
     jsonl_out = receipt_dir / f"rc_t18_{source_mode}.jsonl"
     summary_out = receipt_dir / f"rc_t18_{source_mode}_summary.json"
-    with jsonl_out.open("w", encoding="utf-8") as f:
+    with jsonl_out.open("x", encoding="utf-8") as f:
         for rec in records:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
         f.write(json.dumps(summary, sort_keys=True) + "\n")
-    summary_out.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with summary_out.open("x", encoding="utf-8") as f:
+        print(json.dumps(summary, indent=2, sort_keys=True), file=f)
 PYEOF

@@ -15,8 +15,10 @@ import sys
 import time
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 from rc_site import (
+    CommissioningRefusal,
     OrientationRefusal,
     check_gap,
     checked,
@@ -379,7 +381,7 @@ def pulse_boundaries(bins, root, state, operation, proof):
                 * (1 if sys.platform == "darwin" else 1024))
 
 
-def run(bins, directory):
+def run(bins, directory, progress):
     os.umask(0o077)
     programs = commissioning_binaries(bins)
     root = directory / "site"
@@ -400,6 +402,7 @@ def run(bins, directory):
         sink.listen(2)
         url = f"rtsp://127.0.0.1:{camera.getsockname()[1]}/live"
         notify = f"https://127.0.0.1:{sink.getsockname()[1]}/check"
+        progress.stage = "commission"
         quick = cli(bins, "quickstart", url, "--site", "site:t32", "--camera-id", sensor,
                     "--dimensions", "360x640", "--root", root, "--model", model, "--notify",
                     notify, "--single-camera-alerts", "--pin-spki", pin,
@@ -407,6 +410,7 @@ def run(bins, directory):
         require(quick["commissioning"]["alert"] == "configured"
                 and quick["detector_model"]["sha256"] == "sha256:" + sha(model.read_bytes()),
                 "missing rule or detector")
+        progress.stage = "disconnected"
         commission_snapshot(bins, root)
         review = commissioning_watch(bins, root)
         negative = disconnected(bins, root, sensor, extra)
@@ -417,6 +421,7 @@ def run(bins, directory):
                 and not (root / "effects/standing_alerts.fssj").exists(),
                 "disconnected source attempted dispatch")
         review = commissioning_watch(bins, root)
+        progress.stage = "receiver"
         camera.listen(1)
         proc = start(bins, root, 110, extra)
         receipt = None
@@ -438,6 +443,7 @@ def run(bins, directory):
                         # A synchronous inference tick may temporarily withhold the status socket.
                         break
                 require(receipt is not None, "missing authenticated notification")
+                progress.stage = "evidence"
                 while proc.poll() is None and time.monotonic() < deadline:
                     live = subprocess.run([bins / "fss", "site", "status", "--root", root, "--json"],
                                           capture_output=True, timeout=10)
@@ -484,10 +490,13 @@ def run(bins, directory):
         require(op["state"] == "adapter_accepted" and standing["unresolved"] == 1
                 and op["operation_digest"] == "sha256:" + sha(payload["operation_id"].encode()),
                 "missing local operation or premature verification")
+        progress.stage = "pricing"
         final["pulse"] = pulse_boundaries(bins, root, final, payload["operation_id"], op["receipt_digest"])
+        progress.stage = "restart"
         restart = disconnected(bins, root, sensor, extra)
         resumed = commission_snapshot(bins, root, restart)
         mcp_gap(bins, root, resumed, obligation)
+        progress.stage = "resumed"
         resumed["pulse"] = pulse_boundaries(bins, root, resumed, payload["operation_id"], op["receipt_digest"])
         require(not select.select([sink], [], [], 0)[0]
                 and cli(bins, "status", "--root", root)["standing_alerts"] == standing,
@@ -508,11 +517,18 @@ def run(bins, directory):
 
 
 if __name__ == "__main__":
+    progress = SimpleNamespace(stage="inputs")
     try:
-        print(json.dumps(run(Path(sys.argv[1]), Path(sys.argv[2])), separators=(",", ":")))
-    except OrientationRefusal as error:
+        print(json.dumps(run(Path(sys.argv[1]), Path(sys.argv[2]), progress), separators=(",", ":")))
+    except (OrientationRefusal, CommissioningRefusal) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1) from None
     except ExecutableDrift:
         print("RC_T22_REFUSED executable_set_changed", file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception as error:
+        # An exception can contain a path, endpoint, command line or receipt.
+        # Only the local step and numeric failure code cross the process boundary.
+        code = error.returncode if isinstance(error, subprocess.CalledProcessError) else 1
+        print(f"RC_T22_REFUSED {progress.stage} {code} UNCLASSIFIED", file=sys.stderr)
         raise SystemExit(1) from None

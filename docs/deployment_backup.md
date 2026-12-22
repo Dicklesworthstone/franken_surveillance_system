@@ -24,6 +24,22 @@ native inventory refused that site with `ERR-BACKUP-PROFILE-001` and
 also after a verified loopback delivery. A healthy `status` alone cannot decide
 recoverability. See [the stopped-site trial](REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run).
 
+A raw directory copy can report a healthy ledger even when the daemon cannot reopen
+either journal. With the daemon stopped, inspect the original site's two histories
+using its actual root and site ID. These example commands acquire exclusive locks.
+They do not replay commands or send notifications.
+
+```sh
+fss-daemon control-history --root /srv/fss/site-a --site-id site:a --json
+fss-daemon notification-outbox --root /srv/fss/site-a --site-id site:a --json
+```
+
+Retain both head sequences and roots with your recovery evidence. If either reader
+reports `ERR-OP-RECONCILIATION-REQUIRED-001`, preserve the original directories,
+lock files and pins for reconciliation. A changed physical namespace prevents a copy
+from silently taking over the original writer's history. Do not start a second daemon
+to try to clear this refusal.
+
 Before depending on this workflow, stop the writers, rerun the plan on the actual
 site and prove an isolated restore. If the inventory refuses an unfamiliar root, keep
 the entire deployment intact. Do not remove, rename or omit the offending directories
@@ -31,6 +47,27 @@ to make a bundle pass. Their records may be needed to establish what was already
 The V2 inventory reports the vault separately. Arrange independent recovery of that
 store. Derived indexes, MVCC state and checkpoints have different recovery rules from
 canonical journals and sealed packs.
+
+### Confirm the destination before launch
+
+First inspect the restored copy offline with `fss doctor --root /srv/fss/site-a-restored --json`
+and `fss status --root /srv/fss/site-a-restored --json`. Compare site lineage,
+sequence, authority root and retained receipts with the reviewed snapshot. Check
+the manifest and service arguments separately. A copied absolute `deployment_root`
+may still name the original site. Older relative roots resolve against the
+daemon's working directory, which may differ from the directory of `site.json`.
+The manifest's location alone cannot establish where the writer will open storage.
+
+For an independently authorized live start, provide both the absolute path to the
+reviewed manifest and an explicit `--root` naming the intended deployment. For
+example, `fss-daemon run --manifest /srv/fss/site-a/site.json --root /srv/fss/site-a`
+starts a writer. Keep historical restores offline. Review service definitions,
+vault locations and possible alert delivery before authorizing a launch.
+
+If a previous run created two sites, stop both writers and retain both directories.
+Compare their histories and any delivery receipts independently. Neither an
+identical site name nor a larger sequence proves continuity. Do not combine
+journals, replay alerts, replace a manifest or force a retry to reconcile them.
 
 ## Reviewing a plan with the unified CLI
 

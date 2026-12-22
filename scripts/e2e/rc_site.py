@@ -4,7 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import plistlib
 import re
+import shlex
+import shutil
 import socket
 import struct
 import subprocess
@@ -41,6 +44,18 @@ class OrientationRefusal(RuntimeError):
         super().__init__(f"RC_T22_REFUSED orient {view} {code} {identity}")
 
 
+class CommissioningRefusal(RuntimeError):
+    """Forward only an expected quickstart identity, never the argument vector or message."""
+
+    def __init__(self, code, page):
+        identity = page.get("error_id") if isinstance(page, dict) else None
+        if identity not in ("ERR-CLI-MALFORMED-VALUE-001", "ERR-QUICKSTART-IO-001",
+                            "ERR-QUICKSTART-MODEL-001", "ERR-QUICKSTART-SECRET-001",
+                            "ERR-QUICKSTART-EXISTS-001"):
+            identity = "UNCLASSIFIED"
+        super().__init__(f"RC_T22_REFUSED commission {code} {identity}")
+
+
 def cli(bins, *args, success=True):
     result = subprocess.run(
         [bins / "fss", *args, "--json"], capture_output=True, timeout=30
@@ -48,6 +63,8 @@ def cli(bins, *args, success=True):
     require(b"FSS_SECRET_CANARY" not in result.stderr, "secret on stderr")
     if success and result.returncode and args[0] == "orient" and "--view" in args and result.stdout:
         raise OrientationRefusal(args[args.index("--view") + 1], result.returncode, checked(result.stdout))
+    if success and result.returncode and args[0] == "quickstart" and result.stdout:
+        raise CommissioningRefusal(result.returncode, checked(result.stdout))
     require(
         (result.returncode == 0) == success,
         f"unexpected {args[0]} exit {result.returncode}",
@@ -580,6 +597,122 @@ def commissioning_watch(bins, site):
         check_gap(resume, state)
         state["handoff_sequence"] = payload["anchor"]["capsuleSequence"]
     return check
+
+
+def check_bootstrap_custody(bins, site, replica, expected):
+    """Read the two physical journals of this stopped, synthetic, no-secret site."""
+    def inspect(root, command):
+        proc = subprocess.run(
+            [bins / "fss-daemon", command, "--root", root, "--site-id", "site:t32", "--json"],
+            capture_output=True, timeout=30,
+        )
+        require(not proc.stderr, "unexpected offline journal diagnostic")
+        return proc.returncode, checked(proc.stdout)
+
+    def source_head(command, automatic):
+        code, doc = inspect(site, command)
+        require(code == 0 and doc["schema"] == f"fss.daemon_{command.replace('-', '_')}.v1"
+                and doc["deployment_id"] == "site:t32" and doc["head_sequence"] == 1
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", doc["head_root"])
+                and doc["total_entries"] == doc["omitted_entries"] == 0
+                and doc["entries"] == [] and doc[automatic] is False,
+                "expected a readable bootstrap journal with no actions")
+        return doc["head_root"]
+
+    commands = {"control-history": "automatic_replay", "notification-outbox": "automatic_dispatch"}
+    heads = {k: source_head(k, field) for k, field in commands.items()}
+    require(len(set(heads.values())) == 2 and fingerprint(site) == expected
+            and not (site / "vault").exists(), "unexpected shared head, source change or vault")
+    # A file copy can reproduce the ledger but cannot inherit a physical writer's pin.
+    # Never launch its manifest. Both inspections explicitly name the copy.
+    shutil.copytree(site, replica, symlinks=True)
+    require(fingerprint(replica) == expected, "copied inventory drift")
+    refusal = "ERR-OP-RECONCILIATION-REQUIRED-001"
+    for command, field in commands.items():
+        code, doc = inspect(replica, command)
+        require(code == 1 and doc["schema"] == "fss.daemon_error.v1"
+                and doc["error_id"] == refusal
+                and "effect journal physical namespace changed" in doc["reason"],
+                "copied journal took over or refused for the wrong reason")
+        require(source_head(command, field) == heads[command], "original journal changed")
+    require(fingerprint(site) == fingerprint(replica) == expected, "inspection changed custody")
+    return dict(source_heads=heads, copied_namespace_refused=list(commands), error_id=refusal)
+
+
+def commissioned_directory(bins, directory):
+    """The daemon must not resolve a commissioned destination against its caller's cwd."""
+    programs = commissioning_binaries(bins)
+    setup = directory / "setup"
+    other = directory / "other"
+    setup.mkdir(parents=True)
+    other.mkdir()
+    # Spaces, quoting and XML escapes must survive both service renderers.
+    site = setup / "O'Reilly & Δ"
+    manifest = site / "site.json"
+    with socket.socket() as peer:
+        # Bound but never listening. No server can answer or consume an alert.
+        peer.bind(("127.0.0.1", 0))
+        url = f"rtsp://127.0.0.1:{peer.getsockname()[1]}/never"
+        setup_command = [
+            bins / "fss", "quickstart", url, "--root", "./" + site.name, "--site", "site:t32",
+            "--camera-id", "sensor:fixed", "--no-model", "--systemd", "--launchd",
+        ]
+        setup_result = subprocess.run(
+            [*setup_command, "--json"],
+            cwd=setup, capture_output=True, check=True, timeout=30,
+        )
+        first = checked(setup_result.stdout)
+        raw = manifest.read_bytes()
+        require(first["commissioning"]["publication"] == "initialized"
+                and Path(first["manifest_path"]) == manifest.resolve()
+                and Path(first["layout_path"]) == site.resolve() / "LAYOUT"
+                and Path(first["systemd_unit"]) == site.resolve() / "fss-daemon.service"
+                and Path(first["launchd_plist"]) == site.resolve() / "com.fss.daemon.plist"
+                and Path(checked(raw)["deployment_root"]) == site.resolve(),
+                "quickstart did not bind its absolute destination")
+        dest, config = str(site.resolve()), str(manifest.resolve())
+        expected = ["/usr/local/bin/fss-daemon", "run", "--manifest", config,
+                    "--root", dest, "--sensor-health", "conservative-v1"]
+        plist = plistlib.loads(Path(first["launchd_plist"]).read_bytes())
+        require(plist["ProgramArguments"] == expected and plist["WorkingDirectory"] == dest,
+                "launchd service targets another site")
+        unit = Path(first["systemd_unit"]).read_text().splitlines()
+        (command,) = [line.removeprefix("ExecStart=") for line in unit if line.startswith("ExecStart=")]
+        # No service installation or evaluation of the rendered commands.
+        require(shlex.split(command) == [s.replace("%", "%%").replace("$", "$$") for s in expected]
+                and "WorkingDirectory=" + dest.replace("%", "%%") in unit,
+                "systemd service targets another site")
+        retry = subprocess.run([*setup_command, "--force"], cwd=setup,
+                               capture_output=True, check=True, timeout=30)
+        hints = retry.stdout.decode().partition("Next steps:")[2].splitlines()
+        require([shlex.split("fss " + s.partition("fss ")[2]) for s in hints if "fss " in s] == [
+            ["fss", "doctor", "--root", dest, "--json"],
+            ["fss", "site", "validate", "--manifest", config, "--json"],
+            ["fss", "site", "run", "--manifest", config, "--root", dest],
+            ["fss", "session", "open", "--root", dest, "--mission", "Monitor site",
+             "--objective", "Inspect status", "--json"],
+        ], "quickstart hint arguments changed")
+        initial = commission_snapshot(bins, site)
+        daemon = subprocess.run(
+            [bins / "fss-daemon", "run", "--manifest", manifest.resolve(), "--once-ticks",
+             "2", "--tick-ms", "20", "--json"],
+            cwd=other, capture_output=True, timeout=45,
+        )
+        require(daemon.returncode == 0 and b"FSS_SECRET_CANARY" not in daemon.stderr,
+                "daemon failed after changing directory")
+        stop = checked(daemon.stdout)
+        require(stop["schema"] == "fss.daemon_shutdown.v1"
+                and stop["active_tasks"] == stop["leaked_obligations"] == 0
+                and stop["coverage_gaps"] > 0 and not any(other.iterdir()),
+                "unexpected second root, missing gap or unclean drain")
+        final = commission_snapshot(bins, site, stop)
+        custody = check_bootstrap_custody(bins, site, directory / "copy", final["children_sha256"])
+        require(final["sequence"] > initial["sequence"] and final["events"] == 0
+                and raw == manifest.read_bytes() and programs == commissioning_binaries(bins),
+                "changed manifest, executables or incorrect history")
+    return dict(binaries=programs, original=initial, launched_elsewhere=final, custody=custody,
+                service_arguments_verified=["launchd", "systemd"], services_started=0,
+                manifest_sha256=hashlib.sha256(raw).hexdigest(), files_in_other_directory=0)
 
 
 def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False, commission=False):

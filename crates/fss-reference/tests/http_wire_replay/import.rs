@@ -73,10 +73,13 @@ impl HttpImportAuthority for Owner {
     }
 }
 struct Fixture {
-    source_dir: Directory,
-    target_dir: Directory,
+    // Drop publishers before their directories. Losing the nested archive
+    // must not release the process-wide slot while its guard still exists.
     source: Option<LocalRootPublisher>,
+    original: Option<Directory>,
+    source_dir: Directory,
     target: ReferenceDeployment,
+    target_dir: Directory,
     cx: ReplayCx,
     request: HttpImportRequest,
 }
@@ -84,7 +87,8 @@ impl Fixture {
     fn new(chunked: bool, close: bool) -> Test<Self> {
         let source_dir = Directory::new()?;
         let target_dir = Directory::new()?;
-        let mut source = source_dir.open()?;
+        let original = Directory(source_dir.0.join("archive"));
+        let mut source = original.open()?;
         let (pin, frames) = acquire(&mut source, response(chunked, close), 257)?;
         assert_eq!(frames.len(), 2);
         let cx = context(&target_dir.0)?;
@@ -100,14 +104,27 @@ impl Fixture {
             max_bytes: 1024 * 1024,
         };
         Ok(Self {
-            source_dir,
-            target_dir,
             source: Some(source),
+            original: Some(original),
+            source_dir,
             target,
+            target_dir,
             cx,
             request,
         })
     }
+
+    fn lose_original(&mut self) -> Test {
+        drop(self.source.take().ok_or("source already closed")?);
+        drop(self.original.take().ok_or("archive already unavailable")?);
+        assert!(!self.source_dir.0.join("archive").try_exists()?);
+        assert!(
+            self.source_dir.0.is_dir(),
+            "source reservation released early"
+        );
+        Ok(())
+    }
+
     fn run(&mut self) -> Test<HttpImportReceipt> {
         Ok(import_http(
             self.source.as_ref().ok_or("source closed")?,
@@ -158,8 +175,11 @@ fn exact_http_import_keeps_duplicate_frames_and_survives_original_archive_remova
         assert!(reused.reused);
         assert_eq!(reused.import_root, imported.import_root);
         assert_eq!(f.target.ledger().batches().len(), batches);
-        f.source.take();
-        std::fs::remove_dir_all(&f.source_dir.0)?;
+        f.lose_original()?;
+        // Another test may reserve a deployment before this fixture drops.
+        let mut next = Fixture::new(false, false)?;
+        assert_ne!(next.source_dir.0, f.source_dir.0);
+        assert_ne!(next.target_dir.0, f.source_dir.0);
         let retained = f.retained(&imported)?;
         assert_eq!(
             retained.verify_source(&f.target, RetainedReadLimits::default(), &f.cx)?,
@@ -171,6 +191,8 @@ fn exact_http_import_keeps_duplicate_frames_and_survives_original_archive_remova
                 JPEG
             );
         }
+        drop(f);
+        assert_eq!(next.run()?.frames, 2);
     }
     Ok(())
 }
@@ -616,8 +638,7 @@ fn canonical_footage_discovers_http_metadata_without_original_or_origin_proof_re
     let receipt = f.run()?;
     let retained = f.retained(&receipt)?;
     let baseline = assert_metadata(&f.target_dir.0, &retained, receipt.proof)?;
-    drop(f.source.take());
-    std::fs::remove_dir_all(&f.source_dir.0)?;
+    f.lose_original()?;
     for digest in retained
         .manifest()
         .ordered_chunks

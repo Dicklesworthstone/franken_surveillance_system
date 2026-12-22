@@ -161,7 +161,7 @@ pub const fn quickstart_help_text() -> &'static str {
 USAGE:\n  \
   fss quickstart <rtsp://host[:port]/path> [OPTIONS]\n\n\
 OPTIONS:\n  \
-  --root <dir>                    Deployment root directory (default: ./fss-home)\n  \
+  --root <dir>                    Site directory (default: ./fss-home). Stored as an absolute path.\n  \
   --site <id>                     Site identifier (default: site:home)\n  \
   --camera-id <id>                Camera/source identifier (default: source:front-door)\n  \
   --zone <id>                     Primary zone identifier (default: zone:entry)\n  \
@@ -1276,6 +1276,45 @@ fn setup_error(json: bool, message: &str) -> (String, ExitIdentity) {
     )
 }
 
+// A later daemon may be launched from a different working directory. Resolve
+// the existing prefix now, before a fresh root or its missing parents exist.
+// Check the result again after creation and before the first setup artifact.
+fn planned_root(request: &Path, json: bool) -> SetupResult<PathBuf> {
+    let unresolved = || setup_error(json, "cannot resolve the commissioning directory");
+    let absolute = std::path::absolute(request).map_err(|_| unresolved())?;
+    for ancestor in absolute.ancestors() {
+        let mut root = match fs::canonicalize(ancestor) {
+            Ok(path) => path,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(unresolved()),
+        };
+        let rest = absolute.strip_prefix(ancestor).map_err(|_| unresolved())?;
+        for part in rest.components() {
+            match part {
+                std::path::Component::Normal(name) => root.push(name),
+                std::path::Component::ParentDir => {
+                    root.pop();
+                }
+                std::path::Component::CurDir => {}
+                _ => return Err(unresolved()),
+            }
+        }
+        #[cfg(unix)]
+        if std::os::unix::net::SocketAddr::from_pathname(fss_ipc::default_socket_path(&root))
+            .is_err()
+        {
+            return Err(err_out(
+                json,
+                "ERR-CLI-MALFORMED-VALUE-001",
+                "choose a shorter --root so the full run/daemon.sock path fits a local socket",
+                ExitIdentity::MALFORMED_VALUE,
+            ));
+        }
+        return Ok(root);
+    }
+    Err(unresolved())
+}
+
 fn artifact_exists(path: &Path, json: bool) -> SetupResult<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -1586,6 +1625,32 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         }
     }
 
+    let manifest_root = planned_root(&args.root, args.json)?;
+    let root_display = manifest_root.to_str().ok_or_else(|| {
+        err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path must be valid UTF-8",
+            ExitIdentity::MALFORMED_VALUE,
+        )
+    })?;
+    if contains_control_char(root_display) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path contains forbidden control characters",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+    if args.render_systemd && has_unsafe_systemd_path_tail(root_display) {
+        return Err(err_out(
+            args.json,
+            "ERR-CLI-MALFORMED-VALUE-001",
+            "canonical --root path must not end with `\\` or ASCII whitespace when rendering a systemd unit",
+            ExitIdentity::MALFORMED_VALUE,
+        ));
+    }
+
     let sensor_id = if args.camera_id.starts_with("sensor:") {
         args.camera_id.clone()
     } else {
@@ -1807,13 +1872,12 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         && parsed.scheme == "rtsp"
         && cam_secret.is_none()
         && args.dimensions.is_none();
-    let root_display = args.root.to_string_lossy();
     let mut fields: Vec<String> = vec![
         format!("  \"schema\": \"{}\"", SITE_MANIFEST_V2_SCHEMA),
         format!("  \"site_id\": \"{}\"", escape_json(&args.site_id)),
         "  \"generation\": 1".to_owned(),
         "  \"network_route\": \"lan\"".to_owned(),
-        format!("  \"deployment_root\": \"{}\"", escape_json(&root_display)),
+        format!("  \"deployment_root\": \"{}\"", escape_json(root_display)),
     ];
     if let Some((ref mpath, mdigest, _)) = pinned_model {
         fields.push(format!(
@@ -2036,35 +2100,16 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ExitIdentity::RUNTIME_FAILURE,
         )
     })?;
-    let abs_root_str = abs_root.to_str().ok_or_else(|| {
-        err_out(
+    if abs_root != manifest_root {
+        return Err(setup_error(
             args.json,
-            "ERR-CLI-MALFORMED-VALUE-001",
-            "canonical --root path must be valid UTF-8",
-            ExitIdentity::MALFORMED_VALUE,
-        )
-    })?;
-    if contains_control_char(abs_root_str) {
-        return Err(err_out(
-            args.json,
-            "ERR-CLI-MALFORMED-VALUE-001",
-            "canonical --root path contains forbidden control characters",
-            ExitIdentity::MALFORMED_VALUE,
-        ));
-    }
-    if args.render_systemd && has_unsafe_systemd_path_tail(abs_root_str) {
-        return Err(err_out(
-            args.json,
-            "ERR-CLI-MALFORMED-VALUE-001",
-            "canonical --root path must not end with `\\` or ASCII whitespace when rendering a systemd unit",
-            ExitIdentity::MALFORMED_VALUE,
+            "the commissioning directory changed before publication",
         ));
     }
 
     let _setup_lock = lock_setup(&abs_root, args.json)?;
-    let abs_manifest_path = abs_root.join("site.json");
-    let manifest_path = args.root.join("site.json");
-    let layout_path = args.root.join("LAYOUT");
+    let manifest_path = abs_root.join("site.json");
+    let layout_path = abs_root.join("LAYOUT");
     let pending_path = abs_root.join(PENDING);
     let roles = [
         args.render_systemd,
@@ -2100,25 +2145,25 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
         .is_some_and(|[w, h]| w >= MIN_OPTICAL_HEALTH_DIM && h >= MIN_OPTICAL_HEALTH_DIM);
     let systemd_path = args
         .render_systemd
-        .then(|| args.root.join("fss-daemon.service"));
+        .then(|| abs_root.join("fss-daemon.service"));
     let launchd_path = args
         .render_launchd
-        .then(|| args.root.join("com.fss.daemon.plist"));
+        .then(|| abs_root.join("com.fss.daemon.plist"));
     let outputs = [
         systemd_path.as_ref().map(|p| {
             (
                 p,
-                render_systemd_unit(&abs_root, &abs_manifest_path, use_optical_health),
+                render_systemd_unit(&abs_root, &manifest_path, use_optical_health),
             )
         }),
         launchd_path.as_ref().map(|p| {
             (
                 p,
-                render_launchd_plist(&abs_root, &abs_manifest_path, use_optical_health),
+                render_launchd_plist(&abs_root, &manifest_path, use_optical_health),
             )
         }),
     ];
-    check_output_path_writable(&abs_manifest_path, args.force, args.json)?;
+    check_output_path_writable(&manifest_path, args.force, args.json)?;
     for (path, text) in outputs.iter().flatten() {
         check_output_path_writable(path, args.force, args.json)?;
         if publication.initializing()
@@ -2293,11 +2338,10 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             "launchd"
         });
     }
-    if publication != Publication::Existing
-        && !same_file(&abs_manifest_path, manifest_json.as_bytes())
+    if publication != Publication::Existing && !same_file(&manifest_path, manifest_json.as_bytes())
     {
         write_file_atomic_nofollow(
-            &abs_manifest_path,
+            &manifest_path,
             manifest_json.as_bytes(),
             publication == Publication::Replace,
         )
@@ -2512,36 +2556,31 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
     }
     lines.push(String::new());
     lines.push("Next steps:".to_owned());
+    let root_arg = crate::unified::normalize::quote_cli_arg(root_display);
+    let manifest_arg = crate::unified::normalize::quote_cli_arg(&manifest_path.to_string_lossy());
     lines.push(format!(
-        "  1. Doctor:   fss doctor --root {} --json",
-        args.root.display()
+        "  1. Doctor:   fss doctor --root {root_arg} --json"
     ));
     lines.push(format!(
-        "  2. Validate: fss site validate --manifest {} --json",
-        manifest_path.display()
+        "  2. Validate: fss site validate --manifest {manifest_arg} --json"
     ));
     lines.push(format!(
-        "  3. Run:      fss site run --manifest {} --root {}",
-        manifest_path.display(),
-        args.root.display()
+        "  3. Run:      fss site run --manifest {manifest_arg} --root {root_arg}"
     ));
     lines.push(format!(
-        "  4. Session:  fss session open --root {} --mission \"Monitor site\" --objective \"Inspect status\" --json",
-        args.root.display()
+        "  4. Session:  fss session open --root {root_arg} --mission \"Monitor site\" --objective \"Inspect status\" --json"
     ));
     if let Some(ref scope_endpoint) = canonical_webhook_scope
         && args.notify_secret_file.is_none()
     {
         lines.push(format!(
-            "  3. Vault:    fss vault init --vault-dir {}/vault --passphrase-file <0600-file> --json",
-            args.root.display()
+            "  5. Vault:    fss vault init --vault-dir {root_arg}/vault --passphrase-file <0600-file> --json"
         ));
         lines.push(format!(
-            "               fss vault set --vault-dir {}/vault --passphrase-file <0600-file> --secret-file <0600-hmac> --secret-id {} --family alert_webhook --target {} --endpoint {} --json",
-            args.root.display(),
-            args.secret_id,
-            args.target_id,
-            scope_endpoint
+            "               fss vault set --vault-dir {root_arg}/vault --passphrase-file <0600-file> --secret-file <0600-hmac> --secret-id {} --family alert_webhook --target {} --endpoint {} --json",
+            crate::unified::normalize::quote_cli_arg(&args.secret_id),
+            crate::unified::normalize::quote_cli_arg(&args.target_id),
+            crate::unified::normalize::quote_cli_arg(scope_endpoint)
         ));
     }
     Ok(lines.join("\n"))
@@ -2619,7 +2658,7 @@ fn render_systemd_unit(abs_root: &Path, abs_manifest: &Path, use_optical_health:
         ("", "conservative-optical-v1")
     } else {
         (
-            "# Using conservative-v1 because camera dimensions defaulted to 32x32 (pass --dimensions WxH >=64x64 for conservative-optical-v1).\n",
+            "# Optical health requires declared dimensions of at least 64x64 pixels.\n",
             "conservative-v1",
         )
     };
@@ -2655,7 +2694,7 @@ fn render_launchd_plist(abs_root: &Path, abs_manifest: &Path, use_optical_health
         ("", "conservative-optical-v1")
     } else {
         (
-            "  <!-- Using conservative-v1 for default 32x32 dimensions; pass --dimensions WxH >=64x64 for conservative-optical-v1. -->\n",
+            "  <!-- Optical health requires declared dimensions of at least 64x64 pixels. -->\n",
             "conservative-v1",
         )
     };
@@ -2868,9 +2907,12 @@ mod tests {
                 };
                 writeln!(f, "FSS_SECRET_CANARY_{name}_only_for_local_test")?;
             }
+            // A warm T22 run can use a binary built in an earlier, expired
+            // export. Cargo supplies the currently selected crate at runtime.
+            let package = std::env::var_os("CARGO_MANIFEST_DIR")
+                .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
             fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../models/yolox-nano/yolox_nano.fmpk"),
+                package.join("../../models/yolox-nano/yolox_nano.fmpk"),
                 dir.join("pin.fmpk"),
             )?;
             let mut args = inputs(&dir)?;
@@ -2891,7 +2933,7 @@ mod tests {
             assert_eq!(root.join("LAYOUT").exists(), stage == "layout");
             let doctor = fss_reference::doctor::inspect_deployment(root);
             if stage == "manifest" {
-                let staged = SiteManifest::from_file(&root.join("site.json"))?;
+                let staged = SiteManifest::from_file(root.join("site.json"))?;
                 assert!(StorageEngine::open(&staged, Some(root)).is_err());
                 assert!(!root.join("LOCK").exists());
             }
@@ -2964,7 +3006,7 @@ mod tests {
             assert!(duplicate.contains("\"vault_secrets_stored\":[]"));
             assert!(duplicate.contains("\"vault_secrets_verified\":[\""));
             assert!(fs::read(&vault)? == sealed);
-            assert_eq!(fs::read(&root.join("site.json"))?, saved.as_bytes());
+            assert_eq!(fs::read(root.join("site.json"))?, saved.as_bytes());
             assert_eq!(fs::metadata(&vault)?.permissions().mode() & 0o777, 0o600);
             fs::remove_dir_all(&dir)?;
         }

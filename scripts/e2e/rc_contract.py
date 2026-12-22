@@ -40,6 +40,15 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
+T22_REFUSAL = re.compile(
+    r"RC_T22_REFUSED (?:executable_set_changed|"
+    r"orient (?:pulse|brief) -?[1-9][0-9]{0,9} (?:ERR-AGENT-CONTEXT-INCOMPLETE-001|UNCLASSIFIED)|"
+    r"commission -?[1-9][0-9]{0,9} (?:ERR-CLI-MALFORMED-VALUE-001|"
+    r"ERR-QUICKSTART-(?:IO|MODEL|SECRET|EXISTS)-001|UNCLASSIFIED)|"
+    r"(?:inputs|disconnected|receiver|evidence|pricing|restart|resumed) -?[1-9][0-9]{0,9} UNCLASSIFIED)"
+)
+
+
 def stage(name, run):
     started = time.monotonic_ns()
     record = dict(
@@ -75,6 +84,11 @@ def stage(name, run):
             if b"no matching package named" in log or b"failed to download" in log
             else "command_failed"
         )
+        if suite == "t22":
+            reasons = [line for line in log.decode(errors="replace").splitlines()
+                       if T22_REFUSAL.fullmatch(line)]
+            if len(reasons) == 1:
+                record["receiver_refusal"] = reasons[0]
         raise
     finally:
         record["elapsed_ms"] = (time.monotonic_ns() - started) // 1000000
@@ -109,10 +123,7 @@ def cargo(action, *args, required=(), child_umask=-1):
         for line in transcript.splitlines():
             if re.match(
                 r"^(error\[E\d+\]| +--> crates/|test [\w:]+ \.\.\. FAILED)", line
-            ) or (suite == "t22" and re.fullmatch(
-                r"RC_T22_REFUSED (?:executable_set_changed|orient (pulse|brief) -?\d{1,10} "
-                r"(ERR-AGENT-CONTEXT-INCOMPLETE-001|UNCLASSIFIED))", line
-            )):
+            ) or (suite == "t22" and T22_REFUSAL.fullmatch(line)):
                 print(line[:200], file=sys.stderr)
         proc.check_returncode()
     if action == "test" and "--no-run" not in args:
@@ -490,6 +501,13 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         )
         names = ["fss", "fss-daemon", "fss-mcp"]
         stage("build", build)
+        stage("relative-commissioning-root", lambda: rc_site.commissioned_directory(
+            bins, root / "cwd",
+        ))
+        retained_contract("socket-boundary", "fss-cli", "quickstart_layout_tests", [
+            "quickstart_keeps_one_absolute_destination_across_working_directories",
+            "quickstart_admits_the_last_local_socket_byte_and_refuses_overflow_before_writes",
+        ])
         stage("disconnected-then-streaming", lambda: rc_site.geometry(
             bins, root / "commission", "160x128", True, commission=True,
         ))
@@ -533,6 +551,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             "test", "-p", "fss-cli", "--test", "commissioning_alert_contract", "--",
             "--include-ignored", "--test-threads=1", "--show-output",
             required=[
+                "receiver_refuses_missing_and_changed_inputs_and_only_reports_bounded_stages",
                 "authenticated_one_camera_receipt_survives_restart_and_reconciles",
                 "status_never_certifies_a_torn_or_replaced_standing_journal",
             ],

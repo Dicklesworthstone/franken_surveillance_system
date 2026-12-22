@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { pathToFileURL } from "node:url";
+import { observeEvidenceStills } from "./check-evidence-read-browser.mjs";
 
 export async function checkNightDigest(browser, url) {
   const page = await browser.newPage({ baseURL: url });
+  const checkEvidenceStill = observeEvidenceStills(page);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -24,10 +26,7 @@ export async function checkNightDigest(browser, url) {
     "delivery-dropout",
   );
   await section.locator('[data-gap-visual="delivery-dropout"]').waitFor();
-  const gapImg = section.locator('img[src="/watch/night-digest/delivery-before-gap.jpg"]');
-  await gapImg.waitFor();
-  const gapDims = await gapImg.evaluate((el) => ({ complete: el.complete, w: el.naturalWidth, h: el.naturalHeight }));
-  assert.ok(gapDims.complete && gapDims.w === 640 && gapDims.h === 360, `gap still dims: ${JSON.stringify(gapDims)}`);
+  await checkEvidenceStill(section, "/watch/night-digest/delivery-before-gap.jpg");
 
   // Open after-hours at source time +7.000 s and load the video on demand.
   await section.locator('[data-moment-card="after-hours"] button').click();
@@ -49,10 +48,7 @@ export async function checkNightDigest(browser, url) {
     await section.locator("[data-inspector-moment]").getAttribute("data-inspector-moment"),
     "wildlife",
   );
-  const wlImg = section.locator('img[src="/watch/night-digest/wildlife-still.jpg"]');
-  await wlImg.waitFor();
-  const wlDims = await wlImg.evaluate((el) => ({ complete: el.complete, w: el.naturalWidth, h: el.naturalHeight }));
-  assert.ok(wlDims.complete && wlDims.w === 640 && wlDims.h === 360, `wildlife still dims: ${JSON.stringify(wlDims)}`);
+  await checkEvidenceStill(section, "/watch/night-digest/wildlife-still.jpg");
 
   // Verify every linked recording & native receipt returns HTTP 200.
   await section.locator("details summary").click();

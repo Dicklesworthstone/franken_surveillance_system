@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { pathToFileURL } from "node:url";
+import { observeEvidenceStills } from "./check-evidence-read-browser.mjs";
 
 export async function checkPrivateExport(browser, url) {
   const page = await browser.newPage({ baseURL: url });
+  const checkEvidenceStill = observeEvidenceStills(page);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -15,10 +17,7 @@ export async function checkPrivateExport(browser, url) {
 
   // Verify both original and masked images load with exact 640x360 dimensions.
   for (const src of ["/watch/private-export/original-20.jpg", "/watch/private-export/masked-20.jpg"]) {
-    const img = section.locator(`img[src="${src}"]`);
-    await img.waitFor();
-    const dims = await img.evaluate((el) => ({ complete: el.complete, w: el.naturalWidth, h: el.naturalHeight }));
-    assert.ok(dims.complete && dims.w === 640 && dims.h === 360, `unexpected dims for ${src}: ${JSON.stringify(dims)}`);
+    await checkEvidenceStill(section, src);
   }
 
   // Test interactive comparison presets and range slider.

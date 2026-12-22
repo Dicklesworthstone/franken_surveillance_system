@@ -426,22 +426,11 @@ fn fss_217_shared_gap_preserves_each_unobservable_domain() -> Result<(), Box<dyn
     Ok(())
 }
 
-#[test]
-fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn Error>> {
-    let mut reference = situation(false)?;
-    let claim = "claim:presence";
-    let digest = ContentDigest::sha256(claim.as_bytes());
-    let frame = &mut reference.capsule.frame;
-    frame.knowledge_cells[1] = cell(claim, "Camera offline.", KnowledgeState::NotObservable)?;
-    frame.world_envelope.alternatives[0].evidence = vec![digest];
-    frame.changed.clear();
-    frame.unknown.clear();
-    reference.proof_roots.insert(digest);
-
+fn pad_pulse(reference: &mut ReferenceSituation) -> Result<(), Box<dyn Error>> {
     // Set the unshared floor just above the registered maximum. The larger
     // projection is an estimator control, never an admitted orient request.
     let raw = project_reference_situation(reference.clone(), &spec(10_000))?;
-    let ids = ReferenceSituationPublication::required_context_item_ids(&reference)?;
+    let ids = ReferenceSituationPublication::required_context_item_ids(reference)?;
     let raw_bytes: u64 = raw
         .context_pack
         .items
@@ -453,6 +442,22 @@ fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn
         .checked_sub(raw_bytes)
         .ok_or("fixture floor grew")?;
     reference.capsule.frame.now[0].push_str(&"x".repeat(usize::try_from(padding)?));
+    Ok(())
+}
+
+#[test]
+fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn Error>> {
+    let mut reference = situation(false)?;
+    let claim = "claim:presence";
+    let digest = ContentDigest::sha256(claim.as_bytes());
+    let frame = &mut reference.capsule.frame;
+    frame.knowledge_cells[1] = cell(claim, "Camera offline.", KnowledgeState::NotObservable)?;
+    frame.world_envelope.alternatives[0].evidence = vec![digest];
+    frame.changed.clear();
+    frame.unknown.clear();
+    reference.proof_roots.insert(digest);
+    pad_pulse(&mut reference)?;
+    let ids = ReferenceSituationPublication::required_context_item_ids(&reference)?;
 
     let full = project_reference_situation(reference.clone(), &spec(10_000))?;
     assert_eq!(full.required_context_tokens()?, 301);
@@ -493,8 +498,8 @@ fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn
         Err(ReferenceError::Contract(ContractError::BudgetExhausted))
     ));
 
-    // Knowing the original digest would make this look unique, but that is
-    // exactly the information the reader has to recover from the witness.
+    // The first claim is optional. Searching for a different matching cell
+    // would require the very digest the reader needs to recover.
     let mut multiple = reference.clone();
     multiple.capsule.frame.world_envelope.alternatives[0]
         .claim_ids
@@ -530,6 +535,67 @@ fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn
         project_reference_situation(reference, &spec(required)),
         Err(ReferenceError::Contract(ContractError::BudgetExhausted))
     ));
+    Ok(())
+}
+
+#[test]
+fn folded_world_shares_only_the_first_claims_visible_root() -> Result<(), Box<dyn Error>> {
+    let claim = "claim:coverage";
+    let digest = ContentDigest::sha256(claim.as_bytes());
+    let mut source = situation(false)?;
+    let frame = &mut source.capsule.frame;
+    frame.changed.clear();
+    frame.unknown.clear();
+    frame.at_risk.clear();
+    // The event and the coverage boundary can refer to different commits.
+    frame.knowledge_cells[0] = cell(claim, "Camera offline.", KnowledgeState::NotObservable)?;
+    frame.knowledge_cells[1] = cell("claim:presence", "One event.", KnowledgeState::Known)?;
+    let older = ContentDigest::sha256(b"claim:presence");
+    let world = &mut frame.world_envelope.alternatives[0];
+    world.claim_ids.insert(claim.to_owned());
+    world.evidence = vec![digest];
+    let claims = world.claim_ids.clone();
+    source.proof_roots.extend([digest, older]);
+
+    let mut matching = source.clone();
+    pad_pulse(&mut matching)?;
+    let bounded = project_reference_situation(matching.clone(), &spec(300))?;
+    let floor = bounded.required_context_tokens()?;
+    let tight = project_reference_situation(matching.clone(), &spec(floor))?;
+    tight.verify()?;
+    assert_eq!(tight.situation.capsule, matching.capsule);
+    assert_eq!(tight.context_pack.token_count, floor);
+    let items = &tight.context_pack.items;
+    assert!(
+        items.iter().any(|item| {
+            item.item_id == "context:world:world:protected" && item.basis == claims
+        })
+    );
+    assert!(items.iter().any(|item| {
+        item.item_id == "context:epistemic:claim:coverage"
+            && item.basis == BTreeSet::from([digest.to_text()])
+    }));
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.item_id == "context:knowledge:claim:presence")
+    );
+    assert!(matches!(
+        project_reference_situation(matching, &spec(floor - 1)),
+        Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+    ));
+
+    // The evidence bytes still match, but the cell cannot be a carrier.
+    for state in [KnowledgeState::Redacted, KnowledgeState::Conflicted] {
+        let mut blocked = source.clone();
+        blocked.capsule.frame.knowledge_cells[0] = cell(claim, "Withheld.", state)?;
+        pad_pulse(&mut blocked)?;
+        let published = project_reference_situation(blocked, &spec(300))?;
+        published.verify()?;
+        assert!(published.context_pack.items.iter().any(|item| {
+            item.kind == "protected_world" && item.basis.contains(&digest.to_text())
+        }));
+    }
     Ok(())
 }
 

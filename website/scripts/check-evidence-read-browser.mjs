@@ -1,9 +1,43 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { pathToFileURL } from "node:url";
 
+// Subscribe before navigation. A second GET could return the correct JPEG
+// even though the first response showed the operator a different image.
+export function observeEvidenceStills(page) {
+  const images = [];
+  page.on("response", (response) => {
+    if (response.request().resourceType() === "image") images.push(response);
+  });
+  return async function checkEvidenceStill(section, src) {
+    // The reserved layout is visible before a lazy image has loaded.
+    const image = section.locator(`img[src="${src}"]`);
+    await image.waitFor();
+    await image.scrollIntoViewIfNeeded();
+    const handle = await image.elementHandle();
+    await page.waitForFunction((el) => el.complete, handle, { timeout: 15_000 });
+    const dimensions = await handle.evaluate(async (el) => {
+      await el.decode();
+      return { url: el.currentSrc, width: el.naturalWidth, height: el.naturalHeight, attached: el.isConnected };
+    });
+    const url = new URL(src, page.url()).href;
+    assert.deepEqual(dimensions, { url, width: 640, height: 360, attached: true });
+
+    const served = images.filter((response) => response.url() === url);
+    assert.ok(served.length, `no browser image response for ${src}`);
+    const expected = await readFile(new URL(`../public${src}`, import.meta.url));
+    for (const response of served) {
+      assert.equal(response.status(), 200, src);
+      assert.match(response.headers()["content-type"] ?? "", /^image\/jpeg(?:;|$)/i, src);
+      assert.ok((await response.body()).equals(expected), `served still differs from ${src}`);
+    }
+  };
+}
+
 export async function checkEvidenceRead(browser, url) {
   const page = await browser.newPage({ baseURL: url });
+  const checkEvidenceStill = observeEvidenceStills(page);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -53,10 +87,7 @@ export async function checkEvidenceRead(browser, url) {
     );
   }
   await section.locator('[data-read-card="frame"]').click();
-  const img = section.locator('img[src="/watch/evidence-read/frame-20.jpg"]');
-  await img.waitFor();
-  const dims = await img.evaluate((el) => ({ complete: el.complete, w: el.naturalWidth, h: el.naturalHeight }));
-  assert.ok(dims.complete && dims.w === 640 && dims.h === 360, `unexpected frame dims: ${JSON.stringify(dims)}`);
+  await checkEvidenceStill(section, "/watch/evidence-read/frame-20.jpg");
 
   // Inspect H1 full synopsis under sufficient budget.
   await section.locator('[data-read-card="receipt"]').click();

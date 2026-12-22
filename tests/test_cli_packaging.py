@@ -16,7 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from agent_hydration_profile_checker import basis_fixture  # noqa: E402
-from package_cli import companion_names, fingerprint, install  # noqa: E402
+from package_cli import (  # noqa: E402
+    build_environment, check_reader_provenance, companion_names, fingerprint, install, parse_args,
+)
 from verify_agent_reply import Catalog, Reader, Rejected, strict_json  # noqa: E402
 
 SUFFIX = ".exe" if os.name == "nt" else ""
@@ -83,6 +85,54 @@ class CliPackaging(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             install(self.dest, [], map(json.dumps, [mcp, main, FINISHED]), readers=True)
         self.assertEqual({p.name for p in self.dest.iterdir()}, {"fss" + SUFFIX, "fss-mcp" + SUFFIX})
+
+    def test_reader_command_preserves_the_test_separator_and_child_options(self):
+        child = ["cargo", "test", "--test", "reader", "--", "--nocapture", "case one"]
+        options = ["--build", "debug", "--readers", str(self.dest), "--alias", "fss-file"]
+        args = parse_args([*options, "--reader-command", *child])
+        self.assertEqual(args.dest, self.dest)
+        self.assertEqual(args.alias, ["fss-file"])
+        self.assertEqual(args.reader_command, child)
+        self.assertEqual(parse_args(options).reader_command, [])
+        with contextlib.redirect_stderr(io.StringIO()):
+            for invalid in ([*options, "--reader-command"], [str(self.dest), "--reader-command", *child]):
+                with self.assertRaises(SystemExit):
+                    parse_args(invalid)
+
+    def test_reader_environment_cannot_inherit_git_fields_in_an_archive(self):
+        report = dict(source_kind="archive_snapshot", clean_tree=True,
+                      manifest_root_sha256="sha256:" + "4" * 64)
+        stale = {"FSS_BUILD_GIT_COMMIT": "a" * 40, "FSS_BUILD_GIT_TREE": "b" * 40,
+                 "FSS_BUILD_SOURCE_MODE": "git_checkout", "FSS_BUILD_ADMISSION_DIGEST": "old",
+                 "CARGO_NET_OFFLINE": "true"}
+        actual = build_environment(report, stale)
+        self.assertNotIn("FSS_BUILD_GIT_COMMIT", actual)
+        self.assertNotIn("FSS_BUILD_GIT_TREE", actual)
+        self.assertEqual(actual["FSS_BUILD_SOURCE_MODE"], "archive_snapshot")
+        self.assertEqual(actual["CARGO_NET_OFFLINE"], "true")
+        self.assertNotEqual(actual["FSS_BUILD_ADMISSION_DIGEST"], "old")
+        self.assertEqual(stale["FSS_BUILD_ADMISSION_DIGEST"], "old")
+
+    def test_reader_identity_must_agree_with_the_source_and_each_other(self):
+        report = dict(source_kind="git_checkout", clean_tree=False, git_commit_sha="4" * 40,
+                      git_tree_sha256="5" * 40, manifest_root_sha256="sha256:" + "6" * 64)
+        admission = build_environment(report, {})["FSS_BUILD_ADMISSION_DIGEST"]
+        reader = dict(schema="fss.build_provenance.v1", source_mode="git_checkout",
+                      clean_tree=False, git_commit_sha=report["git_commit_sha"],
+                      git_tree_sha256=report["git_tree_sha256"],
+                      manifest_root_sha256=report["manifest_root_sha256"],
+                      binding_status="dirty_diagnostic_only", admission_receipt_sha256=admission)
+        check_reader_provenance(report, reader, reader)
+        for key in reader:
+            changed = {**reader, key: "foreign"}
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "PROVENANCE"):
+                check_reader_provenance(report, reader, changed)
+        for changed in (dict(reader, admission_receipt_sha256="sha256:" + "1" * 64),
+                        dict(reader, git_tree_sha256="7" * 40), dict(reader, clean_tree=0),
+                        dict(reader, clean_tree=True), dict(reader, manifest_root_sha256=None),
+                        dict(reader, binding_status="clean_git"), None, {}):
+            with self.assertRaisesRegex(ValueError, "PROVENANCE"):
+                check_reader_provenance(report, changed, changed)
 
     def test_refuse_unknown_or_duplicate_alias(self):
         for args in (["../escape"], ["fss-mcp"], ["fss-file"] * 2):

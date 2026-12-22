@@ -209,9 +209,20 @@ Quickstart publishes `LAYOUT` after the requested vault entries, service files,
 configuration from streaming, decode, retention, observation and verification.
 Those five stages remain unknown at setup. An optional TCP probe cannot prove them.
 
+Keep the absolute `manifest_path` returned by quickstart. New manifests record
+the resolved deployment directory, so a daemon launched elsewhere opens the
+same site. On Unix the entire path through `run/daemon.sock` must fit the host
+socket limit. If setup requests a shorter root, choose a short private directory
+before importing credentials. Path length is measured in bytes.
+
+For an older manifest with a relative `deployment_root`, or a restored copy, use
+[the root check](docs/deployment_backup.md#confirm-the-destination-before-launch).
+Two successful status reads can describe different histories.
+
 After an interrupted setup, preserve the root and run `fss doctor`. If it reports
-pending commissioning, repeat the original command with the same inputs and
-`--force`. The retry checks existing vault entries without rotating them. A
+pending commissioning, repeat the original command from the same directory
+with the original build, the same inputs and `--force`. A changed manifest or
+intent can invalidate a retry. The retry checks existing vault entries without rotating them. A
 different manifest on a complete site is an explicit replacement, so check the
 camera identity before using `--force`. Stop the writer before replacing it.
 If layout, custody or manifest lineage is incomplete, keep the original journals.

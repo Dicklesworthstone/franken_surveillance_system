@@ -153,17 +153,75 @@ def install(dest, aliases, lines, *, readers=False, verify_tree=None):
         stage.rename(dest)
 
 
+def build_environment(report, inherited):
+    """Do not let an omitted field (e.g. the commit of an archive) survive from a parent."""
+    env = {k: v for k, v in inherited.items() if not k.startswith("FSS_BUILD_")}
+    env.update(tree_admission_check.build_env_vars(report))
+    return env
+
+
+def check_reader_provenance(report, cli, mcp):
+    """Two matching old programs can still disagree with the current simulator."""
+    env = tree_admission_check.build_env_vars(report)
+    clean = report["clean_tree"]
+    binding = "clean_git" if report["source_kind"] == "git_checkout" else "clean_archive"
+    expected = dict(schema="fss.build_provenance.v1", source_mode=report["source_kind"],
+                    binding_status=binding if clean else "dirty_diagnostic_only",
+                    git_commit_sha=report.get("git_commit_sha"),
+                    git_tree_sha256=report.get("git_tree_sha256"),
+                    manifest_root_sha256=report.get("manifest_root_sha256"),
+                    admission_receipt_sha256=env["FSS_BUILD_ADMISSION_DIGEST"])
+    if (not isinstance(cli, dict) or not isinstance(mcp, dict) or cli != mcp
+            or not expected["manifest_root_sha256"] or cli.get("clean_tree") is not clean
+            or mcp.get("clean_tree") is not clean
+            or any(key not in cli or cli[key] != value for key, value in expected.items())):
+        raise ValueError("ERR-BINARY-PROVENANCE-STALE: reader identities disagree with admission")
+
+
+def run_reader_command(dest, aliases, report, command):
+    """Compile the simulator under the same admission as its newly installed readers."""
+    env = build_environment(report, os.environ)
+    env.pop("FSS_MULTICALL_ARGV0", None)
+    programs = {name: dest.absolute() / (name + SUFFIX) for name in ["fss", "fss-mcp", *aliases]}
+    for name, path in programs.items():
+        env["FSS_BIN_" + name.upper().replace("-", "_")] = str(path)
+    installed = {path: fingerprint(path) for path in programs.values()}
+
+    def verify():
+        current = tree_admission_check.check_tree(ROOT, verify_manifest_contents=True)
+        if tree_admission_check.build_env_vars(current) != tree_admission_check.build_env_vars(report):
+            raise ValueError("ERR-TREE-DRIFT-DURING-BUILD: reader inputs changed")
+        if any(fingerprint(path) != stamp for path, stamp in installed.items()):
+            raise ValueError("ERR-BINARY-PROVENANCE-STALE: reader changed during comparison")
+
+    def provenance(name, option):
+        result = subprocess.run([programs[name], option, "--json"], env=env, check=True,
+                                stdout=subprocess.PIPE, timeout=30)
+        data = json.loads(result.stdout)
+        return data.get("buildProvenance") if isinstance(data, dict) else None
+
+    verify()
+    check_reader_provenance(report, provenance("fss", "capabilities"),
+                            provenance("fss-mcp", "--version"))
+    print(f"reader admission {env['FSS_BUILD_ADMISSION_DIGEST']} ({report['disposition']})",
+          file=sys.stderr, flush=True)
+    rc = subprocess.run(command, env=env).returncode
+    if rc == 0:
+        verify()
+    return rc if rc >= 0 else 128 - rc
+
+
 def build_messages(profile, aliases, readers, *, require_clean=False, pre_report=None):
     report = pre_report or tree_admission_check.check_tree(
         ROOT,
         require_clean=require_clean,
-        verify_manifest_contents=require_clean,
+        verify_manifest_contents=require_clean or readers,
     )
     if require_clean and not report["clean_tree"]:
         raise ValueError(
             f"ERR-TREE-DIRTY: refusing clean packaging on non-clean tree: {report['error_ids']}"
         )
-    build_env = {**os.environ, **tree_admission_check.build_env_vars(report)}
+    build_env = build_environment(report, os.environ)
     command = ["cargo", "build", "--locked", "--offline", "--message-format=json-render-diagnostics",
                "-p", "fss-cli"]
     if readers:
@@ -181,7 +239,7 @@ def build_messages(profile, aliases, readers, *, require_clean=False, pre_report
             raise subprocess.CalledProcessError(cargo.returncode, command)
 
 
-def main():
+def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dest", type=Path, help="new directory under an existing trusted parent")
     parser.add_argument("--build", choices=("debug", "release"),
@@ -192,16 +250,31 @@ def main():
                         help="install fss and fss-mcp with any explicitly selected companions")
     parser.add_argument("--require-clean", action="store_true",
                         help="refuse packaging unless atomic tree_admission_check passes clean")
-    args = parser.parse_args()
+    parser.add_argument("--reader-command", action="store_true",
+                        help="run a local comparison after --build --readers with the same admission")
+    # The child's Cargo and test-harness arguments include their own -- separator.
+    # Keep that entire tail opaque to the packaging parser.
+    end = argv.index("--reader-command") + 1 if "--reader-command" in argv else len(argv)
+    args = parser.parse_args(argv[:end])
+    command = argv[end:]
+    if args.reader_command and not (args.build and args.readers and command):
+        parser.error("--reader-command requires --build, --readers and a command")
+    args.reader_command = command
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
     try:
         pre_report = None
         verify_tree = None
-        if args.require_clean:
+        if args.require_clean or args.reader_command:
             pre_report = tree_admission_check.check_tree(
                 ROOT,
-                require_clean=True,
+                require_clean=args.require_clean,
                 verify_manifest_contents=True,
             )
+        if args.require_clean:
             if not pre_report["clean_tree"]:
                 raise ValueError(
                     f"ERR-TREE-DIRTY: refusing clean packaging: {pre_report['error_ids']}"
@@ -221,11 +294,13 @@ def main():
                 readers=args.readers,
                 verify_tree=verify_tree,
             )
+            if args.reader_command:
+                return run_reader_command(args.dest, args.alias, pre_report, args.reader_command)
         elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
             install(args.dest, args.alias, sys.stdin, readers=args.readers, verify_tree=verify_tree)
         else:
             raise ValueError("use --build or redirect a completed Cargo JSON file, never a live pipe")
-    except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
         print(f"package_cli: {error}", file=sys.stderr)
         return 1
     return 0

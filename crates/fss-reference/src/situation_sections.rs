@@ -533,9 +533,11 @@ fn project_context(
             loss_class: CompressionLossClass::Lossless,
             details: Some(
                 concat!(
-                    "Read each full ID after its item prefix. A world can cite its required ",
-                    "claim's sole evidence digest through that claim. An open obligation needs ",
-                    "terminal proof. A sole pending duty refers to the only bound operation."
+                    "Read each full ID after its item prefix. A world basis without a digest ",
+                    "uses the sole digest on the required epistemic item for its first claim ",
+                    "in UTF-8 byte order. Other claims may have different evidence. An open ",
+                    "obligation needs terminal proof. A sole pending duty refers to the only ",
+                    "bound operation."
                 )
                 .to_owned(),
             ),
@@ -1135,8 +1137,17 @@ fn share_required_identities(
         .collect();
     let frame = &situation.capsule.frame;
     let mut changed = false;
-    let mut witnesses = BTreeMap::new();
+    // A duplicated ID cannot name an unambiguous carrier, even if both
+    // disclosures happen to have the same digest.
+    let mut unique = BTreeMap::new();
     for cell in &frame.knowledge_cells {
+        unique
+            .entry(cell.claim_id())
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(cell));
+    }
+    let mut witnesses = BTreeMap::new();
+    for cell in unique.into_values().flatten() {
         let claim = cell.claim_id();
         // Preserve redactions, contradictions and all IDs on merged boundaries.
         if !cell.withholds_statement()
@@ -1170,13 +1181,19 @@ fn share_required_identities(
         {
             changed |= item.basis.remove(&world.world_id);
         }
-        // A reader must be able to resolve the digest without first knowing it.
-        // Multiple cited claims are ambiguous even if only one digest matches.
+        // Select the first ID *before* looking at evidence. A folded summary
+        // may cite both the current coverage boundary and an older event.
+        // Never search for a convenient match, drop a claim, or require an
+        // optional item to recover the world's root. Keep digest-shaped IDs
+        // explicit so readers can distinguish claims from direct evidence.
         if let [digest] = world.evidence.as_slice()
-            && world.claim_ids.len() == 1
             && let Some(claim) = world.claim_ids.first()
-            && *claim != digest.to_string()
+            && !item.basis.contains(&world.world_id)
             && witnesses.get(claim.as_str()) == Some(digest)
+            && world
+                .claim_ids
+                .iter()
+                .all(|id| ContentDigest::parse(id).is_err())
         {
             changed |= item.basis.remove(&digest.to_string());
         }

@@ -2235,6 +2235,7 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 slow_metrics.frames_dropped_queue
             );
             assert!(slow_metrics.peak_queued_bytes <= slow_metrics.max_queued_bytes);
+            assert!(fast_metrics.peak_queued_bytes <= fast_metrics.max_queued_bytes);
             assert_eq!(fast_metrics.frames_submitted_remote, 3);
             assert_eq!(
                 fast_metrics.frames_dropped_queue, 0,
@@ -2261,11 +2262,11 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
             assert_eq!(report.active_tasks, 0);
             assert_eq!(report.leaked_obligations, 0);
 
-            logger.emit(&StageRecord {
+            let pair = StageRecord {
                 case: "two_camera_queue_isolation",
                 seed: SEED_BASE + 13,
                 source_digest: source_digest(2, &quiet),
-                fixture_digest: ContentDigest::sha256(b"rc-t18:two-camera-isolation:v3"),
+                fixture_digest: ContentDigest::sha256(b"rc-t18:two-camera-isolation:v4"),
                 stream_generation: 1,
                 mask_epoch: 1,
                 memory_epoch: 1,
@@ -2280,7 +2281,30 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 frames_dropped_stale_mask: slow_metrics.frames_dropped_stale_mask,
                 leaked_obligations: report.leaked_obligations as u64,
                 exit_identity: "EXIT-OK-000",
-            })?;
+            };
+            logger.emit(&pair)?;
+            // Record the two final offers separately. A shared maximum cannot
+            // tell the reviewer which camera paid for the queue pressure.
+            for (case, last_seq, metrics, expected) in [
+                ("two_camera_slow", 7, &slow_metrics, "dropped_queue_full"),
+                ("two_camera_fast", 3, &fast_metrics, "admitted_remote_queue"),
+            ] {
+                let observed = metrics
+                    .last_disposition
+                    .map_or("none", ObserverAdmissionDisposition::as_str);
+                assert_eq!(observed, expected);
+                logger.emit(&StageRecord {
+                    case,
+                    source_digest: source_digest(last_seq, &quiet),
+                    expected_disposition: expected,
+                    observed_disposition: observed,
+                    peak_bytes: metrics.peak_queued_bytes,
+                    delivery_age_ns: metrics.max_delivery_age_ns,
+                    frames_dropped_queue: metrics.frames_dropped_queue,
+                    frames_dropped_stale_mask: metrics.frames_dropped_stale_mask,
+                    ..pair
+                })?;
+            }
             Ok(())
         })?;
     }

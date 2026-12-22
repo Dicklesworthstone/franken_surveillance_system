@@ -47,8 +47,8 @@ use fss_daemon::observer_manifest::{
     ObserverOperatingMode, ObserverProviderEntry, ObserverSiteConfig, ObserverWatchContractEntry,
 };
 use fss_daemon::observer_supervisor::{
-    ObserverAdjudicationRequest, ObserverAdjudicationResult, ObserverInboundBeat,
-    ObserverSupervisorEvent,
+    LocalObserverObservation, ObserverAdjudicationRequest, ObserverAdjudicationResult,
+    ObserverInboundBeat, ObserverSupervisorEvent,
 };
 use fss_daemon::{
     DaemonStartConfig, DaemonSupervisor, SiteManifest, SyntheticCameraControl,
@@ -273,14 +273,20 @@ fn start_with_manifest(
     Ok((sup, ctrl))
 }
 
+// Unattached inputs exercise the rights ledger in isolation. They cannot
+// substitute for a frame admitted by the supervisor in the replay below.
+enum FrameInput<'a> {
+    Admitted(&'a LocalObserverObservation, u64),
+    Unattached(ContentDigest, ContentDigest),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_beat_event(
     sensor_id: &SensorId,
     session_id: &str,
     memory_epoch: u64,
     beat_seq: u64,
-    source_digest: ContentDigest,
-    mask_binding_digest: ContentDigest,
+    input: FrameInput<'_>,
     provenance: ProvenanceClass,
     transcript_capsule_digest: Option<ContentDigest>,
     choice_label: &str,
@@ -295,16 +301,39 @@ fn build_beat_event(
     } else {
         ObserverExecutionTier::LocalPureRustFmpk
     };
+    let (seq, source_digest, mask_binding_digest, redaction, captured, pts) = match input {
+        FrameInput::Admitted(frame, seq) => {
+            assert_eq!(&frame.sensor_id, sensor_id);
+            (
+                seq,
+                frame.source_digest,
+                frame.mask_binding_digest,
+                frame.privacy_receipt_digest.ok_or("missing mask receipt")?,
+                frame.host_receive_ns,
+                Some(frame.pts_ns),
+            )
+        }
+        FrameInput::Unattached(digest, binding) => (
+            beat_seq,
+            digest,
+            binding,
+            ContentDigest::sha256(b"redaction-receipt-rc-t19"),
+            now_ns,
+            None,
+        ),
+    };
+    let capture = TimestampNs(captured);
+    let answered = TimestampNs(now_ns);
     let receipt = ObserverBeatReceipt {
         session_id: session_id.to_owned(),
         memory_epoch,
         question_epoch: 1,
         beat_seq,
         sensor_id: sensor_id.clone(),
-        frame_anchor_start: beat_seq,
-        frame_anchor_end: beat_seq,
+        frame_anchor_start: seq,
+        frame_anchor_end: seq,
         source_frame_digest: source_digest,
-        redaction_receipt_digest: ContentDigest::sha256(b"redaction-receipt-rc-t19"),
+        redaction_receipt_digest: redaction,
         mask_binding_digest,
         egress_extra_mask_digest: ContentDigest::sha256(b"extra-mask-empty"),
         osd_ignore_digest: ObserverWatchContractEntry::empty_osd_ignore_digest(),
@@ -328,12 +357,14 @@ fn build_beat_event(
         knowledge_state: KnowledgeState::Estimated,
         stateful_memory_active: true,
         frames_in_memory_epoch: beat_seq,
-        capture: CaptureInterval::point(TimestampNs(now_ns)),
-        clock_basis: ClockBasis::DeviceMonotonic,
-        source_media_pts_ns: Some(now_ns),
-        capture_monotonic_ns: TimestampNs(now_ns),
-        answered_monotonic_ns: TimestampNs(now_ns + 5_000_000),
-        observation_lag_ns: 5_000_000,
+        capture: CaptureInterval::point(capture),
+        clock_basis: ClockBasis::HostMonotonic,
+        source_media_pts_ns: pts,
+        capture_monotonic_ns: capture,
+        answered_monotonic_ns: answered,
+        observation_lag_ns: fss_core::semantic_observer::compute_observation_lag_ns(
+            capture, answered,
+        )?,
         reasoning_budget_ms: Some(1_000),
         provider_latency_ms: Some(5),
         provider_log_id: Some(format!("req-rc-t19-{beat_seq}")),
@@ -355,6 +386,7 @@ fn build_beat_event(
         transcript_capsule_digest,
         plane_locks: ObserverPlaneLocks::all_locked(),
     };
+    receipt.validate()?;
     Ok(ObserverSupervisorEvent::BeatAccepted {
         sensor_id: sensor_id.as_str().to_owned(),
         beat: ObserverInboundBeat {
@@ -373,11 +405,15 @@ fn build_beat_event(
 }
 
 fn synthetic_source_digest(stream_gen: u64, seq: u64, luma: u8) -> ContentDigest {
-    let mut raw = Vec::with_capacity(21);
+    let mut raw = Vec::with_capacity(20 + 32 * 32);
     raw.extend_from_slice(b"FSSA");
     raw.extend_from_slice(&stream_gen.to_be_bytes());
     raw.extend_from_slice(&seq.to_be_bytes());
-    raw.push(luma);
+    raw.resize(20 + 32 * 32, 32);
+    let (rows, _) = raw[20..].as_chunks_mut::<32>();
+    for row in &mut rows[12..24] {
+        row[12..24].fill(luma);
+    }
     ContentDigest::sha256(&raw)
 }
 
@@ -408,20 +444,21 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     }
     let _ = sup.step_tick(BASE_UNIX_NS + 3 * NS_PER_SEC)?;
     let _ = sup.step_tick(BASE_UNIX_NS + 4 * NS_PER_SEC)?;
-    let views = sup.camera_views();
-    let stream_gen = views
-        .values()
-        .next()
-        .map_or(2, |v| v.stream_generation);
-    let source_frame_1 = synthetic_source_digest(stream_gen, 1, 140);
-    let source_frame_2 = synthetic_source_digest(stream_gen, 2, 140);
-    // Capture the exact canonical MaskBinding digest resolved into observer_manager via the
-    // real local synthetic stream observation above.
-    let active_mask_digest = sup
-        .observer_local_observations(&sensor)
-        .first()
-        .map(|o| o.mask_binding_digest)
-        .ok_or("expected at least one local observation carrying canonical mask_binding_digest")?;
+    // The first frame is quiescent. The next poll admits both motion frames.
+    let frames = sup.observer_local_observations(&sensor);
+    let [_, first, second, ..] = frames.as_slice() else {
+        return Err("missing motion frames at local observer".into());
+    };
+    let stream_gen = first.stream_generation;
+    assert_eq!(second.stream_generation, stream_gen);
+    assert_eq!(first.mask_epoch, second.mask_epoch);
+    assert_eq!(first.mask_binding_digest, second.mask_binding_digest);
+    assert_eq!(first.host_receive_ns, second.host_receive_ns);
+    assert!(first.pts_ns < second.pts_ns);
+    let source_frame_1 = first.source_digest;
+    let source_frame_2 = second.source_digest;
+    assert_eq!(source_frame_1, synthetic_source_digest(stream_gen, 2, 140));
+    assert_eq!(source_frame_2, synthetic_source_digest(stream_gen, 3, 140));
     let active_mem_epoch = sup
         .observer_memory_epoch(&sensor)
         .ok_or("expected active observer memory_epoch")?;
@@ -457,8 +494,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         1,
-        source_frame_1,
-        active_mask_digest,
+        FrameInput::Admitted(first, 2),
         ProvenanceClass::Derived,
         None,
         "activity_present",
@@ -475,8 +511,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         1,
-        source_frame_1,
-        active_mask_digest,
+        FrameInput::Admitted(first, 2),
         ProvenanceClass::Derived,
         None,
         "activity_present",
@@ -492,6 +527,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         vec![forged_observed, forged_unlocked],
         BASE_UNIX_NS + 5 * NS_PER_SEC,
     )?;
+    assert_eq!(sup.observer_outcomes().records.len(), 2);
     assert!(
         sup.observer_outcomes()
             .records
@@ -506,11 +542,11 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         fixture_digest,
         stream_generation: stream_gen,
         memory_epoch: active_mem_epoch,
-        mask_epoch: 1,
+        mask_epoch: first.mask_epoch,
         expected_disposition: "refused_fail_closed",
         observed_disposition: "refused_fail_closed",
         wall_time_ms: t0.elapsed().as_millis() as u64,
-        peak_bytes: 0,
+        peak_bytes: u64::try_from(sup.observer_outcomes().encode_v2_framed()?.len())?,
         leaked_obligations: sup
             .leaked_obligations()
             .saturating_sub(baseline_live_obligations_1) as u64,
@@ -528,8 +564,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         1,
-        source_frame_1,
-        active_mask_digest,
+        FrameInput::Admitted(first, 2),
         ProvenanceClass::Derived,
         Some(sealed_capsule),
         WITHHELD_BEAT_CANARY,
@@ -554,6 +589,9 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         })?
         .clone();
     assert_eq!(beat_rec.source_frame_digest, Some(source_frame_1));
+    assert_eq!(beat_rec.stream_generation, Some(stream_gen));
+    assert_eq!(beat_rec.mask_epoch, first.mask_epoch);
+    assert_eq!(beat_rec.mask_binding_digest, first.mask_binding_digest);
     assert_eq!(beat_rec.provenance, ProvenanceClass::Derived);
     assert_eq!(beat_rec.knowledge_state, KnowledgeState::Estimated);
     assert_eq!(
@@ -585,7 +623,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         fixture_digest,
         stream_generation: stream_gen,
         memory_epoch: active_mem_epoch,
-        mask_epoch: 1,
+        mask_epoch: first.mask_epoch,
         expected_disposition: "anchored_derived_zero_effects",
         observed_disposition: "anchored_derived_zero_effects",
         wall_time_ms: t1.elapsed().as_millis() as u64,
@@ -611,8 +649,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         3,
-        source_frame_2,
-        active_mask_digest,
+        FrameInput::Admitted(second, 3),
         ProvenanceClass::Derived,
         None,
         "parcel_detected",
@@ -624,8 +661,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         2,
-        source_frame_2,
-        active_mask_digest,
+        FrameInput::Admitted(second, 3),
         ProvenanceClass::Derived,
         None,
         "late_reordered_payload",
@@ -648,11 +684,11 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         fixture_digest,
         stream_generation: stream_gen,
         memory_epoch: active_mem_epoch,
-        mask_epoch: 1,
+        mask_epoch: second.mask_epoch,
         expected_disposition: "dedup_and_reorder_rejected",
         observed_disposition: "dedup_and_reorder_rejected",
         wall_time_ms: t2.elapsed().as_millis() as u64,
-        peak_bytes: 0,
+        peak_bytes: u64::try_from(sup.observer_outcomes().encode_v2_framed()?.len())?,
         leaked_obligations: sup
             .leaked_obligations()
             .saturating_sub(baseline_live_obligations_1) as u64,
@@ -702,11 +738,11 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         fixture_digest,
         stream_generation: stream_gen,
         memory_epoch: active_mem_epoch,
-        mask_epoch: 1,
+        mask_epoch: adj_rec.mask_epoch,
         expected_disposition: "adjudication_anchored_prov006_zero_effects",
         observed_disposition: "adjudication_anchored_prov006_zero_effects",
         wall_time_ms: t3.elapsed().as_millis() as u64,
-        peak_bytes: 0,
+        peak_bytes: u64::try_from(sup.observer_outcomes().encode_v2_framed()?.len())?,
         leaked_obligations: sup
             .leaked_obligations()
             .saturating_sub(baseline_live_obligations_1) as u64,
@@ -740,8 +776,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-1",
         active_mem_epoch,
         4,
-        source_frame_2,
-        active_mask_digest,
+        FrameInput::Admitted(second, 3),
         ProvenanceClass::Derived,
         None,
         "late_after_terminal",
@@ -772,7 +807,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         expected_disposition: "terminal_preserved_late_rejected",
         observed_disposition: "terminal_preserved_late_rejected",
         wall_time_ms: t4.elapsed().as_millis() as u64,
-        peak_bytes: 0,
+        peak_bytes: u64::try_from(sup.observer_outcomes().encode_v2_framed()?.len())?,
         leaked_obligations: sup
             .leaked_obligations()
             .saturating_sub(baseline_live_obligations_1) as u64,
@@ -791,8 +826,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "obs:sess-2",
         crash_mem_epoch,
         1,
-        source_frame_2,
-        active_mask_digest,
+        FrameInput::Admitted(second, 3),
         ProvenanceClass::Derived,
         None,
         "uncommitted_crash_beat",
@@ -833,7 +867,7 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     // Graceful drain & restart DaemonSupervisor on exact same deployment root.
     let shut1 = sup.shutdown_graceful()?;
     assert_eq!(shut1.leaked_obligations, 0);
-    let (mut sup2, _ctrl2) = start_supervisor(dir.path(), &sensor, BASE_UNIX_NS + 20 * NS_PER_SEC)?;
+    let (mut sup2, ctrl2) = start_supervisor(dir.path(), &sensor, BASE_UNIX_NS + 20 * NS_PER_SEC)?;
     let baseline_live_obligations_2 = sup2.leaked_obligations();
     assert!(
         !dir.path()
@@ -842,14 +876,18 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
             .exists(),
         "startup reconciliation must remove reconciled staging file"
     );
-    assert!(
-        sup2.observer_outcomes()
-            .records
-            .iter()
-            .any(|r| r.kind == ObserverOutcomeKind::CrashRecoveryGap
-                && r.invalidator
-                    == Some(ObserverOutcomeInvalidator::CrashBetweenReceiptAndPublication)),
-        "startup reconciliation must commit durable CrashRecoveryGap"
+    let recovered = sup2
+        .observer_outcomes()
+        .records
+        .iter()
+        .find(|r| r.kind == ObserverOutcomeKind::CrashRecoveryGap)
+        .ok_or("missing durable crash gap after restart")?;
+    assert_eq!(recovered.source_frame_digest, Some(source_frame_2));
+    assert_eq!(recovered.memory_epoch, crash_mem_epoch);
+    assert_eq!(recovered.mask_epoch, second.mask_epoch);
+    assert_eq!(
+        recovered.invalidator,
+        Some(ObserverOutcomeInvalidator::CrashBetweenReceiptAndPublication)
     );
     emit_stage_jsonl(&RcT19StageRow {
         case: "crash_between_receipt_and_publication",
@@ -857,8 +895,8 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         source_digest: source_frame_2,
         fixture_digest,
         stream_generation: stream_gen,
-        memory_epoch: 2,
-        mask_epoch: 2,
+        memory_epoch: crash_mem_epoch,
+        mask_epoch: second.mask_epoch,
         expected_disposition: "crash_gap_reconciled_across_restart",
         observed_disposition: "crash_gap_reconciled_across_restart",
         wall_time_ms: t5.elapsed().as_millis() as u64,
@@ -872,16 +910,38 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     //         authorized principal sees active beat; viewer-readonly gets Redacted!
     // -------------------------------------------------------------------------
     let t6 = Instant::now();
-    // Emit one fresh post-restart beat on epoch 3 so it is active (not yet revoked/deleted).
-    let fresh_beat_digest = ContentDigest::sha256(b"fresh-post-restart-frame");
+    // Admit a new image through the restarted supervisor before injecting the answer.
+    ctrl2.push_spec(SyntheticFrameSpec::MotionBurst {
+        motion_rect: ImageRect {
+            x: 12,
+            y: 12,
+            width: 12,
+            height: 12,
+        },
+        luma_value: 174,
+        extra_payload_bytes: 0,
+        is_keyframe: true,
+        detections: Vec::new(),
+    });
+    sup2.step_tick(BASE_UNIX_NS + 21 * NS_PER_SEC)?;
+    let fresh = sup2
+        .observer_local_observations(&sensor)
+        .into_iter()
+        .next()
+        .ok_or("missing local frame on restart")?;
+    let fresh_beat_digest = fresh.source_digest;
+    assert!(fresh.stream_generation > stream_gen);
+    assert_eq!(
+        fresh_beat_digest,
+        synthetic_source_digest(fresh.stream_generation, 1, 174)
+    );
     let post_restart_epoch = crash_mem_epoch.saturating_add(1);
     let fresh_beat = build_beat_event(
         &sensor,
         "obs:sess-3",
         post_restart_epoch,
         1,
-        fresh_beat_digest,
-        active_mask_digest,
+        FrameInput::Admitted(&fresh, 1),
         ProvenanceClass::Derived,
         None,
         WITHHELD_BEAT_CANARY,
@@ -892,6 +952,17 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         sup2.consume_observer_events(vec![fresh_beat], BASE_UNIX_NS + 22 * NS_PER_SEC)?,
         1
     );
+    let recorded = sup2
+        .observer_outcomes()
+        .records
+        .last()
+        .ok_or("missing post-restart outcome")?;
+    assert_eq!(recorded.kind, ObserverOutcomeKind::BeatDerived);
+    assert_eq!(recorded.stream_generation, Some(fresh.stream_generation));
+    assert_eq!(recorded.mask_epoch, fresh.mask_epoch);
+    assert_eq!(recorded.mask_binding_digest, fresh.mask_binding_digest);
+    assert_eq!(recorded.source_frame_digest, Some(fresh_beat_digest));
+    assert_eq!(recorded.memory_epoch, post_restart_epoch);
     let hist_mid = DeploymentHistory::read_metadata_bounded(dir.path(), &limits)?;
     let snap_mid = hist_mid.snapshot_at(hist_mid.head())?;
     let op_orient = orient_deployment(
@@ -949,9 +1020,9 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         seed: RC_T19_SEED,
         source_digest: fresh_beat_digest,
         fixture_digest,
-        stream_generation: stream_gen,
+        stream_generation: fresh.stream_generation,
         memory_epoch: post_restart_epoch,
-        mask_epoch: 2,
+        mask_epoch: fresh.mask_epoch,
         expected_disposition: "redacted_with_identical_anchor",
         observed_disposition: "redacted_with_identical_anchor",
         wall_time_ms: t6.elapsed().as_millis() as u64,
@@ -1055,9 +1126,9 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         seed: RC_T19_SEED,
         source_digest: fresh_beat_digest,
         fixture_digest,
-        stream_generation: stream_gen,
-        memory_epoch: 3,
-        mask_epoch: 2,
+        stream_generation: fresh.stream_generation,
+        memory_epoch: post_restart_epoch,
+        mask_epoch: fresh.mask_epoch,
         expected_disposition: "invalidated_redacted_non_silent_follow",
         observed_disposition: "invalidated_redacted_non_silent_follow",
         wall_time_ms: t7.elapsed().as_millis() as u64,
@@ -1079,22 +1150,9 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     {
         wc.rights_lease_expires_at_ns = Some(u64::try_from(BASE_UNIX_NS + 10 * NS_PER_SEC)?);
     }
-    let sat_cam = sat_manifest
-        .cameras
-        .first()
-        .ok_or("sat manifest missing camera")?
-        .clone();
-    let sat_ctrl = SyntheticCameraControl::new(sensor.clone());
-    let mut sat_cfg = DaemonStartConfig::new(sat_manifest);
-    sat_cfg.root_override = Some(sat_dir.path().to_path_buf());
-    sat_cfg.enable_ipc = false;
-    sat_cfg.handle_os_signals = false;
-    sat_cfg.started_at_ns = BASE_UNIX_NS;
-    sat_cfg.custom_drivers.insert(
-        sensor.clone(),
-        Box::new(SyntheticCameraDriver::new(&sat_cam, Arc::clone(&sat_ctrl))),
-    );
-    let mut sat_sup = DaemonSupervisor::start(sat_cfg)?;
+    let (mut sat_sup, _) =
+        start_with_manifest(sat_dir.path(), &sensor, BASE_UNIX_NS, sat_manifest)?;
+    sat_sup.declare_privacy_mask(&policy_v1, BASE_UNIX_NS + NS_PER_SEC / 2)?;
     let sat_witness = ContentDigest::sha256(b"priority-sat-case-witness");
     let mut submitted = 0_u64;
     for batch in 0..3_u64 {
@@ -1134,14 +1192,24 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     // Advance past rights_lease_expires_at_ns (BASE + 10s -> BASE + 20s) and verify BOTH beat
     // and accepted adjudication are fail-closed refused with LeaseExpired!
     let expired_ns = BASE_UNIX_NS + 20 * NS_PER_SEC;
-    let sat_mem_epoch = sat_sup.observer_memory_epoch(&sensor).unwrap_or(1);
+    let sat_mem_epoch = sat_sup
+        .observer_memory_epoch(&sensor)
+        .ok_or("missing priority test epoch")?;
+    let sat_frame = sat_sup
+        .observer_local_observations(&sensor)
+        .into_iter()
+        .next()
+        .ok_or("missing frame before expiry")?;
+    assert_eq!(
+        sat_frame.source_digest,
+        synthetic_source_digest(sat_frame.stream_generation, 1, 32)
+    );
     let expired_beat = build_beat_event(
         &sensor,
         "obs:sess-expired",
         sat_mem_epoch,
         1,
-        source_frame_1,
-        active_mask_digest,
+        FrameInput::Admitted(&sat_frame, 1),
         ProvenanceClass::Derived,
         None,
         "expired_lease_beat",
@@ -1207,9 +1275,9 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         seed: RC_T19_SEED,
         source_digest: sat_witness,
         fixture_digest,
-        stream_generation: stream_gen,
+        stream_generation: sat_frame.stream_generation,
         memory_epoch: sat_mem_epoch,
-        mask_epoch: 1,
+        mask_epoch: sat_frame.mask_epoch,
         expected_disposition: "priority_gap_and_lease_expiry_enforced",
         observed_disposition: "priority_gap_and_lease_expiry_enforced",
         wall_time_ms: t8.elapsed().as_millis() as u64,

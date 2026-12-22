@@ -2,7 +2,9 @@
 //! Retained evidence stays at its original position. Permission to disclose it can change.
 
 use super::*;
-use fss_reference::agent_orient::HistoryPosition;
+use fss_reference::agent_orient::{
+    HistoryPosition, OrientError, orient_deployment_with_advisories,
+};
 use fss_reference::ingest::privacy_mask::binding_digest;
 
 const EXPIRY: i128 = BASE_UNIX_NS + 10 * NS_PER_SEC;
@@ -39,8 +41,10 @@ fn beat(sensor: &SensorId, seq: u64) -> TestResult<ObserverSupervisorEvent> {
         "obs:offline-session",
         1,
         seq,
-        ContentDigest::sha256(label.as_bytes()),
-        binding_digest(None),
+        FrameInput::Unattached(
+            ContentDigest::sha256(label.as_bytes()),
+            binding_digest(None),
+        ),
         ProvenanceClass::Derived,
         None,
         label,
@@ -69,15 +73,77 @@ fn assert_visibility(root: &Path, at: HistoryPosition, expected: &[bool]) -> Tes
         let mut attention = snap.clone();
         attention.doctor_inspected = true;
         attention.doctor_verdict = fss_reference::doctor::DoctorVerdict::AttentionRequired;
-        let pulse = orient_deployment(
-            &attention,
-            &OrientRequest {
-                view: AgentView::Pulse,
-                principal: PrincipalId::parse("principal:viewer-readonly")?,
-                budget_tokens: None,
-            },
-            &limits,
-        )?;
+        let request = OrientRequest {
+            view: AgentView::Pulse,
+            principal: PrincipalId::parse("principal:viewer-readonly")?,
+            budget_tokens: None,
+        };
+        let pulse = orient_deployment(&attention, &request, &limits)?;
+        for warnings in [None, Some([].as_slice())] {
+            // Separate an unavailable advisory store from a successful empty read.
+            // Neither can remove a coverage limit, a refusal, or the protected world.
+            let read = |budget_tokens| {
+                orient_deployment_with_advisories(
+                    &attention,
+                    &OrientRequest {
+                        budget_tokens: Some(budget_tokens),
+                        ..request.clone()
+                    },
+                    &limits,
+                    warnings,
+                )
+            };
+            let maximum = u64::from(AgentView::Pulse.maximum_tokens());
+            let full = read(maximum)?;
+            full.publication.verify()?;
+            let floor = full.publication.required_context_tokens()?;
+            assert!((1..=maximum).contains(&floor));
+            let tight = read(floor)?;
+            tight.publication.verify()?;
+            assert_eq!(tight.consumed.tokens, floor);
+            assert_eq!(tight.anchor_token, pulse.anchor_token);
+            let pack = &tight.publication.context_pack;
+            let world = pack
+                .items
+                .iter()
+                .find(|i| i.item_id == "context:world:world:site:protected-worlds")
+                .ok_or("missing protected summary")?;
+            assert!(world.basis.contains("claim:coverage:site"));
+            assert!(world.basis.contains("claim:deployment:events"));
+            let carrier = pack
+                .items
+                .iter()
+                .find(|i| i.item_id == "context:epistemic:claim:coverage:site")
+                .ok_or("missing coverage boundary")?;
+            let summary = tight
+                .capsule()
+                .frame
+                .world_envelope
+                .adversarial_residuals
+                .iter()
+                .find(|w| w.world_id == "world:site:protected-worlds")
+                .ok_or("missing protected world")?;
+            let [root] = summary.evidence.as_slice() else {
+                return Err("expected a single coverage root".into());
+            };
+            assert_eq!(world.basis, summary.claim_ids);
+            assert_eq!(carrier.basis.len(), 1);
+            assert!(carrier.basis.contains(&root.to_text()));
+            let handles = &tight.publication.compression_receipt.expansion_handles;
+            assert!(!handles.is_empty());
+            assert!(handles.iter().all(|handle| {
+                let cost = &handle.estimated_cost;
+                cost.tokens > 0 && cost.bytes > 0 && cost.storage_operations > 0
+            }));
+            for budget in [floor - 1, maximum + 1] {
+                assert!(matches!(
+                    read(budget),
+                    Err(OrientError::ContextBudgetExceeded {
+                        view: AgentView::Pulse, budget_tokens
+                    }) if budget_tokens == budget
+                ));
+            }
+        }
         pulse.publication.verify()?;
         assert!(pulse.consumed.tokens <= u64::from(AgentView::Pulse.maximum_tokens()));
         let items = &pulse.publication.context_pack.items;
@@ -731,8 +797,10 @@ fn continuity_redeclaring_the_same_mask_preserves_current_detail() -> TestResult
         "obs:same-mask",
         1,
         1,
-        ContentDigest::sha256(b"same-policy-frame"),
-        binding_digest(Some(policy.digest())),
+        FrameInput::Unattached(
+            ContentDigest::sha256(b"same-policy-frame"),
+            binding_digest(Some(policy.digest())),
+        ),
         ProvenanceClass::Derived,
         None,
         WITHHELD_BEAT_CANARY,
@@ -781,8 +849,7 @@ fn continuity_provider_restart_reserves_memory_beyond_retained_resets() -> TestR
         "obs:future-session",
         u64::MAX,
         1,
-        ContentDigest::sha256(b"future-frame"),
-        binding_digest(None),
+        FrameInput::Unattached(ContentDigest::sha256(b"future-frame"), binding_digest(None)),
         ProvenanceClass::Derived,
         None,
         OTHER,
@@ -815,8 +882,7 @@ fn continuity_provider_restart_reserves_memory_beyond_retained_resets() -> TestR
         "obs:fresh-session",
         fresh,
         1,
-        ContentDigest::sha256(b"new-frame"),
-        binding_digest(None),
+        FrameInput::Unattached(ContentDigest::sha256(b"new-frame"), binding_digest(None)),
         ProvenanceClass::Derived,
         None,
         OTHER,

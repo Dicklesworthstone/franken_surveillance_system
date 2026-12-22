@@ -18,11 +18,7 @@ else
     trap 'rm -rf -- "$work"' EXIT
 fi
 bin="$(cd "$work" && pwd)/bin"
-python3 -B scripts/package_cli.py --build debug --readers "$bin" --alias fss-file --alias fss-event
-suffix=""
-if [[ -x "$bin/fss.exe" ]]; then suffix=".exe"; fi
-export FSS_BIN_FSS="$bin/fss$suffix"
-export FSS_BIN_FSS_MCP="$bin/fss-mcp$suffix"
-export FSS_BIN_FSS_FILE="$bin/fss-file$suffix"
-export FSS_BIN_FSS_EVENT="$bin/fss-event$suffix"
-"$@"
+# Doctor includes the build identity in the evidence being compared. Keep the
+# child Cargo invocation and the two installed programs on one source report.
+python3 -B scripts/package_cli.py --build debug --readers "$bin" \
+    --alias fss-file --alias fss-event --reader-command "$@"

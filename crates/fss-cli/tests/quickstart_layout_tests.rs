@@ -139,6 +139,130 @@ fn run_fss(args: &[&str]) -> TestResult<(i32, String, String, u64)> {
 }
 
 #[test]
+fn quickstart_keeps_one_absolute_destination_across_working_directories() -> TestResult {
+    let tmp = TempDir::new("cwd")?;
+    let base = tmp.path().canonicalize()?;
+    let site = base.join("parent/my site");
+    let launch = |cwd: &Path, requested: &Path| {
+        Command::new(fss_bin())
+            .current_dir(cwd)
+            .args([
+                "quickstart",
+                "rtsp://127.0.0.1:1/never",
+                "--no-model",
+                "--root",
+            ])
+            .arg(requested)
+            .args(["--systemd", "--launchd", "--force", "--json"])
+            .output()
+    };
+    let created = launch(&base, Path::new("./parent/my site"))?;
+    assert!(created.status.success());
+    let path = site.join("site.json");
+    let response = parse_json(std::str::from_utf8(&created.stdout)?)?;
+    let fields = response.object().ok_or("missing quickstart response")?;
+    for (key, file) in [
+        ("manifest_path", "site.json"),
+        ("layout_path", "LAYOUT"),
+        ("systemd_unit", "fss-daemon.service"),
+        ("launchd_plist", "com.fss.daemon.plist"),
+    ] {
+        assert_eq!(
+            fields.get(key).and_then(Value::text),
+            site.join(file).to_str()
+        );
+        assert!(site.join(file).is_file());
+    }
+    let original = fs::read(&path)?;
+    assert_eq!(SiteManifest::from_file(&path)?.deployment_root, site);
+    let retried = launch(&site, &site)?;
+    assert!(retried.status.success());
+    assert!(String::from_utf8(retried.stdout)?.contains("verified_existing"));
+    let hints = Command::new(fss_bin())
+        .current_dir(&base)
+        .args([
+            "quickstart",
+            "rtsp://127.0.0.1:1/never",
+            "--no-model",
+            "--force",
+            "--systemd",
+            "--launchd",
+            "--root",
+            "./parent/my site",
+        ])
+        .output()?;
+    assert!(hints.status.success());
+    let expected = format!(
+        "fss site run --manifest '{}' --root '{}'",
+        path.display(),
+        site.display()
+    );
+    assert!(String::from_utf8(hints.stdout)?.contains(&expected));
+    assert_eq!(fs::read(path)?, original);
+    assert!(!site.join("parent").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn quickstart_admits_the_last_local_socket_byte_and_refuses_overflow_before_writes() -> TestResult {
+    use std::os::unix::net::SocketAddr;
+
+    let tmp = TempDir::new("ipc")?;
+    let base = tmp.path().canonicalize()?;
+    let fits = |name: &str| {
+        SocketAddr::from_pathname(fss_ipc::default_socket_path(&base.join(name))).is_ok()
+    };
+    let width = (1..=255)
+        .take_while(|n| fits(&"a".repeat(*n)))
+        .last()
+        .ok_or("use a shorter TMPDIR for the socket boundary fixture")?;
+    let launch = |name: &str| {
+        Command::new(fss_bin())
+            .current_dir(&base)
+            .args([
+                "quickstart",
+                "rtsp://127.0.0.1:1/never",
+                "--root",
+                name,
+                "--no-model",
+                "--json",
+            ])
+            .output()
+    };
+    let last = "a".repeat(width);
+    let good = launch(&last)?;
+    assert!(good.status.success());
+    let accepted = base.join(last);
+    assert!(accepted.join("LAYOUT").is_file());
+    let manifest = SiteManifest::from_file(accepted.join("site.json"))?;
+    assert_eq!(manifest.deployment_root, accepted);
+    let daemon = fss_daemon::DaemonSupervisor::start(fss_daemon::DaemonStartConfig::new(manifest))?;
+    assert!(fss_ipc::default_socket_path(&accepted).exists());
+    assert_eq!(daemon.shutdown_graceful()?.leaked_obligations, 0);
+    let multibyte = format!("{}é", "b".repeat(width - 1));
+    assert_eq!(multibyte.chars().count(), width);
+    for name in ["a".repeat(width + 1), multibyte] {
+        assert_eq!(name.len(), width + 1);
+        assert!(!fits(&name));
+        let root = base.join(&name);
+        let refused = launch(&name)?;
+        assert_eq!(refused.status.code(), Some(2));
+        let text = String::from_utf8(refused.stdout)? + &String::from_utf8(refused.stderr)?;
+        assert!(text.contains("ERR-CLI-MALFORMED-VALUE-001"));
+        assert!(text.contains("shorter --root"));
+        assert!(!root.exists());
+        fs::create_dir(&root)?;
+        let sentinel = root.join("keep");
+        fs::write(&sentinel, b"retained")?;
+        assert_eq!(launch(&name)?.status.code(), Some(2));
+        assert_eq!(fs::read_dir(&root)?.count(), 1);
+        assert_eq!(fs::read(sentinel)?, b"retained");
+    }
+    Ok(())
+}
+
+#[test]
 fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session_orient()
 -> TestResult {
     let test_name = "rc_t02_quickstart_happy_path";
