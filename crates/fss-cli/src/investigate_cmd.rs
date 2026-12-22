@@ -52,7 +52,7 @@ use crate::agent_json;
 use crate::error::{CliError, ExitIdentity};
 use crate::json_input::{Value, read_document};
 use crate::orient_cmd::{
-    CognitiveParts, CognitivePayload, RenderError, ResponseParts, build_response,
+    CognitiveParts, CognitivePayload, RenderError, ResponseParts, build_response_for_root,
     cognitive_payload, collect_options, contexts, principal, rendered, required_root, take,
 };
 use crate::session_cmd::{Operation, agent_plane_boundary, idempotency_key, refuse};
@@ -1089,45 +1089,48 @@ fn case_response(
             .collect(),
     );
     boundary.completed.extend(completed);
-    build_response(ResponseParts {
-        operation: COMMAND,
-        request_digest: answer.request_digest,
-        principal: answer.session.principal_id.clone(),
-        session_id: Some(answer.session.session_id.as_str().to_owned()),
-        mission_id: Some(answer.session.mission_id.as_str().to_owned()),
-        anchor: capsule.anchor.clone(),
-        view: AgentView::Case,
-        capability: CAPABILITY_CASE_WRITE,
-        outcome: ResponseOutcome::Ok,
-        error_id: None,
-        payload_schema,
-        payload_json,
-        epistemic_state: orientation.epistemic_state,
-        completeness: capsule.completeness,
-        warnings: orientation.warnings.clone(),
-        contradictions: orientation.contradictions.clone(),
-        degradation,
-        budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
-        proof_pointers,
-        affordances,
-        affordance_objects,
-        decision_fingerprint,
-        compression_receipt_id: Some(publication.compression_receipt.receipt_id.clone()),
-        continuation: publication.context_pack.continuation.clone(),
-        recovery_class: "refresh_and_retry",
-        safe_retry: if args.action.writes_case() && answer.committed {
-            ResponseSafeRetry::YesAfterRefresh
-        } else {
-            ResponseSafeRetry::YesSameRequest
+    build_response_for_root(
+        &args.root,
+        ResponseParts {
+            operation: COMMAND,
+            request_digest: answer.request_digest,
+            principal: answer.session.principal_id.clone(),
+            session_id: Some(answer.session.session_id.as_str().to_owned()),
+            mission_id: Some(answer.session.mission_id.as_str().to_owned()),
+            anchor: capsule.anchor.clone(),
+            view: AgentView::Case,
+            capability: CAPABILITY_CASE_WRITE,
+            outcome: ResponseOutcome::Ok,
+            error_id: None,
+            payload_schema,
+            payload_json,
+            epistemic_state: orientation.epistemic_state,
+            completeness: capsule.completeness,
+            warnings: orientation.warnings.clone(),
+            contradictions: orientation.contradictions.clone(),
+            degradation,
+            budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
+            proof_pointers,
+            affordances,
+            affordance_objects,
+            decision_fingerprint,
+            compression_receipt_id: Some(publication.compression_receipt.receipt_id.clone()),
+            continuation: publication.context_pack.continuation.clone(),
+            recovery_class: "refresh_and_retry",
+            safe_retry: if args.action.writes_case() && answer.committed {
+                ResponseSafeRetry::YesAfterRefresh
+            } else {
+                ResponseSafeRetry::YesSameRequest
+            },
+            boundary,
+            created_at_ns: capsule.created_at.0,
+            workspace_revision: None,
+            idempotency_key: args
+                .action
+                .writes_case()
+                .then(|| idempotency_key(answer.request_digest)),
         },
-        boundary,
-        created_at_ns: capsule.created_at.0,
-        workspace_revision: None,
-        idempotency_key: args
-            .action
-            .writes_case()
-            .then(|| idempotency_key(answer.request_digest)),
-    })
+    )
 }
 
 /// Executes `fss investigate`, returning the rendered response and its exit identity.

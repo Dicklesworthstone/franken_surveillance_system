@@ -8,12 +8,64 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fss_core::{CanonicalEncoder, ContentDigest};
+use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm};
+
+pub mod durable;
+pub use durable::{
+    DurableSearchReadReport, LIVE_SEARCH_CHECKPOINT_FILE, LIVE_SEARCH_CHECKPOINT_TMP,
+    LIVE_SEARCH_DEFAULT_MODEL_GEN, LIVE_SEARCH_DELTAS_FILE, LIVE_SEARCH_SUBDIR,
+    append_delta_frame_synced, cleanup_owned_artifacts, deterministic_embedding_q15,
+    event_revision_to_search_ops, live_search_dir, load_durable_read_only, save_checkpoint_atomic,
+    search_generation_token, tokenize_search_text,
+};
 
 /// Hard ceiling on monomials per provenance polynomial before cold-rebuild fallback.
 pub const MAX_PROVENANCE_MONOMIALS: usize = 64;
 /// Hard ceiling on monomial degree (distinct source indeterminates multiplied together).
 pub const MAX_PROVENANCE_DEGREE: usize = 16;
+
+/// Configurable provenance expansion bounds for [`DbspSearchIndex`] (`RC-92`, `RC-T85`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProvenanceBudget {
+    /// Maximum distinct monomials per polynomial (`1..=MAX_PROVENANCE_MONOMIALS`).
+    pub max_monomials: usize,
+    /// Maximum distinct variables per monomial (`1..=MAX_PROVENANCE_DEGREE`).
+    pub max_degree: usize,
+}
+
+impl Default for ProvenanceBudget {
+    fn default() -> Self {
+        Self {
+            max_monomials: MAX_PROVENANCE_MONOMIALS,
+            max_degree: MAX_PROVENANCE_DEGREE,
+        }
+    }
+}
+
+impl ProvenanceBudget {
+    /// Constructs a validated provenance budget clamped strictly inside constitutional ceilings.
+    #[must_use]
+    pub const fn new(max_monomials: usize, max_degree: usize) -> Self {
+        let clamped_monomials = if max_monomials == 0 {
+            1
+        } else if max_monomials > MAX_PROVENANCE_MONOMIALS {
+            MAX_PROVENANCE_MONOMIALS
+        } else {
+            max_monomials
+        };
+        let clamped_degree = if max_degree == 0 {
+            1
+        } else if max_degree > MAX_PROVENANCE_DEGREE {
+            MAX_PROVENANCE_DEGREE
+        } else {
+            max_degree
+        };
+        Self {
+            max_monomials: clamped_monomials,
+            max_degree: clamped_degree,
+        }
+    }
+}
 
 /// One sorted, duplicate-free product of source indeterminates $\prod_{e \in D} x_e$.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -115,6 +167,30 @@ pub enum ProvenanceError {
         /// Secret-free diagnostic reason.
         reason: String,
     },
+    /// Batch sequence violated monotonic / contiguous high-water ordering (`RC-92`).
+    SkippedBatch {
+        /// Next sequence expected by the projector.
+        expected_next_seq: u64,
+        /// Observed batch anchor sequence.
+        observed_seq: u64,
+    },
+    /// Persisted checkpoint or delta frame failed structural or SHA-256 verification.
+    CorruptCheckpoint {
+        /// Secret-free diagnostic detail.
+        detail: String,
+    },
+    /// Observed privacy epoch does not match the authorized reader's projection epoch.
+    PrivacyEpochStale {
+        /// Expected authoritative privacy epoch.
+        expected: u64,
+        /// Stale epoch bound to the search checkpoint.
+        observed: u64,
+    },
+    /// Storage I/O failure while reading or publishing durable search state.
+    Io {
+        /// Secret-free diagnostic detail.
+        detail: String,
+    },
 }
 
 /// Bounded $\mathbb{Z}[X]$ provenance semiring polynomial $\sum_i w_i \prod_{e \in D_i} x_e$.
@@ -133,12 +209,21 @@ impl ProvenancePolynomial {
         }
     }
 
-    /// Single-term polynomial $w \cdot m$.
+    /// Single-term polynomial $w \cdot m$ enforcing default constitutional degree cap.
     pub fn single(monomial: Monomial, weight: i64) -> Result<Self, ProvenanceError> {
-        if monomial.degree() > MAX_PROVENANCE_DEGREE {
+        Self::single_with_budget(monomial, weight, ProvenanceBudget::default())
+    }
+
+    /// Single-term polynomial $w \cdot m$ enforcing an explicit [`ProvenanceBudget`].
+    pub fn single_with_budget(
+        monomial: Monomial,
+        weight: i64,
+        budget: ProvenanceBudget,
+    ) -> Result<Self, ProvenanceError> {
+        if monomial.degree() > budget.max_degree {
             return Err(ProvenanceError::DegreeOverflow {
                 degree: monomial.degree(),
-                max_degree: MAX_PROVENANCE_DEGREE,
+                max_degree: budget.max_degree,
             });
         }
         let mut p = Self::zero();
@@ -164,8 +249,23 @@ impl ProvenancePolynomial {
 
     /// Abelian group addition $P + Q$ in $\mathbb{Z}[X]$, pruning zero-canceled monomials.
     pub fn add_checked(&self, other: &Self) -> Result<Self, ProvenanceError> {
+        self.add_checked_with_budget(other, ProvenanceBudget::default())
+    }
+
+    /// Abelian group addition $P + Q$ in $\mathbb{Z}[X]$ enforcing an explicit [`ProvenanceBudget`].
+    pub fn add_checked_with_budget(
+        &self,
+        other: &Self,
+        budget: ProvenanceBudget,
+    ) -> Result<Self, ProvenanceError> {
         let mut out = self.terms.clone();
         for (m, &w) in &other.terms {
+            if m.degree() > budget.max_degree {
+                return Err(ProvenanceError::DegreeOverflow {
+                    degree: m.degree(),
+                    max_degree: budget.max_degree,
+                });
+            }
             let next = out.get(m).copied().unwrap_or(0).saturating_add(w);
             if next == 0 {
                 out.remove(m);
@@ -173,10 +273,10 @@ impl ProvenancePolynomial {
                 out.insert(m.clone(), next);
             }
         }
-        if out.len() > MAX_PROVENANCE_MONOMIALS {
+        if out.len() > budget.max_monomials {
             return Err(ProvenanceError::MonomialOverflow {
                 count: out.len(),
-                max_monomials: MAX_PROVENANCE_MONOMIALS,
+                max_monomials: budget.max_monomials,
             });
         }
         Ok(Self { terms: out })
@@ -189,7 +289,11 @@ impl ProvenancePolynomial {
             for (mb, &wb) in &other.terms {
                 let prod_m = ma.mul_checked(mb)?;
                 let prod_w = wa.saturating_mul(wb);
-                let next = out.get(&prod_m).copied().unwrap_or(0).saturating_add(prod_w);
+                let next = out
+                    .get(&prod_m)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(prod_w);
                 if next == 0 {
                     out.remove(&prod_m);
                 } else {
@@ -389,6 +493,11 @@ pub struct SearchProvenanceCard {
 pub struct DbspSearchIndex {
     model_generation: String,
     search_high_water: u64,
+    applied_frame_seq: u64,
+    authority_root: ContentDigest,
+    policy_epoch: u64,
+    privacy_epoch: u64,
+    budget: ProvenanceBudget,
     degraded_cold_rebuild_required: bool,
     docs: BTreeMap<String, IndexedSearchDoc>,
     /// Inverted posting Z-set: `token -> { doc_id -> net_weight }`.
@@ -401,9 +510,20 @@ impl DbspSearchIndex {
     /// Creates an empty anchor-pinned DBSP search index locked to one immutable `model_generation`.
     #[must_use]
     pub fn new(model_generation: impl Into<String>) -> Self {
+        Self::with_budget(model_generation, ProvenanceBudget::default())
+    }
+
+    /// Creates an empty anchor-pinned DBSP search index with an explicit [`ProvenanceBudget`].
+    #[must_use]
+    pub fn with_budget(model_generation: impl Into<String>, budget: ProvenanceBudget) -> Self {
         Self {
             model_generation: model_generation.into(),
             search_high_water: 0,
+            applied_frame_seq: 0,
+            authority_root: ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]),
+            policy_epoch: 1,
+            privacy_epoch: 1,
+            budget: ProvenanceBudget::new(budget.max_monomials, budget.max_degree),
             degraded_cold_rebuild_required: false,
             docs: BTreeMap::new(),
             postings: BTreeMap::new(),
@@ -421,6 +541,74 @@ impl DbspSearchIndex {
     #[must_use]
     pub const fn search_high_water(&self) -> u64 {
         self.search_high_water
+    }
+
+    /// Returns the monotonic durable delta frame sequence applied to this index (`0` if none).
+    #[must_use]
+    pub const fn applied_frame_seq(&self) -> u64 {
+        self.applied_frame_seq
+    }
+
+    /// Advances the durable frame sequence after applying a verified `FSDL` frame.
+    pub fn set_applied_frame_seq(&mut self, frame_seq: u64) {
+        self.applied_frame_seq = self.applied_frame_seq.max(frame_seq);
+    }
+
+    /// Returns the canonical authority root digest bound to the latest applied batch.
+    #[must_use]
+    pub const fn authority_root(&self) -> ContentDigest {
+        self.authority_root
+    }
+
+    /// Returns the policy epoch bound to the latest applied batch.
+    #[must_use]
+    pub const fn policy_epoch(&self) -> u64 {
+        self.policy_epoch
+    }
+
+    /// Returns the privacy epoch bound to the latest applied batch.
+    #[must_use]
+    pub const fn privacy_epoch(&self) -> u64 {
+        self.privacy_epoch
+    }
+
+    /// Returns the configured [`ProvenanceBudget`].
+    #[must_use]
+    pub const fn budget(&self) -> ProvenanceBudget {
+        self.budget
+    }
+
+    /// Returns `true` iff polynomial overflow or corruption forced degraded cold-rebuild status.
+    #[must_use]
+    pub const fn is_degraded(&self) -> bool {
+        self.degraded_cold_rebuild_required
+    }
+
+    /// Returns a read-only view of all live indexed documents.
+    #[must_use]
+    pub const fn docs(&self) -> &BTreeMap<String, IndexedSearchDoc> {
+        &self.docs
+    }
+
+    /// Returns a read-only view of all active advisory trauma penalties.
+    #[must_use]
+    pub const fn trauma_penalties(&self) -> &BTreeMap<String, (u16, ProvenancePolynomial)> {
+        &self.trauma_penalties
+    }
+
+    /// Updates anchor metadata without modifying documents (e.g. when a non-search ledger batch
+    /// advances the canonical head cleanly).
+    pub fn bind_anchor_metadata(
+        &mut self,
+        high_water: u64,
+        authority_root: ContentDigest,
+        policy_epoch: u64,
+        privacy_epoch: u64,
+    ) {
+        self.search_high_water = self.search_high_water.max(high_water);
+        self.authority_root = authority_root;
+        self.policy_epoch = policy_epoch;
+        self.privacy_epoch = privacy_epoch;
     }
 
     /// Compares `search_high_water` against `authority_anchor` (never hides lag!).
@@ -441,6 +629,42 @@ impl DbspSearchIndex {
                 authority_anchor,
             }
         }
+    }
+
+    /// Applies one committed `SearchDeltaBatch` while enforcing strict anchor-sequence continuity
+    /// and atomically binding `(authority_root, policy_epoch, privacy_epoch)` (`RC-92`).
+    ///
+    /// When `require_contiguous` is `true`, any skipped sequence (`batch.anchor_seq !=
+    /// search_high_water + 1`) is rejected fail-closed with [`ProvenanceError::SkippedBatch`].
+    /// When `false`, out-of-order regressions (`batch.anchor_seq <= search_high_water`) are still
+    /// rejected fail-closed.
+    pub fn apply_batch_strict(
+        &mut self,
+        batch: &SearchDeltaBatch,
+        authority_root: ContentDigest,
+        policy_epoch: u64,
+        privacy_epoch: u64,
+        require_contiguous: bool,
+    ) -> Result<(), ProvenanceError> {
+        let expected_next = self.search_high_water.saturating_add(1);
+        if require_contiguous {
+            if batch.anchor_seq != expected_next {
+                return Err(ProvenanceError::SkippedBatch {
+                    expected_next_seq: expected_next,
+                    observed_seq: batch.anchor_seq,
+                });
+            }
+        } else if batch.anchor_seq < self.search_high_water {
+            return Err(ProvenanceError::SkippedBatch {
+                expected_next_seq: self.search_high_water,
+                observed_seq: batch.anchor_seq,
+            });
+        }
+        self.apply_batch(batch)?;
+        self.authority_root = authority_root;
+        self.policy_epoch = policy_epoch;
+        self.privacy_epoch = privacy_epoch;
+        Ok(())
     }
 
     /// Applies one committed `SearchDeltaBatch` incrementally.
@@ -465,8 +689,11 @@ impl DbspSearchIndex {
                             observed: model_generation.clone(),
                         });
                     }
-                    let delta_poly = match ProvenancePolynomial::single(provenance.clone(), *weight)
-                    {
+                    let delta_poly = match ProvenancePolynomial::single_with_budget(
+                        provenance.clone(),
+                        *weight,
+                        next.budget,
+                    ) {
                         Ok(p) => p,
                         Err(err) => {
                             self.degraded_cold_rebuild_required = true;
@@ -475,7 +702,10 @@ impl DbspSearchIndex {
                     };
                     let token_set: BTreeSet<String> = tokens.iter().cloned().collect();
                     let next_poly = if let Some(existing) = next.docs.get(doc_id) {
-                        match existing.provenance.add_checked(&delta_poly) {
+                        match existing
+                            .provenance
+                            .add_checked_with_budget(&delta_poly, next.budget)
+                        {
                             Ok(p) => p,
                             Err(err) => {
                                 self.degraded_cold_rebuild_required = true;
@@ -553,7 +783,11 @@ impl DbspSearchIndex {
                     // Cap advisory trauma penalty at 5_000 bps so it can NEVER zero out or
                     // suppress a protected high-loss world or canonical alert!
                     let capped_bps = (*penalty_bps).min(5_000);
-                    let delta_poly = match ProvenancePolynomial::single(provenance.clone(), 1) {
+                    let delta_poly = match ProvenancePolynomial::single_with_budget(
+                        provenance.clone(),
+                        1,
+                        next.budget,
+                    ) {
                         Ok(p) => p,
                         Err(err) => {
                             self.degraded_cold_rebuild_required = true;
@@ -562,7 +796,7 @@ impl DbspSearchIndex {
                     };
                     let next_poly =
                         if let Some((_, existing)) = next.trauma_penalties.get(pattern_key) {
-                            match existing.add_checked(&delta_poly) {
+                            match existing.add_checked_with_budget(&delta_poly, next.budget) {
                                 Ok(p) => p,
                                 Err(err) => {
                                     self.degraded_cold_rebuild_required = true;
@@ -626,8 +860,9 @@ impl DbspSearchIndex {
     ) -> Result<DeletionClosureWitness, ProvenanceError> {
         if self.degraded_cold_rebuild_required {
             return Err(ProvenanceError::DeletionClosureRefused {
-                reason: "search index is degraded and requires cold rebuild before deletion closure"
-                    .to_owned(),
+                reason:
+                    "search index is degraded and requires cold rebuild before deletion closure"
+                        .to_owned(),
             });
         }
         let mut surviving = 0usize;
@@ -722,7 +957,11 @@ impl DbspSearchIndex {
 
     /// Explains one indexed document with a Galaxy-Brain [`SearchProvenanceCard`].
     #[must_use]
-    pub fn explain_doc(&self, doc_id: &str, pattern_key: Option<&str>) -> Option<SearchProvenanceCard> {
+    pub fn explain_doc(
+        &self,
+        doc_id: &str,
+        pattern_key: Option<&str>,
+    ) -> Option<SearchProvenanceCard> {
         let doc = self.docs.get(doc_id)?;
         let trauma_bps = pattern_key
             .and_then(|k| self.trauma_penalties.get(k))

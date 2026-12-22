@@ -170,6 +170,13 @@ impl StorageEngine {
         generations.insert(object, event.revision);
         generations.insert(root_object, 1);
         drop(generations);
+        let _ = self.live_search.ingest_committed_event(
+            receipt.commit_sequence,
+            receipt.authority_root,
+            1,
+            1,
+            event,
+        );
         let retention_refresh_failure = self.refresh_retention_pins().err().map(|error| {
             self.retention_reopen_required = true;
             format!(

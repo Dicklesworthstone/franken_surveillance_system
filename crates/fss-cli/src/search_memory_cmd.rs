@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{ContentDigest, KnowledgeState, LedgerAnchor, ProvenanceClass, TimestampNs};
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
+use fss_reference::live_search_memory::{
+    LiveSearchFreshness, inspect_live_search_read_only, query_live_search_advisory,
+};
 use fss_search::context_pack::{
     ContextPackBudgets, ContextPackQuotas, ContextPackRequest, DeterministicContextPack,
     build_deterministic_context_pack,
@@ -94,8 +97,8 @@ impl OperationalMemoryNote {
             return 0.0;
         }
         let elapsed_ns = now_ns.saturating_sub(self.created_at_ns).max(0) as u128;
-        let base_bps = ((self.base_confidence.clamp(0.0, 1.0) * 10_000.0).round() as u32)
-            .min(10_000) as u16;
+        let base_bps =
+            ((self.base_confidence.clamp(0.0, 1.0) * 10_000.0).round() as u32).min(10_000) as u16;
         let hl_days = (self.half_life_days.round() as u32).max(1);
         let decayed_bps = integer_half_life_decay_bps(base_bps, elapsed_ns, hl_days);
         f64::from(decayed_bps) / 10_000.0
@@ -107,8 +110,8 @@ impl OperationalMemoryNote {
     pub fn to_canonical_memory_row(&self, site_id: &str) -> Result<MemoryRow, MemoryError> {
         let mut zones = BTreeSet::new();
         zones.insert(self.subject.clone());
-        let base_bps = ((self.base_confidence.clamp(0.0, 1.0) * 10_000.0).round() as u32)
-            .min(10_000) as u16;
+        let base_bps =
+            ((self.base_confidence.clamp(0.0, 1.0) * 10_000.0).round() as u32).min(10_000) as u16;
         let hl_days = (self.half_life_days.round() as u32).max(1);
         MemoryRow::seal(MemoryRowDraft {
             memory_id: self.memory_id.clone(),
@@ -130,7 +133,9 @@ impl OperationalMemoryNote {
                 firmware_generations: BTreeSet::new(),
                 valid_from_ns: TimestampNs(0),
                 valid_until_ns: None,
-                privacy_ttl_until_ns: TimestampNs(self.created_at_ns.saturating_add(3650 * NS_PER_DAY)),
+                privacy_ttl_until_ns: TimestampNs(
+                    self.created_at_ns.saturating_add(3650 * NS_PER_DAY),
+                ),
                 policy_epoch: 1,
                 privacy_epoch: 1,
             },
@@ -365,10 +370,7 @@ pub fn append_memory_note(root: &Path, note: &OperationalMemoryNote) -> Result<(
         ("baseConfidence", format!("{:.6}", note.base_confidence)),
         ("halfLifeDays", format!("{:.3}", note.half_life_days)),
         ("createdAtNs", note.created_at_ns.to_string()),
-        (
-            "invertedAntipattern",
-            note.inverted_antipattern.to_string(),
-        ),
+        ("invertedAntipattern", note.inverted_antipattern.to_string()),
         (
             "inversionReason",
             note.inversion_reason
@@ -449,10 +451,7 @@ pub fn load_memory_notes(root: &Path) -> Result<Vec<OperationalMemoryNote>, Stri
             .get("inversionReason")
             .and_then(Value::text)
             .map(ToOwned::to_owned);
-        let digest_text = obj
-            .get("digest")
-            .and_then(Value::text)
-            .unwrap_or_default();
+        let digest_text = obj.get("digest").and_then(Value::text).unwrap_or_default();
         let digest = ContentDigest::parse(digest_text)
             .unwrap_or_else(|_| ContentDigest::sha256(trimmed.as_bytes()));
 
@@ -549,8 +548,9 @@ pub fn parse_search_args(tokens: &[ArgToken]) -> Result<SearchCmdArgs, CliError>
                         return Err(CliError::MalformedValue {
                             option: "--domain".to_owned(),
                             value: val,
-                            reason: "expected event|episode|investigation|observer_transcript|handoff"
-                                .to_owned(),
+                            reason:
+                                "expected event|episode|investigation|observer_transcript|handoff"
+                                    .to_owned(),
                             command: Some(CMD.to_owned()),
                             index: tok.index,
                         });
@@ -558,15 +558,17 @@ pub fn parse_search_args(tokens: &[ArgToken]) -> Result<SearchCmdArgs, CliError>
                 });
             }
             "--top-k" => {
-                top_k = val.parse::<usize>().ok().filter(|n| (1..=100).contains(n)).ok_or_else(
-                    || CliError::MalformedValue {
+                top_k = val
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or_else(|| CliError::MalformedValue {
                         option: "--top-k".to_owned(),
                         value: val,
                         reason: "expected integer in 1..=100".to_owned(),
                         command: Some(CMD.to_owned()),
                         index: tok.index,
-                    },
-                )?;
+                    })?;
             }
             _ => {}
         }
@@ -653,17 +655,17 @@ pub fn parse_memory_args(tokens: &[ArgToken]) -> Result<MemoryCommand, CliError>
             "--reason" => reason = Some(val),
             "--observed" => observed = Some(val),
             "--confidence-permille" => {
-                confidence_permille = val
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|n| *n <= 1000)
-                    .ok_or_else(|| CliError::MalformedValue {
-                        option: name.to_owned(),
-                        value: val,
-                        reason: "expected integer in 0..=1000".to_owned(),
-                        command: Some(CMD.to_owned()),
-                        index: tok.index,
-                    })?;
+                confidence_permille =
+                    val.parse::<u16>()
+                        .ok()
+                        .filter(|n| *n <= 1000)
+                        .ok_or_else(|| CliError::MalformedValue {
+                            option: name.to_owned(),
+                            value: val,
+                            reason: "expected integer in 0..=1000".to_owned(),
+                            command: Some(CMD.to_owned()),
+                            index: tok.index,
+                        })?;
             }
             "--half-life-days" => {
                 half_life_days = val
@@ -765,7 +767,8 @@ pub fn parse_memory_args(tokens: &[ArgToken]) -> Result<MemoryCommand, CliError>
     }
 }
 
-/// Executes `fss search` with strict pre-ranking capability and privacy filtering.
+/// Executes `fss search` with strict pre-ranking capability and privacy filtering, consuming the
+/// persisted live DBSP index under `<root>/state/live_search/` when present (`RC-92`).
 #[must_use]
 pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
     let snapshot = match read_deployment(&args.root, &OrientLimits::default()) {
@@ -780,6 +783,95 @@ pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
             return (err, ExitIdentity::RUNTIME_FAILURE);
         }
     };
+
+    let granted_caps: BTreeSet<String> = args.capabilities.iter().cloned().collect();
+    let live_inspection = inspect_live_search_read_only(&args.root, &snapshot.anchor, None);
+    if live_inspection.freshness != LiveSearchFreshness::Absent {
+        let can_read_events = granted_caps.contains(CAP_SEARCH_EVENTS);
+        let outcome = if can_read_events {
+            query_live_search_advisory(&live_inspection, &args.query, None, args.top_k)
+        } else {
+            let mut empty = query_live_search_advisory(&live_inspection, "", None, 1);
+            empty.hits.clear();
+            empty.omitted_hits = 0;
+            empty.continuation = None;
+            empty
+        };
+        let hits_json: Vec<String> = outcome
+            .hits
+            .iter()
+            .map(|h| {
+                let domains: Vec<String> = h
+                    .provenance_card
+                    .shared_failure_domains
+                    .iter()
+                    .map(|d| string(d))
+                    .collect();
+                object(&[
+                    ("docId", string(&h.doc_id)),
+                    ("kind", string("event")),
+                    ("scoreBps", h.score_bps.to_string()),
+                    ("multiplicity", h.multiplicity.to_string()),
+                    (
+                        "provenanceEquation",
+                        string(&h.provenance_card.polynomial_equation),
+                    ),
+                    ("sharedFailureDomains", array(&domains)),
+                    (
+                        "provenanceClass",
+                        string(h.provenance_card.provenance_class),
+                    ),
+                    (
+                        "grantsEffectAuthority",
+                        h.provenance_card.grants_effect_authority.to_string(),
+                    ),
+                ])
+            })
+            .collect();
+        let search_gen_json = outcome
+            .search_generation
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), string);
+        let proof_ptr_json = outcome
+            .proof_pointer
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), string);
+        let continuation_json = outcome
+            .continuation
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), string);
+        let degradation_json = outcome
+            .degradation_notice
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), string);
+        let corpus_size = if can_read_events {
+            live_inspection
+                .index
+                .as_ref()
+                .map_or(0, fss_search::dbsp_provenance::DbspSearchIndex::doc_count)
+        } else {
+            0
+        };
+        let out = object(&[
+            ("format", string("fss-hybrid-search/v1")),
+            ("backend", string("dbsp-zset-live")),
+            ("prefilterEnforced", "true".to_owned()),
+            ("certifiesAbsence", "false".to_owned()),
+            ("grantsEffectAuthority", "false".to_owned()),
+            ("freshness", string(outcome.freshness.as_str())),
+            ("searchHighWater", outcome.search_high_water.to_string()),
+            ("authorityAnchor", outcome.authority_anchor.to_string()),
+            ("searchGeneration", search_gen_json),
+            ("proofPointer", proof_ptr_json),
+            ("authorizedCorpusSize", corpus_size.to_string()),
+            ("omittedHits", outcome.omitted_hits.to_string()),
+            ("continuation", continuation_json),
+            ("bytesRead", outcome.bytes_read.to_string()),
+            ("degradation", degradation_json),
+            ("hits", array(&hits_json)),
+        ]);
+        return (out, ExitIdentity::SUCCESS);
+    }
 
     let mut docs: Vec<SearchDocument> = Vec::new();
     for ev in &snapshot.events {
@@ -804,7 +896,7 @@ pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
     }
 
     let scope = SearchCapabilityScope {
-        granted_capabilities: args.capabilities.iter().cloned().collect::<BTreeSet<_>>(),
+        granted_capabilities: granted_caps,
         kind_filter: args.kind,
         top_k: args.top_k,
     };
@@ -833,6 +925,13 @@ pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
         ("format", string("fss-hybrid-search/v1")),
         ("prefilterEnforced", "true".to_owned()),
         ("certifiesAbsence", "false".to_owned()),
+        ("grantsEffectAuthority", "false".to_owned()),
+        ("freshness", string("absent")),
+        ("searchHighWater", "null".to_owned()),
+        (
+            "authorityAnchor",
+            snapshot.anchor.commit_sequence.to_string(),
+        ),
         (
             "authorizedCorpusSize",
             res.authorized_corpus_size.to_string(),
@@ -1032,10 +1131,7 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
                     let v = reconcile_memory_with_observed(n, observed_claim);
                     object(&[
                         ("memoryId", string(&n.memory_id)),
-                        (
-                            "winningProvenance",
-                            string(v.winning_provenance.as_str()),
-                        ),
+                        ("winningProvenance", string(v.winning_provenance.as_str())),
                         ("canonicalClaim", string(&v.canonical_claim)),
                         (
                             "contradictionDetected",
@@ -1052,7 +1148,10 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
             let out = object(&[
                 ("format", string("fss-operational-memory/v1")),
                 ("action", string("reconcile")),
-                ("canonicalWinner", string(ProvenanceClass::Observed.as_str())),
+                (
+                    "canonicalWinner",
+                    string(ProvenanceClass::Observed.as_str()),
+                ),
                 ("canonicalClaim", string(observed_claim)),
                 ("rememberedOverrodeObserved", "false".to_owned()),
                 ("verdicts", array(&verdicts)),

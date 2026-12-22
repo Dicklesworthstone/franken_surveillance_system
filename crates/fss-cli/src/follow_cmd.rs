@@ -33,9 +33,9 @@ use fss_reference::agent_orient::{
 use crate::agent_json;
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{
-    ERR_AGENT_CONTEXT_INCOMPLETE, RenderError, ResponseParts, build_response, collect_options,
-    contexts, internal_failure, principal, read_only_boundary, read_refusal, rendered,
-    request_identity, required_root, take,
+    ERR_AGENT_CONTEXT_INCOMPLETE, RenderError, ResponseParts, build_response,
+    build_response_for_root, collect_options, contexts, internal_failure, principal,
+    read_only_boundary, read_refusal, rendered, request_identity, required_root, take,
 };
 use crate::token::ArgToken;
 
@@ -393,10 +393,14 @@ pub(crate) fn meaningful_delta_json(
 }
 
 fn follow_response(
+    root: &std::path::Path,
     follow: &DeploymentFollow,
     request_digest: ContentDigest,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    build_response(follow_response_parts(follow, request_digest, None, None)?)
+    build_response_for_root(
+        root,
+        follow_response_parts(follow, request_digest, None, None)?,
+    )
 }
 
 fn follow_response_parts(
@@ -699,7 +703,7 @@ pub(crate) fn execute_follow_with_request_control(
         Ok(follow) => {
             let digest = request_digest(args, &follow.result.capsule().anchor);
             return rendered(
-                follow_response(&follow, digest),
+                follow_response(&args.root, &follow, digest),
                 ExitIdentity::SUCCESS,
                 "follow",
                 &args.root,

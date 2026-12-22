@@ -68,6 +68,42 @@ pub(crate) fn build_response(parts: ResponseParts) -> Result<String, Box<dyn std
     build_response_with_resnapshot(parts, false)
 }
 
+/// Builds a validated `AgentResponseEnvelope` and attaches pure read-only live DBSP search
+/// freshness (`searchGeneration`, `proofPointers`, and explicit lag/corruption/degradation
+/// notices) when `<root>/state/live_search/` exists on disk (`RC-92`).
+pub(crate) fn build_response_for_root(
+    root: &std::path::Path,
+    mut parts: ResponseParts,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let inspection =
+        fss_reference::live_search_memory::inspect_live_search_read_only(root, &parts.anchor, None);
+    if let Some(ptr) = inspection.proof_pointer()
+        && !parts.proof_pointers.contains(&ptr)
+    {
+        parts.proof_pointers.push(ptr);
+    }
+    if let Some(warn) = inspection.warning_notice
+        && !parts.warnings.contains(&warn)
+    {
+        parts.warnings.push(warn);
+    }
+    if let Some(deg) = inspection.degradation_notice
+        && !parts.degradation.contains(&deg)
+    {
+        parts.degradation.push(deg);
+    }
+    let privacy = privacy_projection(&parts.anchor).envelope_json();
+    let capabilities = vec![parts.capability.to_owned()];
+    build_response_for_basis_privacy_capabilities_and_search(
+        parts,
+        false,
+        fss_core::reference_contract_basis(),
+        privacy,
+        capabilities,
+        inspection.search_generation_token.as_deref(),
+    )
+}
+
 pub(crate) fn build_response_with_resnapshot(
     parts: ResponseParts,
     resnapshot_required: bool,
@@ -472,6 +508,24 @@ fn build_response_for_basis_privacy_and_capabilities(
     privacy: String,
     capabilities: Vec<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    build_response_for_basis_privacy_capabilities_and_search(
+        parts,
+        resnapshot_required,
+        basis,
+        privacy,
+        capabilities,
+        None,
+    )
+}
+
+fn build_response_for_basis_privacy_capabilities_and_search(
+    parts: ResponseParts,
+    resnapshot_required: bool,
+    basis: fss_core::ContractBasis,
+    privacy: String,
+    capabilities: Vec<String>,
+    search_generation: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let payload_digest = ContentDigest::sha256(parts.payload_json.as_bytes());
     let short = parts.request_digest.to_text();
     let hex = short.split_once(':').map_or(short.as_str(), |(_, hex)| hex);
@@ -517,6 +571,10 @@ fn build_response_for_basis_privacy_and_capabilities(
         parts.created_at_ns,
     )?;
     envelope.validate().map_err(ContractBasisError::Contract)?;
-    agent_json::response_envelope(&envelope, &parts.affordance_objects)
-        .ok_or_else(|| RenderError("affordance objects do not match the envelope").into())
+    agent_json::response_envelope_with_search(
+        &envelope,
+        &parts.affordance_objects,
+        search_generation,
+    )
+    .ok_or_else(|| RenderError("affordance objects do not match the envelope").into())
 }

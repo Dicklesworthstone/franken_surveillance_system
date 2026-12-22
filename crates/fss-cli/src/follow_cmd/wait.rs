@@ -10,7 +10,9 @@ use fss_reference::agent_follow::wait::{
 };
 
 use super::*;
-use crate::orient_cmd::{build_response_with_resnapshot, execution_diagnostic};
+use crate::orient_cmd::{
+    build_response_for_root, build_response_with_resnapshot, execution_diagnostic,
+};
 
 const ERR_RESNAPSHOT: &str = "ERR-AGENT-RESNAPSHOT-001";
 const ERR_TIMEOUT: &str = "ERR-OP-TIMEOUT-001";
@@ -219,7 +221,7 @@ fn result_response(
                 .to_owned(),
         );
         parts.degradation.extend(accounting(args, &result.progress));
-        return build_response(parts);
+        return build_response_for_root(&args.root, parts);
     }
     let (error_id, reason, recovery, retry, resnapshot) = match result.wake {
         FollowWaitWake::ResnapshotRequired => (

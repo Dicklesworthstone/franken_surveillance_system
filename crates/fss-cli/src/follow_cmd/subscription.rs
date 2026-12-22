@@ -27,7 +27,7 @@ use fss_reference::deployment_session::follow::{
 
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{
-    ResponseParts, build_response, build_response_with_resnapshot, execution_diagnostic,
+    ResponseParts, build_response_for_root, build_response_with_resnapshot, execution_diagnostic,
     internal_failure, rendered, take,
 };
 use crate::session_cmd;
@@ -403,7 +403,7 @@ fn delivery_response(
             "The view estimate covers the returned comparison. Journal verification, publication, history revalidation and any prior page reconstruction are additional bounded work. At most two comparisons are admitted. Delivery does not renew an evidence clock, lease or grant.".to_owned(),
         );
     }
-    build_response(parts)
+    build_response_for_root(&args.root, parts)
 }
 
 fn wait_accounting(args: &FollowArgs, progress: &FollowWaitProgress) -> Vec<String> {

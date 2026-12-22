@@ -17,7 +17,7 @@ use super::diagnostics::{
     RenderError, internal_failure_with_detail, read_only_boundary, read_refusal, rendered,
 };
 use super::history;
-use super::response::{ResponseParts, build_response};
+use super::response::{ResponseParts, build_response, build_response_for_root};
 use crate::agent_json;
 use crate::compact_replay::{Refusal, Replay};
 use crate::error::ExitIdentity;
@@ -150,38 +150,41 @@ fn orient_response(
     } else {
         agent_json::budget_summary(&orientation.requested, &orientation.consumed)
     };
-    let full_json = build_response(ResponseParts {
-        operation: "session.orient",
-        request_digest: session.map_or(orientation.request_digest, |read| read.request_digest),
-        principal: capsule.principal_id.clone(),
-        session_id: Some(capsule.session_id.as_str().to_owned()),
-        mission_id: Some(capsule.mission_id.as_str().to_owned()),
-        anchor: capsule.anchor.clone(),
-        view: orientation.view,
-        capability: CAPABILITY_SITUATION_READ,
-        outcome: ResponseOutcome::Ok,
-        error_id: None,
-        payload_schema: "fss.situation_capsule.v1",
-        payload_json,
-        epistemic_state: orientation.epistemic_state,
-        completeness: capsule.completeness,
-        warnings,
-        contradictions: orientation.contradictions.clone(),
-        degradation,
-        budgets_json,
-        proof_pointers,
-        affordances: capsule.frame.next.clone(),
-        affordance_objects,
-        decision_fingerprint: capsule.decision_fingerprint()?,
-        compression_receipt_id: Some(publication.compression_receipt.receipt_id.clone()),
-        continuation: publication.context_pack.continuation.clone(),
-        recovery_class: "safe_read_retry",
-        safe_retry: ResponseSafeRetry::YesSameRequest,
-        boundary,
-        created_at_ns: capsule.created_at.0,
-        workspace_revision: session.map(|read| read.revision.capsule().revision),
-        idempotency_key: None,
-    })?;
+    let full_json = build_response_for_root(
+        &args.root,
+        ResponseParts {
+            operation: "session.orient",
+            request_digest: session.map_or(orientation.request_digest, |read| read.request_digest),
+            principal: capsule.principal_id.clone(),
+            session_id: Some(capsule.session_id.as_str().to_owned()),
+            mission_id: Some(capsule.mission_id.as_str().to_owned()),
+            anchor: capsule.anchor.clone(),
+            view: orientation.view,
+            capability: CAPABILITY_SITUATION_READ,
+            outcome: ResponseOutcome::Ok,
+            error_id: None,
+            payload_schema: "fss.situation_capsule.v1",
+            payload_json,
+            epistemic_state: orientation.epistemic_state,
+            completeness: capsule.completeness,
+            warnings,
+            contradictions: orientation.contradictions.clone(),
+            degradation,
+            budgets_json,
+            proof_pointers,
+            affordances: capsule.frame.next.clone(),
+            affordance_objects,
+            decision_fingerprint: capsule.decision_fingerprint()?,
+            compression_receipt_id: Some(publication.compression_receipt.receipt_id.clone()),
+            continuation: publication.context_pack.continuation.clone(),
+            recovery_class: "safe_read_retry",
+            safe_retry: ResponseSafeRetry::YesSameRequest,
+            boundary,
+            created_at_ns: capsule.created_at.0,
+            workspace_revision: session.map(|read| read.revision.capsule().revision),
+            idempotency_key: None,
+        },
+    )?;
     if args.compact || args.replay.is_some() {
         let compact = crate::compact_envelope::render_compact_orientation(
             &crate::compact_envelope::CompactOrientInput {

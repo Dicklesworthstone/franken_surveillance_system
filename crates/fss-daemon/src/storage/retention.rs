@@ -820,6 +820,15 @@ impl StorageEngine {
                 .object_tombstone(&root.media_digest)?
                 .is_some()
             {
+                let head = self.projection.head_anchor();
+                let _ = self.live_search.retract_source_and_checkpoint(
+                    head.commit_sequence,
+                    head.authority_root,
+                    1,
+                    1,
+                    format!("ev:{}", root.media_digest.to_text()),
+                    "retention_tombstone",
+                );
                 decode_scan.retire_roots(std::iter::once(root.root_id.as_str()));
                 completed.insert(root.root_id.clone());
             }

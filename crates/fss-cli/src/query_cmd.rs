@@ -25,9 +25,9 @@ use crate::agent_json;
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::history::{self, HistoricalScope};
 use crate::orient_cmd::{
-    ERR_AGENT_CONTEXT_INCOMPLETE, RenderError, ResponseParts, build_response, collect_options,
-    contexts, internal_failure, principal, read_only_boundary, rendered, request_identity,
-    required_root, take,
+    ERR_AGENT_CONTEXT_INCOMPLETE, RenderError, ResponseParts, build_response_for_root,
+    collect_options, contexts, internal_failure, principal, read_only_boundary, rendered,
+    request_identity, required_root, take,
 };
 use crate::token::ArgToken;
 
@@ -768,8 +768,10 @@ fn query_response(
     if let Some(scope) = historical {
         warnings.push(scope.warning());
     }
-    build_response(ResponseParts {
-        operation: "query",
+    build_response_for_root(
+        &args.root,
+        ResponseParts {
+            operation: "query",
         request_digest,
         principal: args.request.principal.clone(),
         session_id: Some(query.session_id.as_str().to_owned()),
@@ -800,7 +802,8 @@ fn query_response(
         created_at_ns: capsule.created_at.0,
         workspace_revision: None,
         idempotency_key: None,
-    })
+        },
+    )
 }
 
 fn refusal(
@@ -827,8 +830,10 @@ fn refusal(
         encoder.text(&snapshot_anchor_token(snapshot));
         encoder.text(reason);
     });
-    build_response(ResponseParts {
-        operation: "query", request_digest: digest, principal: args.request.principal.clone(),
+    build_response_for_root(
+        &args.root,
+        ResponseParts {
+            operation: "query", request_digest: digest, principal: args.request.principal.clone(),
         session_id: None, mission_id: None, anchor: snapshot.anchor.clone(), view: AgentView::Case,
         capability: CAPABILITY_QUERY, outcome: ResponseOutcome::Refused,
         error_id: Some(ERR_AGENT_CONTEXT_INCOMPLETE), payload_schema: AgentCognitiveEnvelope::SCHEMA,
@@ -842,7 +847,8 @@ fn refusal(
         safe_retry: ResponseSafeRetry::No,
         boundary: read_only_boundary("Read refused; refresh the anchor or narrow the admitted bound.".to_owned()),
         created_at_ns: snapshot.latest_evidence_time.0, workspace_revision: None, idempotency_key: None,
-    })
+        },
+    )
 }
 
 /// Reads one verified snapshot, invokes the native query engine, and renders one complete

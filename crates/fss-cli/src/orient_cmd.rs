@@ -82,8 +82,9 @@ pub(crate) use response::{
     ResponseParts, build_event_hydration_response, build_footage_response,
     build_localizations_response, build_onvif_response, build_probe_response, build_qsr_response,
     build_recording_replay_response, build_recording_response, build_recording_utc_response,
-    build_report_catalog_response, build_response, build_response_with_resnapshot,
-    build_retained_recording_replay_response, build_sources_response, build_tracks_response,
+    build_report_catalog_response, build_response, build_response_for_root,
+    build_response_with_resnapshot, build_retained_recording_replay_response,
+    build_sources_response, build_tracks_response,
 };
 
 use crate::agent_json;

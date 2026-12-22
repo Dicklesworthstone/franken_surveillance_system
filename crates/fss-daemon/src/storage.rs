@@ -124,6 +124,7 @@ pub struct StorageEngine {
     next_delta_seq: u64,
     next_chunk_seq: u64,
     ingest_paused_reason: Option<&'static str>,
+    live_search: crate::live_search::DaemonLiveSearchEngine,
 }
 
 impl StorageEngine {
@@ -375,6 +376,66 @@ impl StorageEngine {
         .map_err(|err| DaemonError::InvalidConfig {
             detail: format!("failed to open v2 effects journal: {err}"),
         })?;
+        let (mut live_search, search_needs_rebuild) =
+            crate::live_search::DaemonLiveSearchEngine::open_durable(
+                &root_dir,
+                crate::live_search::DaemonLiveSearchEngine::default_model_generation(),
+                fss_search::dbsp_provenance::ProvenanceBudget::default(),
+            )
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("failed to open live search index: {err:?}"),
+            })?;
+        let head_anchor_at_open = projection.head_anchor();
+        let head_seq = head_anchor_at_open.commit_sequence;
+        if search_needs_rebuild
+            || (live_search.durable_dir().is_some_and(|d| d.exists())
+                && live_search.index().search_high_water() < head_seq)
+        {
+            let mut committed_events: Vec<(u64, EventHypothesis)> = Vec::new();
+            let mut tombstoned_digests: BTreeSet<ContentDigest> =
+                reference_deletions.deleted_objects().clone();
+            if head_seq > 0 {
+                let mut seq = 0u64;
+                ledger.visit_batches_range(1, head_seq, &mut |batch| {
+                    seq = seq.saturating_add(1);
+                    for delta in &batch.deltas {
+                        if delta.family == FAMILY_EVENT_REVISION
+                            && let Ok(proj_raw) = pack_store.read_verified(&delta.payload_digest)
+                            && let Ok(ProjectionRecordPayload::EventRevision(ev_payload)) =
+                                ProjectionRecordPayload::decode_bytes(&proj_raw)
+                            && let Ok(ev_raw) = pack_store.read_verified(&ev_payload.event_root)
+                            && let Ok(event) = EventHypothesis::from_revision_bytes(&ev_raw)
+                        {
+                            for edge in &event.evidence {
+                                if pack_store
+                                    .object_tombstone(&edge.digest)
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                                {
+                                    tombstoned_digests.insert(edge.digest);
+                                }
+                                if let Some(cap) = edge.capsule_digest
+                                    && pack_store.object_tombstone(&cap).ok().flatten().is_some()
+                                {
+                                    tombstoned_digests.insert(cap);
+                                }
+                            }
+                            committed_events.push((seq, event));
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            let _ = live_search.rebuild_from_committed_events(
+                &committed_events,
+                &tombstoned_digests,
+                head_seq,
+                head_anchor_at_open.authority_root,
+                1,
+                1,
+            );
+        }
         let sink =
             LedgerPackProjectionSink::new(ledger, Arc::clone(&pack_store), Arc::clone(&projection));
         let combiner = Arc::new(CommitCombiner::new(sink, CommitCombinerConfig::default())?);
@@ -383,7 +444,6 @@ impl StorageEngine {
         // Seed monotonic chunk & delta sequences strictly past any prior daemon run's
         // committed sequence and published `gop:` root IDs so daemon restarts never collide
         // with existing PackStore virtual roots or ledger delta IDs.
-        let head_seq = projection.head_anchor().commit_sequence;
         let (candidates, candidate_roots, pending_deletions, seed_seq) =
             recover_retained_roots(&pack_store, head_seq)?;
 
@@ -425,6 +485,7 @@ impl StorageEngine {
             next_delta_seq: seed_seq,
             next_chunk_seq: seed_seq,
             ingest_paused_reason: None,
+            live_search,
         };
         engine.refresh_retention_pins()?;
         engine.refresh_catalog_reference_pins()?;
@@ -480,6 +541,49 @@ impl StorageEngine {
     #[must_use]
     pub fn projection(&self) -> &Arc<MvccProjectionStore> {
         &self.projection
+    }
+
+    /// Returns a read-only view of the live DBSP search engine bound to this storage owner (`RC-92`).
+    #[must_use]
+    pub const fn live_search(&self) -> &crate::live_search::DaemonLiveSearchEngine {
+        &self.live_search
+    }
+
+    /// Returns a mutable handle to the live DBSP search engine owned by this storage engine (`RC-92`).
+    pub fn live_search_mut(&mut self) -> &mut crate::live_search::DaemonLiveSearchEngine {
+        &mut self.live_search
+    }
+
+    /// Certifies the Cross-Plane Retraction Invariant for `retracted_source` at `deletion_anchor_seq` (`RC-92`).
+    pub fn certify_search_deletion_closure(
+        &self,
+        retracted_source: &str,
+        deletion_anchor_seq: u64,
+    ) -> Result<
+        fss_search::dbsp_provenance::DeletionClosureWitness,
+        fss_search::dbsp_provenance::ProvenanceError,
+    > {
+        self.live_search
+            .certify_deletion_closure(retracted_source, deletion_anchor_seq)
+    }
+
+    /// Retracts a deleted or privacy-redacted source indeterminate from live search and publishes
+    /// the updated checkpoint at the current authority head (`RC-92`).
+    pub fn retract_live_search_source(
+        &mut self,
+        source_var: impl Into<String>,
+        reason: impl Into<String>,
+        privacy_epoch: u64,
+    ) -> Result<(), fss_search::dbsp_provenance::ProvenanceError> {
+        let head = self.projection.head_anchor();
+        self.live_search.retract_source_and_checkpoint(
+            head.commit_sequence,
+            head.authority_root,
+            1,
+            privacy_epoch,
+            source_var,
+            reason,
+        )
     }
 
     /// Returns the shared sealed packfile store for read-only verification.
@@ -1054,7 +1158,18 @@ impl StorageEngine {
         } else {
             self.refresh_retention_pins()?;
         }
-        Ok(receipt_from_coalesced(committed))
+        let receipt = receipt_from_coalesced(committed);
+        // Feed the committed cognition-plane event revision into the live DBSP search index
+        // (`RC-92`). Derived search overflow marks degraded status cleanly without rolling back
+        // the already-committed canonical authority ledger batch.
+        let _ = self.live_search.ingest_committed_event(
+            receipt.commit_sequence,
+            receipt.authority_root,
+            1,
+            1,
+            event,
+        );
+        Ok(receipt)
     }
 
     /// Durably attaches a hold through this exclusively owned storage writer.
@@ -1261,6 +1376,7 @@ impl StorageEngine {
                 ),
             });
         }
+        let mut live_search = self.live_search;
         let _ = self.combiner.shutdown()?;
         let combiner = Arc::try_unwrap(self.combiner).map_err(|_| DaemonError::ShutdownViolation {
             detail: "CommitCombiner still referenced during storage shutdown (stop ControlPlaneServer first)".to_owned(),
@@ -1271,6 +1387,9 @@ impl StorageEngine {
         let _ = ledger.force_checkpoint()?;
         let verify = ledger.verify_full_chain()?;
         let projection_snapshot_bytes = projection.compact_snapshot()?;
+        if live_search.durable_dir().is_some_and(|d| d.exists()) {
+            let _ = live_search.publish_checkpoint_now();
+        }
 
         Ok(StorageShutdownSummary {
             head_commit_sequence: verify.head_commit_sequence,

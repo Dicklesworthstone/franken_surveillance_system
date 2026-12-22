@@ -98,6 +98,16 @@ pub const DEPLOYMENT_SCOPE_ANCHOR: &str = "deployment_scope_anchor";
 /// the answer's privacy `policyGenerationId`.
 #[must_use]
 pub fn evidence_anchor(value: &LedgerAnchor) -> String {
+    evidence_anchor_with_search(value, None)
+}
+
+/// `LedgerAnchor` as `fss.evidence_anchor.v1`, optionally binding a schema-valid
+/// `searchGeneration` token (`RC-92`).
+#[must_use]
+pub fn evidence_anchor_with_search(
+    value: &LedgerAnchor,
+    search_generation: Option<&str>,
+) -> String {
     object(&[
         ("schema", string("fss.evidence_anchor.v1")),
         ("deploymentId", string(&value.site_lineage)),
@@ -126,7 +136,7 @@ pub fn evidence_anchor(value: &LedgerAnchor) -> String {
         ("modelGeneration", "null".to_owned()),
         ("calibrationGeneration", "null".to_owned()),
         ("graphGeneration", "null".to_owned()),
-        ("searchGeneration", "null".to_owned()),
+        ("searchGeneration", optional_string(search_generation)),
     ])
 }
 
@@ -1591,6 +1601,17 @@ fn cognitive_envelope_fields(
 /// when the counts differ).
 #[must_use]
 pub fn response_envelope(value: &AgentResponseEnvelope, affordances: &[String]) -> Option<String> {
+    response_envelope_with_search(value, affordances, None)
+}
+
+/// `AgentResponseEnvelope` as `fss.agent_response_envelope.v1` with optional live DBSP
+/// `searchGeneration` bound onto `inputAnchor` (`RC-92`).
+#[must_use]
+pub fn response_envelope_with_search(
+    value: &AgentResponseEnvelope,
+    affordances: &[String],
+    search_generation: Option<&str>,
+) -> Option<String> {
     if affordances.len() != value.affordances.len() {
         return None;
     }
@@ -1605,7 +1626,10 @@ pub fn response_envelope(value: &AgentResponseEnvelope, affordances: &[String]) 
         ("sessionId", optional_string(value.session_id.as_deref())),
         ("missionId", optional_string(value.mission_id.as_deref())),
         ("traceId", string(&value.trace_id)),
-        ("inputAnchor", evidence_anchor(&value.input_anchor)),
+        (
+            "inputAnchor",
+            evidence_anchor_with_search(&value.input_anchor, search_generation),
+        ),
         (
             "outputAnchor",
             value
