@@ -570,6 +570,129 @@ fn factorized_free_join_certification_and_natural_join_oracle() -> TestResult {
 }
 
 #[test]
+fn zset_boundary_consolidation_is_permutation_invariant() -> TestResult {
+    for (limit, step) in [(i64::MAX, 1), (i64::MIN, -1)] {
+        let expected = ZSet::from_iter_checked([("key", limit)])?;
+        for [a, b, c] in [
+            [limit, step, -step],
+            [limit, -step, step],
+            [step, limit, -step],
+            [step, -step, limit],
+            [-step, limit, step],
+            [-step, step, limit],
+        ] {
+            let actual = ZSet::from_iter_checked([("key", a), ("key", b), ("key", c)])?;
+            assert_eq!(actual, expected);
+        }
+        assert!(matches!(
+            ZSet::from_iter_checked([("key", limit), ("key", step)]),
+            Err(GraphError::ArithmeticOverflow(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn zset_boundary_difference_never_requires_a_standalone_inverse() -> TestResult {
+    let minimum = ZSet::from_iter_checked([("key", i64::MIN)])?;
+    assert!(minimum.subtract(&minimum)?.is_empty());
+    let negative = ZSet::from_iter_checked([("key", -1)])?;
+    assert_eq!(negative.subtract(&minimum)?.weight(&"key"), i64::MAX);
+    assert!(matches!(
+        minimum.negate(),
+        Err(GraphError::ArithmeticOverflow(_))
+    ));
+    assert!(matches!(
+        ZSet::new().subtract(&minimum),
+        Err(GraphError::ArithmeticOverflow(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn zset_boundary_two_hop_retraction_is_certified_and_replayable() -> TestResult {
+    let ab = ("a".to_owned(), "b".to_owned());
+    let bc = ("b".to_owned(), "c".to_owned());
+    let state = ZSetGraphState {
+        nodes: ZSet::new(),
+        arcs: ZSet::from_iter_checked([(ab.clone(), i64::MAX), (bc.clone(), 1)])?,
+    };
+    let mut batch = ZSetDeltaBatch {
+        commit_sequence: 2,
+        node_deltas: Vec::new(),
+        arc_deltas: vec![(ab, -i64::MAX), (bc, -1)],
+    };
+    let bounds = zset::bound(0, 2, 2);
+    let budget = registered(&bounds);
+    let (empty, run) = zset::advance_cancellable(&state, &batch, budget, &|| false)?;
+    assert_eq!(empty, ZSetGraphState::default());
+    assert_eq!(run.output.two_hop_delta_count, 1);
+    assert_eq!(run.output.delta_records.len(), 4);
+    certify(&run, &zset::IDENTITY, &bounds, |short| {
+        zset_incremental_maintenance(&state, &batch, short)
+    })?;
+    batch.arc_deltas.reverse();
+    assert_eq!(zset_incremental_maintenance(&state, &batch, budget)?, run);
+    Ok(())
+}
+
+#[test]
+fn zset_boundary_join_delta_matches_independent_wide_products() -> TestResult {
+    // Choose old and new relations independently. Only the two incoming changes
+    // and the emitted change must fit the signed wire format.
+    let weights = [
+        i64::MIN,
+        i64::MIN + 1,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let relation = |u: &str, v: &str, weight| {
+        ZSet::from_iter_checked([((u.to_owned(), v.to_owned()), weight)])
+    };
+    let key = ("a".to_owned(), "b".to_owned(), "c".to_owned());
+    let mut cases = 0;
+    for l in weights {
+        for next_l in weights {
+            let Some(dl) = next_l.checked_sub(l) else {
+                continue;
+            };
+            let left = relation("a", "b", l)?;
+            let change = relation("a", "b", dl)?;
+            for r in weights {
+                for next_r in weights {
+                    let Some(dr) = next_r.checked_sub(r) else {
+                        continue;
+                    };
+                    let expected =
+                        i128::from(next_l) * i128::from(next_r) - i128::from(l) * i128::from(r);
+                    let actual = zset_incremental_equijoin(
+                        &left,
+                        &change,
+                        &relation("b", "c", r)?,
+                        &relation("b", "c", dr)?,
+                    );
+                    if let Ok(weight) = i64::try_from(expected) {
+                        let result = actual?;
+                        assert_eq!(result.weight(&key), weight);
+                        assert_eq!(result.len(), usize::from(weight != 0));
+                    } else {
+                        assert!(matches!(actual, Err(GraphError::ArithmeticOverflow(_))));
+                    }
+                    cases += 1;
+                }
+            }
+        }
+    }
+    emit_log(zset::IDENTITY.algorithm_id, cases, "wide-product-parity");
+    Ok(())
+}
+
+#[test]
 fn zset_incremental_view_certification_and_abelian_group_laws() -> TestResult {
     // Verify Abelian group and bilinear join laws first.
     let a = ZSet::from_iter_checked([("k1".to_owned(), 2), ("k2".to_owned(), -1)])?;

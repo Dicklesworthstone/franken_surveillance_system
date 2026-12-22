@@ -7,7 +7,7 @@
 //! `Delta(A join B) = (Delta A join B_prev) + (A_prev join Delta B) + (Delta A join Delta B)`
 //! (`Q(I(Delta)) == I(Delta Q)` exactness).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use fss_core::{CanonicalEncoder, ContentDigest};
 
@@ -74,16 +74,12 @@ impl<K: Ord + Clone> ZSet<K> {
     ///
     /// # Errors
     ///
-    /// Returns [`GraphError::ArithmeticOverflow`] if any multiplicity addition overflows `i64`.
+    /// Returns [`GraphError::ArithmeticOverflow`] if a consolidated weight does not fit `i64`.
     pub fn from_iter_checked<I>(iter: I) -> Result<Self, GraphError>
     where
         I: IntoIterator<Item = (K, i64)>,
     {
-        let mut zset = Self::new();
-        for (k, w) in iter {
-            zset.add_weight(k, w)?;
-        }
-        Ok(zset)
+        consolidate(iter.into_iter(), std::convert::identity, &mut || Ok(()))
     }
 
     /// Adds `delta` to the multiplicity of `key`, removing the entry if the new multiplicity is 0.
@@ -167,8 +163,20 @@ impl<K: Ord + Clone> ZSet<K> {
     ///
     /// Returns [`GraphError::ArithmeticOverflow`] on `i64` overflow.
     pub fn subtract(&self, other: &Self) -> Result<Self, GraphError> {
-        let neg = other.negate()?;
-        self.add(&neg)
+        // MIN - MIN is representable even though -MIN alone is not.
+        let mut out = self.clone();
+        for (key, &weight) in &other.entries {
+            let next = out
+                .weight(key)
+                .checked_sub(weight)
+                .ok_or(GraphError::ArithmeticOverflow("zset_multiplicity"))?;
+            if next == 0 {
+                out.entries.remove(key);
+            } else {
+                out.entries.insert(key.clone(), next);
+            }
+        }
+        Ok(out)
     }
 
     /// Linear filter operator: `Delta(filter(S)) == filter(Delta(S))`.
@@ -196,14 +204,22 @@ pub fn zset_equijoin(
     left: &ZSet<(String, String)>,
     right: &ZSet<(String, String)>,
 ) -> Result<ZSet<(String, String, String)>, GraphError> {
-    join_charged(left, right, &mut || Ok(()))
+    let mut out = ZSet::new();
+    visit_join(left, right, &mut || Ok(()), &mut |(x, y, z), wl, wr| {
+        let weight = wl
+            .checked_mul(wr)
+            .ok_or(GraphError::ArithmeticOverflow("zset_join_mul"))?;
+        out.add_weight((x.to_owned(), y.to_owned(), z.to_owned()), weight)
+    })?;
+    Ok(out)
 }
 
-fn join_charged(
-    left: &ZSet<(String, String)>,
-    right: &ZSet<(String, String)>,
+fn visit_join<'a>(
+    left: &'a ZSet<(String, String)>,
+    right: &'a ZSet<(String, String)>,
     charge: &mut impl FnMut() -> Result<(), GraphError>,
-) -> Result<ZSet<(String, String, String)>, GraphError> {
+    emit: &mut impl FnMut((&'a str, &'a str, &'a str), i64, i64) -> Result<(), GraphError>,
+) -> Result<(), GraphError> {
     let mut right_by_key: BTreeMap<&str, Vec<(&str, i64)>> = BTreeMap::new();
     for ((y, z), &w) in right.iter() {
         charge()?;
@@ -212,20 +228,16 @@ fn join_charged(
             .or_default()
             .push((z.as_str(), w));
     }
-    let mut out = ZSet::new();
     for ((x, y), &wl) in left.iter() {
         charge()?;
         if let Some(matches) = right_by_key.get(y.as_str()) {
             for &(z, wr) in matches {
                 charge()?;
-                let prod = wl
-                    .checked_mul(wr)
-                    .ok_or(GraphError::ArithmeticOverflow("zset_join_mul"))?;
-                out.add_weight((x.clone(), y.clone(), z.to_owned()), prod)?;
+                emit((x, y, z), wl, wr)?;
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Bilinear incremental DBSP equijoin:
@@ -233,7 +245,7 @@ fn join_charged(
 ///
 /// # Errors
 ///
-/// Returns [`GraphError::ArithmeticOverflow`] on weight overflow.
+/// Returns [`GraphError::ArithmeticOverflow`] if a consolidated triple change exceeds `i64`.
 pub fn zset_incremental_equijoin(
     prev_left: &ZSet<(String, String)>,
     delta_left: &ZSet<(String, String)>,
@@ -252,10 +264,26 @@ pub(crate) fn incremental_join_charged(
     delta_right: &ZSet<(String, String)>,
     charge: &mut impl FnMut() -> Result<(), GraphError>,
 ) -> Result<ZSet<(String, String, String)>, GraphError> {
-    let term1 = join_charged(delta_left, prev_right, charge)?;
-    let term2 = join_charged(prev_left, delta_right, charge)?;
-    let term3 = join_charged(delta_left, delta_right, charge)?;
-    term1.add(&term2)?.add(&term3)
+    // Each triple has at most one product per term. Narrow only their sum:
+    // retracting both sides subtracts the old product twice, then restores it once.
+    // Borrow tuple labels until the final change is known to be nonzero.
+    let mut changes = BTreeMap::new();
+    let mut accumulate = |key, left: i64, right: i64| {
+        add_contribution(
+            &mut changes,
+            key,
+            i128::from(left) * i128::from(right),
+            "zset_join_sum",
+        )
+    };
+    visit_join(delta_left, prev_right, charge, &mut accumulate)?;
+    visit_join(prev_left, delta_right, charge, &mut accumulate)?;
+    visit_join(delta_left, delta_right, charge, &mut accumulate)?;
+    narrow(
+        changes,
+        |(x, y, z)| (x.to_owned(), y.to_owned(), z.to_owned()),
+        "zset_join_sum",
+    )
 }
 
 /// Base graph state maintained as a `Z-set` of nodes and directed arcs.
@@ -301,26 +329,59 @@ pub struct ZSetDeltaBatch {
 
 // Consolidate in a wider accumulator before narrowing. A permutation such
 // as MAX, +1, -1 must agree with MAX, -1, +1 for the same signed batch.
-fn consolidate<'a, K: Ord + Clone + 'a>(
-    entries: impl Iterator<Item = (&'a K, i64)>,
+fn consolidate<K: Ord, T: Ord>(
+    entries: impl Iterator<Item = (K, i64)>,
+    own_key: impl Fn(K) -> T,
     charge: &mut impl FnMut() -> Result<(), GraphError>,
-) -> Result<ZSet<K>, GraphError> {
+) -> Result<ZSet<T>, GraphError> {
     let mut sums = BTreeMap::new();
     for (k, w) in entries {
         charge()?;
-        let total = sums.entry(k).or_insert(0_i128);
-        *total = total
-            .checked_add(i128::from(w))
-            .ok_or(GraphError::ArithmeticOverflow("zset_sum"))?;
+        add_contribution(&mut sums, k, i128::from(w), "zset_sum")?;
     }
-    let mut out = ZSet::new();
-    for (k, total) in sums {
-        out.add_weight(
-            k.clone(),
-            i64::try_from(total).map_err(|_| GraphError::ArithmeticOverflow("zset_sum"))?,
-        )?;
+    narrow(sums, own_key, "zset_sum")
+}
+
+// Keep the temporary map sparse even for long runs of cancelling updates.
+fn add_contribution<K: Ord>(
+    sums: &mut BTreeMap<K, i128>,
+    key: K,
+    delta: i128,
+    dimension: &'static str,
+) -> Result<(), GraphError> {
+    if delta == 0 {
+        return Ok(());
     }
-    Ok(out)
+    match sums.entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert(delta);
+        }
+        Entry::Occupied(mut entry) => {
+            let next = entry
+                .get()
+                .checked_add(delta)
+                .ok_or(GraphError::ArithmeticOverflow(dimension))?;
+            if next == 0 {
+                entry.remove();
+            } else {
+                entry.insert(next);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn narrow<K, T: Ord>(
+    sums: BTreeMap<K, i128>,
+    own_key: impl Fn(K) -> T,
+    dimension: &'static str,
+) -> Result<ZSet<T>, GraphError> {
+    let mut entries = BTreeMap::new();
+    for (key, total) in sums {
+        let weight = i64::try_from(total).map_err(|_| GraphError::ArithmeticOverflow(dimension))?;
+        entries.insert(own_key(key), weight);
+    }
+    Ok(ZSet { entries })
 }
 
 impl ZSetDeltaBatch {
@@ -329,8 +390,16 @@ impl ZSetDeltaBatch {
         mut charge: impl FnMut() -> Result<(), GraphError>,
     ) -> Result<ZSetGraphState, GraphError> {
         Ok(ZSetGraphState {
-            nodes: consolidate(self.node_deltas.iter().map(|(k, w)| (k, *w)), &mut charge)?,
-            arcs: consolidate(self.arc_deltas.iter().map(|(k, w)| (k, *w)), &mut charge)?,
+            nodes: consolidate(
+                self.node_deltas.iter().map(|(k, w)| (k, *w)),
+                Clone::clone,
+                &mut charge,
+            )?,
+            arcs: consolidate(
+                self.arc_deltas.iter().map(|(k, w)| (k, *w)),
+                Clone::clone,
+                &mut charge,
+            )?,
         })
     }
 }
@@ -351,7 +420,7 @@ pub struct ZSetDeltaRecord {
 pub struct ZSetMaintenanceOutput {
     /// Consolidated view delta records in `(commit_sequence, tuple_key)` order, at most two per raw input.
     pub delta_records: Vec<ZSetDeltaRecord>,
-    ///Incremental 2-hop composition delta count (`Delta(E join E)`), verifying bilinear circuit activation.
+    /// Incremental 2-hop composition delta count (`Delta(E join E)`), verifying bilinear circuit activation.
     pub two_hop_delta_count: u64,
 }
 
@@ -424,9 +493,11 @@ pub fn advance_cancellable(
     let e_count = next_arcs.len().max(state.arcs.len()) as u64;
     let d_count = (batch.node_deltas.len() + batch.arc_deltas.len()) as u64;
     let bound_rows = bound(v_count, e_count, d_count);
-    let deg_delta = consolidate(delta_arcs.iter().map(|((u, _), w)| (u, *w)), &mut || {
-        meter.tick("delta_tuple_updates")
-    })?;
+    let deg_delta = consolidate(
+        delta_arcs.iter().map(|((u, _), w)| (u, *w)),
+        Clone::clone,
+        &mut || meter.tick("delta_tuple_updates"),
+    )?;
     let entries = add(
         add(delta_nodes.len() as u64, delta_arcs.len() as u64),
         deg_delta.len() as u64,

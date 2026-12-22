@@ -7,6 +7,20 @@
 
 mod block;
 mod coverage;
+/// DBSP Z-set incremental search index with Z[X] provenance semiring polynomials (`RC-92`, `RC-T85`).
+pub mod dbsp_provenance;
+/// Capability- and privacy-redaction pre-filtered hybrid BM25 + semantic RRF search (`RC-11`).
+pub mod hybrid;
+/// Typed operational memory rows and evidence edges (`FSS-171`).
+pub mod memory;
+/// Operational memory confidence decay, trauma guard, and anti-pattern inversion (`FSS-172`).
+pub mod memory_guard;
+/// Immutable curation, supersession, retirement, revival, and hygiene auditing (`FSS-173`).
+pub mod memory_curation;
+/// Deterministic operational memory context pack with score ledger and pack hash (`FSS-174`).
+pub mod context_pack;
+/// Capability and policy non-interference proof boundary for operational memory (`FSS-175`).
+pub mod memory_non_authority;
 mod seal;
 
 pub use coverage::{AbsenceCertificate, CoverageDecision, CoverageGap, CoverageInput};

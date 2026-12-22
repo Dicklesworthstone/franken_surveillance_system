@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Registered, witness-carrying graph algorithms over immutable FSS projections.
 //!
 //! Graph answers in FSS are derived cognition (`GRAPH-INV-004`): they pin one authority anchor
@@ -54,6 +55,8 @@ pub mod factorized_join;
 pub mod factorized_planner;
 pub mod failure_domains;
 pub mod flow;
+/// Offline Forge-style safe-Rust specialization proof path (`FSS-168`, `fss-x4a.23.18`).
+pub mod forge_specialization;
 pub mod gomory_hu;
 pub mod graph;
 pub mod hits;
@@ -65,6 +68,8 @@ pub mod isomorphism;
 /// Exact k-core, k-truss, and robust-support decomposition (`ALG-KCORE-001`, `fss-x4a.23.70.5`).
 pub mod kcore;
 pub mod ksp;
+/// Pure-Rust worst-case optimal Leapfrog Triejoin (AGM bound) and Roaring Bitmap masks (`ALG-LEAPFROG-001`, `RC-100`).
+pub mod leapfrog_join;
 /// Non-authoritative link prediction with mandatory exact verification (`ALG-LINKPRED-001`, `fss-x4a.23.70.7`).
 pub mod link_pred;
 pub mod min_cost_flow;
@@ -88,8 +93,6 @@ pub mod robust_placement;
 pub mod scc;
 /// Bounded unit-cost set cover with exact-small and explicitly heuristic selection.
 pub mod set_cover;
-/// Observation-window continuity qualification (`SLO-CONTINUITY-001`) and standalone `GATE-030` verifier.
-pub mod slo_continuity_001;
 /// O(1) `Arc`-shared graph snapshot views and deterministic invalidation (`FSS-152`, `fss-x4a.23.2`).
 pub mod snapshot_view;
 pub mod spanning;

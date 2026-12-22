@@ -20,8 +20,7 @@ use std::time::Instant;
 use fss_core::media_pressure::{MediaDegradationRung, MediaSchedulingLane};
 use fss_core::{
     CanonicalEncoder, CaptureInterval, CaptureIntervalWithBasis, ClockBasis, Completeness,
-    ContentDigest, DigestAlgorithm, Generation, KnowledgeState, ProvenanceClass, ResourcePressure,
-    TimestampNs,
+    ContentDigest, DigestAlgorithm, Generation, KnowledgeState, ResourcePressure, TimestampNs,
 };
 use fss_geometry::{GeometryBasis, PinholeIntrinsics, RigidPose, WorkBudget};
 use fss_twin::calibration_monitor::CalibrationDisposition;

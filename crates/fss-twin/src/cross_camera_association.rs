@@ -1270,119 +1270,110 @@ fn enumerate_k_best_hypotheses(
     work_used: &mut u64,
 ) -> Result<Vec<AssociationHypothesis>, AssocError> {
     let n = tracklet_ids.len();
-    let mut used = vec![false; n];
-    let mut chosen: Vec<(usize, usize, bool)> = Vec::new();
-    let mut results: Vec<(u64, Vec<(String, String)>, Vec<String>, u32, bool)> = Vec::new();
-
-    fn dfs(
-        edge_idx: usize,
-        edges: &[(usize, usize, u32, bool)],
-        tracklet_ids: &[String],
-        used: &mut [bool],
-        chosen: &mut Vec<(usize, usize, bool)>,
+    struct AssocCandidate {
         score: u64,
-        results: &mut Vec<(u64, Vec<(String, String)>, Vec<String>, u32, bool)>,
+        pairs: Vec<(String, String)>,
+        singletons: Vec<String>,
+        indep_count: u32,
+        all_indep: bool,
+    }
+
+    struct DfsState<'a> {
+        edges: &'a [(usize, usize, u32, bool)],
+        tracklet_ids: &'a [String],
+        used: Vec<bool>,
+        chosen: Vec<(usize, usize, bool)>,
+        results: Vec<AssocCandidate>,
         k: usize,
         work_budget: u64,
-        work_used: &mut u64,
-    ) -> Result<(), AssocError> {
-        *work_used = work_used.saturating_add(1);
-        if *work_used > work_budget {
+        work_used: &'a mut u64,
+    }
+
+    fn dfs(edge_idx: usize, score: u64, state: &mut DfsState<'_>) -> Result<(), AssocError> {
+        *state.work_used = state.work_used.saturating_add(1);
+        if *state.work_used > state.work_budget {
             return Err(AssocError::WorkBudgetExhausted {
-                requested: *work_used,
-                budget: work_budget,
+                requested: *state.work_used,
+                budget: state.work_budget,
             });
         }
-        if edge_idx == edges.len() {
-            if chosen.is_empty() {
+        if edge_idx == state.edges.len() {
+            if state.chosen.is_empty() {
                 return Ok(());
             }
-            let mut pairs: Vec<(String, String)> = chosen
+            let mut pairs: Vec<(String, String)> = state
+                .chosen
                 .iter()
-                .map(|&(u, v, _)| (tracklet_ids[u].clone(), tracklet_ids[v].clone()))
+                .map(|&(u, v, _)| (state.tracklet_ids[u].clone(), state.tracklet_ids[v].clone()))
                 .collect();
             pairs.sort();
             let mut singletons = Vec::new();
-            for (idx, &is_used) in used.iter().enumerate() {
+            for (idx, &is_used) in state.used.iter().enumerate() {
                 if !is_used {
-                    singletons.push(tracklet_ids[idx].clone());
+                    singletons.push(state.tracklet_ids[idx].clone());
                 }
             }
             singletons.sort();
-            let indep_count = u32::try_from(chosen.iter().filter(|e| e.2).count()).unwrap_or(0);
-            let all_indep = chosen.iter().all(|e| e.2);
-            results.push((score, pairs, singletons, indep_count, all_indep));
+            let indep_count =
+                u32::try_from(state.chosen.iter().filter(|e| e.2).count()).unwrap_or(0);
+            let all_indep = state.chosen.iter().all(|e| e.2);
+            state.results.push(AssocCandidate {
+                score,
+                pairs,
+                singletons,
+                indep_count,
+                all_indep,
+            });
             // Canonical CGSE ordering: score desc, pairs lex asc.
-            results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            if results.len() > k {
-                results.truncate(k);
+            state
+                .results
+                .sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.pairs.cmp(&b.pairs)));
+            if state.results.len() > state.k {
+                state.results.truncate(state.k);
             }
             return Ok(());
         }
 
-        let (u, v, w, indep) = edges[edge_idx];
+        let (u, v, w, indep) = state.edges[edge_idx];
         // Branch 1: take edge (u, v) if both endpoints free.
-        if !used[u] && !used[v] {
-            used[u] = true;
-            used[v] = true;
-            chosen.push((u, v, indep));
-            dfs(
-                edge_idx + 1,
-                edges,
-                tracklet_ids,
-                used,
-                chosen,
-                score.saturating_add(u64::from(w)),
-                results,
-                k,
-                work_budget,
-                work_used,
-            )?;
-            chosen.pop();
-            used[u] = false;
-            used[v] = false;
+        if !state.used[u] && !state.used[v] {
+            state.used[u] = true;
+            state.used[v] = true;
+            state.chosen.push((u, v, indep));
+            dfs(edge_idx + 1, score.saturating_add(u64::from(w)), state)?;
+            state.chosen.pop();
+            state.used[u] = false;
+            state.used[v] = false;
         }
         // Branch 2: skip edge (u, v).
-        dfs(
-            edge_idx + 1,
-            edges,
-            tracklet_ids,
-            used,
-            chosen,
-            score,
-            results,
-            k,
-            work_budget,
-            work_used,
-        )
+        dfs(edge_idx + 1, score, state)
     }
 
-    dfs(
-        0,
-        feasible_edges,
+    let mut state = DfsState {
+        edges: feasible_edges,
         tracklet_ids,
-        &mut used,
-        &mut chosen,
-        0,
-        &mut results,
+        used: vec![false; n],
+        chosen: Vec::new(),
+        results: Vec::new(),
         k,
         work_budget,
         work_used,
-    )?;
+    };
 
-    Ok(results
+    dfs(0, 0, &mut state)?;
+
+    Ok(state
+        .results
         .into_iter()
         .enumerate()
-        .map(
-            |(i, (score, pairs, singletons, indep_count, all_indep))| AssociationHypothesis {
-                rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
-                linked_pairs: pairs,
-                singleton_tracklets: singletons,
-                total_score_ppm: score,
-                independent_failure_domains_bridged: indep_count,
-                all_links_independent_domains: all_indep,
-            },
-        )
+        .map(|(i, c)| AssociationHypothesis {
+            rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
+            linked_pairs: c.pairs,
+            singleton_tracklets: c.singletons,
+            total_score_ppm: c.score,
+            independent_failure_domains_bridged: c.indep_count,
+            all_links_independent_domains: c.all_indep,
+        })
         .collect())
 }
 

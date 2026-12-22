@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded, synchronous reference geometry for imported property twins.
 //!
 //! Inputs are already evaluated in one owner-resolved property frame. This crate
@@ -34,8 +35,6 @@ pub mod temporal_validation;
 /// Complete finite clock-offset hypotheses over native moving-feature fits.
 pub mod temporal_alignment;
 
-/// Deterministic pure-Rust `SLO-CAL-001` calibration residual/time qualification & `GATE-070` verifier.
-pub mod slo_cal_001;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

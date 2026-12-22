@@ -4904,7 +4904,7 @@ mod tests {
             match project_answer(&HypothesisTargetProjection::ScoreNormalizedMean, &ans)? {
                 ProjectedScore::Bracket { lo_ppm, hi_ppm } => {
                     assert!(
-                        lo_ppm <= 500_000 && 500_000 <= hi_ppm && hi_ppm <= MAX_SCORE_PPM,
+                        lo_ppm <= 500_000 && (500_000..=MAX_SCORE_PPM).contains(&hi_ppm),
                         "levels={levels}: [{lo_ppm}, {hi_ppm}]"
                     );
                 }

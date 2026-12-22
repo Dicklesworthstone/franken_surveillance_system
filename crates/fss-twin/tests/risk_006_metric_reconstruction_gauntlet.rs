@@ -16,8 +16,8 @@ use fss_geometry::{PinholeIntrinsics, RigidPose, WorkBudget};
 use fss_twin::ScaleEvidence;
 use fss_twin::calibration_monitor::CalibrationDisposition;
 use fss_twin::capture_manifest::{
-    CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan, CapturedMediaBinding,
-    DraftCaptureManifestParams, ScaleAnchorSpec,
+    CaptureManifestError, CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan,
+    CapturedMediaBinding, DraftCaptureManifestParams, ScaleAnchorSpec,
 };
 use fss_twin::coverage_map::{
     CoverageMapPolicy, CoverageSensorSpec, CoverageValidationProbe, CoverageValidationVerdict,
@@ -35,7 +35,7 @@ fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
     );
 }
 
-fn completed_manifest_with_two_anchors() -> CaptureMissionManifest {
+fn completed_manifest_with_two_anchors() -> Result<CaptureMissionManifest, CaptureManifestError> {
     let draft = CaptureMissionManifest::draft(DraftCaptureManifestParams {
         manifest_id: "mission:risk-006-metric-audit".to_owned(),
         manifest_generation: 3,
@@ -68,22 +68,19 @@ fn completed_manifest_with_two_anchors() -> CaptureMissionManifest {
             camera_profile: "24mm-manual".to_owned(),
         }],
         created_at: TimestampNs(1_000),
-    })
-    .expect("draft manifest");
-    let sealed = draft.seal_for_acquisition(TimestampNs(2_000)).unwrap();
-    sealed
-        .record_completion(
-            vec![CapturedMediaBinding {
-                segment_id: "seg:orbit-1".to_owned(),
-                media_root_digest: ContentDigest::sha256(b"media-orbit-risk-006"),
-                frame_count: 60,
-                captured_start_ns: TimestampNs(2_100),
-                captured_end_ns: TimestampNs(2_900),
-                privacy_masks_applied: true,
-            }],
-            TimestampNs(3_000),
-        )
-        .unwrap()
+    })?;
+    let sealed = draft.seal_for_acquisition(TimestampNs(2_000))?;
+    sealed.record_completion(
+        vec![CapturedMediaBinding {
+            segment_id: "seg:orbit-1".to_owned(),
+            media_root_digest: ContentDigest::sha256(b"media-orbit-risk-006"),
+            frame_count: 60,
+            captured_start_ns: TimestampNs(2_100),
+            captured_end_ns: TimestampNs(2_900),
+            privacy_masks_applied: true,
+        }],
+        TimestampNs(3_000),
+    )
 }
 
 fn valid_sparse_inputs() -> (&'static [u8], &'static [u8], &'static [u8]) {
@@ -120,9 +117,10 @@ fn warped_points() -> &'static [u8] {
 }
 
 #[test]
-fn risk_006_scale_warp_detection_unscaled_abstention_and_clean_recovery_e2e() {
+fn risk_006_scale_warp_detection_unscaled_abstention_and_clean_recovery_e2e()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
-    let manifest = completed_manifest_with_two_anchors();
+    let manifest = completed_manifest_with_two_anchors()?;
     let tuple = LabBackendTuple {
         engine: "colmap-sfm-offline".to_owned(),
         version: "3.11.1".to_owned(),
@@ -237,6 +235,7 @@ fn risk_006_scale_warp_detection_unscaled_abstention_and_clean_recovery_e2e() {
             warped.observed_scale_discrepancy_ppm.unwrap()
         ),
     );
+    Ok(())
 }
 
 #[test]
@@ -282,7 +281,7 @@ fn risk_006_downstream_relative_scale_and_walkthrough_overclaim_fail_closed() {
 
     let map = build_coverage_map(
         &twin,
-        &[cam.clone()],
+        std::slice::from_ref(&cam),
         &zones,
         policy,
         "operator:auditor",

@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Import evaluated property geometry without executing authoring software.
 //!
 //! The neutral interchange is a bounded, checksummed input, not a calibration
 //! certificate or authority to publish a world revision. Coordinates are local
 //! right-handed Z-up source units. Scale evidence never silently rescales them.
 
+/// Pure-Rust deterministic Wavefront `.obj` and glTF 2.0 `.glb` to `FSSTWIN1` bridge (`RC-97`).
+pub mod asset_bridge;
 mod interval;
 mod navigation;
 mod track_motion;
@@ -295,3 +298,7 @@ pub mod cross_camera_association;
 
 /// Authorized DJI Flip live capture route evaluation and negative-evidence qualification (FSS-095).
 pub mod dji_live_routes;
+
+/// End-to-end `BTI-001` through `BTI-009` qualification chain, SE(3) basis invariance oracle,
+/// adversarial perturbation matrix, and versioned `FSBT` v1/v2 receipt (`RC-47` / `RC-T40` / `GOAL-004`).
+pub mod bti_chain_qualification;

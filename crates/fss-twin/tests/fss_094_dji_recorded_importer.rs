@@ -8,8 +8,8 @@ use std::time::Instant;
 use fss_core::effect::EffectAuthority;
 use fss_core::{ContentDigest, ResourcePressure, TimestampNs};
 use fss_twin::capture_manifest::{
-    CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan, DraftCaptureManifestParams,
-    ScaleAnchorSpec,
+    CaptureManifestError, CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan,
+    DraftCaptureManifestParams, ScaleAnchorSpec,
 };
 use fss_twin::dji_importer::{
     CAP_DJI_RECORDED_IMPORT, DJI_RECORDED_IMPORT_DOMAIN, DjiDeviceTuple, DjiImportError,
@@ -22,7 +22,7 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn sealed_manifest() -> CaptureMissionManifest {
+fn sealed_manifest() -> Result<CaptureMissionManifest, CaptureManifestError> {
     CaptureMissionManifest::draft(DraftCaptureManifestParams {
         manifest_id: "manifest:dji-flip-001".to_owned(),
         manifest_generation: 1,
@@ -47,10 +47,8 @@ fn sealed_manifest() -> CaptureMissionManifest {
             camera_profile: "dji-flip-wide-24mm".to_owned(),
         }],
         created_at: TimestampNs(1_000),
-    })
-    .unwrap()
+    })?
     .seal_for_acquisition(TimestampNs(2_000))
-    .unwrap()
 }
 
 const SAMPLE_DJI_SRT_WITH_GAP_AND_CORRUPT: &str = "\
@@ -77,9 +75,10 @@ garbage-bytes-here
 ";
 
 #[test]
-fn fss_094_dji_srt_import_gps_redaction_gap_witnesses_and_fixed_point_precision() {
+fn fss_094_dji_srt_import_gps_redaction_gap_witnesses_and_fixed_point_precision()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
-    let manifest = sealed_manifest();
+    let manifest = sealed_manifest()?;
     let auth = EffectAuthority::new("owner:operator", CAP_DJI_RECORDED_IMPORT, Some(1)).unwrap();
     let tuple = DjiDeviceTuple {
         model_name: "DJI Flip".to_owned(),
@@ -170,12 +169,14 @@ fn fss_094_dji_srt_import_gps_redaction_gap_witnesses_and_fixed_point_precision(
             DJI_RECORDED_IMPORT_DOMAIN, rec.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_094_authority_manifest_scope_cancellation_and_pressure_fail_closed() {
+fn fss_094_authority_manifest_scope_cancellation_and_pressure_fail_closed()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
-    let manifest = sealed_manifest();
+    let manifest = sealed_manifest()?;
     let good_auth =
         EffectAuthority::new("owner:operator", CAP_DJI_RECORDED_IMPORT, Some(1)).unwrap();
     let bad_auth = EffectAuthority::new("owner:operator", "CAP-AGENT-QUERY-001", Some(1)).unwrap();
@@ -269,4 +270,5 @@ fn fss_094_authority_manifest_scope_cancellation_and_pressure_fail_closed() {
         start.elapsed().as_millis(),
         "{\"unauthorized_refused\":true,\"undeclared_segment_refused\":true,\"cancelled_refused\":true,\"critical_pressure_refused\":true}",
     );
+    Ok(())
 }

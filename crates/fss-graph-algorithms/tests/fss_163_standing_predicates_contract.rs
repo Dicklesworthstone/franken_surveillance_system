@@ -30,6 +30,61 @@ fn anchor_at(seq: u64) -> LedgerAnchor {
 }
 
 #[test]
+fn zset_boundary_standing_retraction_matches_full_recompute_after_rejected_overflow() -> TestResult
+{
+    let auth = ProjectionAuthorityScope::active_for(GraphUniverse::GEvidence, 5, 1);
+    let predicates = vec![StandingPredicate {
+        predicate_id: "p:path".into(),
+        kind: StandingPredicateKind::TwoHopPathExists {
+            source_id: "a".into(),
+            target_id: "c".into(),
+        },
+    }];
+    let mut engine = StandingPredicateEngine::new(
+        GraphUniverse::GEvidence,
+        anchor_at(0),
+        &auth,
+        predicates.clone(),
+    )?;
+    let budget = Budget::new(100, 1);
+    let ab = ("a".to_owned(), "b".to_owned());
+    let bc = ("b".to_owned(), "c".to_owned());
+    let first = ZSetDeltaBatch {
+        commit_sequence: 1,
+        node_deltas: vec![("a".into(), 1), ("b".into(), 1), ("c".into(), 1)],
+        arc_deltas: vec![(ab.clone(), i64::MAX), (bc.clone(), 1)],
+    };
+    let receipt = engine.apply_delta_batch(&first, &anchor_at(1), &auth, budget, &|| false)?;
+    assert_eq!(receipt.transitions[0].support_count, i64::MAX as u64);
+    let before = engine.state().clone();
+    // Both arcs fit but their new product does not. A refusal must be atomic.
+    let mut next = ZSetDeltaBatch {
+        commit_sequence: 2,
+        node_deltas: Vec::new(),
+        arc_deltas: vec![(bc.clone(), 1)],
+    };
+    assert!(matches!(
+        engine.apply_delta_batch(&next, &anchor_at(2), &auth, budget, &|| false),
+        Err(StandingPredicateError::Graph(
+            fss_graph_algorithms::GraphError::ArithmeticOverflow(_)
+        ))
+    ));
+    assert_eq!(engine.state(), &before);
+    assert_eq!(engine.last_commit_sequence(), 1);
+
+    // Removing both arcs changes the path support once, despite three join terms.
+    next.arc_deltas = vec![(ab, -i64::MAX), (bc, -1)];
+    let receipt = engine.apply_delta_batch(&next, &anchor_at(2), &auth, budget, &|| false)?;
+    let full = evaluate_standing_predicates_full_recompute(engine.state(), &predicates)?;
+    assert_eq!(full["p:path"], (false, 0));
+    let row = &receipt.transitions[0];
+    assert_eq!((row.current_active, row.support_count), full["p:path"]);
+    assert_eq!(row.transition, PredicateTransition::Retracted);
+    assert!(!receipt.grants_effect_authority);
+    Ok(())
+}
+
+#[test]
 fn fss_163_incremental_add_retract_transitions_match_full_recompute_at_every_commit() -> TestResult
 {
     let mut auth = ProjectionAuthorityScope::active_for(GraphUniverse::GEvidence, 5, 1);

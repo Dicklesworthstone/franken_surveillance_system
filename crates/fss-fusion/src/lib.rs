@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic calibrated sequential evidence fusion (`fss-fusion`, plan §16.10, §17.5–17.8).
 //!
 //! The reference fusion layer answers one question about one event hypothesis — what should
@@ -40,11 +41,18 @@
 //! decision is derived cognition: it grants no effect authority.
 
 pub mod ablation;
+/// Underflow-safe log-space betting e-processes, BOCPD shift guard, and `INV-055` cascade honesty (`RC-95`).
+pub mod betting_eprocess;
 pub mod calibration;
 pub mod conformal;
 pub mod eprocess;
+pub mod independence;
+pub mod mondrian;
 pub mod observer_bridge;
+pub mod off_policy;
 pub mod probability;
+/// Tropical Min-Plus network calculus latency algebra and `SLO-DETECT-001` burst guard (`A9`, `RC-95`).
+pub mod tropical_latency;
 pub mod unique_source;
 
 mod decide;
@@ -67,11 +75,29 @@ pub use eprocess::{
     EProcessStepOutcome, EProcessTranscript, RegimeResetReason, SequentialEProcess,
     ville_false_alarm_bound_ppm,
 };
+pub use independence::{
+    INDEPENDENCE_PPM_SCALE, IndependenceClass, IndependenceError, IndependencePolicy,
+    MAX_INDEPENDENCE_SLICES, MAX_INVALIDATORS, SealedJointErrorEvidence, SliceEvaluationSummary,
+    SliceFailureRecord, VerifierIndependenceAssessment, VerifierLineage,
+    assess_verifier_independence,
+};
 pub use model::{
     Calibration, Cluster, ClusterDirection, Counterfactual, Coverage, Decision, EvidenceItem,
     FusionError, FusionOutcome, FusionPolicy, FusionQuery, LlrInterval, MAX_ABS_LLR,
     MAX_DOMAINS_PER_ITEM, MAX_EVIDENCE, MAX_OPPORTUNITIES, MAX_PROBES, Observability, Opportunity,
     Probe, Reason, Severity,
+};
+pub use mondrian::{
+    AFF_RECALIBRATE_SLICE, CalibrationFoldSource, ERR_CROSS_GENERATION_MIXING,
+    ERR_EVAL_LEAKAGE_DETECTED, HeldoutIdentityManifest, IlluminationRegime,
+    LabeledCalibrationSample, MONDRIAN_CONFORMAL_TAG, MondrianConformalCalibrator,
+    MondrianConformalVerdict, MondrianError, MondrianSliceKey, RegimeShiftSignal,
+    SliceCoverageReport, WeatherRegime,
+};
+pub use off_policy::{
+    ActivatedPolicyToken, ERR_CONFORMAL_REGIME_FROZEN, ERR_INV074_SILENT_PROMOTION_REFUSED,
+    HumanApprovalSignature, LoggedDecisionRecord, OffPolicyError, OffPolicyShadowEstimate,
+    PolicyPromotionGate, StreamingThreatEProcess, evaluate_off_policy_shadow,
 };
 pub use unique_source::{
     MAX_UNIQUE_SOURCE_CHECKPOINT_BYTES, MAX_UNIQUE_SOURCES, SourceAdmission, SourceDisposition,

@@ -168,6 +168,7 @@ fn test_authority(policy: &ActivitySentinelPolicy) -> ActivityGateAuthority {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_frame_input<'a>(
     seq: u64,
     idem: u64,
