@@ -26,6 +26,7 @@ pub mod agent_view;
 pub mod agent_workspace;
 pub mod belief;
 pub mod belief_verification;
+pub mod budget_ledger;
 pub mod build_provenance;
 pub mod calibration_certificate;
 pub mod cancellation_drain_certificate;

@@ -15,8 +15,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use fss_core::budget_ledger::{
+    BUDGET_DIMENSION_COUNT, BudgetDimensions9, BudgetLedgerError, IndeterminateHoldReason,
+    IndeterminateReconcileOutcome, ReservationReleaseReason,
+};
 use fss_core::json_input::{Value, parse_mcp_reply};
-use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
+use fss_core::{
+    BudgetVector, ContentDigest, ContextAuthority, OperationId, ResourcePressure,
+    RootAuthoritySpec, SessionId, TimestampNs,
+};
+use fss_reference::budget_journal::{BudgetJournalOwner, ReserveGuardOutcome};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 use fss_runtime::affine_escrow::{
     EscrowError, EscrowLedger, EscrowLedgerSnapshot, TwoConsumerInterleaving,
@@ -513,5 +521,371 @@ fn case_7_property_based_1000_trace_conservation_fuzz_and_repro_pack() -> TestRe
     );
     let digest = ContentDigest::sha256(repro_lock.as_bytes());
     assert!(digest.to_string().starts_with("sha256:"));
+    Ok(())
+}
+
+#[test]
+fn case_8_durable_cross_writer_last_unit_race_and_request_id_idempotency() -> TestResult {
+    let tmp = TempDir::new("durable-race-idempotency")?;
+    let journal_path = tmp.path().join("session-budget.fssbl");
+    let jsonl_path = tmp.path().join("rc_t83_durable_telemetry.jsonl");
+    let owner = BudgetJournalOwner::open_or_create(&journal_path)?;
+    let sid = SessionId::parse("sess:rc90:durable-race")?;
+
+    // All 9 dimensions granted cleanly, with exactly 1 unit in `tokens` and `model_calls`!
+    let grant = BudgetDimensions9 {
+        latency_ms: 1_000,
+        tokens: 1,
+        bytes: 4_096,
+        model_calls: 1,
+        cpu_millis: 500,
+        accelerator_millis: 250,
+        energy_millijoules: 10_000,
+        network_bytes: 2_048,
+        storage_operations: 5,
+    };
+    let opened = owner.open_grant(sid.clone(), grant, TimestampNs(100))?;
+    assert_eq!(opened.conservation_residual(), [0; BUDGET_DIMENSION_COUNT]);
+
+    // Race 8 concurrent OS threads (each opening an independent BudgetJournalOwner handle on disk)
+    // for the last 1 token + 1 model_call under distinct caller request IDs!
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for worker_idx in 0..8_u64 {
+        let p = journal_path.clone();
+        let s = sid.clone();
+        let b = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || -> Result<bool, String> {
+            let local_owner = BudgetJournalOwner::open_existing(&p).map_err(|e| e.to_string())?;
+            b.wait();
+            let req = format!("req:last-unit:worker-{worker_idx}");
+            let cost = BudgetDimensions9 {
+                tokens: 1,
+                model_calls: 1,
+                storage_operations: 1,
+                ..BudgetDimensions9::ZERO
+            };
+            match local_owner.reserve(&s, &req, cost, None, 5_000, TimestampNs(200)) {
+                Ok(ReserveGuardOutcome::Reserved(guard)) => {
+                    let _ = guard
+                        .settle(cost, TimestampNs(200))
+                        .map_err(|e| e.to_string())?;
+                    Ok(true)
+                }
+                Ok(ReserveGuardOutcome::AlreadySettled(_)) => Ok(false),
+                Err(BudgetLedgerError::InsufficientBalance { .. }) => Ok(false),
+                Err(other) => Err(format!("unexpected race error: {other}")),
+            }
+        }));
+    }
+
+    let mut winners = 0_usize;
+    for h in handles {
+        if h.join().map_err(|_| "worker panicked")?? {
+            winners += 1;
+        }
+    }
+    assert_eq!(
+        winners, 1,
+        "exactly one writer may claim the last remaining unit across concurrent OS handles"
+    );
+
+    // Independent cold fold with zero warm cache verifies exact 9-dimension conservation!
+    let cold = BudgetJournalOwner::cold_fold_read_only(&journal_path)?;
+    let snap = cold.ledger.snapshot(&sid)?;
+    assert_eq!(snap.conservation_residual(), [0; BUDGET_DIMENSION_COUNT]);
+    assert_eq!(snap.available.tokens, 0);
+    assert_eq!(snap.settled.tokens, 1);
+    assert_eq!(snap.available.model_calls, 0);
+    assert_eq!(snap.settled.model_calls, 1);
+
+    // Top up 500 tokens idempotently (replaying the exact top-up request_id must NOT double-credit).
+    let after_top1 = owner.add_grant(
+        &sid,
+        "req:topup:1",
+        BudgetDimensions9::tokens_only(500),
+        TimestampNs(300),
+    )?;
+    let after_top2 = owner.add_grant(
+        &sid,
+        "req:topup:1",
+        BudgetDimensions9::tokens_only(500),
+        TimestampNs(305),
+    )?;
+    assert_eq!(after_top1.available.tokens, 500);
+    assert_eq!(after_top2.available.tokens, 500);
+
+    // Exercise caller request_id across:
+    // (a) pre-binding release (zero spend),
+    // (b) settled replay (zero double debit),
+    // (c) output pipe close -> indeterminate hold -> refusal on replay -> evidence-backed reconciliation!
+    let cost_100 = BudgetDimensions9::tokens_only(100);
+    let ReserveGuardOutcome::Reserved(r_rel) = owner.reserve(
+        &sid,
+        "req:prebind:1",
+        cost_100,
+        None,
+        1_000,
+        TimestampNs(310),
+    )?
+    else {
+        return Err("expected pre-binding reservation".into());
+    };
+    let rel_receipt = r_rel.release(
+        ReservationReleaseReason::PreBindingRefusal,
+        TimestampNs(315),
+    )?;
+    assert_eq!(rel_receipt.released_amount.tokens, 100);
+
+    let ReserveGuardOutcome::Reserved(r_ok) =
+        owner.reserve(&sid, "req:paid:1", cost_100, None, 1_000, TimestampNs(320))?
+    else {
+        return Err("expected paid reservation".into());
+    };
+    let settled_first = r_ok.settle(BudgetDimensions9::tokens_only(80), TimestampNs(325))?;
+    assert_eq!(settled_first.settled_amount.tokens, 80);
+    assert_eq!(settled_first.returned_amount.tokens, 20);
+
+    // Replaying `req:paid:1` after restart returns AlreadySettled without debiting a second time!
+    let reopened = BudgetJournalOwner::open_existing(&journal_path)?;
+    let replayed = reopened.reserve(&sid, "req:paid:1", cost_100, None, 1_000, TimestampNs(330))?;
+    assert!(matches!(
+        replayed,
+        ReserveGuardOutcome::AlreadySettled(r) if r.replayed && r.settled_amount.tokens == 80
+    ));
+
+    // Output loss barrier: reserve `req:pipe:1`, close pipe -> mark_indeterminate!
+    let ReserveGuardOutcome::Reserved(r_pipe) =
+        reopened.reserve(&sid, "req:pipe:1", cost_100, None, 1_000, TimestampNs(340))?
+    else {
+        return Err("expected pipe reservation".into());
+    };
+    let _hold =
+        r_pipe.mark_indeterminate(IndeterminateHoldReason::OutputPipeClosed, TimestampNs(345))?;
+
+    // Unrelated cold reopen sees 100 pinned indeterminate and refuses free replay!
+    let cold_mid = BudgetJournalOwner::cold_fold_read_only(&journal_path)?;
+    let snap_mid = cold_mid.ledger.snapshot(&sid)?;
+    assert_eq!(snap_mid.available.tokens, 320);
+    assert_eq!(snap_mid.settled.tokens, 81);
+    assert_eq!(snap_mid.indeterminate.tokens, 100);
+    assert_eq!(
+        snap_mid.conservation_residual(),
+        [0; BUDGET_DIMENSION_COUNT]
+    );
+    assert_eq!(
+        reopened
+            .reserve(&sid, "req:pipe:1", cost_100, None, 1_000, TimestampNs(350))
+            .map(|_| ()),
+        Err(BudgetLedgerError::IndeterminateReconciliationRequired)
+    );
+
+    // Verify ResourceState projection agrees with BudgetAccountSnapshot (available - reserved == spendable).
+    let rs = snap_mid.to_resource_state(ResourcePressure::Nominal, Vec::<String>::new())?;
+    assert_eq!(
+        rs.available.tokens - rs.reserved.tokens,
+        snap_mid.available.tokens
+    );
+    assert_eq!(rs.reserved.tokens, snap_mid.indeterminate.tokens);
+
+    // Reconcile indeterminate hold with explicit non-zero evidence digest (confirmed settled 60 tokens).
+    let evidence = ContentDigest::sha256(b"rc-t83-reconcile-evidence-v1");
+    let after_rec = reopened.reconcile_indeterminate(
+        &sid,
+        "req:pipe:1",
+        IndeterminateReconcileOutcome::ConfirmedSettled,
+        BudgetDimensions9::tokens_only(60),
+        evidence,
+        TimestampNs(360),
+    )?;
+    assert_eq!(after_rec.settled.tokens, 141);
+    assert_eq!(after_rec.indeterminate.tokens, 0);
+    assert_eq!(after_rec.available.tokens, 360);
+    assert_eq!(
+        after_rec.conservation_residual(),
+        [0; BUDGET_DIMENSION_COUNT]
+    );
+    assert!(
+        after_rec
+            .transparency_card(754)
+            .contains("call_reconstruction_cost=754")
+    );
+
+    // Write bounded redacted JSONL record and verify parseability.
+    let row = format!(
+        "{{\"scenario\":\"case_8_durable_race_and_idempotency\",\"request_id\":\"req:pipe:1\",\"granted\":{},\"added\":{},\"settled\":{},\"reserved\":{},\"indeterminate\":{},\"available\":{},\"residual\":{:?},\"outcome\":\"reconciled_settled\"}}\n",
+        after_rec.granted.tokens,
+        after_rec.added.tokens,
+        after_rec.settled.tokens,
+        after_rec.reserved.tokens,
+        after_rec.indeterminate.tokens,
+        after_rec.available.tokens,
+        after_rec.conservation_residual()
+    );
+    fs::write(&jsonl_path, row.as_bytes())?;
+    assert!(fs::read_to_string(&jsonl_path)?.contains("\"outcome\":\"reconciled_settled\""));
+    Ok(())
+}
+
+#[test]
+fn case_9_zero_grant_escrow_cancel_torn_tail_and_legacy_journal_refusal() -> TestResult {
+    let tmp = TempDir::new("zero-cancel-torn-legacy")?;
+    let journal_path = tmp.path().join("session-budget.fssbl");
+    let owner = BudgetJournalOwner::open_or_create(&journal_path)?;
+
+    // 1. Exact zero grant immediately refuses any non-zero spend while remaining conserved.
+    let s_zero = SessionId::parse("sess:rc90:zero")?;
+    let z_snap = owner.open_grant(s_zero.clone(), BudgetDimensions9::ZERO, TimestampNs(10))?;
+    assert_eq!(z_snap.conservation_residual(), [0; BUDGET_DIMENSION_COUNT]);
+    assert!(matches!(
+        owner.reserve(
+            &s_zero,
+            "req:zero:1",
+            BudgetDimensions9::tokens_only(1),
+            None,
+            100,
+            TimestampNs(11),
+        ),
+        Err(BudgetLedgerError::InsufficientBalance {
+            dimension: "tokens"
+        })
+    ));
+
+    // 2. Escrow lease expiry + explicit cancellation preserves indeterminate holds and reclaims unused escrow.
+    let s_live = SessionId::parse("sess:rc90:cancel")?;
+    owner.open_grant(
+        s_live.clone(),
+        BudgetDimensions9::tokens_only(800),
+        TimestampNs(20),
+    )?;
+    let esc = owner.allocate_escrow(
+        &s_live,
+        "reader:mcp",
+        BudgetDimensions9::tokens_only(200),
+        100,
+        TimestampNs(30),
+    )?;
+    // Reserve 50 from escrow and drop without terminalizer -> pins 50 indeterminate!
+    {
+        let ReserveGuardOutcome::Reserved(_dropped) = owner.reserve(
+            &s_live,
+            "req:drop:escrow",
+            BudgetDimensions9::tokens_only(50),
+            Some(esc.escrow_id),
+            50,
+            TimestampNs(40),
+        )?
+        else {
+            return Err("expected escrow reservation".into());
+        };
+    }
+    // Reclaim expired escrow past TTL (t=130): 150 unused returned, 50 indeterminate stays pinned!
+    let reclaimed = owner.reclaim_expired_escrows(&s_live, TimestampNs(130))?;
+    assert_eq!(reclaimed, 1);
+    let after_reclaim = owner.snapshot(&s_live)?;
+    assert_eq!(after_reclaim.available.tokens, 750);
+    assert_eq!(after_reclaim.indeterminate.tokens, 50);
+    assert_eq!(
+        after_reclaim.conservation_residual(),
+        [0; BUDGET_DIMENSION_COUNT]
+    );
+
+    // Cancel session -> forbids any new reservations while preserving indeterminate hold!
+    let cancelled = owner.cancel_session(&s_live, "operator_cancelled", TimestampNs(140))?;
+    assert!(cancelled.cancelled);
+    assert_eq!(cancelled.indeterminate.tokens, 50);
+    assert_eq!(
+        cancelled.conservation_residual(),
+        [0; BUDGET_DIMENSION_COUNT]
+    );
+    assert!(matches!(
+        owner.reserve(
+            &s_live,
+            "req:after-cancel",
+            BudgetDimensions9::tokens_only(1),
+            None,
+            100,
+            TimestampNs(150),
+        ),
+        Err(BudgetLedgerError::SessionCancelled)
+    ));
+
+    // 3. Torn tail fails closed with ERR-AGENT-SESSION-STORE-INVALID-001!
+    let mut f = fs::OpenOptions::new().append(true).open(&journal_path)?;
+    f.write_all(&[0, 0, 0, 99, 0xAA, 0xBB, 0xCC])?;
+    f.sync_data()?;
+    let Err(torn_err) = BudgetJournalOwner::cold_fold_read_only(&journal_path) else {
+        return Err("torn tail must fail closed".into());
+    };
+    assert_eq!(torn_err.error_id(), "ERR-AGENT-SESSION-STORE-INVALID-001");
+
+    // 4. Legacy journal without FSSBL1 conservation framing refuses with explicit renewal error!
+    let legacy_path = tmp.path().join("legacy-session.journal");
+    fs::write(
+        &legacy_path,
+        b"FSSJ\x00\x00\x00\x01fss.reference_session_checkpoint.v1",
+    )?;
+    let Err(legacy_err) = BudgetJournalOwner::open_existing(&legacy_path) else {
+        return Err("legacy journal must require explicit renewal".into());
+    };
+    assert_eq!(legacy_err.error_id(), "ERR-AGENT-BUDGET-LEGACY-RENEWAL-001");
+    Ok(())
+}
+
+#[test]
+fn case_10_real_cli_child_closed_stdout_pipe_preserves_intact_session_journal() -> TestResult {
+    let tmp = TempDir::new("cli-closed-pipe")?;
+    let root = create_real_deployment(tmp.path())?;
+    let root_s = root.to_str().ok_or("non-utf8 root")?;
+
+    let (rc_open, out_open, _) = run_fss(&[
+        "session",
+        "open",
+        "--json",
+        "--root",
+        root_s,
+        "--mission",
+        "Closed pipe resilience check",
+        "--objective",
+        "Preserve durable session conservation on closed stdout",
+        "--budget-tokens",
+        "800",
+    ])?;
+    assert_eq!(rc_open, 0);
+    let open = parse_mcp_reply(&out_open)?;
+    let session_id = field(&open, &["sessionId"])?
+        .text()
+        .ok_or("missing sessionId")?;
+
+    // Spawn real `fss session orient --json` and IMMEDIATELY close our read end of its stdout pipe!
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args([
+            "session",
+            "orient",
+            "--json",
+            "--root",
+            root_s,
+            "--session",
+            session_id,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(child.stdout.take());
+    let _status = child.wait()?;
+
+    // Reopen from a completely unrelated fresh process and verify session grant is intact & conserved!
+    let (rc_after, out_after, err_after) = run_fss(&[
+        "session",
+        "orient",
+        "--json",
+        "--root",
+        root_s,
+        "--session",
+        session_id,
+    ])?;
+    assert_eq!(rc_after, 0, "post-pipe-close orient failed: {err_after}");
+    let after = parse_mcp_reply(&out_after)?;
+    verify_grant(&after, "AOP-003", session_id)?;
     Ok(())
 }

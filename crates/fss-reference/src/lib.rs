@@ -72,6 +72,8 @@ pub mod alert_control;
 pub mod alert_reconcile;
 /// Opt-in pure-Rust G.711 (mu-law/A-law) & AAC-LC audio anomaly energy/spectral gate (`RC-23`, `INV-008`).
 pub mod audio_anomaly_gate;
+/// Indivisible durable 9-dimension double-entry budget journal & affine `BudgetReservation` (`RC-90`).
+pub mod budget_journal;
 /// Shared bounded immutable custody reads for retained source consumers.
 pub mod retained_source;
 /// Native HTTP alert relay with durable-before-send commitment and explicit outcomes.

@@ -21,20 +21,33 @@ pub struct SessionTokenLedger {
     granted: u64,
     settled: u64,
     reserved: u64,
+    indeterminate: u64,
     available: u64,
 }
 
 impl SessionTokenLedger {
     /// Reject an overdrawn journal even when the sum of holds and debits would overflow.
     pub fn new(granted: u64, settled: u64, reserved: u64) -> Result<Self, ContractError> {
+        Self::with_indeterminate(granted, settled, reserved, 0)
+    }
+
+    /// Constructs a conserved 4-bucket token ledger (`granted = available + reserved + settled + indeterminate`).
+    pub fn with_indeterminate(
+        granted: u64,
+        settled: u64,
+        reserved: u64,
+        indeterminate: u64,
+    ) -> Result<Self, ContractError> {
         let available = granted
             .checked_sub(settled)
             .and_then(|remaining| remaining.checked_sub(reserved))
+            .and_then(|remaining| remaining.checked_sub(indeterminate))
             .ok_or(ContractError::BudgetExhausted)?;
         Ok(Self {
             granted,
             settled,
             reserved,
+            indeterminate,
             available,
         })
     }
@@ -51,16 +64,32 @@ impl SessionTokenLedger {
         self.settled
     }
 
-    /// Outstanding holds, excluded from spendable credit.
+    /// Outstanding live holds, excluded from spendable credit.
     #[must_use]
     pub const fn reserved(self) -> u64 {
         self.reserved
+    }
+
+    /// Outstanding unreconciled indeterminate debits, excluded from spendable credit.
+    #[must_use]
+    pub const fn indeterminate(self) -> u64 {
+        self.indeterminate
     }
 
     /// Credit still available at this admission.
     #[must_use]
     pub const fn available(self) -> u64 {
         self.available
+    }
+
+    /// Conservation residual `granted - (available + reserved + settled + indeterminate)`. Always `0`.
+    #[must_use]
+    pub const fn conservation_residual(self) -> i128 {
+        (self.granted as i128)
+            - ((self.available as i128)
+                + (self.reserved as i128)
+                + (self.settled as i128)
+                + (self.indeterminate as i128))
     }
 }
 

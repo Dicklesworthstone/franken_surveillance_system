@@ -334,7 +334,7 @@ pub(crate) fn ledger_summary(
     mut requested: BudgetVector,
     mut consumed: BudgetVector,
 ) -> Result<String, crate::orient_cmd::RenderError> {
-    if ledger.reserved() != 0 {
+    if ledger.reserved() != 0 || ledger.indeterminate() != 0 {
         return Err(crate::orient_cmd::RenderError(
             "v1 cannot report token holds",
         ));
