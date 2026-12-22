@@ -1,6 +1,8 @@
 # Cloudflare reads this file from the deployed folder and does not serve it.
-# Everything under /_next/static is named by its content, so a name never points at other bytes:
-# browsers may keep it for a year without asking again. Pages, pictures and films keep the default
-# (asked again on every visit), since their names stay the same when they change.
+# Everything under /_next/static is named by its content, so a browser may reuse it for an hour without
+# asking. No longer, and not "immutable": the rule also covers the 404 a visitor can get for a new file
+# in the seconds a deploy takes to reach every edge, and a browser keeps that answer just as long, even
+# across a reload. Pages, pictures and films keep the default (asked again on every visit), since their
+# names stay the same when they change.
 /_next/static/*
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=3600
