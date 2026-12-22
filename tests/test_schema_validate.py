@@ -803,10 +803,12 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     # FSS-217 adds fss.reference_context_frontier.v2 and preserves all prior rows.
     # RC-73 adds fss.deployment_backup_manifest.v3 (1549 domains) and RC-59/RC-79 implements
     # fss.agent_response_compact_envelope.v1 (75 implemented schemas), preserving all prior rows.
-    test.assertEqual(result["digestDomainCount"], 1549)
+    # RC-94/95/97/100/102/103 register 18 new production/lab domains (cascade fusion, leapfrog join,
+    # DPOR lab, DRO/SCM/VOI, DBSP search, and remote agent transport: 1567 domains), preserving all 1549 prior rows.
+    test.assertEqual(result["digestDomainCount"], 1567)
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
-        "855b8cb2e41cbe54517165d24c7ee02afc6c904ddab6602288d48c766fd267de",
+        "98687042e24b2d45c2ca6bf1c63ffd76b4b68295982467da14be01a15baeef35",
         "review the changed digest declarations before updating the inventory",
     )
     owners = sorted(

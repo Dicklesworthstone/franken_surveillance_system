@@ -1856,6 +1856,16 @@ class TestRoundThreeRootAnchoredReads(AuthorityCase):
                 result = self.assertCodes({T, F})
                 self.assertEqual([e.target for e in result.errors if e.code == T], [target])
 
+    def test_franken_imports_optional_disposition_adr_validation(self) -> None:
+        imports = json.loads(self.text(IMPORTS))
+        imports["imports"][0]["dispositionAdr"] = "ADR-0018"
+        self.write(IMPORTS, json.dumps(imports, indent=2))
+        self.assertCodes(set())
+        imports["imports"][0]["dispositionAdr"] = "not-an-adr"
+        self.write(IMPORTS, json.dumps(imports, indent=2))
+        result = self.assertCodes({C})
+        self.assertEqual([e.target for e in result.errors], ["#/imports[0]/dispositionAdr"])
+
 
 if __name__ == "__main__":
     unittest.main()

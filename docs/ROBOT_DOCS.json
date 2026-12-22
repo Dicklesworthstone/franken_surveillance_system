@@ -962,8 +962,8 @@
       "id": "ERR-CLI-UNKNOWN-OPTION-001"
     },
     {
-      "description": "Cooperative cancellation interrupted the selected clock-validation profile during native fitting or bounded report construction; outcome is cancelled and no successful report is emitted",
-      "guidance": "Retry only as a new bounded invocation with the intended complete input; no partial validation or clock activation can be inferred.",
+      "description": "Cooperative cancellation interrupted an offset, drift or session validation query at an input checkpoint, during fitting or report construction, or before output. The outcome is cancelled and no successful report is emitted.",
+      "guidance": "Retry only as a new bounded invocation with the intended complete input. No partial validation or clock activation can be inferred.",
       "id": "ERR-CLOCK-ALIGNMENT-CANCELLED-001"
     },
     {
@@ -4709,6 +4709,13 @@
       "schema": "fss.agent_request_envelope.v1"
     },
     {
+      "authority": "derived wire projection, no effect/rights upgrade",
+      "compatibilityRule": "Owner: fss-cli::compact_envelope and fss-cli::compact_wire_client (`RC-80`). Closed additive wire schema for `compact_pulse` (`<= 1,536 B`) and `compact` (`<= 4,096 B`) orientation projections, keeping `fss.agent_response_envelope.v1` strict while binding compact bytes to `fullSchema`, `fullResponseDigest`, `principalId`, `anchor`, `contractBasisDigest`, protected worlds, contradictions, coverage gaps, obligations, warnings, compression receipt, and priced hydration handle or `resnapshot_required` continuation.",
+      "file": "schemas/agent_response_compact_envelope.v1.json",
+      "id": "SCHEMA-AGENT-RESPONSE-COMPACT-001",
+      "schema": "fss.agent_response_compact_envelope.v1"
+    },
+    {
       "authority": "transport response",
       "compatibilityRule": "operation, session, anchors, outcome, payload, errors, budgets, proof, continuation, and safe retry remain explicit",
       "file": "schemas/agent_response_envelope.v1.json",
@@ -4784,6 +4791,13 @@
       "file": "schemas/bound_derivation.v1.json",
       "id": "SCHEMA-BOUND-DERIVATION-001",
       "schema": "fss.bound_derivation.v1"
+    },
+    {
+      "authority": "build provenance",
+      "compatibilityRule": "Owner: fss-core::build_provenance::BuildProvenance. Compile-time Merkle tree, commit, toolchain, and tree-cleanliness provenance embedded in `fss capabilities`, `fss doctor`, and `fss-daemon version` (`RC-89`, zero `build.rs`).",
+      "file": "CLI output",
+      "id": "SCHEMA-BUILD-PROVENANCE-001",
+      "schema": "fss.build_provenance.v1"
     },
     {
       "authority": "authority",
@@ -5001,6 +5015,20 @@
       "file": "schemas/effect_reconciliation.v1.json",
       "id": "SCHEMA-EFFECT-RECONCILIATION-001",
       "schema": "fss.effect_reconciliation.v1"
+    },
+    {
+      "authority": "derived cognition, no effect/policy activation",
+      "compatibilityRule": "Owner: fss-reference::evaluation::detectability_onset (`RC-82`). Pairs v1 truth-relative delay with independently adjudicated detectability-onset windows and exact signed delay enclosures `[c - b, d - a]` on validated clock bases, refusing uncalibrated cross-clock joins, never clamping negative/straddling order to zero, and keeping censored misses and unresolved onsets in the denominator.",
+      "file": "schemas/evaluation_detectability_delay_report.v2.json",
+      "id": "SCHEMA-EVAL-DETECTABILITY-DELAY-002",
+      "schema": "fss.evaluation.detectability_delay_report.v2"
+    },
+    {
+      "authority": "derived cognition, no effect/policy activation",
+      "compatibilityRule": "Owner: fss-reference::evaluation::property_exposure (`RC-81`). Deduplicates eligible physical property time once across simultaneous cameras and duplicate clip aliases via O(n log n) half-open integer endpoint sweep, preserving partial/missing/conflicting coverage, distinct episode vs match vs attempt vs interruption counts, exact rational rate bounds and property-clustered 95% uncertainty without modifying v1 clip evaluation.",
+      "file": "schemas/evaluation_field_exposure_report.v2.json",
+      "id": "SCHEMA-EVAL-FIELD-EXPOSURE-002",
+      "schema": "fss.evaluation.field_exposure_report.v2"
     },
     {
       "authority": "historical native source / derived cognition",

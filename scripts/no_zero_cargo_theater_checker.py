@@ -75,6 +75,7 @@ INFRASTRUCTURE_EXEMPT = frozenset(
         "source_census_auditor.py",
         "check_hydration_transcript.py",
         "malformed_media_corpus_minimizer.py",
+        "sheaf_audit.py",
     }
 )
 

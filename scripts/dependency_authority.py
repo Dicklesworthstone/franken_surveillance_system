@@ -347,15 +347,19 @@ class Map:
 
 @dataclass(frozen=True)
 class Obj:
-    """Table/object with an exact key set; every key is required."""
+    """Table/object with an exact key set; ``fields`` are required and ``optional_fields`` are optional."""
 
     fields: dict[str, Any]
+    optional_fields: dict[str, Any] = field(default_factory=dict)
 
 
 def spec_depth(spec: Any) -> int:
     """Maximum container nesting a document of this spec can have (scalars are depth 0)."""
     if isinstance(spec, Obj):
-        return 1 + max((spec_depth(sub) for sub in spec.fields.values()), default=0)
+        return 1 + max(
+            (spec_depth(sub) for sub in (*spec.fields.values(), *spec.optional_fields.values())),
+            default=0,
+        )
     if isinstance(spec, (List, Map)):
         return 1 + spec_depth(spec.item if isinstance(spec, List) else spec.value)
     return 0
@@ -375,13 +379,17 @@ def validate_shape(value: Any, spec: Any, rel: str, target: str, out: list[Diagn
         if not isinstance(value, dict):
             out.append(issue(ERR_DEP_CORRUPT_FILE, rel, target, f"{target} must be an object/table, found {type(value).__name__}"))
             return
+        allowed = set(spec.fields) | set(spec.optional_fields)
         for key in value:
-            if key not in spec.fields:
+            if key not in allowed:
                 out.append(issue(ERR_DEP_CORRUPT_FILE, rel, f"{target}/{key}", f"unexpected key {key!r} at {target}"))
         for key, sub in spec.fields.items():
             if key not in value:
                 out.append(issue(ERR_DEP_MISSING_FIELD, rel, f"{target}/{key}", f"missing mandatory field {key!r} at {target}"))
             else:
+                validate_shape(value[key], sub, rel, f"{target}/{key}", out)
+        for key, sub in spec.optional_fields.items():
+            if key in value:
                 validate_shape(value[key], sub, rel, f"{target}/{key}", out)
         return
     if isinstance(spec, Map):
@@ -588,10 +596,14 @@ SCOPE_LANES: dict[str, frozenset[str]] = {
     "Not admitted": frozenset(),
 }
 
-IMPORT_ROW_SPEC = Obj({key: Str() for key in (
-    "failureBoundary", "gate", "id", "mechanism", "mode", "owner", "project",
-    "referenceModel", "source", "status", "substituteProhibition",
-)})
+ADR_ID_RE = re.compile(r"ADR-[0-9]{4}")
+IMPORT_ROW_SPEC = Obj(
+    {key: Str() for key in (
+        "failureBoundary", "gate", "id", "mechanism", "mode", "owner", "project",
+        "referenceModel", "source", "status", "substituteProhibition",
+    )},
+    optional_fields={"dispositionAdr": Str()},
+)
 IMPORTS_SPEC = Obj({"schema": Str(), "asOf": Str(), "imports": List(IMPORT_ROW_SPEC)})
 # docs/FRANKEN_IMPORT_ADMISSION_GATES.md section 1 lifecycle (plus the registry's pre-census "planned").
 IMPORT_STATUSES: tuple[str, ...] = (
@@ -999,6 +1011,9 @@ def _load_imports(auth: Authority, path: Path) -> None:
         status = row.get("status")
         if is_str(status) and status not in IMPORT_STATUSES:
             auth.issues.append(issue(ERR_DEP_CORRUPT_FILE, rel, f"#/imports[{index}]/status", f"import {row.get('id')!r} status {status!r} is outside the admission lifecycle {list(IMPORT_STATUSES)}"))
+        disposition_adr = row.get("dispositionAdr")
+        if is_str(disposition_adr) and not ADR_ID_RE.fullmatch(disposition_adr):
+            auth.issues.append(issue(ERR_DEP_CORRUPT_FILE, rel, f"#/imports[{index}]/dispositionAdr", f"import {row.get('id')!r} dispositionAdr {disposition_adr!r} must match ADR-NNNN"))
 
 
 LOCAL_QUALIFICATION_KEYS: dict[str, Any] = {
