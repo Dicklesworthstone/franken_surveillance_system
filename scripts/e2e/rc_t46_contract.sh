@@ -278,7 +278,7 @@ PY
   printf '[PASS] RC-T46 %s (%dms, %s bytes, %s)\n' "$case_id" "$dur_ms" "$bytes" "$pdig" >&2
 }
 
-# Case 1: Adversarial unit & selector test suite (explicit non-zero assertion count >= 21).
+# Case 1: Adversarial unit, selector & runner-guard test suites (explicit non-zero assertion count >= 27).
 run_case "reconciliation_unit_and_selector_tests" "git_archive:${RESOLVED_COMMIT}:unit_tests" "pass" \
   python3 -B - "$EXPORT_DIR" <<'PY'
 import sys, unittest
@@ -287,9 +287,10 @@ loader = unittest.TestLoader()
 suite = unittest.TestSuite([
     loader.discover(f"{sys.argv[1]}/tests", pattern="test_rc53_bridge_reconciliation.py"),
     loader.discover(f"{sys.argv[1]}/tests", pattern="test_cargo_selection.py"),
+    loader.discover(f"{sys.argv[1]}/tests", pattern="test_rc_runner_guard.py"),
 ])
 res = unittest.TextTestRunner(verbosity=2).run(suite)
-assert res.testsRun >= 21, f"zero or insufficient assertions: {res.testsRun}"
+assert res.testsRun >= 27, f"zero or insufficient assertions: {res.testsRun}"
 sys.exit(0 if res.wasSuccessful() else 1)
 PY
 
@@ -333,6 +334,26 @@ assert r2.returncode != 0, "expected reused output slot to fail closed"
 combined2 = r2.stdout + "\n" + r2.stderr
 assert "ERR-RC53-REUSED-OUTPUT" in combined2, f"missing ERR-RC53-REUSED-OUTPUT: {combined2}"
 print("reused_output_slot_refused_ok")
+
+# 3. Historical commit predating rc_t65_contract.sh -> must refuse BEFORE running tests.
+r3 = subprocess.run(
+    ["bash", "scripts/e2e/rc_t65_contract.sh", "3c6e6719027f42612f8b1cc9eebbf7e2a452ffa2"],
+    cwd=repo, capture_output=True, text=True, timeout=30,
+)
+assert r3.returncode != 0, "expected rc_t65 historical commit to fail closed"
+combined3 = r3.stdout + "\n" + r3.stderr
+assert "ERR-RC-RUNNER-HISTORICAL-REF-DRIFT" in combined3, f"missing ERR-RC-RUNNER-HISTORICAL-REF-DRIFT: {combined3}"
+print("rc_t65_historical_ref_refused_ok")
+
+# 4. Bogus ref on rc_t66_contract.sh -> must refuse fail-closed with ERR-RC-RUNNER-INVALID-REF.
+r4 = subprocess.run(
+    ["bash", "scripts/e2e/rc_t66_contract.sh", "this-is-not-a-revision-42"],
+    cwd=repo, capture_output=True, text=True, timeout=30,
+)
+assert r4.returncode != 0, "expected rc_t66 bogus ref to fail closed"
+combined4 = r4.stdout + "\n" + r4.stderr
+assert "ERR-RC-RUNNER-INVALID-REF" in combined4, f"missing ERR-RC-RUNNER-INVALID-REF: {combined4}"
+print("rc_t66_bogus_ref_refused_ok")
 PY
 
 # Case 5: Clean immutable export passes layered manifest audit + policy without producer checkout.
