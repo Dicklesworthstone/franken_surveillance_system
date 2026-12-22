@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use fss_core::json_input::{self, Value};
 use fss_core::{
-    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, LedgerAnchor, LedgerSnapshot,
-    ObjectId, ObjectRevision, Plane, TimestampNs,
+    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, LedgerAnchor, LedgerSnapshot, ObjectId,
+    ObjectRevision, Plane, TimestampNs,
 };
 use fss_ledger::{
     DurableLedgerLimits, EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger,
@@ -156,11 +156,7 @@ pub(super) fn detect_source_layout(
     Err(BackupError::Unsupported("unknown_layout"))
 }
 
-fn lock_existing_file(
-    path: &Path,
-    require_empty: bool,
-    cx: &ReplayCx,
-) -> Result<File> {
+fn lock_existing_file(path: &Path, require_empty: bool, cx: &ReplayCx) -> Result<File> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -403,7 +399,10 @@ fn scan_v2_inventory(
                 if V2_REQUIRED_DIRECTORIES.contains(&name.as_str())
                     || (with_agent && super::agent::DIRECTORIES.contains(&name.as_str()))
                 {
-                    if matches!(name.as_str(), "projections/mvcc" | "objects/index" | "ledger/checkpoints") {
+                    if matches!(
+                        name.as_str(),
+                        "projections/mvcc" | "objects/index" | "ledger/checkpoints"
+                    ) {
                         check_clean_excluded_dir(&entry.path(), io)?;
                         excluded_roots.insert(name.clone());
                         rebuilt_derived_roots.insert(name);
@@ -597,7 +596,10 @@ fn collect_site_json_scope(
                             key_recovery_requirements.insert(format!("secret_ref:{text}"));
                         } else if matches!(
                             k.as_str(),
-                            "webhook_url" | "endpoint_url" | "archive_endpoint" | "observer_endpoint"
+                            "webhook_url"
+                                | "endpoint_url"
+                                | "archive_endpoint"
+                                | "observer_endpoint"
                         ) {
                             let scheme_host = text
                                 .split("://")
@@ -605,24 +607,34 @@ fn collect_site_json_scope(
                                 .and_then(|rest| rest.split('/').next())
                                 .unwrap_or("configured");
                             external_dependencies.insert(format!("{k}:{scheme_host}"));
-                        } else if k == "rtsp_url" || k == "url" {
-                            if let Some(rest) = text.split("://").nth(1) {
-                                let host_only = rest
-                                    .rsplit('@')
-                                    .next()
-                                    .and_then(|h| h.split('/').next())
-                                    .unwrap_or("configured");
-                                external_dependencies.insert(format!("endpoint:{host_only}"));
-                            }
+                        } else if (k == "rtsp_url" || k == "url")
+                            && let Some(rest) = text.split("://").nth(1)
+                        {
+                            let host_only = rest
+                                .rsplit('@')
+                                .next()
+                                .and_then(|h| h.split('/').next())
+                                .unwrap_or("configured");
+                            external_dependencies.insert(format!("endpoint:{host_only}"));
                         }
                     } else {
-                        walk_scope(v, depth + 1, external_dependencies, key_recovery_requirements);
+                        walk_scope(
+                            v,
+                            depth + 1,
+                            external_dependencies,
+                            key_recovery_requirements,
+                        );
                     }
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    walk_scope(item, depth + 1, external_dependencies, key_recovery_requirements);
+                    walk_scope(
+                        item,
+                        depth + 1,
+                        external_dependencies,
+                        key_recovery_requirements,
+                    );
                 }
             }
             _ => {}
@@ -691,9 +703,8 @@ impl OfflinePackInventory {
                     if !table_len.is_multiple_of(PACK_FOOTER_ENTRY_LEN) {
                         return Err(BackupError::Corrupt("pack_footer"));
                     }
-                    let footer =
-                        decode_sealed_footer(id, footer_tail.footer_offset, footer_slice)
-                            .map_err(|_| BackupError::Corrupt("pack_footer"))?;
+                    let footer = decode_sealed_footer(id, footer_tail.footer_offset, footer_slice)
+                        .map_err(|_| BackupError::Corrupt("pack_footer"))?;
                     let mut covered_end = 0_u64;
                     for entry in &footer.entries {
                         io.check()?;
@@ -740,8 +751,8 @@ impl OfflinePackInventory {
                 let mut offset = 0_u64;
                 while offset < len {
                     io.check()?;
-                    let start = usize::try_from(offset)
-                        .map_err(|_| BackupError::Corrupt("pack_record"))?;
+                    let start =
+                        usize::try_from(offset).map_err(|_| BackupError::Corrupt("pack_record"))?;
                     let hdr_end = start
                         .checked_add(PACK_RECORD_HEADER_LEN)
                         .ok_or(BackupError::Corrupt("pack_truncated"))?;
@@ -771,13 +782,8 @@ impl OfflinePackInventory {
                     }
                     let end_usize =
                         usize::try_from(end).map_err(|_| BackupError::Corrupt("pack_record"))?;
-                    verify_record_slice(
-                        id,
-                        offset,
-                        &raw[start..end_usize],
-                        Some(header.digest()),
-                    )
-                    .map_err(|_| BackupError::Corrupt("pack_record_digest"))?;
+                    verify_record_slice(id, offset, &raw[start..end_usize], Some(header.digest()))
+                        .map_err(|_| BackupError::Corrupt("pack_record_digest"))?;
                     if let Some(prev) = locations.insert(header.digest(), loc)
                         && (prev.object_kind, prev.flags, prev.len)
                             != (loc.object_kind, loc.flags, loc.len)
@@ -813,26 +819,22 @@ impl OfflinePackInventory {
         if loc.len > max_bytes as u64 {
             return Err(BackupError::Limit("metadata_object_bytes"));
         }
-        if let Some(migration) = require_metadata_or_migrated {
-            if loc.object_kind != PACK_KIND_METADATA
-                && !(loc.object_kind == PACK_KIND_RAW_PAYLOAD && migration.admits_metadata(digest))
-            {
-                return Err(BackupError::Corrupt("metadata_kind_mismatch"));
-            }
+        if let Some(migration) = require_metadata_or_migrated
+            && loc.object_kind != PACK_KIND_METADATA
+            && !(loc.object_kind == PACK_KIND_RAW_PAYLOAD && migration.admits_metadata(digest))
+        {
+            return Err(BackupError::Corrupt("metadata_kind_mismatch"));
         }
         let raw = self
             .pack_bytes
             .get(&loc.pack_id)
             .ok_or(BackupError::Corrupt("missing_pack"))?;
-        let start =
-            usize::try_from(loc.offset).map_err(|_| BackupError::Corrupt("pack_record"))?;
+        let start = usize::try_from(loc.offset).map_err(|_| BackupError::Corrupt("pack_record"))?;
         let rec_len = loc
             .record_len()
             .map_err(|_| BackupError::Corrupt("pack_record"))?;
         let end = start
-            .checked_add(
-                usize::try_from(rec_len).map_err(|_| BackupError::Corrupt("pack_record"))?,
-            )
+            .checked_add(usize::try_from(rec_len).map_err(|_| BackupError::Corrupt("pack_record"))?)
             .ok_or(BackupError::Corrupt("pack_record"))?;
         let slice = raw
             .get(start..end)
@@ -843,7 +845,10 @@ impl OfflinePackInventory {
     }
 }
 
-fn build_snapshot(anchor: LedgerAnchor, batches: &[fss_core::EvidenceDeltaBatch]) -> LedgerSnapshot {
+fn build_snapshot(
+    anchor: LedgerAnchor,
+    batches: &[fss_core::EvidenceDeltaBatch],
+) -> LedgerSnapshot {
     let mut objects = BTreeMap::new();
     for batch in batches {
         for delta in &batch.deltas {
@@ -883,8 +888,8 @@ pub(super) fn v2_snapshot_with_agent(
         let site_bytes = io.read_exact(&root.join("site.json"), MAX_SITE_JSON_BYTES)?;
         let site_text = std::str::from_utf8(&site_bytes)
             .map_err(|_| BackupError::Corrupt("site_manifest_encoding"))?;
-        let parsed = json_input::parse(site_text)
-            .map_err(|_| BackupError::Corrupt("site_manifest_json"))?;
+        let parsed =
+            json_input::parse(site_text).map_err(|_| BackupError::Corrupt("site_manifest_json"))?;
         collect_site_json_scope(
             &parsed,
             &layout.site_lineage,
@@ -960,17 +965,18 @@ pub(super) fn v2_snapshot_with_agent(
         &root.join("objects/roots/object-tombstones.fssr"),
         limits.max_file_bytes,
     )?;
-    let catalog = ReadonlyCatalogSnapshot::decode(
-        catalog_snap.as_deref(),
-        &catalog_bytes,
-        &tombstone_bytes,
-    )
-    .map_err(|_| BackupError::Corrupt("object_catalog"))?;
+    let catalog =
+        ReadonlyCatalogSnapshot::decode(catalog_snap.as_deref(), &catalog_bytes, &tombstone_bytes)
+            .map_err(|_| BackupError::Corrupt("object_catalog"))?;
 
     let packs = OfflinePackInventory::verify_all(root, &first.files, limits, io)?;
 
     // If a migration receipt is present, verify its canonical format and lineage.
-    if first.files.iter().any(|f| f.path == MIGRATION_RECEIPT_FILENAME) {
+    if first
+        .files
+        .iter()
+        .any(|f| f.path == MIGRATION_RECEIPT_FILENAME)
+    {
         let receipt_bytes = io.read_exact(
             &root.join(MIGRATION_RECEIPT_FILENAME),
             MAX_MIGRATION_RECEIPT_BYTES as u64,
@@ -1095,7 +1101,11 @@ pub(super) fn v2_snapshot_with_agent(
     {
         supported_roots.insert("forwarded-requests".to_owned());
     }
-    if first.files.iter().any(|f| f.path == MIGRATION_RECEIPT_FILENAME) {
+    if first
+        .files
+        .iter()
+        .any(|f| f.path == MIGRATION_RECEIPT_FILENAME)
+    {
         supported_roots.insert(MIGRATION_RECEIPT_FILENAME.to_owned());
     }
     if agent.is_some() {
@@ -1287,8 +1297,8 @@ pub(super) fn append_v2_fence_and_rebuild(
         ledger
             .visit_batches_range(1, ledger.head_anchor().commit_sequence, &mut |b| {
                 let mig = deletion_authority.migration_basis().cloned();
-                let _: std::result::Result<(), DeletionError> =
-                    deletion_authority.observe_verified_batch(
+                let _: std::result::Result<(), DeletionError> = deletion_authority
+                    .observe_verified_batch(
                         b,
                         |digest, max_len| {
                             if pack_store

@@ -65,21 +65,28 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
         };
     }
     if options.admissions {
-        let result = query_live_notification_admissions(
+        let (_, page) = match query_live_notification_admissions(
             &options.root,
             options.site_id.as_deref(),
             principal,
             options.max_entries,
             options.after_event_id.as_ref(),
             options.expected_head,
-        )
-        .and_then(|(_, page)| Ok(render_notification_admission_page(&page, options.json)?));
-        return match result {
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                return crate::fail_json(options.json, error.error_id(), &error.to_string());
+            }
+        };
+        return match render_notification_admission_page(&page, options.json) {
             Ok(output) => {
                 println!("{}", output.trim_end());
                 ExitCode::SUCCESS
             }
-            Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+            Err(error) => {
+                let error = fss_daemon::DaemonError::from(error);
+                crate::fail_json(options.json, error.error_id(), &error.to_string())
+            }
         };
     }
     let (_, page) = match query_live_notification_outbox(

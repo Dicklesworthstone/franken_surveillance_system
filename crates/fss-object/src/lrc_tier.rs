@@ -11,6 +11,7 @@
 //! cleanly to global repair / direct reads.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use fss_core::ContentDigest;
 
@@ -98,7 +99,9 @@ impl LrcArchiveStripe {
             return Err(LrcError::InvalidGeometry("data_width_k must be in 1..=64"));
         }
         if global_parity_p == 0 || global_parity_p > 4 {
-            return Err(LrcError::InvalidGeometry("global_parity_p must be in 1..=4"));
+            return Err(LrcError::InvalidGeometry(
+                "global_parity_p must be in 1..=4",
+            ));
         }
         let chunk_len = chunks[0].len();
         if chunk_len == 0 || chunks.iter().any(|c| c.len() != chunk_len) {
@@ -107,10 +110,8 @@ impl LrcArchiveStripe {
             ));
         }
 
-        let data_digests: Vec<ContentDigest> = chunks
-            .iter()
-            .map(|c| ContentDigest::sha256(c))
-            .collect();
+        let data_digests: Vec<ContentDigest> =
+            chunks.iter().map(|c| ContentDigest::sha256(c)).collect();
 
         // 1. Compute local XOR parity chunks for each group of size `r`.
         let mut local_parities = Vec::new();
@@ -202,13 +203,11 @@ impl LrcArchiveStripe {
 
         // Fast path: LRC local XOR repair if LRC metadata exists AND every affected local group
         // has <= 1 erasure and its local parity is intact!
-        if self.local_group_width_r > 0 {
+        if let Some(group_width) = NonZeroUsize::new(self.local_group_width_r) {
+            let group_width = group_width.get();
             let mut by_group: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
             for &idx in &erased {
-                by_group
-                    .entry(idx / self.local_group_width_r)
-                    .or_default()
-                    .push(idx);
+                by_group.entry(idx / group_width).or_default().push(idx);
             }
             let can_local_repair = by_group.iter().all(|(&g, idxs)| {
                 idxs.len() == 1
@@ -233,11 +232,12 @@ impl LrcArchiveStripe {
                     };
                     let mut recovered = local_p.clone();
                     chunks_read += 1; // 1 local parity read
-                    for peer in start..end {
+                    for (offset, chunk) in self.data_chunks[start..end].iter().enumerate() {
+                        let peer = start + offset;
                         if peer == target {
                             continue;
                         }
-                        if let Some(peer_buf) = self.data_chunks[peer].as_ref() {
+                        if let Some(peer_buf) = chunk.as_ref() {
                             xor_into(&mut recovered, peer_buf);
                             chunks_read += 1; // r - 1 local peer reads -> total exactly r reads!
                         }

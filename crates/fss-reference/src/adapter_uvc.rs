@@ -872,10 +872,11 @@ fn capture_stream(mut config: &[u8], number: u8) -> Result<(&[u8], bool), UvcEnu
             let mut control = body;
             while !control.is_empty() {
                 let d = take_descriptor(&mut control)?;
-                if d[1] == 0x24 && d.get(2) == Some(&1) {
-                    if d.len() != 13 || d[11] != 1 || selected.replace(d[12]).is_some() {
-                        return Err(MalformedDescriptor("ambiguous VC stream collection"));
-                    }
+                if d[1] == 0x24
+                    && d.get(2) == Some(&1)
+                    && (d.len() != 13 || d[11] != 1 || selected.replace(d[12]).is_some())
+                {
+                    return Err(MalformedDescriptor("ambiguous VC stream collection"));
                 }
             }
         }
