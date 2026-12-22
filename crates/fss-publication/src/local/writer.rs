@@ -203,6 +203,94 @@ pub trait LockTableSource: fmt::Debug + Send + Sync {
     fn supports_shared_probe_fallback(&self) -> bool {
         false
     }
+
+    /// Resolves the Linux Btrfs superblock `(major, minor)` device numbers for `path` when
+    /// `stat(2)` reports a subvolume anonymous device (`major == 0`) while `/proc/locks` reports
+    /// `inode->i_sb->s_dev`.
+    ///
+    /// Custom and test sources return `None` by default so injected lock tables and
+    /// [`UnknownLockReason::DeviceMismatch`] tests remain exact.
+    fn resolve_btrfs_superblock_dev(&self, _path: &Path) -> Option<(u32, u32)> {
+        None
+    }
+}
+
+/// Unescapes standard octal escapes (`\040`, `\011`, `\012`, `\134`) in `/proc/self/mountinfo` paths.
+fn unescape_mountinfo_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let oct = &raw[i + 1..i + 4];
+            if oct.bytes().all(|b| (b'0'..=b'7').contains(&b))
+                && let Ok(val) = u8::from_str_radix(oct, 8)
+            {
+                out.push(char::from(val));
+                i += 4;
+                continue;
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Parses `/proc/self/mountinfo` and returns the `(major, minor)` superblock device of the
+/// deepest mount containing `canonical_path` iff that mount's filesystem type is `btrfs`.
+fn parse_btrfs_superblock_from_mountinfo(
+    mountinfo: &str,
+    canonical_path: &Path,
+) -> Option<(u32, u32)> {
+    let mut best: Option<(usize, bool, (u32, u32))> = None;
+    for line in mountinfo.lines() {
+        let Some((lhs, rhs)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut lhs_fields = lhs.split_whitespace();
+        let _mount_id = lhs_fields.next()?;
+        let _parent_id = lhs_fields.next()?;
+        let Some(dev_str) = lhs_fields.next() else {
+            continue;
+        };
+        let _root = lhs_fields.next()?;
+        let Some(mount_point_raw) = lhs_fields.next() else {
+            continue;
+        };
+        let Some(fstype) = rhs.split_whitespace().next() else {
+            continue;
+        };
+        let mount_point_str = unescape_mountinfo_path(mount_point_raw);
+        let mount_point = Path::new(&mount_point_str);
+        if !canonical_path.starts_with(mount_point) {
+            continue;
+        }
+        let depth = mount_point_str.len();
+        let is_btrfs = fstype == "btrfs";
+        let dev = if is_btrfs {
+            let Some((maj_s, min_s)) = dev_str.split_once(':') else {
+                continue;
+            };
+            let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>()) else {
+                continue;
+            };
+            (maj, min)
+        } else {
+            (0, 0)
+        };
+        if best.is_none_or(|(best_depth, _, _)| depth >= best_depth) {
+            best = Some((depth, is_btrfs, dev));
+        }
+    }
+    match best {
+        Some((_, true, dev)) => Some(dev),
+        _ => None,
+    }
 }
 
 /// Host filesystem `/proc/locks` reader.
@@ -239,6 +327,21 @@ impl LockTableSource for HostLockTableSource {
     #[cfg(not(target_os = "linux"))]
     fn supports_shared_probe_fallback(&self) -> bool {
         true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve_btrfs_superblock_dev(&self, path: &Path) -> Option<(u32, u32)> {
+        use std::io::Read;
+        let canonical = fs::canonicalize(path).ok()?;
+        let mut file = fs::File::open("/proc/self/mountinfo").ok()?;
+        let mut buf = Vec::new();
+        let cap = (MAX_LOCK_TABLE_BYTES as u64).saturating_add(1);
+        Read::by_ref(&mut file).take(cap).read_to_end(&mut buf).ok()?;
+        if buf.len() > MAX_LOCK_TABLE_BYTES {
+            return None;
+        }
+        let mountinfo = String::from_utf8(buf).ok()?;
+        parse_btrfs_superblock_from_mountinfo(&mountinfo, &canonical)
     }
 }
 
@@ -379,7 +482,12 @@ fn detect_writers_lock_table(
                 let dev = meta.dev();
                 let ino = meta.ino();
                 let (maj, min) = decode_st_dev(dev);
-                target_stats.push((path.clone(), dev, maj, min, ino));
+                let btrfs_sb = if maj == 0 {
+                    source.resolve_btrfs_superblock_dev(path)
+                } else {
+                    None
+                };
+                target_stats.push((path.clone(), dev, maj, min, btrfs_sb, ino));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => {
@@ -431,9 +539,11 @@ fn detect_writers_lock_table(
                 reason: UnknownLockReason::ParseError,
             };
         };
-        for (_, _, target_maj, target_min, target_ino) in &target_stats {
+        for (_, _, target_maj, target_min, btrfs_sb, target_ino) in &target_stats {
             if entry.ino == *target_ino {
-                if entry.major != *target_maj || entry.minor != *target_min {
+                let dev_matches = (entry.major == *target_maj && entry.minor == *target_min)
+                    || *btrfs_sb == Some((entry.major, entry.minor));
+                if !dev_matches {
                     device_mismatch = true;
                 } else if !entry.is_waiter && entry.lock_type == "FLOCK" {
                     if entry.mode == "WRITE" {
@@ -451,7 +561,7 @@ fn detect_writers_lock_table(
     }
 
     // Re-stat lock files to confirm they were not replaced during table read
-    for (path, orig_dev, _, _, orig_ino) in &target_stats {
+    for (path, orig_dev, _, _, _, orig_ino) in &target_stats {
         match io.symlink_metadata(path) {
             Ok(re_meta) => {
                 if re_meta.dev() != *orig_dev || re_meta.ino() != *orig_ino {
@@ -981,5 +1091,36 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn parse_btrfs_superblock_from_mountinfo_selects_deepest_btrfs_mount_only() {
+        let mountinfo = "\
+45 1 0:35 / / rw,noatime shared:1 - btrfs /dev/nvme0n1p6 rw,subvol=/\n\
+67 45 0:51 / /data rw,noatime shared:135 - btrfs /dev/nvme1n1 rw,subvol=/\n\
+68 45 0:38 / /tmp rw,nosuid - tmpfs tmpfs rw\n\
+69 45 8:1 / /data/ext4\\040vol rw - ext4 /dev/sda1 rw\n";
+        assert_eq!(
+            parse_btrfs_superblock_from_mountinfo(
+                mountinfo,
+                Path::new("/data/cargo-targets/tmp/journal.fssj")
+            ),
+            Some((0, 51))
+        );
+        assert_eq!(
+            parse_btrfs_superblock_from_mountinfo(mountinfo, Path::new("/database/journal.fssj")),
+            Some((0, 35))
+        );
+        assert_eq!(
+            parse_btrfs_superblock_from_mountinfo(mountinfo, Path::new("/tmp/journal.fssj")),
+            None
+        );
+        assert_eq!(
+            parse_btrfs_superblock_from_mountinfo(
+                mountinfo,
+                Path::new("/data/ext4 vol/journal.fssj")
+            ),
+            None
+        );
     }
 }

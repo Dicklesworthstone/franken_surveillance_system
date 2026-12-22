@@ -535,6 +535,90 @@ fn refusals_leave_the_verified_prefix_retryable() -> Test {
 }
 
 #[test]
+fn zset_boundary_durable_replay_narrows_only_the_consolidated_edge() -> Test {
+    let key = GraphEdgeKey::new("relation", "source", "target");
+    let basis = reference_contract_basis();
+    let generation = pin();
+    let authority = ProjectionAuthorityScope::active_for(GraphUniverse::GEvidence, 7, 1);
+    for (limit, sign) in [(i64::MAX, 1), (i64::MIN, -1)] {
+        for changes in [[limit, sign, -sign], [-sign, sign, limit]] {
+            let journal = journal::Journal::new("zset-boundary")?;
+            let resolver = InMemoryPayloadResolver::new();
+            let rows = changes.into_iter().map(|w| (key.clone(), w)).collect();
+            let batch = journal::commit_revision(
+                &mut journal.open()?,
+                record(&resolver, rows)?,
+                "boundary",
+                "object:edges",
+                FAMILY_GRAPH_EDGE,
+            )?;
+            let ledger = journal.open()?;
+            let read = GraphRead {
+                ledger: &ledger,
+                basis: &basis,
+                generation: &generation,
+                authority: &authority,
+            };
+            let mut follower = GraphReplay::new(read)?;
+            let step = follower
+                .step(read, &resolver, PAGE, &|| false)?
+                .ok_or("missing step")?;
+            let cold = replay_from_batches(
+                &LedgerAnchor::genesis("site:graph-time"),
+                HistoryChainMode::V1LedgerOracle,
+                &[batch],
+                &resolver,
+            )?;
+            let restored =
+                ProjectionSnapshot::decode_snapshot_bytes(&cold.encode_snapshot_bytes()?)?;
+            let graph = restored.to_zset_graph_state()?;
+            assert_eq!(follower.current(read)?, &graph);
+            assert_eq!(step.watermark.derived_state_digest(), graph.digest());
+            assert_eq!(graph.arcs.len(), 1);
+            assert_eq!(graph.arcs.iter().next().map(|(_, w)| *w), Some(limit));
+            let page = restored.follow_since(0, 1)?;
+            assert_eq!(page.commits[0].zset_deltas.len(), 1);
+            assert_eq!(page.commits[0].zset_deltas[0].weight, limit);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zset_boundary_durable_overflow_cannot_advance_the_watermark() -> Test {
+    let journal = journal::Journal::new("zset-overflow")?;
+    let resolver = InMemoryPayloadResolver::new();
+    let key = GraphEdgeKey::new("r", "s", "t");
+    journal::commit_revision(
+        &mut journal.open()?,
+        record(&resolver, vec![(key.clone(), i64::MAX), (key, 1)])?,
+        "overflow",
+        "object:edges",
+        FAMILY_GRAPH_EDGE,
+    )?;
+    let ledger = journal.open()?;
+    let basis = reference_contract_basis();
+    let generation = pin();
+    let authority = ProjectionAuthorityScope::active_for(GraphUniverse::GEvidence, 7, 1);
+    let read = GraphRead {
+        ledger: &ledger,
+        basis: &basis,
+        generation: &generation,
+        authority: &authority,
+    };
+    let mut follower = GraphReplay::new(read)?;
+    for _ in 0..2 {
+        assert!(matches!(
+            follower.step(read, &resolver, PAGE, &|| false),
+            Err(ReplayError::Projection(error))
+                if matches!(*error, ProjectionError::ArithmeticOverflow("zset_batch_delta"))
+        ));
+        assert_eq!(follower.sequence(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn overflow_is_checked_after_consolidation_and_order_is_canonical() -> Test {
     let empty = ZSetGraphState::default();
     let mut delta = ZSetDeltaBatch {

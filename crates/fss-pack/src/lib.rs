@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Append-only sealed packfile object store, bounded open-FD pool, derived rebuildable index,
 //! unbounded virtual root catalog, and coarse-grained GOP media chunk container (`FSMC`).
 //!

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Root-last coordination between immutable child custody and canonical authority history.
 //!
 //! This crate is the semantic narrow waist between `fss-object` and `fss-ledger`: object custody
@@ -22,8 +23,6 @@ mod local;
 pub mod packet_replay;
 mod publisher;
 mod replay;
-/// Deterministic `SLO-ARCHIVE-001` scheduled restore-sample qualification & `GATE-040` verifier (`fss-x4a.30.65`).
-pub mod slo_archive_001;
 
 #[cfg(test)]
 mod tests;

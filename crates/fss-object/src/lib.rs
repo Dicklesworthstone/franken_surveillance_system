@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Immutable child-object custody and root-last publication reference semantics.
 //!
 //! The crate intentionally owns no network, async runtime, database, or remote archive behavior.
@@ -25,6 +26,10 @@ mod error;
 pub mod incident_retrieval;
 /// Independent manifest-only archive root reconstruction (`FSS-135`, `fss-x4a.13.19`).
 pub mod independent_reconstruct;
+/// Local Reconstruction Codes (LRC) local-parity tier with global GF(256) RaptorQ fallback (`RC-103`).
+pub mod lrc_tier;
+/// Adaptive RaptorQ redundancy economics and store-and-forward ATP mailbox (`DOC-056`, `fss-x4a.5.56`).
+pub mod mailbox;
 mod manifest;
 mod memory;
 /// Model package RaptorQ/GF(256) protection and root-last ATP activation (`FSS-147`, `fss-x4a.14.18`).

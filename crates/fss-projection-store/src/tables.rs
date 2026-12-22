@@ -221,7 +221,8 @@ pub(crate) struct CommitAccumulator {
     pub(crate) changed_sensors: BTreeSet<SensorId>,
     pub(crate) changed_imports: BTreeSet<ContentDigest>,
     pub(crate) changed_obligations: BTreeSet<ObligationId>,
-    pub(crate) zset_raw: BTreeMap<GraphEdgeKey, i64>,
+    // Contributions within a commit can cancel. Only its net change is an i64.
+    pub(crate) zset_raw: BTreeMap<GraphEdgeKey, i128>,
 }
 
 impl CommitAccumulator {
@@ -233,12 +234,13 @@ impl CommitAccumulator {
         if delta == 0 {
             return Ok(());
         }
-        let next = match self.zset_raw.get(&key) {
-            Some(&cur) => cur
-                .checked_add(delta)
-                .ok_or(ProjectionError::ArithmeticOverflow("zset_batch_delta"))?,
-            None => delta,
-        };
+        let next = self
+            .zset_raw
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+            .checked_add(i128::from(delta))
+            .ok_or(ProjectionError::ArithmeticOverflow("zset_batch_delta"))?;
         if next == 0 {
             self.zset_raw.remove(&key);
         } else {
@@ -281,7 +283,9 @@ impl ProjectionTables {
         let mut zset_deltas = Vec::with_capacity(acc.zset_raw.len());
         if !acc.zset_raw.is_empty() {
             let outer = Arc::make_mut(&mut self.graph_edges_zset);
-            for (key, weight) in acc.zset_raw {
+            for (key, total) in acc.zset_raw {
+                let weight = i64::try_from(total)
+                    .map_err(|_| ProjectionError::ArithmeticOverflow("zset_batch_delta"))?;
                 apply_zset_edge(outer, &mut self.counters, &key, weight)?;
                 zset_deltas.push(ZSetEdgeDelta {
                     key,

@@ -2121,19 +2121,19 @@ pub mod simulator_engine {
         receipt
     }
 
+    type PreconditionFailure = (
+        &'static str,
+        RetrievalRecoveryClass,
+        bool,
+        String,
+        &'static str,
+    );
+    type PreconditionOutcome = Result<Option<(ContentDigest, u64)>, PreconditionFailure>;
+
     fn validate_preconditions(
         request: &IncidentRetrievalRequest,
         authority: &IncidentRetrievalAuthority,
-    ) -> Result<
-        Option<(ContentDigest, u64)>,
-        (
-            &'static str,
-            RetrievalRecoveryClass,
-            bool,
-            String,
-            &'static str,
-        ),
-    > {
+    ) -> PreconditionOutcome {
         // 0. Secret/credential hygiene before any processing.
         if contains_secret_or_credential_pattern(&request.incident_id)
             || contains_secret_or_credential_pattern(&request.request_id)

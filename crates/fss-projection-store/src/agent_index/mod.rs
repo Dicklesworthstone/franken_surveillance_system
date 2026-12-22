@@ -134,6 +134,26 @@ impl AgentStoreIndex {
         Self::open_inner(root_dir.as_ref().to_path_buf(), config, false)
     }
 
+    /// Opens the scaled agent index using fast verified checkpoints when intact, and on a derived
+    /// checkpoint checksum/integrity mismatch (`ProjectionError::CorruptDerivedStore`) cleanly
+    /// rebuilds deterministically from the canonical epoch logs and re-emits verified checkpoints
+    /// (`RC-17`). Returns `(store, open_report, rebuilt_from_epochs)`.
+    pub fn open_with_corrupt_index_rebuild(
+        root_dir: impl AsRef<Path>,
+        config: AgentStoreIndexConfig,
+    ) -> Result<(Self, AgentStoreOpenReport, bool), ProjectionError> {
+        let root = root_dir.as_ref();
+        match Self::open(root, config) {
+            Ok((store, report)) => Ok((store, report, false)),
+            Err(ProjectionError::CorruptDerivedStore { .. }) => {
+                let (mut rebuilt, report) = Self::rebuild_from_epochs(root, config)?;
+                rebuilt.checkpoint_all()?;
+                Ok((rebuilt, report, true))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
     fn open_inner(
         root_dir: PathBuf,
         config: AgentStoreIndexConfig,

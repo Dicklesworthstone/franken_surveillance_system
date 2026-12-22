@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Crash-classifying append journal for FSS reference persistence.
 //!
 //! This crate is synchronous and dependency-free by design. It owns the deterministic
@@ -30,7 +31,6 @@ pub mod retention_holds;
 /// Versioned ledger schema catalog and crash-safe root-last v1 -> v2 durable migration engine (`FSS-033`, `fss-x4a.9.3`).
 pub mod schema_migrations;
 mod sealed_lineage;
-pub mod slo_ingest_001;
 /// Negative-read phantom and SSI write-skew schedule corpus (`FSS-106`, `fss-x4a.9.13`).
 pub mod ssi_corpus;
 /// FrankenSQLite storage integration trait and reference/durable/Merkle adapters (`FSS-031`, `fss-x4a.9.1`).

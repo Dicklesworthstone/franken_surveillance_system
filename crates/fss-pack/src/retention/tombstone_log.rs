@@ -155,7 +155,12 @@ impl ObjectTombstoneLog {
             });
         }
         let mut entries = HashMap::new();
-        for (index, record) in raw.chunks_exact(OBJECT_TOMBSTONE_RECORD_LEN).enumerate() {
+        for (index, record) in raw
+            .as_chunks::<OBJECT_TOMBSTONE_RECORD_LEN>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let (digest, reason) =
                 decode_tombstone_record(record, (index * OBJECT_TOMBSTONE_RECORD_LEN) as u64)?;
             entries.entry(digest).or_insert(reason);

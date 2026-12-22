@@ -510,7 +510,7 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
             })?;
         let (size_str, chunk_ext) = match size_line.split_once(';') {
             Some((size_part, ext_part)) => (
-                size_part.trim_end_matches(|c| c == ' ' || c == '\t'),
+                size_part.trim_end_matches([' ', '\t']),
                 Some(ext_part),
             ),
             None => (size_line, None),
@@ -1030,7 +1030,7 @@ pub(super) fn parse_flat_s3_xml(
         let raw_tag = &rest[..gt];
         let (tag, self_closing) = match raw_tag.strip_suffix('/') {
             Some(stripped) => (
-                stripped.trim_end_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')),
+                stripped.trim_end_matches([' ', '\t', '\r', '\n']),
                 true,
             ),
             None => (raw_tag, false),

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Anchor-pinned `O(1)` materialized MVCC read projections and deterministic flat-combining
 //! commit coalescer for Franken Surveillance System.
 //!
@@ -23,6 +24,8 @@ pub mod agent_index;
 pub mod combiner;
 pub mod error;
 pub mod history;
+/// Anchor-pinned Leapfrog Triejoin & Roaring Bitmap multi-camera query views (`RC-100`).
+pub mod leapfrog_view;
 pub mod payloads;
 pub mod schema;
 mod schema_codec;
