@@ -43,7 +43,25 @@ fn ergonomics_linter_passes_with_zero_findings() {
 }
 
 #[test]
-fn all_fourteen_domains_and_key_verbs_are_registered() {
+fn routed_companions_are_registered_for_standalone_and_multicall_installs() {
+    for verb in UNIFIED_DOMAINS.iter().flat_map(|domain| domain.verbs) {
+        if let super::UnifiedBackend::Companion { binary, .. }
+        | super::UnifiedBackend::InProcessFusionOrCompanion { binary, .. } = verb.backend
+        {
+            assert!(
+                crate::multicall::is_legacy_multicall_bin(binary),
+                "{binary}"
+            );
+            assert!(super::companion_command(binary).is_some(), "{binary}");
+        }
+    }
+    for other in ["fss", "other", "./fss-backup", "../fss-backup"] {
+        assert!(super::companion_command(other).is_none());
+    }
+}
+
+#[test]
+fn all_domains_and_key_verbs_are_registered() {
     let expected: &[(&str, &[&str])] = &[
         (
             "site",
@@ -101,7 +119,10 @@ fn all_fourteen_domains_and_key_verbs_are_registered() {
         ("backup", &["plan", "create", "inspect", "restore"]),
         ("migrate", &["v1-to-v2"]),
         ("vault", &["init", "set", "list", "revoke", "doctor"]),
-        ("observer", &["key", "probe", "status", "reset", "audit-egress"]),
+        (
+            "observer",
+            &["key", "probe", "status", "reset", "audit-egress"],
+        ),
         ("notify", &["preview", "dispatch"]),
         (
             "archive",
@@ -202,6 +223,35 @@ fn flag_translation_enforces_root_vs_archive_and_approve_normalization() {
 }
 
 #[test]
+fn backup_plan_only_proposes_create_for_an_explicit_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    let plan = find_verb("backup", "plan").ok_or("missing backup plan")?;
+    let base = ["--root=/site one", "--allow-originals", "--json"];
+    let without = translate_companion_args(plan, &toks(&base))?;
+    assert!(without.unified_rerun_prefix.is_none());
+
+    let mut args = base.to_vec();
+    args.extend(["--bundle=/safe/Jo's copy", "--principal", "operator:jo"]);
+    let proposed = translate_companion_args(plan, &toks(&args))?;
+    let mut expected = without.args;
+    expected.push("--principal".into());
+    expected.push("operator:jo".into());
+    assert_eq!(proposed.args, expected);
+    assert_eq!(
+        proposed.unified_rerun_prefix.as_deref(),
+        Some(
+            r"fss backup create --root '/site one' --allow-originals --json --bundle '/safe/Jo'\''s copy' --principal operator:jo"
+        )
+    );
+    args.extend(["--bundle", "/other"]);
+    assert!(translate_companion_args(plan, &toks(&args)).is_err());
+    for missing in ["--bundle", "--bundle="] {
+        assert!(translate_companion_args(plan, &toks(&[missing])).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn preview_normalization_handles_all_legacy_shapes_without_dropping_keys() {
     let digest = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
     let legacy_approval = format!(r#"{{"format":"legacy.v1","approval":"{digest}","extra":42}}"#);
@@ -244,7 +294,7 @@ fn preview_normalization_handles_all_legacy_shapes_without_dropping_keys() {
     let planned_backup = format!(
         r#"{{"format":"fss.deployment_backup_report.v1","status":"planned","manifest_digest":"{digest}"}}"#
     );
-    let out3 = normalize_preview_json(&planned_backup, Some("fss backup create --root /d"));
+    let out3 = normalize_preview_json(&planned_backup, None);
     let Value::Object(obj3) = parse_json(&out3).expect("valid json 3") else {
         panic!("expected object");
     };
@@ -255,6 +305,11 @@ fn preview_normalization_handles_all_legacy_shapes_without_dropping_keys() {
     assert_eq!(
         obj3.get("manifest_digest").and_then(Value::text),
         Some(digest)
+    );
+    assert_eq!(obj3.get("approve_command"), Some(&Value::Null));
+    assert_eq!(
+        obj3.get("approval_requires"),
+        Some(&Value::Array(vec![Value::Text("--bundle".to_owned())]))
     );
 }
 

@@ -6,7 +6,7 @@
 //! projections and approval-gated companion binaries; never invents authority).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use fss_core::{EventId, PrincipalId, SensorId, SessionId};
@@ -592,10 +592,13 @@ fn execute_fusion_or_companion(
     ops_targets::execute_with_control(&OpsDispatch::Fusion(req), control)
 }
 
-/// Resolves a sibling companion binary strictly beside the current executable (or one directory
-/// above when invoked inside Cargo's `target/*/deps/` test harness), never consulting ambient PATH.
+/// Resolves a registered companion or the `fss` host beside the current executable
+/// (or one directory above Cargo's `deps/` test harness), never consulting ambient PATH.
 #[must_use]
 pub fn resolve_sibling_binary(binary: &str) -> Option<PathBuf> {
+    if binary != "fss" && !crate::multicall::is_legacy_multicall_bin(binary) {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     let file_name = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
@@ -614,6 +617,25 @@ pub fn resolve_sibling_binary(binary: &str) -> Option<PathBuf> {
     None
 }
 
+fn companion_command(binary: &'static str) -> Option<Command> {
+    if !crate::multicall::is_legacy_multicall_bin(binary) {
+        return None;
+    }
+    if let Some(sibling) = resolve_sibling_binary(binary) {
+        return Some(Command::new(sibling));
+    }
+    let host = resolve_sibling_binary("fss").or_else(|| std::env::current_exe().ok())?;
+    let mut command = Command::new(host);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.arg0(binary);
+    }
+    #[cfg(not(unix))]
+    command.env("FSS_MULTICALL_ARGV0", binary);
+    Some(command)
+}
+
 fn execute_companion(
     verb: &VerbSpec,
     tokens: &[ArgToken],
@@ -630,35 +652,7 @@ fn execute_companion(
         Ok(call) => call,
         Err(err) => return malformed_json(&err.to_string()),
     };
-    let (bin_path, use_multicall_arg0) = if let Some(sibling) =
-        resolve_sibling_binary(translated.binary)
-    {
-        (sibling, false)
-    } else if crate::multicall::is_legacy_multicall_bin(translated.binary) {
-        if let Some(fss_bin) = resolve_sibling_binary("fss")
-            .or_else(|| std::env::current_exe().ok())
-        {
-            (fss_bin, true)
-        } else {
-            return (
-                crate::json_output::object(&[
-                    ("schema", crate::json_output::string("fss.cli_error.v1")),
-                    (
-                        "error_id",
-                        crate::json_output::string(crate::error::ERR_CLI_RUNTIME_FAILURE),
-                    ),
-                    (
-                        "message",
-                        crate::json_output::string(&format!(
-                            "companion binary `{}` not found beside `fss` executable",
-                            translated.binary
-                        )),
-                    ),
-                ]),
-                ExitIdentity::RUNTIME_FAILURE,
-            );
-        }
-    } else {
+    let Some(command) = companion_command(translated.binary) else {
         return (
             crate::json_output::object(&[
                 ("schema", crate::json_output::string("fss.cli_error.v1")),
@@ -678,7 +672,7 @@ fn execute_companion(
         );
     };
 
-    match run_companion_process(&bin_path, use_multicall_arg0, &translated, verb.normalizes_preview) {
+    match run_companion_process(command, &translated, verb.normalizes_preview) {
         Ok(result) => result,
         Err(err) => (
             crate::json_output::object(&[
@@ -695,24 +689,11 @@ fn execute_companion(
 }
 
 fn run_companion_process(
-    bin_path: &Path,
-    use_multicall_arg0: bool,
+    mut command: Command,
     translated: &TranslatedCompanionCall,
     normalize_preview: bool,
 ) -> Result<(String, ExitIdentity), String> {
-    let mut cmd = Command::new(bin_path);
-    if use_multicall_arg0 {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.arg0(translated.binary);
-        }
-        #[cfg(not(unix))]
-        {
-            cmd.env("FSS_MULTICALL_ARGV0", translated.binary);
-        }
-    }
-    let output = cmd
+    let output = command
         .args(&translated.args)
         .output()
         .map_err(|err| format!("failed to launch `{}`: {err}", translated.binary))?;
@@ -724,7 +705,7 @@ fn run_companion_process(
         .to_owned();
     if output.status.success() {
         let rendered = if normalize_preview {
-            normalize_preview_json(&stdout, Some(&translated.unified_rerun_prefix))
+            normalize_preview_json(&stdout, translated.unified_rerun_prefix.as_deref())
         } else {
             stdout
         };

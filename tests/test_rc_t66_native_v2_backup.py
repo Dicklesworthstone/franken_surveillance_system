@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -104,8 +105,8 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
         canary = b"VAULT-SECRET-CANARY-RC-T66-DO-NOT-COPY"
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            site = work / "site"
-            bundle = work / "bundle"
+            site = work / "camera site"
+            bundle = work / "Jo's backup"
             restored = work / "restored"
 
             qs = self.run_fss(
@@ -145,21 +146,36 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
             self.assertEqual(snapshot_tree(site), frozen_before, "plan mutated source site")
 
             pin = plan["manifest_digest"]
+            self.assertEqual(plan["approval_digest"], pin)
+            self.assertIsNone(plan["approve_command"])
+            self.assertEqual(plan["approval_requires"], ["--bundle"])
 
-            # 2. Create bundle
-            create_proc = self.run_fss(
-                "backup",
-                "create",
-                "--root",
-                str(site),
-                "--bundle",
-                str(bundle),
-                "--expect",
-                pin,
-                "--allow-originals",
-                "--json",
-                cwd=work,
+            # RC-T102. A plan can propose a destination without creating or opening it.
+            proposed = self.run_fss(
+                "backup", "plan", "--root", str(site), f"--bundle={bundle}",
+                "--allow-originals", "--json", cwd=work,
             )
+            self.assertEqual(proposed.returncode, 0, proposed.stderr)
+            proposal = json.loads(proposed.stdout)
+            self.assertEqual(proposal["manifest_digest"], pin)
+            self.assertEqual(proposal["approval_digest"], pin)
+            self.assertNotIn("approval_requires", proposal)
+            self.assertFalse(bundle.exists())
+            self.assertEqual(snapshot_tree(site), frozen_before)
+            argv = shlex.split(proposal["approve_command"])
+            self.assertEqual(argv, [
+                "fss", "backup", "create", "--root", str(site), "--bundle", str(bundle),
+                "--allow-originals", "--json", "--approve", pin,
+            ])
+            stale = pin[:-1] + ("1" if pin[-1] != "1" else "2")
+            refused = self.run_fss(*argv[1:-1], stale, cwd=work)
+            self.assertEqual(refused.returncode, 1)
+            self.assertEqual(json.loads(refused.stdout)["error_id"], "ERR-BACKUP-PIN-001")
+            self.assertFalse(bundle.exists())
+            self.assertEqual(snapshot_tree(site), frozen_before)
+
+            # 2. Run the proposed command verbatim using the isolated binary, without a shell.
+            create_proc = self.run_fss(*argv[1:], cwd=work)
             self.assertEqual(create_proc.returncode, 0, f"create failed: {create_proc.stdout}\n{create_proc.stderr}")
             created = json.loads(create_proc.stdout)
             verify_backup_report(created, "created", "reference-native-v2")
@@ -169,6 +185,9 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
             self.assertFalse((bundle / "payload" / "vault").exists())
             self.assertFalse(contains_bytes(bundle, canary), "secret canary leaked into bundle")
             self.assertEqual(snapshot_tree(site), frozen_before, "create mutated source site")
+            prior_bundle = snapshot_tree(bundle)
+            self.assertNotEqual(self.run_fss(*argv[1:], cwd=work).returncode, 0)
+            self.assertEqual(snapshot_tree(bundle), prior_bundle)
 
             # 3. Inspect bundle
             inspect_proc = self.run_fss(
@@ -272,6 +291,17 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
                 "quickstart", "rtsp://127.0.0.1:8554/cam1", "--root", str(site), "--json", cwd=work
             )
             self.assertEqual(qs.returncode, 0)
+            before = snapshot_tree(site)
+            for bad in (
+                ["--bundle"], ["--bundle="], ["--bundle", str(bundle), "--bundle", "second"]
+            ):
+                refusal = self.run_fss(
+                    "backup", "plan", "--root", str(site), "--allow-originals",
+                    "--json", *bad, cwd=work,
+                )
+                self.assertEqual(refusal.returncode, 2, bad)
+                self.assertFalse(bundle.exists())
+                self.assertEqual(snapshot_tree(site), before)
             plan = json.loads(
                 self.run_fss("backup", "plan", "--root", str(site), "--allow-originals", "--json", cwd=work).stdout
             )

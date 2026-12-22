@@ -41,8 +41,8 @@ pub struct TranslatedCompanionCall {
     pub args: Vec<OsString>,
     /// True if JSON output was requested by the caller or guaranteed by the companion.
     pub json_requested: bool,
-    /// Unified command prefix suitable for synthesizing `approve_command` on previews.
-    pub unified_rerun_prefix: String,
+    /// Approval command prefix. A backup plan without a chosen destination has none.
+    pub unified_rerun_prefix: Option<String>,
 }
 
 /// Validates a canonical `prefix:id` identifier (and legacy `[A-Za-z0-9_-]` for holds) while
@@ -260,10 +260,12 @@ pub fn translate_companion_args(
     let flat = split_inline_equals(raw_tokens)?;
 
     let mut out: Vec<OsString> = prefix_args.iter().map(OsString::from).collect();
+    let backup_plan = flag_mode == FlagTranslationMode::BackupPlan;
+    let mut bundle_selected = false;
     let mut rerun_parts: Vec<String> = vec![
         "fss".to_owned(),
         verb.domain.to_owned(),
-        verb.verb.to_owned(),
+        if backup_plan { "create" } else { verb.verb }.to_owned(),
     ];
 
     let mut start_idx = 0_usize;
@@ -384,6 +386,22 @@ pub fn translate_companion_args(
                     expected: format!("value for `{tok}`"),
                 });
             }
+            if backup_plan && tok == "--bundle" {
+                if bundle_selected {
+                    return Err(CliError::DuplicateOption {
+                        option: tok.clone(),
+                        command: Some(cmd_label),
+                        index: tok_idx,
+                    });
+                }
+                // The companion's plan operates solely on the source. Only an explicit
+                // create invocation may open the chosen destination for writing.
+                bundle_selected = true;
+                rerun_parts.push(tok.clone());
+                rerun_parts.push(quote_cli_arg(val));
+                idx += 2;
+                continue;
+            }
             if tok == "--site" {
                 validate_canonical_id(CanonicalIdKind::Site, val).map_err(|reason| {
                     CliError::MalformedValue {
@@ -488,7 +506,7 @@ pub fn translate_companion_args(
         binary,
         args: out,
         json_requested: json_requested || !companion_accepts_json,
-        unified_rerun_prefix: rerun_parts.join(" "),
+        unified_rerun_prefix: (!backup_plan || bundle_selected).then(|| rerun_parts.join(" ")),
     })
 }
 
@@ -601,9 +619,10 @@ fn extract_existing_approve_command(fields: &BTreeMap<String, Value>) -> Option<
 }
 
 /// Normalizes a preview JSON response from any unified or legacy companion command so that
-/// top-level `"approval_digest"` and `"approve_command"` keys are ALWAYS present whenever an
+/// top-level `"approval_digest"` and `"approve_command"` keys are present whenever an
 /// approval digest exists in `.approval_digest`, `.approval`, `.result.approval_digest`,
-/// `.payload.approvalDigest`, or a `planned` `.manifest_digest`, WITHOUT dropping any original keys.
+/// `.payload.approvalDigest`, or a `planned` `.manifest_digest`. A backup without a
+/// destination names the missing input and has no executable approval.
 #[must_use]
 pub fn normalize_preview_json(raw_json: &str, rerun_base_command: Option<&str>) -> String {
     let trimmed = raw_json.trim();
@@ -617,6 +636,18 @@ pub fn normalize_preview_json(raw_json: &str, rerun_base_command: Option<&str>) 
     fields
         .entry("approval_digest".to_owned())
         .or_insert_with(|| Value::Text(digest.clone()));
+
+    if fields.get("format").and_then(Value::text) == Some("fss.deployment_backup_report.v1")
+        && fields.get("status").and_then(Value::text) == Some("planned")
+        && rerun_base_command.is_none_or(str::is_empty)
+    {
+        fields.insert("approve_command".to_owned(), Value::Null);
+        fields.insert(
+            "approval_requires".to_owned(),
+            Value::Array(vec![Value::Text("--bundle".to_owned())]),
+        );
+        return render_json_value(&Value::Object(fields));
+    }
 
     let approve_cmd = match extract_existing_approve_command(&fields) {
         Some(existing) => existing,

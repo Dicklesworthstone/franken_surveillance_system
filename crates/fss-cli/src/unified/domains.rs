@@ -14,6 +14,8 @@ pub enum FlagTranslationMode {
     /// Capture-archive command where legacy binary spells the archive directory as `--root`:
     /// unified `--archive` translates to legacy `--root`, and unified `--root` is refused.
     ArchiveAsLegacyRoot,
+    /// A destination on a backup plan is only for the proposed create command.
+    BackupPlan,
     /// Backup command where legacy binary spells the pinned manifest digest as `--expect`:
     /// unified `--approve` translates to `--expect`.
     ApproveAsExpect,
@@ -229,6 +231,20 @@ const F_BUNDLE: FlagSpec = flag(
     "Local backup bundle directory path",
     true,
 );
+const F_ALLOW_ORIGINALS: FlagSpec = flag(
+    "--allow-originals",
+    None,
+    "Explicitly grant local original-evidence custody access",
+    true,
+);
+const FLAGS_BACKUP_WITH_ROOT: &[FlagSpec] = &[
+    F_ROOT,
+    F_BUNDLE,
+    F_APPROVE,
+    F_ALLOW_ORIGINALS,
+    F_JSON,
+    F_HELP,
+];
 const F_HOLD_ID: FlagSpec = flag(
     "--hold-id",
     Some("<prefix:id>"),
@@ -316,7 +332,17 @@ const SITE_VERBS: &[VerbSpec] = &[
         normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
-        flags: &[F_ROOT, flag("--camera", Some("<camera-id>"), "Read the last camera acquisition and visual-screen assessment", false), F_JSON, F_HELP],
+        flags: &[
+            F_ROOT,
+            flag(
+                "--camera",
+                Some("<camera-id>"),
+                "Read the last camera acquisition and visual-screen assessment",
+                false,
+            ),
+            F_JSON,
+            F_HELP,
+        ],
     },
     VerbSpec {
         domain: "site",
@@ -1042,19 +1068,25 @@ const BACKUP_VERBS: &[VerbSpec] = &[
         domain: "backup",
         verb: "plan",
         summary: "Compute an independent backup manifest digest without modifying the deployment",
-        usage: "fss backup plan --root <deployment-dir> --allow-originals [--json] [--help]",
-        backend: comp("fss-backup", &["plan"], FlagTranslationMode::Standard, true),
+        usage: "fss backup plan --root <deployment-dir> --allow-originals [--bundle <new-bundle-dir>] [--json] [--help]",
+        backend: comp(
+            "fss-backup",
+            &["plan"],
+            FlagTranslationMode::BackupPlan,
+            true,
+        ),
         mutating: false,
         normalizes_preview: true,
         accepts_root: true,
         accepts_archive: false,
         flags: &[
             F_ROOT,
+            F_ALLOW_ORIGINALS,
             flag(
-                "--allow-originals",
-                None,
-                "Explicitly grant local original-evidence custody access",
-                true,
+                "--bundle",
+                Some("<new-bundle-dir>"),
+                "Include this destination in the proposed create command without opening it",
+                false,
             ),
             F_JSON,
             F_HELP,
@@ -1075,7 +1107,7 @@ const BACKUP_VERBS: &[VerbSpec] = &[
         normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
-        flags: &[F_ROOT, F_BUNDLE, F_APPROVE, F_JSON, F_HELP],
+        flags: FLAGS_BACKUP_WITH_ROOT,
     },
     VerbSpec {
         domain: "backup",
@@ -1092,7 +1124,7 @@ const BACKUP_VERBS: &[VerbSpec] = &[
         normalizes_preview: false,
         accepts_root: false,
         accepts_archive: false,
-        flags: &[F_BUNDLE, F_APPROVE, F_JSON, F_HELP],
+        flags: &[F_BUNDLE, F_APPROVE, F_ALLOW_ORIGINALS, F_JSON, F_HELP],
     },
     VerbSpec {
         domain: "backup",
@@ -1109,7 +1141,7 @@ const BACKUP_VERBS: &[VerbSpec] = &[
         normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
-        flags: &[F_ROOT, F_BUNDLE, F_APPROVE, F_JSON, F_HELP],
+        flags: FLAGS_BACKUP_WITH_ROOT,
     },
 ];
 
@@ -1462,6 +1494,25 @@ const NOTIFY_VERBS: &[VerbSpec] = &[
     },
 ];
 
+const F_PACK_ROOT_ID: FlagSpec = flag(
+    "--root-id",
+    Some("<id>"),
+    "Exact live pack root identifier",
+    true,
+);
+const F_CLOSURE_MAX_OBJECTS: FlagSpec = flag(
+    "--max-objects",
+    Some("<count>"),
+    "Maximum distinct closure objects",
+    false,
+);
+const F_CLOSURE_MAX_READ_BYTES: FlagSpec = flag(
+    "--max-read-bytes",
+    Some("<bytes>"),
+    "Maximum bytes for catalog, deletion history, physical inventory and closure records",
+    false,
+);
+
 const ARCHIVE_VERBS: &[VerbSpec] = &[
     VerbSpec {
         domain: "archive",
@@ -1475,9 +1526,9 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
         accepts_archive: false,
         flags: &[
             F_ROOT,
-            flag("--root-id", Some("<id>"), "Exact live pack root identifier", true),
-            flag("--max-objects", Some("<count>"), "Maximum distinct closure objects", false),
-            flag("--max-read-bytes", Some("<bytes>"), "Maximum bytes for catalog, deletion history, physical inventory and closure records", false),
+            F_PACK_ROOT_ID,
+            F_CLOSURE_MAX_OBJECTS,
+            F_CLOSURE_MAX_READ_BYTES,
             F_JSON,
             F_HELP,
         ],
@@ -1494,12 +1545,37 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
         accepts_archive: false,
         flags: &[
             F_ROOT,
-            flag("--root-id", Some("<id>"), "Exact live source root identifier", true),
-            flag("--expected-record", Some("<sha256>"), "Independently retained source descriptor digest", true),
-            flag("--allow-originals", None, "Grant local custody of originals for this pinned copy", true),
-            flag("--destination", Some("<new-pack-store>"), "Fresh private directory in an existing parent outside the source store", true),
-            flag("--max-objects", Some("<count>"), "Maximum distinct closure objects", false),
-            flag("--max-read-bytes", Some("<bytes>"), "Total source inspection and destination verification read allowance", false),
+            flag(
+                "--root-id",
+                Some("<id>"),
+                "Exact live source root identifier",
+                true,
+            ),
+            flag(
+                "--expected-record",
+                Some("<sha256>"),
+                "Independently retained source descriptor digest",
+                true,
+            ),
+            flag(
+                "--allow-originals",
+                None,
+                "Grant local custody of originals for this pinned copy",
+                true,
+            ),
+            flag(
+                "--destination",
+                Some("<new-pack-store>"),
+                "Fresh private directory in an existing parent outside the source store",
+                true,
+            ),
+            F_CLOSURE_MAX_OBJECTS,
+            flag(
+                "--max-read-bytes",
+                Some("<bytes>"),
+                "Total source inspection and destination verification read allowance",
+                false,
+            ),
             F_JSON,
             F_HELP,
         ],
@@ -1516,10 +1592,15 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
         accepts_archive: false,
         flags: &[
             F_ROOT,
-            flag("--root-id", Some("<id>"), "Exact live pack root identifier", true),
-            flag("--expected-record", Some("<sha256>"), "Root record digest retained from the source", true),
-            flag("--max-objects", Some("<count>"), "Maximum distinct closure objects", false),
-            flag("--max-read-bytes", Some("<bytes>"), "Maximum bytes for catalog, deletion history, physical inventory and closure records", false),
+            F_PACK_ROOT_ID,
+            flag(
+                "--expected-record",
+                Some("<sha256>"),
+                "Root record digest retained from the source",
+                true,
+            ),
+            F_CLOSURE_MAX_OBJECTS,
+            F_CLOSURE_MAX_READ_BYTES,
             F_JSON,
             F_HELP,
         ],
@@ -1704,7 +1785,7 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
     },
 ];
 
-const OBSERVER_VERBS: &[VerbSpec] = &[VerbSpec {
+const OBSERVER_KEY: VerbSpec = VerbSpec {
     domain: "observer",
     verb: "key",
     summary: "Import, rotate, or revoke a scope-bound semantic observer API key via mode-0600 files (zero argv secrets)",
@@ -1756,8 +1837,9 @@ const OBSERVER_VERBS: &[VerbSpec] = &[VerbSpec {
         F_JSON,
         F_HELP,
     ],
-},
-VerbSpec {
+};
+
+const OBSERVER_PROBE: VerbSpec = VerbSpec {
     domain: "observer",
     verb: "probe",
     summary: "Validate semantic observer endpoint/TLS/vault readiness (offline dry-run default; --allow-live-probe sends only a synthetic 280x280 JPEG)",
@@ -1851,8 +1933,9 @@ VerbSpec {
         F_JSON,
         F_HELP,
     ],
-},
-VerbSpec {
+};
+
+const OBSERVER_STATUS: VerbSpec = VerbSpec {
     domain: "observer",
     verb: "status",
     summary: "Inspect live daemon semantic observer telemetry or persisted offline budget state and site.json permissions",
@@ -1873,8 +1956,9 @@ VerbSpec {
         F_JSON,
         F_HELP,
     ],
-},
-VerbSpec {
+};
+
+const OBSERVER_RESET: VerbSpec = VerbSpec {
     domain: "observer",
     verb: "reset",
     summary: "Tear down and epoch-reset a live camera's semantic observer session over local IPC (fails closed offline)",
@@ -1907,8 +1991,9 @@ VerbSpec {
         F_JSON,
         F_HELP,
     ],
-},
-VerbSpec {
+};
+
+const OBSERVER_AUDIT_EGRESS: VerbSpec = VerbSpec {
     domain: "observer",
     verb: "audit-egress",
     summary: "Summarize bounded semantic observer egress volume, verified privacy mask digests, opt-out rate, and integer spend",
@@ -1935,7 +2020,15 @@ VerbSpec {
         F_JSON,
         F_HELP,
     ],
-}];
+};
+
+const OBSERVER_VERBS: &[VerbSpec] = &[
+    OBSERVER_KEY,
+    OBSERVER_PROBE,
+    OBSERVER_STATUS,
+    OBSERVER_RESET,
+    OBSERVER_AUDIT_EGRESS,
+];
 
 /// Complete static catalog of all 15 unified operational domains.
 pub const UNIFIED_DOMAINS: &[DomainSpec] = &[

@@ -311,7 +311,28 @@ pub fn render_verb_help(verb: &VerbSpec) -> String {
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "AUTHORITY & OUTPUT:");
-    if verb.mutating {
+    if (verb.domain, verb.verb) == ("backup", "plan") {
+        let _ = writeln!(
+            out,
+            "  Planning reads the source and never creates a bundle."
+        );
+        let _ = writeln!(
+            out,
+            "  Supply --bundle to get an approve_command for backup create. Without it,"
+        );
+        let _ = writeln!(
+            out,
+            "  approve_command is null and approval_requires names the missing flag."
+        );
+    } else if verb.domain == "backup" {
+        let _ = writeln!(
+            out,
+            "  Use the independently retained manifest digest from backup plan for --approve."
+        );
+        if verb.mutating {
+            let _ = writeln!(out, "  Review the destination separately. It must be new.");
+        }
+    } else if verb.mutating {
         let _ = writeln!(
             out,
             "  Mutating/approval-gated verb: previews write nothing and emit top-level"

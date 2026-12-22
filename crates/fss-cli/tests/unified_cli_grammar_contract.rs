@@ -17,10 +17,18 @@ use fss_reference::{ReferenceDeployment, ReplayCx};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-fn fss_bin() -> std::path::PathBuf { std::path::PathBuf::from(env!("CARGO_BIN_EXE_fss")) }
-fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
-fn file_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file") }
-fn backup_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-backup") }
+fn fss_bin() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_fss"))
+}
+fn hold_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold")
+}
+fn file_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file")
+}
+fn backup_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-backup")
+}
 const SITE: &str = "site:unified-cli-contract";
 
 struct TempWorkspace(PathBuf);
@@ -228,7 +236,9 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
         assert!(stdout.contains("fss-hold"));
     }
     let backup_help = require_success(
-        Command::new(backup_bin()).args(["plan", "--help"]).output()?,
+        Command::new(backup_bin())
+            .args(["plan", "--help"])
+            .output()?,
         "fss-backup plan --help",
     )?;
     assert!(backup_help.contains("fss-backup"));
@@ -660,8 +670,7 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
         assert_eq!(out.status.code(), Some(2));
     }
 
-    // Unified `fss backup plan` normalizes `manifest_digest` into top-level `approval_digest` +
-    // `approve_command` while preserving `manifest_digest`.
+    // A pin is sufficient to identify the snapshot. It cannot select a copy destination.
     let backup_plan = require_success(
         Command::new(fss_bin())
             .args([
@@ -685,11 +694,35 @@ fn fss_hold_accepts_canonical_prefix_id_and_legacy_id_with_top_level_approval_ke
         bobj.get("approval_digest").and_then(Value::text),
         Some(manifest)
     );
-    assert!(
-        bobj.get("approve_command")
-            .and_then(Value::text)
-            .is_some_and(|c| c.contains(manifest))
+    assert_eq!(bobj.get("approve_command"), Some(&Value::Null));
+    assert_eq!(
+        bobj.get("approval_requires"),
+        Some(&Value::Array(vec![Value::Text("--bundle".to_owned())]))
     );
+    let destination = ws.0.join("reviewed-bundle");
+    let plan = require_success(
+        Command::new(fss_bin())
+            .args(["backup", "plan", "--root"])
+            .arg(&root)
+            .arg("--bundle")
+            .arg(&destination)
+            .args(["--allow-originals", "--json"])
+            .output()?,
+        "fss backup plan with destination",
+    )?;
+    let proposed = parse_json(plan.trim())?;
+    let fields = proposed.object().ok_or("missing backup plan")?;
+    assert_eq!(
+        fields.get("manifest_digest").and_then(Value::text),
+        Some(manifest)
+    );
+    let hint = fields
+        .get("approve_command")
+        .and_then(Value::text)
+        .ok_or("missing backup creation command")?;
+    assert!(hint.starts_with("fss backup create --root "));
+    assert!(hint.ends_with(&format!(" --approve {manifest}")));
+    assert!(!destination.exists());
 
     Ok(())
 }
