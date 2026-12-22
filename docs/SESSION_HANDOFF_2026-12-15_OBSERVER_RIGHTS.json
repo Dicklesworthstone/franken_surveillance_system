@@ -1,0 +1,113 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_OBSERVER_DELETION.json",
+  "mission": "Enforce observer withdrawal at publication and retained orientation, including when no new camera frames arrive. Preserve event identity, historical counts, uncertainty and unaffected evidence.",
+  "requirements": [
+    "RC-70",
+    "RC-T63",
+    "fss-rc-bridge-epic-tzu2o.120",
+    "fss-rc-bridge-epic-tzu2o.121",
+    "RC-25",
+    "RC-T18",
+    "RC-26",
+    "RC-T19",
+    "SSO-02",
+    "SSO-12",
+    "SSO-20",
+    "GOAL-001",
+    "GOAL-006",
+    "GOAL-013",
+    "GOAL-014",
+    "GOAL-016",
+    "NS-4",
+    "NS-5",
+    "GATE-020",
+    "GATE-030",
+    "GATE-090",
+    "GATE-100"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "observed_origin_main": "5381deb431cebccac791bd468c077c1383160330",
+    "qualification": "diagnostic only",
+    "toolchain": "nightly-2026-12-07",
+    "checkout": "Existing staged deletions and uncommitted crate changes. Replay needs the frozen workspace inputs and registered crop verifier package beyond HEAD.",
+    "index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "input_list_sha256": "8ab896dd0b7a9b36dbb2e38ed6b2516757e460efa06c9ac348c88f507f1f6f38"
+  },
+  "authority": "Synthetic frames, temporary local deployments, loopback peers and authorized build workers. No live device or external provider, no credentials, no release, policy change or effect grant.",
+  "cases": [
+    {
+      "hypothesis": "A selected earlier commit could bypass a later withdrawal.",
+      "finding": "Filtering before privacy checks disclosed withdrawn detail. Apply withdrawals from the verified ledger to the selected prefix and check current native tombstones. Require reopening a changed observer ledger.",
+      "falsifier": "After deletion, a reader sees the hidden statement or its source or receipt in the observer capsule. An unrelated source disappears, the selected position moves, or a torn deletion log succeeds."
+    },
+    {
+      "hypothesis": "Absence of a live session could leave expired detail accessible.",
+      "finding": "Reconcile retained detail on startup, manifest change and a due deadline. A running clock floor and retained expiry timestamps prevent rollback from reopening the tested leases.",
+      "falsifier": "A fresh beat, a delayed adjudication or an old observation becomes available after withdrawal, or repeated idle ticks emit additional expiry markers."
+    },
+    {
+      "hypothesis": "A generic policy reset could be confused with a source deletion.",
+      "finding": "Associate the specific worker reset with its committed marker. Scope new reset retry keys to the startup generation. Preserve the broader revocation on reused worker epochs.",
+      "falsifier": "A worker drain withdraws the other source, a restart drops the next genuine revocation, or replaying the same reset within a generation writes twice."
+    },
+    {
+      "hypothesis": "The worker might publish a result after the pack owner logically deleted its source.",
+      "finding": "The earlier admission path advanced the event head after a pack tombstone. The publication owner now checks deletion authority under the retention gate.",
+      "falsifier": "The event head advances or publication staging survives the verified refusal."
+    }
+  ],
+  "budgets": {
+    "retained_observer_records": 1024,
+    "observer_ledger_bytes": 1048576,
+    "read_cost": "A detail-bearing snapshot rechecks the bounded observer ledger and stage. Native source-backed detail also reads the deletion log under the caller's metadata and object ceilings. Log verification is linear in admitted bytes. The current withdrawal scan uses ordered sets. Idle processing only schedules the next deadline.",
+    "projection": "Original view budgets and critical preservation remain in force. Lifecycle cells cite transition identity, epochs, anchor, terminal state and invalidator. The summary retains gap counts, kind inventory and zero effect authority."
+  },
+  "invalidations": [
+    "Reopen history when the observer ledger or policy changes. Previously returned objects cannot be recalled.",
+    "Expiry enforcement needs an observed clock or a retained expiry. A stopped daemon cannot publish new withdrawals until restart.",
+    "No new persisted schema. Existing reset keys remain readable. New keys hash the startup generation and reset tuple. The public snapshot struct now contains internal withholding state. Construct it through DeploymentHistory.",
+    "Observer capsule disclosure does not erase canonical evidence. Exact digest checks do not prove all transformed derivatives are covered."
+  ],
+  "obligations": [
+    "Do not qualify or publish this checkout from diagnostic results. Reconcile the divergent checkout and unrelated manifest drift with the owners.",
+    "Keep RC-70 open for commissioned tuple replacement, mode changes across transport reconnect, calibration denial, reviewed renewal and independent evidence. RC-T63 remains independent."
+  ],
+  "next_affordances": [
+    {
+      "kind": "information-gathering",
+      "action": "Run the same controls on a coherent revision with a complete manifest and exact sibling closure. Retain the executable digests and missing resource metrics.",
+      "expected_proof": "Direct qualification receipt, replayable negative controls and exact production input identities."
+    },
+    {
+      "kind": "conditional",
+      "action": "Exercise one changed device, firmware, endpoint, clock, crop or privacy dimension at a time against the local standards peer through commissioning and health.",
+      "expected_proof": "Prior evidence identity survives, unauthorized new observations are quarantined and a reviewed generation is required to resume."
+    }
+  ],
+  "proof": {
+    "root": "qualification-artifacts/reality-check-2026-12-15/observer-rights",
+    "source_list": "inputs.sha256",
+    "runs": "attempts.jsonl",
+    "scope": "local.patch",
+    "replay": "README.md",
+    "checksums": "SHA256SUMS",
+    "limits": "Input identities cover 5137 overlay files. Remote builds returned no executable hashes or process memory samples. Both full-lane attempts reported a degraded OS network seal and stopped at the shared layered manifest audit. Fourteen mismatched and ninety unlisted paths were outside these edits."
+  },
+  "agent_work_claim": {
+    "actor": "codex-fss-rights",
+    "id": "fss-rc-bridge-epic-tzu2o.120",
+    "independent_verifier": "fss-rc-bridge-epic-tzu2o.121",
+    "disposition": "Partial work. Neither the implementation nor its independent verifier is closed."
+  },
+  "claims": [
+    "At the input digest above the locked daemon run passed 4 routing, 10 outcome and 19 health tests. Nine outcome tests cover the new rights cases. The queue fixture sends six slow frames in one poll and three fast frames across ticks, so the original drop threshold tests actual saturation.",
+    "Consult the per-attempt records for the separate worker, reference, CLI and MCP results. Do not combine counts from different revisions or use the older CLI result as evidence for later changes.",
+    "Local main and master were at the same commit. The existing 166 staged deletions were preserved. No checkout integration or publication was attempted."
+  ]
+}

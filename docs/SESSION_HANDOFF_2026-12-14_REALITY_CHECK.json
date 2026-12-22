@@ -1,0 +1,1608 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-14",
+  "timezone": "America/New_York",
+  "mission": "Determine which owner-authorized sensor and agent workflows a user can rely on, then give the remaining work explicit tests and owners.",
+  "objective": "Compare all 25 canonical goals and 15 scenarios with observed outcomes. Identify false passes, packaging and proof gaps. Preserve prior work and gate strength.",
+  "source_anchor": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "base_commit": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "source_tree": "git-tree:8f9d552806a0d6aec3afe998a0843507d681e2ac",
+    "observed_remote_heads": {
+      "main": "5381deb431cebccac791bd468c077c1383160330",
+      "master": "5381deb431cebccac791bd468c077c1383160330"
+    },
+    "remote_tree": "git-tree:0dd53fe7125ec550e7013a1f4fb69cd12b59b386",
+    "release_listing": "No GitHub release or v* tag found at sampling. No inference about private installations.",
+    "report": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+    "report_sha256": "sha256:4c6bdc9e281580856396d7eb17fd34aca0d617f7638126382bb05e43595bc40f",
+    "prior_handoff": "docs/SESSION_HANDOFF_2026-12-12_REALITY_CHECK.json",
+    "plan_sha256": "sha256:7ce31d5f121ea7b7ce5ffd884cb3b8c6ffd75a4307d8bc47c91bec19b8e95183",
+    "stable_resolution": "sha256:555295572905d81c19c04f7a7c0f3cd65c6410f383f9c0550d4b0d92e7d02694",
+    "document_census": {
+      "H": 748,
+      "R": 750,
+      "W_before": 750,
+      "method": "Full AGENTS and README, comprehensive plan review, machine indexing of Markdown and targeted secondary reading.",
+      "W_at_follow_up": {
+        "lines": 177316,
+        "proof_lines": 8779,
+        "normative_lines": 6686,
+        "stable_mentions": 4021,
+        "limit_lines": 2103
+      }
+    },
+    "working_state": {
+      "H_to_R_commits": 12,
+      "incoming_paths": 68,
+      "preexisting_paths": 1019,
+      "overlapping_paths": [
+        "MANIFEST.delta.sha256",
+        "architecture/semantic_plane_registry.json",
+        "crates/fss-cli/src/fss_cmd.rs",
+        "crates/fss-core/src/semantic_observer/mod.rs",
+        "crates/fss-daemon/src/lib.rs",
+        "crates/fss-daemon/src/observer_supervisor.rs",
+        "crates/fss-daemon/src/perception.rs",
+        "crates/fss-daemon/src/perception/privacy.rs",
+        "crates/fss-daemon/src/regions.rs",
+        "crates/fss-daemon/src/storage.rs",
+        "crates/fss-daemon/src/storage_types.rs",
+        "crates/fss-daemon/src/supervisor.rs",
+        "crates/fss-daemon/src/supervisor_privacy.rs",
+        "crates/fss-daemon/src/supervisor_types.rs",
+        "crates/fss-pack/src/lib.rs",
+        "scripts/e2e/rc_contract.py",
+        "scripts/e2e/rc_t18_contract.sh"
+      ],
+      "staged_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+      "working_inputs": {
+        "README.md": "sha256:be65c813bc82b2cf2502c9a0de164063e28e613d1e32e5a4a08ccc6ea777c99b",
+        "Cargo.toml": "sha256:2eae2fae673cbd76357c28505577fe5192a1946dd2fb86f35a387fa65a84b5c2",
+        "Cargo.lock": "sha256:c9dc5661de90f039357b6d594f87faa4b223ac90cd92b6ff52daf18948317945",
+        "crates/fss-cli/src/compact_envelope.rs": "sha256:6bb9a50f30a761b68bb75539843c270f14c45df25fb1ddbf3f380e2401a31624",
+        "website/public/capabilities.json": "sha256:88195318a1733c8f9402105ad730cee27c459950e98593a1893cbab799b9e551",
+        "scripts/e2e/rc_t14_real_footage_gauntlet_e2e.sh": "sha256:d139b7f058bc34dfa9eaa57bdca450eb1154ae34a733f5f0dc5aea05d85ffa86"
+      },
+      "missing_shell_bin_references": {
+        "H": 0,
+        "R": 0,
+        "W": 81,
+        "distinct_targets_W": 43,
+        "scripts_W": 20,
+        "method": "Compare literal --bin selections on non-comment shell lines under scripts with locked offline cargo metadata bin targets."
+      },
+      "additional_inputs": {
+        "AGENTS.md": "sha256:efb651b5c3599edc8b29893c2d1f86a0f74496e5595cfa887521a97c1d92ad9a",
+        "architecture/agent_operations.json": "sha256:a5a11bd6936f08e21c6816b7939e32e1dd911c06e90d88b0e3712e581feda6c1",
+        "architecture/release_qualification.json": "sha256:553ff813976a08286920bb8d0b3a20008720ad0604f6a9399cad85eadfb953bd",
+        "architecture/seed_requirements.json": "sha256:7eff92335de04f23830c9c422564df36b252666176aefed44176e6af5b9cec34",
+        "registries/SLOS.md": "sha256:19ef99bb7ced20c751d1ff0a074b134b7eb897766271d4d489e6b567dec3a30f",
+        "scripts/lanes/agent.sh": "sha256:71f1063069a8ff533cb6cf293cb5e5464e1c43d85a550e9e3082114eb5ae22a1",
+        "scripts/lanes/threat.sh": "sha256:dd386b5aa0023b35af61895e355d1382f9b4bf81fddecfd54169bb555b41f1e2",
+        "crates/fss-cli/src/fss_cmd.rs": "sha256:e9e0350726af3a953220c5fe97517da7b14e87f493da7b5b8e82f78c47994cdc",
+        "crates/fss-cli/src/unified/domains.rs": "sha256:eb7859b00442e227c1adf59e87893ac29a81ec7d4fcb2c7125ea10cf997074b9",
+        "website/components/site/Status.jsx": "sha256:e8e44f0280bcf23dfddc8634bbd96fcf234c8f153429faabf6840444f1a42393",
+        "website/public/watch/night-digest/after-hours.mp4": "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+        "website/public/watch/night-digest/after-hours-watch.json": "sha256:cab0c85c25bdb7cee762bac403ed74f99e3ce87d14a545a9257c040cd2f58a7c"
+      }
+    }
+  },
+  "authority": {
+    "scope": "Engineering review, bridge plan, tracker and local diagnostics on main. No policy changes.",
+    "effect_authority": false,
+    "physical_device_actions": false,
+    "owner_grants_inferred": false,
+    "scope_of_media": "Synthetic sites, loopback and the staged public after-hours recording only.",
+    "release_authority": "local_dsr",
+    "release_qualification": "unqualified"
+  },
+  "situation": {
+    "knowledge": "A staged event replayed with matching CLI and MCP decisions. Full qualification stopped on both source snapshots. Installed incident recovery, field quality and release qualification remain unproven.",
+    "provenance": "Separate H and R archives, W source and graph review, cached debug controls C and pinned second copies C2 of unknown source revision.",
+    "review_counts": {
+      "goals": {
+        "PARTIAL": 17,
+        "UNPROVEN": 8
+      },
+      "scenarios": {
+        "UNPROVEN": 6,
+        "PARTIAL": 9
+      }
+    },
+    "lab_session_only": {
+      "missionId": "mission:ee63e9eddf33470736b1993ce2ceb9f5",
+      "sessionId": "session:d0e9bc533f3d0ac9623a0d282268b5b8",
+      "principalId": "principal:local-operator",
+      "capsuleId": "situation:sha256:54b04c87bc4a0d20f9855f0228f8b935afac494d7ad5fdda71ec75445ce9e9af",
+      "decisionFingerprint": "sha256:d5d2ccb381115a61a2eb6a82fdb81f6dc2b2d1de6b45a86886a37eb1be7c6269",
+      "contractBasis": {
+        "schema": "fss.agent_contract_basis.v1",
+        "semanticProtocol": "fss/1",
+        "schemaCatalogDigest": "sha256:a82134f79c3922ebdd2ee7f0ab2a10528f6289c19000cb64f67385d7ebc6a577",
+        "ontologyGenerationId": "ontology:reference:v1",
+        "operationRegistryDigest": "sha256:9bbec4e6845ea702f676cd22472e5fb0d35ca3b3d97f66cbfccb452182413da8",
+        "viewRegistryDigest": "sha256:a757a7698a79e1c72fb71d6aefa80df264a1896e8ac7f0ad455c411b2f3f5704",
+        "capabilityRegistryDigest": "sha256:911d4859853e9e5a03334a870247c03d892335bd090063b0a7943f9da2892f4e",
+        "errorRegistryDigest": "sha256:94b31547a77d2b1b598acca17e320d7100633f46d4a7a89caee3c230fe204b63",
+        "costRegistryDigest": "sha256:c86017d6a6674322613e8b88eb6c3ba994df2c9d071cb8b7045ea31c0f37bc3b",
+        "producerReleaseId": "fss:release:v1",
+        "acceptedNightly": null
+      },
+      "anchor": {
+        "schema": "fss.evidence_anchor.v1",
+        "deploymentId": "site:lab",
+        "observationEpoch": 0,
+        "capsuleSequence": 0,
+        "authorityRoot": "sha256:828a02841b5e42152e39dc7fe238e993d73adc0941527002a6833ba305339b40",
+        "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+        "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+        "schemaEpoch": 1,
+        "policyEpoch": 1,
+        "adapterEpoch": 0,
+        "modelGeneration": null,
+        "calibrationGeneration": null,
+        "graphGeneration": null,
+        "searchGeneration": null
+      },
+      "validity": {
+        "validUntilNs": 0,
+        "invalidators": [
+          "The authority ledger commits past sequence 0.",
+          "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+          "A schema, policy, privacy, or adapter-registry epoch changes."
+        ],
+        "reanchorRequiredOn": [
+          "ledger_head_advance",
+          "effect_journal_change",
+          "epoch_change"
+        ]
+      },
+      "controlEnvelope": {
+        "robustAffordanceIds": [],
+        "conditionalAffordanceIds": [],
+        "informationGatheringAffordanceIds": [
+          "affordance:orient:doctor"
+        ],
+        "waitAffordanceIds": [
+          "affordance:orient:follow",
+          "affordance:orient:reorient"
+        ],
+        "blockedAffordanceIds": [
+          "affordance:orient:plan"
+        ],
+        "robustInvariants": [
+          "invariant:evidence-provenance-retained",
+          "invariant:no-alert-authority-from-model-output-alone",
+          "invariant:orient-is-read-only"
+        ],
+        "branchConditions": [],
+        "envelopeDigest": "sha256:cdc4373d2d010283039d64131cc81424080916cd1a4ba967fc61a3d3d205b3a8"
+      },
+      "resourceState": {
+        "available": {
+          "latencyMs": 0,
+          "tokens": 800,
+          "bytes": 4194304,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "reserved": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 0,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "pressure": "nominal",
+        "degradedDimensions": []
+      },
+      "workspaceRevision": 0,
+      "frameId": "frame:54b04c87bc4a0d20f9855f0228f8b935",
+      "worldEnvelopeDigest": "sha256:cdc4373d2d010283039d64131cc81424080916cd1a4ba967fc61a3d3d205b3a8",
+      "protected_residuals": [
+        "world:site:unobserved-activity"
+      ],
+      "coverage": {
+        "status": "uncertified",
+        "domains": [
+          "site:lab"
+        ],
+        "witnessIds": [],
+        "gaps": [
+          "No CoverageWitness is retained for the site."
+        ],
+        "absenceClaimsCertified": false
+      },
+      "compression": {
+        "receiptId": "compression:sha256:bb5fc78aab2178c21f67e336a840404479128af94ee7ad643dbcb746798cd048",
+        "outputDigest": "sha256:7a05c3da33bf313cf16fcf931dcf09ce53bcb1f906d73faceeae8cb7fbbd1d00",
+        "actualBytes": 4810,
+        "actualTokens": 751,
+        "targetTokens": 800,
+        "stopReason": "target_budget",
+        "viewId": "AVIEW-002"
+      },
+      "handoff_id": "handoff:6f9f26696cf4ed75e3cbc2fb7c44a860",
+      "same_session_resumed": true,
+      "active_plan_count": 0,
+      "obligation_count": 0,
+      "indeterminate_effect_count": 0
+    },
+    "lab_reuse": "Historical lab context only. Open a fresh authorized session and check current roots."
+  },
+  "investigations": [
+    {
+      "case": "RC-50",
+      "alternatives": [
+        "Owner bytes affected evaluation",
+        "Directory existence alone changed the summary"
+      ],
+      "discriminator": "Same output digest, different summary with an empty directory. Six older-log controls reproduced the error.",
+      "finding": "The second explanation fits both trials. No proof that a prior field result was promoted.",
+      "falsifier": "Independent verifier rejects empty and duplicated controls and binds every authorized consumed input.",
+      "shared_risk": "Both arms used the same evaluator and final script.",
+      "cost_and_stop": "Two fixture evaluations plus six summary probes. Stop before owner input."
+    },
+    {
+      "case": "RC-55",
+      "alternatives": [
+        "Real notification path regressed",
+        "Standing peer, fixture or cached build mismatch"
+      ],
+      "discriminator": "Ordinary RTSP control succeeded. Both standing trials stopped before notification.",
+      "finding": "Unresolved. Neither delivery nor duplicate suppression was observed.",
+      "falsifier": "Rebuild an exact pair and independently count requests before and after acknowledgement loss.",
+      "shared_risk": "Both runs used the same local peer and cached daemon.",
+      "cost_and_stop": "Two local trials, no external receiver."
+    },
+    {
+      "case": "RC-58",
+      "alternatives": [
+        "DBSP workload over budget",
+        "Shared debug scheduling noise"
+      ],
+      "discriminator": "Three over-limit observations and one pass.",
+      "finding": "Unresolved. Do not promote a favorable rerun.",
+      "falsifier": "Repeat prespecified workload on controlled hosts, retaining all timestamps and contention counters.",
+      "shared_risk": "Common host and binary.",
+      "cost_and_stop": "One full cached capstone and three targeted reruns. Preserve 2000 us gate."
+    },
+    {
+      "case": "RC-60",
+      "alternatives": [
+        "Runner and standalone verifier agree",
+        "SLO stages added only to the runner"
+      ],
+      "discriminator": "Compare exact list, executed literals and independent verifier over both orderings on H, R and W.",
+      "finding": "Two W verifiers accepted the old shapes and rejected the declared orders.",
+      "falsifier": "One reviewed ordered contract plus evidence that all stages actually ran and ineligible controls fail.",
+      "shared_risk": "A generated listing and verifier can share the same omission.",
+      "cost_and_stop": "Offline structural controls only. No producer credit."
+    },
+    {
+      "case": "RC-61 / RC-62",
+      "alternatives": [
+        "Local help and a delivered artifact describe the same interface",
+        "Counts, routes and defaults describe different generations or views"
+      ],
+      "discriminator": "Compare actual routes and catalog with command discovery, then read one event from matching principals and contrast doctor responses.",
+      "finding": "Recorded reads agreed. Two public paths were unavailable, counts differed and only explicit CLI doctor wrapping selected the registered operation in this test.",
+      "falsifier": "Versioned build, packaged executable, rendered site and declared diagnostic versus registered interface all agree.",
+      "shared_risk": "Shared implementation errors can produce equal fingerprints. Public sampling has no deployment commit identity.",
+      "cost_and_stop": "Staged replay, public reads and disposable diagnostics only. No remote effects."
+    }
+  ],
+  "diagnostics": {
+    "level": "Engineering diagnostics only. Command digests identify the observations. Raw host logs, footage, credentials and local directories are excluded.",
+    "qualification": {
+      "H": {
+        "laneId": "QL-RUST-001",
+        "target": "Linux-x86_64",
+        "toolchain": "nightly-2026-12-07",
+        "status": "failed",
+        "sourceCommit": "git:unknown00000000",
+        "sourceTree": "git-tree:unknown00000000",
+        "siblingClosureDigest": "sha256:e0da3629fc401c5713b0868c9fd31eb407f84ee2bf83601a2fdb0ecc96cee76d",
+        "cargoLockDigest": "sha256:0eb3dc8764d36da9cb517b3d2deac9c812480bd6059331e156fd2d99552c09d3",
+        "summary_digest": "sha256:dffe6acd444c938feb04f295ee9303378cb4527098b19ac6ba730384556623c9",
+        "steps": [
+          {
+            "id": "netseal",
+            "status": "passed",
+            "outputDigest": "sha256:790f3a685337923cee92d35da6278b6ca31857967c010185ae502737c85a13f4"
+          },
+          {
+            "id": "capacity-preflight",
+            "status": "passed",
+            "outputDigest": "sha256:e44d6bcc38cf6bca96ef0f8a5c5a5abe8e3401b3f08ab784b3a520f7086d3776"
+          },
+          {
+            "id": "policy",
+            "status": "passed",
+            "outputDigest": "sha256:1f3ebebb4744d7e3ee869bad9e4c2100e45156d0af5b7635724f213d64d27673"
+          },
+          {
+            "id": "schema-validate",
+            "status": "passed",
+            "outputDigest": "sha256:2617fce1c2a60357c77ac887191b04f940931816bee5ada246feb9a670ee24db"
+          },
+          {
+            "id": "slo-validate",
+            "status": "passed",
+            "outputDigest": "sha256:c8932c1a8f8d18d2b7dcb153c1a0d478f94d4ff1ae4ebb804cb6e039257142b1"
+          },
+          {
+            "id": "architecture-registry-consistency",
+            "status": "passed",
+            "outputDigest": "sha256:68f28babb80fb153975a53f8374966547775b26a46a6c8242eb9227f6ee64796"
+          },
+          {
+            "id": "manifest-audit",
+            "status": "passed",
+            "outputDigest": "sha256:c9cb9cecc707ca97c3cf4dd84c54357e5fcf538f565aa855e1907632a58a730f"
+          },
+          {
+            "id": "stable-id-audit",
+            "status": "passed",
+            "outputDigest": "sha256:3ba596568b41fd4f7c08b1b4c074e85c1dc6623e1194a0aa16833f4546df475b"
+          },
+          {
+            "id": "seed-requirements",
+            "status": "passed",
+            "outputDigest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          {
+            "id": "dependency-audit",
+            "status": "passed",
+            "outputDigest": "sha256:326d489b2d40f84c0ff711a15975ee577fdab26c78adb7180cdebef305f0e95e"
+          },
+          {
+            "id": "lab-oracle-absence",
+            "status": "passed",
+            "outputDigest": "sha256:f9300b529c8fb8e5cc237274048577df6b63a01be226eac6d92edbfaa47a775b"
+          },
+          {
+            "id": "foreign-model-runtime-absence",
+            "status": "passed",
+            "outputDigest": "sha256:60cdabaced4aaeeb30a1f27de51e9c05ce360f02cf2170ca0414b35f837899e9"
+          },
+          {
+            "id": "production-absence-gate-tests",
+            "status": "passed",
+            "outputDigest": "sha256:001b012f85628e633cd4d8ef911b5a1c2dc3e9b90cf88da1989ea90ac74b3365"
+          },
+          {
+            "id": "workflow-action-pins-tests",
+            "status": "passed",
+            "outputDigest": "sha256:a6452ec2d29fd47b58fa377072ef4e6f846657b2d258d3f1af3d6558bf09270a"
+          },
+          {
+            "id": "workflow-yaml-portable-tests",
+            "status": "passed",
+            "outputDigest": "sha256:c7898f18dd249b374a1833944d38eeddf70146cd940bf3f3e855c78d64db67d1"
+          },
+          {
+            "id": "capacity-check-tests",
+            "status": "passed",
+            "outputDigest": "sha256:75a851262bd515e40df13b1187d474454962f0be104280b29d46467a6959b2b8"
+          },
+          {
+            "id": "netseal-selftest-tests",
+            "status": "passed",
+            "outputDigest": "sha256:e2ef497f0922c236c2f1298f1a64c03a52ec1c0798cd04c8dbcd6e9d76e5701e"
+          },
+          {
+            "id": "traceability-matrix",
+            "status": "passed",
+            "outputDigest": "sha256:420fa38075ff26808bf82b4f0adc401e5a27eb295c67941498ee85b9336b1001"
+          },
+          {
+            "id": "traceability-matrix-tests",
+            "status": "passed",
+            "outputDigest": "sha256:28630c4139c81e16f1618794a2a5bba6cfeadf6458a5adbf48558d158369dcc6"
+          },
+          {
+            "id": "schema-validate-tests",
+            "status": "failed",
+            "outputDigest": "sha256:5cbb7c1f8c996a998b1d066fd8be1d55a5332d4cd3a523e765228826d0ad792c"
+          }
+        ]
+      },
+      "R": {
+        "laneId": "QL-RUST-001",
+        "target": "Linux-x86_64",
+        "toolchain": "nightly-2026-12-07",
+        "status": "failed",
+        "sourceCommit": "git:unknown00000000",
+        "sourceTree": "git-tree:unknown00000000",
+        "siblingClosureDigest": "sha256:e0da3629fc401c5713b0868c9fd31eb407f84ee2bf83601a2fdb0ecc96cee76d",
+        "cargoLockDigest": "sha256:0eb3dc8764d36da9cb517b3d2deac9c812480bd6059331e156fd2d99552c09d3",
+        "summary_digest": "sha256:c48daa8104c222011212fc5a67521a9a0a01d4f44b38ffd8304d8bce5c24a553",
+        "steps": [
+          {
+            "id": "netseal",
+            "status": "passed",
+            "outputDigest": "sha256:790f3a685337923cee92d35da6278b6ca31857967c010185ae502737c85a13f4"
+          },
+          {
+            "id": "capacity-preflight",
+            "status": "passed",
+            "outputDigest": "sha256:e44d6bcc38cf6bca96ef0f8a5c5a5abe8e3401b3f08ab784b3a520f7086d3776"
+          },
+          {
+            "id": "policy",
+            "status": "failed",
+            "outputDigest": "sha256:d0a6c128856e26adaafc9c797f7be099a7bd092c670fefae960c7378416adefb"
+          }
+        ]
+      },
+      "seal": "environment only, OS isolation unavailable",
+      "failed_H": {
+        "test_file": "tests/test_schema_validate.py",
+        "lines": [
+          955,
+          1588
+        ],
+        "asserted": 1518,
+        "observed": 1535,
+        "tests": 67,
+        "failures": 2
+      },
+      "failed_R": {
+        "unregistered": [
+          "fss.agent_report_catalog.observer_window.index.v1",
+          "fss.agent_report_catalog.observer_window.index-entry.v1",
+          "fss.agent_report_catalog.observer_window.lifecycle.v1",
+          "fss.agent_report_catalog.observer_window.scope.v1",
+          "fss.agent_report_catalog.observer_window.selection.v1",
+          "fss.agent_report_catalog.observer_window.stream.v1",
+          "fss.agent_report_catalog.observer_window.request.v1",
+          "fss.agent_report_catalog.observer_window.decision.v1"
+        ],
+        "separate_manifest": "three digest mismatches and one omitted file",
+        "format": "failed"
+      }
+    },
+    "focused": {
+      "source": "5381deb431cebccac791bd468c077c1383160330",
+      "profile": "offline, locked, debug, incremental off, dev debug info off",
+      "cargo_command": "cargo test --locked --offline --no-fail-fast -p fss-core -p fss-geometry -p fss-twin -p fss-packet -p fss-ledger -p fss-codec-h264 -p fss-codec-h265 -p fss-model-ir --test acquisition_recovery_contract --test agent_operation_contract --test agent_investigation_contract --test clock_drift_contract --test calibration_monitor_contract --test association_hypotheses_contract --test avc_receiver_contract --test crash_defects_contract --test durable_batch_id_reuse_contract --test current_snapshot_replay_contract --test evidence_delta_batch_v1_contract --test decode_conformance --test malformed_media_gauntlet --test fss_080_perception_eval_harness --test model_invariants_contract",
+      "fusion_command": "cargo test --locked --offline --no-fail-fast -p fss-fusion --test ablation_contract --test fusion_contract",
+      "fusion_log_digest": "sha256:5ad35a6e007b66a3e8eba3299e18ac9d212e4c07f17ad1a69c041ce0e6284393",
+      "cargo_log_digest": "sha256:bd5c55c7ac50e6eb562a039adbdfc1f2aa9c0dcebb48fdcae5945de0d8440739",
+      "ignored": [
+        "fss-model-ir model_invariants_contract profile_matmul_same_binary, release-only performance study"
+      ],
+      "cargo_passed": {
+        "fss-codec-h264/decode_conformance": 43,
+        "fss-codec-h264/malformed_media_gauntlet": 2,
+        "fss-codec-h265/decode_conformance": 48,
+        "fss-codec-h265/malformed_media_gauntlet": 2,
+        "fss-core/acquisition_recovery_contract": 15,
+        "fss-core/agent_investigation_contract": 2,
+        "fss-core/agent_operation_contract": 49,
+        "fss-geometry/clock_drift_contract": 11,
+        "fss-ledger/crash_defects_contract": 7,
+        "fss-ledger/current_snapshot_replay_contract": 2,
+        "fss-ledger/durable_batch_id_reuse_contract": 6,
+        "fss-ledger/evidence_delta_batch_v1_contract": 3,
+        "fss-model-ir/fss_080_perception_eval_harness": 3,
+        "fss-model-ir/model_invariants_contract": 35,
+        "fss-packet/avc_receiver_contract": 15,
+        "fss-packet/malformed_media_gauntlet": 6,
+        "fss-twin/association_hypotheses_contract": 6,
+        "fss-twin/calibration_monitor_contract": 6,
+        "fss-fusion/ablation_contract": 8,
+        "fss-fusion/fusion_contract": 16
+      },
+      "graph_method": "rustc --edition 2024 --test tests/<name>.rs against the same R build of fss_core and fss_graph_algorithms with explicit rmeta and rlib paths. Two test threads. No workspace harness claim.",
+      "graph_results": {
+        "graph_witness": {
+          "passed": 5,
+          "binary_digest": "sha256:0992bab224d70db9cd32317ee99382a92654139fe1de9c442927f38764b9d440"
+        },
+        "graph_absence": {
+          "passed": 7,
+          "binary_digest": "sha256:1213687d68327969a3f1dabd9d0367a77e07e670472f47c5454813c522af5c00"
+        },
+        "bridge_certification": {
+          "passed": 6,
+          "binary_digest": "sha256:1465b14a43c8ffe74ad3b97ea934d4d8cfc76988c9e5c4013e215e36c221a00b"
+        },
+        "atlas_completion_certification": {
+          "passed": 9,
+          "binary_digest": "sha256:ec9775d96430b650a22537c42b2a8681db572a86b7899c3127872544a62edbe6"
+        }
+      },
+      "graph_log_digest": "sha256:55d91b02d0faf8685acc43664a6e9528c74b1ee3fe1a9ade0a8b63b21bbc01ff"
+    },
+    "additional_builds": "RC-T22 on H, the seven-binary R build and the three-binary W build were stopped during compilation on the shared host. No build verdict or chained test credit. Direct pack tests lacked linked dependencies.",
+    "corpus_summary": {
+      "scope": "W, isolated final Python block only",
+      "source": "scripts/e2e/rc_t14_real_footage_gauntlet_e2e.sh",
+      "source_sha256": "d139b7f058bc34dfa9eaa57bdca450eb1154ae34a733f5f0dc5aea05d85ffa86",
+      "seven_row_log_sha256": "b06a1d77bd9d0a50a27667734b5a3fac209ec0f354253299876ad74c2bfb519e",
+      "observations": [
+        {
+          "corpus": "omitted",
+          "seven_original_rows": "pending",
+          "seven_duplicate_rows": "pending"
+        },
+        {
+          "corpus": "missing",
+          "seven_original_rows": "pending",
+          "seven_duplicate_rows": "pending"
+        },
+        {
+          "corpus": "empty_directory",
+          "seven_original_rows": "passed_full_owner_corpus",
+          "seven_duplicate_rows": "passed_full_owner_corpus"
+        }
+      ],
+      "interpretation": "Both full results were false positives. The retained original smoke summary recorded pending."
+    },
+    "cached": {
+      "source": "unknown, pre-existing debug builds",
+      "executables_sha256": {
+        "fss": "6b7129732d0e46c7b1a57a8a3368e7428496873aa6aba951591879e653c31163",
+        "fss-daemon": "e623beec33c0d07a0761a0f6290025107116ab782e23c9af76d970992f0b5ec0",
+        "fss-mcp": "25b6d40249eff02e114f16c1a9f364c7bb565f935f09ecead22c42f1eb8c5460"
+      },
+      "invocations": [
+        {
+          "case": "caps",
+          "exit_code": 0,
+          "bytes": 3944,
+          "stdout_digest": "sha256:aa2eb1179887d67f530c76191ce403e3b83347183526032a0a419d67b91c05a9",
+          "elapsed_ms": [
+            237.397
+          ]
+        },
+        {
+          "case": "probes.v1250",
+          "exit_code": 0,
+          "bytes": 11785,
+          "stdout_digest": "sha256:cba2ddebd1c0431d8715e99a991f3d4f82b6f2b04bec05b762a216ae45b92e8a",
+          "elapsed_ms": [
+            276.193,
+            238.127
+          ]
+        },
+        {
+          "case": "probes-avc-jpeg.v1250",
+          "exit_code": 0,
+          "bytes": 10486,
+          "stdout_digest": "sha256:4ea26976a21cbc036f9d714962f1778c364988c2780e03d1e27ed6bd7b77a5ff",
+          "elapsed_ms": [
+            234.971,
+            233.048
+          ]
+        },
+        {
+          "case": "probes-avc-jpeg.v1257",
+          "exit_code": 2,
+          "bytes": 330,
+          "stdout_digest": "sha256:ccef28676d0de89f2f2f6828aa13158c346799c95a70c2b1b25b8d6e21788889",
+          "elapsed_ms": [
+            338.153,
+            274.154
+          ]
+        },
+        {
+          "case": "quick",
+          "exit_code": 0,
+          "bytes": 1143,
+          "stdout_digest": "sha256:05b70b6556aeb58c0fd701a8d370a83e46ea75770c552daf4c26deedc1e3d372",
+          "elapsed_ms": [
+            274.043
+          ]
+        },
+        {
+          "case": "doctor",
+          "exit_code": 0,
+          "bytes": 2377,
+          "stdout_digest": "sha256:e1810c7e4d6d89ff7a085814509503c2a4257b1e4201044b5b5da0cc387533c5",
+          "elapsed_ms": [
+            190.446
+          ]
+        },
+        {
+          "case": "status",
+          "exit_code": 0,
+          "bytes": 2423,
+          "stdout_digest": "sha256:d47c5d2937f99ee827593cf3638237e19fcf8b212dc54dfda1c8428babe5d920",
+          "elapsed_ms": [
+            245.907
+          ]
+        },
+        {
+          "case": "open",
+          "exit_code": 0,
+          "bytes": 48108,
+          "stdout_digest": "sha256:dab09036a90db1a60dfc2b76a56b6ad12990882b5979a13de5c28135381798fd",
+          "elapsed_ms": [
+            447.916
+          ]
+        },
+        {
+          "case": "pulse",
+          "exit_code": 0,
+          "bytes": 33048,
+          "stdout_digest": "sha256:b3b7ebb96f404c77d0ba6cb6db8773db434327eae11a4bea2839a490cb8222ac",
+          "elapsed_ms": [
+            243.033,
+            249.543,
+            311.805,
+            351.364,
+            232.187,
+            277.089,
+            255.771,
+            302.329,
+            270.158,
+            261.459,
+            290.634
+          ]
+        },
+        {
+          "case": "brief",
+          "exit_code": 0,
+          "bytes": 46192,
+          "stdout_digest": "sha256:ca254f41c4f1328f2863c31f186941859f9b672bfe68d68950558504860f8c41",
+          "elapsed_ms": [
+            256.306,
+            244.007,
+            310.934,
+            353.028,
+            262.143,
+            360.574,
+            458.727,
+            306.08,
+            257.952,
+            258.787,
+            271.245
+          ]
+        },
+        {
+          "case": "epistemic_map",
+          "exit_code": 0,
+          "bytes": 45831,
+          "stdout_digest": "sha256:682979d51ef83755f04fe8edf34d4bcde26de0dea421b81d4162dc67822c5582",
+          "elapsed_ms": [
+            249.717
+          ]
+        },
+        {
+          "case": "events",
+          "exit_code": 0,
+          "bytes": 23135,
+          "stdout_digest": "sha256:565cfd0d8da25d41df4d52bcd6e14ee1a927a7bc30c83d360245fa8d0f0af03c",
+          "elapsed_ms": [
+            243.681,
+            267.137,
+            382.624,
+            366.501,
+            311.175,
+            265.734,
+            466.598,
+            334.925,
+            324.291,
+            298.365,
+            384.618
+          ]
+        },
+        {
+          "case": "reports",
+          "exit_code": 2,
+          "bytes": 0,
+          "stdout_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "elapsed_ms": [
+            331.031
+          ]
+        },
+        {
+          "case": "tiny",
+          "exit_code": 5,
+          "bytes": 3970,
+          "stdout_digest": "sha256:e431c1505bfa3e340b2e377d28fbb624171d4f796f5a80611abec935b539127f",
+          "elapsed_ms": [
+            445.992
+          ]
+        },
+        {
+          "case": "handoff",
+          "exit_code": 0,
+          "bytes": 17182,
+          "stdout_digest": "sha256:01e266368fc8a98fdac814d88ae3ba464555f2d83895e9a5298d6ebe58a667cb",
+          "elapsed_ms": [
+            726.518
+          ]
+        },
+        {
+          "case": "resume",
+          "exit_code": 0,
+          "bytes": 51310,
+          "stdout_digest": "sha256:4dbec87a3418e6b0e1472aa8571239f35a031e1c47e92a230251ffbf6d66227c",
+          "elapsed_ms": [
+            555.578
+          ]
+        },
+        {
+          "case": "mcpFalse",
+          "exit_code": 0,
+          "bytes": 174326,
+          "stdout_digest": "sha256:1913b4fa334286be0314ebadba228c038a1824c5ae69710c8fd13aba3f9222c6",
+          "elapsed_ms": [
+            612.908
+          ]
+        },
+        {
+          "case": "mcpTrue",
+          "exit_code": 0,
+          "bytes": 147917,
+          "stdout_digest": "sha256:8c825701f15f1b3719fb3d12bb62e1bca9b51ea1cf8533dcc2d1fa46ffd09017",
+          "elapsed_ms": [
+            262.66
+          ]
+        }
+      ],
+      "commissioning": {
+        "publication": "initialized",
+        "generation": 1,
+        "configuration": "configured",
+        "streaming": "unknown",
+        "decoded": "unknown",
+        "retained": "unknown",
+        "observed": "unknown",
+        "verified": "unknown",
+        "model": "disabled",
+        "alert": "disabled",
+        "dispatch_attempted": false
+      },
+      "compact_pulse": {
+        "decisionFingerprint": "sha256:8488f37ab1319f9a926df64c7fe518d2d21fe233dadcbd2e5275131ab54a190b",
+        "contractBasisDigest": "sha256:0b7348151f7ce4ba48a08df561920f090060978d2fba00a9e41c23afc872dd5b",
+        "coverageGaps": [
+          "no_coverage_witness_retained"
+        ],
+        "absenceCertified": false,
+        "protectedWorlds": [
+          "world:site:unobserved-activity"
+        ],
+        "hydration": {
+          "basisCmd": "fss capabilities --json",
+          "capsuleCmd": "fss orient --json",
+          "fullBytes": 33047
+        }
+      },
+      "compact_sizes_with_LF": {
+        "pulse.compact": 1295,
+        "brief.compact": 2422,
+        "compactOpen": 3005
+      },
+      "hydration_faults": [
+        "Missing --root on both commands",
+        "Default Brief differs from requested Pulse",
+        "Inventory cannot resolve the basis",
+        "Opening again requires a mission and may create a session"
+      ],
+      "mcp": {
+        "protocol": "2025-06-18",
+        "tool_names_matched": 14,
+        "resource_reads_without_error": 14,
+        "list_bytes_excluding_lf": [
+          11593,
+          146452
+        ],
+        "requested_protocol": "2025-11-25"
+      },
+      "loopback": [
+        {
+          "sensor": "sensor:fixed",
+          "stream_generation": 1,
+          "stale_selector_error": "ERR-DAEMON-UNKNOWN-CAMERA-001",
+          "dimensions": "160x128",
+          "play": true,
+          "frames": 3,
+          "admission_expected": true,
+          "packets": 7,
+          "coverage_gaps": 1,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "manifest": "sha256:a0d8c97683dfd2a7423e9b890724c6fdb5c96b670660c28ab24b9b6ddcec44a9",
+          "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+          "model_sha256": null
+        },
+        {
+          "sensor": "sensor:fixed",
+          "stream_generation": 1,
+          "stale_selector_error": "ERR-DAEMON-UNKNOWN-CAMERA-001",
+          "dimensions": "32x32",
+          "play": true,
+          "frames": 0,
+          "admission_expected": false,
+          "packets": 7,
+          "coverage_gaps": 1,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "manifest": "sha256:5a554287ccf43dca0f16129abaff7ace657cf18b5730785c659dcaa44979994d",
+          "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+          "model_sha256": null
+        },
+        {
+          "initial": {
+            "children_sha256": "7509ab6fa7cb109cc15dea73b2f7b481dcaa03df0bfe278819c3d0b96f1da9ae",
+            "sequence": 0,
+            "state_root": "sha256:828a02841b5e42152e39dc7fe238e993d73adc0941527002a6833ba305339b40",
+            "events": 0,
+            "operations": 0
+          },
+          "disconnected": {
+            "children_sha256": "55226583b5097ce375c1c52217de1810bc2ae79bdadae83b0887b9a5c055b4cd",
+            "sequence": 3,
+            "state_root": "sha256:88928a66a220b47e43833f7d14592b4fe3efd209047ea0e7899e22b40dd51517",
+            "coverage_gaps": 1,
+            "receipt": "sha256:12a372eb090f076aa8bad4cdef6258755effef3fc3c038aeaf25e7ad2705e81d",
+            "coverage_digest": "sha256:e24abaefb5a024ce591b64a4d6c062180e73484b3ab7b14d70bbce6c7803f5ca",
+            "events": 0,
+            "operations": 0,
+            "follow_steps": 3,
+            "follow_digest": "sha256:e24abaefb5a024ce591b64a4d6c062180e73484b3ab7b14d70bbce6c7803f5ca",
+            "handoff_sequence": 3
+          },
+          "generation": 1,
+          "after_stream": {
+            "children_sha256": "1b4503b41fc1ff9c10307dd87c351067457ca399a0db149e7d05de1bdc07e942",
+            "sequence": 8,
+            "state_root": "sha256:fb73d9e831edcc4aae95358207f8aac5d0f4c70255970b26bf7525d513fa5abd",
+            "coverage_gaps": 1,
+            "receipt": "sha256:27c8158599bb099509ab17289570beb2175add8ec7c0fe5eae82db94c08199bd",
+            "coverage_digest": "sha256:4aaf599ed8b269fbd5634ff45c603e5b310a5d243a4c54b26888f7aaaaeb8689",
+            "events": 0,
+            "operations": 0,
+            "follow_steps": 5,
+            "follow_digest": "sha256:4aaf599ed8b269fbd5634ff45c603e5b310a5d243a4c54b26888f7aaaaeb8689",
+            "handoff_sequence": 8
+          },
+          "sensor": "sensor:fixed",
+          "stream_generation": 4,
+          "stale_selector_error": "ERR-DAEMON-UNKNOWN-CAMERA-001",
+          "dimensions": "160x128",
+          "play": true,
+          "frames": 3,
+          "admission_expected": true,
+          "packets": 7,
+          "coverage_gaps": 1,
+          "active_tasks": 0,
+          "leaked_obligations": 0,
+          "manifest": "sha256:f0f836a7511ed5c9f96855dc4de5025dd447dae62f88e809452273071e16794e",
+          "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+          "model_sha256": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74"
+        }
+      ],
+      "standing_alert": {
+        "attempts": 2,
+        "stage": "RTSP request before notification",
+        "error": "invalid RTSP request",
+        "source": "H scripts/e2e/rc_site.py:325"
+      },
+      "prebuilt_tests": {
+        "scenario_receipt_verifier_contract": [
+          9,
+          9
+        ],
+        "bti_chain_qualification_contract": [
+          2,
+          2
+        ],
+        "appliance_capstone_e2e": [
+          2,
+          3
+        ],
+        "counts": "passed, total on first run",
+        "dbsp_limit_us": 2000,
+        "dbsp_trials_us": [
+          4398,
+          9661,
+          "pass_without_duration",
+          2218
+        ]
+      }
+    },
+    "new_corpus_control": {
+      "source": "W test files compiled directly with rustc --test, W libraries, cached CLI through fss-evaluate name, original Stage 4 and 5 Python blocks",
+      "tests": {
+        "conformal_leakage_guard_tests": 2,
+        "mondrian_slice_coverage_tests": 2,
+        "evalue_null_supermartingale_tests": 2
+      },
+      "distinct_step_ids": 6,
+      "statistical_log_digest": "sha256:12d87e00fb2e7936768d72812d6e022000b7732397e730b48fe7e0431253be5f",
+      "scored_inputs": {
+        "labels.tsv": "sha256:1f7183d069fd26d13c335c158bd38bb533a5808c93355327faf6213436891727",
+        "candidates.tsv": "sha256:481bdcc8f5675aeff334b0146cb7a41d25ad6b86c88289c898197ee17107b4b3"
+      },
+      "same_evaluator_digest": "sha256:a4aa9bb1e749616ef978460462d3aaf4ab54f909c595e9c7dbce02df448f8ac4",
+      "bytes": 3592,
+      "derived_only": true,
+      "threshold_activated": false,
+      "coverage_basis": "caller_declared",
+      "outcomes": {
+        "absent": "passed_statistical_and_cli_gauntlet_owner_corpus_pending",
+        "empty": "passed_full_owner_corpus"
+      }
+    },
+    "follow_up": {
+      "local_index": "qualification-artifacts/reality-check-2026-12-14/follow-up/index.json",
+      "local_index_sha256": "sha256:2ab14555eb3f443ecd73d94cc423f37bbf4404e8ffed06446697cafb41fbc056",
+      "scope": "Local, ignored, redacted engineering records. The earlier parent index uses the pre-follow-up handoff hash. No source or release attestation.",
+      "binary_caveat": "Shared debug binaries changed during review. The original CLI was isolated. The final positive control uses C2 copied and hashed before and after use. Unknown source for both sets.",
+      "C2_sha256": {
+        "fss": "93385f4a5a5c27bc656b40560abcff267ae2b4dd72b7d0b86736f75b7a461a37",
+        "fss-mcp": "033f0b4ba3e2a189f90b6f7dd86a467ba2def29af345065de4b98d0abd126d42"
+      },
+      "film": {
+        "fixture": "website/public/watch/night-digest/after-hours.mp4",
+        "sha256": "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+        "input_class": "public staged",
+        "initial_invalid_query_option": "--site",
+        "initial_exit": 2,
+        "corrected_root_option": "--root",
+        "cli_exits": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "observations": {
+          "import_id": "sha256:8e1409968181e63154db2085f5d74aa6f7bc74e81b076c120fa91515faed16af",
+          "repeat": "idempotent_existing",
+          "verified_source": "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+          "deployment_mutated": "false",
+          "before": 0,
+          "readback": [
+            true,
+            true
+          ],
+          "watch": {
+            "import_identity": "sha256:8e1409968181e63154db2085f5d74aa6f7bc74e81b076c120fa91515faed16af",
+            "analysis_digest": "sha256:27d8574b1e72b5d3f3504050f71c8bc4a654f3569c080cb4ad34d82e2a703c7a",
+            "proposal": "sha256:b93a47c66895ac1ba56161bcbc87ac7004c7ccb5d7d653a474908020cda5c900",
+            "event": "event:watch:debcd630c5eaa5e61d9df9227352446ffbb3369e692ec3982cbb48a66f791b7b",
+            "candidate_count": 3,
+            "frames_decoded": 64,
+            "published_count": 0,
+            "already_published_count": 0,
+            "alert_authorized": false,
+            "effects_authorized": false,
+            "absence_certifiable": false,
+            "corroborated": false,
+            "calibrated": false
+          },
+          "publish": {
+            "import_identity": "sha256:8e1409968181e63154db2085f5d74aa6f7bc74e81b076c120fa91515faed16af",
+            "analysis_digest": "sha256:27d8574b1e72b5d3f3504050f71c8bc4a654f3569c080cb4ad34d82e2a703c7a",
+            "proposal": "sha256:b93a47c66895ac1ba56161bcbc87ac7004c7ccb5d7d653a474908020cda5c900",
+            "event": "event:watch:debcd630c5eaa5e61d9df9227352446ffbb3369e692ec3982cbb48a66f791b7b",
+            "candidate_count": 3,
+            "frames_decoded": 64,
+            "published_count": 1,
+            "already_published_count": 0,
+            "alert_authorized": false,
+            "effects_authorized": false,
+            "absence_certifiable": false,
+            "corroborated": false,
+            "calibrated": false
+          },
+          "retry": {
+            "import_identity": "sha256:8e1409968181e63154db2085f5d74aa6f7bc74e81b076c120fa91515faed16af",
+            "analysis_digest": "sha256:27d8574b1e72b5d3f3504050f71c8bc4a654f3569c080cb4ad34d82e2a703c7a",
+            "proposal": "sha256:b93a47c66895ac1ba56161bcbc87ac7004c7ccb5d7d653a474908020cda5c900",
+            "event": "event:watch:debcd630c5eaa5e61d9df9227352446ffbb3369e692ec3982cbb48a66f791b7b",
+            "candidate_count": 3,
+            "frames_decoded": 64,
+            "published_count": 0,
+            "already_published_count": 1,
+            "alert_authorized": false,
+            "effects_authorized": false,
+            "absence_certifiable": false,
+            "corroborated": false,
+            "calibrated": false
+          }
+        },
+        "limit": "Local evidence only. Repeated publication approval produced no duplicate. A failed audit script stopped before MCP initialization, then the corrected runs succeeded. No alert or physical inference."
+      },
+      "cross_surface": {
+        "controls": {
+          "query": {
+            "contractBasis": true,
+            "principalId": true,
+            "inputAnchor": true,
+            "effectiveViewId": true,
+            "decisionFingerprint": true,
+            "payloadDigest": true,
+            "outputAnchor": false,
+            "epistemicState": true,
+            "operationId": true,
+            "outcome": true,
+            "output_states": [
+              "null",
+              "null"
+            ],
+            "basisAnchor": {
+              "present": true,
+              "match": true
+            },
+            "resultAnchor": {
+              "present": false,
+              "match": true
+            },
+            "coverage": {
+              "present": true,
+              "match": true
+            },
+            "evidenceHandles": {
+              "present": true,
+              "match": true
+            },
+            "event_id_present": true,
+            "coverage_equal": true,
+            "decision_equal": true
+          },
+          "explain": {
+            "contractBasis": true,
+            "principalId": true,
+            "inputAnchor": true,
+            "effectiveViewId": true,
+            "decisionFingerprint": true,
+            "payloadDigest": true,
+            "outputAnchor": false,
+            "epistemicState": true,
+            "operationId": true,
+            "outcome": true,
+            "output_states": [
+              "null",
+              "null"
+            ],
+            "basisAnchor": {
+              "present": true,
+              "match": true
+            },
+            "resultAnchor": {
+              "present": false,
+              "match": true
+            },
+            "coverage": {
+              "present": true,
+              "match": true
+            },
+            "evidenceHandles": {
+              "present": true,
+              "match": true
+            },
+            "event_id_present": true,
+            "coverage_equal": true,
+            "decision_equal": true
+          },
+          "session_preserved": true
+        },
+        "interpretation": "Booleans for scalar fields require non-null equality. Both output anchors and both result anchors were null on each read. The input and basis anchors matched.",
+        "feedback": "RPC invalid parameters without evidence, accepted on the recorded case with a supporting proposal. No proof of full authorization or evidence resolution.",
+        "read_targets": {
+          "ok": [
+            "events",
+            "sources"
+          ],
+          "ERR-CAPABILITY-DENIED-001": [
+            "cameras",
+            "holds",
+            "privacy-masks"
+          ]
+        },
+        "doctor": {
+          "cli_default": "fss.doctor.v1",
+          "cli_envelope": "AOP-014",
+          "mcp": "fss.doctor.v1"
+        },
+        "negative_controls": "Nonexistent explain, plan, commit, wait and cancel targets refused. No external action attempted."
+      },
+      "warm_p95_ms": {
+        "scope": "41 interleaved pairs per process with empty fixture, nearest rank, IPC included. Neither shared-host sample settles SLOs.",
+        "C_session_before_binary_change": {
+          "pulse": 136.045,
+          "events": 136.085
+        },
+        "C2": {
+          "pulse": 109.7,
+          "events": 89.912
+        }
+      },
+      "presentation": {
+        "domain_count": 15,
+        "verb_count": 70,
+        "help_ok": 70,
+        "named_help": 69,
+        "catalog_domains": 14,
+        "catalog_verbs": 65,
+        "graph_registry_H": 36,
+        "site_claim": 27,
+        "public_sampling": {
+          "observed": "2026-12-14",
+          "base": "https://franken-surveillance.com",
+          "observations": {
+            "/": {
+              "status": 200,
+              "body_sha256": "29485fc4f424fbfbd267653316dd3bf2e51d458be0114fcf39f1c51e4a52e149"
+            },
+            "/incidents/after-hours/": {
+              "status": 404,
+              "body_sha256": "02753a36928e04edd391386bc61e12d2ededda937c0a34eee7f5a03c1c24adfd"
+            },
+            "/incidents/after-hours": {
+              "status": 404,
+              "body_sha256": "02753a36928e04edd391386bc61e12d2ededda937c0a34eee7f5a03c1c24adfd"
+            },
+            "/capabilities.json": {
+              "status": 404,
+              "body_sha256": "02753a36928e04edd391386bc61e12d2ededda937c0a34eee7f5a03c1c24adfd"
+            }
+          },
+          "scope": "Public sampling only. Body hashes include the downloaded response. The status fragment is on the home page."
+        }
+      },
+      "qualification_shape": {
+        "W": {
+          "agent": {
+            "listed": 8,
+            "runner": 9
+          },
+          "threat": {
+            "listed": 7,
+            "runner": 8
+          }
+        },
+        "old_list_exit": 0,
+        "declared_order_exit": 2,
+        "scope": "Synthetic schema probes with no executed work. H and R matching shapes. No receipt is qualification evidence."
+      },
+      "census": {
+        "seeds": 250,
+        "status": {
+          "closed": 198,
+          "open": 50,
+          "in_progress": 2
+        },
+        "unresolved_prerequisite": {
+          "FSS-080": "FSS-078"
+        },
+        "scope": "Title owners at follow-up intake. All goals, scenarios, gates and lanes have owners. No direct acceptance test found for several failure combinations.",
+        "SLO": {
+          "active": 28,
+          "achieved": 0,
+          "tombstone": 1,
+          "closed_qualify_titles": 25
+        },
+        "matrix": {
+          "source_sha256": "4cf5219e29d5d31c845a2c98f2e22cfac4eca8cbafe00269718da0515329e5c5",
+          "identities": 533,
+          "refs": 768,
+          "verdict": "pass",
+          "violations": []
+        }
+      },
+      "revisions": [
+        "Goal coverage and counterexamples",
+        "Scenario-specific independent outcomes and dependency order",
+        "Paired latency, causal learning, finite decision oracle and independent custody"
+      ],
+      "refinement": [
+        "Each goal and scenario has an owner and an explicit falsifier",
+        "Added inter-proof and existing issue dependencies",
+        "Preserved positive and refusal controls without provider authority",
+        "Specified interval, sampling and withdrawal checks",
+        "Validated all 22 paired paths and all 43 predecessors of RC-T64. No further missing edge identified."
+      ]
+    }
+  },
+  "graph": {
+    "br_ready": 173,
+    "bv_claimable": 163,
+    "tracker_before": "sha256:7ce9c6f8f459aa172580da8cd3559b9fe298b51c0338b753a71a4c01f802b05a",
+    "tracker_after": "sha256:0dc0fb7cea277353f4b5ce4ff16c81d5eb5897a2f697abacb8cfa8c522046b3a",
+    "ids": {
+      "RC-50": "fss-rc-bridge-epic-tzu2o.80",
+      "RC-T43": "fss-rc-bridge-epic-tzu2o.81",
+      "RC-51": "fss-rc-bridge-epic-tzu2o.82",
+      "RC-T44": "fss-rc-bridge-epic-tzu2o.83",
+      "RC-52": "fss-rc-bridge-epic-tzu2o.84",
+      "RC-T45": "fss-rc-bridge-epic-tzu2o.85",
+      "RC-53": "fss-rc-bridge-epic-tzu2o.86",
+      "RC-T46": "fss-rc-bridge-epic-tzu2o.87",
+      "RC-54": "fss-rc-bridge-epic-tzu2o.88",
+      "RC-T47": "fss-rc-bridge-epic-tzu2o.89",
+      "RC-55": "fss-rc-bridge-epic-tzu2o.90",
+      "RC-T48": "fss-rc-bridge-epic-tzu2o.91",
+      "RC-56": "fss-rc-bridge-epic-tzu2o.92",
+      "RC-T49": "fss-rc-bridge-epic-tzu2o.93",
+      "RC-57": "fss-rc-bridge-epic-tzu2o.94",
+      "RC-T50": "fss-rc-bridge-epic-tzu2o.95",
+      "RC-58": "fss-rc-bridge-epic-tzu2o.96",
+      "RC-T51": "fss-rc-bridge-epic-tzu2o.97",
+      "RC-59": "fss-rc-bridge-epic-tzu2o.98",
+      "RC-T52": "fss-rc-bridge-epic-tzu2o.99",
+      "RC-60": "fss-rc-bridge-epic-tzu2o.100",
+      "RC-T53": "fss-rc-bridge-epic-tzu2o.101",
+      "RC-61": "fss-rc-bridge-epic-tzu2o.102",
+      "RC-T54": "fss-rc-bridge-epic-tzu2o.103",
+      "RC-62": "fss-rc-bridge-epic-tzu2o.104",
+      "RC-T55": "fss-rc-bridge-epic-tzu2o.105",
+      "RC-63": "fss-rc-bridge-epic-tzu2o.106",
+      "RC-T56": "fss-rc-bridge-epic-tzu2o.107",
+      "RC-64": "fss-rc-bridge-epic-tzu2o.108",
+      "RC-T57": "fss-rc-bridge-epic-tzu2o.109",
+      "RC-65": "fss-rc-bridge-epic-tzu2o.110",
+      "RC-T58": "fss-rc-bridge-epic-tzu2o.111",
+      "RC-66": "fss-rc-bridge-epic-tzu2o.112",
+      "RC-T59": "fss-rc-bridge-epic-tzu2o.113",
+      "RC-67": "fss-rc-bridge-epic-tzu2o.114",
+      "RC-T60": "fss-rc-bridge-epic-tzu2o.115",
+      "RC-68": "fss-rc-bridge-epic-tzu2o.116",
+      "RC-T61": "fss-rc-bridge-epic-tzu2o.117",
+      "RC-69": "fss-rc-bridge-epic-tzu2o.118",
+      "RC-T62": "fss-rc-bridge-epic-tzu2o.119",
+      "RC-70": "fss-rc-bridge-epic-tzu2o.120",
+      "RC-T63": "fss-rc-bridge-epic-tzu2o.121",
+      "RC-71": "fss-rc-bridge-epic-tzu2o.122",
+      "RC-T64": "fss-rc-bridge-epic-tzu2o.123"
+    },
+    "added_child_links": 44,
+    "added_blocking_links": 61,
+    "existing_dependents": {
+      "fss-rc-bridge-epic-tzu2o.24": "RC-T43",
+      "fss-x4a.2.12": "RC-T45",
+      "fss-x4a.2.13": "RC-T52",
+      "fss-rc-bridge-epic-tzu2o.77": "RC-T48",
+      "fss-x4a.2.8": "RC-T49",
+      "fss-x4a.2.14": "RC-T51",
+      "fss-sso-20-e2e-fault-qualification-v017y": "RC-T47",
+      "fss-x4a.5.27": "RC-T54",
+      "fss-x4a.5.13": "RC-T55",
+      "fss-x4a.5.58.3": "RC-T57",
+      "fss-x4a.5.58.6": "RC-T62",
+      "fss-x4a.5.58.8": "RC-T59",
+      "fss-x4a.5.58.13": "RC-T60",
+      "fss-x4a.5.58.15": "RC-T61"
+    },
+    "existing_status_changes": 0,
+    "active_cycles": 0,
+    "ready_new": [
+      "RC-50",
+      "RC-51",
+      "RC-52",
+      "RC-53",
+      "RC-56",
+      "RC-59",
+      "RC-60",
+      "RC-61",
+      "RC-62",
+      "RC-64",
+      "RC-65",
+      "RC-66",
+      "RC-67",
+      "RC-68",
+      "RC-69",
+      "RC-70"
+    ],
+    "triage": {
+      "open_count": 724,
+      "actionable_count": 222,
+      "blocked_count": 8,
+      "in_progress_count": 10,
+      "not_closed_count": 742,
+      "not_actionable_count": 520,
+      "readiness_blocked_count": 520,
+      "deferred_or_parked_count": 0
+    },
+    "triage_data_hash": "204d8a4b5f47d5adb4b092a7fbe87809b21110a8fda42b885bc66e5d052d26ce",
+    "closed": 1329,
+    "tombstones": 1,
+    "final_proof": "RC-T64",
+    "final_proof_prerequisite_count": 43,
+    "ready_reconciliation": {
+      "bv_plan_only": {
+        "in_progress": 10,
+        "open_epics": 39
+      },
+      "br_ready_assigned": 10,
+      "br_ready_unassigned": 163,
+      "new_claimable": 16
+    },
+    "triage_top_picks": [
+      "fss-x4a.27.22",
+      "fss-x4a.27.24",
+      "fss-x4a.26.20"
+    ],
+    "ranking_scope": "Project-wide centrality. Recheck claims and engineering priorities separately.",
+    "forecast": {
+      "total_minutes": 484842,
+      "total_days": 1010.0875,
+      "avg_confidence": 0.691037735849061,
+      "earliest_eta": "2026-12-15T04:10:30.189409146Z",
+      "latest_eta": "2026-12-15T19:06:32.108690101Z"
+    },
+    "forecast_use": "No ship estimate. The total work minutes and dates do not specify available parallel capacity."
+  },
+  "plans": [
+    {
+      "scope": "Assessment and planning",
+      "state": "complete",
+      "proof": "Report, diagnostics and verified tracker delta"
+    },
+    {
+      "scope": "Implementation, independent verification and deployment",
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o and existing downstream gate owners"
+    }
+  ],
+  "obligations": [
+    {
+      "item": "Review competing observer and packaging edits before integrating H, R and W. Preserve the staged index and unrelated tracker changes.",
+      "state": "pending_integration",
+      "owner": "RC-53 / RC-T46"
+    },
+    {
+      "item": "Refuse unsupported field credit and recheck full source admission.",
+      "state": "open",
+      "owner": "RC-50 / RC-51 / RC-52"
+    },
+    {
+      "item": "Independent incident replay, privacy and cold-reader proof.",
+      "state": "open",
+      "owner": "RC-54 / RC-55 / RC-59"
+    },
+    {
+      "item": "Check field-independent qualification, package and doctor contracts.",
+      "state": "open",
+      "owner": "RC-60 to RC-63 and T53 to T56"
+    },
+    {
+      "item": "Verify continuity, presentation latency, deletion, learning and decision quality under uncertainty.",
+      "state": "open",
+      "owner": "RC-64 to RC-68 and T57 to T61"
+    },
+    {
+      "item": "Prove independent restore, changed rights and mission-wide evidence consistency.",
+      "state": "open",
+      "owner": "RC-69 to RC-71 and T62 to T64"
+    }
+  ],
+  "leases": [],
+  "indeterminate_effects": [],
+  "unknowns": [
+    "Full clean application build and T22 on the selected source",
+    "Cross-principal cold incident replay and real provider restore",
+    "Authorized device behavior and held-out quality",
+    "Native host timing, total energy and DSR releases"
+  ],
+  "invalidations": [
+    "Any change to source, executable, contract, capabilities, fixtures or authority requires a new trial.",
+    "A later ledger head, changed effect journal or epoch invalidates the empty-site orientation.",
+    "A live tracker update invalidates readiness counts. Recheck dependencies and work claims."
+  ],
+  "budget": {
+    "boundaries": "Local builds, ephemeral sites, public staged film, read-only public site checks. No owner inputs or device or provider effects. Cold builds stopped under resource pressure. No measured service qualification.",
+    "samples_per_read": 11,
+    "remaining_field_authority": 0,
+    "native_release_hosts_qualified": 0,
+    "warm_pairs_per_session": 41,
+    "warm_sessions": 2
+  },
+  "replay": [
+    "Export H and R separately with git archive. Use pinned nightly and unique receipt folders. Run scripts/qualify.sh --lane full --receipt-dir <dir> and independently run python3 scripts/manifest_audit.py and cargo fmt --all -- --check.",
+    "Run both focused Cargo commands in diagnostics on R. The graph test files require compiled FSS libraries from that source.",
+    "Use a new empty lab root. Run fss quickstart rtsp://127.0.0.1:1/live --root <site> --site site:lab --camera-id sensor:front --dimensions 160x128 --no-model --json, doctor, status, session open, orient --view pulse and brief, query --target events, handoff and resume with matching IDs. Use only synthetic input.",
+    "For T14, run the exact smoke TSV arguments with synthetic records. Compare absent and empty paths without supplying real footage. Reject full owner status in either case.",
+    "Recheck br ready --limit 0 --json, br dep cycles --json, bv --robot-triage and bv --robot-plan before work.",
+    "From the same checkout run python3 -B qualification-artifacts/reality-check-2026-12-14/follow-up/verify.py to check the local diagnostic records and graph. Restore the local bundle first if absent. This verifies historical consistency only.",
+    "Use a new site for each recorded import. Bind the staged 64-segment MP4, 8 fps operator assumption and porch zone. Preview, approve only the first local publication twice and query and explain from both interfaces under the same principal. Reverify the source and preserve the unsupported absence and effect flags.",
+    "Refresh all binary hashes before tests. Do not compare latency across changed binaries as a performance result."
+  ],
+  "continuation": [
+    {
+      "class": "information_gathering",
+      "action": "RC-50 / RC-T43",
+      "value": "Prevent false field promotion",
+      "cost": "Small offline control matrix",
+      "risk": "Shared evaluator may hide consumption drift",
+      "reversibility": "Isolated rerun",
+      "expected_proof": "No field credit for an ineligible input"
+    },
+    {
+      "class": "information_gathering",
+      "action": "RC-60 / RC-T53",
+      "value": "Bind all lane stages to actual executed work",
+      "cost": "Offline fixtures and native lane runs",
+      "risk": "Identical producer and verifier omissions",
+      "reversibility": "Disposable diagnostic inputs",
+      "expected_proof": "All intended stages execute. Both missing and fabricated evidence fail."
+    },
+    {
+      "class": "information_gathering",
+      "action": "RC-51 to RC-53 and RC-59",
+      "value": "Single reproducible source and read-only recovery",
+      "cost": "Clean build and negative tests",
+      "risk": "Clobbering concurrent changes or drifting view identity",
+      "reversibility": "Check isolated exports first",
+      "expected_proof": "Verified package, status and exact capsule or typed refusal"
+    },
+    {
+      "class": "conditional",
+      "action": "RC-54 and RC-55 after T44, T45 and T47 in dependency order",
+      "value": "One accountable incident",
+      "cost": "Two synthetic sources, local sink and independent restart",
+      "risk": "Shared producers can corroborate their own errors",
+      "reversibility": "Disposable site only",
+      "expected_proof": "One request, visible uncertainty, no premature publication and no transferred grant"
+    },
+    {
+      "class": "blocked",
+      "action": "Field or release promotion",
+      "reason": "Missing owner evidence, physical trials, native receipts and a complete passing tree."
+    }
+  ],
+  "subsequent_activity": {
+    "graph_scope": "graph refers to the verified br export immediately after this review. Later work is separate.",
+    "next_snapshot_sha256": "sha256:ff7ff7ce9f55581c3e56165b3852d2b6d7e912667a3fb40b7d082b1afedd7927",
+    "status_changes": [
+      "FSS-206 closed",
+      "FSS-207, FSS-211 and FSS-243 in progress"
+    ],
+    "triage_hash": "8856e7120fc2cca994ea360dc944ae8225797ec0ccbc836d56f68df58b23eba2",
+    "new_starts_still_claimable": 16,
+    "cycles": 0,
+    "further_update": "FSS-207 closed after that sample. Refresh before work. Do not infer approval from closure."
+  },
+  "initial_intake": {
+    "tracker_after": "sha256:ce540087694545a7985644be22e919c7ad22aafbf1d429fc0dcfa950fbabd467",
+    "added": 20,
+    "actionable": 212,
+    "open": 700,
+    "handoff_before_follow_up": "sha256:269a5ad32a0e70af5d687387cfdd95f2e577aa03bd6e517ce8bcfcaede2e9fb7"
+  },
+  "implementation_follow_up": {
+    "as_of": "2026-12-15T00:44:44-05:00",
+    "mission": "Prevent credit for unobserved footage, expose diagnostic uncertainty, and align tested commands and public claims with the software.",
+    "basis": {
+      "kind": "engineering_working_tree",
+      "git_head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "review_handoff_before_implementation": "sha256:cfd50744b45a9c07e189822c1460f126908c9299ca5297bc71bbf3f73d7f7777",
+      "implementation_files": 50,
+      "files_digest": "sha256:776a2e494281fb6c29c568cd6a399077165b758767f7d86ad2eb7bc116c1b7ca",
+      "digest_method": "Sorted current SHA-256 rows for implementation paths in files.json, excluding this handoff and MANIFEST.delta.sha256. All records above this section are historical."
+    },
+    "authority": {
+      "local_diagnostics_only": true,
+      "owner_recordings_read": 0,
+      "deployment_published": false,
+      "grants_repair_or_effect_authority": false,
+      "policy_change": false,
+      "release_qualified": false
+    },
+    "active_leases": [],
+    "indeterminate_effects": [],
+    "integration": "Shared checkout on main. Existing index preserved. Remote changes overlap fss_cmd.rs, server.rs and MANIFEST.delta.sha256. No commit or publication.",
+    "cases": [
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.80",
+        "knowledge": "synthetic_only",
+        "observations": [
+          "The synthetic evaluator uses a fixed mixed-visibility input. Observed duration is 900 ns and censored duration is 100 ns. One calibration example gives an abstention.",
+          "Moving one truth interval changed one hit to one miss. An all-gap input contributed zero observed time under the base scorer. Both altered inputs refused the calibration profile.",
+          "Seven copies of one result and a changed executable were refused. Directory presence grants no field credit."
+        ],
+        "runs": {
+          "method": "Pinned Cargo-built CLI and all three compiled Rust harnesses, launcher argument parser and actual evaluate and summarize stages. Separate from a fresh full launcher build.",
+          "cases": [
+            "omitted",
+            "missing",
+            "empty",
+            "unrelated"
+          ],
+          "independent_run_ids": 4,
+          "identical_output": "sha256:a4aa9bb1e749616ef978460462d3aaf4ab54f909c595e9c7dbce02df448f8ac4",
+          "owner_bytes": 0,
+          "field_eligible": false,
+          "records_each": 7,
+          "controls": "One valid, eight refused. Duplicate, cross-run, changed labels, substituted evaluator, changed report, invented activation, changed owner disposition and timeout.",
+          "rebuild": "The working tree launcher passed six Rust tests. I interrupted the additional evaluator rebuild after 40 minutes compiling dependencies while it held the shared Cargo lock. No fresh end-to-end launcher pass. The pinned program replay is separate evidence."
+        },
+        "continuation": "RC-T43 and fss-yslqz. Require consent, scope, frozen pipeline, split checks, authorized bytes and all five field operating points. No field credit from this diagnostic."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.100",
+        "knowledge": "partial",
+        "observations": [
+          "17 command tuples matched the original execution path. Cargo metadata resolved 59 agent and 22 threat integration targets. Both static lanes and seven Python tests passed.",
+          "Full verification requires matching toolchain, source, sibling and manifest plus original commands and logs. Four reference bundle proofs cover only a subset of the reference lane."
+        ],
+        "continuation": "RC-T53. Run both complete lanes on one admitted source. Independently verify exact assertion sets, cancellation and the full source mutation matrix."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.102",
+        "knowledge": "local_export_only",
+        "observations": [
+          "70 of 70 verb help paths exited zero across 15 domains with an isolated three-binary installation. The catalog contains 36 native, 32 delegated and two hybrid verbs. Graph registry has 36 implemented and zero release-qualified rows.",
+          "The exported HTML, capability JSON, staged film and analysis are reachable locally. The import receipt, candidates and proposal digest reproduce. The coverage record now checks presentation confirmation, changing its identity. The original recording report stays historical."
+        ],
+        "film": "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+        "proposal": "sha256:b93a47c66895ac1ba56161bcbc87ac7004c7ccb5d7d653a474908020cda5c900",
+        "browser": "All 67 Node tests passed before the last shared target adjustment. Both clock tests passed after that adjustment and five custody tests passed on the final code. All 17 exhibit data verifiers passed. On the final export, five films played with 26.3 ms between earliest and latest times in one sample. Pause timed out after 5 seconds while scrolling, though the button was present. An independent stalled decoder probe passed at frames 100 and 34, then five distinct advancing frames, including caption, staged and native box checks and an explicit scrub. The final full browser run failed the 350 ms synchronization bound at check-site.mjs line 305. The isolated sample does not establish reliable synchronization. No full site or deployment acceptance.",
+        "continuation": "RC-T54. Exercise semantic paths for all backend types. Independently sample a future authorized deployment before making public availability claims."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.104",
+        "knowledge": "read_only",
+        "observations": [
+          "AOP-014 is available through doctor --json --root <dir> --agent, fss/1 and MCP envelope=true. The raw legacy report may contain a path. No repair grant.",
+          "An active writer made the projected checks unknown. Both MCP discovery modes returned the exact native bytes with 316 unchanged filesystem entries. Both schemas validated. CPU and I/O costs remain unmetered."
+        ],
+        "continuation": "RC-T55. Exercise bounded budgets, privacy projections, cancellation and sealed preparation under separately verified authority."
+      }
+    ],
+    "verification": "1,012 locked offline Rust tests passed across the CLI library, MCP binary and seven integration suites. 22 Python tests passed across the five targeted suites. Ruff, ShellCheck at warning severity and selected whitespace checks passed. All 52 delta rows match. The source audit during the implementation reported 11 mismatches and 30 unlisted paths outside the reviewed changes. Other work was active in the checkout. The full qualification, clean snapshot, sibling closure, field evaluation and external deployment are unverified.",
+    "local_evidence": "qualification-artifacts/reality-check-2026-12-14/implementation",
+    "budget": "Local offline Cargo jobs, isolated synthetic deployment, replay and loopback browser. No field, provider, release or deployment budget used.",
+    "obligations": [
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.80",
+        "state": "open",
+        "reason": "Partial implementation and working-tree diagnostics. Original acceptance retained."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.100",
+        "state": "open",
+        "reason": "Partial implementation and working-tree diagnostics. Original acceptance retained."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.102",
+        "state": "open",
+        "reason": "Partial implementation and working-tree diagnostics. Original acceptance retained."
+      },
+      {
+        "bead": "fss-rc-bridge-epic-tzu2o.104",
+        "state": "open",
+        "reason": "Partial implementation and working-tree diagnostics. Original acceptance retained."
+      }
+    ],
+    "invalidators": [
+      "Changes in source, registries, catalog or dependency closure require fresh evidence.",
+      "Recheck tracker ownership before continuing. Do not promote diagnostic receipts or assume the shared checkout is an admitted snapshot."
+    ],
+    "next_action": {
+      "class": "information_gathering",
+      "target": "RC-51 / RC-53",
+      "expected_proof": "Admitted clean source and sibling closure after reviewing overlapping changes.",
+      "stop": "No destructive synchronization, no release authorization, no expansion to private footage."
+    }
+  }
+}

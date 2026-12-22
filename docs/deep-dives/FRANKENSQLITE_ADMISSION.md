@@ -1,8 +1,9 @@
 # FrankenSQLite assimilation admission status (bead fss-x4a.27.52)
 
-Companion to `FRANKENSQLITE.md`: the mechanism-by-mechanism record of where
-each admitted MVCC / combine / agent-facing-evidence concept landed in FSS,
-with retained evidence.
+This companion to `FRANKENSQLITE.md` maps twelve design concepts to FSS.
+The table records the original design review. Its “admitted” labels describe
+local concepts only. The mechanism rows in `architecture/franken_imports.json`
+govern dependency admission.
 
 | Deep-dive mechanism | FSS landing site | Evidence | Status |
 |---|---|---|---|
@@ -26,8 +27,44 @@ first-party pure Rust (`fss-ledger` journal/durable format), no embedded
 database engine, no foreign runtime. Physical-world transactionality is
 never claimed (battery-cam honesty invariants pin this).
 
-## Verdict
+## Agent revisions remain planned (fss-x4a.27.46)
 
-All 12 mapped mechanisms mechanically admitted; the non-obvious import
-(observation-history serializability, not a database) is the operative
-design everywhere it landed.
+`INT-FSQL-001` covers `IMP-FSQL-BOCPD-001`, `IMP-FSQL-COMBINE-001` and
+`IMP-FSQL-MVCC-001` in `scripts/int_gate_verifier.py`. The separate
+`IMP-FSQL-AGENT-001` row requires ledger admission followed by independent
+`GATE-115` proof for `fss-agent-session`. No sibling crate or feature is enabled.
+
+On 2026-12-19 the source census sampled commit
+`2c3ce9fe8289eb56e0caf18463e1a630dc94ca40` of `frankensqlite`.
+The `fsqlite-mvcc` candidate defaults to `native`. Pinning this sample
+does not complete the release closure in `docs/dsr/franken_surveillance_system.yaml`.
+The owner must reconcile the August license entry with the sampled
+`MIT License (with OpenAI/Anthropic Rider)` header before admission.
+
+| Sample | Symbols | SHA-256 |
+|---|---|---|
+| FSS `architecture/franken_imports.json` | import registry | `009e0fd4c33913c7f46ce88c7fb6498c0af7d13000558bbf2f269781c216cb3f` |
+| sibling `LICENSE` | license text | `32a82e0a5754e72e51fae44b65a936c831c07376f21c90f5fb9e76897fcc3509` |
+| `crates/fsqlite-mvcc/src/witness_objects.rs` | `EcsReadWitness`, `EcsWriteWitness` | `e959ec1cb3dbdee1e7f776303259e60b8a3ee472c742baad3c1ac68a775dbd6b` |
+| `crates/fsqlite-mvcc/src/witness_publication.rs` | `WitnessPublisher` | `ba1bdd036d6b16e70566a10f9670ce46ff60cb9b39e0eee2b8c3467f2b672d85` |
+| `crates/fsqlite-mvcc/src/commit_combiner.rs` | `CommitSequenceCombiner` | `6691835ba16b0879d93606f86ac765e98af19088120537b9bfe0c546a7507468` |
+
+### Local reference checks
+
+Run `bash scripts/e2e/schema_agent_session_v1.sh` and
+`bash scripts/e2e/schema_agent_session_capsule_v1.sh` for refresh grant
+conservation, immutable identity, componentwise epoch ordering and exact
+invalidation witnesses. A changed anchor must advance the commit sequence
+and preserve or advance every generation. A debt ID names the action exactly,
+before the first `: ` separator. Snapshot comparisons alone cannot establish
+that an append used the current parent. The journal checks that parent.
+
+Run `cargo test --locked --offline -p fss-reference --lib competing_workspace_writers`
+to exercise both writer orders, rejection of stale writes, retries after
+restart and historical reads. The v1 encoding stays unchanged. Invalid
+revisions require an explicit rebase or repair. Never rewrite retained
+history to pass a stricter check.
+
+Keep the direct dependency inactive until the reviewed closure, sealed
+differential replay across all entity histories, fault and resource evidence,
+migration and rollback proofs and controlled qualification are available.

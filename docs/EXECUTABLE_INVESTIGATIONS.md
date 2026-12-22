@@ -1,14 +1,48 @@
-# Executable investigation reference (FSS-213 / FSS-214 / FSS-215)
+# Executable investigation reference (FSS-213 / FSS-214 / FSS-215 / FSS-225)
 
 `fss_reference::agent_session::checkpoint::journal::coordination::investigations` composes the
-existing `InvestigationState` record and `InvestigationCaseState` disposition machine. It is not
-a new public fss/1 operation: the eventual transport owner must project it through AOP-006.
+existing `InvestigationState` record and `InvestigationCaseState` disposition machine. The
+deployment owner uses AOP-006 for investigation commands.
 
 `ReferenceInvestigationStore::execute` accepts a live session, authenticated principal and trusted
 runtime clock. It rechecks `CAP-AGENT-INVESTIGATE-001`, mission, privacy, anchor and ContractBasis.
 The entire input case and each citation must already be authorized by its evidence owner. A
 privacy-class string is not a per-object authorization proof. No probe, model, effect or network
 operation executes here.
+
+## Private edits and the shared board
+
+The Rust reference API in `deployment_session::investigation::branch` supports one speculative
+`CaseAction::Change` against an exact retained case head. The caller keeps the opaque
+`PrivateCaseBranch` in memory. Closing the process or dropping the object discards that draft.
+This first implementation has no durable private scratch storage or transport command.
+
+1. Use `PrivateCaseBranch::draft` with the live session and expected case revision. The engine
+   checks the same lifecycle, hypothesis, evidence and deadline rules used by shared writes.
+2. Call `review` as the same principal and session. The result includes the current authorized
+   board and situation, a proposal digest and a conflict report. The digest covers the typed
+   edit, its exact predecessor, the session projection and the committed workspace. A change
+   in the workspace can invalidate a proposal even when the evidence anchor stays fixed.
+3. Inspect `change()` on a conflict-free review. Only call `publish` after choosing to share
+   the edit. Supply the exact proposal digest. The deployment checks the live basis and head
+   again while holding the journal and appends through the existing case transition engine.
+   No new journal format, effect grant or automatic merge is involved.
+
+Drafting and reviewing use ordinary authenticated inspections. They can advance clock watermarks,
+expire a session and record the inspected case ID. The proposed content stays out of those
+records. Each draft or review costs one inspection and at most one bounded transition preview.
+Publication additionally pays for the durable command and the normal orientation. A conflict
+withholds the proposed change. Inspect the current head and explicitly draft a new change if
+it is still appropriate. After an uncertain publication, inspect the retained predecessor and
+its successor before retrying. A second submission against a replaced head returns a stale
+revision and cannot append the change twice.
+
+The deployment tests cover independent sessions, private citation bytes, competing writes,
+same-anchor workspace drift, approval mismatches, deadlines and historical reads.
+
+```sh
+cargo test --locked -p fss-reference --test deployment_supervision_orientation_contract private_case_branch
+```
 
 ## Immutable case progression
 

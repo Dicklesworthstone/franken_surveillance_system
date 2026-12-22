@@ -1,0 +1,1678 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-17",
+  "timezone": "America/New_York",
+  "mission": "Decide whether closing the queue delivers the 25 canonical goals and 15 scenarios. Test whether an independent successor can read, afford and prepare the next permitted action.",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-17_RETAINED_DELIVERY.json",
+  "plan": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+  "decision": "Keep reference_implementation_unqualified and zero qualified claims.",
+  "authority": "Review, local diagnostics, isolated synthetic sites, public fixtures and planning. No field corpus, live device, external notification, policy, account or release authority. No operational session or lease transfers.",
+  "basis": {
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "origin_main_and_master": "5381deb431cebccac791bd468c077c1383160330",
+    "workspace": "Shared main, 1293 changed paths at intake, 166 staged deletions, 31 tracked paths overlapping incoming changes. No clean source binding.",
+    "initial_index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "initial_graph_sha256": "75c7269824ad454f9e39a87f3b16296673af14f1c51b9e7309863212a1b4212a",
+    "reviewed_graph_sha256": "3ce74db46de50e755e032009417138a37c8645b6e490b9d7a8cbe36f23d6985a",
+    "build_inputs": "Of 4695 inventoried inputs, crates/fss-reference/src/agent_orient/capsule.rs changed between inputs and observed-inputs. Cached executables cannot attest to the working sources.",
+    "contract": "Use architecture/stable_id_resolution.json, agent_operations.json and agent_views.json, the response and sensor schemas and the plan sections 18.3 and 24.1 through 24.8. See anchors.json for the sampled bytes.",
+    "earlier_reader_graph_sha256": "961b22193f2b08ce224f35ede1703df9f6ef9fe9c0572e5c83698a8a22712497",
+    "reviewed_plan_sha256": "05ef5514e2a036921853954fa9460e712d299fa6df8e99f5629de2f4f175ab68"
+  },
+  "evidence": {
+    "local_root": "qualification-artifacts/reality-check-2026-12-17-independent/",
+    "integrity": "Verify SHA256SUMS inside that directory and anchors.json against the corresponding working snapshot. Git ignores this bundle. It carries no qualification authority.",
+    "positive": [
+      "exercise.log shows matching repeated imports, three 64-frame passes, 0/1/0 new publications, an existing publication on retry, event query and forensic explanation.",
+      "audit4.jsonl includes 15 matching schema and payload checks with explicit aliases, a partial doctor result and three equal CLI/MCP views.",
+      "aliases.log covers 46 installed names. units.log and checks.log record disjoint passing runs of 132 and 876 Python tests. test-summary.json records the totals by module."
+    ],
+    "negative": [
+      "Both qualification receipts failed at manifest-audit before Rust testing. The network seal was environment-only. The source and tree bindings are unknown. final-manifest.log adds the concurrent capsule change to three earlier mismatches and five unlisted scripts.",
+      "standing.control distinguishes missing, empty and torn histories. The rejected query target tests syntax only. loop3.control stops at disconnected Pulse before alert delivery.",
+      "The commissioned backup plan was refused. The reference backup plan succeeded. Neither establishes restore.",
+      "public-http.tsv records a responding homepage and three 404 results. Deployed artifact identity remains unknown."
+    ],
+    "build": "Two remote reservations failed. The redundant isolated cold build was cancelled. The warm offline diagnostic was stopped after 25 minutes compiling fss-reference. Neither produced a fresh package. All executable observations use the cached identities in binaries.json.",
+    "budget": {
+      "view_bytes_compact_then_full": {
+        "pulse": [
+          1462,
+          33957
+        ],
+        "brief": [
+          2363,
+          46559
+        ],
+        "epistemic_map": [
+          2358,
+          46694
+        ]
+      },
+      "field_hours": 0,
+      "remaining_effect_authority": 0,
+      "limits": "One shared Linux host. No inference about production latency, throughput, power, reliability or accuracy."
+    },
+    "phase_review": {
+      "local_root": "qualification-artifacts/reality-check-2026-12-17-phases/",
+      "grade": {
+        "goals": {
+          "Partial": 17,
+          "Unproven": 6,
+          "Blocked": 2
+        },
+        "scenarios": {
+          "Unproven": 6,
+          "Partial": 9
+        },
+        "backlog": {
+          "partial": 23,
+          "yes": 7,
+          "conditional": 10
+        },
+        "proofs": 41,
+        "slo_count": 28,
+        "aliases": 46,
+        "aop": {
+          "ok": 6,
+          "refused": 7,
+          "partial": 1
+        }
+      },
+      "integrity": "Verify both SHA256SUMS separately. The older anchors predate this plan revision. The new assessment binds titles, source and test paths, graph and plan. Diagnostics only. No fresh executable or field result.",
+      "cost": "90 timed fresh processes plus 3 discarded warm-ups on one synthetic site. Raw trials in mission-final.jsonl. No SLO result.",
+      "verification": [
+        "132 focused tests passed again. These overlap the previous 1008.",
+        "Fourteen CLI envelopes passed with explicit local resource aliases. Intent refusals and follow parity are narrow MCP checks.",
+        "The finite model in oracle.py detects four stale-check failures among six interleavings. This is a specification exercise."
+      ]
+    }
+  },
+  "investigations": [
+    {
+      "alternatives": [
+        "Missing URI bindings",
+        "Undeclared projection",
+        "Invalid full responses"
+      ],
+      "finding": "Temporary retrieval aliases recovered the sampled full responses. Both readers rejected the compact replies.",
+      "evidence": [
+        "closure.json",
+        "audit4.jsonl",
+        "native_validate.control"
+      ],
+      "falsifier": "RC-T72 and RC-T73 must parse the installed bundle and actual replies without inferred aliases or a producer parser."
+    },
+    {
+      "alternatives": [
+        "Additional physical exposure",
+        "Repeated clip declaration",
+        "New detectability evidence"
+      ],
+      "finding": "A second ID with the same declared source flipped the clip verdict. Truth-relative delay stayed 550 ns across a leading gap. The zero-support control had undefined delay.",
+      "evidence": [
+        "measure2.control",
+        "measure.py"
+      ],
+      "falsifier": "T74 and T75 must reconstruct the property clock, eligible intervals, onset bounds and missed episodes independently."
+    },
+    {
+      "alternatives": [
+        "Recorded refusal",
+        "Lost admission decision",
+        "Unreadable delivery state"
+      ],
+      "finding": "Source inspection exposed an admission risk. The loopback case demonstrated a read refusal. No lost live alert was established.",
+      "evidence": [
+        "crates/fss-daemon/src/standing_alerts.rs",
+        "crates/fss-daemon/src/supervisor_notifications.rs",
+        "loop3.control"
+      ],
+      "falsifier": "T76 must reconcile committed events, admission decisions and independent receiver counts after revocation and restart."
+    },
+    {
+      "alternatives": [
+        "Cumulative grant exhausted",
+        "Per-view admission and reconstruction totals have different scopes"
+      ],
+      "finding": "Resume consumed 1518 against a requested 800 at grants 800, 1600 and 10000. Read-only orientation still succeeded at 757. No session ledger overspend established.",
+      "evidence": [
+        "budget.jsonl",
+        "mission-final.jsonl",
+        "crates/fss-cli/src/session_cmd.rs"
+      ],
+      "falsifier": "T77 joins an independent settlement ledger to current and historical cost, denial, retries and concurrent reservations."
+    },
+    {
+      "alternatives": [
+        "Transport divergence",
+        "Unusable default view with missing standing history",
+        "Changed anchor"
+      ],
+      "finding": "Six full CLI/MCP replies agreed with unchanged files. Missing history refused the Pulse offer while Brief worked. A synthetic empty history succeeded on all three.",
+      "evidence": [
+        "follow-paired.jsonl",
+        "crates/fss-reference/src/agent_orient/frontier.rs"
+      ],
+      "falsifier": "T78 replays literal offers on unchanged and deliberately changed anchors. The latter requires a specific invalidator."
+    },
+    {
+      "alternatives": [
+        "Agent plan is wired to all components",
+        "Component support exists behind distinct command boundaries"
+      ],
+      "finding": "Installed parsers refused export, ptz and delete without changing the synthetic root. NS-8 requires a verifiable operator route. Shared plan integration is a proposed design choice.",
+      "evidence": [
+        "intents.jsonl",
+        "crates/fss-cli/src/effect_cmd.rs",
+        "crates/fss-cli/src/bin/fss_mcp/control.rs"
+      ],
+      "falsifier": "T79 to T81 check tagged approvals with independent local recipients, sealed pose simulation and synthetic inventories. No hardware, external transfer or operator data."
+    }
+  ],
+  "work": {
+    "epic": "fss-rc-bridge-epic-tzu2o",
+    "new_child_pairs": [
+      [
+        138,
+        139
+      ],
+      [
+        140,
+        141
+      ],
+      [
+        142,
+        143
+      ],
+      [
+        144,
+        145
+      ],
+      [
+        146,
+        147
+      ],
+      [
+        148,
+        149
+      ],
+      [
+        150,
+        151
+      ],
+      [
+        152,
+        153
+      ],
+      [
+        154,
+        155
+      ],
+      [
+        156,
+        157
+      ]
+    ],
+    "concurrent_claims": [
+      "RC-70",
+      "RC-72",
+      "RC-73",
+      "RC-78"
+    ],
+    "verification": "All ten implementation issues were br ready and all ten proof issues had their implementation as a hard prerequisite. All twenty reach T64. The final snapshot has 665 active issues. Of the 224 items in bv plan, br ready returned 176. The difference is 15 already in progress and 33 open epics. Blocking edges were acyclic including closed issues in br and independent sorting. Parent links are separate. Three closed records have open predecessors.",
+    "review": {
+      "scope": "Phase 1 and 2, Beads generation under 3a, three in-place ambition rounds and regeneration, five refinements. Phase 3b is the alternative for projects without Beads.",
+      "proof": "passes.json records each graph and plan digest. No change was needed after the final checks. The five new pairs in this extension occupy 148 to 157. Existing items changed only through br.",
+      "delivery": "Open issues. No application change or qualification claim. Local main and master were behind both remote heads with unrelated staged deletions. Preserve the shared index."
+    }
+  },
+  "obligations": [
+    {
+      "state": "tracked",
+      "owner": "RC-83/T76 then T48",
+      "action": "Preserve distinct urgent work during cooldown and unresolved delivery through restricted recovery."
+    },
+    {
+      "state": "tracked",
+      "owner": "RC-79/T72 and RC-80/T73 then T52",
+      "action": "Verify portable resource resolution and projection identity before hydration. Reproduce disconnected Pulse on a pinned build."
+    },
+    {
+      "state": "tracked",
+      "owner": "RC-81/T74 and RC-82/T75 then T43",
+      "action": "Freeze property coverage and independent onset labels before inspecting a holdout."
+    },
+    {
+      "state": "blocked",
+      "owner": "RC-51 through RC-53 and RC-60",
+      "action": "Reconcile shared sources and manifest drift. Require a clean source and controlled native lanes before any release claim."
+    },
+    {
+      "state": "tracked",
+      "owner": "RC-85/T78 then T52",
+      "action": "Execute or explain an offered follow from the exact basis without manufacturing history. Coordinate with RC-72."
+    },
+    {
+      "state": "tracked",
+      "owner": "RC-84/T77 then T61",
+      "action": "Reconcile view, charge, reservation and reconstruction units before comparing decision cost."
+    },
+    {
+      "state": "tracked",
+      "owner": "RC-86/T79, RC-87/T80, RC-88/T81 then T41 and T64",
+      "action": "Keep all external effects disabled. Verify export, PTZ simulation and operator deletion in isolation. Withdraw each exact approval and swap a receipt across runs."
+    },
+    {
+      "state": "blocked",
+      "owner": "T43 then T14 for the field claim",
+      "action": "Require consented owner observations and an independent denominator. Keep the negative controls executable without a field campaign."
+    }
+  ],
+  "continuation": {
+    "resnapshot_required": true,
+    "start": "Resnapshot claims and br ready. Start with RC-83 for critical admission and RC-85 for follow feasibility. RC-79 and RC-84 can proceed independently. Coordinate RC-70, RC-72, RC-73 and RC-78. Keep SSO-12 deletion work and DOC-021 upstream invariants visible.",
+    "replay": "Follow the local evidence section in the current plan. Run check.py from the root on a private copy of the new bundle. Compare the older anchors against their own pre-extension snapshot.",
+    "loopback": "Only in the sealed RC-T22 laboratory, copy loop.py and scene.rs.in to a private temporary directory. Replace REPOSITORY_PATH with the absolute checkout path in the template. Compile scene.rs with pinned rustc --edition 2024 to scene beside the script. From the checkout, run the copied loop.py with the installed binary directory. It uses scripts/e2e/rc_standing.py with ephemeral loopback peers.",
+    "invalidators": [
+      "Source or dependency drift",
+      "Schema or profile changes",
+      "Changed grant or policy",
+      "Different binary or fixture",
+      "Concurrent tracker updates"
+    ],
+    "stop": "Stop on unapproved effects or uncertain authority. Never retry an indeterminate delivery as a probe."
+  },
+  "implementation": {
+    "as_of": "2026-12-17T20:58:02-05:00",
+    "mission": "Connect the existing decision, review, cost and schema machinery to installed readers, then challenge the boundaries with actual processes. Preserve prior audit findings at their own anchor.",
+    "authority": "Local engineering and diagnostics on synthetic sites and repository media. No new authority, delivery, field access, retention or model changes. No operator credentials, device or transferable session.",
+    "status": "reference_implementation_unqualified",
+    "qualified_claims": 0,
+    "basis": {
+      "audit_handoff_sha256": "8ea196949c98610f7c5c9ae1faaf84fba662fa0978727c52d495ddd77d59695e",
+      "local_head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "checkout": "Shared main, twelve commits behind the last observed origin/main. Staged work preserved. No clean release binding.",
+      "sources_sha256": "48ec020aa9a9cf4f148d02b92e882a93ef4be0e91bc393e99d19f8d9c63acceb",
+      "final_debug_readers": {
+        "fss": "6734b660603dde16b5310d69d92e99aba5eb643182a9f2d37fdafaaa1c3a6507",
+        "fss-mcp": "ee92c98461027be78a19f5bbe4525e2cdd891bf1334145a2c97ebc54fbdbe352"
+      },
+      "toolchain": "nightly-2026-12-07"
+    },
+    "evidence": {
+      "scope": "Ignored local diagnostic files. Read REPLAY.txt in a private copy for the two package identities, fixture preparation and replay boundaries.",
+      "directory": "qualification-artifacts/reality-check-2026-12-17-reader-implementation",
+      "sha256sums_sha256": "7224342f379124a0d53916a850bf358ec593a12e114d4e2f8b0d84b883dc7a56",
+      "binary_source_binding": "RCH debug executables packaged using completed Cargo metadata with retrieved paths. Cached Rust libraries only staged the small event, diagnosed a limit and read back the journal. Independent resolver denies undeclared retrievals. OS isolation and exact source closure unproved."
+    },
+    "tracker": {
+      "actor": "codex-follow-rc85",
+      "epic": "fss-rc-bridge-epic-tzu2o",
+      "state": "in_progress",
+      "closed": [],
+      "proof_tasks_unchanged": [
+        139,
+        147,
+        149,
+        151
+      ]
+    },
+    "work": [
+      {
+        "issue": 146,
+        "requirement": "RC-83",
+        "proof": "RC-T76",
+        "observed": [
+          "Captured standing admission and bounded reason counts at the original IPC position. Status authority gates the priority, suppression detail and exact retained review handle.",
+          "Two committed incidents under the same cooldown left two reviews, one enqueue and zero sends. A subscriber without status authority received neither additional reasons nor handles. Pressure raises review urgency without inferring event severity.",
+          "Stale, superseded, missing and poisoned review paths covered. The stream is lifetime-local."
+        ],
+        "evidence": [
+          "daemon2.log"
+        ],
+        "remaining": [
+          "Persist bounded admission and refusal evidence tied to exact revision, rule and policy under writer recovery.",
+          "Differentiate unknown severity, retry, revised incident and distinct critical work. Specify expiry and authorized escalation without bypassing cooldown.",
+          "Prove single-sensor preflight, queue and circuit pressure, stale approval, revocation, lost delivery acknowledgement, restart and historical disclosure through T76 then T48."
+        ]
+      },
+      {
+        "issue": 150,
+        "requirement": "RC-85",
+        "proof": "RC-T78",
+        "observed": [
+          "AOP-004 offers Brief through the shared projection and prices two reads with a ceiling of 3200 tokens. Bare Pulse stays available.",
+          "Six CLI and MCP pairs matched across absent and verified empty history. Rebuilt Pulse preserved the missing-history warning and used 600 of 600 on absence and 584 of 600 on empty. Brief used 1510 and 1516 of 1600. Four short waits timed out before observation. No fixture root changes.",
+          "The original cached refusal remains historical. The shared checkout already changed capsule.rs. The fresh one-token orientation refused. A torn journal stopped before an anchor with a CLI diagnostic."
+        ],
+        "evidence": [
+          "diag3.log",
+          "final-follow.jsonl",
+          "final-offline.log"
+        ],
+        "remaining": [
+          "Replay the literal offer after changed rights and lease expiry with pending, withheld, rotated, restored and mixed histories.",
+          "Bind the offer to a critical lost-acknowledgement scenario, test second-operator recovery and cost, then run T78 and T52."
+        ]
+      },
+      {
+        "issue": 148,
+        "requirement": "RC-84",
+        "proof": "RC-T77",
+        "observed": [
+          "Checked sums preserve both projection budgets. The read-only comparison is separate from durable session spend. All 24 observations reconciled at opening grants 800, 1600 and 10000. Six resumes used 1542 of 1600 with the original grant still visible at handoff.",
+          "Six real last-credit interleavings spent at most 5000 each. A stale-quote control overspent in four. An exclusive owner and the losing process in a real race returned store locked. A 4999 grant refused H0. Foreign readers received authorization denial.",
+          "Progressive H0 to H1 used 5000 plus 16000. Exact funding succeeded in both directions. Eight CLI and MCP refusals preserved debit, session identity, workspace count and all files except the session journal and pin. Verified replay shows a newer clock after live admission. With 16000 still available a used cursor failed without a second charge.",
+          "On the 64-frame recording the complete metadata catalog still exceeded its limit. H0 returned context incomplete with no charge. Forensic review reached the same revision. No capacity was raised."
+        ],
+        "evidence": [
+          "final-budget.jsonl",
+          "paid.log",
+          "h1-replay.log",
+          "events.log",
+          "oversize.log"
+        ],
+        "remaining": [
+          "Reconcile concurrent reservations and settlement across crash cuts, cancellation, expiry and two handoffs with independent accounting. The six interleavings are sequential client calls plus a separate real race.",
+          "Investigate bounded complete catalog construction for the recording. Preserve refusal until an exact, affordable path exists. Recheck T77 then T61."
+        ]
+      },
+      {
+        "issue": 138,
+        "requirement": "RC-79",
+        "proof": "RC-T72",
+        "observed": [
+          "Installed fss capabilities --json --schema-bundle exports exact resource bytes and bindings with three contract bases. Cold digest e2c00ebba2952909a0bbb93a6bcc57dffcfca758adb3a07c9fc74bac9acff09b.",
+          "Independent forward and reverse resolution covered 213 resources, 262 bindings and 3597 references. Six malformed graphs refused. Two self-consistent substitutions failed the external pin comparison. Fifteen successful or partial replies plus a pre-anchor refusal were checked in the offline run. Paid follow-up cases validated separately.",
+          "A cyclic fixture reached 512 resources, 4 MiB and 16384 references. Each separate overrun failed. Peak RSS 17440 KiB applies to the ring run alone."
+        ],
+        "evidence": [
+          "final-offline.log",
+          "boundaries.log",
+          "ring-time.log",
+          "packtests.log",
+          "aliases-after.log"
+        ],
+        "remaining": [
+          "Prove the historical resolution map and supported and unsupported operations with a second reader in a sealed cold installation. Compare to in-tree interpretation and refuse unresolved affected claims.",
+          "Measure empty, typical, boundary and overrun costs under cancellation and concurrent change. Continue T72 then T73."
+        ]
+      }
+    ],
+    "qualification": {
+      "targeted_rust_passes_before_final_diagnostics": 140,
+      "packaging_tests": 11,
+      "standalone_schema_tests_including_overlap": 4,
+      "compiled": "Reference test targets compiled before the final lock mapping. Final CLI and hydration integration target compiled. Final readers executed separately.",
+      "unexecuted": "RCH workers refused reference tests under protected disk and active build reservations. Stale duplicate local builds were stopped. A fallback link using incompatible cached crates failed. No test count inferred from compilation.",
+      "gates": "Policy and Rust qualification stopped at the intake manifest drift. Four mismatches and five unlisted scripts. No exception, rebaseline or test relaxed. No Rust qualification run beyond the failed prerequisite."
+    },
+    "continuation": {
+      "resnapshot_required": true,
+      "first": "Recheck the shared checkout and current Beads owners. Start with durable admission and recovery in .146. Recheck .148 using the real recording and the protected disk budget. Preserve independent proof ownership.",
+      "invalidators": [
+        "Changed source or binary",
+        "Policy, rights or lease movement",
+        "Different clock, root, grant, catalog or fixture",
+        "New claim or incoming git changes"
+      ],
+      "stop": "No resend or field effect. Escalate uncertainty with the original receipt. Keep the four tasks open until all success, failure, cost, compatibility and proof obligations agree."
+    }
+  },
+  "standing_admission_recovery": {
+    "as_of": "2026-12-17T21:46:15-05:00",
+    "mission": "RC-83 under plan section 18.3, GOAL-006/008/014/022 and NS-11/14. Preserve the reason a distinct corroborated incident was held before dispatch. This updates the earlier lifetime-only finding in implementation.work for issue 146.",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 open"
+    },
+    "basis": {
+      "previous_handoff_sha256": "b4abfe8d8ebf41779e06dece08316ef433aef22a49261b1d61e7c4eeb207f8a7",
+      "local_head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "changed_sources_sha256": "edefc93f11938fcb3d51f75df5dc5e19f7cd492db3de963277cee30345024efc",
+      "checkout": "Shared main with 1310 pre-existing changed paths at intake and 166 staged deletions. The initial index digest still matches. No clean source binding."
+    },
+    "authority": "Local engineering diagnostics, synthetic roots and loopback only. No live device, provider, credential, escalation, lease or dispatch authority transferred. No change to runtime grants or thresholds.",
+    "investigation": {
+      "prediction": "If a lifetime delta or a send history explains an admission after restart, the stopped reader should recover one cooldown reason for two distinct committed IDs.",
+      "observed": "The pre-change two-camera regression recovered zero cooldown decisions. Both candidates survived. A restart with revoked rules now recovers one queued and one held observation without new queue work.",
+      "limits": "A missing record may indicate the commit-to-append gap, no rules, a scan, or an old reader generation. A queued decision proves neither an attempt nor receipt. The producer and cold reader share Rust code. The separate Python checks compare expected distributions, existing bytes, response scope and restored roots.",
+      "stop_rule": "Refuse contradictory replay, corrupt custody or a mismatched site. Do not infer historical policy, severity or delivery and never replay an effect from review state."
+    },
+    "implemented": [
+      "Retain the standing evaluation, original manifest and queue depth on the exact pinned outbox observation. Bind ordered rule commitments and immutable revision identity. Retain legacy reads and refuse conflicting live retries.",
+      "Keep an unobserved decision unknown through startup scans and revision changes. Expose latest review counts with unavailable custody distinct from zero. Keep the live v1 page wire layout intact.",
+      "Inspect a stopped site with fss-daemon notification-outbox --root \"$ROOT\" --site-id \"$SITE\" --json. Consult entries[].standing_admission and first_standing_admission when present. Reconcile effects separately.",
+      "Keep the previous reader off newly written tag 2 journals. It refuses them with ERR-OP-RECONCILIATION-REQUIRED-001. Preserve all journal objects and pins during upgrades."
+    ],
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-admission-2026-12-17-proof/",
+      "sums_sha256": "26b78f7f6c3d3c9b7f824156779185dc6f56681a9fff0fab6018c9d87b282e8b",
+      "scope": "Ignored local diagnostic files. See REPLAY.txt for commands. The adjacent .patch uses the exact pre-edit workspace files and excludes shared tracker edits.",
+      "rust": "Local pinned rustc and cached dependencies passed 521 daemon library, 33 binary, 9 supervisor and 5 loopback adapter tests. The same 142 targeted library tests passed locally and under remote locked offline Cargo. See native7.log. The targeted run overlaps the full library.",
+      "remote_matrix": "The wider run exposed a Unix socket path overflow in an observer test. After the fixture change all four targets passed under remote locked offline Cargo. All 568 test names matched local passes. See native9.log and local-observer-all.log.",
+      "related_fix": {
+        "issue": "fss-rw08k",
+        "scope": "Test-only short private root for the RC-14 startup case with a live socket assertion. All observer fixtures now refuse to adopt an existing directory. Production IPC and authority unchanged.",
+        "evidence": "native8-superseded.log and longroot.log reproduce SUN_LEN. longroot-fixed.log shows the same long temporary root passing. exclusive.log shows rejection of an existing directory, preserved contents and cleanup of a fresh root."
+      },
+      "cold": "through.log covers empty, legacy, cooldown, rate, mixed and saturated roots with wrong-site refusal, byte stability, explicit uncertainty and revoked restart. Eight incidents filled 256 slots. The ninth retained 32 queue_full dispositions. compat.log shows legacy field equality and four rejected mutations followed by exact restoration.",
+      "faults": "The sticky storage fault initially failed after reopen both locally and remotely. The corrected fixture requires repeated refusal, exact pinned-prefix recovery, unknown history on a pre-append cut and unchanged history after lost append acknowledgement.",
+      "cost": "One existing append with 42 additional bytes plus 36 per evaluated rule, bounded at 1194 extra bytes. Sampled object sizes were 455, 533 and 1649 bytes for zero, one and 32 rules. A cold read of the nine-incident fixture used 17564 KiB peak RSS, 0.05 s and 53687 JSON bytes in cost.jsonl. Single-host diagnostics only."
+    },
+    "qualification": {
+      "status": "reference_implementation_unqualified",
+      "qualified_claims": 0,
+      "reason": "Both policy and Rust lanes stopped before Rust testing on four existing digest mismatches and five unlisted scripts. Manifest diagnostics match intake. The seal was environment-only. Tests are independent diagnostics."
+    },
+    "remaining_in_order": [
+      "RC-83 needs evidence-backed critical classification or an explicit time-bounded review obligation with expiry, escalation and reconciliation. Unknown severity cannot authorize escalation.",
+      "Address single-sensor preflight and missing intermediate observations without re-evaluating old events under current policy. Validate the original incident and authority again before any send.",
+      "Coordinate with the active RC-72 and RC-73 owner on restricted orientation, follow, resume, backup and fenced restore. Current live pages expose no new per-rule detail.",
+      "RC-T76 must independently count sealed receiver attempts across commit, snapshot, admission, enqueue, provider acceptance and lost acknowledgement cuts, including an independently classified critical incident. Then repeat restricted successor disclosure and RC-T48.",
+      "Recheck the shared changes and manifest ownership before integration. Rerun scripts/qualify.sh from the clean, controlled sibling closure. Revisit previous RC-79, RC-84 and RC-85 continuations separately."
+    ],
+    "invalidators": [
+      "Changed source or dependency digests invalidate the corresponding test evidence.",
+      "A new site, event revision, policy, journal head or grant requires a fresh review. Historical admission conveys no current permission."
+    ]
+  },
+  "live_standing_review": {
+    "as_of": "2026-12-17T22:10:13-05:00",
+    "mission": "RC-83 under section 18.3, GOAL-006/008/014/022. Inspect a retained alert hold without interrupting the recorder after a missed stream or restart.",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "basis": {
+      "prior_handoff_sha256": "5986068be78ab5373d7713bf91a23fe20ea93336ef5a99b03292021bc1921e5d",
+      "sources_sha256": "3aafec053e63e34abe321d27a674276f1bd2e771f63acdfc02f94dd0b37081a5",
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "checkout": "Shared main, twelve behind origin/main. Unrelated staged changes preserved. The scoped patch is relative to the intake files, including prior uncommitted work."
+    },
+    "authority": "Explicit live status inspection under CAP-OBSERVE-STATUS-001. No new grants, device access, provider attempts, credentials, policy changes or escalations. No pending runtime effects or transferable lease.",
+    "change": "Use fss-daemon notification-outbox --live --admissions --root \"$ROOT\" --json. Request tag 13 and response tag 16 are additive. One immutable selection binds counts to each latest candidate and revision. Earlier v1 pages and stopped inspection stay available. There is no fallback or automatic dispatch.",
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-live-review-2026-12-17/",
+      "sums_sha256": "14d2a2d3f9a15958c35e25e37cd700f080bd306d234e49018045b9ce4c359341",
+      "tests": "584 local passes across daemon library (523), CLI (34), supervisor integration (9), IPC library (9) and wire (9). See REPLAY.txt for limitations and commands.",
+      "before": "The previous CLI accepted the normal live query after restart and refused the new option. Later remote builds stopped before launch at disk reservations. Final results use local pinned rustc with cached dependencies.",
+      "after": "Six synthetic sites, 17 incidents, 12 stale pins refused, zero newly queued on revoke and restart. A positional comparison initially mismatched the same set in different orders. Comparing head, candidate and event references linked all counts to cold per-rule outcomes. Previous and current readers returned byte-identical v1 pages. The older daemon rejected v2 and continued serving v1.",
+      "cost": "At most 32 rules per entry. At most 256 entries, 23300 wire bytes of overhead per full page, no extra journal append. The nine-event full-queue sample grew from 11628 to 12598 JSON bytes and took 29.06 ms for the cold CLI process. No SLO claim."
+    },
+    "invalidators": [
+      "Changing head or cursor requires a fresh first page. A missing evaluation remains unknown. A held or queued admission proves no severity or delivery.",
+      "An older peer may return ERR-IPC-WIRE-CORRUPT-001 for the extension. Check the peer before inferring journal damage. Changes to source, registry, policy, grants or deployment require a new check."
+    ],
+    "next": [
+      "Keep explicit severity, expiry and reconciliation open on RC-83. Do not promote historical counts to delivery, critical classification or send authority.",
+      "Preserve the previous single-sensor, intermediate coverage, restricted agent and backup tasks. Coordinate with RC-72 and RC-73. RC-T76 still requires sealed receiver cuts and a separately classified critical incident."
+    ],
+    "qualification": "No release qualification. The direct Rust lane passed its policy, schema, SLO and architecture checks, then stopped at four earlier mismatches and five unlisted scripts. No clean source binding."
+  },
+  "retained_revision_review": {
+    "as_of": "2026-12-17T22:33:03-05:00",
+    "mission": "RC-83 under plan section 18.3, GOAL-006/008/014/022. Recover the explanation for a hold between the first and latest observations. This advances the intermediate history item under live_standing_review.",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "basis": {
+      "prior_handoff_sha256": "7229239251629a16b3f6f7a666b626680b08e92546b3aafba3845f80a9313fd0",
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "sources_sha256": "220b1cd8a07d3b47a2ff308a341fc503babcf6eb004c0f80f9961b6772006593",
+      "patch": "The adjacent .patch combines live and stopped history changes against the shared snapshot before live review, including the earlier durable reader as a prerequisite."
+    },
+    "authority": "Explicit stopped, exclusive, existing site custody. No new credential, device, provider, data retention, policy, escalation or delivery authority. No unresolved runtime effects from these diagnostics.",
+    "decision": "Use fss-daemon notification-outbox --root \"$ROOT\" --site-id \"$SITE\" --history-event-id \"$EVENT_ID\" --max-entries 16 --json. Follow next_cursor with --after-record and both head fields. Unknown events, missing revisions, admission gaps, terminal observations, stale pages and failed custody have distinct representations.",
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-history-2026-12-17/",
+      "sums_sha256": "8eec7e7687e55bb4f6c50753534cf00027c366543a996f6c66b7cf117bfce410",
+      "before": "The existing summary omitted a middle digest and the CLI rejected the option. The same pinned journal format now exposes that withdrawal and its preceding gap.",
+      "diagnostics": "524 daemon library, 35 binary and 10 real supervisor/CLI tests passed with pinned nightly rustc and cached dependencies. The unchanged IPC code has 18 earlier passes. The fresh remote attempt stopped on three worker disk reservations before launch, exit 120.",
+      "independent_layout": "An independent encoder using the same core primitives, journal and pin retainer exercised ordinary, empty, malformed and 257-observation histories. The old and new default summaries matched byte for byte on valid sites. An invalid final payload refused page one. The restarted live matrix also matched 17 incidents over six sites and refused all 12 stale pins.",
+      "bounds": "Each page replays up to 16,384 records with no second decode. At most 256 rows of 32 decisions are collected. No new hot index. First-page samples below are diagnostic, and include CLI startup. The malformed case was refused.",
+      "samples": [
+        {
+          "case": "empty",
+          "rows": 0,
+          "first_page_bytes": 520,
+          "pages": 1,
+          "peak_kib": 14388,
+          "seconds": 0.03
+        },
+        {
+          "case": "normal",
+          "rows": 7,
+          "first_page_bytes": 2302,
+          "pages": 4,
+          "peak_kib": 16452,
+          "seconds": 0.02
+        },
+        {
+          "case": "max",
+          "rows": 257,
+          "first_page_bytes": 1376548,
+          "pages": 2,
+          "peak_kib": 16528,
+          "seconds": 0.15
+        }
+      ]
+    },
+    "invalidators": [
+      "A head change or a cursor outside this incident requires a new first page. A custody or decoding failure refuses the entire response. Preserve pins and reconcile before retrying.",
+      "A revision gap counts absent numbers in this review journal. Missing decisions remain unknown and are never recomputed. This view cannot prove current eligibility, severity or delivery."
+    ],
+    "open_work": [
+      "Define supported severity and explicit expiry and reconciliation without inferring authority. Protect single-sensor decisions and pre-append gaps without treating one camera as corroboration.",
+      "Coordinate restricted follow and fenced restore with RC-72/73. RC-T76 remains independent for an evidenced critical second incident, sealed receiver attempts, cuts at each publication boundary and lost provider acknowledgements.",
+      "Repeat qualification on a clean controlled build with exact sibling closure. RC-79, RC-84 and RC-85 retain their own unresolved items."
+    ],
+    "qualification": "Unqualified. The Rust lane passed policy, schema, SLO and architecture checks. It stopped at the five shared mismatches and five unlisted scripts already recorded in the post-live audit. No clean tree binding or operating system network seal."
+  },
+  "fresh_eyes_review": {
+    "as_of": "2026-12-17T23:01:16-05:00",
+    "mission": "Review the RC-83 original admission, live counts and stopped history paths twice under plan section 18.3. Preserve the authority boundary, the existing byte layouts and valid historical decisions.",
+    "prior_handoff_sha256": "727de0b5b2cf3e7d75588a78cda3b5ba1526b5a7c52ad46e3181488b480b130b",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "findings": [
+      "The previous reader accepted six separately encoded contradictions. Rule flags, predicate order, shared evidence failure, blocked event states, pending slot consumption and the shared unresolved limit now constrain replay. Preserve a refused journal and its pins for reconciliation.",
+      "Checked IPC encoding now rejects process-local laboratory digests before the marker can disappear. Readers and writers bound retained counts by both commit and revision ranges and validate the event against its counts.",
+      "Superseded publications skip the evaluator before it can count missing proof as a rule suppression. A current publication still has to pass the evidence checks.",
+      "The CLI can address IDs such as --live and -h with explicit equals syntax. The supervisor test now creates a private directory exclusively and never pre-clears a path."
+    ],
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-review-2026-12-17/",
+      "proof_sha256": "a7b700b228dee07b1e30f8ddfbe041ffc6cb0f1e8c34fd5d404dc14b20b97782",
+      "patch": "qualification-artifacts/rc83-review-2026-12-17.patch",
+      "inputs": "before.sha256 records the shared review input files. sources.sha256 covers the 11 revised sources, tests and operator notes. The patch additionally includes this handoff and the corresponding manifest rows.",
+      "checks": "The previous IPC library failed six expanded wire tests. Local pinned nightly diagnostics with cached dependencies passed 526 daemon library, 36 binary, 10 supervisor, 12 wire and 9 IPC library tests. Remote locked offline Cargo independently passed the same 572 daemon tests.",
+      "comparisons": "All 2,048 pairs of dispositions across eight states matched the shared-predicate model. Both stopped queries refused all six contradictory pinned journals with no candidate disclosure. The option-shaped event returned two rows. Custody bytes were unchanged.",
+      "compatibility": "Unchanged summaries on 0, 7 and 257 observations, refusal on a malformed suffix, and both client generations tested with both daemon generations. Live and stopped decisions matched on 17 incidents across six synthetic sites. Twelve stale cursors refused, zero requeues."
+    },
+    "budget": "At most 32 rule rows per decision, 16 count slots and 256 rows per page. No additional journal writes or external I/O. At 257 observations the first 256-row response was 1,376,548 bytes in the synthetic diagnostic.",
+    "authority": "Synthetic local and build-worker diagnostics only. No deployment change, provider contact, credential, retention change, delivery authority or outstanding runtime effect.",
+    "qualification": "Unqualified. The Rust lane stopped at six unrelated shared manifest mismatches and five unlisted scripts. The standalone audit repeated those findings. Source binding and OS network sealing remain unavailable.",
+    "continuation": "Keep RC-83 in progress. Carry forward the retained_revision_review open work on severity, expiry, reconciliation, single-sensor decisions and the pre-append gap. RC-T76 still needs independent cuts and provider evidence. Re-run qualification on a clean bound source and exact sibling closure. Shared index edits and divergent work are outside this review."
+  },
+  "site_history": {
+    "as_of": "2026-12-17T23:19:06-05:00",
+    "mission": "RC-83, plan section 18.3. Allow a stopped-site operator to discover a distinct incident and inspect intermediate holds without needing its event identifier first.",
+    "prior_handoff_sha256": "a15dc4633fd3cf8e32e61f7761c91a5acd0cebc0ea074e04fe82ddeba543dd46",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "finding": "The one-row summary omitted four of five incidents. Even the full summary omitted a mixed enqueue and cooldown between the first and last revisions of the door incident. The per-event query found record 4 only with the ID.",
+    "implementation": "fss-daemon notification-outbox --history all or --history gaps-and-holds. Both require the stopped site root and site ID. The latter omits only gap-free review-eligible observations with all rules queued. The original reader and journal formats remain available. An empty page proves no outcome.",
+    "authority": "Explicit existing exclusive custody and aggregate admission counts. No additional live capability, collection, policy, retention or dispatch authority. No outstanding test effects.",
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-site-history-2026-12-17/",
+      "proof_sha256": "a8fd3340ed569365e2e4827fa38b5e1c19ac644b76893259db0dd20dd770508d",
+      "patch": "qualification-artifacts/rc83-site-history-2026-12-17.patch",
+      "source": "The 11 review inputs and outputs are bound by before.sha256 and sources.sha256. The patch includes these changes, this handoff extension and their manifest rows.",
+      "diagnostics": "The same 573 tests passed locally on the pinned nightly with cached dependencies and on remote locked offline Cargo. The two selections agreed with the independent fixture schedule. Nine observations joined to five incident histories under one pin. Fifty-two pages across twelve sizes matched.",
+      "faults": "Both modes refused a malformed suffix, six contradictory journals and ambiguous CLI options. Wrong or changed pins and a filtered-out record refused. No custody bytes changed. Both IPC generations and earlier summary and single-incident reads were rechecked.",
+      "sample": "257 incidents with 32 holds each. Two focused pages. The first page was 197865 bytes and reached 17532 KiB process RSS on this host. This crosses the page limit only."
+    },
+    "budget": "One full journal replay per page. At most 16383 observation records, 4096 incident keys, 32 rules per record and 256 returned rows. No additional persistent index.",
+    "qualification": "Unqualified. QL-RUST-001 stopped at the same six unrelated digest mismatches and five unlisted scripts. No clean source binding or OS network seal.",
+    "continuation": "Use the next matching record and same mode with both head fields. Restart on stale pins. Preserve failed custody for reconciliation. Use the event ID and same head for detailed investigation. Keep RC-83 in progress for severity, expiry, reconciliation, single-sensor decisions and pre-append gaps. RC-T76 needs independent cut and provider evidence. No field or release claim."
+  },
+  "missed_eligibility_recovery": {
+    "as_of": "2026-12-18T00:50:45-05:00",
+    "mission": "RC-83, plan section 18.3. Keep an incident visible when canonical eligibility ends before its first review observation.",
+    "prior_handoff_sha256": "a81bae7b7c60ba64c2913c0dff59833ac98acca11526c526dfd0c2019c706eee",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "authority": "Synthetic source and stopped-site custody, plus two local IPC clients. No new grants, standing evaluation, dispatch, credentials, severity policy, or external routing. All probes terminated.",
+    "finding": "The old daemon skipped a previously unseen, rejected head although the verified lineage included an eligible commit. A separate publisher on real storage reproduced zero retained incidents. The repaired daemon on the same site retained one, with zero pending reviews. Both endpoints match the original event digests, sequences, history and authority roots.",
+    "implementation": "Select the earliest corroborated PrepareAlert predecessor in the existing complete admission walk only if an outbox is present, the incident is missing and the current head is ineligible. Persist that predecessor and current head as an inseparable review pair. Retain unknown admission and explicit revision gaps. No reconstruction of unseen decisions or backfill of previously observed or still eligible incidents.",
+    "budget": "One head per recovery step. Existing 256-revision, 64 MiB lineage and 256 MiB publication proof limits. At most one selected prior receipt. Reserve two records of at most 2048 bytes each before writing, within existing candidate and journal limits. No additional canonical scan. Costs in live.log and site.log are single samples.",
+    "compatibility": "The scoped tag 3 prefix binds two tag 1 observations and requires an exact tag 1 successor. Only an opening daemon owner may finish a valid, fully pinned final prefix. Stopped readers refuse incomplete pairs. Quarantine invalid or ambiguous custody. Upgrade readers first. An older stopped reader cannot open a journal containing tag 3. Existing tags, stable IDs, cursors and IPC schemas retain their encodings.",
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-missed-2026-12-18/",
+      "proof_sha256": "71c586c46319608e780fc3bf1aecf62bd4b339d2e4485cb84907fa89f0d6f358",
+      "patch": "qualification-artifacts/rc83-missed-2026-12-18.patch",
+      "source": "before.sha256 and sources.sha256 bind the 12 implementation, test and guide files. The patch additionally contains this handoff extension and the scoped manifest rows.",
+      "diagnostics": "531 library, 37 CLI and 10 supervisor tests passed via Cargo and via local cached dependencies. Exact test names agree with all 573 prior tests plus five new cases. Independent synthetic publisher, same-site cold restart, both live schemas with old and current clients, 71 stopped reads across eight variants, and earlier site and event history probes all passed.",
+      "negative_evidence": "Older stopped reader rejected the pair. Interrupted pair and conflicting suffix never disclosed a current candidate. Restart and all inspections preserved completed custody. Missing middle evaluation, severity and delivery remain unknown."
+    },
+    "qualification": "Unqualified. QL-RUST-001 stopped on an unrelated semantic plane registry digest mismatch and five unlisted paths. Shared checkout lacks a clean source binding. No deployment, independent provider or release claim.",
+    "continuation": "For a missing incident, finish a clean sweep and inspect gaps-and-holds with the exact current head. Preserve ambiguous custody for reconciliation. Prioritize separately authorized evidence of critical severity, bounded escalation with expiry and reconciliation, pre-append evaluation loss and restricted access including backup. Keep RC-83 in progress and RC-T76 independent. Recheck source hashes, authority and clean qualification before relying on results."
+  },
+  "publication_retry_and_revision_gaps": {
+    "as_of": "2026-12-18T01:17:01-05:00",
+    "mission": "RC-83, plan section 18.3. Prevent a historical retry from reviving a withdrawn alert and expose missing review observations on retained incidents.",
+    "prior_handoff_sha256": "43f3bfe8a08ad7ac24c8113c18f25c54060f8d3db90e3caff624eb176c77d44b",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "authority": "No new recipient, rule, classification, delivery, or redaction authority. Synthetic deployments, local IPC and loopback fixtures only. Test processes terminated.",
+    "finding": "Before the change, publishing revision 1 again after a committed rejection returned the original receipt and the callback made it an active review before the sweep. The previous text summaries also concealed the missing observation count and lacked the root on a one-page result.",
+    "implementation": "The exact publication result remains authoritative. The projection under the publication gate vetoes a superseded retry. Missing, cancelled and conflicting checks record a refusal. No replacement observation is synthesized. The regular one-head sweep restores verified history, preserving a fresh announcement in the same epoch and leaving unknown decisions unknown.",
+    "budget": "One indexed event lookup on retry, no additional canonical history traversal. Count incidents with a revision gap during the existing pass over at most 4096 entries. Text counts use the same first/latest revision and unique observation count already present in validated pages.",
+    "compatibility": "Daemon tick telemetry and NotificationOutboxStatus gain incidents_with_revision_gaps, including terminal and withheld incidents, null under unavailable custody. Rust struct literals need the new field. Both CLI text summaries show the journal root and the observed and missing counts. No change to journal encoding, IPC or CLI JSON schemas. No separate dashboard aggregation.",
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-retry-2026-12-18/",
+      "proof_sha256": "164953ddae992fdaae1d2825fb63fbed3c033d0de13659c29a3c7492f6eaa0a1",
+      "patch": "qualification-artifacts/rc83-retry-2026-12-18.patch",
+      "source": "before.sha256 and sources.sha256 bind the 13 implementation, guide and test inputs and outputs. The patch also contains this handoff addition and corresponding manifest rows.",
+      "diagnostics": "RCH Cargo passed 535 daemon library, 37 binary, 10 supervisor and 5 adapter matrix tests. All previous 578 daemon tests remain. The local cached build passed the supervisor suite. Seven CLI cases matched pinned history totals or the expected refusal. Both live schemas and stopped inspection agreed across versions. Stale pins and incomplete recovery pairs refused.",
+      "negative_evidence": "A revision gap can precede eligibility and cannot prove a lost alert. Zero gaps do not establish complete discovery, an admission result, provider acceptance, delivery or operator acknowledgement. A prior review already in custody remains historical until a newer revision is verified."
+    },
+    "qualification": "Unqualified. The Rust lane stopped at the same unrelated registry digest discrepancy and five unlisted files as the previous slice. No clean source binding, no deployment and no release conclusion.",
+    "continuation": "Finish the active sweep before concluding that a retained observation is current. Use head and head_root from the text summary for pinned stopped history, resnapshot after a stale pin and preserve invalid custody for reconciliation. Keep RC-83 open for severity evidence, bounded escalation with expiry and reconciliation, missing evaluations, single-sensor and restricted-access handling. RC-T76 remains independent. Recheck the current authority, source and qualification gates."
+  },
+  "live_admission_selection": {
+    "as_of": "2026-12-18T02:32:07-05:00",
+    "mission": "RC-83, section 18.3. Find a distinct held incident while recording continues, even after a full page of other incidents. Preserve the original admission evidence and disclose uncertainty.",
+    "prior_handoff_sha256": "a2dae3b66bcc6915c72cd63931c689e0d7dad37d434e90661bb5a692fa54ee96",
+    "tracker": {
+      "issue": "fss-rc-bridge-epic-tzu2o.146",
+      "actor": "codex-follow-rc85",
+      "status": "in_progress",
+      "independent_proof": "RC-T76 remains open"
+    },
+    "authority": "Local status-only IPC on one authenticated connection. No new capability, journal mutation, provider request, route approval, automatic retry or escalation. The probes used only isolated synthetic deployments.",
+    "finding": "The old first page held 256 queued incidents. Incident 257 had one enqueue and a rate hold. The new attention filter returned it alone with a one-row output limit against the previous v2 daemon. A replaced cooldown hold remained outside the latest selection. An unknown legacy evaluation and a missing revision remained visible.",
+    "contract": "The opt-in --live --admissions --filter attention, unknown or gaps-and-holds command emits fss.daemon_notification_admission_filter.v1. Original IPC, page shapes and custody bytes are unchanged. Each selected entry binds the latest retained observation to its historical admission at a single verified deployment and head. Complete the scan before emitting results. Preserve the weakest recovery progress and any refusal. Conflicting refusals, changed heads or nonmatching cursors require a fresh selection.",
+    "budget": {
+      "requests_per_invocation": [
+        1,
+        16
+      ],
+      "maximum_retained_incidents": 4096,
+      "maximum_output_entries": 256,
+      "observed_cli_processes": 49,
+      "peak_cli_rss_kib": 15432,
+      "peak_cli_elapsed_seconds": 0.16,
+      "scope": "Linux diagnostic process measurements include refused calls. Fixture preparation and recorder resources excluded. Full 4096 incident traversal exercised in a collector test."
+    },
+    "evidence": {
+      "local_root": "qualification-artifacts/rc83-live-filter-2026-12-18/",
+      "proof_sha256": "3a7e25ba57253a26d580fd985411bd953f925a521215bc931f0eba65438a2486",
+      "patch": "qualification-artifacts/rc83-live-filter-2026-12-18.patch",
+      "inventory_patch": "qualification-artifacts/rc83-inventory-2026-12-18.patch",
+      "inventory_patch_sha256": "8a64b60ad95dabb9a7903e00a0360c520f89111708927e36d8093633faa7ca41",
+      "source": "The inventory patch binds the reviewed registry and five previously unlisted test inputs. The behavior patch includes the outbox code, tests, help, documentation, outbox preimage, schema inventory guard, this handoff and their manifest rows. Intake digests identify the required shared source. These overlays cannot be applied to an arbitrary clean commit.",
+      "diagnostics": "All 591 daemon tests passed locally and on two Cargo builds, including a rebuild of the formatted sources. The 587 prior test names remained present. Local checks passed 12 IPC wire tests and 3 privacy tests. Five live cases measured 49 CLI invocations and all seven historical probes passed. The four shell parsers passed 28 targeted checks, distinct from the 184 top-level Python scripts scanned by the static checker. A subsequent review found a no-op command in the shared leak scanner. See the separate scanner follow-up before relying on shell scans.",
+      "registry": "The pre-admission digest inventory and its intermediate version were reconstructed. Only the outbox declaration among 1547 changed. The updated rule includes admission tag 2 and recovery pair tag 3. All 74 schema owner mappings were unchanged. The 69-test schema suite and repository manifest audit passed after repair.",
+      "qualification": {
+        "lane": "QL-RUST-001",
+        "status": "failed",
+        "source_commit": "git:unknown00000000",
+        "failed_commands": [
+          [
+            "env",
+            "PYTHONPYCACHEPREFIX=/tmp/fss-steering.iop4x7Sr/focused/after/pycache",
+            "python3",
+            "tests/test_release_artifacts.py"
+          ]
+        ],
+        "detail": "The final Rust lane attempt passed its first 43 steps, including all 473 proof-bundle tests, then stopped at release artifact packaging. Git still tracks 57 absent paths with untracked same-name candidates in fss-qual-sim. The independent workspace formatting check found 618 other files. No index or gate was altered to accept those discrepancies."
+      }
+    },
+    "invalidations": "The command cannot prove delivery, severity, absence, or that a replaced decision was unimportant. Preserve gaps and inspect stopped-site history at an exact head for earlier revisions. A stale selection must be restarted without the event cursor and head pins. Unsupported count queries fail closed.",
+    "obligations": [
+      "Do not classify an incident as critical from an admission hold. Evidence-backed severity, protected escalation and expiry still need independent qualification.",
+      "Verify restricted handoff, revocation, interrupted delivery and reconciliation against an independent attempt and acceptance counter in RC-T76. No resend on uncertainty.",
+      "Requalify on clean, integrated main with the exact sibling closure. Shared index and incoming history were left intact. No release claim."
+    ]
+  },
+  "qualification_secret_scan": {
+    "as_of": "2026-12-18T02:49:59-05:00",
+    "prior_handoff_sha256": "718b6167d0255d991ab86bcf05f57d64d79b728b202eb0a77d45469adfdb1df3",
+    "authority": "Local qualification scripts, explicit filesystem roots and synthetic fixtures only. No policy, dependency admission, provider access or release change.",
+    "mission": "Require a real byte scan before accepting artifact checks. Bind the aggregate dependency report to the accepted ADR-0015 resolution.",
+    "tracker": {
+      "actor": "codex-follow-rc85",
+      "scanner": "fss-yviio",
+      "reconciliation": "fss-0f8di",
+      "scope": "Two defects only. The broader fss-x4a.30.88 and RC-83 requirements retain their own ownership and acceptance gates."
+    },
+    "diagnostics": [
+      "Reproduced exit 0 without output for a planted marker and missing input. Retested as exits 1 and 2 with aggregate counts only. The payload API is unchanged.",
+      "Exercised clean, incomplete, contaminated and replaced inputs, budget limits, partial reads, hidden files, links, special files and credentials across 64 KiB reads.",
+      "Verified all three synthetic controls retain their Python expressions and are detected when materialized. Ran both real manifest scan stages. Syntax checked 55 command invocations in 50 shell files.",
+      "Scanned the local RC-83 evidence, the architecture and scripts source trees and the scanner bundle. Nine scanner tests, sixteen neighboring tests and the redaction self-test passed.",
+      "Reproduced the obsolete pending-decision failure. Verified the accepted ADR and exact allowlist record. Preserved separate pending decisions and refusal of changed, contradictory or missing records.",
+      "Confirmed the missing checker used to pass. Verified refusal, report and manifest agreement, deterministic publication, offline verification and seven reconciliation tests. The registry end-to-end runner passed including six independent scenarios."
+    ],
+    "limits": {
+      "file_tree": "POSIX stable regular files with no links. Artifact mode rejects all existing bare markers and selected credential shapes. Source mode checks token and key shapes and skips nested Python caches. Pattern checks cannot prove general absence, protect future writes or authenticate a publisher.",
+      "aggregate_bytes": 536870912,
+      "entries": 32768,
+      "depth": 64,
+      "overlap_bytes": 1024,
+      "peak_probe_child_rss_kib": 27108,
+      "source_observation": {
+        "bytesScanned": 8102194,
+        "clean": true,
+        "filesScanned": 737,
+        "reason": "clean",
+        "scope": "source"
+      },
+      "rc83_observation": {
+        "bytesScanned": 335105,
+        "clean": true,
+        "filesScanned": 48,
+        "reason": "clean",
+        "scope": "artifacts"
+      }
+    },
+    "evidence": {
+      "local_root": "qualification-artifacts/secret-scan-2026-12-18/",
+      "sha256sums_digest": "0aafcabcbf8911b2bad05978f826c71ecf6a2ae2d856bb21448eb72a7e7ad836",
+      "overlay": "qualification-artifacts/secret-scan-2026-12-18.patch",
+      "replay": "Use the exact intake in before.sha256 after the RC-83 overlays. See REPLAY.txt. The shell inventory is a syntax check, not 50 qualification results.",
+      "registry_receipt": "sha256:a1b758cd245c010b504bfff7e870029a90c8bf71f51cb10b1cf806d1e3efd263"
+    },
+    "invalidations": [
+      "A missing or changed input, exceeded bound or interrupted traversal requires a complete fresh scan. A marker requires private remediation before publication.",
+      "The historical ADR and decision record are pinned in verifier v2. Reconcile any future change explicitly. Older v1 bundles retain their generation.",
+      "The shared tree changed during checks. The manifest audit observed two changed digests and five unregistered inputs in the concurrent reference scheduler and shell work. The historical RC-83 registry digest describes its captured intake only."
+    ],
+    "obligations": [
+      "Recheck the whole manifest after the concurrent FSS-216 and shell inputs are reconciled. Preserve other agents’ index and work.",
+      "Rerun integrated policy, security and Rust lanes on clean main after resolving the packaging inputs recorded in live_admission_selection. This handoff grants no release authority."
+    ]
+  },
+  "standing_dispatch_feedback": {
+    "as_of": "2026-12-18T03:58:25-05:00",
+    "prior_handoff_sha256": "5ffb05ee3d015939382c8270f6f9d18f23d0a3966a76e6ad2b0788aa3af656c7",
+    "mission": "Keep failed, refused and uncertain standing sends visible while preserving the exact evidence behind each live dashboard decision.",
+    "scope": {
+      "bead": "fss-rc-bridge-epic-tzu2o.146",
+      "state": "in_progress",
+      "actor": "codex-follow-rc85",
+      "independent_proof": "RC-T76",
+      "goals": [
+        "GOAL-006",
+        "GOAL-008",
+        "GOAL-014",
+        "GOAL-022",
+        "NS-11",
+        "NS-14"
+      ]
+    },
+    "authority": "Local synthetic sites, read-only dashboard, loopback TLS receiver and qualification only. No external sends, credential or device access, policy activation or release. No open effect or transferable lease.",
+    "anchor": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "source_list_sha256": "a0bbe03fb16fa34c552d5f1e57f4237468aa1cfd36cd3c42fa6025161ff6f7f5",
+      "intake_list_sha256": "1bebf938c622a53cfdd005ea62eba235f74566cd3e6be420a77978b8c38642bc"
+    },
+    "findings": [
+      "The old supervisor omitted two pre-send-only outcomes from a local subscription. All new outcomes use one bus position and the public digest. Only status readers see counts and setup reasons. Deferred retries keep their queue slots.",
+      "An HTTP acceptance leaves delivery unknown. A signed request received without a reply remained indeterminate after journal reopen. Replay issued zero attempts and revocation produced no further receiver contact.",
+      "The old dashboard discarded cluster evidence on an annotated decision. Its two-update process fixture split a same-commit warning group and duplicated source bytes. Replay explained the stale cursor. The repaired fixture uses distinct sources, all three warnings, both hypotheses and an explicit no-vault refusal.",
+      "Dashboard follow warnings are recent observations only. Reconnect starts a fresh observation window. An incomplete one-shot stream requires resnapshotting."
+    ],
+    "limits": {
+      "dispatches_per_tick": 4,
+      "retry_slots": 64,
+      "rules_per_annotation": 32,
+      "recent_dashboard_updates": 64,
+      "timing_limit_ms": 500,
+      "formats": "No stored or IPC envelope migration. The live summary class and text changed. See docs/DAEMON_NOTIFICATION_OUTBOX.md#live-dispatch-warnings."
+    },
+    "verification": {
+      "root": "qualification-artifacts/rc83-dispatch-2026-12-18",
+      "checksums_sha256": "b45057a6739dfd0baa7b9c9c82807d776d463cbc746f6c22c30923ebeda6564e",
+      "overlay": "qualification-artifacts/rc83-dispatch-2026-12-18.patch",
+      "daemon_tests": {
+        "library": 542,
+        "binary": 38,
+        "adapters": 5,
+        "supervisor": 10
+      },
+      "dashboard_tests": {
+        "unit": 20,
+        "process": 5
+      },
+      "wire_tests": 12,
+      "synthetic_timings_ms": {
+        "live_http_sse_push_ms": 22,
+        "live_uds_delta_wall_ms": 39
+      },
+      "other": "69 schema tests, 11 manifest tests, semantic plane checker and policy excluding manifest passed. The separate manifest audit still reported two changed digests and five unregistered sources outside this overlay."
+    },
+    "invalidators": [
+      "Reapply and retest on integrated main with the exact sibling closure. A file change or different worker inputs invalidate affected evidence. The shared intake remains ahead of the Git index in some paths and behind incoming main.",
+      "The local checks do not establish coverage of a real incident, confirmed recipient delivery, full recorder restart, backup restoration or a release qualification."
+    ],
+    "continuation": [
+      "Keep RC-83 open. Bind severity, expiry and authorized escalation to evidence before changing admission. No inferred urgency can alter dispatch policy.",
+      "Use RC-T76 to cut a complete cold recorder at every admission and acknowledgement boundary. Exercise revoked authority, restored backups and restricted successor review.",
+      "Reconcile concurrent sources and manifest ownership, then rerun complete clean qualification. Preserve current staging and incoming main."
+    ]
+  },
+  "installed_offline_reader": {
+    "as_of": "2026-12-18T05:24:54-05:00",
+    "prior_handoff_sha256": "c7c2224a88bcf43620f89c452e1464da3b847b5c8b5dadcab4e0c9a411b3eb99",
+    "mission": "Verify installed agent replies offline and restore AOP-010 cancellation for commissioned sites with exact owner approval.",
+    "scope": {
+      "reader": "fss-rc-bridge-epic-tzu2o.138",
+      "independent_proof": "fss-rc-bridge-epic-tzu2o.139",
+      "cancel": "fss-rc-bridge-epic-tzu2o.158",
+      "manifest": "fss-rc-bridge-epic-tzu2o.159"
+    },
+    "authority": "Synthetic private roots and public samples only. Only a disposable session was revoked. No real accounts, hardware, deliveries, retained field data, new capabilities or policy changes.",
+    "anchor": {
+      "head_context": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "source_binding": "Shared working tree. HEAD does not include this overlay. No release binding.",
+      "bundle_sha256": "e2c00ebba2952909a0bbb93a6bcc57dffcfca758adb3a07c9fc74bac9acff09b",
+      "sources_sha256": "fe70123fe5afce01e66c7d13831a192b6b72400e1838364d3bab975513a77ed3",
+      "scope_overlay": "qualification-artifacts/rc79-reader-2026-12-18.patch"
+    },
+    "findings": [
+      "The package gate formerly accepted duplicated, mixed or incomplete bases and extra fields. It now matches three frozen fixtures exactly and verifies export determinism.",
+      "A relocated reader checks the trusted export, validates every edge without fallback and separates full replies, absent payloads and diagnostics. Final newline and fractional counter controls catch Python-specific false passes.",
+      "The original v2 preview requested the v1 publisher lock. The verified v2 path holds existing root, epoch and effect writer files and refuses contested or linked owners. A supplied approval remains separately checked.",
+      "A feedback request missing evidence was refused. A second request linked to a visible synthetic case and its reply digest succeeded.",
+      "Two outdated and five absent snapshot rows blocked the first policy run. Only the named hashes were reconciled. The seven original inputs are unchanged."
+    ],
+    "verification": {
+      "proof": "qualification-artifacts/rc79-reader-2026-12-18",
+      "proof_checksums_sha256": "ef9f45a9ed08d03a19dbb52b67f819eb5b6a1ccc826b362d4e10bac723a36016",
+      "snapshot_proof": "qualification-artifacts/rc79-snapshot-2026-12-18",
+      "snapshot_checksums_sha256": "1f31c3d69c13cb2108eb05027787ecd64d17fc7b06f01d3b9906a6cd254ec070",
+      "policy_receipt": "qualification-artifacts/rc79-policy-2026-12-18-recheck/qualification-receipt.json",
+      "policy_receipt_sha256": "c3d883586542f1c0b3c0114c171062ddc1e2771dddb6e550849c2b1ecb39fcf4",
+      "complete_policy": "failed at release-artifact-tests after 44 completed steps",
+      "resources": 213,
+      "references": 3597,
+      "uri_bindings": 262,
+      "packaging_tests": 15,
+      "reader_controls": 43,
+      "rust_cancellation_integration": 8,
+      "historical_examples": 135,
+      "fresh_examples": 25,
+      "present_payloads": 140,
+      "payload_operation_ids": [
+        "AOP-001",
+        "AOP-002",
+        "AOP-003",
+        "AOP-004",
+        "AOP-005",
+        "AOP-006",
+        "AOP-007",
+        "AOP-008",
+        "AOP-009",
+        "AOP-010",
+        "AOP-011",
+        "AOP-012",
+        "AOP-013",
+        "AOP-014"
+      ],
+      "outcomes": {
+        "refused": 20,
+        "ok": 130,
+        "partial": 8,
+        "indeterminate": 2
+      },
+      "transport": "CLI preview, stale approval refusal, exact MCP commit and cold CLI replay. Non-agent bytes unchanged."
+    },
+    "limits": [
+      "Pinned Linux debug builds and isolated replay only. The policy lane used an environment-only network seal. The reader exercised a separate private Linux namespace. The earlier local duplicate was stopped during dependency compilation after the remote test pass.",
+      "Schema conformance cannot authenticate a sender, prove evidence digests or authorize an effect. New v2 writer identity checks require Unix. No new release, field, throughput, storage pressure or arbitrary adversarial filesystem claim.",
+      "The policy lane reached its release checks with 57 absent indexed paths. Each has a different same-named source under fss-qual-sim. No substitutions, staging or remote updates were made."
+    ],
+    "invalidators": [
+      "Changing the producer, registry, any contract generation, authority, layout or writer file identity requires new verification. Refresh stale approvals through a new preview. Never auto-approve."
+    ],
+    "continuation": [
+      "Keep RC-79 and RC-T72 separate until a clean archived source and exact sibling closure can repeat independent qualification. Reconcile the shared source migration with incoming main before release packaging and rerun full qualification. Preserve the existing index.",
+      "Recheck pressure, field and cross-platform limits separately. No pending external delivery or active real session was created by this work."
+    ]
+  },
+  "paid_recording_metadata": {
+    "as_of": "2026-12-18T10:54:45+00:00",
+    "mission": "AOP-005 exact event metadata under a paid session. Resolve one concrete RC-84 limit and distinguish lost accounting history from a rejected grant.",
+    "work": {
+      "RC-84": {
+        "issue": "fss-rc-bridge-epic-tzu2o.148",
+        "status": "in_progress"
+      },
+      "store_diagnostic": {
+        "issue": "fss-rc-bridge-epic-tzu2o.160",
+        "evidence": "contracts-final.log and sealed.jsonl"
+      }
+    },
+    "anchor": {
+      "local_head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "shared_checkout": true,
+      "source_manifest_before": "70562d60eb493d60e560023ea81a79c8645bf6f703d592cb27096ca9c60f1d09",
+      "recorded_revision": "sha256:992df7ff1d5efad00c77bc993c1bfe3aef5211bbedcc3abe1f3476b2061dcdf9",
+      "schema_bundle_sha256": "e2c00ebba2952909a0bbb93a6bcc57dffcfca758adb3a07c9fc74bac9acff09b"
+    },
+    "authority": "Private copies of the published after-hours recording and synthetic local sessions only. No device contact, policy changes, new grants or release authority.",
+    "case": {
+      "hypotheses": [
+        "Insufficient session credit",
+        "Missing or stale recording",
+        "Repeated edge metadata prevents a complete H1 catalog"
+      ],
+      "evidence": [
+        "The funded H0 failed without debit on both transports. Forensic review reached the exact revision.",
+        "The same grant and retained event delivered both levels after sharing only identical edge context. The independent reader recovered each of the 63 original ordered digest and capsule pairs.",
+        "The 240-frame synthetic case refused before charging and neither transport repaired the three invalid histories. An earlier pin in the verified chain retained debit and cursor consumption."
+      ]
+    },
+    "budget": {
+      "unit": "fixed descriptor tokens",
+      "H0": 5000,
+      "H1": 16000,
+      "observed_H0_bytes": 944,
+      "observed_H1_bytes": 39865,
+      "H1_ceiling_bytes": 65536,
+      "wire_ceiling_bytes": 262144,
+      "additional_storage_reads_for_grouping": 0,
+      "max_H1_encoding_passes": 2,
+      "short_grant": 20999,
+      "short_grant_debit": 5000,
+      "spent_after_two_handoffs": 21000
+    },
+    "obligations": {
+      "external_effects": [],
+      "active_test_sessions": [],
+      "invalid_history": "Preserve the journal and pin. Reconcile before retrying any uncertain disclosure."
+    },
+    "evidence": {
+      "local": "qualification-artifacts/rc84-metadata-2026-12-18",
+      "recording_trials_sha256": "9a8a80ed8e996e67ec7ae4a15c278dc8c6865b349b04c993dc8fdf478ac1a3c5",
+      "native_contracts_sha256": "e851483a8488b520e58b25e273b43f85160c1b7d168686a4af1fe9893e579056",
+      "overlay": "qualification-artifacts/rc84-metadata-2026-12-18.patch",
+      "qualification": "Local debug and direct diagnostic evidence only. See TODO.md in the evidence directory and the sibling docs lane receipt for verification status."
+    },
+    "limits": [
+      "No independent RC-T77 certification, new reservation protocol, production sensor or measured SLO claim. Existing grants and storage formats are unchanged.",
+      "The shared index has 57 absent paths during a source migration. Release packaging refuses the first absent path. Local main and master trail the remote tracking refs by 12 commits."
+    ],
+    "invalidators": [
+      "Rebuild after a change to any compiler input, registry, toolchain, event revision, session authority, cursor or retention policy. Never replay a consumed continuation."
+    ],
+    "continuation": [
+      "Keep RC-84 open. Independently check the remaining reservation and retry schedules including cancellation, expiry and a narrowed successor under RC-T77, then RC-T61.",
+      "Reconcile the shared migration and run full qualification on one clean snapshot with pinned sibling closure before release."
+    ]
+  },
+  "session_resource_balance": {
+    "as_of": "2026-12-18",
+    "mission": "Let a successor distinguish affordable evidence work from the cost of building a view.",
+    "scope": ["GOAL-011", "GOAL-020", "GOAL-022", "GOAL-023", "AOP-001", "AOP-002", "AOP-003"],
+    "work": {
+      "fss-rc-bridge-epic-tzu2o.163": "Local reference replay for verified full session views",
+      "fss-rc-bridge-epic-tzu2o.148": "In progress. A snapshot grants no credit and reserves no work."
+    },
+    "authority": "Isolated commissioning sites and copies of the public after-hours recording. No live device, transfer of rights, new charging policy or release approval.",
+    "case": {
+      "observation": "The old reader returned 1600 available on a 37000 grant. The journal reported no spend.",
+      "alternatives": ["An unobserved debit reduced the grant", "The view target populated both fields"],
+      "test": "Compare the independent journal reader, regeneration of the same handoff and both installed transports before and after paid reads.",
+      "finding": "The target populated both fields. The new publication binds the checked balance before hashing. Work and the original handoff grant retain their separate meanings."
+    },
+    "evidence": {
+      "root": "qualification-artifacts/rc84-session-2026-12-18",
+      "overlay": "qualification-artifacts/rc84-session-2026-12-18.patch",
+      "observations_per_reader": 38,
+      "unspent_grants": [800, 1600, 10000],
+      "paid_grant": 37000,
+      "debits": [5000, 16000],
+      "balances": [37000, 32000, 16000],
+      "resume_requested": 3200,
+      "resume_consumed": 3144,
+      "negative": "A foreign principal received the same absence error without a payload or journal change. Seven incorrect replay histories failed reconciliation."
+    },
+    "compatibility": "No schema or journal migration. Older producers used the view limit. Use a verified current reader. An unavailable view leaves the live balance unknown.",
+    "invalidators": ["Changed reader or schema basis", "Later debit or lost history", "Changed principal, epoch, generation, workspace or evidence anchor"],
+    "continuation": [
+      "Keep RC-84 open for reservation, settlement, expiry, revocation and retry. Check concurrent access and ambiguous delivery independently in RC-T77 before RC-T61.",
+      "No live obligation or lease transfers. Reconcile the shared migration before clean qualification with pinned siblings."
+    ]
+  },
+  "session_exhaustion": {
+    "as_of": "2026-12-18",
+    "work": "fss-rc-bridge-epic-tzu2o.164",
+    "scope": ["AOP-001", "AOP-003", "RC-84"],
+    "authority": "Same isolated recording and principal as the balance replay. No new rights or policy.",
+    "case": "A refreshable stale response after the last H0 could mean the workspace moved or the session error lost its cause. Both installed transports reproduced it at zero while the same session and workspace survived. The native conversion grouped every budget error with stale state.",
+    "decision": "Keep exact verified exhaustion separate on orientation and open retry. Use ERR-BUDGET-EXHAUSTED-001 with no payload or automatic retry. Do not infer an empty grant from an unknown session, a positive over-request or a corrupt ledger.",
+    "budget": {"h0_tokens": 5000, "grants": [5000, 4999], "ordered_schedules_per_grant": 6},
+    "evidence": {
+      "root": "qualification-artifacts/rc84-exhausted-2026-12-18",
+      "base_patch": "qualification-artifacts/rc84-session-2026-12-18.patch",
+      "overlay": "qualification-artifacts/rc84-exhausted-2026-12-18.patch"
+    },
+    "limits": "Sequential orderings of cold process calls only. No overlapping write proof, interruption during fsync, new resume or handoff contract, or release qualification.",
+    "continuation": "Compare authority loss and unacknowledged delivery with an urgent obligation before considering RC-T77. Any producer or grant change requires a fresh admission."
+  },
+  "session_checkpoint_continuity": {
+    "as_of": "2026-12-18",
+    "work": "fss-rc-bridge-epic-tzu2o.165",
+    "mission": "Protect session spend, closed identities and narrowed authority across a cold restart under RC-84.",
+    "basis": ["GOAL-011", "GOAL-020", "GOAL-022", "GOAL-023", "fss.reference_session_checkpoint.v1"],
+    "authority": "Only local synthetic journals and isolated copies of the public recording. No policy, operator grant, production root, repair or migration authority.",
+    "case": {
+      "observation": "The previous reader accepted an older complete checkpoint after payment. A second H0 invocation succeeded.",
+      "alternatives": ["A torn write or mismatched root", "Individually valid snapshots that contradict committed history"],
+      "discriminator": "Recover the complete frame chain and compare adjacent session states. Check both the old and current pin, and require byte preservation on refusal.",
+      "decision": "Enforce continuity for plain checkpoints on append and replay. Keep the exact disclosure, source registration and command verifiers."
+    },
+    "cost": "One bounded map lookup per previous session plus comparisons of retained grants and bindings. No additional I/O or durable fields.",
+    "evidence": {
+      "root": "qualification-artifacts/rc84-continuity-2026-12-18",
+      "overlay": "qualification-artifacts/rc84-continuity-2026-12-18.patch",
+      "predecessor": "qualification-artifacts/rc84-exhausted-2026-12-18.patch"
+    },
+    "invalidators": ["Untrusted original pin", "Changed journal format or session mutation rules", "Changed reader inputs or sibling closure"],
+    "obligations": "Preserve an inconsistent journal and its pin for explicit reconciliation. No live session, lease or effect transferred.",
+    "continuation": "RC-84 still needs a way for the authorized recipient to distinguish a committed read from transport acknowledgment loss. RC-T77 owns the independent urgency and authority-loss schedules. No release qualification."
+  },
+  "session_reply_delivery": {
+    "as_of": "2026-12-18",
+    "work": "fss-rc-bridge-epic-tzu2o.166",
+    "mission": "Keep a transport failure after a paid event read distinguishable from safe retry.",
+    "basis": ["RC-84", "fss.cli_diagnostic.v1", "ERR-CLI-RUNTIME-FAILURE-001"],
+    "authority": "Disposable copies of the same recording, existing grants and isolated local processes. No external effect or policy change.",
+    "case": {
+      "observation": "A closed reader produced exit 101 after an H0 debit of 5000 tokens.",
+      "alternatives": ["Aborted admission", "Committed admission with an undelivered reply"],
+      "discriminator": "Compare the retained debit and cursor with fresh CLI and MCP reads under both current and lagging pins.",
+      "decision": "Handle failed writes and flushes at the unified dispatcher. Keep a nonzero exit, report uncertainty on available stderr and never issue a second read."
+    },
+    "cost": "One checked flush after a successful write. A metered delivery failure has a fixed diagnostic under 1024 bytes and no further session I/O.",
+    "evidence": {
+      "root": "qualification-artifacts/rc84-output-2026-12-18",
+      "base_patch": "qualification-artifacts/rc84-continuity-2026-12-18.patch",
+      "overlay": "qualification-artifacts/rc84-output-2026-12-18.patch"
+    },
+    "invalidators": ["Changed session mutation rules or reader inputs", "Untrusted journal pin", "Different reply transport"],
+    "obligations": "Discard partial output and reconcile the session before further paid work. No live lease, effect or operator action transferred.",
+    "continuation": "RC-84 still needs independent proof of recipient acknowledgment. Verify the separate urgency and authority-loss cases before RC-T77. No release claim."
+  },
+  "session_credit_refusals": {
+    "as_of": "2026-12-18",
+    "work": "fss-rc-bridge-epic-tzu2o.167",
+    "mission": "Keep zero credit and an oversized view request distinct from stale authority after an H0 read.",
+    "basis": ["RC-84", "AOP-001", "AOP-002", "AOP-003", "AOP-012", "ERR-BUDGET-EXHAUSTED-001"],
+    "authority": "Private copies of the fixed public recording and synthetic sessions only. No new grant, tariff, reservation or effect.",
+    "case": {
+      "observation": "With a 5000 grant after H0, both clients advised refreshing a valid earlier handoff. With 1550 remaining, only the explicit 1600-token request claimed a stale basis.",
+      "alternatives": ["Incompatible workspace or handoff", "Session allowance below the requested limit", "Insufficient room for mandatory context"],
+      "discriminator": "Use the same retained session across independent processes. Compare explicit and implicit Brief, pre-charge handoff, current principal, foreign principal and expiry at release.",
+      "decision": "Preserve exact exhaustion on admitted lifecycle views. Give a smaller-request option only when a positive balance is established. Revalidate the journal and live session before releasing orientation budget information."
+    },
+    "budget": {"h0_tokens": 5000, "grants": [5000, 5001, 6550, 6599, 6600], "brief_ceiling": 1600},
+    "cost": "Orientation budget refusals now use the existing final journal and pin verification and runtime release clock check. No new persistent fields or paid read.",
+    "evidence": {
+      "root": "qualification-artifacts/rc84-credit-2026-12-18",
+      "base_patch": "qualification-artifacts/rc84-recovery-2026-12-18.patch",
+      "overlay": "qualification-artifacts/rc84-credit-2026-12-18.patch"
+    },
+    "invalidators": ["Changed session or recipient rights", "Expired session", "Concurrent debit", "Untrusted or changed journal and root pin"],
+    "obligations": "No live lease, handoff authority or effect transferred. A refusal does not restore credit.",
+    "continuation": "Keep RC-84 open for reservation, authorization epoch and settlement across lost acknowledgments. Independent urgency and authority-loss qualification remains with RC-T77. No release claim."
+  },
+  "session_view_bindings": {
+    "as_of": "2026-12-18",
+    "work": "fss-rc-bridge-epic-tzu2o.168",
+    "mission": "Make session view recovery actionable for selected learning and consistent with the registered CLI and MCP operations.",
+    "basis": ["RC-84", "AOP-001", "AOP-002", "AOP-003", "AOP-011", "AOP-012", "EXIT-AGENT-REFUSED-005"],
+    "authority": "Private synthetic sessions, public recording, local test relay only. No production dispatch, policy change or new read grant.",
+    "case": {
+      "observation": "A selected forensic request for 16000 tokens under a 15999 grant advised refresh in both clients. A smaller request reached the selected root immediately.",
+      "alternatives": ["Stale workspace", "Unsupported publication", "Explicit allowance exceeds a positive balance", "Exhausted session"],
+      "discriminator": "Hold session, principal and selection fixed. Compare exact and one-over allowances with a retained candidate and with an unavailable root. Reject foreign callers before any balance disclosure.",
+      "decision": "Share the allowance check after capability admission. Keep the 8000 forensic default, final journal and expiry checks and the separate internal probe refusal."
+    },
+    "cost": "One constant-time comparison after admission. Budget refusals revalidate the pinned prefix and clock before disclosure. No selection walk or debit on refusal.",
+    "compatibility": "No persisted state or wire schema migration. Exhaustive Rust matches on DeploymentSessionError need to cover SessionViewOverBudget. The frozen operation identities are unchanged.",
+    "evidence": {
+      "root": "qualification-artifacts/rc84-views-2026-12-18",
+      "after_credit": "qualification-artifacts/rc84-views-2026-12-18.patch",
+      "combined_with_credit": "qualification-artifacts/rc84-allowance-2026-12-18.patch"
+    },
+    "invalidators": ["Expiry", "Revoked capability", "Changed journal or pin", "Unverifiable or inaccessible selection", "Concurrent metered work"],
+    "obligations": "No new lease, effect or metered work. RC-84 settlement and authorization epochs remain open.",
+    "continuation": "Use the combined overlay on the recorded prior checkout or apply the two incremental overlays in order. Repeat independent qualification on a clean controlled snapshot before any release."
+  },
+  "evidence_read_recovery": {
+    "as_of": "2026-12-18",
+    "work": ["fss-rc-bridge-epic-tzu2o.169", "fss-rc-bridge-epic-tzu2o.170"],
+    "mission": "Tell the caller when a paid evidence read can proceed and when to stop.",
+    "basis": ["RC-84", "AOP-005", "architecture/agent_hydration_profile.v2.json", "ERR-BUDGET-EXHAUSTED-001"],
+    "authority": "Private copies of the retained public recording and synthetic sessions only. No new grant, debit rule or effect.",
+    "case": {
+      "observation": "Both installed clients offered H1 with zero or 15999 left and requested operator action for a 16000 H0 ceiling even when the 5000 price fit.",
+      "alternatives": ["Insufficient credit for the selected level", "An oversized explicit ceiling", "A cursor still exists but the next price no longer fits"],
+      "discriminator": "Compare the exact quote with admitted credit before the read and the successor quote with the committed balance after it. Repeat with an intervening debit from the other client.",
+      "decision": "Preserve the complete cursor. Require operator action when the next quote exceeds the post-charge balance. Recommend lowering an explicit ceiling only after authorized admission establishes that the level fits."
+    },
+    "budget": {"H0": 5000, "H1": 16000, "reservation": 0},
+    "cost": "Reuses the validated quote and existing descriptor lookup. No additional storage reads, journal records or session charges.",
+    "compatibility": "Existing hydration profile, receipt, cursor and journal formats. Exhaustive Rust matches on EvidenceHydrationError need to cover CeilingExceedsBalance.",
+    "evidence": {"root": "qualification-artifacts/rc84-next-read-2026-12-18", "overlay": "qualification-artifacts/rc84-next-read-2026-12-18.patch"},
+    "invalidators": ["Intervening debit", "Expiry", "Changed authority or custody", "Consumed cursor", "Unverified journal or pin"],
+    "obligations": "A cursor does not reserve credit or establish recipient acknowledgement. No live lease or external effect.",
+    "continuation": "RC-84 remains open for authorization epochs, distinct retry keys and settlement. RC-T77 still needs independent qualification. No release claim."
+  },
+  "refusal_review": {
+    "as_of": "2026-12-18",
+    "work": ["fss-rc-bridge-epic-tzu2o.171", "fss-rc-bridge-epic-tzu2o.172"],
+    "mission": "Report exactly which read stopped, what the caller requested and which durable actions remain possible.",
+    "basis": ["RC-84", "AOP-003", "AOP-005", "AOP-011", "ERR-BUDGET-EXHAUSTED-001"],
+    "authority": "Private fixture copies and retained public recording only. No field, grant, policy or effect changes.",
+    "case": {
+      "observation": "Both installed clients warned of a possible charge before binding and reported zero requested tokens for explicit refused session views.",
+      "alternatives": ["Clock watermark only", "Unconfirmed disclosure", "Committed charge with lost output"],
+      "discriminator": "Check the native failure path and independently inspect the retained debit, including a previous paid read. Compare fresh processes on identical prefixes.",
+      "decision": "Preserve confirmed pre-binding stops separately from uncertain or committed delivery. Bind grant refusals to the original historical position, exact explicit allowance and recovery class."
+    },
+    "cost": "No new storage access. A captured position avoids reopening the deployment to render a grant refusal. No charge or reservation for a refused view.",
+    "compatibility": "Existing wire, journal, error and request identities. Budget refusal decision fingerprints now distinguish recovery classes for the same view request.",
+    "evidence": {"root": "qualification-artifacts/rc84-review-2026-12-18", "overlay": "qualification-artifacts/rc84-review-2026-12-18.patch"},
+    "invalidators": ["New admission", "Intervening debit", "Clock expiry", "Authority, journal or custody drift"],
+    "obligations": "No live lease or effect. Reconcile earlier lost replies separately. The local review does not qualify a release.",
+    "continuation": "Apply after the allowance and next-read overlays. RC-84 settlement and authorization epochs and RC-T77 independent qualification remain open."
+  },
+  "obligation_attention": {
+    "as_of": "2026-12-18",
+    "work": "fss-x4a.24.21",
+    "status": "in_progress",
+    "mission": "Identify uncertain work before a resend while preserving all known open IDs and the local proof boundary.",
+    "basis": ["FSS-221", "AOP-003", "situation_capsule.v1", "AGENT_COGNITIVE_CONTROL_PLANE section 11.2"],
+    "authority": "Read-only projections and isolated fixture histories. No deployment authority changes.",
+    "case": {
+      "observation": "ID order hid a later indeterminate obligation behind earlier pending work. The reader retained terminal digests without showing a local disposition.",
+      "alternatives": ["Uncommitted intent", "External effect possible", "Terminal local disposition", "Reference missing or withheld"],
+      "discriminator": "Check exact obligation state and linked operation knowledge separately. Respect the deletion index even for historical reads.",
+      "decision": "Prioritize uncertainty within open work. Project local dispositions only after live context and count overflow."
+    },
+    "cost": "In-memory passes over obligations and an ordered set of uncertain operations. At most 128 attention items. No additional journal or proof reads. Wire size is separate from context tokens.",
+    "compatibility": "Existing schema, open ID order and handles. Full payload bytes change when obligation attention changes.",
+    "evidence": {"root": "qualification-artifacts/fss221-obligation-2026-12-18", "overlay": "qualification-artifacts/fss221-obligation-2026-12-18.patch"},
+    "invalidators": ["New ledger or journal prefix", "Deletion", "Changed capability or privacy scope", "Changed view or budget"],
+    "obligations": "No live effect. Reference text cannot settle an obligation. Coverage of absent journals remains unknown.",
+    "continuation": "Extend typed proof access, remaining ranking dimensions, watch, verify and delegated handoff with corresponding privacy and cost witnesses. QL-AGENT-001 and GATE-115 remain open."
+  },
+  "qualification_evidence_review": {
+    "as_of": "2026-12-18T15:20:34Z",
+    "mission": "Check whether the sampled verifiers can issue a pass for unrelated or incomplete evidence.",
+    "basis": ["fss-854ya", "fss-ncgt5", "fss.risk_crosswalk.v1", "fss.franken_imports.v3", "DOC-008", "DOC-011", "DOC-030", "DOC-031"],
+    "sample_seed": 8712668,
+    "authority": "Local diagnostics with retained campaign artifacts and pinned sibling objects. No live effects, release decision or new qualified claims.",
+    "case": {
+      "observation": "The archive check accepted a summary without matching evidence. INT-AS-001 accepted a passing IMP-FTORCH-001 summary in place of IMP-AS-ATP-001.",
+      "alternatives": ["Matching evidence", "Missing or stale generation", "Substituted member", "Consistent hashes with a wrong outcome"],
+      "decision": "Check the producer format and immutable pins, match risk denials independently of supplied outcomes, and refuse incomplete compiled results. Publish events before the report.",
+      "discriminator": "The real foreign summary and a rehashed incorrect backlog result must both fail without a new pass root. The unchanged campaigns must still pass."
+    },
+    "cost": "Up to 4 MiB per new artifact read. Reuse the DOC-031 binding within each evaluation. The compiled risk subprocess has a 1200 second deadline.",
+    "evidence": {
+      "root": "qualification-artifacts/fresh-proof-audit-2026-12-18",
+      "overlay": "qualification-artifacts/fresh-proof-audit-2026-12-18.patch",
+      "risk_report": "sha256:c310bf077951778e2cf582d2c5802f0ebf7474b7187a99126cb977ca992314cd",
+      "integration_root": "sha256:60c4ffb376a89dd9d1fb5bace2008a12f6aab857d532b4c49e07bf7b6473744f",
+      "coverage": "All 13 integration gates evaluated. INT-AS-001 and four risk controls exercised through their shell workflows. 12 compiled checks, 57 related Python tests and 23 optimized Python tests passed."
+    },
+    "invalidators": ["Changed registries, source, producer format, toolchain, sibling pin, newest summary or referenced bytes"],
+    "obligations": "No operational work or effects. Legacy counts alone do not prove unretained log contents. One compiled run failed without a passing summary and its cause remains unknown.",
+    "continuation": "Check the artifact index and rerun affected producers on drift. Use a clean snapshot with exact sibling closure for release qualification."
+  },
+  "basis_admission_review": {
+    "as_of": "2026-12-18",
+    "mission": "Keep agent operations, recovery and evidence portable only under the admitted basis and a valid successor anchor.",
+    "issues": ["fss-hygcf", "fss-iskzi", "fss-m3d32", "fss-1xsog", "fss-4h60k", "fss-bv88f", "fss-fm7od"],
+    "authority": "Shared main at 87a7b66b8 plus the indexed source snapshots. Local qualification and synthetic fixtures only. No effect, deployment, policy or release authority.",
+    "scope": ["FSS-241", "FSS-204", "AOP-001", "AOP-002", "AOP-003", "AOP-005", "AOP-011", "AOP-012", "SCHEMA-AGENT-CONTRACT-BASIS-001", "SCHEMA-GRAPH-WITNESS-001"],
+    "cases": [
+      "A matching operation digest masked incompatible catalog and cost pins. Mixed profiles failed on admission after the fix. Release compatibility remains distinct from exact handoff identity.",
+      "A higher sequence hid epoch rollback. Compare each epoch to the immediate predecessor on refresh, rebase and replay. Refusal must preserve aliases and earlier revisions.",
+      "A hydration query could obtain an ordinary read receipt. Require the durable path. Validate publication and verification with the same lifetime, basis, child closure and quarantine rules.",
+      "Native v1 and v2 rows were frozen before the current response vocabulary. Verify the original retry bytes independently and compare every complete response list to the registry.",
+      "The earlier graph fixture expected negative zero normalization despite stricter constructor and binary checks. Reject signed zero and nonzero JSON underflow. Preserve valid error bound bits across the parser byte ceiling.",
+      "The private ledger probe omitted a new field and the security probe requested the parent lane. Require the exact privacy error and a dedicated QL-SECURITY-001 receipt. Run the build identity probe in a Git checkout.",
+      "The real build generator copied a capability status into claimBoundary. Bind the captured bytes once and use design_skeleton, the lowest registered v1 build claim. Reject duplicate keys, foreign schemas and contradictory qualification before publication."
+    ],
+    "compatibility": "No authority grant, history rewrite or format migration. Handle AcceptedNightlyDrift in exhaustive ResumeInvalidation matches. Rejected records need reconciliation at their original basis. Previously readable canonical graph numbers keep their spelling.",
+    "bounds": "Six SHA-256 pins, four epochs, 64 notes of 1,024 Unicode scalars each, 4,096 handoff handles including the implicit root in the final set, 64 bytes per JSON number. Existing resource budgets remain in force.",
+    "evidence": {
+      "root": "qualification-artifacts/basis-admission-2026-12-18",
+      "overlay": "qualification-artifacts/basis-admission-2026-12-18.patch",
+      "verification": "Use TODO.md, SHA256SUMS, preimages.sha256, registered and the adjacent docs receipt for exact coverage and limitations."
+    },
+    "obligations": "No live effects or sensor leases. Preserve existing staged work and divergent refs. Local tests cannot establish clean snapshot or native release qualification.",
+    "invalidators": ["Changed source or registry bytes", "New toolchain or sibling pins", "Different lineage, epoch or admitted basis"],
+    "continuation": "Verify the indexed preimages before applying the scoped patch elsewhere. On drift, revalidate the selected profiles, replay and registry checks. Qualify the integrated clean snapshot before changing readiness."
+  },
+  "fss_100_fixed_threshold_errors": {
+    "as_of": "2026-12-18",
+    "mission": "Account for every event miss and false alert at the preregistered threshold in the held-out candidate workflow.",
+    "bead": "fss-x4a.20.1",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "3188009d6ea934baec93e62b207c65185556a11cb531afca3d92178ac1ba23b3",
+      "contract": "FSS-100, comprehensive plan section 24, QL-THREAT-001",
+      "schema": "fss.evaluation.holdout_errors.v1",
+      "proof_root": "qualification-artifacts/holdout-errors-2026-12-18",
+      "overlay": "qualification-artifacts/holdout-errors-2026-12-18.patch"
+    },
+    "finding": "The full ranking matched person-b at 700000. At 800000 the same observable truth is a miss. Excluded truths and neutral candidates remain separate.",
+    "oracle": "Re-evaluate filtered candidates at seven thresholds, including ties, duplicate alerts and gap exclusions. Verify retained synthetic CLI IDs and reproduce the ledger digest in the lane.",
+    "cost": "One candidate sort and a linear scan after bounded report verification. At most 65536 candidates and 16384 truths. No new matching pass in production.",
+    "authority": "Synthetic scoring and local verification only. No device reads, live effects, threshold activation or release authority.",
+    "unknowns": ["Field provenance and split completeness", "Operational recall and false alerts per camera-day", "Calibration and clustered uncertainty"],
+    "invalidators": ["Changed report, policy, candidate, label or split identity", "Changed threshold", "Changed source, fixture, dependency or toolchain bytes"],
+    "obligations": "Check TODO.md and retained logs for actual coverage. Preserve the shared index. Keep FSS-100 open and all release claims unqualified.",
+    "continuation": "Verify scoped input hashes. Bind authorized sealed property and hard-negative strata, preregister operating points and grouped bounds, then qualify a clean offline snapshot."
+  },
+  "fss_246_world_branches": {
+    "as_of": "2026-12-18",
+    "mission": "Preserve the supported and unsafe worlds of each conditional action through control classification, orientation and agent JSON.",
+    "bead": "fss-x4a.24.46",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "9c33d56f02c9862dff0540919ffecbe1eedc96b34cbac9f891fb33865a4e88d5",
+      "contract": "FSS-246, GATE-115, QL-AGENT-001, COST-AFFORDANCE-001",
+      "schemas": ["fss.situation_capsule.v1", "fss.agent_affordance.v1"],
+      "proof_root": "qualification-artifacts/world-branches-2026-12-18",
+      "overlay": "qualification-artifacts/world-branches-2026-12-18.patch"
+    },
+    "finding": "Unioning supported and unsafe worlds placed one action on both sides of a branch and hid safety reversals from the control digest. An actionable next step could also refer to a blocked affordance.",
+    "oracle": "Check all 27 three-world support assignments and opposite actions sharing one predicate. Refuse vacuous robust support, invalid residuals, duplicate actions, duplicate recommendations and non-actionable next steps.",
+    "cost": "One retained-world index per classification. Up to two scoped rows per conditional action before grouping, at most 256 branch rows and 256 world IDs per row. Refuse overflow.",
+    "authority": "Local read-only recommendation logic and synthetic diagnostics. No effect authority, leases, policy changes or deployment qualification.",
+    "invalidators": ["Changed envelope or anchor", "Changed predicate or support assignment", "Legacy union-only branches", "Source or schema drift"],
+    "obligations": "Preserve the shared checkout and use TODO.md for actual coverage. Recompute conditional rows from anchored source affordances before replay. Keep the full Bead open.",
+    "continuation": "Verify the integrated clean snapshot across transports, omission counterfactuals, resource pressure, workspace invalidation and sealed agent tasks before changing any release claim."
+  },
+  "fss_225_private_case_branch": {
+    "as_of": "2026-12-18",
+    "bead": "fss-x4a.24.25",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Let a session privately consider one typed investigation change before explicit publication to the immutable shared board.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "f06165ccd26a3f96389b5ab915e64d3312b5d3915905efc2ade470e0dd5ea6e6",
+      "contract": "FSS-225, AOP-006, plan section 20.12, QL-AGENT-001, GATE-115",
+      "proof_root": "qualification-artifacts/fss-225-board-2026-12-18",
+      "overlay": "qualification-artifacts/fss-225-board-2026-12-18.patch"
+    },
+    "finding": "A shared case change enters the durable command journal. A private draft must use only authorized inspections and keep speculative payloads out of journaled requests.",
+    "authority": "The original session and principal with live investigation capability, case visibility and privacy scope. No grants or external effects.",
+    "budget": "One bounded change per caller-held branch. One admitted board read per draft or review. Revalidate under journal ownership at explicit publication.",
+    "invalidators": ["Session or workspace drift", "Case revision replaced", "Anchor or contract drift", "Deadline or session expiry", "Source drift"],
+    "obligations": "Retain competing revisions. Reconcile an uncertain append through exact history. See TODO.md for diagnostic scope and outstanding checks.",
+    "continuation": "Qualify private lifetime and disclosure, crash recovery, resource budgets and cross-surface equivalence before closing FSS-225. Private drafts currently live only in memory."
+  },
+  "rc_94_metrics": {
+    "as_of": "2026-12-18",
+    "bead": "fss-rc-bridge-epic-tzu2o.183",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Make daemon scrape waits observable to cancellation and the runtime clock without enabling new listeners or changing disclosure policy.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "c3f95be785c6578bf966d478478fbad207c49a79100e27c1d55a0f136d73ac51",
+      "contract": "RC-94, RC-T05, RC-T87, INV-008, GATE-010",
+      "proof_root": "qualification-artifacts/rc-94-timers-2026-12-18",
+      "overlay": "qualification-artifacts/rc-94-timers-2026-12-18.patch"
+    },
+    "finding": "Partial reads could extend the listener timeout and an incomplete HTTP head could receive telemetry. The old guard missed thread::sleep inside the accept loop. The cited discovery spawn calls are test fixtures.",
+    "authority": "One region-owned listener with explicit cancellation. Preserve loopback admission, read-only routes and metrics projections.",
+    "budget": "One active socket, at most 4096 bytes of request head, one positive runtime deadline and a finite polling budget.",
+    "invalidators": ["Source or runtime version drift", "Incomplete request", "Deadline reached", "Cancellation requested"],
+    "obligations": "Verify the daemon receipt and timer tests in the retained TODO. The workspace guard still permits some synchronous bridges outside the daemon.",
+    "continuation": "Audit remaining CLI and runtime sleeps and scoped workers, then qualify the workspace lint and deterministic schedule evidence before closing RC-94."
+  },
+  "fss_208_meaningful_delta": {
+    "as_of": "2026-12-18",
+    "bead": "fss-x4a.24.8",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Preserve protected transitions through classification, full-delta decoding, coalescing and follow.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "e0c4605ef5ede2c6e283ab35e4cb47639fda50d70534d3f0aba0cb4bdc02899b",
+      "contract": "AOP-004, SCHEMA-AGENT-DELTA-001/002, AGENT_COGNITION_AND_CONTROL section 9.1",
+      "proof_root": "qualification-artifacts/fss-208-delta-2026-12-18",
+      "overlay": "qualification-artifacts/fss-208-delta-2026-12-18.patch"
+    },
+    "finding": "A matching anchor could hide a frame discontinuity. A missing class could hide protected statements, contradictions or epoch changes. Coverage recovery could be merged away.",
+    "authority": "Read-only. No effect grants or additional disclosure. Recompute rejected deltas from authorized publications.",
+    "budget": "One additional pass over changed cells, fixed class and epoch comparisons, unchanged wire and page limits.",
+    "invalidators": ["Source or registry drift", "Missing publication lineage", "Different authority or projection"],
+    "unknowns": "Full transition reconstruction needs the prior publication. See the retained TODO for qualification scope.",
+    "continuation": "Exercise protected transitions across page boundaries, acknowledgement loss, reconnect and handoff. Retain cross-surface equivalence and full QL-AGENT-001 evidence before closure."
+  },
+  "fss_219_affordance_sensitivity": {
+    "as_of": "2026-12-18",
+    "bead": "fss-x4a.24.19",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Detect stale next actions without treating routine cost changes as lost authority.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "de0e2d56fb85a3927e3a155ecc05283b1a2eb5dd429209a2404a1e41d170b2ec",
+      "contract": "INV-103, AOP-004, meaningfulDeltaComparison.affordance_cost_repricing",
+      "proof_root": "qualification-artifacts/fss-219-affordance-2026-12-18",
+      "overlay": "qualification-artifacts/fss-219-affordance-2026-12-18.patch"
+    },
+    "finding": "Stable IDs could hide changes to execution requirements. An existing option becoming a recommendation could produce certified silence.",
+    "authority": "Read-only comparison of verified publications. A recommendation grants no capability. Refresh and revalidate invalidated actions before use.",
+    "budget": "Ordered membership and recommendation indices over the two frontiers. At most one invalidation per prior recommendation. Only changed field names and the action ID enter its explanation.",
+    "invalidators": ["Publication or contract drift", "Capability or world changes", "Changed semantics of the next-step list"],
+    "unknowns": "The registered v1 frontier has no calibrated estimate of objective value or risk. See the retained TODO for test coverage.",
+    "continuation": "Check invalidations through paging, reconnect and handoff. Preserve protected worlds across the full decision and cost sensitivity corpus before claiming QL-AGENT-001."
+  },
+  "fss_217_reference_selector": {
+    "as_of": "2026-12-18",
+    "bead": "fss-x4a.24.17",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Keep the hard evidence floor intact and favor new disclosed evidence under constrained context budgets.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "9ceb59428fa387ac9400af06a2af306f6958363f7d9bc2d9b42ff6e04dd3cd56",
+      "contract": "INV-092, COST-CONTEXT-001, SCHEMA-DOMAIN-REFERENCE-CONTEXT-FRONTIER-002",
+      "proof_root": "qualification-artifacts/fss-217-selector-2026-12-18",
+      "overlay": "qualification-artifacts/fss-217-selector-2026-12-18.patch"
+    },
+    "finding": "Fixed priority packing missed novel evidence. An unchanged item ID could hide rewritten critical content. Coverage handles and claim IDs sharing an outage could be lost.",
+    "authority": "Read-only selection over disclosed frame candidates. A coverage reference grants no access or effect authority. Source omissions still require independent evidence.",
+    "budget": "Reserve the critical set and required continuation before marginal selection. Respect unreserved bytes, aggregate token cost and the pack item ceiling. Fail with BudgetExhausted when the floor cannot fit.",
+    "invalidators": ["Old selector identity", "Changed frame, authority, resources or source declarations", "Missing or substituted protected content"],
+    "unknowns": "Unit coverage weights do not establish task utility, causal independence or GATE-115. See the proof directory for the tested snapshot and remaining obligations.",
+    "continuation": "Reproject legacy packs from authorized evidence. Check surface parity, replay and cancellation fault schedules, measure decision loss and full cost, and retain QL-AGENT-001 before closure."
+  },
+  "fss_223_event_explanation": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.24.23",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Select the direct proof dependencies of one disclosed event and replay its exact expansion before returning the lineage.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "e7e0e8d158c330d209bfa88ff201b9395e383f0b3c367fe55fb6936eb84e6747",
+      "contract": "AOP-011, CAP-AGENT-EXPLAIN-001, COST-EXPLAIN-001, DRIFT-017",
+      "proof_root": "qualification-artifacts/fss-223-explain-2026-12-19",
+      "overlay": "qualification-artifacts/fss-223-explain-2026-12-19.patch"
+    },
+    "finding": "The previous lookup accepted a changed effect prefix and omitted certification roots. The baseline failures are in red.log. The revised receipt takes evidence from the selected section, cells and worlds.",
+    "authority": "Read-only verified snapshots. Withheld observer detail precludes a full event expansion. Coverage references confer no source, policy or effect authority.",
+    "budget": "Replay the bounded publication, scan event, slot, inline cell and linked observer metadata, then sort and deduplicate only the selected dependencies. Retain the H1 and source prices. No extra storage or media reads.",
+    "invalidators": ["Changed anchor, position, contract or publication", "Missing, ambiguous or mismatched revision, proof or expansion", "Withdrawn observer detail or changed capability"],
+    "unknowns": "This checkpoint does not establish a global minimum for arbitrary decisions or transport parity. See the proof directory for tested scope and any outstanding verification.",
+    "continuation": "Rebuild stale projections from the authorized snapshot. Check full decision and omission counterfactuals, cross-surface refusal parity, cancellation, replay and resource cost before QL-AGENT-001, TEST-AGENT and GATE-115 closure."
+  },
+  "test_agent_case_001": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.28.35",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Exercise competing predictions, falsification, remaining uncertainty and safe probe choice through the agent qualification lane.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "86b24605f5124ef7c46173e89a49acdc71eaeabda6d5b9dbd682d450a4f8e54d",
+      "contract": "INV-104, AOP-006, TEST-AGENT-CASE-001, QL-AGENT-001, GATE-115",
+      "proof_root": "qualification-artifacts/test-agent-case-001-2026-12-19",
+      "overlay": "qualification-artifacts/test-agent-case-001-2026-12-19.patch"
+    },
+    "finding": "The constructor admitted duplicate discriminator subjects and excess predictions. The old lane could pass without running core, scheduler or CLI case assertions. See red.log for both constructor failures.",
+    "authority": "Synthetic fixtures and local diagnostic replay only. Scheduler advice grants no effect authority.",
+    "budget": "Four bounded harnesses, seven named scheduler outcomes with reverse-order replays, 2048 characters per outcome and 64 MiB per diagnostic log.",
+    "invalidators": ["Changed contract, anchor, decision, fixture or source closure", "Missing, filtered, ignored, duplicated or misattributed case results"],
+    "unknowns": "Focused diagnostics do not establish cancellation cleanup across processes, complete resource bounds, full lane qualification or release readiness.",
+    "continuation": "Replay the case diagnostic. Exercise cancellation and no-orphan cleanup, measure resource bounds, then obtain a fresh complete controlled agent receipt and verify GATE-115 rejection of partial, expired and divergent evidence."
+  },
+  "doc_034_session_symbols": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.5.34",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Keep alias resolution local to its requesting session and preserve current evidence visibility through cache updates and recovery.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "34f24778bb08bfa3f89480209df2e67212266fa231148ac6bd68354ce9c202fd",
+      "contract": "DOC-034, INV-086, INV-091, SCHEMA-AGENT-SESSION-001, QL-AGENT-001",
+      "proof_root": "qualification-artifacts/doc-034-symbols-2026-12-19",
+      "overlay": "qualification-artifacts/doc-034-symbols-2026-12-19.patch"
+    },
+    "finding": "The baseline accepted a descriptor epoch rollback and a second slot for the same descriptor. A mismatched session request changed the alias owner's checkpoint. The three regression failures are retained in red.log.",
+    "authority": "Reference session and catalog validation only. The caller still verifies custody and projects grants. An alias grants no read or effect authority.",
+    "budget": "Constant additional epoch checks and one bounded set of descriptor digests per session during checkpoint validation. Existing session, checkpoint, cursor and token ceilings apply.",
+    "invalidators": ["Different request session, stale generation or unavailable descriptor", "Incompatible anchor, narrowed grants or elapsed retention", "Malformed or duplicate recovered binding"],
+    "unknowns": "This scope covers alias admission and reference catalog validity. It does not qualify progressive delivery or compact aliases across all transports.",
+    "continuation": "Use the registered session symbols projection with exact revision and expiry. Verify zoom receipts and protected alternatives through cancellation, disconnect, reconnect and cold restart before controlled agent qualification."
+  },
+  "operator_mask_inventory": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.26.22",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Report selected current declarations and their coverage cost without granting access to excluded pixels or authorizing absence claims.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "2ea139297e76cd9d3d7a5e1fb75d586fc5264262510483c73a9ab2ef37f6930c",
+      "contract": "PRIVACY-TRANSPARENCY-001, AOP-005, SCHEMA-DOMAIN-OPS-TARGETS-PRIVACY-MASKS-001",
+      "proof_root": "qualification-artifacts/fss-privacy-state-2026-12-19",
+      "overlay": "qualification-artifacts/fss-privacy-state-2026-12-19.patch"
+    },
+    "finding": "A damaged current policy for a sensor without observations disappeared from a successful inventory. Selected unreadable heads now invalidate the answer. Superseded payloads are unnecessary for reporting the current generation.",
+    "authority": "Read only under CAP-AGENT-QUERY-001. Any supplied session must survive native evidence-clock admission and revalidation. There are no new effects or leases.",
+    "budget": "A bounded metadata history establishes the site. The retained owner shares 64 MiB and 32768 reads across the snapshot, selected objects, optional session and verification. The complete agent envelope must fit 256 KiB. Each policy covers at most 32 rectangles.",
+    "invalidators": ["Changed authority or effect history", "Invalid reserved policy generation, identity or custody", "Missing, stale or revoked session", "Cancellation or exhausted allowance"],
+    "unknowns": "Declared geometry cannot establish capture, historical enforcement, absence outside a mask, audio configuration, cloud copies, user access or deletion.",
+    "continuation": "Verify recording reasons, audio consent and privacy pause against retained authority and explicit coverage gaps. Exercise per-role and per-zone non-disclosure before publishing broader counts. Qualify export, remote copies and incomplete deletion before closing the bead."
+  },
+  "zset_signed_deltas": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.23.53",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Keep signed incremental graph changes exact through durable replay and standing predicate updates.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "triage_data_hash": "452e49b95b19a2856315bdbacb9df055eb34ecf690193a1a54f9ba0977df610f",
+      "contract": "ALG-ZSET-001, GRAPH-INV-007, FSS-163, INT-FNX-001",
+      "proof_root": "qualification-artifacts/fss-zset-2026-12-19",
+      "overlay": "qualification-artifacts/fss-zset-2026-12-19.patch"
+    },
+    "finding": "Valid totals failed when intermediate sums, a negated minimum, or individual join products exceeded i64. Direct subtraction and per-key wide sums preserve the representable result. Out-of-range changes still fail atomically.",
+    "replay": "Remote test output placed all 20 REBUILD records on stderr. The verifier now accepts a single marked stream and rejects ambiguous streams. Rebuild old graph proofs because the shared verifier is part of their input digest.",
+    "authority": "Derived graph and predicate state on synthetic inputs. No change to custody, projection access, policy, effects or leases.",
+    "budget": "One checked i128 subtotal per live key. Join index, probe and match charges are unchanged. Base and degree output remains bounded by twice the input delta count.",
+    "invalidators": ["Changed anchor, authority, projection generation or input", "Cancellation, budget exhaustion or unrepresentable signed change", "Replayed graph differs from the rebuilt snapshot"],
+    "unknowns": "Focused arithmetic and replay checks cannot establish coverage, noninterference or full costs for every registered projection. No native release qualification.",
+    "continuation": "Revalidate the patch against shared main before publication. Exercise all ten projection bindings, stale generations, privacy and resource pressure. Retain current member and integration proofs with WP-170 before closure."
+  },
+  "observer_window_compatibility": {
+    "as_of": "2026-12-19",
+    "bead": "fss-rc-bridge-epic-tzu2o.82",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Verify the observer window registry, historical complete-mode continuation and CLI and MCP behavior against the published source.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "published": "5381deb431cebccac791bd468c077c1383160330",
+      "triage_data_hash": "f70b6d9917201ec1669da6c645682235b13541419505cee6e773d2aa8bf4edda",
+      "contract": "RC-51, AOP-005, GATE-000, GATE-110, ADR-0013",
+      "proof_root": "qualification-artifacts/fss-rc51-2026-12-19",
+      "published_overlay": "qualification-artifacts/fss-rc51-2026-12-19/rc51-5381deb43.patch",
+      "shared_overlay": "qualification-artifacts/fss-rc51-2026-12-19.patch"
+    },
+    "finding": "The published archive lacked eight registrations, had three stale base hashes and omitted retained.rs. Name-only policy accepted duplicate rows, substituted identities, wrong producers and authority, and an additional Rust emitter. The same policy now checks all eight v1 mappings.",
+    "authority": "Synthetic offline retained history, read-only queries and local archive diagnostics. No deployment, device or release action.",
+    "budget": "Eight declaration and encoder checks reuse the existing registry and code scans. No new per-query costs or changes to retained bytes.",
+    "invalidators": ["Changed source or registry", "Wrong tag owner, authority or emitter", "A different query scope, lifecycle, anchor or cursor mode"],
+    "unknowns": "Unpublished patches and diagnostic exports do not establish that the remote branch passes qualification. Consult the retained attempt records for individual gate results.",
+    "continuation": "Reconcile the two source bases without combining their overlays. Verify the integrated tree, native catalog tests, complete manifests and full controlled qualification before closing RC-51."
+  },
+  "session_budget_conservation": {
+    "as_of": "2026-12-19",
+    "bead": "fss-rc-bridge-epic-tzu2o.175",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Give CLI and MCP readers one verified session token balance across views, handoffs, cold replay and paid disclosures.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "intake_effective_root": "sha256:8bf02737b9f0264aadec5ebf3587b2bb469b293e03587617883b540485593744",
+      "triage_data_hash": "cc50bbb7e9efb8329e49159ed0fb8b67c69adc3bb26b42f851c17e798e9292d2",
+      "contract": "RC-90, GOAL-011, GOAL-020, GOAL-022, GOAL-023, GATE-115, ADR-0013",
+      "proof_root": "qualification-artifacts/fss-rc90-2026-12-19",
+      "shared_overlay": "qualification-artifacts/fss-rc90-2026-12-19.patch"
+    },
+    "finding": "The resume comparison adds two context costs. Using that sum as the session grant conflicts with the admitted resource state. The existing disclosure verifier can supply a post-debit account before the journal commits the record.",
+    "authority": "Synthetic offline evidence and session tests. No new permission, policy, device access, release authority or durable record format.",
+    "budget": "Checked token subtraction per admitted account and one lookup in the reconstructed disclosure checkpoint. Other dimensions remain call-local. The immediate-charge journal has no outstanding reservations.",
+    "invalidators": ["Different admission, owner, journal root or clock", "Inconsistent account or invalid replay", "Introduction of durable holds or a new budget schema"],
+    "unknowns": "The v1 envelope lacks structured aggregate reconstruction costs and live holds. This work does not establish multi-resource escrow, crash-safe disposition, lease reclamation or native qualification.",
+    "continuation": "Reconcile the scoped changes with shared main and verify the retained attempts. Version the budget contract, persist reservation dispositions, test expiry and recovery, and complete the independent RC-T83 qualification before closing RC-90."
+  },
+  "workspace_revision_admission": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.27.46",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Check immutable workspace revisions against the local append-only reference before any sibling admission.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "intake_effective_root": "sha256:3f4fd6f29812a7e8ad7745a0c88d998f067b4b086bbc097a40fc91ccb820e8ce",
+      "triage_data_hash": "b9d0ec0c92823159c494b945cd4b2b555f2db1dbef3b731aa49392da45c16e52",
+      "contract": "IMP-FSQL-AGENT-001, FSS-204, SCHEMA-AGENT-SESSION-001, SCHEMA-AGENT-WORKSPACE-001, DOC-040, GATE-115",
+      "candidate": "2c3ce9fe8289eb56e0caf18463e1a630dc94ca40",
+      "proof_root": "qualification-artifacts/fss-fsql-agent-2026-12-19",
+      "shared_overlay": "qualification-artifacts/fss-fsql-agent-2026-12-19.patch"
+    },
+    "finding": "A larger commit sequence hid epoch regressions, substrings counted as invalidation witnesses, and refresh could expand authority. Six regressions and both competing writer orders exercise the stricter contract. DOC-040 also lacked the existing cockpit import edge.",
+    "authority": "Synthetic local histories and read-only source sampling. No production sibling features, oracle authority, device access, release or policy change.",
+    "budget": "Bounded action and debt lists. The rebase check uses an ordered set of borrowed identifiers. Workspace validation no longer clones the capsule. Retain client timings separately from remote resource costs.",
+    "invalidators": ["Source, registry or candidate revision drift", "Changed grant, parent, lineage, epoch or objective", "Missing or inconsistent proof digests"],
+    "unknowns": "The sampled license differs from the prior census. DSR closure, ledger admission, sealed differential parity, full resource accounting, migration, rollback and GATE-115 remain open.",
+    "continuation": "Reconcile the shared overlay and verify its proof records. Resolve the license and closure with the owner, extend fault and recovery comparisons to the remaining histories and qualify the exact source before activating any dependency."
+  },
+  "shipping_language": {
+    "as_of": "2026-12-19",
+    "bead": "fss-x4a.30.88.7",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "Enforce the Rust production language boundary and distinguish the RC-18 DSR bootstrap from production runtime dependencies.",
+    "basis": {
+      "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+      "intake_effective_root": "sha256:bfd0f59857192d3ee5985768595c85f486aa2b08152f3187fb15a9432a380ede",
+      "triage_data_hash": "22aac65072b6d063958d9f485391a15e65587cfa916436284b98d24936d5a4be",
+      "contract": "DEP-INV-002, QL-POLICY-001, ADR-0015, RC-18",
+      "proof_root": "qualification-artifacts/fss-dep-inv-002-2026-12-19",
+      "shared_overlay": "qualification-artifacts/fss-dep-inv-002-2026-12-19.patch"
+    },
+    "finding": "The old scanner rejected the CLI bootstrap yet could skip all sources under a parent named target. Relative repository roots were applied twice and old output could be attributed to a retry. The policy lane now runs the language verifier and checks its evidence with --require-live.",
+    "verification": "Count locked package records across versions and check resolved counts against the lock. Earlier diagnostic bundles counted distinct names only. FSS-024, DEP-INV-008 and DEP-CLASS-F4 distinguish the strictly test-only Asupersync simulator from FSS oracle access. Seed references in dated proof paths still require a registered owner.",
+    "authority": "Local qualification in an operator-selected trusted source tree. Only the reviewed CLI helper may launch Bash for scripts/qualify.sh. No production surveillance, device, policy or release authority.",
+    "budget": "One locked offline metadata operation with a 120 second limit per live scan. The verifier hashes source files in path order and reads each proof artifact with a 4 MiB ceiling.",
+    "invalidators": ["Different source, flags, toolchain or lock", "Changed launcher body or additional caller", "Missing, stale, inconsistent or fixture-only evidence"],
+    "unknowns": "This static check cannot prove all indirect execution paths or native release closure. Python still implements bootstrap policy. The v2 verifier requires fresh evidence and retains the original invariant identity.",
+    "continuation": "Verify the scoped patch against the recorded inputs. Reconcile concurrent changes, move policy checks into fss-qualify and run the full controlled DSR matrix before closing DEP-INV-002."
+  },
+  "bridge_reconciliation": {
+    "as_of": "2026-12-20",
+    "bead": "fss-rc-bridge-epic-tzu2o.86",
+    "status": "in_progress",
+    "owner": "CalmHorizon",
+    "mission": "RC-53. Identify portable closure evidence for the bridge while preserving local work and unexercised claims.",
+    "basis": {
+      "contract": ["GOAL-008", "GOAL-012", "GOAL-013", "GOAL-017", "GOAL-022", "GATE-120"],
+      "commit": "5381deb431cebccac791bd468c077c1383160330",
+      "tree": "0dd53fe7125ec550e7013a1f4fb69cd12b59b386",
+      "triage_data_hash": "655ec7f06df63719731e0959fc3f303e718aba4bf08ce209e5a0c51689cc21c0",
+      "proof_root": "qualification-artifacts/fss-rc53-2026-12-20",
+      "shared_overlay": "qualification-artifacts/fss-rc53-2026-12-20.patch"
+    },
+    "authority": "Read-only source and tracker diagnostics. The only tracker changes concern RC-53 itself. No production, device, release or effect authority.",
+    "finding": "The pinned export has 32 closed dotted children and 36 with explicit parents included. Local counts were 114 and 124. Six former simulator paths have local replacements with matching Cargo targets and named tests. The inventory records each closed row as an outstanding replay obligation.",
+    "negative_evidence": "The selected commit lacks the RC-T36 runner. Old working-tree labels omit edits and a previous output slot could be overwritten. RC-T36 v2 binds a single-use run to input hashes, the test executable and a fresh stage log. The join projection error in the simulator also blocked the Rust test build.",
+    "limits": "Local inventories stop at 2048 bridge rows and 8 MiB of report data. Static references do not demonstrate execution. Missing, stale or superseded proofs grant zero credit. A changed commit, checkout, runner, registry, lock, fixture, build or tracker requires new evidence.",
+    "continuation": "Read the inventory replay commands and residuals. Reconcile the concurrent overlay before qualifying a new immutable commit. Run RC-T46 independently from that export and verify the remaining closed paths, blockers and releases without rewriting historical evidence."
+  },
+  "cargo_selection_review": {
+    "as_of": "2026-12-20",
+    "bead": "fss-rc-bridge-epic-tzu2o.84",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "RC-52. Verify actual Cargo owners and exact executed tests for ONNX, reference and parity commands.",
+    "basis": {
+      "contract": ["GOAL-011", "GOAL-013", "GOAL-016", "GOAL-017", "WP-180", "WP-190", "GATE-110"],
+      "triage_data_hash": "c9d9e1b81c39419bf7b72184a47342c905d3d3bafc28705d240717748dbfa5b4",
+      "proof_root": "qualification-artifacts/fss-rc52-2026-12-20",
+      "shared_overlay": "qualification-artifacts/fss-rc52-2026-12-20.patch"
+    },
+    "authority": "Offline source checks, local fixtures and isolated builds only. No production, device, private corpus, policy or release authority.",
+    "findings": "Three shipped targets and 46 companion dispatch names are present. A nonexistent ONNX filter returned success with 152 tests filtered out. The macOS check wrapper returned success after a failing pipeline. The verifier now joins explicit target kinds and source paths to locked metadata, discovers names without a filter and compares actual names and counts.",
+    "invalidations": "Earlier RC-T36 evidence used the previous selector. Rebind on any changed input, target, command, executable, toolchain, platform or registry. No Darwin parity inference from Linux tests.",
+    "limits": "A successful selector proves only the named assertions at its recorded inputs. Broad suites with ignored private-input tests require separate coverage accounting. Shared main remains unqualified.",
+    "continuation": "Review remaining shell and generated-plan selectors and validate every installed entry point against the prior command behavior on an immutable tree. Preserve denied scopes and fixture boundaries. Qualify on native macOS before proceeding to the independent RC-T45 proof."
+  },
+  "link_uvc_descriptor_review": {
+    "bead": "fss-x4a.5.48",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Bind each Linux UVC candidate and staged probe to the VideoStreaming descriptors for one camera.",
+    "basis": {
+      "contract": ["DOC-048", "ADP-UVC-001", "FSS-038", "FSS-039", "INV-005", "INV-008", "GATE-020"],
+      "triage_data_hash": "eb5bb20c83b1b03f951193d859cedd190f78d055b6a3079a0f0d345d6b624230",
+      "proof_root": "qualification-artifacts/fss-doc048-2026-12-20",
+      "shared_overlay": "qualification-artifacts/fss-doc048-2026-12-20.patch"
+    },
+    "authority": "Read-only enumeration and fixture negotiation only. No camera activation, audio capture, control changes or device certification.",
+    "findings": "Two regressions reproduced missing native modes and incorrect wire format IDs. A separate helper echoed the request as a device reply. Production discovery now stops at a staged probe and leaves multiple candidates for explicit selection.",
+    "migration": "Construct candidates with UvcDeviceRecord::from_vs_descriptors. Use enumerate_and_stage_sysfs_uvc_mode and pass the actual device reply to commit_verified_probe_reply. The v1 enumeration digest still binds the raw selected VS bytes and sorted tuples.",
+    "limits": "One unambiguous stream per control interface. At most 65536 descriptor bytes and 64 distinct tuples per device. Continuous ranges contribute their default. Local hardware was unavailable. Fixture results have no GATE-020 authority.",
+    "invalidations": "Discard prior synthetic commits as hardware evidence. Re-enumerate after reconnect, descriptor, firmware, topology, configuration or host changes.",
+    "continuation": "On an authorized Link fixture capture the exact device, firmware, host, controller and adapter tuple. Compare descriptor indices with device replies. Verify source custody, clocks, bandwidth, drift, reconnect and audio-off evidence before any registry promotion."
+  },
+  "macos_native_review": {
+    "as_of": "2026-12-20",
+    "bead": "fss-x4a.29.13",
+    "owner": "CalmHorizon",
+    "status": "in_progress",
+    "mission": "Ensure QL-MACOS-001 distinguishes a reproducible harness check from execution on the registered Darwin arm64 host.",
+    "basis": {
+      "contract": ["QL-MACOS-001", "REL-INV-002", "REL-INV-003", "REL-INV-004", "REL-INV-005", "REL-INV-006"],
+      "triage_data_hash": "521287d0bb11f46d5f7dc0815664704696ed64e8caef70c5d0cf109800bd7f06",
+      "proof_root": "qualification-artifacts/fss-ql-macos-001-2026-12-20",
+      "shared_overlay": "qualification-artifacts/fss-ql-macos-001-2026-12-20.patch"
+    },
+    "authority": "Linux diagnostics, disposable signing fixtures and offline rehearsal only. No owner credentials, production signing, remote publication or native Darwin qualification.",
+    "findings": "The clean-source prerequisite expected obsolete Git commands. The verifier accepted a relabeled self-test, a receipt at expiry and a copied DSR rehearsal. Rehearsal key material also escaped into test output. Recheck exact events, children, both offline receipts and pinned executable provenance before trusting any native claim.",
+    "invalidations": "Recreate earlier rehearsal bundles without persisted private keys. Prior receipts lack the required rehearsal digests. A new source, toolchain, sibling, host or registry needs fresh evidence.",
+    "limits": "The retained fixture is non-authoritative. Host capacity preflight refused a run. The shared checkout is dirty. The actual macOS build, native tests, signed package, SBOM and independent DSR transport remain unproven.",
+    "continuation": "Check a clean snapshot on a capacity-admitted native Darwin arm64 host. Compare direct and DSR evidence for the same inputs, including full package custody, failure handling and cleanup. Keep the release gate blocked until the full matrix is present."
+  }
+}

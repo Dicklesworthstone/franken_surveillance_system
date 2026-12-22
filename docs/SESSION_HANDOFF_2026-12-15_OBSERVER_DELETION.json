@@ -1,0 +1,94 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_NATIVE_HEALTH.json",
+  "mission": "Keep off-host copy uncertainty and local withdrawal visible when a retained observer receipt precedes an authorized deletion. Preserve unrelated and held evidence.",
+  "requirements": [
+    "RC-66",
+    "RC-T59",
+    "fss-rc-bridge-epic-tzu2o.112",
+    "fss-rc-bridge-epic-tzu2o.113",
+    "GOAL-009",
+    "GOAL-015",
+    "GOAL-022",
+    "NS-8",
+    "NS-13",
+    "FSS-037",
+    "FSS-133",
+    "FSS-232",
+    "SSO-12",
+    "INV-025",
+    "INV-110",
+    "SLO-DELETE-001",
+    "GATE-000",
+    "GATE-110"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "published_baseline": "5381deb431cebccac791bd468c077c1383160330",
+    "predecessor_effective_root": "sha256:a89eb40bb19bc3e47f400367b9d88add73b57fba36002b96ae1774e2fbf7c985",
+    "archive_effective_root": "sha256:ec176237a8864e6f3ea9750229ae430a88105036744f2001d84c3c1b0928adb5",
+    "toolchain": "nightly-2026-12-07",
+    "qualification": "diagnostic only",
+    "published_patch_sha256": "db0720302616045d41b9f222d8fac233c7a999e03586883b70277731888f990b",
+    "published_overlay_list": "qualification-artifacts/reality-check-2026-12-15/observer-deletion/published.sha256",
+    "published_overlay_list_sha256": "783127b4d9aead453c4f8b93a5127f5d584bf7679f5ca1b8c8aa168928acae25"
+  },
+  "authority": "Synthetic, reproducible media and test deployments only. Filesystem unlink within the reference spool. No live device, provider, credential, external deletion, network effect, policy change or release authority.",
+  "cases": [
+    {
+      "case": "Downstream receipt or shared owner",
+      "finding": "The earlier walker pinned source bytes and missed external observer copies. Bind each beat to its canonical declaration, committed history prefix and exact source digest. Only whole beat batches with all sources owned may follow those sources into deletion. Preserve shared imports. Block mixed batches. Reject a foreign history.",
+      "falsifier": "A shared child disappears, a lifecycle record is consumed, a stale approval writes or an off-host copy disappears from completion."
+    },
+    {
+      "case": "Withdrawal or completed removal",
+      "finding": "The original orientation reported bytes unlinked before cleanup. On a durable tombstone the exact authorized beat becomes unreadable, unrelated records stay visible and the agent sees pending cleanup. Resume the same commit, then verify local absence and idempotent completion. Both views retain an off-host warning.",
+      "falsifier": "Any cold reader can fetch the withdrawn beat, loses the survivor, asserts absence from an empty page, or reports unlink before durable completion."
+    }
+  ],
+  "budgets": "Reuse the full spool pass, add one verified history prefix per committed batch for observer deployments and index validated receipts by batch and digest. Retain complete catalog limits, cancellation and revalidation. Test fixture sizes, process time and peak RSS are diagnostic. The production deletion SLO remains unmeasured.",
+  "invalidations": [
+    "A new hold, release, reference, revision or changed authorization requires revalidation before commit. The deletion index and the exact original declaration must agree with the tombstone and the plan.",
+    "No durable encoding change. An older reader may refuse discovery on a withdrawn observer declaration. Verify reader compatibility before rollout. Unverified old plans cannot be upgraded into off-host erasure proofs.",
+    "The checkout began 12 commits behind the recorded origin/main with 166 unrelated staged deletions. Do not apply the archive patch over the shared tree. Revalidate any new preimage or sibling closure."
+  ],
+  "obligations": [
+    {
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o.112",
+      "action": "Trace transformed frames to imports and enumerate daemon journals, sealed transcripts, archived derivatives, retrieval indexes and advisory memory. Preserve holds and roles at every boundary. The v1 retained event omits transcript and log handles."
+    },
+    {
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o.113",
+      "action": "Independently inventory a disposable encrypted shared-child fixture. Exercise revocation, missing credentials, delayed visibility, scoped search and hydration, restart, holds and per-copy cost against deadlines."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-000",
+      "action": "Resolve unrelated manifest drift with its owners. Shared full qualification stopped at 16 mismatches and 90 unlisted paths. The OS network seal was unavailable."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-110",
+      "action": "Run controlled native qualification at one clean reviewed revision with exact sibling closure."
+    }
+  ],
+  "next_affordances": [
+    "Replay the recorded overlays and verify the final root before using the contract results.",
+    "Use a read-only query to compare both catalog modes at the interruption and after completion. Reject any changed anchor or unexplained missing declaration.",
+    "Keep external erasure unverified until separate evidence establishes it."
+  ],
+  "proof": "qualification-artifacts/reality-check-2026-12-15/observer-deletion",
+  "agent_work_claim": "RC-66 implementation only. Release the claim with the issue open after preserving the diagnostic proof. RC-T59 remains independent. No live effect obligations.",
+  "claims": [
+    "Locked Cargo passed 104 tests across eight selected suites and 26 across five additional suites on the same archive. The 130 tests include all seven new observer deletion cases. The archive passed policy checks, schema validation and the full layered manifest audit. The regression import uses a 3558-byte H.264 fixture. The observer receipt refers to its exact input digest.",
+    "Provider opt-out, zero data retention and LAN execution leave remote erasure unverified. Local completion proves filesystem unlink only. No cryptographic erasure or complete derivative inventory is established.",
+    "The earliest diagnostic missed egress and foreign history. Subsequent tests exposed provider URL disclosure, a missing withdrawal notice and premature unlink wording. The first archive Cargo run also rejected a fixture hold ID. The corrected fixture uses the existing hold contract."
+  ],
+  "replay": "Use git archive on the published baseline. Apply observer-window/published.patch, native-health/published.patch, native-health/unit-overlay.patch and observer-deletion/published.patch in order. Check the matching source list after each patch. See the proof directory for exact commands and failed attempts."
+}

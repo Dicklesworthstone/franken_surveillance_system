@@ -1,9 +1,21 @@
 # Implementation status
 
-**As of:** 2026-12-06 America/New_York (dated feature sections retain their original verification scope)
-**Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
+**As of:** 2026-12-12 America/New_York (dated feature sections below retain their original chronological verification scope)
+**Project state:** `reference_implementation_unqualified` (`0` qualified claims, `0` promoted proof bundles on `HEAD`; capabilities mirror `fss capabilities --json` and `website/public/capabilities.json` verbatim).
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Machine-verifiable current status summary (2026-12-12)
+
+| Surface | Authoritative status on `HEAD` | Qualified count | Notes |
+|---|---|---:|---|
+| `fss capabilities --json` | `reference_implementation_unqualified` | `0` | Canonical live runtime capability report (`crates/fss-cli/src/fss_cmd.rs`) |
+| `website/public/capabilities.json` | `reference_implementation_unqualified` | `0` | Mechanically synced verbatim with `fss capabilities --json`; verified by `scripts/verify_website_showcase.py` |
+| `architecture/claims.json` & `scripts/claim_proof_bundle_checker.py` | `0 / 29` promoted claims | `0` | No claim may promote without a verified on-disk proof bundle & passing `HEAD` receipt |
+| `architecture/release_qualification.json` | `unqualified` | `0` | Multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open |
+
+Historical chronological engineering notes follow in reverse chronological order.
+
 
 ## Fallback preparation binds the exact original notification — 2026-12-06
 
@@ -877,6 +889,149 @@ sweeps, repair, withheld successors and cancellation. Source/API review complete
 native execution remains unverified after the current host killed two bounded core
 compilation attempts and subsequently lost its tool cache. Earlier component passes
 do not qualify these changed recovery paths.
+
+## Session recovery after a paid read — 2026-12-18
+
+At zero balance, preparing a handoff and resuming a valid earlier handoff
+now report exhaustion. An explicit orientation limit above a positive
+balance gets a different recovery instruction. The caller can lower or
+omit that limit and let the next admission check what still fits. Neither
+condition calls for a workspace rebase. The [session guide](docs/AGENT_FOLLOW_WAIT.md)
+describes the two recovery classes and the remaining context limits.
+
+## Interrupted H0 and H1 replies — 2026-12-18
+
+A closed stdout pipe could make the unified CLI panic after spending
+session tokens. The dispatcher now checks writes and flushes, preserves
+existing refusals and reports an incomplete delivery on stderr when
+possible. [Recovery guidance](docs/AGENT_EVENT_HYDRATION.md) covers partial
+output, missing diagnostics and consumed cursors. A successful write
+still leaves recipient acknowledgment unknown. The MCP launcher keeps
+its existing closed-pipe behavior.
+
+## Session checkpoint recovery — 2026-12-18
+
+A complete earlier snapshot appended after an H0 charge let the old CLI
+perform another read. The native writer and recovery path now check that
+plain checkpoints preserve earlier session authority, spend, time, symbol
+bindings and closed identities. A conflicting extension requires explicit
+reconciliation even when the current pin names a valid earlier record.
+The [recovery guide](docs/AGENT_EVENT_HYDRATION.md) describes the refusal
+and the independent trust required for the root pin. A charge still cannot
+prove the recipient received the reply.
+
+## Session balances on open, orient and resume — 2026-12-18
+
+The installed Linux CLI and MCP now report the verified journal balance in
+`payload.resourceState.available.tokens` on full session views. The previous
+reader reported 1,600 for a 37,000-token session on the after-hours recording.
+Opening again after H0 showed 32,000. Resuming the original handoff after H1
+showed 16,000. Both reconstruction passes still counted toward response work.
+The original handoff retained its grant.
+
+On three new sites, grants of 800, 1,600 and 10,000 survived orientation,
+handoff and repeated cold resume without a debit. The [reader guide](docs/AGENT_FOLLOW_WAIT.md)
+explains which value to use with each build. This local replay covers admission
+snapshots. It establishes no reservation, settlement or delivery guarantee.
+RC-84 remains open for independent accounting and competing readers.
+
+With exactly 5,000 tokens, a successful H0 read left the next orientation
+reporting a stale session on both transports. An authorized orientation
+or exact open retry now reports an exhausted grant at zero. The operator
+must obtain a new authorized allowance before further paid work.
+
+## Retained event metadata and journal recovery — 2026-12-18
+
+The 64-frame after-hours recording previously refused even H0. The installed
+Linux debug CLI and MCP now deliver H0 and H1 in either order of transport.
+The H1 synopsis used 39,865 of 65,536 bytes. An independent read of the
+retained revision matched all 63 evidence and capsule pairs in order.
+The [metadata contract](docs/AGENT_EVENT_HYDRATION.md) describes when the
+builder shares repeated fields and how to check the remaining grant.
+
+A grant of 21,000 paid for both levels. At 20,999 the second request refused
+and the journal retained only the H0 charge. In a smaller fixture, two cold
+handoffs preserved both debits. The previous and current readers returned
+identical H0 and H1 artifacts from copies of the same small session.
+
+Three integration suites passed 26 tests. A 240-frame synthetic fixture
+still refused before charging. A torn journal, rollback or foreign pin now
+returns the registered store error. An earlier pin on the same complete
+journal preserved the charge and consumed cursor. These are local reference
+results. [The handoff](docs/SESSION_HANDOFF_2026-12-17_INDEPENDENT_READER.json)
+records the proof boundary and remaining RC-84 work.
+
+## Offline reply checks and native cancellation — 2026-12-18
+
+The installer checks two identical exports, each resource and URI binding, and
+the complete reference, probe and hydration bases against their frozen binary
+fixtures. The [standalone reader](scripts/verify_agent_reply.py) takes a trusted
+export digest and checks full envelopes and present payloads without fetching
+schemas. See [the offline instructions](README.md#verify-agent-replies-offline).
+
+In a private Linux network namespace with the checkout hidden, the copied debug
+readers exercised missing, empty and torn standing histories. The independent
+reader and the in-tree validator agreed on 135 published examples and 18 fresh
+envelopes across 14 operation IDs. Twenty envelopes carried no payload. These
+counts include refusals. The original v2 cancellation preview in this run failed
+on a missing v1 lock. A schema pass says nothing about successful revocation.
+
+The cancellation path now selects existing writer files by canonical layout.
+V1 uses `objects/LOCK`. On Unix, v2 also supports session cancellation by
+holding the pack owner at `LOCK`, the epoch owner at `ledger/LOCK` and the
+effect journal at `effects/journal.fssj` through admission and publication.
+Missing, linked or occupied files stop the request. A preview cannot revoke
+the session. Exact owner approval remains required and outstanding deliveries
+stay in custody.
+
+All eight cancellation integration tests passed on a Linux build worker.
+The freshly installed debug tools reproduced the export and passed all 46
+companion checks. The isolated replay rejected a stale approval, accepted the
+exact approval through MCP and recovered the same receipt through a new CLI
+process. Every file outside the synthetic site's agent state retained its
+original bytes. Both validators agreed on the 135 published and 25 fresh
+replies, including 140 present payloads covering all 14 operation IDs.
+
+The policy rerun passed the manifest audit after seven existing inputs were
+registered or refreshed. It stopped at release packaging after 44 successful
+steps. The shared Git index names 57 absent files. Their same-named counterparts
+under `fss-qual-sim` have different contents. The release check remains intact.
+
+The [handoff](docs/SESSION_HANDOFF_2026-12-17_INDEPENDENT_READER.json) separates
+the original observations from subsequent tests. RC-79 and RC-T72 still need
+clean, pinned installation and independent qualification. No release claim changed.
+
+## Live review of held incidents — 2026-12-18
+
+The [live admission filters](docs/DAEMON_NOTIFICATION_OUTBOX.md#find-live-holds)
+select the latest retained decisions across a pinned inventory. The CLI keeps
+recovery uncertainty visible and withholds partial results on a failed read.
+A private site with 256 fully queued incidents followed by a mixed enqueue
+and rate hold returned that last incident with a one-row output limit.
+The bounded collector also found a hold on page 16 of a 4,096-incident fixture.
+The stopped history reader remains necessary for replaced decisions.
+
+The [session handoff](docs/SESSION_HANDOFF_2026-12-17_INDEPENDENT_READER.json)
+records the synthetic probes, supervisor tests, earlier failures and current
+qualification limits. Severity and delivery remain unknown. RC-83 and its
+independent proof RC-T76 remain open for protected escalation and provider
+reconciliation under revocation, restart and resource pressure.
+
+### Standing dispatch and the live dashboard
+
+The [live dispatch warnings](docs/DAEMON_NOTIFICATION_OUTBOX.md#live-dispatch-warnings)
+distinguish refused work, endpoint acceptance and uncertain effects.
+Status readers can see bounded retry decisions, including queue pressure.
+A deferred retry keeps its slot. The dashboard preserves the cluster
+count when the matching decision carries an admission summary. It asks
+for a fresh snapshot if a one-shot subscription loses its continuation.
+
+The synthetic dashboard exercise covers a shared-domain hold, three
+sensor warnings at one commit, a corroborated incident and a vault refusal
+with no send attempt. A separate TLS loopback exercise verified two
+signed requests, dropped the second reply and saw no third request on
+journal reopen or rule revocation. These checks do not establish recipient
+delivery, a full recorder restart or independent qualification.
 
 ## Live notification review reaches the complete retained backlog — 2026-11-30
 
@@ -11634,13 +11789,18 @@ Asupersync (owner decision `fss-x4a.8.1` is open), and the workspace has zero th
 - Categorized control envelope for robust, conditional, information-gathering, wait, blocked, and unavailable affordances.
 - Full multidimensional resource state and action cost, including latency, tokens, bytes, model calls, CPU, accelerator, energy, network, storage operations, privacy exposure, and operator attention.
 - Proof-bearing semantic context packs and compression receipts with critical-preservation checks and priced expansion handles.
+- Work on `FSS-217` (in progress, 2026-12-18) keeps coverage handles and distinct unobservable claims in the mandatory context. The reference selector scores the remaining disclosed items by new item, class and basis identities per unrounded token byte, breaking exact ties by priority then item ID. It respects the reserved token and byte budgets, continuation size and pack cardinality. This is a deterministic coverage heuristic. It does not estimate decision loss or assert independence of the evidence.
+- The summary carries the first current statement once. When coverage handles exist, they occupy the summary basis and overflow into additional mandatory items. The pack's situation fingerprint binds the exact frame and world envelope, including both IDs. The v2 frontier changes derived pack and continuation identities. Request a new projection against the authorized frame before resuming a v1 selection.
+- Verification replays selection and checks the pack and receipt, including the producer's declared source omissions. Proving what the producer left out still requires the upstream evidence. Cross-surface qualification and GATE-115 remain open.
 - Deterministic reference situation publications binding situation, control, resources, context, compression, and proof roots.
 
 ### Meaningful change and continuation
 
 - Deterministic `MeaningfulDelta` comparison between exact situation publications.
-- Protected non-coalescible classes for contradictions, coverage loss, plan invalidation, obligation change, external-effect uncertainty, authority/policy change, and terminal transitions.
+- Protected non-coalescible classes for contradictions, coverage loss and recovery, plan invalidation, obligation change, external-effect uncertainty, authority/policy change, and terminal transitions. Recovery alone retains high priority. A simultaneous loss takes precedence. Urgent updates also survive backpressure regardless of class.
+- Validation for `FSS-208` checks protected statement lists in both directions, current contradiction evidence and authority epoch changes. Merging requires the exact intermediate frame as well as the anchor, session and contract basis. Reclassify from both publications if a stored delta fails these checks. A standalone delta cannot establish transitions that require an absent prior cell.
 - Explicit tracking of known-premise removal and contradiction resolution.
+- The `FSS-219` check compares the ordered next-step list and checks whether each retained recommendation still names the same operation, target, class, world scope, capabilities, reversibility and branch condition. A changed execution assumption produces a protected invalidation naming the fields involved. A rationale edit changes the frontier without invalidating the action by itself. Repricing alone preserves the recommendation, with resource pressure reported separately.
 - Separation of resource pressure from material world change.
 - Silence certificates proving no decision-relevant change, including across harmless successor commits.
 - Exact continuation streams with content-bound entries, page digests, monotone positions, expiry, stream identity, contract basis, anchor, view, and session checks.
@@ -11669,9 +11829,85 @@ The FSS-210 deterministic reference slice is implemented:
 
 FSS-210 remains **in progress**, not complete. Machine schemas/registries, persistent custody and retention proofs, every public surface, fault schedules, aggregate qualification, and GATE-115 evidence remain outstanding.
 
+### Session symbols and hydration validity (DOC-034, in progress 2026-12-19)
+
+Cached and source-backed hydration now reject a request naming a different session without changing the alias owner's clock or lease. Unknown, wrong-principal, closed and expired sessions return `Unavailable`. A mismatch with a live session of the same principal returns `StaleAlias` without inspecting the generation or slot. Retry with an authorized handle bound in the requesting session at its current generation.
+
+Descriptor replacement requires a later commit in the same lineage and ledger epoch. The adapter, schema, policy and privacy epochs must each stay equal or advance. A rejected update leaves the current descriptor and cache unchanged. A valid update makes an old exact request stale. Session checkpoints retain the v1 encoding and reject duplicate descriptor slots or malformed handle identities on sealing and recovery.
+
+The agent lane runs `session_source_hydration_contract`, `hydration_catalog_contract` and `hydration_cursor_lifecycle`. Run the focused regressions with `cargo test --locked -p fss-reference --test hydration_catalog_contract --test session_source_hydration_contract -- doc_034_`. Public compact alias projection, semantic zoom across transports, cancellation and reconnect qualification, and complete GATE-115 evidence remain open.
+
+### Event explanation and expansion (FSS-223, in progress 2026-12-19)
+
+The AOP-011 reference path verifies the orientation publication, contract basis, ledger and effect position before disclosing a selected event. It requires one matching retained revision and one expansion slot. The Rust `EventHydration` row now includes the publication root. Callers constructing rows directly must supply that root, which can differ from the revision digest for legacy manifests. Rebuild the orientation on a mismatch. A missing expansion for a published event is an error. Only a matching snapshot and catalogue that both lack the event yield an unknown lookup.
+
+An event receipt includes the selected section's proof roots, evidence and contradictions cited by its claims, and evidence of its possible worlds. This includes the retained record and witness for a certified rejection. The existing receipt encoding sorts and deduplicates these roots. Receipts missing dependencies must be recomputed from verified metadata. The revision handle retains its prices and the coverage reference conveys no new authority. If observer disclosure rules withhold detail, the full event cannot be returned. The reference API returns `OrientError::EventDetailRestricted` and the CLI reports `ERR-AUTH-DENIED-001` with redacted knowledge state.
+
+This covers direct event dependencies. General decision graph pruning, all transport projections, fault schedules and full cost qualification under COST-EXPLAIN-001, DRIFT-017 and GATE-115 remain open.
+
+### Operator mask inventory (PRIVACY-TRANSPARENCY-001, in progress 2026-12-19)
+
+The CLI and MCP privacy mask inventory reads selected policy heads from one verified history.
+It refuses unreadable current policies, including those for sensors without separate observations.
+The additive `coverageImpact` field uses the declaration preview's rectangle union. See
+[PRIVACY.md §10.1](PRIVACY.md#101-inspecting-a-declared-mask-reference-unqualified) for the pixel
+counts and the limits on absence claims. The retained policy format and approval digests are unchanged.
+
+The focused checks are `cargo test --locked -p fss-reference --lib -- ingest::privacy_mask::`
+and `cargo test --locked -p fss-cli --test operational_mcp_targets_contract -- mask_inventory`.
+Bead `fss-x4a.26.22` remains open for recording and audio evidence, schedules and pause,
+retention and external copies, processing and identity expiry, access and deletion, and
+qualification of role and zone projection across transports.
+
+### Signed graph changes (ALG-ZSET-001, in progress 2026-12-19)
+
+The graph engine and durable replay consolidate contributions to each key before checking
+the signed 64-bit limit. For example, a commit containing `MAX, +1, -1` for the same edge
+produces one change of `MAX` in any order. Removing both arcs of a two-hop path retracts
+its support once. The three join terms can exceed the limit individually and cancel.
+Subtracting two minimum weights gives zero, while negating a minimum weight still fails.
+
+Only the temporary sums use checked 128-bit arithmetic. Stored weights, signed deltas,
+tuple ordering, encoding and witness identities stay the same. A net change or stored
+weight outside the allowed range still fails before a replay watermark or standing state
+advances. Retry from the last verified commit after reconciling the input.
+
+Run `cargo test --locked -p fss-graph-algorithms -p fss-projection-store --test atlas_completion_certification --test fss_163_standing_predicates_contract --test graph_rebuild -- zset_boundary`
+for the boundary cases. The CLI contract test `graph_analyze_cli_contract` compares changes
+from an explicit prior commit against cold reads of coverage, evidence, device failure,
+archive and plan projections. It checks the emitted base and degree records.
+Run `python3 scripts/e2e/graph_rebuild.py` to compare 20 durable prefixes against
+the independent incidence model. The graph runners accept records on one test output
+stream, including stderr from a remote worker. Split streams fail verification.
+
+Bead `fss-x4a.23.53` still requires qualification across all ten
+registered projections, including generation and privacy checks, resource costs, and
+the INT-FNX-001 and WP-170 evidence.
+
+### Observer window compatibility (RC-51, in progress 2026-12-19)
+
+The policy check now requires each of the eight observer window v1 tags to have
+one stable ID, its registered producer and derived metadata authority. It also checks
+which Rust module emits each tag. A duplicate row, a different producer or an extra
+emitting module fails admission even if the tag name is unchanged.
+
+The focused checks are `python3 -B -m unittest discover -s tests -p test_check_policy.py -k observer_window`
+and the `observer_event_catalog_contract`, `agent_report_catalog_contract` and
+`report_catalog_query_cli_contract` Rust suites. The window and complete cursor
+formats remain distinct. See [catalog continuation](docs/AGENT_REPORT_CATALOG.md)
+for the historical complete-mode compatibility rule.
+
+The published baseline at `5381deb43` lacks the eight registrations and has four
+manifest discrepancies. Proofs for a patched archive cannot establish compatibility
+of that unchanged revision. RC-51 remains open for integration and clean qualification.
+
 ## Qualification currently represented in the repository
 
 The repository contains executable policy, Rust, agent-reference, manifest, dependency, and release-assembly lanes. The implemented Rust contracts include focused unit, integration, adversarial, durability, replay, effect-fault, situation-projection, meaningful-delta, continuation, compression, and hydration tests.
+
+The agent lane now runs the core investigation, value-of-information scheduler, CLI and MCP contracts together for `TEST-AGENT-CASE-001`. The case constructor rejects repeated discriminator subjects and unmatched outcomes before hashing. The verifier checks named assertions and seven replayed decisions, including the protected alternative, shared and compromised failure domains, exhausted budgets, stop rules and a stale anchor.
+
+For a focused diagnostic, run `bash scripts/lanes/agent.sh --only-case --receipt-dir <fresh-dir>` and replay the output with `bash scripts/lanes/agent.sh --verify-case-log <fresh-dir>/agt-05b-test-agent-case-001.log`. This produces no full-lane receipt. Full qualification still requires `scripts/qualify.sh --lane agent` on the controlled snapshot, cancellation and resource evidence, and proof consumption by `GATE-115`.
 
 A passing developer run demonstrates the exact checked tree only. It does not by itself establish production claims, hardware interoperability, model quality, privacy compliance under every deployment, or aggregate release qualification. Those require retained lane receipts and the declared qualification roots.
 

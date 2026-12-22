@@ -484,6 +484,26 @@ blocked
 unavailable
 ```
 
+In the reference projection, each conditional action names an observation and the exact
+worlds where it could enable the action. The `preconditions` entry for that observation
+starts in epistemic state `unknown`. Its `statementId` identifies the enabling row in
+`controlEnvelope.branchConditions`. The row's `worldIds` match the action's
+`compatibleWorldIds`. If the action has `unsafeWorldIds`, a separate row disables it
+in those worlds. An unclassified world supplies no support. Even when actions share
+predicate text, the projection combines rows only for identical sets of worlds.
+
+For example, independent evidence of entry could support preparing an alert. A sensor
+tamper explanation can still make that action unsafe. Both rows remain visible and
+the observation grants no effect authority. Blocked and unavailable actions may be
+listed for explanation. Neither may appear in `SituationFrame.next`.
+
+The condition ID retains the prefix `condition:<predicate digest>` and appends
+`:worlds:<scope digest>`. Both digests use SHA-256. The first hashes the UTF-8 predicate.
+The second hashes the canonical sorted world ID set, beginning with its big-endian u64
+count and encoding each ID as canonical text. The existing v1 wire fields remain in use.
+Rebuild legacy conditional projections from the anchored affordances before using them.
+An old union of world IDs cannot recover which worlds made each action unsafe.
+
 The control plane therefore plans in **belief space**. A `ControlPlan` step names the exact
 WorldEnvelope digest, the worlds it supports, the worlds in which it is unsafe, and its robustness
 class. Observation steps may shrink or split the possibility frontier; coverage loss or contradiction may expand it. Effect steps may commit only

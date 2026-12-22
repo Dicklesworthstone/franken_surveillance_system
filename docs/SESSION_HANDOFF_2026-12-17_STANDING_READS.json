@@ -1,0 +1,87 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-17",
+  "timezone": "America/New_York",
+  "mission": "Let a successor see unresolved standing alerts and distinguish interrupted retained reads from evidence loss.",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-17_REALITY_CHECK.json",
+  "plan": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+  "decision": "Keep the unqualified reference label. Both implementation issues remain in progress.",
+  "authority": "Local source edits and synthetic diagnostics. No field, device, account, send, deployment, threshold change or release authority.",
+  "source_anchor": {
+    "local_main": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "observed_origin_main": "5381deb431cebccac791bd468c077c1383160330",
+    "index_binary_diff_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "basis": "Shared uncommitted checkout. The implementation patch is relative to working files at intake. Preserve the unrelated 166 staged deletions and all other pending work.",
+    "scope": "46 implementation, registry, documentation and test files. The handoff, issue tracker and layered checksum inventory are separate.",
+    "implementation_patch_sha256": "542861e50baf5a365b92faf42e222a4111ea0ea8f02ab13d62188a595e3ba76d"
+  },
+  "local_diagnostics": {
+    "root": "qualification-artifacts/standing-reads-2026-12-17",
+    "binding": "inputs.json records path and before/after SHA-256. implementation.patch reverse-checks against the edited files. This local directory is excluded from source publication.",
+    "scope": "Focused Rust tests used isolated modules. Journal replay used fresh core and ledger libraries. Decode used extracted error variants and cached dependency libraries. No integrated CLI or release claim.",
+    "negative_evidence": "standing2.control records earlier cached CLI behavior on missing, empty and torn synthetic standing histories. The cached revision is unknown.",
+    "checks": [
+      ["journal3.log", "3 standing tests and one budget test passed", "3c3efb95aac7e2630ec73bed2be86d56b73b80ea2c6c407ef549332bffdd318d"],
+      ["deadline2.log", "One independent deadline test passed", "33f98d8dba3c93fab2408dfda60ee87d9383418cb5834511d66a5e089202a1df"],
+      ["decode2.log", "One isolated decode identity test passed", "9da03a9f13f0c40f3de04043686e0c29956312b18aaf24144c577996054e0cfa"],
+      ["website.log", "Two existing website evidence tests passed", "9ccee30279ea9fd6aae55208f4b1ae898107329193d407216e217397a35e72a8"],
+      ["watch-labels.log", "Five distinct display reasons checked with the public intrusion fixture", "52ec28fa5d4f11ff285e86adc61272d572c48786285baba7f51d6eb0d76937e8"],
+      ["robot2.log", "Robot documentation check and two Python parses passed", "e1033501f09eb03e8711647ada3b6a864fec36f4e048b73eb2993eec5f346b69"]
+    ]
+  },
+  "cases": [
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.124",
+      "proof_owner": "fss-rc-bridge-epic-tzu2o.125",
+      "contract": ["AOP-002", "AOP-003", "AOP-004", "AOP-014", "SLO-AGENT-OBLIGATION-001"],
+      "finding": "The ordinary journal and the standing file have independent commit order. A missing file cannot establish a negative. Accepted delivery still has an outstanding obligation.",
+      "implemented": [
+        "Share strict status replay while retaining separate status counts.",
+        "Read and recheck bounded native standing bytes. Refuse invalid paths, incomplete tails and changed bytes.",
+        "Verify opaque daemon IDs before agent projection. Collapse exact mirrors and reject operation or idempotency disagreement.",
+        "Bind both roots to the standing digest. Preserve ledger-only provenance lookups and refuse unsupported historical agent positions.",
+        "Carry current obligations or explicit uncertainty into Pulse, Brief, compact warnings and agent Doctor.",
+        "Require a fresh snapshot for an unknown subscription binding before opening the ACK journal.",
+        "Exercise stale ACK, old handoff refusal, fresh resume, compact and MCP continuity in the commissioning fixture."
+      ],
+      "unverified_or_remaining": [
+        "Build fresh fss, fss-mcp and fss-daemon. Run the ordinary commissioning_alert_contract test and the explicit RC-T22 local receiver lane including restart and reconciliation.",
+        "Run independent RC-T65 with prepared, accepted, verified and lost-ACK cases, unchanged ordinary prefixes, concurrent replacement, and deliberate mirror conflict.",
+        "Prove that withheld and expired grants reveal no private count or identity across CLI, MCP, compact hydration and handoff.",
+        "Measure bounded Pulse and Brief sizes, exact recheck charges, old cursor compatibility and resnapshot behavior on large histories."
+      ],
+      "stop_rule": "No resend. If journal identity or disclosure scope changes, reopen under current authority and reconcile independently."
+    },
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.136",
+      "proof_owner": "fss-rc-bridge-epic-tzu2o.137",
+      "contract": ["FSS-004", "FSS-030", "FSS-054", "FSS-120", "FSS-224", "GATE-040", "GATE-110"],
+      "finding": "A retained source stop was projected as unavailable. Host contention is possible. The original interruption's cause remains unknown.",
+      "implemented": [
+        "Retain the observed deadline probe across drain on 14 immutable CLI paths. Preserve the 60 second release and 180 second debug limits.",
+        "Track byte and object exhaustion separately from other failed reads across cloned metadata budgets and native catalog reads.",
+        "Map cancellation, work limit, deleted media, missing source and explicit digest disagreement to distinct decode outcomes.",
+        "Register the two new refusal identities, regenerate robot docs and update the watch page explanations."
+      ],
+      "unverified_or_remaining": [
+        "Run full recorded_decode and recorded_watch suites against current sources.",
+        "Exercise the original installed 64-frame after-hours workflow and a separately labelled short control under RC-T71.",
+        "Inject explicit cancellation and deadline at read and publication boundaries. Verify no coverage credit and compare durable identities before retry.",
+        "Confirm ambiguous publication, policy loss and resumption across every CLI surface, including a repeated approved request with at most one event."
+      ],
+      "stop_rule": "No deadline extension or blind publication retry. Revalidate current access and inspect any durable result first."
+    }
+  ],
+  "continuation": {
+    "obligations": "Both implementation issues and both independent proof issues remain open. Preserve existing Beads ownership until reassignment.",
+    "budget": "The offline commissioning build spent over an hour compiling a dependency under heavy host contention. Use an isolated target with exact sibling closure. Timeouts, skipped tests and stale builds provide no qualification credit.",
+    "invalidators": ["changed input digests", "changed compiler or sibling closure", "changed privacy or effect authority", "new journal bytes"],
+    "next_actions": [
+      "Compare the current checkout with inputs.json and refresh the policy and source manifest checks after concurrent changes.",
+      "Run cargo test --locked --offline -p fss-cli --test commissioning_alert_contract, then the explicitly authorized sealed loopback qualification.",
+      "Resolve any failures before running independent RC-T65 and RC-T71. Retain per-case receipts and update Beads from those results.",
+      "Keep the working copies of eight independent untracked e2e scripts with their manifest rows or refresh the inventory when integrating. Only their shell syntax and checksums were checked here."
+    ]
+  }
+}

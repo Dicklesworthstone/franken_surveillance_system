@@ -1,0 +1,140 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_OBSERVER_WINDOW.json",
+  "mission": "Keep health exclusions visible across recovery, shutdown, agent replay and downstream decisions. Verify earlier complete-catalog cursors on the history that actually issued them.",
+  "requirements": [
+    "RC-64",
+    "RC-51",
+    "fss-rc-bridge-epic-tzu2o.108",
+    "fss-rc-bridge-epic-tzu2o.82",
+    "NS-3",
+    "FSS-048",
+    "FSS-112",
+    "FSS-244",
+    "GOAL-002",
+    "GOAL-006",
+    "GOAL-014",
+    "AOP-005",
+    "SCHEMA-STATUS-001",
+    "SLO-CONTINUITY-001",
+    "GATE-000",
+    "GATE-030",
+    "GATE-110"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "published_baseline": "5381deb431cebccac791bd468c077c1383160330",
+    "prior_overlay_sha256": "efe0b3356e178caf0473d3ebdff2df39dda63423697ddf529964408aab609574",
+    "source_list": "qualification-artifacts/reality-check-2026-12-15/native-health/local.sha256",
+    "source_list_sha256": "1666a1d9845d55a227fb1485c9b31ffd9e4a90b3dbd507e0a17381a767959123",
+    "published_overlay_list": "qualification-artifacts/reality-check-2026-12-15/native-health/published.sha256",
+    "published_overlay_list_sha256": "7e7f34da311b38aab7d237e344c69fc60e861e13f683ec944b795ccd2956299a",
+    "archive_effective_root": "sha256:ee54cf2800ae8070bc9987924b71d260612884dde4a2cbed58e058d1e3d5ecc1",
+    "toolchain": "nightly-2026-12-07",
+    "qualification": "diagnostic only",
+    "published_patch_sha256": "01a913339c228f6823e80a053e51a378c0ec3a15c34f8d59c2cbc2721b837070",
+    "supplemental_unit_test": {
+      "applies_after": "published.patch in the archive only",
+      "patch": "unit-overlay.patch",
+      "patch_sha256": "a6d8e3a05d091b1ea884789ccb831569e29539c02513c49dd39ff258e4e25e42",
+      "source_list": "unit-overlay.sha256",
+      "source_list_sha256": "7dc7f04f6838dd30210466f8e433d09cb437b11438c8522026250f2735ce3e3d",
+      "archive_effective_root": "sha256:a89eb40bb19bc3e47f400367b9d88add73b57fba36002b96ae1774e2fbf7c985"
+    }
+  },
+  "authority": "Synthetic inputs, repository edits, local IPC and controlled build jobs. No real device, notification dispatch, privacy policy, credential, threshold, format or release change.",
+  "cases": [
+    {
+      "case": "RC-64",
+      "finding": "Using only receive times erased interior uncertainty. A screen release had zero active conflicts, the historical loss disappeared after point recovery and subscribers could coalesce the release. Preserve the capture envelope separately from liveness. Carry the latest exclusion and affected revision count by object. Retain the exact previous evidence for an older witnessed release.",
+      "limits": "The reported envelope is conservative. It is neither exact downtime nor a count of incidents. A still scene and stale pixels remain possible. No absence or current activity follows from this read.",
+      "evidence": [
+        "red",
+        "unit-red",
+        "health",
+        "health-final",
+        "unit-history",
+        "follow",
+        "status-short",
+        "status-compat",
+        "union",
+        "union-repeat"
+      ]
+    },
+    {
+      "case": "RC-51",
+      "finding": "The earlier pinned archive Cargo run rejected a token captured under a different build. Both original byte vectors are now checked on their fixed inputs. Two independently compiled v1 streams also check every live page-two cursor field and refusal under changed limits.",
+      "limits": "The difference between generated deployment inputs has not been isolated to a single dependency. No production acceptance rule changed.",
+      "evidence": [
+        "remote",
+        "catalog",
+        "observer",
+        "remote-bound",
+        "remote-compat2"
+      ]
+    },
+    {
+      "case": "SCHEMA-STATUS-001",
+      "finding": "A real held writer was unknown on the local Btrfs volume. An exclusive temporary-file probe gave different device numbers in stat and the lock table. Both agreed on tmpfs and the original held-writer assertions passed. Preserve each unknown reason in the status projection.",
+      "limits": "The read takes no additional lock. A device mismatch cannot safely establish the identity of a writer.",
+      "evidence": [
+        "status",
+        "held",
+        "status-tmpfs",
+        "writer-red",
+        "status-compat",
+        "writer-observations.jsonl"
+      ]
+    }
+  ],
+  "budgets": "The existing eight-observation horizon bounds visual history. Keep one open interval per screen, one last exclusion per retained coverage object and one prior hold per contributing object during history inspection. Continue enforcing the existing output, byte and object ceilings. Resource receipts distinguish local tests from worker runs.",
+  "invalidations": [
+    "A new source generation resets comparisons. Clock progress, a later clear sample and a graceful stop cannot establish absence in a withdrawn interval.",
+    "A different anchor, contract basis, limits, digest input or compiler closure requires exact revalidation. Retiring a lineage must not unmask an old sample.",
+    "The checkout was 12 commits behind the recorded origin/main with 166 staged deletions. The staged diff remained unchanged. No commit, branch movement or publication."
+  ],
+  "obligations": [
+    {
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o.108",
+      "action": "Obtain an independently timestamped two-view recording. Verify event and stale-belief revisions, maintenance-adjusted interval union, clock wrap, reorder, occlusion, generation replacement and negative evidence at each edge. Independent RC-T57 remains open."
+    },
+    {
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o.82",
+      "action": "Complete independent RC-T44 verification, including the origin of the earlier generated-token mismatch and full cost evidence."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-000",
+      "action": "Reconcile the unrelated manifest drift with its owners. The shared full lane stopped at the manifest audit. Whole-file formatting still reports pre-existing differences."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-110",
+      "action": "Run the full native closure on one reviewed clean revision. Missing executable, time or memory fields in diagnostic attempts remain missing."
+    }
+  ],
+  "next_affordances": [
+    "Check both patch preimages, then replay the two ordered overlays in a clean git archive and verify the recorded digests.",
+    "Compare a held writer on matching-device and device-mismatch filesystems. Keep a mismatch indeterminate.",
+    "Use read-only independent controls for RC-T57 and RC-T44 before claiming completion."
+  ],
+  "proof": "qualification-artifacts/reality-check-2026-12-15/native-health",
+  "agent_work_claim": "The RC-64 and RC-51 implementation claims are released with both issues open. No live effect or device obligation.",
+  "claims": [
+    "A separate synthetic replay measured six affected revisions for three interruptions. The endpoint sweep yielded 418 ms of excluded time with 24 ms of overlap after clock uncertainty. The result repeated. These are scenario measurements only.",
+    "The first combined Cargo selection passed all report catalog, daemon and follow cases. The upstream CLI rejected the newer --full option. The test now uses the default full response with the compact environment override removed from its child process.",
+    "The corrected remote-compat2 selection passed all 125 tests across eight locked Cargo integration suites on the two ordered overlays, including the two-camera IPC and catalog cursor cases.",
+    "The separate remote-units2 build exposed three upstream test errors absent from this checkout. The supplemental archive patch adds a test-only privacy probe, matches the pricing result directly and removes a second use of a consumed manager. Production access is unchanged.",
+    "On the supplemental archive remote-units3 passed all 21 notification authority tests and the three selected observer tests. The other 548 daemon unit tests were filtered out.",
+    "Clean archive with the two ordered overlays passed the policy, schema and layered manifest checks. The overlay retains the upstream executable layout. The shared checkout has separate multicall work.",
+    "Diagnostic results are specific to the source and build recorded in observations.jsonl and attempts.jsonl. Counts refer to selected contracts, not workspace qualification.",
+    "The currently retained synthetic tests cannot distinguish camera repetition from a genuinely still scene. No coverage or continuity SLO is established."
+  ],
+  "replay": "Run git archive on the recorded published baseline. Apply the predecessor's published.patch and check its published.sha256, then apply this handoff's published.patch and check published.sha256 and the archive effective root. Apply unit-overlay.patch only after the integration selection and check unit-overlay.sha256 and the supplemental root for the daemon unit tests. The local implementation.patch is only for the changed preimages in the shared checkout."
+}

@@ -40,7 +40,19 @@ credential rejection and vault provisioning requirements still apply.
 The selected SDP media description must supply exactly one `sprop-vps`, one
 `sprop-sps`, and one `sprop-pps`. The daemon validates the complete tuple with
 both the packet configuration parser and native decoder before issuing SETUP.
-The first admitted profile is Main, 8-bit, 4:2:0 within the native decoder's
+On every connection the visible size after cropping must match the camera's
+`dimensions`. A mismatch closes the connection before SETUP with
+`frame_dimensions_mismatch`. The decoder output must match too. Correcting
+the approved dimensions requires a drained restart. Reconnecting does not
+update the manifest or grant access to a different mode.
+
+The AVC adapter applies the same size check to SDP parameter sets. With
+`allow_inband_sps_pps` enabled, an absent pair can defer that check until
+the first assembled picture. The daemon checks each picture's SPS before
+decoding it. Equal visible sizes alone cannot establish an unchanged crop
+origin, firmware, calibration or device identity.
+
+The admitted HEVC profile is Main, 8-bit, 4:2:0 within the native decoder's
 existing syntax and resource limits. Main10 and unsupported coding tools are
 refused explicitly.
 

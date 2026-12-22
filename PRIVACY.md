@@ -249,6 +249,16 @@ Implemented for retained file imports (`fss-file import`) of one local deploymen
   it), unrecorded operator exports (`--report-out`, `--event-out`, receipts, PGM and segment
   extracts), and every alert that may have been transmitted to a relay. They are listed as not
   proven deleted in the completion record; they do not block local deletion.
+- **Observer receipts.** For a verified retained observer beat whose source digest matches
+  an object in the closure, the plan names possible cloud copies (`external_observer_egress`)
+  and owner-hosted sidecar copies (`owner_lan_observer`) by receipt metadata digest. An
+  opt-out or a zero-retention contract cannot prove remote erasure. The completion retains
+  these findings. It includes no answer body, endpoint, transcript or provider log ID.
+  A batch consisting solely of beats on owned sources can be removed with those sources.
+  A mixed batch that would also remove another source's beat or a lifecycle marker blocks
+  the operation. Another import's shared source remains protected. The v1 receipt does
+  not establish a link from an arbitrary decoded frame to a compressed recording, nor does
+  it enumerate provider memory, separate daemon journals or encrypted transcripts.
 - **What the proof says.** Bytes are unlinked from the local filesystem (`filesystem_unlink`) and
   every removed name is verified absent from the spool. The spool is not encrypted, so this is
   not cryptographic erasure; filesystem-level recovery, snapshots, backups and storage-device
@@ -286,6 +296,29 @@ The operator can query:
 - how a privacy mask affects security coverage.
 
 The system must not hide vendor-cloud dependence or model data flow behind a generic “local” badge.
+
+### 10.1 Inspecting a declared mask (reference, unqualified)
+
+Use `fss privacy list --root <deployment-dir> --json` or the MCP `query` target
+`privacy-masks`. The equivalent explicit CLI request is
+`fss query --target privacy-masks --root <deployment-dir> --capability CAP-AGENT-QUERY-001 --json`.
+Use `--sensor <id>` or the MCP `sensor` field to limit the inventory. The inventory covers
+current declarations, retained zone coverage (including native coverage) and liveness records.
+It cannot establish which cameras are now recording. A sensor outside this inventory has
+unknown status. An explicit request for one returns a refusal.
+
+For a declared policy the `mask` field gives the exact generation, digest, rectangles and
+resolution. The adjacent `coverageImpact` counts the union of masked pixels on that grid.
+For example, two 32 × 24 rectangles sharing a 16 × 16 area cover 1,280 pixels. On a 96 × 64
+grid that leaves 4,864 pixels outside the mask. Any zone touching the mask is
+`not_observable` for absence claims. The rest of the grid has `unknown` coverage until
+verified separately. A `no_policy_declared` row carries no inferred pixel counts.
+
+An unverifiable current declaration in the selection prevents the entire result. A session
+must be current and verifiable by the read-only evidence clock when supplied. A missing or
+revoked session cannot silently fall back to a stateless query. The operator must obtain
+current authority before retrying. Inspection grants no unmasked access or permission to
+change recording, retention or redaction policy.
 
 ## 11. Household and bystander controls
 

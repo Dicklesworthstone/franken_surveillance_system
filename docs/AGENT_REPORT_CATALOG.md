@@ -1,4 +1,4 @@
-# Discover retained model, detector and zone reports
+# Discover retained model, detector, zone and observer reports
 
 `fss query --target reports` finds exact report handles in an existing deployment.
 It reads retained metadata without original media, model execution, publisher
@@ -15,8 +15,10 @@ fss query --target reports --json \
   --family package_detection_record
 ```
 
-Supported families are `package_detection_record`, `package_zone_report` and
-`model_invocation_receipt`.
+Supported families are `package_detection_record`, `package_zone_report`,
+`model_invocation_receipt` and the explicitly selected `observer_event` history.
+Default discovery covers the first three families; observer growth does not consume
+their separate complete-index allowance.
 Optional `--from-ns` and `--through-ns` select closed overlap with the declaration's
 source-native validity interval. They do not align clocks or convert to UTC.
 
@@ -101,6 +103,14 @@ page binds the principal, filters, page size, complete verified index, all read
 limits and current authority/effect prefix. Changing those inputs invalidates the
 cursor. Optional `--anchor` / `anchor` pins the current deployment token.
 
+Earlier complete-index cursors also bind the exact query description used
+before observer discovery was added. If a non-observer token misses the current
+stream, the reader checks that earlier description once against the same
+verified rows, anchor, principal, filters and limits. This adds at most one
+bounded in-memory reconstruction and no second store scan. The reader checks
+cancellation before retrying. Observer queries never take this compatibility
+path. A foreign token cannot supply a page offset.
+
 The default and maximum complete index is 4,096 supported reports, reduced by
 `--max-query-results`. Its bound applies before filters. One cumulative allowance
 of at most 256 MiB and 65,536 payload-read attempts covers history, report metadata
@@ -113,3 +123,53 @@ Use a discovered detector handle with [the track query](AGENT_TRACKS_QUERY.md),
 or a screened zone-report handle with [the QSR query](QSR_OBSERVATIONS.md).
 Both source-verified readers require their own separate explicit grant and can
 refuse a handle that discovery successfully returned.
+
+## Windowed observer history
+
+For a daemon with more observer records than the complete-index row allowance,
+select the windowed traversal explicitly:
+
+```sh
+fss query --target reports --family observer_event --observer-history windowed \
+  --root /absolute/path/to/deployment --max-entries 16 --max-query-results 16 --json
+```
+
+The same request through the existing MCP `query` tool is:
+
+```json
+{
+  "target": "reports",
+  "family": "observer_event",
+  "observer_history": "windowed",
+  "max_entries": 16,
+  "max_query_results": "16"
+}
+```
+
+This mode verifies every current observer declaration and payload before returning
+a result, keeps a compact declaration/lifecycle index, and materializes only the
+requested page's full metadata rows. `max_query_results` bounds those materialized
+rows and must be at least `max_entries`. A history exceeding 4,096 records can be
+queried without increasing that row allowance. The existing total authority-history
+and aggregate byte/read ceilings still apply. Each page scans bounded history;
+this is not a persistent index with constant I/O per page.
+
+Filters never hide invalidation: a later reset, provider switch, session opening
+or site-wide gap can supersede an earlier beat even when that lifecycle record is
+outside the requested time range. Current deletion and privacy comparisons retain
+their typed gaps. Corrupt excluded records, changed authority, exhausted read
+budgets and cancellation refuse the query without delivering a partial empty set.
+
+Windowed continuations bind the complete verified declaration/lifecycle commitment,
+current authority/effect prefix, principal, filter, page size and all limits. Return
+the exact token with the same `observer_history` mode. Complete-index and windowed
+tokens are deliberately incompatible; there is no automatic rebase or offset guess.
+Omitting the mode preserves the original complete-index reader and its 4,096-record
+ceiling. Other families cannot select this mode.
+
+Observer rows remain metadata-only: typed lifecycle/accounting outcomes, original
+receipt commitments, provenance and uncertainty are available, while answer values,
+coordinates, provider logs, transcripts and recurrent state remain withheld. These
+records do not establish current source custody or a physical observation. Their
+three metadata handles can identify the same canonical observer record; that object
+is an observer event, not a legacy object manifest.

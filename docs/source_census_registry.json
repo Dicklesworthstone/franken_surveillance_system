@@ -2,7 +2,7 @@
   "schema": "fss.source_census_research_ledger.v1",
   "requirementId": "DOC-040",
   "beadId": "fss-x4a.5.40",
-  "asOf": "2026-08-31",
+  "asOf": "2026-12-19",
   "externalSnapshotDate": "2026-08-30",
   "canonicalNames": [
     "source_census",
@@ -72,17 +72,24 @@
       "id": "SRC-SIB-FRANKENSQLITE-001",
       "project": "frankensqlite",
       "repositoryOrUrl": "local-sibling://frankensqlite",
-      "revisionPin": "sibling-audit:2026-08-31",
-      "asOfDate": "2026-08-31",
-      "license": "MIT-OR-Apache-2.0",
-      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FSQL-001 and exact revision closure.",
+      "revisionPin": "2c3ce9fe8289eb56e0caf18463e1a630dc94ca40",
+      "asOfDate": "2026-12-19",
+      "license": "MIT License (with OpenAI/Anthropic Rider)",
+      "redistributionConstraints": "Candidate only. Owner review of the license discrepancy, exact DSR closure and mechanism-specific admission remain pending.",
       "deepDiveDoc": "docs/deep-dives/FRANKENSQLITE.md",
       "admissionDossier": "docs/deep-dives/FRANKENSQLITE_ADMISSION.md",
       "inspectedArtifacts": [
+        "LICENSE",
+        "Cargo.toml",
+        "Cargo.lock",
         "README.md",
-        "begin_concurrent.rs",
-        "commit_combiner.rs",
-        "bocpd.rs"
+        "crates/fsqlite-mvcc/Cargo.toml",
+        "crates/fsqlite-mvcc/src/lib.rs",
+        "crates/fsqlite-mvcc/src/begin_concurrent.rs",
+        "crates/fsqlite-mvcc/src/commit_combiner.rs",
+        "crates/fsqlite-mvcc/src/bocpd.rs",
+        "crates/fsqlite-mvcc/src/witness_objects.rs",
+        "crates/fsqlite-mvcc/src/witness_publication.rs"
       ],
       "mechanismsLearned": [
         "Multi-version canonical ledger with semantic read/write witnesses and SSI",
@@ -90,7 +97,8 @@
         "Online BOCPD regime-change detection"
       ],
       "limitationsAndUnknowns": [
-        "Sibling source presence is not persistence qualification; ledger serializes observations rather than physical reality"
+        "The 2026-08-31 census recorded MIT-OR-Apache-2.0. The sampled LICENSE header differs.",
+        "The ledger serializes observations. Persistence and recovery require independent qualification."
       ],
       "sharedFailureDomains": [
         "Local disk durability and WAL recovery boundaries"
@@ -104,8 +112,8 @@
         "INT-FSQL-001",
         "GATE-115"
       ],
-      "whyNotAdopted": "Pending INT-FSQL-001 direct-crate admission, crash-recovery oracle parity, and witness conformance.",
-      "evidenceToChangeDecision": "Green INT-FSQL-001 admission bundle with pinned sibling revision and MVCC/SSI differential proof.",
+      "whyNotAdopted": "Pending exact closure, license review, ledger admission and witness conformance. IMP-FSQL-AGENT-001 requires separate GATE-115 proof.",
+      "evidenceToChangeDecision": "Reviewed pin and features, INT-FSQL-001 ledger evidence and independent GATE-115 differential proof for agent revisions, recovery and rollback.",
       "linkStatus": "pinned_local_sibling",
       "supersededBy": null,
       "tombstoneReason": null
@@ -496,20 +504,25 @@
       "linkStatus": "pinned_local_sibling",
       "supersededBy": null,
       "tombstoneReason": null
-    }
-  ],
-  "adjacentCandidates": [
+    },
     {
       "id": "SRC-ADJ-FRANKENTUI-001",
       "project": "frankentui",
       "repositoryOrUrl": "local-sibling://frankentui",
-      "revisionPin": "sibling-audit:2026-08-31",
-      "asOfDate": "2026-08-31",
-      "license": "MIT-OR-Apache-2.0",
-      "redistributionConstraints": "Owner-controlled candidate; requires dedicated mechanism owner and admission gate.",
+      "revisionPin": "646b3d2cd928e96887944aebf080814db64e6816",
+      "asOfDate": "2026-12-19",
+      "license": "MIT License (with OpenAI/Anthropic Rider)",
+      "redistributionConstraints": "Design transplant only. The sampled LICENSE header differs from the August MIT-OR-Apache-2.0 entry. Redistribution requires separate review.",
       "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
       "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "inspectedArtifacts": [
+        "LICENSE",
+        "crates/ftui-runtime/src/program.rs",
+        "crates/ftui-render/src/buffer.rs",
+        "crates/ftui-render/src/diff.rs"
+      ],
       "mechanismsLearned": [
+        "IMP-FTUI-COCKPIT-001 binds the first-party fss-cli cockpit to a virtual cell buffer and scripted IPC disconnect model",
         "Diff-based terminal rendering, RAII terminal restore, deterministic widget snapshots"
       ],
       "limitationsAndUnknowns": [
@@ -522,14 +535,18 @@
         "TUI cannot hold secret or effect authority merely because it runs locally"
       ],
       "provenanceClass": "owned_sibling_source",
-      "adoptionStatus": "candidate_not_admitted",
-      "owningContractOrGate": "DEEP-ADJACENT-001",
-      "whyNotAdopted": "Prospective TUI candidate not yet needed for core substrate and lacking FSS workload qualification.",
-      "evidenceToChangeDecision": "Declared semantic owner, dependency-direction review, and FSS ops-console qualification receipts.",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "GATE-115"
+      ],
+      "whyNotAdopted": "The registry records an implemented adapter. Direct crate use and production qualification remain unproven.",
+      "evidenceToChangeDecision": "GATE-115 proof of deterministic navigation, masked projections and read-only offline recovery without effect authority.",
       "linkStatus": "pinned_local_sibling",
       "supersededBy": null,
       "tombstoneReason": null
-    },
+    }
+  ],
+  "adjacentCandidates": [
     {
       "id": "SRC-ADJ-FRANKENUI-001",
       "project": "frankenui",

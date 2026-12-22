@@ -87,6 +87,9 @@ samples. Those bounds are not an object's bounding box.
 
 The first frame establishes a baseline. Source gaps, skipped sequences, recording/source
 changes, geometry changes and decoder/interpretation changes invalidate comparisons.
+A change in the privacy mask binding also resets the baseline with
+`interpretation_changed`. The activity sampler selects the reset frame without
+charging a pixel comparison. The next comparable frame uses that new baseline.
 Every applicable reset reason is retained, with `comparison:null`, rather than fabricated
 zero change. A comparable unchanged pair has measured `changed_pixels:0` and `candidate:false`.
 Neither outcome certifies absence, live coverage, safe conditions or lack of a person.

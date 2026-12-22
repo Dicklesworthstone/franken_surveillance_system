@@ -1,0 +1,89 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-14_REALITY_CHECK.json",
+  "mission": "Make the consolidated CLI usable by operators and qualification scripts. Keep evidence counts and test results tied to their sources.",
+  "requirements": [
+    "GOAL-011",
+    "GOAL-013",
+    "GOAL-016",
+    "GOAL-017",
+    "WP-180",
+    "WP-190",
+    "GATE-110",
+    "RC-52",
+    "RC-T45"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "remote_tracking_main": "5381deb431cebccac791bd468c077c1383160330",
+    "scope": "Shared working tree. This change depends on uncommitted consolidation and simulator extraction.",
+    "source_list_sha256": "3c0437a0bbc85fd1a1ee2667606a45e9284e2c6445b157d4ea44bf27f91b5e66",
+    "source_list": "qualification-artifacts/reality-check-2026-12-15/cli-packaging/sources.sha256",
+    "scope_limit": "83 implementation, test, workflow and documentation inputs. The list excludes this handoff, the manifest overlay, tracker and unrelated changes."
+  },
+  "authority": "Local programming, offline Rust qualification, synthetic fixtures and loopback. No device, credential, vendor, deployment, retention, policy or release authority.",
+  "investigations": [
+    {
+      "case": "CLI target drift",
+      "observation": "Locked Cargo metadata exposes fss, fss-mcp and fss-daemon. Building fss-infer directly exits 101.",
+      "repair": "Install 46 hard links to an isolated copy of the selected fss artifact. Route qualification through explicit Cargo output and keep independent integration targets unfiltered.",
+      "countercheck": "Validate all installed names with only the new directory in PATH. Exercise missing, duplicate, stale, wrong-owner and failed builds."
+    },
+    {
+      "case": "Empty or misleading Rust results",
+      "observation": "The simulator owns the SLO tests. Three service contracts require integration targets. 24 provenance reads still pointed at the old modules.",
+      "repair": "List each harness, then match names and exact execution counts. Refuse an ignored, missing or filtered assertion within the selected scope. Hash the actual simulator paths.",
+      "countercheck": "Nine failures reproduced before repairing the query and cost source paths. All 23 tests in the focused harness passed after repair."
+    },
+    {
+      "case": "Incorrect domain attribution",
+      "observation": "The chart read wrapper records instead of their evidence edges. The summary and chart disagreed.",
+      "repair": "Read the indexed edges, distinguish unassigned references from named domains, and preserve repeats, contradictions and neutral evidence.",
+      "countercheck": "77 dashboard tests and a direct Chrome rendering check of the chart function with synthetic inputs passed."
+    }
+  ],
+  "claims": [
+    {
+      "id": "fss-yp472",
+      "status": "closed",
+      "scope": "Presentation data and chart copy. No stored format change."
+    },
+    {
+      "id": "fss-rc-bridge-epic-tzu2o.84",
+      "status": "partial",
+      "remaining": "Clean build, full installed workflow and native platform qualification."
+    },
+    {
+      "id": "fss-rc-bridge-epic-tzu2o.85",
+      "status": "open",
+      "remaining": "Independent replay by a separate verifier."
+    }
+  ],
+  "evidence": "qualification-artifacts/reality-check-2026-12-15/cli-packaging/",
+  "proof_limits": [
+    "A fresh isolated Cargo build timed out after 2400 seconds. No fresh product binary was qualified.",
+    "The direct 23-test Rust harness compiled current simulator and contract modules with cached dependencies. It did not run all four Cargo runners.",
+    "Earlier Linux executables matched standalone help in 46 cases. Import, backup verification, alert-fenced restore, site preview and refusal, local dashboards and reconnect ran with those earlier executables.",
+    "No evidence of native macOS parity, a clean DSR run, or real device behavior."
+  ],
+  "invalidators": [
+    "Changed manifest, Cargo targets, dispatch registry, selected tests, toolchain or executable digests require rediscovery and replay.",
+    "The shared index includes unrelated staged deletions and main trails the tracked remote. The local patch is incremental against the starting checkout."
+  ],
+  "obligations": {
+    "effect_leases": [],
+    "external_effects": [],
+    "release": "unqualified",
+    "publication": "held to preserve shared work",
+    "rollback": "Select the previous versioned prefix through PATH. Keep its files intact."
+  },
+  "continuations": [
+    "Use the README installation command on a controlled host. Recheck all 46 command names, then replay hydration, detect, watch, QSR, verify, restore and denial scenarios from that installation.",
+    "Run RC-T34, RC-T35, RC-T36 and RC-T39 in working-tree mode with the correct dependency closure. A missing stage, assertion or execution is a failure.",
+    "Run the native macOS lane and independent RC-T45 before closing RC-52. Reconcile the shared changes with the remote before publication."
+  ]
+}

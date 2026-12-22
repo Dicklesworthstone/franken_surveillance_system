@@ -43,6 +43,30 @@ It provides deterministic, explicit-authority control over:
   - `fss service render-unit --spec <file> --json` — validates and deterministically renders hardened `systemd`, `launchd`, Windows SCM, supervised foreground, or container-init descriptors (`host_activation_performed = false`).
   - `fss service inspect-checkpoint --checkpoint <file> --json` — verifies and inspects canonical `SVLC` v1 binary checkpoints fail-closed.
 
+## Prometheus listener lifecycle
+
+The optional `PrometheusMetricsServer` binds to loopback by default. The owner must explicitly
+permit a non-loopback bind. Starting a server requires a positive `socket_timeout` representable
+in runtime nanoseconds. The default is 500 ms. One deadline covers the entire accepted scrape,
+including partial reads, rendering and short writes. A client cannot extend it by sending
+additional bytes. A request needs a complete header terminator within 4,096 bytes. Incomplete
+headers and timeouts close the connection without starting a response.
+
+The worker handles one stream at a time. It pins an immutable snapshot before formatting and
+releases the store lock before rendering or writing. A nonblocking socket poll that needs more
+time yields to the Asupersync timer for at most 5 ms or the remaining budget, whichever is
+shorter. Stopping the server requests cancellation and signals the pending wait. The worker
+drops the stream and listener before the region finishes draining. This library API does not
+enable an endpoint by default.
+
+The RC-T05 runner checks production daemon sources with
+`python3 scripts/asupersync_concurrency_guard.py --daemon-only`. The focused RC-94 tests exercise
+partial headers, the size limit, expiry at a virtual clock jump, and idle and connected drains.
+
+```sh
+cargo test --locked -p fss-daemon --lib --test adapter_matrix_e2e rc_94_
+```
+
 ## Registered Digest Domains
 
 Registered in [`registries/DIGEST_DOMAINS.md`](../registries/DIGEST_DOMAINS.md):

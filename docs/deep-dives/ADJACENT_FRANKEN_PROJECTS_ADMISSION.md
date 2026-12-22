@@ -44,7 +44,18 @@ its import-admission gate), **imported** (a concrete crate is in the closure).
 
 ## Verdict
 
-The boundary is intact and verified on 2026-10-11: zero adjacent-project
-crates in `Cargo.lock`; the gated families exist precisely so a future
-admission must pass its per-crate gate rather than ride in on family
-membership. Nothing is "admitted merely by mention."
+The boundary is intact and verified: zero adjacent-project crates in `Cargo.lock`;
+the gated families exist precisely so a future admission must pass its per-crate gate
+rather than ride in on family membership. Nothing is "admitted merely by mention."
+
+## Empirical Prospective Evaluation (`DOC-023`, `fss-x4a.5.23`, 2026-12-15)
+
+Automated compatibility audit (`scripts/doc_023_adjacent_import_eval.py`,
+`scripts/e2e/doc_023_adjacent_import_eval.sh`) against exact local sibling revisions:
+
+| Project | Domain | Pinned Revision | Semantic Owner | Decision | Key Constitutional Blockers |
+|---|---|---|---|---|---|
+| `franken_whisper` | audio | `fb69599b5422` | `fss-media-audio` | `defer` (direct import `reject`) | `DEP-AUD-023` (`serde`/`serde_json`), `deny` vs `forbid(unsafe_code)`, `INV-008` opt-in audio boundary |
+| `franken_ocr` | ocr | `ceb71bc5ab5c` | `fss-model-ocr` | `defer` (direct import `reject`) | `DEP-AUD-023` (`serde`/`serde_json`), `stdarch`/`deny(unsafe_code)`, embedded pull manifest + PII redaction |
+| `frankensim` | simulation | `2a39a9d37a6f` | `fss-qual-sim` | `reject` (production); lab-only `DEP-CLASS-F4` | module-level `#[allow(unsafe_code)]` opt-outs incompatible with `#![forbid(unsafe_code)]` |
+| `frankenmermaid` | diagram | `d174a9bb7d37` | `fss-report` | `defer` (direct import `reject`) | `DEP-AUD-023` (`serde`/`serde_json`); highest future candidate once Serde-free `#![forbid(unsafe_code)]` slice exists |

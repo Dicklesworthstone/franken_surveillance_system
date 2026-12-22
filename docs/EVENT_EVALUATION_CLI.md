@@ -151,6 +151,29 @@ the binding. Raw property, session and recording identifiers are omitted from th
 Use the **fixed operating point** for the prespecified threshold. The pooled curve and
 budget-selected operating point are descriptive measurements of the evaluated split.
 
+The additive `holdout_error_ledger` (`fss.evaluation.holdout_errors.v1`) explains the
+fixed operating point for the submitted model. The existing `truth_outcomes` describe
+the full ranking. A matched event with a score of 700000 is therefore a miss at 800000.
+
+| Ordered list | Meaning at the declared threshold |
+| --- | --- |
+| `unmatched_event_ids` | Observable events with no match in the full ranking |
+| `below_threshold_event_ids` | Observable matches below the threshold |
+| `false_alert_candidate_ids` | Scored false positives at or above the threshold, including duplicates |
+| `not_observable_event_ids` | Excluded truths, outside the recall denominator |
+
+The first two lists sum to the false-negative count. The third reconciles with the
+false-positive count. Candidates in a gap or matched only to an unobservable event
+are neutral. Each list uses stable ID order and contains only IDs already in the report.
+Use opaque, exportable IDs in the source files.
+
+The SHA-256 ledger digest binds canonical schema text, the split manifest digest, the
+fixed point digest and the four lists in table order. Each list is a big-endian u64
+count followed by canonical text IDs. The existing report and split receipt digests
+are unchanged. The evaluator verifies the candidate digest, sorts at most 65,536
+candidate references and walks the outcomes once, with at most 16,384 truth IDs.
+It never selects a new threshold or changes alert policy.
+
 The check establishes consistency among supplied declarations. It cannot verify the
 completeness of a model's training history, the timestamps of threshold selection, or
 the identity of differently encoded recordings. The manifest reader never opens footage.
@@ -278,13 +301,20 @@ claim that source custody or privacy can never change after completion.
 ## Regression entrypoints
 
 ```sh
-cargo test -p fss-cli --bin fss-evaluate
+cargo test -p fss-cli --bin fss -- legacy_bins::fss_evaluate::
+cargo test -p fss-reference --lib -- evaluation::
 cargo test -p fss-cli --test evaluation_cli
 cargo test -p fss-core --test evaluation_budget_contract
 cargo test -p fss-core --test package_evaluation_contract
 cargo test -p fss-reference --test retained_package_evaluation_contract
 cargo test -p fss-cli --test retained_package_evaluation_cli
 ```
+
+`scripts/qualify.sh --lane threat` retains the public synthetic holdout result in
+step `thr-05-calibration-invalidation-and-cascade`. The verifier checks that the named
+test ran, that the expected IDs reconcile with the fixed point and that the ledger
+digest reproduces. This exercises scoring and receipt verification. Sealed field data
+and deployment quality require separate evidence.
 
 The existing interchange tests cover scoring, deterministic execution, coverage loss, invalid
 numbers/budgets, dangling references, missing input, and help. The core-only targets embed the

@@ -151,10 +151,13 @@ values, invalid fit policies and mapping overflow refuse. One nonrefillable work
 budget covers admission, all mappings and all native fit/validation calls.
 Cancellation, allocation refusal or exhausted work returns no successful prefix.
 
-In the disjoint-session profile, the real command's existing `ReplayCx`
-cancellation probe reaches every native geometry work charge and report-construction
-checkpoint. Wrapped cancellation retains `ERR-CLOCK-ALIGNMENT-CANCELLED-001` and
-the `cancelled` error outcome. Report construction enforces the 8 MiB limit while
+All three profiles check the command's `ReplayCx` cancellation probe at native
+geometry work charges, between trials during rendering and after report hashing.
+Cancellation at a file or output checkpoint or inside a nested fit returns
+`ERR-CLOCK-ALIGNMENT-CANCELLED-001` with the `cancelled` outcome. The command
+drains and finalizes its context before returning.
+
+The disjoint-session profile enforces the 8 MiB limit while
 adding complete fields and reserves the response wrapper and final newline. An
 over-limit report refuses in full before stdout is touched; no later session is
 dropped to make an earlier result fit.

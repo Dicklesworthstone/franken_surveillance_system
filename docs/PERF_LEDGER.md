@@ -366,3 +366,134 @@ between `StagingSpool::open` and `classify_roots`. Certified in-tree by
 child + 1 broken root forcing 2 fixed-point passes: `read_count == 2` for every intact object,
 down from `7`).
 
+## PERF-010 — Zero-copy privacy-dominant `Arc<MaskedFrameView>` 4-consumer spine (`RC-21` / `RC-T12`)
+
+- **Commit:** working tree on top of `bfe9e2ee6` (`RC-21` / `RC-T12` implementation in
+  `crates/fss-reference/src/ingest/privacy_mask/enforce.rs`,
+  `crates/fss-reference/src/ingest/sensor_health.rs`,
+  `crates/fss-reference/src/observer_net/firewall.rs`,
+  and `crates/fss-daemon/src/perception/privacy.rs`).
+- **Workload:** 8 consecutive 1080p (`1920x1080`) 4:2:0 YCbCr frames fanned out across 4 concurrent
+  downstream consumers (Stage 1 optical health, Stage 2 motion-ROI, Stage 3a perception/ML, and
+  thumbnail/preview/observer egress) with an active `320x240` neighbor privacy mask policy.
+- **Host:** host-independent exact allocated/resident pixel byte accounting (`0` variance across runs;
+  wall-clock noise excluded).
+- **Command:** `bash scripts/e2e/rc_t12_masked_frame_spine_e2e.sh`
+  (runs `cargo test --locked --offline -j 8 -p fss-daemon --test masked_frame_view_compile_fail` and
+  `cargo test --locked --offline -j 8 -p fss-daemon --test masked_frame_view_zero_leak`).
+- **Samples:** deterministic exact byte counts across `8` 1080p frames x `4` consumers.
+
+| Operation cost term (per 1080p frame, 4 consumers) | legacy 4x RGB clone baseline | `Arc<MaskedFrameView>` spine | delta |
+|---|---|---|---|
+| Peak allocated pixel bytes (all 4 consumers access RGB) | `24,883,200` B (`4 * 6,220,800` B) | `9,331,200` B (`3,110,400` B YUV420 + `1 * 6,220,800` B lazy `OnceLock` RGB) | **`-62.5%`** (target `>= 60%`) |
+| Peak allocated pixel bytes (luma/YUV420-only tick, RGB unmaterialized) | `24,883,200` B | `3,110,400` B | **`-87.5%`** |
+| Extra pixel buffer copies per downstream consumer | `3` full-frame RGB copies (`18,662,400` B) | `0` (`Arc::clone` + identical `masked_rgb().as_ptr()`) | **`-100.0%`** |
+
+**Semantic & privacy equivalence (countermetrics):**
+- **Bit-identical pixel equivalence (`0-LSB` delta):** `rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence`
+  verifies 0-LSB byte-exact equality of both `masked_luma()` and `masked_rgb()` against legacy
+  `MaskBinding::apply_luma` / `apply_rgb`, plus `0` surviving `#FF00FF` / `Y=255` canary pixels
+  across all 5 downstream boundaries (Stage 1 optical health, ROI crop, `PerceptionEngine::mask_frame_view`,
+  redacted thumbnail, and decoded `EgressMediaGate` JPEG).
+- **Compile-time non-bypassability:** `masked_frame_view_compile_fail` verifies with real `rustc`
+  (plus a mandatory compile-pass positive control) that reading `SealedRawFrame.pixels`, constructing
+  `MaskedFrameView` directly, or passing `SealedRawFrame` into `screen_optical_quality_from_masked_view`
+  or `EgressMediaGate::prepare_from_masked_view` are compile errors (`E0616`/`E0609`, private fields, `E0308`).
+- **Excluded:** wall-clock SIMD YCbCr->RGB vectorization speedups (deferred to `RC-23`).
+
+## PERF-011 — Pure-Rust `core::simd` INT8/Group-INT4 executor, E-Graph fusion, persistent morsel pool, MV/CBP pre-gate & 2nd `.fmpk` crop verifier (`RC-20` / `RC-T09a`)
+
+- **Commit:** working tree on top of `d961b4303` (`RC-20` / `RC-T09a` implementation across
+  `crates/fss-model-ir/src/quantization.rs`,
+  `crates/fss-codec-h264/src/mv_cbp_gate.rs`,
+  `crates/fss-codec-h265/src/mv_cbp_gate.rs`,
+  `crates/fss-reference/src/optimized_executor/egraph_fusion.rs`,
+  `crates/fss-reference/src/optimized_executor/quant_simd.rs`,
+  `crates/fss-reference/src/ingest/roi_crop.rs`,
+  `crates/fss-reference/src/crop_verifier_package.rs`,
+  and committed `models/fss-crop-verifier/fss_crop_verifier_v1.fmpk`).
+- **Models:**
+  1. `models/yolox-nano/yolox_nano.fmpk` (`sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74`), 416x416, 286 IR nodes, 522,553,408 Conv2d MACs, `model_family:yolox-nano-cspdarknet:v1`.
+  2. `models/fss-crop-verifier/fss_crop_verifier_v1.fmpk` (`sha256:ff7bd44bad7df77b42e2453580b8ce91a046b3f48fef331e7311543a5aebf372`), `MOD-FSS-CROP-VERIFIER-001`, 64x64 RGB crop classifier, `model_family:depthwise-separable-crop-verifier:v1` (`INV-055` disjoint failure domain).
+- **Workloads:**
+  - Full-frame `yolox_nano.fmpk` on pinned conformance `silhouette` input (`tests/yolox_support/cases.rs`, 416x416 letterbox) across `threads = 1, 2, 4, 8` (`5` warm runs per `(mode, threads)` after `1` warmup run).
+  - Stage 2 zero-copy active-ROI luma SAD cropper on `1920x1080` `Arc<MaskedFrameView>` (`20` warm runs).
+  - End-to-end H.264 MV/CBP pre-gate + YOLOX-Nano INT8 over real FFmpeg `static_120f.h264` (`120` frames, 30 fps, `<= 2.0 s` forced heartbeat).
+  - 2nd independent `.fmpk` crop verifier `64x64` crop inference (`20` warm runs on foliage & upright person crops).
+- **Host:** `AMD Ryzen Threadripper PRO 5995WX`, process affinity pinned to 32 logical CPUs (`48-63,112-127` = 16 physical cores, SMT2, `nice=5`), shared loaded workstation (`loadavg = 15.33–17.53` during baseline SSE2 runs; `loadavg = 66.12` during `x86-64-v3` run). Because this host is heavily contended (even unchanged `ScalarExecutor` took `7,761 ms` vs `3,085 ms` in `PERF-001`, and unchanged `OptimizedGraph` took `108–1525 ms` depending on load), same-process in-run comparisons and CPU-time ratios are reported alongside raw wall-clock latency.
+- **Commands:**
+  - Baseline x86-64 (SSE2, `0` `libm::fmaf` calls):
+    `RCH_ENABLED=false cargo run --release --locked --offline -j 8 -p fss-reference --example rc20_benchmark -- --runs 5`
+  - AVX2+FMA (`x86-64-v3`, `68` hardware `vfmadd*ps` instructions, `#![forbid(unsafe_code)]`):
+    `CARGO_TARGET_DIR=/data/cargo-targets/rc20-v3 RUSTFLAGS="-C target-cpu=x86-64-v3" RCH_ENABLED=false cargo run --release --locked --offline -j 8 -p fss-reference --example rc20_benchmark -- --runs 5`
+  - Full E2E harness:
+    `bash scripts/e2e/rc_t09a_ml_speed_and_oracle_e2e.sh --working-tree`
+
+### Full-frame YOLOX-Nano (`silhouette`, 5 warm runs/arm, baseline `x86-64` SSE2, `loadavg = 15.33`)
+
+| Executor / Mode | Resident weights | 1T median / CPU (ms) | 2T median / CPU (ms) | 4T median / CPU (ms) | 8T median / CPU (ms) | Top-1 person row / score / IoU vs F32 | Steady-state slot reallocs |
+|---|---|---|---|---|---|---|---|
+| `OptimizedGraph` F32 (0-ULP ref) | `7,280,600` B | `911.8` (`loadavg=45`) | — | `108.28` / `302.0` | — | `3236` / `0.8840` / `1.0000` | N/A |
+| `OptimizedQuantGraph` `SymmetricInt8PerChannel` | `1,004,856` B (`-86.2%`) | `162.76` / `164.0` | `107.63` / `148.0` | `114.31` / `178.0` | `136.60` / `238.0` | `3236` / `0.8698` (`Δ=0.014`) / `0.9851` | **`0`** |
+| `OptimizedQuantGraph` `GroupWiseInt4WeightOnly{32}` | `720,952` B (`-90.1%`) | `141.67` / `132.0` | `126.43` / `154.0` | **`90.92`** / `150.0` | `99.10` / `184.0` | `3236` / `0.8300` (`Δ=0.054`) / `0.9192` | **`0`** |
+| `OptimizedQuantGraph` `FastF32Simd` | `3,620,156` B (`-50.3%`) | `118.02` / `122.0` | `119.07` / `154.0` | `113.55` / `170.0` | `152.30` / `242.0` | `3236` / `0.8840` (`Δ=0.000`) / `1.0000` | **`0`** |
+
+*(Supplementary `x86-64-v3` AVX2+FMA measurement at extreme contention `loadavg = 66.12`, 54 runnable processes on 16 physical cores: `OptimizedGraph` 4T `1525.75 ms` wall / `1314 ms` CPU vs `FastF32Simd` 1T `899.65 ms` / `866 ms` CPU (`-34.1%` CPU), `GroupWiseInt4{32}` 2T `903.27 ms` / `1010 ms` CPU (`-40.8%` wall), and `SymmetricInt8PerChannel` 4T `1133.48 ms` / `1020 ms` CPU, 8T `1116.58 ms` / `990 ms` CPU (`-26.8%` wall).)*
+
+### Cascade & 2nd Verifier Metrics (baseline `x86-64` SSE2, `loadavg = 15.33–17.53`)
+
+| Pipeline Stage | Target (`RC-20`) | Measured | Status / Notes |
+|---|---|---|---|
+| Stage 2 zero-copy `1080p` luma ROI crop (`Arc<MaskedFrameView>`) | `< 0.2 ms`, 0 RGB copy | **`0.1141 ms`** (`loadavg=17.5`, `full_rgb_materialized=false`) | **PASS** (sequential SIMD `Simd<u8,16>->Simd<u16,16>` row scan) |
+| H.264 MV/CBP pre-gate + YOLOX-Nano INT8 (`static_120f.h264`, `<= 2.0 s` heartbeat) | `>= 80%` skip, `>= 100` effective FPS | **`98.3%` skip** (`119/120` decode bypasses, `2` heartbeats), **`427.0` effective FPS** (`281.04 ms` for 120 frames) | **PASS** (`4.27x` above target) |
+| 2nd `.fmpk` crop verifier (`MOD-FSS-CROP-VERIFIER-001`, 64x64 INT8) | `<= 15 ms` | **`0.331 ms`** (`0.453 ms` at `loadavg=17.5`, `0.751 ms` at `loadavg=66.1`) | **PASS** (`45x` faster than target; `foliage=BenignFoliage(1.000)`, `person=Person(1.000)`, `max_prob_delta=0.00000`) |
+
+**Changed operation-cost terms:**
+- Compile-time E-Graph fusion (`egraph_fusion.rs`) eliminates `112` nodes on YOLOX-Nano (`Focus2x2` collapses `8` strided `Slice` + `1` `Concat(axis=1)` into `1` single zero-copy pass; `104` `Conv2d+SiLU` fused into epilogues; `fold_conv_batchnorm_weights` certified `<= 1e-6` normalized error).
+- Packed weight footprint drops `7.28 MB -> 1.00 MB` (`-86.2%`, `SymmetricInt8PerChannel`) and `720.9 KB` (`-90.1%`, mixed-precision `GroupWiseInt4WeightOnly{32}` packing heavy `taps >= 128 && c_out >= 64` layers into 4-bit nibbles with overflow-free 32-tap `Simd<i16, 8> -> Simd<i32, 8>` inner loops while holding narrow stem/head boundary layers in per-channel INT8).
+- Region-owned `PersistentQuantPool` inside `QuantScratchArena` eliminates per-frame/per-layer thread spawns (`0` steady-state slot reallocations; strict RAII `request -> drain -> finalize` in `Drop`).
+- Zero-allocation 64-bit per-frame weight/scale integrity check replaces 2 MB/frame SHA-256 while retaining full SHA-256 `verify_quantized_integrity()` at `prepare()` and audit time; `mul_add_simd8` eliminates all `libm::fmaf` calls on baseline `x86-64` while emitting hardware `vfmadd*ps` on `x86-64-v3`.
+- Compressed-domain H.264 100% `P_Skip` entropy fast path bypasses pixel reconstruction & deblocking on `119/120` static frames with `0-LSB` DPB parity while enforcing mandatory `<= 2.0 s` full-frame heartbeats (`certifies_absence_during_skip == false`).
+
+**Semantic equivalence & fallback proofs (countermetrics):**
+- **Thread determinism:** identical SHA-256 output digests across `threads = 1, 2, 4, 8` for all three modes on both YOLOX-Nano and `MOD-FSS-CROP-VERIFIER-001`.
+- **Oracle parity:** YOLOX-Nano F32 reference matches pinned offline ONNX Runtime goldens (`models/yolox-nano/conformance.txt` via `tests/yolox_nano_conformance.rs`); `FastF32Simd` matches F32 reference with `IoU = 1.0000, score_delta = 0.00000`; `SymmetricInt8PerChannel` hits `IoU = 0.9851, score_delta = 0.01419` (same anchor row `3236`); `GroupWiseInt4WeightOnly{32}` hits `IoU = 0.9192, score = 0.8300` (same anchor row `3236`, 0 dropped threat boxes); `MOD-FSS-CROP-VERIFIER-001` `OptimizedGraph` matches `ScalarExecutor` `0-ULP` and INT8 matches with `max_prob_delta = 0.00000`.
+- **Automatic fail-safe fallback:** injecting `f32::NAN` activation (`NonFiniteInputActivation`) or flipping a quantized scale bit (`CorruptQuantizedChecksum`) triggers immediate automatic fallback to `ScalarExecutor`, reproducing exact `0-ULP` F32 output digests.
+- **Slow-crawl safety & model-family independence:** `mv_cbp_gate_tests` proves `< 2 px/frame` crawling targets are caught within `<= 2.0 s` (`0` misses); `second_verifier_independence_tests` proves disjoint `model_family_generation` corroboration and foliage/pet disagreement suppression with `knowledge_state == "conflicted"` and preserved raw evidence handles.
+
+**Retained artifacts:** `qualification-artifacts/reality-check-2026-12-12/rc-t09a/`.
+
+**Excluded / honest qualification caveats:**
+- Absolute `<= 40 ms` 4-core full-frame YOLOX-Nano wall-clock latency (`--strict`) could not be certified on this shared workstation due to persistent `loadavg = 15–74` across 16 pinned physical cores (`OptimizedGraph` itself slowed 4–10x vs `PERF-001`); certifying absolute `<= 40 ms` wall-clock requires an uncontended native DSR host (`scripts/e2e/rc_t09a_ml_speed_and_oracle_e2e.sh --strict` with `-C target-cpu=x86-64-v3` or ARM64 NEON).
+- Live Python `onnxruntime` package is not installed in this offline container; YOLOX-Nano ONNX Runtime parity is anchored against the committed pinned offline ONNX Runtime goldens (`models/yolox-nano/conformance.txt`), while `MOD-FSS-CROP-VERIFIER-001` is a first-party pure-Rust `.fmpk` verified `0-ULP` against `ScalarExecutor`.
+
+## PERF-012 — 3-binary consolidation (49 -> 3), 82.5K LOC `fss-qual-sim` extraction & compact wire envelopes (`RC-10` / `RC-T15`)
+
+- **Commit:** working tree on top of `main` (`RC-10` / `RC-T15` across `crates/fss-qual-sim/`,
+  `crates/fss-cli/Cargo.toml`, `crates/fss-cli/src/{main.rs,multicall.rs,legacy_bins.rs,compact_envelope.rs,fss_cmd.rs,session_cmd.rs,status_cmd.rs,orient_cmd/*,unified/mod.rs}`,
+  and `crates/fss-cli/tests/{binary_consolidation_tests.rs,compact_envelope_tests.rs}`).
+- **Workload:**
+  - Workspace binary count and dev executable footprint (`cargo metadata --no-deps --format-version 1 --offline` + built `debug/` executables).
+  - Production crate source audit across all 11 core/runtime/CLI/daemon crates (`2,496` production `.rs` files).
+  - Real `ReferenceDeployment` with ingested 8-frame MJPEG clip, active `PrivacyMaskPolicy` `(0,0,64,48)`, and published `WatchReport` event: full vs `--compact` JSON wire payloads on `fss session open`, `fss session orient`, and `fss session orient --view pulse`.
+- **Host:** deterministic host-independent byte/LOC/target counts (`0` variance across runs).
+- **Command:** `bash scripts/e2e/rc_t15_binaries_envelopes_cli_e2e.sh --working-tree`
+- **Samples:** deterministic exact byte and structural counts (run `20261214T095424Z`).
+
+| Metric | Before (`HEAD` pre-`RC-10`) | After (`RC-10` / `RC-T15`) | Delta |
+|---|---|---|---|
+| Default workspace `[[bin]]` targets | `49` (`48` in `fss-cli` + `1` in `fss-daemon`) | **`3`** (`fss`, `fss-mcp`, `fss-daemon`; `autobins = false`) | **`-93.9%`** (`16.3x` fewer binaries) |
+| Built dev executable footprint | `~13–15 GiB` across `49` bins (`2.46 GiB` for just `8` bins) | **`1,192,302,088 B` (`1.11 GiB`)** total (`fss`: `489.9 MB`, `fss-mcp`: `391.2 MB`, `fss-daemon`: `311.2 MB`) | **`~-91%`** (`~11–13x` smaller target footprint) |
+| Production `*slo_*.rs` + qual simulators in prod `src/` | `32` modules / `82,452 LOC` (`29` `*slo_*.rs` = `72,835 LOC` + `model_quality_proof.rs` + `transcript_equivalence.rs` + `universal_dispatcher`) | **`0` files / `0 LOC`** in prod crates (all moved to L7 `crates/fss-qual-sim`, zero prod dep links) | **`-100.0%`** (`-82,452 LOC` out of prod crates) |
+| Ambient `std::time` leaks in `crates/fss-core/src/` | `8` files (`36` calls inside `slo_*.rs`) | **`0`** files / **`0`** hits | **`-100.0%`** |
+| `fss session open --json` wire payload (real watch fixture) | `64,393 B` (`~16,098` tokens) | **`3,569 B`** (`--compact`, includes full 7-digest `contractBasis` once + `contractBasisDigest` + `SemanticCompressionReceipt`) | **`-94.5%`** (`18.0x` smaller, `<= 4,096 B`) |
+| `fss session orient --json` wire payload (subsequent turn) | `~64 KB` (repeated full 7-digest `contractBasis`) | **`2,975 B`** (`--compact`, digest-only `contractBasisDigest` + priced `contractBasis` hydration handle) | **`-95.4%`** (`21.6x` smaller, `<= 4,096 B`) |
+| `fss session orient --view pulse --json` wire payload | `~12–48 KB` | **`1,453 B`** (`--compact`, zero omitted protected worlds/contradictions/gaps/obligations/warnings) | **`-97.7%`** (`<= 1,536 B`) |
+
+**Semantic, privacy & compatibility equivalence (countermetrics):**
+- **Multicall parity & namespace disambiguation:** `binary_consolidation_tests` verifies real symlink `argv[0]` dispatch for legacy companion names (`fss-probe`, `fss-dashboard`, `fss-archive`) and proves zero namespace collision between unified `fss archive` (cloud/pack AEAD archive domain) and legacy `fss-archive` (local capture archive operator); `unified_cli_grammar_contract` (`6/6`), `doctor_cli_contract` (`4/4`), and `cli_argument_parsing` (`27/27`) pass unchanged.
+- **Lossless decision preservation:** compact envelopes emit a verifiable `SemanticCompressionReceipt` (`fss.semantic_compression_receipt.v1`) and preserve 100% of protected high-loss worlds, contradictions, coverage gaps, active obligations, indeterminate effects, and safety warnings, with priced hydration handles (`fullCapsule`, `contractBasis`) and `--full` opt-out.
+- **Visual hydration privacy (`INV-017`):** `compact_envelope_tests` proves H3 refuses fail-closed (`ERR-CAPABILITY-DENIED-001`) without `--allow-visual-hydration`, and with dual grants (`--allow-visual-hydration` + `CAP-AGENT-HYDRATE-H3-001`) decodes the returned `96x72` JPEG crop via `fss_codec_mjpeg::decode_luma_v1` with `max_masked_luma = 16 <= 28` (`0` bright magenta/white canary pixels leaked).
+- **Schema & constitutional compliance:** `fss doctor --json --envelope` validates against `schemas/agent_response_envelope.v1.json` (`AOP-014`, `CAP-REPAIR-PREPARE-001`, `fss.doctor.v1`); all 4 constitutional checkers (`unsafe_prohibition_checker.py`, `semantic_plane_checker.py`, `schema_validate.py`, `dependency_constitution_checker.py`) pass with `0` errors; Clippy `-D warnings` passes on `fss-cli` (`--lib --bin fss --bin fss-mcp --test binary_consolidation_tests --test compact_envelope_tests`) and `fss-qual-sim --lib`.
+
+**Retained artifacts:** `qualification-artifacts/reality-check-2026-12-12/rc-t15/summary_20261214T095424Z.json` and `rc_t15_20261214T095424Z.jsonl`.

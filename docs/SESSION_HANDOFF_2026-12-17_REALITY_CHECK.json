@@ -1,0 +1,160 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-17",
+  "timezone": "America/New_York",
+  "mission": "Assess the README and normative plan against the working system, preserve the evidence boundaries and assign independently testable gaps.",
+  "authority": "Source review and local synthetic qualification only. No device, account, field, deployment, policy, effect or release authority granted.",
+  "decision": "Keep the unqualified reference label.",
+  "plan": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+  "source_anchor": {
+    "local_main": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "inspected_origin": "5381deb431cebccac791bd468c077c1383160330",
+    "dirty_paths_at_intake": 1324,
+    "staged_deletions": 166,
+    "open_beads_including_in_progress_and_blocked_at_baseline": 654,
+    "refs": "Each of the observed local and remote pairs had matching main and master. Local main was 12 commits behind origin. W overlapped 38 of the 68 incoming paths.",
+    "untracked_paths_at_intake": 403,
+    "index_binary_diff_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "rust_inputs_inventory_sha256": "f6bce568738699e50ca7e8055044bd1922f88d1c21d87ef2367d69b02b5395d0",
+    "rust_inputs_scope": "3037 paths including manifests, lock and production Rust sources. Checksum reread found no differences. Excludes tests, siblings, other build inputs and subsequent changes.",
+    "baseline_beads_sha256": "51cbc83d2ddae715f2b4de3fbd212706cc1d8f7e0a2eefaa88ff563449f03c45",
+    "review_beads_sha256": "744efc5f3c015fa637db28e6be0bbc1da246fc31a732156baf07c1d51cb45d87",
+    "plan_sha256": "f0dd3d17e5e1e3d7e3955ac919f7e95ec33dc1fd6a6e99495c20f378b73c17cc",
+    "guidance_sha256": {
+      "AGENTS": "efb651b5c3599edc8b29893c2d1f86a0f74496e5595cfa887521a97c1d92ad9a",
+      "README": "a137c9982c0d2a0a0c15321c8de3736c238d027d0693cefda49d2f65f4ceb8c6",
+      "comprehensive_plan": "7ce31d5f121ea7b7ce5ffd884cb3b8c6ffd75a4307d8bc47c91bec19b8e95183"
+    }
+  },
+  "status": "review_complete_qualification_blocked",
+  "scope": "The three governing documents were read in full. Secondary documents were indexed and examined selectively. The implementation review followed selected call paths, test fixtures, registries, commands and open work. This is an engineering record, not a device or agent execution receipt.",
+  "situation": {
+    "working_tree": "Unpublished and changing during review. No merge, index mutation, commit or push. Concurrent qualifications and unrelated source changes remain with their owners.",
+    "goals": 25,
+    "scenarios": 15,
+    "gates": 14,
+    "registered_lanes": 16,
+    "active_slos": 28,
+    "achieved_slos": 0,
+    "readiness": "reference_implementation_unqualified",
+    "proof": "See the December 17 section of the bridge plan for goal, scenario, failure, ownership and cost tables."
+  },
+  "evidence": {
+    "scope": "Local redacted diagnostics only. No credentials, binary payloads, owner media or external sends.",
+    "local_directory": "qualification-artifacts/reality-check-2026-12-17",
+    "manifest_sha256": "937a5dd1da0085a998a0a4843c2b508c3c7059256b306f9e53df96ed54cf4a5c",
+    "cli_sha256": "e0b0b082a0dcccdb3af883c9ed8000c3c2662f0016127b91f26d392391da1a0c",
+    "mcp_sha256": "5d02cd0636f7ed138d5c8d19962c4b9088a48a2cd235f5f1a2ec5807c397d75b",
+    "public_fixture_sha256": "46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+    "binding": "C is a December 15 cached pair with unknown revision. Do not attribute its runtime outcomes to local main, origin or W.",
+    "working_checks": [
+      "python3 -B -m unittest discover -s tests -p test_rc_t14_smoke.py passed four synthetic cases.",
+      "Pinned rustc --edition 2024 --test crates/fss-cli/src/multicall.rs passed both module tests.",
+      "scripts/traceability_matrix.py reported 533 identities, 806 references and no violations. This does not validate the entire release graph.",
+      "Policy, SLO and registry subchecks passed on the Rust lane retry. The registered Rust tests did not run."
+    ],
+    "negative_evidence": [
+      "The initial policy lane stopped on an unlisted formal conformance script. The first Rust lane found the in-progress handoff link. The retry advanced to manifest audit, where this review's two documents and eight concurrent scripts required entries. Only the two review digests are supplied by this review.",
+      "RCH did not provide a confirmed successful worker build. Direct locked offline W packaging and R CLI checks stopped in dependency compilation after about 40 minutes. The broader test_ql_*lane.py sweep was interrupted. No pass or source defect inferred.",
+      "No matching cached daemon for the standing lab. The clean installed commissioning and independent receiver test remains required.",
+      "The four T14 smoke tests consumed no owner evidence. The public demo endpoints returned HTTP 404 at inspection. No field, provider, native target or controlled-host qualification inferred."
+    ]
+  },
+  "investigations": [
+    {
+      "owner": "RC-72 / T65",
+      "observation": "Only status rejected the nine-byte standing journal with ERR-STATUS-CORRUPT-001. Pulse still said zero obligations. The three orientation and diagnostic responses did not vary across missing, empty and corrupt histories on C.",
+      "alternatives": [
+        "Agent views intentionally cover a narrower prefix.",
+        "A required standing debt or unknown state is omitted.",
+        "A newer binary already projects this distinction."
+      ],
+      "falsifier": "Hold the core history fixed and compare both transports with a separately counted accepted notification through independent verification. Stop on an unauthorized count or second send.",
+      "handle": "standing2.control"
+    },
+    {
+      "owner": "RC-73 / T66",
+      "observation": "ERR-BACKUP-IO-001 on the quickstart layout and success planning the imported reference layout. Three paths required by the source lock reader were absent.",
+      "alternatives": [
+        "Legacy-only profile selection.",
+        "A separate filesystem error before lock acquisition."
+      ],
+      "falsifier": "Trace the first refusal on a clean build, then compare old and new profile planning and isolated empty-host restore. Stop before any external dispatch.",
+      "handle": "control.run"
+    },
+    {
+      "owner": "RC-74 / T67",
+      "observation": "The main JSON world serializer uses an empty certified absence array. Standalone proof modules alone do not establish a deployed decision.",
+      "alternatives": [
+        "Deliberately conservative absence policy.",
+        "Unconnected evidence path."
+      ],
+      "falsifier": "Compare a known finite complete domain and an otherwise identical expired witness on actual CLI, MCP, hydration and handoff paths."
+    },
+    {
+      "owner": "RC-78 / T71",
+      "observation": "The 64-frame attempt reported cancellation with a source-unavailable identity. A fresh 12-frame control published once, recognized a duplicate, and returned its event in query and explain.",
+      "alternatives": [
+        "Deadline under contention.",
+        "Explicit cancellation or other interruption.",
+        "Independent source failure."
+      ],
+      "falsifier": "Replay the same 64-frame input on a controlled host. Vary cancellation, time and missing bytes independently. Compare machine causes and the durable publication count.",
+      "handle": "short.control"
+    }
+  ],
+  "work": {
+    "epic": "fss-rc-bridge-epic-tzu2o",
+    "new_pairs": [
+      "RC-72 .124 / T65 .125",
+      "RC-73 .126 / T66 .127",
+      "RC-74 .128 / T67 .129",
+      "RC-75 .130 / T68 .131",
+      "RC-76 .132 / T69 .133",
+      "RC-77 .134 / T70 .135",
+      "RC-78 .136 / T71 .137"
+    ],
+    "blocking_edges_added": 15,
+    "existing_proof_owners_with_new_dependencies": [
+      "RC-T48",
+      "RC-T51",
+      "RC-T54",
+      "RC-T64"
+    ],
+    "verification": "br sync was clean after exporting 2089 rows. No active cycles. Independent topological check found no dangling blockers. All seven implementations ready, all seven proof tasks waiting. bv triage, insights and plan shared a graph digest. 668 nonterminal, 233 actionable and 435 readiness blocked.",
+    "claims": "Preserved 15 in-progress issues including RC-70. No status changes, implementation claims or closures by this review.",
+    "graph_hash": "76a34210d18ab51e92e6bf087587d6f4259e5a81089e4ef06be178791c249cc8"
+  },
+  "budget": {
+    "used": "Shared offline compilation and local synthetic diagnostics. Host contention, environment-only network seal and missing clean source limit interpretation.",
+    "remaining": "No field exposures, power measurements or release-host allocation available to this review. No additional effect authority.",
+    "drain": "Stopped only the review's supplemental process groups. No background build, receiver or pending effect retained by this review."
+  },
+  "invalidators": [
+    "A new source tree, binary, fixture, authority, model or layout requires a new observation.",
+    "Re-read active work, manifests and both remote refs before any integration. Do not overwrite the staged deletions or publish unreviewed changes."
+  ],
+  "continuation": [
+    {
+      "kind": "information_gathering",
+      "owner": "RC-53 / RC-60",
+      "action": "Reconcile the changed source and its owners, repeat scripts/qualify.sh on an exact clean snapshot and install the full package.",
+      "proof": "Clean layered manifest, matching sibling closure, installed aliases and independent lane receipts."
+    },
+    {
+      "kind": "conditional",
+      "owner": "RC-72 / RC-73 / RC-74",
+      "action": "Use isolated fault fixtures first. Compare standing debt, restored evidence and protected alternatives with a second reader.",
+      "proof": "T65, T66 and T67 plus the joined takeover in T48. Preserve negative evidence and retry boundaries."
+    },
+    {
+      "kind": "blocked",
+      "owner": "RC-71 / T64",
+      "action": "Keep hardware, provider, cohort, meter, recovery and native release claims blocked until the corresponding independently scoped evidence exists.",
+      "proof": "One traceable mission and the separate full release inventory."
+    }
+  ],
+  "effect_obligations": [],
+  "release_authority": false
+}

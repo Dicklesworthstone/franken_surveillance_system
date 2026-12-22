@@ -10,8 +10,8 @@
 
 ## Pure-Rust implementation
 
-- Module: [`crates/fss-ledger/src/slo_ingest_001.rs`](../crates/fss-ledger/src/slo_ingest_001.rs) (`#![forbid(unsafe_code)]`)
-- Contract test suite: [`crates/fss-ledger/tests/slo_ingest_001_qualification_contract.rs`](../crates/fss-ledger/tests/slo_ingest_001_qualification_contract.rs)
+- Module: [`crates/fss-qual-sim/src/slo_ingest_001.rs`](../crates/fss-qual-sim/src/slo_ingest_001.rs) (`#![forbid(unsafe_code)]`)
+- Contract test suite: [`crates/fss-qual-sim/tests/slo_ingest_001_qualification_contract.rs`](../crates/fss-qual-sim/tests/slo_ingest_001_qualification_contract.rs)
 - E2E script: [`scripts/e2e/slo_ingest_001_qualification.sh`](../scripts/e2e/slo_ingest_001_qualification.sh)
 
 ### Real durable storage & declared crash-model trials (23 trials, zero discarded)

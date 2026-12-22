@@ -10,8 +10,8 @@
 
 ## Pure-Rust implementation
 
-- Module: [`crates/fss-graph-algorithms/src/slo_continuity_001.rs`](../crates/fss-graph-algorithms/src/slo_continuity_001.rs) (`#![forbid(unsafe_code)]`)
-- Contract test suite: [`crates/fss-graph-algorithms/tests/slo_continuity_001_qualification_contract.rs`](../crates/fss-graph-algorithms/tests/slo_continuity_001_qualification_contract.rs)
+- Module: [`crates/fss-qual-sim/src/slo_continuity_001.rs`](../crates/fss-qual-sim/src/slo_continuity_001.rs) (`#![forbid(unsafe_code)]`)
+- Contract test suite: [`crates/fss-qual-sim/tests/slo_continuity_001_qualification_contract.rs`](../crates/fss-qual-sim/tests/slo_continuity_001_qualification_contract.rs)
 - E2E script: [`scripts/e2e/slo_continuity_001_qualification.sh`](../scripts/e2e/slo_continuity_001_qualification.sh)
 
 ### Real coverage-timeline trials (19 trials, zero discarded)

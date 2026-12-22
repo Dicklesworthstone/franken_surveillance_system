@@ -4,8 +4,8 @@ This document specifies the deterministic pure-Rust qualification harness, stati
 
 ## Owning artifacts
 
-- Pure-Rust qualification & `GATE-020` verifier module: [`crates/fss-reference/src/slo_live_001.rs`](../crates/fss-reference/src/slo_live_001.rs) (`#![forbid(unsafe_code)]`, Rust 2024)
-- Contract, statistical, and 14-class gate-rejection test suite: [`crates/fss-reference/tests/slo_live_001_qualification_contract.rs`](../crates/fss-reference/tests/slo_live_001_qualification_contract.rs)
+- Pure-Rust qualification & `GATE-020` verifier module: [`crates/fss-qual-sim/src/slo_live_001.rs`](../crates/fss-qual-sim/src/slo_live_001.rs) (`#![forbid(unsafe_code)]`, Rust 2024)
+- Contract, statistical, and 14-class gate-rejection test suite: [`crates/fss-qual-sim/tests/slo_live_001_qualification_contract.rs`](../crates/fss-qual-sim/tests/slo_live_001_qualification_contract.rs)
 - E2E qualification entrypoint: [`scripts/e2e/slo_live_001_qualification.sh`](../scripts/e2e/slo_live_001_qualification.sh)
 
 ## Measurement & statistical contract

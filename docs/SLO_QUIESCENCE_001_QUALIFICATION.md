@@ -9,8 +9,8 @@
 
 ## Pure-Rust implementation
 
-- Module: [`crates/fss-tensor/src/slo_quiescence_001.rs`](../crates/fss-tensor/src/slo_quiescence_001.rs) (`#![forbid(unsafe_code)]`)
-- Contract test suite: [`crates/fss-tensor/tests/slo_quiescence_001_qualification_contract.rs`](../crates/fss-tensor/tests/slo_quiescence_001_qualification_contract.rs)
+- Module: [`crates/fss-qual-sim/src/slo_quiescence_001.rs`](../crates/fss-qual-sim/src/slo_quiescence_001.rs) (`#![forbid(unsafe_code)]`)
+- Contract test suite: [`crates/fss-qual-sim/tests/slo_quiescence_001_qualification_contract.rs`](../crates/fss-qual-sim/tests/slo_quiescence_001_qualification_contract.rs)
 - E2E script: [`scripts/e2e/slo_quiescence_001_qualification.sh`](../scripts/e2e/slo_quiescence_001_qualification.sh)
 
 ### Real pure-Rust host quiescence trials (20 trials, zero discarded)

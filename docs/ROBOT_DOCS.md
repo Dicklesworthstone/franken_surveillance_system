@@ -28,10 +28,10 @@ Standard machine introspection entrypoints available on every conforming node:
 
 | Endpoint | CLI Command | Description |
 |---|---|---|
-| `capabilities` | `fss capabilities --json` | Report capabilities in JSON format. |
-| `doctor` | `fss doctor --json [--root &lt;dir&gt;]` | Report system diagnostic doctor results in JSON format. |
+| `capabilities` | `fss capabilities --json [--schema-bundle]` | Report capabilities in JSON format. |
+| `doctor` | `fss doctor --json [--root &lt;dir&gt;] [--site &lt;site-id&gt;] [--principal &lt;id&gt;] [--envelope \| --agent]` | Report system diagnostic doctor results in JSON format. |
 | `negative_evidence` | `fss negative-evidence list --json` | Negative evidence ledger management. |
-| `status` | `fss status --json [--root &lt;dir&gt;]` | Report system status in JSON format. |
+| `status` | `fss status --json [--root &lt;dir&gt;] [--site &lt;site-id&gt;]` | Report system status in JSON format. |
 
 ## 2. Core Protocol Error Taxonomy
 
@@ -77,10 +77,10 @@ The complete suite of 14 canonical agent control plane operations under `fss/1`:
 - **Envelopes**: Request `fss.agent_request_envelope.v1` → Response `fss.agent_response_envelope.v1`
 - **Payload Schema**: `fss.agent_mission.v1`
 - **Required Capabilities**: `CAP-AGENT-SESSION-OPEN-001`
-- **Retry Classes**: `never_unchanged`, `backoff`, `operator_action_required`, `resume_from_continuation`
+- **Retry Classes**: `never_unchanged`, `backoff`, `operator_action_required`, `resume_from_continuation`, `safe_read_retry`
 - **Primary Error**: `ERR-AUTH-DENIED-001`
-- **Error Identities**: `ERR-AUTH-DENIED-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-OP-EXECUTION-FAILED-001`
-- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`
+- **Error Identities**: `ERR-AUTH-DENIED-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-OP-EXECUTION-FAILED-001`
+- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`, `EXIT-AGENT-REFUSED-005`
 
 #### `AOP-002`: session.resume
 
@@ -91,10 +91,10 @@ The complete suite of 14 canonical agent control plane operations under `fss/1`:
 - **Envelopes**: Request `fss.agent_request_envelope.v1` → Response `fss.agent_response_envelope.v1`
 - **Payload Schema**: `fss.agent_handoff_capsule.v1`
 - **Required Capabilities**: `CAP-AGENT-SESSION-READ-001`
-- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `operator_action_required`, `resume_from_continuation`
+- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `operator_action_required`, `resume_from_continuation`, `never_unchanged`
 - **Primary Error**: `ERR-AGENT-HANDOFF-INVALID-001`
-- **Error Identities**: `ERR-AGENT-HANDOFF-INVALID-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AGENT-RESUME-INDETERMINATE-001`, `ERR-AUTH-DENIED-001`, `ERR-OP-EXECUTION-FAILED-001`
-- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`
+- **Error Identities**: `ERR-AGENT-HANDOFF-INVALID-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AGENT-RESUME-INDETERMINATE-001`, `ERR-AUTH-DENIED-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-AGENT-HANDOFF-NOT-FOUND-001`, `ERR-OP-EXECUTION-FAILED-001`
+- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`, `EXIT-AGENT-REFUSED-005`
 
 #### `AOP-003`: session.orient
 
@@ -105,10 +105,10 @@ The complete suite of 14 canonical agent control plane operations under `fss/1`:
 - **Envelopes**: Request `fss.agent_request_envelope.v1` → Response `fss.agent_response_envelope.v1`
 - **Payload Schema**: `fss.agent_query_plan.v1`
 - **Required Capabilities**: `CAP-AGENT-SITUATION-READ-001`
-- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `backoff`, `resume_from_continuation`
+- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `backoff`, `resume_from_continuation`, `never_unchanged`, `operator_action_required`
 - **Primary Error**: `ERR-AGENT-CONTEXT-INCOMPLETE-001`
-- **Error Identities**: `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AUTH-DENIED-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-OP-EXECUTION-FAILED-001`
-- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`
+- **Error Identities**: `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AUTH-DENIED-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-AGENT-SESSION-NOT-FOUND-001`, `ERR-OP-EXECUTION-FAILED-001`
+- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`, `EXIT-AGENT-REFUSED-005`
 
 #### `AOP-004`: session.follow
 
@@ -217,10 +217,10 @@ The complete suite of 14 canonical agent control plane operations under `fss/1`:
 - **Envelopes**: Request `fss.agent_request_envelope.v1` → Response `fss.agent_response_envelope.v1`
 - **Payload Schema**: `fss.agent_query_plan.v1`
 - **Required Capabilities**: `CAP-AGENT-EXPLAIN-001`
-- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `resume_from_continuation`
+- **Retry Classes**: `safe_read_retry`, `refresh_and_retry`, `rebase_required`, `resume_from_continuation`, `never_unchanged`, `operator_action_required`
 - **Primary Error**: `ERR-REPLAY-DIVERGED-001`
-- **Error Identities**: `ERR-REPLAY-DIVERGED-001`, `ERR-EVIDENCE-MISSING-001`, `ERR-AUTH-DENIED-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-OP-EXECUTION-FAILED-001`
-- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`
+- **Error Identities**: `ERR-REPLAY-DIVERGED-001`, `ERR-EVIDENCE-MISSING-001`, `ERR-AUTH-DENIED-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-AGENT-SESSION-NOT-FOUND-001`, `ERR-AGENT-LEARNING-UNSUPPORTED-001`, `ERR-OP-EXECUTION-FAILED-001`
+- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`, `EXIT-AGENT-REFUSED-005`
 
 #### `AOP-012`: handoff
 
@@ -231,10 +231,10 @@ The complete suite of 14 canonical agent control plane operations under `fss/1`:
 - **Envelopes**: Request `fss.agent_request_envelope.v1` → Response `fss.agent_response_envelope.v1`
 - **Payload Schema**: `fss.agent_session_capsule.v1`
 - **Required Capabilities**: `CAP-AGENT-HANDOFF-WRITE-001`
-- **Retry Classes**: `refresh_and_retry`, `rebase_required`, `backoff`, `reconciliation_required`, `operator_action_required`, `resume_from_continuation`
+- **Retry Classes**: `refresh_and_retry`, `rebase_required`, `backoff`, `reconciliation_required`, `operator_action_required`, `resume_from_continuation`, `safe_read_retry`, `never_unchanged`
 - **Primary Error**: `ERR-AGENT-HANDOFF-INVALID-001`
-- **Error Identities**: `ERR-AGENT-HANDOFF-INVALID-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AUTH-DENIED-001`, `ERR-OP-EXECUTION-FAILED-001`
-- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`
+- **Error Identities**: `ERR-AGENT-HANDOFF-INVALID-001`, `ERR-AGENT-SESSION-STALE-001`, `ERR-AUTH-DENIED-001`, `ERR-BUDGET-EXHAUSTED-001`, `ERR-AGENT-CONTEXT-INCOMPLETE-001`, `ERR-AGENT-SESSION-NOT-FOUND-001`, `ERR-OP-EXECUTION-FAILED-001`
+- **Exit Identities**: `EXIT-OK-000`, `EXIT-CLI-RUNTIME-FAILURE-001`, `EXIT-AGENT-REFUSED-005`
 
 #### `AOP-013`: feedback
 
@@ -767,6 +767,7 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-COVERAGE-UNKNOWN-001` | effective observability cannot be established | abstain/escalate health alert |
 | `ERR-DECODE-001` | media decode failed | preserve source; alternate decoder only if registered |
 | `ERR-DECODE-BOUNDS-001` | media exceeds declared bounds | fail closed |
+| `ERR-DECODE-CANCELLED-001` | A cooperative stop interrupted recorded source reading or decoding | Preserve the source and any committed work. Check publication before a newly authorized retry. The interruption gives no absence evidence. |
 | `ERR-DECODE-CUSTODY-MISMATCH-001` | retained source bytes or import span metadata disagree with the capsule's source digest or byte count; refused before any codec work, nothing is decoded, staged or receipted | treat the import as corrupt custody; re-import from the original file, never decode around it |
 | `ERR-DECODE-H264-RANGE-GAP-001` | a retained source gap lies inside the requested H.264 range; inter prediction cannot bridge omitted bytes | split the range at the gap and start after it at an IDR |
 | `ERR-DECODE-H264-RANGE-NOT-IDR-001` | requested H.264 decode range does not begin at an IDR access unit, so its first picture would predict from references outside the range | start the range at an IDR segment |
@@ -1096,6 +1097,7 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-REPLAY-TIME-LIMIT-001` | Admission, original-payload reservation/read, allocation or aggregate result ceiling refused the complete query | Review exact limits or select a smaller independently pinned receipt. Each original reserves 32 MiB before reading; sample/packet limits do not lower intrinsic native verifier work. No truncated result or source fallback is returned. |
 | `ERR-REPLAY-TIME-SCOPE-001` | Independent catalog/source scope or receipt/request identity is invalid | Supply the complete intended scope and nonzero production SHA-256 pins retained from the approved capture. Stored metadata cannot grant replacement pins or select a codec. |
 | `ERR-RESTORE-EFFECT-FENCED-001` | a restored deployment has immutable provenance whose copied Prepared state cannot prove whether the source dispatched later; all supported alert preparation, dispatch and cancellation paths refuse | retain unresolved operations and obligations; this profile has no unfence or automatic failover/reconciliation operation |
+| `ERR-RETAINED-READ-DEADLINE-001` | The retained read's own deadline probe stopped the request | Start a newly authorized inspection within the read allowance. Preserve any prior publication and avoid inferring missing footage. |
 | `ERR-RETENTION-NOT-ELAPSED-001` | 'fss-hold expire' names an earliest owner-attested time before the hold's minimum-retention deadline (or an uncertain time); the hold stays active | retry after the deadline with a new attested time |
 | `ERR-RETENTION-POLICY-APPROVAL-001` | approval does not bind the complete current policy adoption preview, including its authority basis and affected inventory; nothing was committed | preview again and approve the exact new digest; never substitute a changed plan automatically |
 | `ERR-RETENTION-POLICY-BOUND-001` | policy sensor/history count, canonical record size, complete history payload allowance or ledger-work limit is exhausted | inspect the bounded history and correct the request or review capacity explicitly; never evict policy history or return a partial successful list |

@@ -25,8 +25,8 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Ordered reference `EvidenceDeltaBatch` authority ledger.
 - [x] Durable journal recovery and incomplete-tail policy.
 - [x] Deterministic virtual source, delivery mutation, replay bundle, and mock-model path.
-- [x] Production object storage, MVCC ledger, rebuild, backup, restore, retention, and graph-complete deletion (`fss-pack`, `fss-projection-store`, `fss-ledger`, `QL-SCALE-001` 100-cam / 1M-commit / 56-SIGKILL verified).
-- [ ] ATP replication with complete custody and availability proofs.
+- [x] Production object storage, MVCC ledger, rebuild, backup, restore, retention, and graph-complete deletion (`fss-pack`, `fss-projection-store`, `fss-ledger`, reference-verified; release qualification pending).
+- [x] ATP replication with GF(256) RaptorQ erasure coding, PoR eviction guard, cold-host restore, and graph-complete remote deletion over pure-Rust TLS 1.3 (reference-verified; multi-host field qualification pending).
 
 ## Phase 2 — Event and external-effect reference path
 
@@ -59,9 +59,9 @@ links the work to existing FSS requirements and beads without changing their sta
 ## Phase 4 — Native sensing, media, models, and graph intelligence
 
 - [ ] Qualified camera discovery, transport, authentication, continuity, and health adapters (loopback `QL-ADAPTER-001` & Wyze/UniFi/ONVIF implementations complete; full multi-vendor physical hardware-tuple field qualification remains open).
-- [x] Pure-Rust media ingest, decode/encode, timing, geometry, calibration, and archive path (`QL-MEDIA-001` / `QL-ARCHIVE-001` / `QL-GEOMETRY-001` locally qualified on `darwin-arm64`; `h265_main10_rext` & `h264_interlaced_or_non_420` remain `not_implemented`).
-- [x] Pure-Rust model package verification, execution, batching, calibration, generation transition, and fallback (`QL-MODEL-001` locally qualified; real-footage YOLOX-Nano calibration remains open).
-- [x] Certified graph/search algorithms with witnesses, incremental maintenance, and deterministic fallback (27/27 registered algorithms).
+- [x] Pure-Rust media ingest, decode/encode, timing, geometry, calibration, and archive path (reference implementation, unqualified on `HEAD`; `h265_main10_rext` & `h264_interlaced_or_non_420` remain `not_implemented`).
+- [x] Pure-Rust model package verification, execution, batching, calibration, generation transition, and fallback (reference implementation, unqualified on `HEAD`; real-footage YOLOX-Nano calibration remains open).
+- [x] Certified graph/search algorithms with witnesses, incremental maintenance, and deterministic fallback (36/36 registered algorithms implemented & differential-checked against `franken_networkx`; release qualification pending).
 - [ ] Owner-authorized drone capture, explicit flight control boundary, geofence, battery, and evidence custody.
 - [ ] Existing Blender twin import into native immutable visual/geometric/behavioral representations.
 - [ ] Evidence-linked localization atlas and robust 2D-to-3D camera registration.
@@ -81,7 +81,7 @@ links the work to existing FSS requirements and beads without changing their sta
 
 ## Phase 6 — Qualification and release
 
-- [x] Complete local deterministic reference, property, metamorphic, differential, fault, crash, cancellation, migration, security, privacy, performance, and end-to-end test families on `darwin-arm64` (`QL-POLICY-001`, `QL-RUST-001`, `QL-LAB-001`, `QL-ADAPTER-001` loopback, `QL-MEDIA-001`, `QL-ARCHIVE-001`, `QL-MODEL-001`, `QL-GEOMETRY-001`, `QL-THREAT-001`, `QL-AGENT-001`, `QL-PRIVACY-001`, `QL-SCALE-001`, `QL-MACOS-001`).
+- [ ] Complete and retain passing `scripts/qualify.sh` receipts on `HEAD` across policy, rust, reference, custody, security, privacy, media, archive, model, geometry, threat, agent, scale, and adapter lanes (currently `0` retained `qualified` claims on `HEAD`).
 - [ ] Meet full multi-target `QL-AGENT` / `GATE-115` and live physical-camera field thresholds across `linux-x86_64`, `darwin-arm64`, and `windows-x86_64`.
 - [ ] Pass GATE-115 across the complete sealed multi-platform corpus.
 - [ ] Pass native adapter, media, model, graph, storage, security, privacy, platform, upgrade, rollback, and canary gates on all three target triples (`QL-LINUX-001`, `QL-MACOS-001`, `QL-WINDOWS-001`).

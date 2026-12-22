@@ -4,9 +4,7 @@ This document specifies the integrated qualification harness, root-last retained
 
 ## Owning artifacts
 
-- Synthesizer & standalone bundle verifier: [`scripts/wp040_integrated_qualification.py`](../scripts/wp040_integrated_qualification.py)
-- Unit, tamper, expiry, and fault-mode test suite: [`tests/test_wp040_integrated_qualification.py`](../tests/test_wp040_integrated_qualification.py)
-- End-to-end qualification entrypoint: [`scripts/e2e/wp040_integrated_qualification.sh`](../scripts/e2e/wp040_integrated_qualification.sh)
+- Local qualification entrypoint (real compiled Rust execution): [`scripts/qualify.sh`](../scripts/qualify.sh) (legacy zero-Cargo Python synthesizer `wp040_integrated_qualification.py` retired under `RC-18`; live UVC hardware acquisition remains `not_implemented`)
 
 ## Traced child contracts (6/6 closed)
 

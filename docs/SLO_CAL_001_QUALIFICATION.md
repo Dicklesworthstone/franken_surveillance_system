@@ -10,8 +10,8 @@
 
 ## Pure-Rust implementation
 
-- Module: [`crates/fss-geometry/src/slo_cal_001.rs`](../crates/fss-geometry/src/slo_cal_001.rs) (zero external dependencies, `#![forbid(unsafe_code)]`)
-- Contract test suite: [`crates/fss-geometry/tests/slo_cal_001_qualification_contract.rs`](../crates/fss-geometry/tests/slo_cal_001_qualification_contract.rs)
+- Module: [`crates/fss-qual-sim/src/slo_cal_001.rs`](../crates/fss-qual-sim/src/slo_cal_001.rs) (zero external dependencies, `#![forbid(unsafe_code)]`)
+- Contract test suite: [`crates/fss-qual-sim/tests/slo_cal_001_qualification_contract.rs`](../crates/fss-qual-sim/tests/slo_cal_001_qualification_contract.rs)
 - E2E script: [`scripts/e2e/slo_cal_001_qualification.sh`](../scripts/e2e/slo_cal_001_qualification.sh)
 - Lane wiring: [`scripts/lanes/geometry.sh`](../scripts/lanes/geometry.sh)
 

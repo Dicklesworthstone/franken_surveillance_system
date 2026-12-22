@@ -1,0 +1,63 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_CLI_PACKAGING.json",
+  "mission": "Review the CLI consolidation changes twice and correct unsafe publication, test evidence, reader selection, dashboard and daemon soak errors.",
+  "requirements": ["RC-52", "RC-T35", "RC-T45", "GATE-040", "GATE-110", "WP-180", "WP-190"],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "source_list": "qualification-artifacts/reality-check-2026-12-15/cli-review/sources.sha256",
+    "source_list_sha256": "a7467307ffa86627eb600bf14872e6aeab1c5fc938a8f43558ecb2c82784e0f2",
+    "scope": "Incremental to the preceding packaging patch in the shared checkout. The source list excludes this handoff, manifests, Beads and unrelated changes.",
+    "evidence": "qualification-artifacts/reality-check-2026-12-15/cli-review/CHECKLIST.md"
+  },
+  "authority": "Local source edits, offline build and test, disposable data, synthetic camera adapters and localhost only. No live devices, deployment, credentials or release authority.",
+  "investigations": [
+    {
+      "case": "Command publication and dispatch",
+      "observation": "A producer could exit unsuccessfully after reporting success. Generic help passed for every command.",
+      "repair": "Wait for the builder, pin binary identity, require command-specific help and bind local readers to isolated copies.",
+      "scope": "Real Cargo fixture and earlier Linux executables. Remote workers still need the registered binaries in their own profile."
+    },
+    {
+      "case": "Qualification evidence",
+      "observation": "The current Cargo layout bypassed the old sibling lookup. Replay commands named former packages. An aborted rerun left the prior summary visible.",
+      "repair": "Support both harness layouts, run exact discovered module tests, rebuild the readers, invalidate old summaries and check distinct case identities and integer leak counts."
+    },
+    {
+      "case": "Mixed attribution",
+      "repair": "Separate missing domains from shared references, retain contradiction counts and page the chart.",
+      "scope": "Model tests and focused browser rendering up to 256 evidence groups."
+    },
+    {
+      "case": "Daemon observations",
+      "observation": "Absent MCP queries inherited status latency. Unmeasured checks could pass.",
+      "repair": "Report not_observable, require complete measurements and successful checks, bound pipe reads and publish the final receipt last. Percentiles use nearest rank.",
+      "scope": "Five synthetic samples using prior Linux binaries. Missing orientation correctly fails. Observed orientation exceeded the existing 10 ms limit."
+    }
+  ],
+  "claims": [
+    {"id": "fss-fyhed", "scope": "Dashboard grouping, coverage and layout"},
+    {"id": "fss-xnb9e", "scope": "Daemon measurement integrity only"},
+    {"id": "fss-rc-bridge-epic-tzu2o.84", "scope": "Partial. Native qualification remains outstanding."}
+  ],
+  "invalidations": [
+    "Prior source digests describe the earlier implementation only.",
+    "Do not compare prior small-sample latency percentiles to nearest-rank results without recomputing from observations.",
+    "A historical fixture or previous executable cannot qualify the current source."
+  ],
+  "budgets": "Local Cargo checks bounded per attempt. No remote compute or live soak. Measurements from this heavily loaded host are diagnostic only.",
+  "obligations": [
+    "Reconcile independent shared-tree and manifest changes before publishing. Preserve the existing index.",
+    "Run scripts/qualify.sh on a clean, pinned sibling closure and repeat native installed-command, reader, hydration, recovery and macOS checks.",
+    "Repeat measured soak on a controlled host with the original latency limit. Investigate any remaining overrun before making a performance claim."
+  ],
+  "next_affordances": [
+    "Verify the review source hashes and replay the focused tests in the checklist.",
+    "Rebuild the current executables in an isolated profile, exercise both successful and interrupted qualification, and retain fresh evidence."
+  ],
+  "release_authorized": false
+}

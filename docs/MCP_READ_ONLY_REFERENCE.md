@@ -48,7 +48,7 @@ Typical client configuration:
 | --- | --- | --- |
 | `session_open` (AOP-001) | `fss session open` | Required literal `mission` and `objective`; optional `view` and cumulative `budget_tokens` |
 | `session_resume` (AOP-002) | `fss session resume` | Required published `handoff` ID |
-| `session_orient` (AOP-003) | `fss session orient` | Optional `view`: `pulse`, `brief`, `epistemic_map`; optional response `budget_tokens`: 1..4096, subject to the view limit |
+| `session_orient` (AOP-003) | `fss session orient` | Optional `session`, `view` (`pulse`, `brief`, `epistemic_map`) and response `budget_tokens` (1..4096, subject to the view limit) |
 | `session_follow` (AOP-004) | `fss session follow` | Required `since`; optional `view`, `max_entries`, `continuation` or `wait_ms`; durable mode adds `session`, `subscription`, and optional exact `acknowledge` receipt |
 | `query` (AOP-005) | `fss query` | Exact event, kind, state, zone and time filters; bounded pages with optional anchor and continuation |
 | `investigate` (AOP-006) | `fss investigate` | Required `session`; eleven case, twelve work-claim and three finding transitions; native revision, lease and publication-retry fences |
@@ -59,10 +59,16 @@ Typical client configuration:
 | `explain` (AOP-011) | `fss explain` | Either `event_id`, or exact `session` + `learning_root`; optional `view` and `budget_tokens` |
 | `handoff` (AOP-012) | `fss handoff` | Required `session` ID; optional literal `note` |
 | `feedback` (AOP-013) | `fss feedback` | Required `session`, literal native `target`, `kind`, `statement` and 1..256 supporting/contradicting evidence handles; optional advisory `disposition` |
-| `doctor` (AOP-014) | `fss doctor --root` | No arguments |
+| `doctor` (AOP-014) | `fss doctor --json --root <dir> --agent` | Optional boolean `envelope`. Set it to `true` for the registered diagnostic projection |
 
-All except doctor return the **unchanged serialized `AgentResponseEnvelope`** in
-MCP text content. Doctor retains its `fss.doctor.v1` diagnostic report. A nonzero
+MCP text content preserves the **unchanged serialized `AgentResponseEnvelope`**.
+For compatibility, doctor with omitted or false `envelope` returns the raw
+`fss.doctor.v1` report, which may include the deployment path. Use
+`{"envelope":true}` for read-only findings under the launcher's principal and
+root. This returns a forensic `fss.agent_cognitive_envelope.v1` payload without
+repair authority, raw paths or shell commands. A missing or unstable anchor
+limits what can be concluded. The CLI's older `--envelope` option wraps the
+legacy report and is distinct from `--agent`. A nonzero
 native CLI exit sets MCP `isError: true` while preserving the native error,
 partial results, proof handles, recovery guidance and uncertainty.
 
@@ -131,10 +137,21 @@ the protected world classes on its priced Brief expansion.
 The response counter prices the context pack. Read-only projections do not
 debit the durable ledger. Metered work such as metadata hydration commits its
 charge before disclosure. Reopening a session does not restore those tokens.
-For an existing session use `fss session orient --session ID` to bind a read.
-An explicit allowance above the remaining grant within the view limit returns
-`ERR-AGENT-SESSION-STALE-001` with `resnapshotRequired`. Refresh the grant
-information before retrying. An unbound MCP `session_orient` has no such ledger.
+For an existing session use `fss session orient --session ID` or pass `session`
+to MCP `session_orient`. An unbound orientation has no session ledger.
+If the requested allowance fits the view but exceeds a positive balance, the
+response carries `ERR-BUDGET-EXHAUSTED-001` and `never_unchanged`. Reduce the
+allowance or omit it to cap the default at the balance. Mandatory context must
+still fit. At zero the same error carries `operator_action_required` even for
+an exact open retry, handoff or resume. Obtain an authorized grant before
+continuing. Neither budget refusal calls for a resnapshot or an unchanged retry.
+
+For bound orientation and selected learning, a grant refusal preserves the
+deployment anchor observed during admission. An explicit limit appears in
+`budgets.requested.tokens` even if the request was refused. A refused default
+has no admitted allowance. Both report zero consumed tokens. The request
+balance does not tell you how much remains in the session. An intervening debit
+can change the recovery advice and decision fingerprint for the same request.
 
 To retain a continuation graph, call `handoff` with the envelope's session ID
 and, optionally, a nonempty note of at most 4096 UTF-8 bytes. The returned
@@ -562,8 +579,10 @@ not render or enumerate the full learning inventory, so an inventory that exceed
 context allowance does not prevent an adequately budgeted selected read. Every required field
 must fit the complete response budget; otherwise the entire answer is refused without silently
 dropping conditions or uncertainty. The explicit allowance must fit the selected view and the
-session's remaining token grant. Forensic defaults to 8000 tokens and permits up to 16000;
-the reference estimate counts the complete wire response at four UTF-8 bytes per token.
+session's remaining token grant. Forensic defaults to the smaller of 8000 tokens
+and the remaining grant. An explicit allowance can reach 16000 within that grant.
+The same budget refusals and recovery guidance apply as for bound orientation.
+The reference estimate counts the complete wire response at four UTF-8 bytes per token.
 
 Current session ownership, private scope, workspace/journal pins, and the registered explain
 grant must all admit the read. Newly opened sessions negotiate that read grant. Existing grants

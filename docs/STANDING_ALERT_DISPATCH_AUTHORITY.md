@@ -6,6 +6,37 @@ The daemon revalidates retained event/source custody and current privacy authori
 
 Admission replays the retained fusion proof and binds it to the current published event revision. An epoch may commit several revisions of one incident; superseded revisions must be rejected before they consume cooldown, rate tokens, or deduplication state.
 
+### Inspect a live admission decision
+
+When standing rules are configured, a local delta subscriber with
+`CAP-OBSERVE-STATUS-001` receives a summary on the original hypothesis event.
+Other subscribers retain the ordinary event and priority. Both projections use
+the same commit cursor and decision digest. No extra event is published.
+
+* `standing_queued` counts intents admitted to the bounded queue. Delivery still
+  needs a separate journal outcome. Suppression counts such as `cooldown`,
+  `rate_limited`, `circuit_open` and `queue_full` describe that event revision.
+* A critical priority requests prompt review of an admission problem. It makes
+  no assertion about incident severity. `standing_unknown` indicates an
+  unavailable lookup. `standing_superseded_by_rev` points to a newer revision.
+* `retained_review` identifies an inert outbox candidate only when the latest
+  retained observation matches that revision, decision and commit roots. Check
+  the current outbox before acting. `unconfirmed` supplies no such proof.
+  A review link never authorizes a send or a retry.
+
+These counters live on the bounded daemon stream for committed perception
+events. They exclude single-camera preflight decisions. A restart or an evicted
+cursor requires a fresh snapshot. For retained candidates, the
+[standing admission record](DAEMON_NOTIFICATION_OUTBOX.md#standing-admission-record)
+preserves the original per-rule disposition through restart. To check
+[historical counts](DAEMON_NOTIFICATION_OUTBOX.md#live-admission-counts)
+without interrupting capture, use
+`fss-daemon notification-outbox --live --admissions --root "$ROOT" --json`.
+Inspect the per-rule commitments with
+`fss-daemon notification-outbox --root "$ROOT" --site-id "$SITE" --json` while
+the daemon is stopped. A missing evaluation remains unknown. Restart never
+requeues a historical intent or re-evaluates it under the new manifest.
+
 At dispatch, storage rebuilds the existing native notification authority proof: exact current event and decision, canonical history, retained supporting sources, deletion/retention state, privacy lineage, migration compatibility, and restore fences. The queued revision and revision digest must still match.
 
 An unrelated recording commit may advance the deployment head without invalidating an unchanged event. The guard compares the event's current identity instead of demanding that the entire deployment retain its old head.

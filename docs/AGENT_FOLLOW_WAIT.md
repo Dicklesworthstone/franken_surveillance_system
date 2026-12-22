@@ -18,8 +18,116 @@ must remain the same. It is an operator audit label; the launching OS account an
 explicit deployment root provide local read access. Waiting adds no remote
 authentication, durable session authority, or permission to execute an effect.
 
-Without `--wait-ms`, the existing immediate follow operation and its canonical
-request bytes, payload and exact page continuations are unchanged. Waiting and
+For immediate follow, use the advertised AOP-004 `outputView` and the exact
+`anchor:` proof pointer. A full orientation offers Brief (`AVIEW-002`). Pass
+`--view brief` on the CLI or `"view":"brief"` to MCP. Omitting the view still
+requests Pulse, which can refuse when the required context exceeds 300 tokens.
+On a new site, an absent standing-alert history is unknown even if a verified
+empty journal would fit. Never create a journal to clear that warning.
+
+The immediate offer prices two snapshot reads at the advertised anchor and up
+to two Brief contexts of 1,600 tokens each. Changes can alter the read cost.
+Recheck the current result and warnings. The quote excludes wire encoding,
+deferred hydration, polling and additional pages.
+
+Stateless follow prices both projections in `budgets`. Its remaining tokens
+are unused comparison capacity. A wait accumulates completed comparisons.
+On a successful durable subscription or resume, both projections share one
+session grant. See the balance rules below. Bytes and storage operations
+still describe work for this call. Zero requested can mean no separate
+allowance was supplied. These figures omit some process costs and JSON size.
+
+## Reading obligation risk before a retry
+
+In a full `session orient` or MCP `session_orient` response, read
+`payload.obligations` for the open IDs at the returned anchor. Check the journal
+warnings before concluding there is no work. Keep the exact anchor for follow.
+
+`payload.attentionFrontier` lists indeterminate operations first. Among open
+obligations, indeterminate ones and those tied to a committed, adapter-accepted,
+observed or indeterminate operation come before ordinary pending work. Each
+group keeps obligation ID order. A pending obligation can therefore carry a
+resend warning. Reconcile the operation before trying again.
+
+Only space left after active work, events, coverage and sensor health can show
+low-priority local dispositions (verified, failed or cancelled). A recorded
+proof reference identifies a digest. It does not establish retrievability,
+prove an external outcome or authorize an effect. A deleted reference stays
+withheld even at an earlier anchor. A missing reference is explicit.
+
+The frontier holds at most 128 items. Degradation reports the number of omitted
+terminal rows. Use the open ID list for membership even when a row is absent.
+If required context exceeds the view budget, orientation can still refuse.
+This first ordering uses retained uncertainty. It supplies no estimate for
+deadlines, dependencies or closure costs.
+
+## Reading a session balance
+
+For full CLI and MCP replies to open, handoff, resume, session-bound orient
+and durable follow, read the token counters on success. The same rule
+applies to H0 and H1 evidence queries with a committed charge, even if
+delivery then fails and the response withholds the payload.
+
+| Field | Session meaning |
+| --- | --- |
+| `budgets.requested.tokens` | Admitted grant |
+| `budgets.consumed.tokens` | Cumulative journal debits through this admission |
+| `budgets.remaining.tokens` | Available credit at this admission |
+
+For an orientation capsule, the remaining balance also appears in
+`payload.resourceState.available.tokens`. The journal currently commits
+immediate charges and `payload.resourceState.reserved.tokens` is zero.
+Another reader can spend available credit before your next call.
+The other budget dimensions retain their per-call meaning.
+
+For an 800-token session with no paid reads, the three token counters stay
+at 800, 0 and 800 across open, handoff, resume and orient. Reconstructing
+two contexts on resume costs work. Each uses its own view allowance.
+`payload.compressionReceipt.targetTokens` and `actualTokens` describe the
+returned view. The `degradation` text reports the combined estimate.
+
+For a 37,000-token session that has paid 5,000 for H0, the available balance
+is 32,000. A Brief view can request 1,600 tokens and still report 32,000
+remaining. A successful H1 payment of 16,000 brings the cumulative debit
+to 21,000 and leaves 16,000. Read the hydration receipt for the price of
+that disclosure. Retrying the opening or resuming cannot restore credit.
+
+The handoff payload retains the grant at publication. Both views compared
+on resume use the live balance, even for a handoff created before a charge.
+A changed balance can change the pack, compression receipt and publication
+digests without an evidence change. Keep the original handoff immutable.
+There is no journal migration or new v1 wire field. Older builds used the
+envelope token counters for context costs and could double the apparent
+grant on resume. Reorient with the updated reader to obtain a current
+balance. A refusal before admission, including an unsuccessful wait,
+can report call limits and work. Treat the session balance as unknown.
+
+An authorized H0 or H1 evidence request above the verified balance returns
+`ERR-BUDGET-EXHAUSTED-001` before binding a handle or charging. Recheck the
+balance and the quoted cost before another request. A foreign principal
+cannot use this distinction to learn whether the grant is exhausted.
+
+An authorized session budget refusal returns `ERR-BUDGET-EXHAUSTED-001`,
+`safeRetry: "no"` and `resnapshotRequired: false`. Check `recoveryClass`
+before choosing the next request.
+
+* `operator_action_required` means the verified grant has reached zero.
+  Stop and request an authorized grant. An exact opening retry, orientation,
+  handoff or resume cannot restore credit, even with a handoff from before
+  the debit.
+* `never_unchanged` on session orientation means a valid explicit view limit
+  exceeds a positive balance. Lower the limit or omit `--budget-tokens`
+  (`budget_tokens` in MCP). The new request checks the current balance again
+  and caps the view at the smaller of that balance and the view maximum.
+  For example, with 1,599 tokens left, a 1,600-token Brief request is refused.
+  Omitting the limit allows up to 1,599 tokens if the balance is unchanged.
+
+Both refusals withhold the payload. A view that cannot fit mandatory context
+still reports `ERR-AGENT-CONTEXT-INCOMPLETE-001`. A foreign principal cannot
+use these responses to learn a session's balance. An invalid handoff or a
+stale workspace must pass its own checks before budget guidance applies.
+
+Without `--wait-ms`, the immediate request grammar is unchanged. Waiting and
 `--continuation` are mutually exclusive and are rejected together before I/O.
 Drain the current immutable stream first. Then obtain or retain an exact
 orientation anchor for a new bounded wait.

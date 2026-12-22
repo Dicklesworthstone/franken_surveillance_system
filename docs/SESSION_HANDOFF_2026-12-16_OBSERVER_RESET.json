@@ -1,0 +1,132 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-16",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_RTSP_MODE.json",
+  "mission": "On a stream or authority transition, retire observer state, account for discarded work and recover under fresh authority without spending the old wake or resetting host limits.",
+  "requirements": [
+    "RC-70",
+    "fss-rc-bridge-epic-tzu2o.120",
+    "RC-T63",
+    "fss-rc-bridge-epic-tzu2o.121",
+    "RC-T18",
+    "RC-T19",
+    "SSO-10",
+    "GOAL-001",
+    "GOAL-006",
+    "GOAL-013",
+    "GOAL-014",
+    "GOAL-016",
+    "GATE-020",
+    "GATE-030",
+    "GATE-090",
+    "GATE-100"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "toolchain": "nightly-2026-12-07",
+    "input_list_sha256": "e79c8f6c3e69cbf00a4c09b8dd5146911d0e12b322ee266190762883823cdb1d",
+    "patch_sha256": "a1825e09a750881d6cdf14b3b7d8dc63351770643a413256e42128e3b43008ca",
+    "index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "paths_sha256": "da1f334111e6210031f4a9eb53211b1a5824f8f8391f927de3f8ac6484500c4c",
+    "preimages_sha256": "5a4235a414efb6f903ba237b1fed7fd941d2f81bfdfebbf1c0739d8c2f5ecdd4"
+  },
+  "authority": "Offline fixtures, loopback peers and authorized builds. No discovery, live camera, live account, production footage, flight control, policy change or release.",
+  "cases": [
+    {
+      "hypothesis": "The prior one-drop result only reflects a missed admission or a provider deadline before reset.",
+      "finding": "The original worker dropped one of two admitted frames from its rejection count. The timed control had a pending reply and a queued input before the deadline. Cancelling the wait surfaced as a transport error and skipped input accounting. Classify interrupted pushes against their submitted epoch. A poll carries no input. Explicit provider denials still apply.",
+      "falsifier": "A withdrawn queued frame reaches the receiver, a withdrawn result becomes a beat, or either response schedule loses or double-counts an input.",
+      "evidence": [
+        "localred-tls",
+        "c1",
+        "c14",
+        "r4",
+        "r5",
+        "r6"
+      ]
+    },
+    {
+      "hypothesis": "Closing a session and clearing pre-roll suffices to isolate the next stream.",
+      "finding": "A quiet frame inherited a burst, a restarted media clock suppressed new motion, a worker could reuse a retiring session during a turn, and a selected frame waiting on pacing disappeared from the count. Reset now discards the previous wake and presentation timestamp, retires selected frames once and preserves host-time limits. A frame racing the pending reset is refused until the worker applies the new epoch.",
+      "falsifier": "A quiet reconnect sends bytes without a fresh wake, a duplicate presentation time in one epoch sends twice, or resetting twice duplicates a drop.",
+      "evidence": [
+        "c2",
+        "c3",
+        "c14"
+      ]
+    },
+    {
+      "hypothesis": "A passing receiver test always establishes the admission recorded in its stage output.",
+      "finding": "The serial replay delivered valid images but repeated the three inputs until the final admission reported a saturated queue. The validator rejected it. The fixture now sends each source once, checks exact order and rejects saturation inside Rust. The independent saturation exercise remains enabled.",
+      "falsifier": "Reordered or repeated images pass, the final admission is a drop, or validation accepts a missing cancellation case or an incorrect drop count.",
+      "evidence": [
+        "r1-rejection.log",
+        "r4-stages.jsonl",
+        "r6-stages.jsonl",
+        "r4-validator.json",
+        "r6-validator.json"
+      ]
+    },
+    {
+      "hypothesis": "Repairing test binary paths alone will restore the affected interface checks.",
+      "finding": "The extracted dispatcher now comes from fss-qual-sim. Borrowing reusable binary paths and resolving multicall executables fixed the build. Five HTTP replay tests still failed because the fixture requested an unregistered capability. Restore the registered replay and export capabilities and stale error IDs. Leave runtime policy unchanged.",
+      "falsifier": "A wrong capability authorizes a replay, a stale approval passes or the library, daemon, CLI and MCP surface checks disagree.",
+      "evidence": [
+        "c20",
+        "c21",
+        "c27",
+        "c29"
+      ]
+    },
+    {
+      "hypothesis": "The registry count failure reflects an unowned or unexpected new import.",
+      "finding": "Compared with the base, the registry adds IMP-FTUI-COCKPIT-001. Require 48 imports and assert its owner fss-cli and gate GATE-115 together. The focused live repository check passed.",
+      "falsifier": "Changing the import identity, owner or gate is accepted by the assertion.",
+      "evidence": [
+        "qualification-steps.jsonl",
+        "live-registry",
+        "architecture"
+      ]
+    }
+  ],
+  "budgets": {
+    "runtime": "One shared counter per camera, constant-time epoch checks and no additional I/O. Retiring selected frames uses the existing bounded zeroization pass. No new command, retry or buffer.",
+    "measurements": "The replay records stage wall time, queue bytes, delivery age, drops and leaked obligations. Launcher RSS does not measure remote worker memory. Hardware costs and provider billing for interrupted requests remain unknown."
+  },
+  "invalidations": [
+    "A stale rejection can follow transmission. It cannot establish zero bytes received or zero cost. A late reply can race cancellation. Only the withheld schedule forces the cancellation branch.",
+    "A frame refused during an unapplied reset is not proof of absence or uninterrupted coverage. New motion must be independently observed.",
+    "Shared checkout changes outside the patch invalidate a whole-tree comparison. Check the input list and per-run scope before replay. The local replay files are ignored by Git.",
+    "No durable schema, IPC identity, credential, operating limit or authorization changed.",
+    "The supplemental direct builds used cached dependencies. The Rust input list does not bind the working tree runner or Python test. Their hashes are in paths.sha256."
+  ],
+  "obligations": [
+    "Keep RC-70 open. Establish device, firmware, endpoint, equal-size crop, clock, calibration and historical rights continuity through commissioning, inspection and reviewed renewal.",
+    "Require separate RC-T63 verification on the resulting exact build. Measure hardware cost under owner approval. Preserve the manual recorded-import boundary.",
+    "Preserve the shared index and concurrent edits. Reconcile the outstanding tree before publication."
+  ],
+  "next_affordances": [
+    {
+      "kind": "information-gathering",
+      "action": "Replay the worker and TLS controls from the saved preimages. Compare the exact fixture and executable hashes before accepting a result.",
+      "expected_proof": "One in-flight request, no second submission, two rejections, no stale beat, no residual queue or obligation and a fresh session after a new wake."
+    },
+    {
+      "kind": "conditional",
+      "action": "Exercise a reviewed identity change against retained access and fresh commissioning. Keep the old generation quarantined until the replacement is approved.",
+      "expected_proof": "Old evidence stays addressable under current rights. Unapproved observations do not extend coverage."
+    }
+  ],
+  "local_artifacts": "qualification-artifacts/reality-check-2026-12-16/observer-reset",
+  "verification": {
+    "decision": "Local evidence only. Keep RC-70 open.",
+    "build": "c27 passed the pinned, locked all-targets check with warnings.",
+    "regressions": "c14 passed 611 daemon and twin tests. c29 passed 73 tests in ten targets including all affected CLI and four-surface dispatch cases. Six RC-T18 tests recur across runs. Check the corresponding input list for each run.",
+    "loopback": "r4 and r6 each validated 16 stages in serial and parallel runs. The validator rejected a missing cancellation stage, one or three drops and saturation. r5 passed the isolated revocation test.",
+    "qualification": "The shared full lane passed 22 steps and stopped on the previous 47-import assertion. A focused pass does not establish that the remaining lanes pass. The workspace formatting check and intermediate strict Clippy run had unrelated failures. The local environment lacked OS-level network isolation. No clean release claim.",
+    "attempts": "See attempts.jsonl in local_artifacts for individual source scopes, exits, build refusals, the complete registry rerun and offline wrapper attempts. See TODO.md for remaining acceptance work."
+  }
+}

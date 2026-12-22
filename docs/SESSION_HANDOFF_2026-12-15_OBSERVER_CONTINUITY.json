@@ -1,0 +1,125 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_OBSERVER_RIGHTS.json",
+  "mission": "Keep observer memory bound to the current sensor stream and mask across loss, recovery and restart. Preserve prior source custody and apply current disclosure rules to historical observer output.",
+  "requirements": [
+    "RC-70",
+    "RC-T63",
+    "fss-rc-bridge-epic-tzu2o.120",
+    "fss-rc-bridge-epic-tzu2o.121",
+    "RC-21",
+    "RC-25",
+    "RC-T18",
+    "RC-26",
+    "RC-T19",
+    "INV-017",
+    "FORMAL-009",
+    "GOAL-001",
+    "GOAL-006",
+    "GOAL-013",
+    "GOAL-014",
+    "GOAL-016",
+    "NS-4",
+    "NS-5",
+    "GATE-020",
+    "GATE-030",
+    "GATE-090",
+    "GATE-100"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "observed_origin_main": "5381deb431cebccac791bd468c077c1383160330",
+    "qualification": "author diagnostics only",
+    "toolchain": "nightly-2026-12-07",
+    "input_list_sha256": "d1c951af7313b3c4915736ab3a6aa844cd977028cefff50080641a17dcb7c333",
+    "index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae",
+    "checkout": "Frozen crate overlay on an archive. Both local branch tips were 12 commits behind the observed tracking refs. Incoming edits overlap five source or test files and the delta manifest. Existing index contains 166 unrelated deletions."
+  },
+  "authority": "Temporary deployments, synthetic frames, loopback HTTP and authorized build workers only. No live devices, credentials, provider service, flight control, release, consent or policy grant.",
+  "cases": [
+    {
+      "hypothesis": "Clearing observer memory on disconnect is sufficient even if queued frames remain.",
+      "finding": "A later fanout could repopulate the cleared ring. Fence perception at the last discontinuity, eviction or disconnected state and preserve the independent recorder cursor.",
+      "falsifier": "Ten queued samples after two good frames add anything to perception on disconnect, or either earlier segment enters the two-frame recovery after two gaps."
+    },
+    {
+      "hypothesis": "A masked view and a matching source digest identify a particular frame.",
+      "finding": "Sequence, host capture time and stream generation could be substituted. Seal live stream identity separately from calibration. Check admission and worker generation and reject unbound live handles.",
+      "falsifier": "An old or future generation reaches pre-roll or a stale callback erases a valid observation. A reused source with a fresh registered generation cannot recover."
+    },
+    {
+      "hypothesis": "A finite image response and a continuing HTTP stream can use the same closed-transport transition.",
+      "finding": "Finish the first valid snapshot before handling transport closure. A 32 by 32 image remained NotObservable. A 48 by 32 reconnect was refused. Only two subsequent registered samples established coverage.",
+      "falsifier": "The changed shape advances ingest or decoding, inherits coverage or creates a local observation. Reconnecting renews an expired lease."
+    },
+    {
+      "hypothesis": "A delayed beat or a reused provider epoch can establish current authority.",
+      "finding": "Resolve mask bindings at startup and explicit drain, require current provider epochs and advance past retained provider history before worker startup. A stale candidate cannot prove a mask rotation.",
+      "falsifier": "A mismatched mask withdraws valid history, an unreserved epoch advances the head or a rejected future epoch poisons a new session."
+    },
+    {
+      "hypothesis": "Canonical mask publication and observer sidecar replacement are atomic.",
+      "finding": "A fresh reader disclosed proof handles in the intervening window. Historical projections now check later policy payload changes for the exact sensor. Recovery skips occupied marker identities without rewriting earlier events.",
+      "falsifier": "An earlier position reveals withdrawn detail before restart, an identical policy unnecessarily withholds valid detail, or the next restart changes the repaired sidecar."
+    },
+    {
+      "hypothesis": "The mandatory redacted Pulse fits in the heartbeat budget whenever it fits on the build worker.",
+      "finding": "The same executable exceeded 300 tokens when the deployment writer reported attention required. Shorten redundant observer heartbeat text while retaining the warning, redaction, protected worlds and memory uncertainty.",
+      "falsifier": "Opening a redacted projection with a writer warning exceeds the cap, fails receipt verification or omits any mandatory risk signal."
+    },
+    {
+      "hypothesis": "Byte-identical observer files establish that an already opened history can still disclose earlier outcomes.",
+      "finding": "Run 23 exposed stale disclosure when the committed mask changed but the old observer file survived. Recheck the deployment metadata, ledger and effects roots, migration basis and outcome file before serving detail from a cached history.",
+      "falsifier": "Either the metadata or doctor reader still discloses historical detail with an unchanged old sidecar after a policy commit, or a reopened history exposes the former evidence."
+    }
+  ],
+  "budgets": {
+    "observer_records": 1024,
+    "ledger_bytes": 1048576,
+    "marker_sequence_candidates": 1024,
+    "cost": "One ordered pass through opened batches for the affected mask declarations. A snapshot with detail-bearing observer records repeats read-only metadata verification with the shared payload allowance, including a fresh native ledger replay and pack index scan on v2. No media hydration for this check. Snapshot counts include metadata file payloads and logical committed ledger bytes. Measure full physical cost separately. Camera queues and pre-roll limits are unchanged.",
+    "pulse_tokens": 300
+  },
+  "invalidations": [
+    "A different deployment head, layout, migration basis or observer ledger requires reopening DeploymentHistory. Previously released data cannot be recalled. Revalidation observes a point in time and does not lock out concurrent publications.",
+    "The policy-history guard compares canonical declaration payloads. The daemon independently verifies policy custody. A changed storage representation may conservatively withhold older detail.",
+    "No durable format change. Live callers must use seal_for_stream. Standalone replay without a provider retains explicit local reset semantics. Worker counters are bounded by the retained ledger horizon."
+  ],
+  "obligations": [
+    "RC-70 remains open for exact device, firmware, endpoint, crop, clock and calibration through commissioning, explicit reviewed renewal, mid-reconnect revocation, audio-off controls and measured recovery costs.",
+    "RC-T63 requires independent clean offline replay, nonzero assertions and a separate verifier. Preserve the timing miss and repeat load measurements under controlled conditions.",
+    "Preserve existing edits and index. Resolve overlapping upstream changes and the manifest with their owners before publishing or qualifying the whole revision."
+  ],
+  "next_affordances": [
+    {
+      "kind": "information-gathering",
+      "action": "Replay the retained regressions against the verified input lists, including the history opened before/after a torn policy commit.",
+      "expected_proof": "Fresh proof roots exclude withdrawn evidence, old source identities persist, and permission changes require a new history."
+    },
+    {
+      "kind": "conditional",
+      "action": "Carry the approved tuple through quickstart, health, recovery and retained reads on a local standards peer. Vary one field at a time.",
+      "expected_proof": "Record the last valid interval, refusal, explicit review, first newly authorized interval, cancellation and byte and time costs."
+    }
+  ],
+  "proof_directory": "qualification-artifacts/reality-check-2026-12-15/observer-continuity",
+  "verification": {
+    "kind": "author diagnostics",
+    "cases": "attempts.jsonl",
+    "readme": "README.md",
+    "todo": "TODO.md",
+    "integrity": "SHA256SUMS",
+    "sources": "inputs.sha256",
+    "patch": "local.patch",
+    "limitations": [
+      "Each run names the input overlay. Runs 20 and 21 preceded a rustfmt line wrap and the cached-reader fix. Run 23 reproduced stale disclosure. Consult attempts.jsonl for the final input digest and verdicts.",
+      "Worker runs 14 and 17 missed the 500 ms IPC bound. Run 20 and isolated and aggregate local runs passed. Keep the misses visible.",
+      "Direct full qualification has stopped at the layered manifest audit. Earlier runs reproduced the prior 14 digest mismatches and 90 unlisted paths. The local network seal was degraded.",
+      "No clean deployment, release, native target matrix, independent verification or worker peak memory claim."
+    ]
+  }
+}

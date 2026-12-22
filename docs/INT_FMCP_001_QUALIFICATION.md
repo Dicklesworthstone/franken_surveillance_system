@@ -11,9 +11,8 @@ This document specifies the aggregate integration admission gate, frozen-fence c
 
 ## Owning artifacts
 
-- Aggregate gate synthesizer & standalone bundle verifier: [`scripts/int_fmcp_001_qualification.py`](../scripts/int_fmcp_001_qualification.py)
-- Membership, composition, partial-member, tamper, expiry, and fault-matrix suite: [`tests/test_int_fmcp_001_qualification.py`](../tests/test_int_fmcp_001_qualification.py)
-- End-to-end qualification entrypoint: [`scripts/e2e/int_fmcp_001_qualification.sh`](../scripts/e2e/int_fmcp_001_qualification.sh)
+- Local qualification entrypoint (real compiled Rust execution): [`scripts/qualify.sh`](../scripts/qualify.sh) (legacy zero-Cargo Python synthesizer `int_fmcp_001_qualification.py` retired under `RC-18`)
+- Real compiled MCP 14-operation contract & adversarial E2E suite: [`crates/fss-cli/tests/mcp_14_ops_adversarial_e2e.rs`](../crates/fss-cli/tests/mcp_14_ops_adversarial_e2e.rs)
 
 ## Composition & closure guarantees
 

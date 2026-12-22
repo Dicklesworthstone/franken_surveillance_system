@@ -66,6 +66,26 @@ Verification replays all seven graph proofs offline with the pinned toolchain an
 sources. Earlier receipts retain their historical scope. Static-only runs still cover
 the first three checks.
 
+The retained bundle from `scripts/ql_reference_lane.py` has a narrower scope.
+It records the deterministic single-threaded ledger/object/graph/event oracles
+and golden traces. Inspect the four child proofs and the optional
+`cargoVerification` separately. A standalone bundle cannot establish that
+the seventeen-step lane ran. Use `scripts/qualify.sh --lane reference` for
+the full lane and retain its step logs alongside the bundle.
+
+### Agent and threat test receipts
+
+`scripts/lanes/agent.sh --list` and `scripts/lanes/threat.sh --list` show the
+ordered steps for `QL-AGENT-001` and `QL-THREAT-001`. The nine agent steps
+include `agt-03b-slo-core-qualification`. The eight threat steps include
+`thr-05b-slo-alert-qualification`. Each lane's `--verify-receipt` needs the
+original `commands.jsonl`, step records and named logs together. Both
+`scripts/qualify.sh --lane agent` and `scripts/qualify.sh --lane threat`
+reopen the full receipt and record the verification as a separate command.
+Use the matching Git checkout, toolchain and sibling closure.
+Two static checks can be inspected with `--allow-static-only` and carry no
+compiled test credit. Keep older receipts with their original source.
+
 ### `QL-RUST-001` — Rust static and unit
 
 Exact nightly; format; check all targets/features selected by matrix; Clippy `-D warnings`; tests; docs; no unsafe/forbidden dependencies.

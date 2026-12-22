@@ -4,9 +4,8 @@ This document specifies the admission contract, root-last proof bundle, fault ma
 
 ## Owning artifacts
 
-- Qualification synthesizer & standalone verifier: [`scripts/imp_fmcp_boundary_001_qualification.py`](../scripts/imp_fmcp_boundary_001_qualification.py)
-- Unit, tamper, expiry, unavailable-sibling, and fault-mode tests: [`tests/test_imp_fmcp_boundary_001_qualification.py`](../tests/test_imp_fmcp_boundary_001_qualification.py)
-- End-to-end qualification entrypoint: [`scripts/e2e/imp_fmcp_boundary_001_qualification.sh`](../scripts/e2e/imp_fmcp_boundary_001_qualification.sh)
+- Local qualification entrypoint (real compiled Rust execution): [`scripts/qualify.sh`](../scripts/qualify.sh) (legacy zero-Cargo Python synthesizer `imp_fmcp_boundary_001_qualification.py` retired under `RC-18`)
+- Real compiled MCP boundary & escape guard tests: [`crates/fss-runtime/src/mcp_escape_guard.rs`](../crates/fss-runtime/src/mcp_escape_guard.rs)
 
 ## First-party ownership & verified boundaries
 

@@ -17,6 +17,14 @@ challenges are refused by default. Linux operators can explicitly authorize scop
 Digest authentication using the private credential-file contract below. It does not
 discover devices, reconnect, decode pixels or certify scene coverage.
 
+The client resolves the selected track and session controls before SETUP.
+An SDP description is refused if a different media section names the same
+resolved request target as the selected track or the session's PLAY control.
+This includes a video and audio track that use different spellings for the
+same destination. Explicit companion tracks must each have a distinct target.
+The comparison uses the client's exact scoped URI, including its query.
+It does not infer aliases from DNS or server-side routing.
+
 ## Review the exact plan
 
 Choose two new, separate absolute paths whose parents already exist. Protect the pin

@@ -173,6 +173,20 @@ The normative architecture specification remains byte-identical across
     rejections, 23/23 sealed NumPy operator fixture verification, and `foreign_model_runtime_absence.py`
     zero-violation audit; verified by `scripts/e2e/run.sh scripts/e2e/model_contract_oracle_001.sh`
     (`model_runtime_contracts_suite::model_oracle_001_tainted_laboratory_output_and_production_isolation`).
+- **Remaining Model-Runtime Invariants, `frankentorch` Admission Gates (`INT-FT-001..004`), `QL-MODEL-001`, and `WPQ-080`:**
+  - `MODEL-INV-001` (`fss-x4a.14.23.7`), `MODEL-INV-006` (`fss-x4a.14.23.12`), `MODEL-INV-008`
+    (`fss-x4a.14.23.14`), `MODEL-INV-010` (`fss-x4a.14.23.16`), `MODEL-PACKAGE-001`
+    (`fss-x4a.14.23.17`), `MODEL-RECEIPT-001` (`fss-x4a.14.23.18`), and `INT-FT-001..004`
+    (`fss-x4a.27.56.16..19`) are qualified and retained under `qualification-artifacts/int-ft-001..004/`.
+  - `QL-MODEL-001` (`fss-x4a.29.7`): reusable 8-step, 5-pillar local qualification lane
+    (`scripts/lanes/model.sh`, wired into `scripts/qualify.sh --lane model`) passed **1,236**
+    compiled pure-Rust tests across **72** suites + 26/26 `foreign_model_runtime_absence.py`
+    negative controls + standalone full-5-pillar receipt verification
+    (`qualification-artifacts/ql-model-001/run_20261216T074350Z/model-receipt.json`).
+  - `WPQ-080` (`fss-x4a.14.22`): integrated qualification bundle
+    (`scripts/e2e/wpq_080_integrated_qualification.sh`) verified all 41 closed child beads,
+    retained `QL-MODEL-001` + `INT-FT-001..004` proofs, and **154** live compiled pure-Rust tests
+    across **16** suites (`qualification-artifacts/wpq-080/summary_20261216T075303Z.json`).
 
 ## Explicit Non-Claims
 

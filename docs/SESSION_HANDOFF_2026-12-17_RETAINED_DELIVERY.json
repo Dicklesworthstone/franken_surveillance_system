@@ -1,0 +1,76 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-17",
+  "mission": "Withhold stale previews and preserve unresolved notification obligations across restarts.",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-17_STANDING_READS.json",
+  "plan": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+  "authority": "Local source edits and temporary synthetic deployments using the public after-hours clip. No notification was sent. No device, deployment, policy or release authority changed.",
+  "basis": {
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "origin_main_at_review": "5381deb431cebccac791bd468c077c1383160330",
+    "inputs": "qualification-artifacts/retained-delivery-2026-12-17/inputs.json",
+    "scope": "Incremental changes against the working files after the predecessor. The two patches apply in order. Neither includes the shared index, Beads, manifests or session notes.",
+    "patch_sha256": "c0eba7533c5d8ded2680bad417f2b9a69163ea5b1c0e303c7ca2e3792faef9ed",
+    "state": "Unqualified working tree. Preserve the unrelated staged deletions and other work."
+  },
+  "cases": [
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.136",
+      "proof_owner": "fss-rc-bridge-epic-tzu2o.137",
+      "requirements": ["FSS-004", "FSS-030", "FSS-054", "FSS-120", "FSS-224", "GATE-040", "GATE-110"],
+      "status": "in_progress",
+      "finding": "An observed stop could return a successful result. The final read could outlast the last cancellation probe. Error handling could also call the probe again and change the apparent cause.",
+      "done": [
+        "Reproduce success after a stop. Reject it and preserve the underlying failure for diagnostics.",
+        "Use one monotonic deadline across each immutable inspection, including model loading where applicable. Keep 60 seconds in release and 180 in debug.",
+        "Check the deadline before delivery on all 14 paths without calling user code after final validation. Include the no-export and no-stdout case in package tests.",
+        "Pin one-shot cancellation at metadata admission. Separate it from exhaustion and ordinary failure in the shared allowance and preserve the registered cancellation identity.",
+        "Run full and short import, preview, approval, retry and committed event queries. Compare the 64-frame identities with the published fixture.",
+        "Induce timeout and missing original bytes separately at both lengths. Compare deployment bytes and external outputs. Require successful fresh inspection after each refusal.",
+        "Run negative controls against eight altered results, including swapped error identities and a duplicate publication."
+      ],
+      "todo": [
+        "Run the new one-shot localization case with the current full reference crate and run recorded decode and watch suites against the same dependencies.",
+        "Run the installed multicall commands with the current reference crate and compare cancellation, deletion, changed digest, privacy loss and exhausted limits across readers.",
+        "Use deterministic probes on either side of publication. On an ambiguous commit inspect durable event identity before authorizing a retry.",
+        "Retain per-stage payload counts and the last durable identity even for aborted attempts. Exercise RC-T71 with an independent verifier."
+      ]
+    },
+    {
+      "bead": "fss-rc-bridge-epic-tzu2o.124",
+      "proof_owner": "fss-rc-bridge-epic-tzu2o.125",
+      "requirements": ["AOP-002", "AOP-003", "AOP-004", "AOP-014", "GATE-060", "GATE-115", "SLO-AGENT-OBLIGATION-001"],
+      "status": "in_progress",
+      "finding": "A checksummed standing journal with the wrong terminal predicate reached orientation. The public coverage type also lacked its module export.",
+      "done": [
+        "Export StandingCoverage for snapshot, capsule and CLI consumers.",
+        "Require the notification writer's terminal predicate in the common status and orientation replay. Refuse an alternate predicate without returning its text.",
+        "Reopen each accepted and lost-acknowledgement transition, including a retry identity. Keep one debt until independent observation and verified reconciliation.",
+        "Reject skipped observation, changed prefixes and partial histories. Keep the primary commitment fixed and check replay leaves journal bytes unchanged.",
+        "Verify exact shared bytes and object attempts, then refuse a second read with either allowance one short."
+      ],
+      "todo": [
+        "Complete current-source commissioning and test permission loss, filtered counts and stale follow acknowledgements with two readers.",
+        "Verify Pulse, Brief, Doctor, compact hydration, resume and handoff against an independent local receiver under RC-T65.",
+        "Require resnapshot on unsupported history. Withhold retry while delivery is indeterminate. Never send an alert as a recovery probe."
+      ]
+    }
+  ],
+  "evidence": {
+    "directory": "qualification-artifacts/retained-delivery-2026-12-17",
+    "checks": [
+      ["all-infer.log", "53 tests of the current inference CLI module with cached dependencies", "3b5c3b67e997a06088fd3b1078c9dc5c9e6943cbec32eeaa397f839c14c82194"],
+      ["journal-final.log", "Seven tests of the standing reader, extracted dependencies and real core and ledger libraries", "2d3e6e1456961d78fc06ff18d2bb95ada6a25a2aa221ebf03d1774fd557cc755"],
+      ["edges.log", "Isolated metadata failure classification using the relevant enum subset", "2ec473f823e8d23b03ff29a599d78e44254dec071acea048c8a73092ee237ec8"],
+      ["cases.json", "Six recording controls and eight rejected alterations", "59507d397913e12234119ca1e0a15d28722fad8db0c7a4be8fccc342ae88d4da"]
+    ],
+    "limits": "The event command used the edited module with older compiled dependencies. Import and query used cached commands. The induced pause was process-level and cannot identify an exact read stage. No installed current-source, release, field or physical absence claim follows."
+  },
+  "continuation": {
+    "priority": "Build the current source with exact sibling closure and exercise both installed contracts before expanding the scope.",
+    "invalidators": ["source or sibling changes", "new permissions or policy", "authority or journal movement", "changed fixture bytes"],
+    "budgets": "Preserve the registered deadlines, payload bounds and qualification lanes. Do not treat skipped or timed-out builds as passing.",
+    "obligations": "Both implementation tasks remain active. The separate proof tasks remain open. No pending external effects arose from the synthetic runs."
+  }
+}

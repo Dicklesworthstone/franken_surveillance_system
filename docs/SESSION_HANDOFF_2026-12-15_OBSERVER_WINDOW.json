@@ -1,0 +1,92 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_COMPACT_REPLAY.json",
+  "mission": "Restore explicit read-only observer history discovery, exact digest registration, and earlier complete report continuation compatibility.",
+  "requirements": [
+    "RC-51",
+    "fss-rc-bridge-epic-tzu2o.82",
+    "AOP-005",
+    "GOAL-002",
+    "GOAL-013",
+    "GOAL-016",
+    "GATE-000",
+    "GATE-110"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "published_baseline": "5381deb431cebccac791bd468c077c1383160330",
+    "source_list": "qualification-artifacts/reality-check-2026-12-15/observer-window/local.sha256",
+    "source_list_sha256": "56b02c5fc2092276d819a8f5eeb880bdee7f144be52a81863ecdeaba86dc53bc",
+    "published_overlay_list": "qualification-artifacts/reality-check-2026-12-15/observer-window/published.sha256",
+    "published_overlay_list_sha256": "c07166e4e4edc62b870ddbd8bc6a26575a414d12e741a6862edffd23d870508b",
+    "archive_effective_root": "sha256:773ba1d2321b624c5eceb35b1cd4f57f2d67a5ebcdff96307887eaeeb86622db",
+    "scope": "Diagnostic working tree and a separately replayed Git archive overlay. No clean DSR binding."
+  },
+  "authority": "Local engineering and synthetic retained-ledger reads. No activation of a daemon producer, device use, source disclosure, policy changes, external publication or effects.",
+  "investigations": [
+    {
+      "case": "Registry drift",
+      "finding": "Both archived schema tests pinned 1518 domains. The additions were 11 graph, six search, two prior observer and eight window declarations. All 74 schema owner identities matched. The parser also suppressed duplicates and truncated eight rules at internal pipes.",
+      "proof": [
+        "registration-delta.tsv",
+        "mutations.jsonl",
+        "vectors.jsonl"
+      ]
+    },
+    {
+      "case": "Continuation drift",
+      "finding": "The query description participates in the compiled plan and selection witness. Replaying a token actually issued by the pre-observer module returned WrongStream on the published implementation. An exact second reconstruction for non-observer complete tokens now resumes the old chain. Issuance stays on the published encoding. Scope changes still refuse.",
+      "proof": [
+        "old-token",
+        "cross",
+        "legacy-final"
+      ]
+    },
+    {
+      "case": "Transport dispatch",
+      "finding": "The target parser accepted windowed mode while the shared option collector refused it. The old CLI returned code 2 and MCP returned -32602. The outer query option table now forwards the flag to closed target parsers.",
+      "proof": [
+        "cli-window",
+        "transport-final"
+      ]
+    }
+  ],
+  "claims": [
+    "The published patch applies to the named archive, including its existing producer. The shared checkout integrates only the reader and codec. It does not inherit that daemon implementation.",
+    "Eleven observer and nine complete catalog tests passed on a pinned diagnostic build using cached Rust dependencies. Coverage includes 4100 records with a page size of one, a hidden reset and later restart, zero matches, corruption outside the time interval, cancellation, exact cursor scoping and independent byte vectors.",
+    "The report catalog transport suite passed all ten contracts using the real CLI and stdio MCP executables. Eight additional direct CLI and stdio MCP requests returned byte-identical responses and left fixture storage unchanged.",
+    "Both exported source manifests and retained patches are scoped to the named preimages. The archive passed the original standalone policy, layered manifest audit, schema tests and formatting for affected Rust files."
+  ],
+  "invalidations": [
+    "Any change of registry, producer, contract basis, compiler, dependency closure, preimage or patched paths requires renewed checks.",
+    "A historical observer receipt does not establish current source availability, current privacy, independent corroboration or physical absence."
+  ],
+  "budgets": "Window pages contain 1 through 32 entries. max_reports bounds materialization. The aggregate object, byte, read and history ceilings remain in force. A legacy complete token mismatch may require one additional bounded in-memory reconstruction with a live cancellation check.",
+  "obligations": [
+    {
+      "state": "open",
+      "owner": "fss-rc-bridge-epic-tzu2o.82",
+      "action": "Run the final patch in a clean pinned Cargo closure with sufficient worker capacity. Remote builds refused before compilation. The diagnostic builds reused cached dependencies."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-000",
+      "action": "Resolve 16 unrelated manifest mismatches and 87 unlisted files with their owners. The shared full lane stopped at the manifest audit. The earlier archive run was cancelled at architecture-registry-consistency-tests after its dispatcher was superseded. Whole-workspace formatting still reports unrelated files."
+    },
+    {
+      "state": "open",
+      "owner": "GATE-110",
+      "action": "Obtain clean bound native qualification and complete resource measurements. Early failed trials retain log digests with explicit missing telemetry."
+    }
+  ],
+  "next_affordances": [
+    "Replay published.patch from the exact upstream baseline, check published.sha256 and rerun both catalog suites and report_catalog_query_cli_contract.",
+    "Revalidate the shared delta and index before any commit or synchronization. Retain other contributors’ changes."
+  ],
+  "proof": "qualification-artifacts/reality-check-2026-12-15/observer-window",
+  "agent_work_claim": "RC-51 remains open pending independent qualification. No release authority or live device obligations."
+}

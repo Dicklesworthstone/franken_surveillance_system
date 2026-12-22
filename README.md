@@ -40,7 +40,7 @@ single clock), an evening delivery, or a wildlife encounter beside a model of th
 agent's calls, and the ledger rows. The scenes are staged and say so; next to them the site prints
 what the native Rust binaries returned when run on those film files, including where they failed
 or disagreed with the script.
-[Watch the demo](https://franken-surveillance.com/) · [What runs today](https://franken-surveillance.com/#status) · [Review the after-hours incident](https://franken-surveillance.com/incidents/after-hours/)
+[Watch the demo](https://franken-surveillance.com/) · [What runs today](https://franken-surveillance.com/#status) · [Watch the staged after-hours clip](website/public/watch/night-digest/after-hours.mp4) · [Inspect its recorded analysis](website/public/watch/night-digest/after-hours-watch.json)
 
 ## The thesis
 
@@ -227,6 +227,47 @@ For a daemon recording, `native_coverage` shows the latest retained transport
 sample per sensor and zone at the read anchor. Use its commit sequence, interval
 and digest to investigate a gap. Even a historically covered interval leaves
 current activity unknown. A missing event during a gap cannot establish absence.
+
+When screening withheld coverage, `last_health_exclusion` preserves the most
+recent affected interval and its evidence digest across recovery and shutdown.
+`affected_revisions` counts retained records in that lineage. Several records
+can describe the same interval. Inspect the ordered history before calculating
+downtime. Repeated pixels alone cannot distinguish a still scene from stale
+video. A fresh sample resumes coverage at that point and leaves the earlier
+uncertainty intact.
+
+If a writer observation is `unknown`, check `writer.reason_before` and
+`writer.reason_after` for the affected side of the read. For example,
+`device_mismatch` means the lock table and the file agree on an inode but
+disagree on its device. The report remains possibly stale.
+
+To see why an incident was held while recording continues, run
+`fss-daemon notification-outbox --live --admissions --root ./lab-site --json`.
+Each [retained incident](docs/DAEMON_NOTIFICATION_OUTBOX.md#live-admission-counts)
+shows the latest observed admission counts or an explicit reason they are
+unknown. A queue entry alone cannot establish delivery.
+Add [`--filter attention`](docs/DAEMON_NOTIFICATION_OUTBOX.md#find-live-holds)
+to find urgent holds anywhere in the latest retained decisions, even if
+another rule queued the same incident. Use `--filter unknown` to look for
+missing evaluations or `--filter gaps-and-holds` for a broader review.
+With the recorder stopped, [find gaps and holds across the site](docs/DAEMON_NOTIFICATION_OUTBOX.md#find-holds-across-incidents)
+even when you don't know the event ID or a later revision replaced the hold.
+If an incident qualified and was withdrawn before its first outbox observation,
+the daemon can [recover both revisions](docs/DAEMON_NOTIFICATION_OUTBOX.md#recovery-of-a-withdrawn-incident)
+without reopening the alert. Missed queue decisions remain unknown. Upgrade
+outbox readers before deploying a daemon that writes these recovery pairs.
+The live and stopped text summaries show [missing revision counts](docs/DAEMON_NOTIFICATION_OUTBOX.md#check-for-missing-observations)
+and the journal pin. A gap can include revisions that never qualified for
+an alert.
+
+```sh
+fss-daemon notification-outbox --root ./lab-site --site-id="$SITE" \
+  --history gaps-and-holds --max-entries 16 --json
+```
+
+Use `--history all` to include fully queued observations. For the original
+per-rule decisions, take `event.event_id` from a row and use
+[`--history-event-id`](docs/DAEMON_NOTIFICATION_OUTBOX.md#one-incidents-retained-history).
 
 Check `standing_alerts` as well as `effects` when reviewing notifications.
 Standing rules keep an independent local journal. Status replays it read-only
@@ -694,6 +735,54 @@ The standard views are `pulse`, `brief`, `case`, `forensic`, `operation`, `hando
 omission, and available for priced hydration. CLI, Rust API, MCP, TUI, reports, and future desktop
 or mobile surfaces render the same operation/view registries and may not redefine them.
 
+### Previewing session cancellation
+
+Use the absolute deployment path, the retained session ID and its owner principal.
+The preview can advance the session clock. It leaves the session open unless it
+has expired.
+
+```sh
+fss cancel --json --root "$root" --principal "$principal" --session "$session"
+```
+
+Review the proposed revocation and unresolved obligations. To authorize that
+exact change, repeat the command with `--approve` and the complete digest after
+`session-cancellation-approval:` in `proofPointers`. If the preview is stale,
+review a new one. An exact retry after revocation returns the original receipt.
+Revoking a session leaves external deliveries and their obligations in custody.
+
+On a commissioned v2 site, use a stopped deployment on a supported Unix host.
+A live pack, ledger or effect writer can block cancellation. Preserve the
+existing locks and journal. Never create a missing lock to force a preview.
+
+### Recovering a compact orientation
+
+For a deployment-only read, save the complete compact JSON. Pulse carries its version 2 quote
+in `hydration`. Brief and Epistemic Map use `hydrationHandles.fullCapsule`. The quote's
+`fullBytes` is the exact size of the original native JSON, excluding the CLI newline and MCP
+framing. `estimatedTokens` rounds up at four bytes per token. Choose a byte limit you approve
+from 1 through 4,194,304. For example, with an absolute deployment path in `root` and the
+original audit label in `principal`, the following allows up to 64 KiB.
+
+```sh
+compact="$(fss orient --json --root "$root" --principal "$principal" --view pulse --compact)"
+fss orient --json --root "$root" --principal "$principal" \
+  --hydrate-compact "$compact" --max-hydration-bytes 65536
+```
+
+The caller still needs access to the deployment. Treat the compact JSON as private and use MCP
+on hosts where other users can inspect command arguments. In `session_orient`, set `compact` to
+`true` for the initial request. On the same deployment and principal, send only `hydrate_compact`
+(the complete JSON string) and `max_hydration_bytes` (an integer) for the second request.
+The reader reuses the view and token allowance, verifies the compact projection and the full
+answer digest against one current read, and returns the exact envelope including `contractBasis`
+and `payload`. A changed answer requires a fresh orientation. No historical answer is stored.
+
+For an old command-based handle, an oversized projection, or a `resnapshot_required` status,
+request a fresh `--full` answer explicitly. For a durable session, use `fss session orient`
+with its existing `--session` ID. That read can record clock admission or expiry. Reopening a
+session cannot recover its original answer. Explicit `--full` overrides `FSS_COMPACT_ENVELOPE=1`.
+
 There is no generic shell, SQL, vendor-method, codec, model-prompt, object-store, or drone-control
 escape hatch. Free-form language compiles into an inspectable `AgentQueryPlan`; it cannot cross an
 effect boundary.
@@ -756,6 +845,84 @@ See [`LOCAL_QUALIFICATION_AND_RELEASE.md`](LOCAL_QUALIFICATION_AND_RELEASE.md).
 | [`docs/NEGATIVE_EVIDENCE.md`](docs/NEGATIVE_EVIDENCE.md) / [`docs/PERF_LEDGER.md`](docs/PERF_LEDGER.md) | Failed hypotheses and measured wins |
 | [`MANIFEST.sha256`](MANIFEST.sha256) | Snapshot integrity manifest |
 
+## Install the command-line tools locally
+
+The workspace builds three executables. `fss` also dispatches the 46 companion names
+in [the command registry](crates/fss-cli/src/multicall.rs), including `fss-file`,
+`fss-infer`, `fss-probe`, and `fss-dashboard`. From this checkout, with the pinned
+toolchain, cached dependencies, and Python 3.11 or later, choose a **new** directory
+on a filesystem that supports hard links.
+
+```bash
+set -eo pipefail
+unset FSS_MULTICALL_ARGV0
+previous_path="$PATH"
+prefix="$HOME/fss-local-1"
+python3 -B scripts/package_cli.py --build release "$prefix"
+export PATH="$prefix:$PATH"
+python3 -B tests/test_cli_packaging.py --installed "$prefix"
+fss capabilities --json
+fss-hydration-rehearsal --scenario success
+```
+
+The installer runs a locked, offline Cargo build, waits for success, checks the copied bytes,
+and links each companion to the installed `fss`. It ignores old executables in the
+build directory and refuses an existing destination. Use a fresh prefix for each
+upgrade. Run `export PATH="$previous_path"` in the same shell to roll back.
+The installation does not start the daemon or grant device access.
+
+### Verify agent replies offline
+
+Run `fss capabilities --json --schema-bundle > schemas.json` with the same trusted
+binary that serves your deployment. This opt-in export needs no checkout, credentials
+or schema host. It contains the registered Draft 2020-12 documents, including the
+historical IDs used by the CLI and MCP. The ordinary capabilities reply stays small.
+
+1. Pin the SHA-256 of the complete export with the installed binary. To check a saved
+   copy, reproduce it with that binary and compare the entire file before use. Reject
+   a changed or incomplete copy. Individual hashes alone cannot authenticate a map.
+2. Require `format` to be `fss.offline-schema-bundle/1` and match the reply's entire
+   `contractBasis` against a member of `contractBases`. The current registry file's
+   `registryDigest` and a protocol generation's frozen `schemaCatalogDigest` have
+   different inputs. Neither substitutes for the other.
+3. For each resource, check `digest` against SHA-256 of the UTF-8 bytes of `source`,
+   then parse those bytes. Use `baseUri` as the resolved root ID in the reader's
+   in-memory copy, especially for relative IDs. Bind **every** URI in `uris` to
+   this same document. Reject duplicate bindings and disable network and filesystem
+   fallback. Keep the original bytes intact.
+4. Validate the full reply against `agent_response_envelope.v1.json` and its non-null
+   payload against the named payload schema. For example, the envelope resolves a
+   digest reference at an `.invalid` URI while the sensor schema declares a `.dev`
+   ID. Both resolve locally to the same bytes.
+
+The exporter checks up to 512 resources, 4 MiB of source and 16,384 references.
+It checks each edge without expanding cycles. A missing target, unknown ID scope,
+unsupported reference or invalid pointer stops export. Keep each bundle with its
+binary when upgrading or rolling back. The installed-program check above independently
+compares the embedded resources and URI bindings with the source registry. It checks
+all three advertised bases against the frozen binary fixtures and prints the
+SHA-256 after two byte-identical exports.
+
+For a working example, copy [verify_agent_reply.py](scripts/verify_agent_reply.py)
+to a machine with Python 3, `jsonschema` and `referencing` already installed.
+The local check used `jsonschema` 4.19.2 and `referencing` 0.36.2. Set
+`FSS_BUNDLE_SHA256` to the 64 hex digits from the trusted installation check.
+Keep that pin separate from the incoming files.
+
+```bash
+python3 -IB verify_agent_reply.py --bundle schemas.json \
+  --sha256 "${FSS_BUNDLE_SHA256:?missing trusted bundle digest}" reply.json
+```
+
+Pass one full CLI reply per file, or the decoded agent reply from MCP's text
+content. The reader checks up to 256 replies of 16 MiB each and a 32 MiB export.
+It prints counts only after every check passes. A refusal can be a valid envelope
+with no payload. Compact projections, CLI diagnostics and JSON-RPC wrappers use
+other contracts. Success checks schema shape and exact basis membership. It does
+not authenticate the sender, recompute evidence digests or approve an effect.
+From a checkout, `python3 -B tests/test_cli_packaging.py --reader schemas.json`
+also exercises historical replies and altered inputs against the export.
+
 ## Inspect the skeleton
 
 ```bash
@@ -787,141 +954,26 @@ FSS is not:
 
 ## Current status
 
-**2026-12-12 follow-up.** The seven CLI and daemon targets now build from a clean
-archive on the pinned nightly. Local tests verified byte-equivalent MCP discovery
-for all 14 tools and read-only status across daemon restarts. The camera and
-notification tests use local fixtures. To replay a check against a clean
-export, pass a commit such as `HEAD` to the corresponding script.
+**As of 2026-12-12 (`status = reference_implementation_unqualified`, `qualified = 0`).**
+Nothing in this repository is release-qualified until clean passing `scripts/qualify.sh` receipts are retained on `HEAD`. All six public status surfaces (`fss capabilities --json`, `website/public/capabilities.json`, `README.md`, `ROADMAP.md`, `IMPLEMENTATION_STATUS.md`, and `architecture/{claims,release_qualification,readiness_dimensions,capabilities}.json`) report **0 qualified claims** and defer to the machine registries and retained proof bundles.
 
-* [Build and MCP discovery](scripts/e2e/rc_t17_contract.sh)
-* [Alert eligibility, restart and backup recovery](scripts/e2e/rc_t23_contract.sh)
-* [Private ONVIF receipt approval](scripts/e2e/rc_t29_contract.sh)
-* [Offline status and daemon identity](scripts/e2e/rc_t31_contract.sh)
-* [Camera dimensions and frame admission](scripts/e2e/rc_t32_contract.sh)
-* [Model IR compatibility](scripts/e2e/rc_t33_contract.sh)
+Implemented in the reference workspace (unqualified; see `fss capabilities --json` for the canonical live inventory):
 
-The earlier review of `bfe9e2ee6` also found failures in evidence retrieval, recovery and full agent rehearsals.
-**Nothing is release-qualified.** See the [goal-by-goal review and bridge plan](docs/REALITY_CHECK_BRIDGE_PLAN.md)
-and [reproduction record](docs/SESSION_HANDOFF_2026-12-12_REALITY_CHECK.json).
+- **Media ingest, codecs & containers:** file import with SHA-256 custody (H.264/H.265 Annex-B, MP4/MOV, Matroska/WebM, MJPEG, rtpplay), RTP H.264/H.265 depacketization, RTSP over interleaved TCP (Digest auth, UniFi Protect stream selection), HTTP MJPEG capture/history watch, safe Linux V4L2/UVC acquisition (`DEP-V4L2-001`), TUTK NewProtocol live capture (`HL_CAM4` lab tuple), live Tuya LAN v3.4/v3.5 daemon supervision (`fss-tuya` + vault zeroize), unified LAN discovery (`fss-discover`), baseline & progressive JPEG decode, H.264 Baseline/Main/High 4:2:0 decode, H.265 Main 8-bit & Main10 10-bit 4:2:0 decode (with tiles and VUI HDR PQ/HLG transfer provenance guard), fragmented-MP4 remux, zero-alloc slab SPSC masked frame ring (`fss-tensor::slab_ring`), and local capture archives with verify/export;
+- **Always-on daemon, Asupersync runtime, vault & alerts:** structured `fss-daemon` Asupersync region tree and cancellation drain (`fss-runtime`, `fss-daemon`, with Mazurkiewicz DPOR & §6.15 HDD schedule shrinking and compile-time ban on ambient `std::thread::spawn`/`sleep`), authenticated local UDS IPC & opt-in pure-Rust RFC 8446 mTLS remote `fss/1` + MCP transport with session-typed OCap caveat attenuation & live CRL revocation (`fss-daemon::remote_agent`), live operator TUI/SSE view (`fss-dashboard`), local encrypted secret vault (`Argon2id` + `XChaCha20-Poly1305` + zeroize) and OS Keychain / Secret Service backend (`fss-vault`), pure-Rust RFC 8446 TLS 1.3 webhook and `ntfy`/`Pushover`/`SMTPS` alerts with durable prepare/commit/observe/reconcile receipts, and live streaming semantic observer driver dispatch;
+- **Storage, ledger, graph intelligence & ATP replication:** MVCC projection store and chunked packfiles (`fss-projection-store`, `fss-pack`) with corrupt-index rebuild, deterministic SSI commit combiner (`fss-ledger`), client-side encrypted S3 multipart upload/verify, GF(256) RaptorQ erasure coding + `(k, r, p)` LRC local-parity repair tier + PoR eviction guard + cold-host restore + graph-complete remote deletion over pure-Rust TLS 1.3 (`fss-object`, `fss-daemon`), all 36/36 registered graph algorithms (`fss-graph-algorithms`, including worst-case-optimal Leapfrog Triejoin + Roaring masks), live DBSP Z-set search + $\mathbb{Z}[X]$ provenance deletion closure (`fss-search`, `fss-daemon::live_search`), and `ALG-BRIDGE-001` / `ALG-DOM-001` / `ALG-GH-001` perception tracking;
+- **Models, tracking, fusion, geometry & agent control plane:** pure-Rust Safetensors/`.fmpk` executor (`fss-tensor`, `fss-model-ir`) with two orthogonal trained packages (`MOD-YOLOX-NANO-001` + `MOD-SQUEEZENET11-001`, uncalibrated on real footage), Tropical min-plus cascade latency guard + log-space betting e-processes + BOCPD shift guard (`fss-fusion`), Kalman/Hungarian tracking, calibrated integer milliban evidence fusion, owner-defined rectangular privacy masking & raw-export refusal, site calibration (`fss-geometry`) + pure-Rust `.obj`/`.glb` to `FSSTWIN1` bridge & live twin handoff (`fss-twin`), 9D affine double-entry `EscrowLedger` budget conservation, monotone submodular VOI probe selection + Wasserstein-$W_1$ DRO/CVaR + Pearl SCM counterfactual guards (`fss-reference`), unified `fss <domain> <verb>` CLI and stdio/remote MCP server (`fss-mcp`) exposing all 14 registered `fss/1` operations (`AOP-001`..`AOP-014`) with compile-time `PlanIntentId`/`CommitIntentId` bijection and 6-section Sheaf $H^1$ contract auditing (`scripts/sheaf_audit.py`).
 
-### Historical reference inventory from September and October 2026
+Partial (unqualified):
 
-The lists below describe the 2026-09-23 fixture and loopback review with the 2026-10-20 runtime
-update. Some entries have since changed. For example, selected ONVIF site probes now have
-executable tests. Each exact device, firmware and deployment profile still needs its own evidence.
-
-Implemented (reference, unqualified):
-
-- file import with SHA-256 source custody for H.264/H.265 Annex-B, H.264/H.265 in MP4 (indexed
-  or fragmented `avc1`, `hvc1`/`hev1`, also QuickTime `.mov`; ordinary camera, phone and
-  drone exports and fMP4 recorders,
-  interleaved audio kept as bytes), H.264/H.265 in Matroska/WebM (`.mkv`, seekable or live
-  unknown-size; OBS and FFmpeg segment recorders), MJPEG and rtpplay recordings
-  (`fss-file import`);
-- RTP depacketization for H.264/H.265, RTSP negotiation with Digest authentication over interleaved
-  TCP (`fss-capture-rtsp`, `fss-capture-reconnect`), native HTTP MJPEG capture and history watch
-  (`fss-import-http`, `fss-watch-http-history`), TUTK P2P / NewProtocol live capture for the
-  Wyze Cam v4 (`HL_CAM4`) lab tuple (`fss-capture-tutk`), unified LAN camera discovery across
-  mDNS, SSDP, WS-Discovery, and UDP beacons (`fss-discover`), local capture archives with
-  verify/export (`fss-archive`), and fragmented-MP4 remux for AVC/HEVC;
-- [UniFi Protect camera and package-view selection](docs/UNIFI_PROTECT.md)
-  (`fss-capture-rtsp from-unifi`), with private stream-token files, exact quality and transport
-  selection, native AVC/HEVC recording and cold import/decode, and optional once-per-session
-  RTP sender-ID learning (`--ssrc auto`). Unknown models use reported capabilities; secure
-  RTSPS endpoints require a secure transport that this recorder does not yet implement;
-- baseline JPEG/MJPEG decode, bit-exact (vs FFmpeg) H.264 decode (Baseline, Main and High
-  profile, CABAC/CAVLC, I/P/B slices with display-order output, 8x8 transform, scaling matrices),
-  and bit-exact H.265 Main profile decode (`fss-file decode`, `fss-video`, `fss-decode-rtp`);
-- a model-free single-camera pipeline, decode -> foreground -> Kalman tracking -> zone candidates
-  -> approval-gated publication (`fss-event watch`), plus H.264/H.265/MJPEG/RTP pixel-change
-  motion analysis (`fss-file motion`, `fss-decode-rtp motion`);
-- [HTTP camera capture into retained native detection](docs/HTTP_CAPTURE_SENTINEL.md)
-  (`fss-capture-reconnect sentinel`): one approved acquisition carries its exact ended-history
-  pins into motion-independent model bursts, retained source/model/recipe custody and cold
-  replay. Package validation precedes camera contact; analysis failure supplies exact offline
-  continuation instead of camera reacquisition;
-- [bounded capture from continuous HTTP MJPEG](docs/HTTP_PREFIX_CAPTURE_SENTINEL.md)
-  (`fss-capture-reconnect sentinel-prefix`): stop at an approved frame count without peer EOF,
-  retain received read-ahead and partial-tail custody, analyze only the acknowledged first N
-  frames, and resume import/inference or replay offline from exact typed receipts;
-- [exact saved RTSP campaign watch](docs/rtsp_campaign_watch.md) across independent retained
-  AVC/HEVC archives (`fss-watch-rtsp-campaign`), preserving failed, empty and unknown attempts,
-  with separate tracking per attempt and native reruns from destination custody;
-- [historical recorder replay into retained analysis](docs/RTSP_REPLAY_IMPORT.md)
-  (`fss-import-rtsp replay`), preserving the complete AVC/HEVC replay receipt, every native
-  original, requested/acknowledged ranges and discovery provenance through cold decode,
-  inspection and review, with explicit gaps and partial retrieval status;
-- two-sensor corroboration of recorded ground-zone entries through owner-supplied or site-calibrated
-  homographies, optional 3D scene-mesh/pose visibility and covariance guards, and gated global
-  association (`fss-event corroborate`), plus one approval-gated plaintext webhook alert per
-  corroborated event with a durable prepare/commit/observe/reconcile record (`fss-event alert`);
-- calibrated evidence fusion (`fss-fusion`, `fss-fuse`) with integer milliban log-likelihood ratios,
-  common-cause failure-domain cluster hulls, Wilson score calibration intervals, and counterfactual
-  attribution; [restartable source-once sequences](docs/FUSION_SEQUENCE.md) preserve consumed
-  evidence and exact calibration inputs across process restarts (`fss-fuse --sequence`);
-- [continuing live incidents](docs/LIVE_INCIDENT_REVISIONS.md) from native daemon tracks,
-  with immutable revisions, current-evidence fusion, generation-scoped identity, bounded
-  continuation, and exact canonical retry receipts across restart;
-- opt-in `--sensor-health conservative-v1` for recorded `watch` and `corroborate`, screening
-  privacy-masked pixels for repetition, persistent dark/bright fields and contrast loss before
-  those runs can support candidates or coverage witnesses; reports retain bounded measurements,
-  and a clear screen explicitly does not establish health (see
-  [visual-degradation screening](docs/long_recording_health.md));
-- a deterministic event-level evaluation harness (`fss-evaluate`: AUPRC, recall at a false-alert
-  budget, `not_observable` accounting) with no real labelled corpus yet;
-- a pure-Rust scalar and optimized CPU model executor (with deterministic multi-threaded Conv2d via
-  `ExecThreads`) over the frozen FSS IR with Safetensors weights and the verified YOLOX-Nano
-  COCO-80 package (`fss-infer`, `--detector-package` cascade in `fss-event watch`/`corroborate`);
-- background-model foreground detection, the OpenCV HOG people SVM, Kalman/Hungarian tracking,
-  cross-camera assignment over caller-supplied ground-plane points, and zone-gated event candidates;
-- implementations of all 27 registered graph algorithms in `fss-graph-algorithms`. The graph
-  registry records each algorithm's input, complexity and output bounds, and qualification evidence;
-- durable journal/ledger with torn-tail recovery, root-last local publication, a durable effect
-  journal with prepare/commit/observe/reconcile, deployment backup and fenced restore (`fss-backup`),
-  owner-defined rectangular privacy masking across live/replay decode and raw-export refusal,
-  local deletion closure (`fss-file delete`) and evidence holds (`fss-hold`), and a read-only
-  deployment doctor (`fss doctor --json --root <dir>`);
-- camera pose (Horn, RANSAC PnP, planar homography, site calibration from correspondences or loose
-  JPEG frames) and image-to-atlas localization;
-- the complete `fss/1` agent semantic contracts and all 14 registered agent operations (`AOP-001`
-  through `AOP-014`: `session.open`, `session.resume`, `session.orient`, `session.follow` with
-  durable adjacent-prefix delivery and explicit ACK, `query`, `investigate` with work claims and
-  shared findings, `plan` with episode closure, `commit` with owner-attested reconciliation,
-  `wait`, `cancel`, `explain`, `handoff`, `feedback`, and `doctor`) across both the `fss` CLI and
-  the synchronous stdio MCP server (`fss-mcp`);
-- the plan, registries, schemas, policy checkers and local qualification wrapper.
-- the factory-state camera onboarding substrate (`fss-provision`, LAB-PROVISION-001): a sans-IO,
-  deterministic reference for turning a factory-state camera (Yi/Wyze/AOSU/OpenIPC-class-A/
-  generic-standards) into a tailnet-native FSS node — per-family friction class, software transport,
-  prerequisites, ordered steps, digest-pinned SD-image layout and on-camera software bundle, a typed
-  onboarding plan (or a typed blocked reason), and a heartbeat liveness tracker; the software vs.
-  data split is preserved (Wyze/AOSU are locked for software yet usable for data);
-
-Partial:
-
-- retained graph analysis. `fss-event graph analyze` can run registered algorithms on historical
-  sensor coverage and the active support of current event heads. A named zone with zero qualifying
-  witnesses stays visible as an isolated node. Direct file imports and event claims do not establish
-  coverage. The controlled FrankenNetworkX differential gate (`INT-FNX-001`) is still open;
-- alert delivery: plaintext webhook relays only (no TLS, retries or provider adapters).
+- cross-camera association (caller-supplied or site-calibrated ground plane);
+- camera pose and localization (`fss` calibration CLI from owner correspondences or loose JPEG frames).
 
 Not implemented:
 
-- HEVC Main 10/RExt/tiles/dependent slices,
-  interlaced or 4:2:2/4:4:4/10-bit H.264, progressive JPEG, RTP over UDP,
-  UVC, ONVIF;
-- any detection-quality or calibration result for the shipped YOLOX-Nano package (it is checked
-  only for conformance to its upstream ONNX graph), and any event-quality evaluation (AUPRC, recall
-  at a false-alert budget) on real data (its cascade and package-report evidence is uncalibrated);
-- Asupersync integration beyond the runtime core: `fss-runtime` composes the
-  Asupersync `Cx` (cancellation, regions, obligations — landed 2026-10-19),
-  but production I/O remains blocking `std` and the deterministic LabRuntime
-  schedule lanes are not yet wired;
-- cloud archive/ATP remote transport, property reconstruction, graph-complete remote/replica deletion
-  and cryptographic erasure, search/memory crates (`fss-search`, `fss-memory`), remote authenticated
-  MCP transport, live operator TUI view, and the DSR release matrix.
+- H.265 RExt (4:2:2 / 4:4:4 / 12-bit), interlaced or non-4:2:0 H.264, RTP over UDP, labelled real-footage quality evaluation/calibration for YOLOX-Nano and SqueezeNet1.1, full property reconstruction, and the multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`).
 
-That gap is tracked in `.beads/`.
+See [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md), [`ROADMAP.md`](ROADMAP.md), [`docs/REALITY_CHECK_BRIDGE_PLAN.md`](docs/REALITY_CHECK_BRIDGE_PLAN.md), and `fss capabilities --json`. Remaining work is tracked in `.beads/`.
 
 
 ## License

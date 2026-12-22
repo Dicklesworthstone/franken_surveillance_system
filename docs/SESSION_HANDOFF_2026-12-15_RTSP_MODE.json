@@ -1,0 +1,80 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_OBSERVER_RELOAD.json",
+  "mission": "On every supervised RTSP connection, request only an unambiguous track and check the approved display dimensions as soon as the video parameters are available.",
+  "requirements": [
+    "RC-70", "fss-rc-bridge-epic-tzu2o.120", "RC-T63", "fss-rc-bridge-epic-tzu2o.121",
+    "GOAL-001", "GOAL-006", "GOAL-013", "GOAL-014", "GOAL-016", "GATE-020", "GATE-030", "GATE-090", "GATE-100"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "toolchain": "nightly-2026-12-07",
+    "input_list_sha256": "b305bc809b1cd093c88a10db09cf14003280d213bc475458c5d295e61cf2ddb4",
+    "patch_sha256": "880c0344b8bb0978219f924f84271e2b862bb1cb7d1f95c4a39726452b11dab9",
+    "index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae"
+  },
+  "authority": "Offline SDPs, local loopback peers and authorized builds only. No physical device, discovery, account, production media, policy change or publication.",
+  "cases": [
+    {
+      "hypothesis": "Choosing a video ordinal alone is sufficient for audio-off operation.",
+      "finding": "The original client accepted a video and an audio section with a shared destination. Validate the targets for SETUP and PLAY after resolving the selected controls. Live and recorded descriptions share the same check.",
+      "falsifier": "A conflicting target advances to Described, or a distinct unused track causes another SETUP."
+    },
+    {
+      "hypothesis": "Checking geometry only when decoded pixels reach the supervisor is early enough.",
+      "finding": "In the AVC loopback control, the client sent another request after a crop changed display width. Check the selected parameter sets before SETUP and validate assembled AVC groups and output again.",
+      "falsifier": "The peer receives SETUP for known mismatched dimensions, the approved size changes with the picture, or a refused generation produces frames."
+    },
+    {
+      "hypothesis": "A HEVC retirement work receipt implies the first failure occurred while processing pictures.",
+      "finding": "The loopback control produced a work receipt with a description refusal. Preserve the cause before classifying retired work.",
+      "falsifier": "An ambiguous HEVC control is reported as picture loss or a credential failure."
+    },
+    {
+      "hypothesis": "Both observer rejection counters are reproducible when a reset interrupts a pending reply with a second frame queued.",
+      "finding": "RC-T18 reported one stale rejection instead of two on the first local run. Its one-submission assertion passed. The same executable passed in isolation and in a full replay with two rejections and zero reported leaks. The first run lacks evidence that both frames were still pending at reset.",
+      "falsifier": "Capture send, queue admission, provider deadline, reset and reply order on one clock. A provider timeout before reset and a lost rejection after reset require different repairs."
+    }
+  ],
+  "budgets": {
+    "negotiation": "One additional pass over at most 64 SDP sections and at most four selected companion targets. No additional network command. AVC validates one SDP pair with the existing syntax limits. Group and picture size comparisons are constant time.",
+    "scope": "Elapsed time and launcher RSS are recorded per attempt. Missing worker, media byte and per-operation costs remain unknown."
+  },
+  "invalidations": [
+    "The comparison uses exact scoped resolved URIs. Server-side aliases, alternate DNS names and private routing are unknown.",
+    "Explicit AVC in-band acquisition can require SETUP and PLAY before dimensions are known. It still requires admitted picture dimensions. Equal display dimensions do not bind crop origin.",
+    "The existing manifest, record format, observation authority, default audio setting and restart requirements are unchanged. A new camera mode needs review.",
+    "Recheck the input list before replay. Other work was already present in this checkout. Full qualification on the first patch stopped at unrelated manifest drift under degraded network isolation."
+  ],
+  "obligations": [
+    "RC-70 remains open for exact device, firmware, endpoint, crop origin, clock, calibration and rights continuity across commissioning and retained reads. Prove reviewed renewal and measure restoration on controlled hosts.",
+    "Keep the RC-T18 first-run failure visible. Compare local1, local11 and local12 with the same binary. Establish both pending states at reset before attributing the difference to scheduling or observer logic.",
+    "Require a separate RC-T63 replay. These author diagnostics do not establish hardware qualification or release authority.",
+    "Preserve the shared index. Reconcile the current checkout and the manifest with the outstanding work before publishing."
+  ],
+  "next_affordances": [
+    {
+      "kind": "information-gathering",
+      "action": "Replay the loopback controls and candidate using the saved preimages and scope for each attempt.",
+      "expected_proof": "A distinct audio track stays idle. No SETUP follows an ambiguous target or a known display-size mismatch. The original approved mode can resume on a fresh generation."
+    },
+    {
+      "kind": "conditional",
+      "action": "Exercise equal-size changes to device identity and crop origin through commissioned recovery and retained reads.",
+      "expected_proof": "Old evidence stays bound to its generation. Current visibility and a separately reviewed replacement govern subsequent use."
+    }
+  ],
+  "proof_directory": "qualification-artifacts/reality-check-2026-12-15/rtsp-mode",
+  "verification": {
+    "kind": "author diagnostics",
+    "sources": "inputs.sha256",
+    "patch": "local.patch",
+    "cases": "attempts.jsonl",
+    "todo": "TODO.md",
+    "integrity": "SHA256SUMS"
+  }
+}

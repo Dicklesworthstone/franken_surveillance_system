@@ -1,0 +1,80 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_OBSERVER_CONTINUITY.json",
+  "mission": "Withdraw a camera's observer rights during reconnect or a blocked call without stopping separately authorized recording. Never attribute a delayed advisory to the new stream.",
+  "requirements": [
+    "RC-70", "fss-rc-bridge-epic-tzu2o.120", "RC-T63", "fss-rc-bridge-epic-tzu2o.121",
+    "RC-T18", "RC-T19", "RC-26", "GOAL-001", "GOAL-006", "GOAL-013", "GOAL-014", "GOAL-016",
+    "NS-4", "NS-5", "GATE-020", "GATE-030", "GATE-090", "GATE-100"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "toolchain": "nightly-2026-12-07",
+    "input_list_sha256": "989e099a7b6435041f865ada9481222f35425510b50bed933e82bef9cbfaa13c",
+    "control": "Run 5 uses the previous handoff inputs plus the two regression test edits in control4.patch.",
+    "index_patch_sha256": "7df8bd0ee1ca3038b9550d73f626b0d9d31ecb19d1973c1d73b4d2fe32cea7ae"
+  },
+  "authority": "Offline synthetic sensors and loopback peers in temporary deployments, plus authorized build workers. No access to physical devices, provider services, live accounts or private media. No policy change, publication or release.",
+  "cases": [
+    {
+      "hypothesis": "The next worker turn will observe tighter permissions in time.",
+      "finding": "Reload left the old epoch active both during camera backoff and after a clock rollback. Fence the affected camera during reload. The supervisor's existing deadline scan can also interrupt stalled I/O.",
+      "falsifier": "The old epoch is current after approved expiry, another camera is reset, the socket waits for a reply, or reconnect restores access."
+    },
+    {
+      "hypothesis": "A check at the start of a turn also governs the eventual send.",
+      "finding": "The encoder crossed expiry and the original code still pushed one frame. Check the clock during session setup and again before sending.",
+      "falsifier": "A completed encode reaches the provider at the deadline or an aborted socket failure schedules failover."
+    },
+    {
+      "hypothesis": "Flushing an expired camera is idempotent.",
+      "finding": "Housekeeping and flush both reset an open camera. An empty flush could continue adding reset events. Share one expiry flag for the lifetime of the watch.",
+      "falsifier": "A repeated expiry adds an epoch, triggers a second close or produces work on an idle turn."
+    },
+    {
+      "hypothesis": "The epoch at the time of publication identifies an advisory's request.",
+      "finding": "Bind the enqueue epoch through dispatch and publication. Charge a completed call even when its output is withdrawn.",
+      "falsifier": "Queued stale work reaches a handler, the handler can substitute its own epoch, a delayed reply produces a recommendation, or the next valid reply cannot be published."
+    }
+  ],
+  "budgets": {
+    "cost": "One u64 per adjudication command and result. Reuse the bounded watch scan at startup, reload and due deadlines. Check the monotone clock for leased cameras at I/O boundaries. No new worker, unbounded queue or periodic task.",
+    "loopback_drain_bound_ms": 1500,
+    "measurement": "See the attempt log for actual elapsed time and launcher RSS. Remote worker RSS and isolated operation costs remain unmeasured."
+  },
+  "invalidations": [
+    "Changes to the inputs, dependencies or toolchain require a new replay. Local diagnostic builds with prior dependencies do not qualify a revision.",
+    "ObserverAdjudicationResult has a required in-memory Rust memory_epoch field. Handlers can supply zero and the worker overwrites it. Explicit event producers must supply the admission epoch. Existing stored outcomes already carry this field.",
+    "A completed disclosure cannot be recalled. Deadline detection during blocked I/O still depends on the supervisor ticking. The validated reload path rejects wider permissions."
+  ],
+  "obligations": [
+    "RC-70 still needs the exact reviewed tuple through commissioning, storage, health and retrieval, separate device, firmware, endpoint, crop, clock and calibration changes, audio-off verification, explicit renewal and measured restoration costs.",
+    "RC-T63 needs a separate verifier replaying the final inputs offline with nonzero assertions. A synthetic reconnect does not qualify hardware or flight.",
+    "Full qualification stopped on a separate scripts/int_gate_verifier.py digest change and six unlisted graph and privacy files. The network seal was degraded. Preserve other owners' work and the existing index."
+  ],
+  "next_affordances": [
+    {
+      "kind": "information-gathering",
+      "action": "Replay the original failures and the patched contracts from the input lists.",
+      "expected_proof": "One expiry, no later send, no renewed access after a reconnect and only the current advisory published."
+    },
+    {
+      "kind": "conditional",
+      "action": "Carry the exact approved commissioning tuple into recovery and retained reads on a local standards peer.",
+      "expected_proof": "Last valid interval, refusal on each independent change and first reviewed recovery with its drain and resource cost."
+    }
+  ],
+  "proof_directory": "qualification-artifacts/reality-check-2026-12-15/observer-reload",
+  "verification": {
+    "kind": "author diagnostics",
+    "sources": "inputs.sha256",
+    "patch": "local.patch",
+    "cases": "attempts.jsonl",
+    "todo": "TODO.md",
+    "integrity": "SHA256SUMS"
+  }
+}

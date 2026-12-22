@@ -1,0 +1,67 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-15",
+  "timezone": "America/New_York",
+  "predecessor": "docs/SESSION_HANDOFF_2026-12-15_CLI_REVIEW.json",
+  "mission": "Recover exactly the withheld orientation under the current deployment read scope. Preserve the original view, token allowance, privacy, uncertainty and protected worlds.",
+  "requirements": [
+    "RC-59",
+    "AOP-003",
+    "AOP-001",
+    "GOAL-011",
+    "GOAL-019",
+    "GOAL-020",
+    "GOAL-021",
+    "GOAL-024",
+    "GATE-110",
+    "GATE-115"
+  ],
+  "basis": {
+    "branch": "main",
+    "head": "87a7b66b8fc924254bd7c55d91abf045c229f144",
+    "source_list": "qualification-artifacts/reality-check-2026-12-15/compact-replay/sources.sha256",
+    "source_list_sha256": "2d88f0c5bdc66ea8804346774c0aea944c687c41fc672d5a318d7fcb2c76f345",
+    "evidence": "qualification-artifacts/reality-check-2026-12-15/compact-replay/CHECKLIST.md",
+    "scope": "Incremental to a shared working tree with uncommitted dependencies. The source list covers the ten implementation, test and documentation paths in this change."
+  },
+  "authority": "Local source and fixture work only. A principal is an audit label. Replay still needs independent access to a deployment. It grants no session, hardware, network, effect or release authority.",
+  "investigations": [
+    {
+      "case": "Original answer identity",
+      "observation": "Command hints omitted the deployment, changed the default view, returned inventory for basis or proposed opening another session.",
+      "repair": "Use the native session.orient projection and compare both the canonical compact object and the full native answer digest before release. Withhold stale and over-budget payloads. Explicit full output overrides the environment default."
+    },
+    {
+      "case": "Session continuity",
+      "observation": "Live session admission can record time or expiry. The opening answer has no separately retained immutable read path.",
+      "repair": "Return a versioned resnapshot reason. Do not admit a new session or use historical time to release a current projection. An explicitly requested fresh bound read can advance the clock."
+    },
+    {
+      "case": "Price and drift",
+      "observation": "A larger changed answer initially suggested a larger allowance. A camera fixture measured 1561 bytes including framing for Pulse.",
+      "repair": "Check the original quote before compiling. Growth beyond an accepted limit implies drift. Omit the duplicate operation and the absent token allowance. Keep the protected evidence and original byte gates."
+    }
+  ],
+  "claims": [
+    {
+      "id": "fss-rc-bridge-epic-tzu2o.98",
+      "scope": "Deployment-only exact replay and typed resnapshot behavior. Independent qualification pending."
+    }
+  ],
+  "invalidations": [
+    "Version 1 command hints do not identify an immutable answer. Request a fresh full orientation.",
+    "Any changed authority, anchor, view, answer, protected evidence, receipt or unsupported profile invalidates the previous replay. No durable migration was made.",
+    "The first linked diagnostic trials predate the revised refusal and size handling. They are retained separately."
+  ],
+  "budgets": "Replay requires a caller-approved native JSON limit of 1 through 4194304 bytes. The optional original token allowance remains distinct. Local measurements are diagnostic under shared host load.",
+  "obligations": [
+    "Keep the shared index intact and reconcile the source closure before publication.",
+    "Check current authority revocation and missing or interrupted sources under the independent RC-T52 acceptance matrix. Confirm the exact target set on clean controlled hosts.",
+    "Run scripts/qualify.sh with the pinned sibling closure. A timed-out locked Cargo check and cached dependencies cannot establish release qualification."
+  ],
+  "next_affordances": [
+    "Verify the listed identities and rerun the compact envelope and MCP tests from the same clean source.",
+    "A caller wanting a fresh session view must supply the existing session ID and allow live clock admission. Use the intact full answer when a historical response must survive future deployment changes."
+  ]
+}
