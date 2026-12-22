@@ -292,6 +292,15 @@ pub enum CompactWireError {
         /// Safe recovery operation (`session.orient`).
         operation: String,
     },
+    /// Compact wire reply exceeded its declared final UTF-8 byte budget (`RC-80`); rejected BEFORE offering hydration!
+    OversizedCompactSuccess {
+        /// Compact wire profile (`compact_pulse` or `compact`).
+        wire_profile: String,
+        /// Observed UTF-8 serialized wire byte length.
+        wire_bytes: usize,
+        /// Declared maximum wire bytes (`1,536` for `compact_pulse`, `4,096` for `compact`).
+        max_bytes: usize,
+    },
     /// Hydration byte quote exceeds caller's `max_hydration_bytes` (even 1 byte short fails!).
     HydrationOverBudget {
         /// Quoted full-envelope bytes.
@@ -707,6 +716,18 @@ fn parse_compact_reply(
     };
 
     let wire_bytes = raw_trimmed.len();
+    let max_wire_bytes = if is_pulse {
+        crate::compact_envelope::COMPACT_PULSE_MAX_BYTES
+    } else {
+        crate::compact_envelope::COMPACT_ENVELOPE_MAX_BYTES
+    };
+    if wire_bytes > max_wire_bytes {
+        return Err(CompactWireError::OversizedCompactSuccess {
+            wire_profile: wire_profile.to_owned(),
+            wire_bytes,
+            max_bytes: max_wire_bytes,
+        });
+    }
     let summary = CompactReplySummary {
         wire_profile: wire_profile.to_owned(),
         legacy_schema_fallback: legacy_fallback,
@@ -746,6 +767,12 @@ fn parse_compact_reply(
 }
 
 impl CompactReplySummary {
+    /// Returns `true` when this compact wire reply is a bounded wire-budget refusal rather than an `"ok"` reply.
+    #[must_use]
+    pub fn is_wire_budget_refusal(&self) -> bool {
+        self.outcome == "refused"
+    }
+
     /// Checks whether a cold consumer can pay to hydrate this compact reply under `max_hydration_bytes`.
     /// Even 1 byte short fails closed with `HydrationOverBudget`!
     pub fn check_hydration_budget(

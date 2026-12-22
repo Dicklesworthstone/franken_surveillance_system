@@ -29,6 +29,8 @@ pub const COMPACT_RESPONSE_ENVELOPE_SCHEMA: &str = "fss.agent_response_compact_e
 pub const COMPACT_ENVELOPE_MAX_BYTES: usize = 4_096;
 /// Maximum compact envelope byte budget for `pulse` heartbeat projections.
 pub const COMPACT_PULSE_MAX_BYTES: usize = 1_536;
+/// Stable error identity when final UTF-8 compact wire bytes exceed the declared wire ceiling (`RC-80`).
+pub const ERR_COMPACT_WIRE_OVER_BUDGET: &str = "ERR-AGENT-COMPACT-WIRE-OVER-BUDGET-001";
 /// Capability registry identity for deployment diagnosis (`AOP-014`).
 pub const CAPABILITY_DOCTOR: &str = "CAP-REPAIR-PREPARE-001";
 
@@ -155,10 +157,7 @@ pub fn render_compact_orientation(
         .iter()
         .chain(capsule.frame.world_envelope.adversarial_residuals.iter())
         .collect();
-    let protected_world_ids: Vec<&str> = all_worlds
-        .iter()
-        .map(|w| w.world_id.as_str())
-        .collect();
+    let protected_world_ids: Vec<&str> = all_worlds.iter().map(|w| w.world_id.as_str()).collect();
     let obligation_ids: Vec<&str> = capsule.obligations.iter().map(|id| id.as_str()).collect();
     let indeterminate_ids: Vec<&str> = orientation
         .indeterminate_effects
@@ -175,7 +174,10 @@ pub fn render_compact_orientation(
             ("stop", string(receipt.stop_reason.as_str())),
             ("fullBytes", input.full_envelope.len().to_string()),
             ("protectedWorlds", protected_world_ids.len().to_string()),
-            ("contradictions", orientation.contradictions.len().to_string()),
+            (
+                "contradictions",
+                orientation.contradictions.len().to_string(),
+            ),
             ("coverageGaps", cov_gaps.len().to_string()),
             ("obligations", obligation_ids.len().to_string()),
             ("warnings", warnings.len().to_string()),
@@ -190,10 +192,16 @@ pub fn render_compact_orientation(
             ("view", string(orientation.view.id())),
             ("contractBasisDigest", string(&basis_digest.to_text())),
             ("anchor", compact_anchor_json(&capsule.anchor)),
-            ("epistemicState", string(orientation.epistemic_state.as_str())),
+            (
+                "epistemicState",
+                string(orientation.epistemic_state.as_str()),
+            ),
             ("completeness", string(capsule.completeness.as_str())),
             ("decisionFingerprint", string(&decision_fp.to_text())),
-            ("payloadDigest", string(&input.full_payload_digest.to_text())),
+            (
+                "payloadDigest",
+                string(&input.full_payload_digest.to_text()),
+            ),
             ("coverageStatus", string(cov_status)),
             ("absenceCertified", absence_certified.to_string()),
             ("coverageGaps", strings(&cov_gaps)),
@@ -208,7 +216,82 @@ pub fn render_compact_orientation(
         if let Some(sid) = input.session_id {
             fields.insert(5, ("sessionId", string(sid)));
         }
-        return Ok(project(fields));
+        let wire = project(fields);
+        if wire.len() <= COMPACT_PULSE_MAX_BYTES {
+            return Ok(wire);
+        }
+        let refusal_warning = format!(
+            "{ERR_COMPACT_WIRE_OVER_BUDGET}: {}B>{COMPACT_PULSE_MAX_BYTES}B (w={},g={},c={},o={}); hydrate full reply.",
+            wire.len(),
+            protected_world_ids.len(),
+            cov_gaps.len(),
+            orientation.contradictions.len(),
+            obligation_ids.len(),
+        );
+        let omitted_total = receipt
+            .omitted_classes
+            .len()
+            .saturating_add(protected_world_ids.len())
+            .saturating_add(orientation.contradictions.len())
+            .saturating_add(cov_gaps.len())
+            .saturating_add(obligation_ids.len())
+            .saturating_add(warnings.len());
+        let refusal_receipt = object(&[
+            ("digest", string(&receipt_digest.to_text())),
+            ("stop", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
+            ("fullBytes", input.full_envelope.len().to_string()),
+            ("protectedWorlds", "0".to_owned()),
+            ("contradictions", "0".to_owned()),
+            ("coverageGaps", "0".to_owned()),
+            ("obligations", "0".to_owned()),
+            ("warnings", "1".to_owned()),
+            ("omittedClasses", omitted_total.to_string()),
+        ]);
+        let build_pulse_refusal = |warn_msg: &str| {
+            let mut refusal_fields: Vec<(&str, String)> = vec![
+                ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
+                ("wireProfile", string("compact_pulse")),
+                ("op", string(input.operation_id)),
+                ("outcome", string("refused")),
+                ("principalId", string(input.principal.as_str())),
+                ("view", string(orientation.view.id())),
+                ("contractBasisDigest", string(&basis_digest.to_text())),
+                ("anchor", compact_anchor_json(&capsule.anchor)),
+                (
+                    "epistemicState",
+                    string(orientation.epistemic_state.as_str()),
+                ),
+                ("completeness", string("bounded")),
+                ("decisionFingerprint", string(&decision_fp.to_text())),
+                (
+                    "payloadDigest",
+                    string(&input.full_payload_digest.to_text()),
+                ),
+                ("coverageStatus", string(cov_status)),
+                ("absenceCertified", absence_certified.to_string()),
+                ("coverageGaps", "[]".to_owned()),
+                ("protectedWorlds", "[]".to_owned()),
+                ("contradictions", "[]".to_owned()),
+                ("obligations", "[]".to_owned()),
+                ("indeterminate", "[]".to_owned()),
+                ("warnings", strings(&[warn_msg])),
+                ("affordances", strings(&["orient.full_reply"])),
+                ("compressionReceipt", refusal_receipt.clone()),
+            ];
+            if let Some(sid) = input.session_id {
+                refusal_fields.insert(5, ("sessionId", string(sid)));
+            }
+            project(refusal_fields)
+        };
+        let refusal_wire = build_pulse_refusal(&refusal_warning);
+        if refusal_wire.len() <= COMPACT_PULSE_MAX_BYTES {
+            return Ok(refusal_wire);
+        }
+        let minimal_wire = build_pulse_refusal(ERR_COMPACT_WIRE_OVER_BUDGET);
+        if minimal_wire.len() <= COMPACT_PULSE_MAX_BYTES {
+            return Ok(minimal_wire);
+        }
+        return Err(fss_core::ContractError::BudgetExhausted.into());
     }
 
     // Compact brief / session.open / orient projection (<= 4,096 bytes)
@@ -253,8 +336,14 @@ pub fn render_compact_orientation(
         ("stopReason", string(receipt.stop_reason.as_str())),
         ("fullEnvelopeBytes", input.full_envelope.len().to_string()),
         ("omittedClasses", receipt.omitted_classes.len().to_string()),
-        ("preservedProtectedWorlds", protected_world_ids.len().to_string()),
-        ("preservedContradictions", orientation.contradictions.len().to_string()),
+        (
+            "preservedProtectedWorlds",
+            protected_world_ids.len().to_string(),
+        ),
+        (
+            "preservedContradictions",
+            orientation.contradictions.len().to_string(),
+        ),
         ("preservedCoverageGaps", cov_gaps.len().to_string()),
         ("preservedObligations", obligation_ids.len().to_string()),
         ("preservedWarnings", warnings.len().to_string()),
@@ -278,7 +367,10 @@ pub fn render_compact_orientation(
         ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
         ("wireProfile", string("compact")),
         ("fullSchema", string(AgentResponseEnvelope::SCHEMA)),
-        ("fullResponseDigest", string(&full_response_digest.to_text())),
+        (
+            "fullResponseDigest",
+            string(&full_response_digest.to_text()),
+        ),
         ("operationId", string(input.operation_id)),
         ("outcome", string("ok")),
         ("principalId", string(input.principal.as_str())),
@@ -298,18 +390,115 @@ pub fn render_compact_orientation(
     }
     fields.extend([
         ("anchor", compact_anchor_json(&capsule.anchor)),
-        ("epistemicState", string(orientation.epistemic_state.as_str())),
+        (
+            "epistemicState",
+            string(orientation.epistemic_state.as_str()),
+        ),
         ("completeness", string(capsule.completeness.as_str())),
         ("warnings", strings(&warnings)),
         ("contradictions", strings(&orientation.contradictions)),
         ("payloadSchema", string("fss.situation_capsule.v1")),
-        ("payloadDigest", string(&input.full_payload_digest.to_text())),
+        (
+            "payloadDigest",
+            string(&input.full_payload_digest.to_text()),
+        ),
         ("decisionFingerprint", string(&decision_fp.to_text())),
         ("compressionReceipt", compression_receipt),
         ("payload", payload),
     ]);
 
-    Ok(project(fields))
+    let wire = project(fields);
+    if wire.len() <= COMPACT_ENVELOPE_MAX_BYTES {
+        return Ok(wire);
+    }
+    let refusal_warning = format!(
+        "{ERR_COMPACT_WIRE_OVER_BUDGET}: compact envelope serialized to {} UTF-8 B (> {COMPACT_ENVELOPE_MAX_BYTES} B cap; \
+         {} worlds, {} gaps, {} contradictions, {} obligations, {} warnings); safety content not truncated; \
+         hydrate fullCapsule or run full `fss orient --json`.",
+        wire.len(),
+        protected_world_ids.len(),
+        cov_gaps.len(),
+        orientation.contradictions.len(),
+        obligation_ids.len(),
+        warnings.len(),
+    );
+    let omitted_total = receipt
+        .omitted_classes
+        .len()
+        .saturating_add(protected_world_ids.len())
+        .saturating_add(orientation.contradictions.len())
+        .saturating_add(cov_gaps.len())
+        .saturating_add(obligation_ids.len())
+        .saturating_add(warnings.len());
+    let refusal_receipt = object(&[
+        ("schema", string("fss.semantic_compression_receipt.v1")),
+        ("receiptId", string(&receipt.receipt_id)),
+        ("receiptDigest", string(&receipt_digest.to_text())),
+        ("stopReason", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
+        ("fullEnvelopeBytes", input.full_envelope.len().to_string()),
+        ("omittedClasses", omitted_total.to_string()),
+        ("preservedProtectedWorlds", "0".to_owned()),
+        ("preservedContradictions", "0".to_owned()),
+        ("preservedCoverageGaps", "0".to_owned()),
+        ("preservedObligations", "0".to_owned()),
+        ("preservedWarnings", "1".to_owned()),
+    ]);
+    let refusal_payload = object(&[
+        ("capsuleId", string(&capsule.capsule_id)),
+        ("revision", capsule.revision.to_string()),
+        ("coverageStatus", string(cov_status)),
+        ("absenceClaimsCertified", absence_certified.to_string()),
+        ("coverageGaps", "[]".to_owned()),
+        ("protectedWorlds", "[]".to_owned()),
+        ("salientEvents", "[]".to_owned()),
+        ("contradictions", "[]".to_owned()),
+        ("obligations", "[]".to_owned()),
+        ("indeterminateEffects", "[]".to_owned()),
+        ("affordances", "[]".to_owned()),
+    ]);
+    let refusal_fields: Vec<(&str, String)> = vec![
+        ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
+        ("wireProfile", string("compact")),
+        ("fullSchema", string(AgentResponseEnvelope::SCHEMA)),
+        (
+            "fullResponseDigest",
+            string(&full_response_digest.to_text()),
+        ),
+        ("operationId", string(input.operation_id)),
+        ("outcome", string("refused")),
+        ("principalId", string(input.principal.as_str())),
+        ("sessionId", agent_json::optional_string(input.session_id)),
+        ("missionId", string(capsule.mission_id.as_str())),
+        (
+            "workspaceRevision",
+            input
+                .workspace_revision
+                .map_or_else(|| "null".to_owned(), |r| r.to_string()),
+        ),
+        ("effectiveViewId", string(orientation.view.id())),
+        ("contractBasisDigest", string(&basis_digest.to_text())),
+        ("anchor", compact_anchor_json(&capsule.anchor)),
+        (
+            "epistemicState",
+            string(orientation.epistemic_state.as_str()),
+        ),
+        ("completeness", string("bounded")),
+        ("warnings", strings(&[refusal_warning])),
+        ("contradictions", "[]".to_owned()),
+        ("payloadSchema", string("fss.situation_capsule.v1")),
+        (
+            "payloadDigest",
+            string(&input.full_payload_digest.to_text()),
+        ),
+        ("decisionFingerprint", string(&decision_fp.to_text())),
+        ("compressionReceipt", refusal_receipt),
+        ("payload", refusal_payload),
+    ];
+    let refusal_wire = project(refusal_fields);
+    if refusal_wire.len() <= COMPACT_ENVELOPE_MAX_BYTES {
+        return Ok(refusal_wire);
+    }
+    Err(fss_core::ContractError::BudgetExhausted.into())
 }
 
 /// Compatibility projection for the original CLI `--envelope` option.
@@ -441,7 +630,9 @@ fn render_doctor_response(
             ResponseOutcome::Ok,
             KnowledgeState::NotObservable,
             Completeness::Bounded,
-            vec!["no deployment root supplied; reported static installation checks only".to_owned()],
+            vec![
+                "no deployment root supplied; reported static installation checks only".to_owned(),
+            ],
         ),
     };
 
