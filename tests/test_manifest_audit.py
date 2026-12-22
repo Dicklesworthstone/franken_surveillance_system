@@ -272,6 +272,7 @@ class TestManifestAudit(unittest.TestCase):
                 ".pytest_cache/v/cache/nodeids",
                 "website/.next-prod/BUILD_ID",
                 "website/.ruff_cache/0.1/cache",
+                "website/art/estate/assets/hdri.exr",
                 "website/art/estate/build/render.tmp",
                 "storage.sqlite3",
                 "storage.sqlite3-wal",

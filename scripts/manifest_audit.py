@@ -34,6 +34,7 @@ EXCLUDED_PREFIXES = {
     Path("qualification-artifacts"),
     # The standalone web showcase retains its source and films, not local JS dependencies or builds.
     *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler", ".ruff_cache")),
+    Path("website/art/estate/assets"),
     Path("website/art/estate/build"),
 }
 

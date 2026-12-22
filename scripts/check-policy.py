@@ -53,6 +53,7 @@ EXCLUDED_PREFIXES = {
     Path("qualification-artifacts"),
     # Keep policy scans aligned with manifest_audit.py / generate-manifest.py on web build outputs.
     *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler", ".ruff_cache")),
+    Path("website/art/estate/assets"),
     Path("website/art/estate/build"),
 }
 TEXT_SUFFIXES = {".md", ".json", ".toml", ".py", ".sh", ".yml", ".yaml", ".rs"}

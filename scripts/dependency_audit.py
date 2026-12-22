@@ -2548,6 +2548,8 @@ def audit_workspace(
     undeclared_manifests: list[Path] = []
     skip_cargo_dirs = {
         "target",
+        "dist",
+        "qualification-artifacts",
         ".git",
         ".ee",
         ".beads",
