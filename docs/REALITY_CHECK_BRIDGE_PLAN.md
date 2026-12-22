@@ -1,5 +1,260 @@
 # Reality check and bridge plan for Franken Surveillance System
 
+## December 22 · Can a second operator rely on an installed site?
+
+**Keep `reference_implementation_unqualified`.** An operator can work with bounded local evidence.
+The project has yet to demonstrate continuous, calibrated detection across a real property, with
+recoverable effects and a second operator able to finish the same incident after a crash. Start
+with that incident. The most important missing test is whether each advertised feature changes
+what happens to it when invoked through the installed programs.
+
+**Would completing the queue as it stood suffice? No.** At
+`4d11620898466b25b7616969e4e5badb795891f1` the [issue export](../.beads/issues.jsonl) had
+1,554 closed, 574 open, 31 in progress, 13 explicitly blocked and one tombstone. That leaves
+605 open or in progress and 618 unfinished. The 202 numbered bridge children included 151
+closures. Dependencies also block work whose literal status is open. Readiness counts use
+different denominators. Neither completion percentage nor forecast is a release metric.
+
+**No whole goal lacks a Bead.** All 25 goals, 15 scenarios and 14 gates have individual owners.
+Only GOAL-016, NS-4/5 and GATE-000/010/050 were closed among those rows. The holes are smaller
+and more consequential. A closed proof can compare two copies of the same substitute, accept an
+incorrect mathematical answer or never enter the installed path. Completing the remaining
+descriptions literally would leave those counterexamples intact. A broad request to qualify a
+goal provides no executable test of a particular claim.
+
+**Reading this audit.** The [plan](../COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md)
+and [errata](PLAN_ERRATA.md) identify the promises. Registries and versioned schemas prevail.
+The audit is anchored to the commit above, before this review changed any issues. Use
+`git show 4d1162089:<path>` for the evidence below. Older dated sections retain their original
+scope. In particular, the December 18 working tree and the earlier review of `5a757d248` describe
+different inputs. Neither old green tests nor old failures automatically carry forward.
+
+### Vision checklist
+
+The source for row N is GOAL-N and its owner `fss-x4a.1.19.N` (decimal suffix). Each last
+column names the next observable result and an additional bridge owner. RC numbers refer to
+titles under `fss-rc-bridge-epic-tzu2o`, not database suffixes. **Partial** means a useful
+subset exists. **Unproven** means the decisive comparison is missing. **Wrong approach** means
+the current proof or calculation admits a concrete false result. These are product-level
+judgments. Narrow successes and stubs are identified separately below.
+
+| Goal | Promise | State and evidence boundary | What would change the verdict |
+|---|---|---|---|
+| 001 | Owner-authorized heterogeneous capture | Partial. Six daemon input kinds. The Linux UVC negotiation path is a stub. | RC-93/76/96/70. Admit an exact device tuple, lose it, quarantine drift and recover without losing the gap. |
+| 002 | Source and timing truth | Partial. Retained native sources carry custody. A local read counter cannot witness camera sequence or time. | RC-55/75/93. Trace packet loss, skew, reset and unknown intervals from source through review. |
+| 003 | Low latency | Unproven. Decoder and proxy work do not measure presentation. | RC-65/103. Measure the same authorized frame on a display, including queue drops under pressure. |
+| 004 | Calibrated mesh | Partial. Correspondences and a supplied ground plane exist. Forecast input still supplies the destination. | RC-97/56. Freeze prediction before a withheld camera observation and test drift and abstention. |
+| 005 | Rare-event security quality | Unproven. Two trained packages, no sealed property outcome study. | RC-95/T14. Compare the real cascade with the detector alone on unseen properties and nights. |
+| 006 | Explicit observability | Partial. Coverage witnesses exist. A second sensor or a new epoch can change which claims survive. | RC-54/70. Silence one of two contributors and require scoped uncertainty through restart. |
+| 007 | Explainable event truth | Wrong approach for causal explanations. A declared empty adjustment set leaves a backdoor path open. | RC-102/55. Reject unsupported interventions and preserve the original event explanation. |
+| 008 | Crash and retry correctness | Partial. Local journals exist. No single proof joins ambiguous delivery, archive and cold handoff. | RC-55/69/72. Kill at each durable boundary and let another process resolve one obligation. |
+| 009 | Privacy by construction | Partial. Supervisor mask checks exist. Derived copies, observer history and inaccessible backends extend the boundary. | RC-54/66/86/88. Revoke one shared source and enumerate survivors, holds and blockers. |
+| 010 | Economical storage and compute | Unproven. Simulated costs and a constant allocation counter cannot price a camera-month. | RC-58/77/103. Recompute energy, repair reads and spend from measured intervals and dated prices. |
+| 011 | Efficient agent work | Partial. Local operations exist. The join benchmark divides tuples by seeks. | RC-100/68. Compare equal answers, time, bytes, work and operator interventions for complete tasks. |
+| 012 | Deterministic diagnosis | Partial. Source and tree digests exist. The standalone clean check misses an untracked file. | RC-89/53. Reconstruct the inputs and rerun after a one-file change using a separate reader. |
+| 013 | Honest readiness | Wrong approach for reachability. A symbol can witness an unrelated capability. | RC-98/61/99. Withdraw the sole executable producer of a feature and require its public status to fall. |
+| 014 | Graceful degradation | Partial. Cancellation and capacity controls exist. The controller storm measures a simulated schedule. | RC-78/99. Starve consumers, expire a deadline and verify bounded shutdown and visible losses. |
+| 015 | Learning from deployment | Partial. Past-incident warnings reach agent views. Live search and future benefit remain separate. | RC-92/67. Retract evidence and measure reviewed proposals on untouched future tasks. |
+| 016 | Safe extension | Partial. A closed protocol proof covers a finite vocabulary. A library adapter may still be unselectable. | RC-91/96. Check installed discovery, dispatch, refusal, cost and replay per advertised mode. |
+| 017 | Local release authority | Unproven. Local lanes exist. No complete same-source Linux, macOS and Windows matrix. | RC-53/71. Reopen packages and receipts off-host and withhold publication if one cell changes. |
+| 018 | Research value | Partial. Reproducible finite oracles exist. A one-sided assertion can certify a wrong answer. | RC-95/100/101/102. Publish independent baselines, adversarial inputs and reproducible differences. |
+| 019 | Agent legibility | Partial. Typed views and hydration exist. Compactness alone cannot prove a correct next action. | RC-55/80/85. Execute the offered continuation unchanged under the remaining allowance. |
+| 020 | Cognitive economy | Wrong approach for the advertised guarantee. A feasible probe set achieves 73 out of 120 while claiming 100%. | RC-90/101/68. Price the full task and verify feasible alternatives and the certificate independently. |
+| 021 | Epistemic discipline | Wrong approach for tail risk. The finite transport example yields 1,000 instead of 120. | RC-102. Check residual worlds, cost units and non-identifiability in every projection. |
+| 022 | Accretive continuity | Partial. Session and backup paths exist. Reconstructing one site plus outstanding work needs independent custody. | RC-55/69/73. Restore elsewhere, rebase stale handles and classify pending effects. |
+| 023 | Multi-agent coherence | Partial. Session allowances and a separate escrow implementation exist. | RC-90/55. Race two processes for the last grant, interrupt one and audit the durable balance. |
+| 024 | Epistemic ergonomics | Partial. Warnings and compact views exist. End-user recovery after drift is unmeasured. | RC-85/68. Require a second reader to distinguish hidden, stale, unknown and absent evidence at each limit. |
+| 025 | Agent accretion | Unproven. A reusable memory row cannot establish improvement. | RC-92/67. Show held-out benefit per unit cost with no safety, privacy or evidence regression. |
+
+### Scenarios, gates and the owner of the next experiment
+
+Each NS-N has owner `fss-x4a.5.58.N`. The repeated legacy headings resolve to 9 and 14,
+10 and 15. Keep the finite NS-4 and NS-5 results. They do not establish property readiness.
+
+| Scenarios | Exercise in one installation | Decisive observation and owner |
+|---|---|---|
+| 1 perimeter, 2 resident, 3 silent camera | Stage a threat and benign activity, then withhold one view in each. | Detect or explicitly abstain, avoid identity inference, remove affected absence claims. RC-95, RC-T14, RC-70. |
+| 4 firmware, 5 calibration | Change one approved generation, then one camera pose. | Quarantine only affected intervals and invalidate dependent forecasts. Preserve earlier custody. RC-70, RC-97, RC-56. |
+| 6 archive, 7 overnight review, 8 deletion | Interrupt one reviewed incident between remote completion and local acknowledgement. Then request a permitted deletion with a held copy. | Recover the correct root independently, explain the event without authorizing action, enumerate exact deletion blockers. RC-55, RC-69, RC-66, RC-88. |
+| 9 cold start, 10 hard budget, 11 rebase | Start with no transcript. Spend a small grant, change rights and resume under a different reader. | Bound first answer, retain contrary evidence, refuse stale plans and name a feasible next step or a stop. RC-84/85/90/101. |
+| 12 collaboration, 13 learning | Give two agents overlapping evidence and distinct grants. Review a proposal on later tasks. | Measure duplicate work, enforce separate authority, preserve replay and compare against no learning. RC-90/92/67. |
+| 14 host loss, 15 cheapest decisive probe | Lose both host and chat after a paid read and an uncertain effect. Let the successor choose among correlated probes. | Reconstruct obligations once, price all alternatives and compare to exhaustive feasible choices. RC-55/68/69/101. |
+
+Gate owners are `fss-x4a.2.1` through `.14` in registry order. Keep 000 constitution, 010
+walking skeleton and 050 model reference as bounded results. 020 needs negotiated acquisition,
+030 a network mesh with custody, 040 durable restore, 060 correct event delivery, 070 calibrated
+forecasts, 080 a sealed threat evaluation, 090 owner-approved adapter evidence and 100 a
+permitted capture/import trail. 110 requires operator task completion, 115 reasoning under
+loss and cost, and 120 the entire native release. A later gate cannot repair a missing premise.
+
+### What the December 19 closures actually exercise
+
+I traced the daemon manifest, command dispatch, supervisor, CLI and MCP callers, looked for
+public types and calls outside their defining modules with text and Rust AST searches, then read
+the assertions in RC-T82 through RC-T96. A missing match alone cannot rule out a generic caller
+or code generation. The test for overturning an integration finding is a supported invocation
+whose persisted result changes when the named producer is removed. Tests and qualification
+simulators are valid evidence for their own boundaries.
+
+Paths in this table are relative to `crates/` unless prefixed by `scripts/`. The suffix pair
+identifies the implementation and independent test issues. Keep the narrow results when reopening
+an unmet contract.
+
+| Pair | What survives review | What the proof misses |
+|---|---|---|
+| RC-89/T82 · .173/.174 | `scripts/tree_admission_check.py` checks tracked changes and missing paths. | Lines 227–256 omit untracked paths. `scripts/package_cli.py:127–150` samples the tree before Cargo. The full qualifier separately checks status. |
+| RC-90/T83 · .175/.176 | The 800-token case runs CLI and MCP. The escrow module models nine dimensions. | T83 case 3 takes an in-memory snapshot to model a kill. Cases 2–7 do not demonstrate durable settlement by those processes. Trace every charge to the session journal. |
+| RC-91/T84 · .177/.178 | `fss-cli/tests/rc_t84*` launches both binaries, checks schema variants, runs cross-intent cases and refusal controls. | A finite intent contract covers selected operations. Future approved effects still need RC-86/87/88. |
+| RC-92/T85 · .179/.180 | `fss-cli/src/search_memory_cmd.rs` uses hybrid search. Warnings reach orient, explain and follow. | `fss-daemon/src/live_search.rs` takes supplied batches and can rebuild from its in-memory history. No supervisor feed from committed deltas or durable high-water visible to the next process was identified. |
+| RC-93/T86 · .181/.182 | Device-node checks and fixture negotiation have value. | `fss-reference/src/adapter_uvc_v4l2_kernel.rs:549–699` records ioctl names, returns fixed formats, copies requested dimensions, reports immediate readiness and reads bytes. The successful T86 path uses a fixture. The live path cannot establish negotiated format, kernel sequence or capture time this way. |
+| RC-94/T87 · .183/.184 | Guard, virtual-time and bounded schedule tests exercise real checks and model cancellation. | Scripted action footprints are not measurements of descriptor leaks or deadline compliance on every adapter. Test those in their owning lanes. |
+| RC-95/T88 · .185/.186 | Two digest-pinned trained packages exist. T88 compares SqueezeNet executors on generated crops. | Hashing the YOLOX package does not run a proposal through both models. An ImageNet score needs a defined event mapping, calibration and shared-failure analysis before use. |
+| RC-96/T89 · .187/.188 | The loopback transport and direct driver tests exercise library code. | `fss-daemon/src/remote_agent.rs:1124–1216` has a deterministic dispatcher. T89 compares the same dispatcher on both sides. The standalone daemon has no matching service entry or Tuya manifest branch. |
+| RC-97/T90 · .189/.190 | Asset conversion and a callable forecast helper exist. | No production call to `evaluate_live_twin_tick` was found. `fss-daemon/src/twin_handoff.rs:206–276` consumes a supplied camera and simulated work, with a fixed 1,200–3,400 ms interval. |
+| RC-98/T91 · .191/.192 | Main10 paths exist in `fss-daemon/src/sensor_network/hevc_decode.rs` and `fss-reference/src/ingest/recorded_decode/h265.rs`. | `fss-cli/src/capabilities_witness.rs:57–79` discards 13 symbol references. An e-process symbol cannot prove SqueezeNet reached fusion. The CLI supplies no promotion receipt. Keep `qualified=[]`. |
+| RC-99/T92 · .193/.194 | The policy checker finds several planted omissions. | `scripts/sheaf_audit.py` falls back to a fixed intent list and compares an untyped union of features. `fss-qual-sim/src/composition_interference.rs:511–562` times a guard amid simulated tick costs. The simultaneous controllers remain unmeasured. |
+| RC-100/T93 · .195/.196 | Join and bitmap kernels have finite differential tests. | The reference query wrapper has no identified installed caller. T93 divides intermediate tuples by trie seeks. That ratio measures neither allocations saved nor elapsed speedup on the same workload. |
+| RC-101/T94 · .197/.198 | A probe selector and a small optimum oracle exist. | The test floor is 5,000 basis points. It misses the promised bound and a false certificate. No installed planner consumer was found. |
+| RC-102/T95 · .199/.200 | The nominal loss and CVaR agree on the two-world example. | The transport loss is wrong and a causal separator is missing. No live alert decision was shown to use either helper. |
+| RC-103/T96 · .201/.202 | Slab reuse, masking and in-memory repair have unit coverage. | `fss-tensor/src/slab_ring.rs:304–311` reports a literal zero allocations. `fss-object/src/lrc_tier.rs:270` uses Vandermonde parity for its global path. No call there to the archive's RaptorQ decoder or measured end-to-end allocation count was found. |
+
+Two positive controls matter. The supervisor actually starts observer and standing-alert
+components (`fss-daemon/src/supervisor.rs`) and handles privacy in `supervisor_privacy.rs`.
+The manifest and its parser select `rtsp`, `rtsp_hevc`, `tutk`, `unifi_protect`, `onvif_http`
+and `synthetic`. A selectable mode still needs exact tuple, rights, health and continuity proof.
+Admission, source streaming, retained evidence, decision quality and a verified effect are
+separate outcomes.
+
+### Five small controls to keep
+
+The first two controls use disposable test fixtures outside the checkout. The last three call
+the frozen Rust modules directly. All five have an independent expected result.
+
+1. In the T82 clean repository fixture, copy README to an untracked `UNLISTED.md`.
+   `git status --porcelain` shows the file. The standalone `--require-git-clean` check still
+   returns `clean_tree=true` and the same manifest root. Require refusal both before building
+   and at publication. A failure in the enclosing qualifier is useful independent protection.
+2. In the T92 fixture, exchange the implemented affine escrow ID and partial camera-pose ID.
+   Leave counts and the ID union unchanged. `scripts/sheaf_audit.py --json` reports zero
+   obstructions. Require an error naming both tier changes even if the public digest is refreshed.
+   This result is specific to this checker.
+3. In `fss-reference/src/voi_submodular.rs`, use one partition of capacity three, independent
+   atoms a, b, c with (tokens, value) of (6,73), (5,60), (5,60), and a 10-token ceiling.
+   Other costs are zero. The selector takes a, while b+c fits and scores 120. The returned
+   10,000 bp guarantee exceeds the achieved 6,083 bp and even the promised 1−1/e floor fails.
+   Budgets 6, 11 and 16 give the exact optima 73, 133 and 193. Require a valid bound for the
+   actual constraint family or explicit lack of a certificate.
+4. In `dro_scm_guard.rs`, use probabilities (0.98,0.02), losses (0,1000), distance 0.5,
+   radius 0.05. Move at most 0.10 mass. Worst expected loss is 120. The module returns 1,000,
+   nominal 20 and CVaR at 95% of 400. At radius 0.0001 it reports 1,000 instead of 20.2.
+   Zero and saturation agree. Check the scale of the radius term at lines 211–216. T95 only
+   requires at least 100 for the 120 case. Compare exact values and the resulting action class.
+5. In the same module, use hidden U, observed M, X and Y with U→M→X→Y and U→Y.
+   `check_backdoor_identifiability("X","Y")` returns an empty adjustment set. X←M←U→Y remains
+   open. M blocks it. Independently verify every returned set or abstain. This is a library
+   finding, with no demonstrated effect on a running site's alerts.
+
+### Installation and incident replay
+
+**Working on the tested Linux host.** The debug install used `c42828b49`, whose only difference
+from `4d1162089` is the integrity manifest. The package contained three distinct executables plus
+46 hard-linked companion names. The independent install test ran both dispatch forms per
+companion under a restricted PATH. This tests help routing. The schema reader additionally
+verified 216 schemas, 3,612 references, three frozen bases, a valid reply, a refusal and six
+altered inputs. Stdio MCP advertised all 14 registered operations, including doctor.
+
+With the executables explicitly pinned, 26 Python cases passed across T65/66/72/77/78/82/92.
+These cover standing uncertainty, V2 backup and restore, schema portability, cumulative grants,
+following and policy controls. The README loopback quickstart produced the requested 160×128
+registration, an initialized layout and a healthy doctor. Streaming, decoding, retention,
+observation and verification remained unknown. `status`, the event query and compact orientation
+ran. A synthetic daemon tick drained 11 regions with no outstanding tasks or leaked obligations.
+Changing the manifest adapter to `uvc` or `tuya` independently returned
+`ERR-DAEMON-MANIFEST-INVALID-001` before supervision.
+
+**The public story needs a new proof.** Replay the three retained inputs in
+[`website/scripts/night-digest.py`](../website/scripts/night-digest.py) in a fresh
+`site:juniper-house` deployment, in published order. Use the tracked MP4s directly and the
+delivery-dropout MKV. Run installed `fss-file import`, preview `fss-event watch`, approve only
+the first motion proposal for each MP4 and retain only the MKV coverage. No model, external
+notification, device or operator action is needed. Compare with the
+[published capture](../website/public/watch/night-digest/replay.json).
+
+| Observation | Result | What remains uncertain |
+|---|---|---|
+| Import and select | All three import receipts and the dropout movie selection matched byte for byte. Watch decoded 64, 48 and 64 frames. | File replay does not measure live continuity. |
+| Watch | 3, 20 and 5 candidates yielded 1, 0 and 1 publications. Both motion event IDs matched. No alert, effect or certified absence. | Every coverage record added `presentation_confirmation_checked`. Coverage identities, approvals and the subsequent authority root changed. |
+| Morning | Brief succeeded. Full Pulse now succeeds with 283 charged view tokens. The historical script requires exit 5. Doctor returned attention for nine unreferenced objects. | The stored story is historical. The verifier of static showcase files passed with 194 objects, 27 calls and the unbound debug catalog. It did not execute this replay. |
+| Compact read | CLI and stdio MCP returned identical JSON bodies. At a fresh empty site Pulse was 1,433 bytes and Brief 2,516. Both hydrated successfully. | The replay produced successful bodies of 6,491 and 8,256 bytes, beyond the 1,536 and 4,096 caps in the [schema](../schemas/agent_response_compact_envelope.v1.json). |
+
+Compact Pulse retained 27 gap entries, a protected world and the single-sensor warning.
+The handle explicitly says `resnapshot_required / projection_exceeds_input_bound`. Passing
+the object back anyway yields a 4,096-byte argument refusal on CLI and invalid parameters on
+MCP. `compact_replay.rs:60–93` changes the hydration offer. It does not enforce the output
+profile. The independent `compact_wire_client.rs:709` records length. RC-80/T73 must distinguish
+semantic admission, serialized view size, caller input size and subsequent hydration price.
+Never shorten a gap list or suppress an obligation to make the success case fit.
+
+### First delivery sequence
+
+1. **Restore trust in what was run (P0).** RC-52/53/89 establish binary, test, source and
+   receipt identity. Restore the pinned formatting and lint baseline. RC-98 and RC-61 consume a
+   per-feature inventory with an executable control, refusal and independently readable outcome.
+   Remove an installed producer while retaining its symbol and require the claim to weaken.
+2. **Make recovery usable first (P0).** RC-80/84/85/90 must work on the three-recording
+   incident and an empty control. Vary bytes and spend independently. RC-54/55 join revoked
+   observation, uncertain delivery, archive and a second reader. Until recovery is possible,
+   hold the effect and identify its owner.
+3. **Commission one bounded site (P0).** RC-75/76/93 establish real source and clock evidence.
+   RC-70 handles changed rights. RC-95, RC-97 and RC-56 require calibrated, independently
+   observed outcomes. Keep missing hardware or cohorts explicitly pending. RC-96 remains
+   optional and must preserve the default local operating mode.
+4. **Measure the deployed path (P1).** RC-57/58/65/77/99/100/103 instrument actual work.
+   Keep independent numeric correctness work runnable before integration. RC-68/92/101/102
+   must prove improved decisions at equal authority and cost. RC-67 evaluates proposals on
+   later tasks without mutating historical evidence.
+5. **Recover, delete, then qualify (P0 release prerequisites).** RC-66/69/86/87/88 exercise
+   independent custody, explicit refusal, holds, reversible preparation and reconciliation.
+   RC-63 ties each requirement to its proof. RC-71/T64 pull one valid prerequisite at a time
+   from a whole-site replay and the release matrix. Publish nothing on partial evidence.
+
+### What must be measured, and where
+
+At intake, [the SLO registry](../registries/SLOS.md) listed **28 targets and zero achieved**.
+Keep SLO-PRIVACY-001 as a tombstone pointing to SLO-DELETE-001. All 28 have corresponding
+`slo_*.rs` modules in `fss-qual-sim`. The 25 issues titled “Qualify SLO…” and the three
+additional RC-41/42/43 implementations were closed. A literal join of each active ID to
+nonterminal issue titles, descriptions, design, acceptance and notes missed 19. Counting the
+entire JSONL record including comments reduced that to four — QUIESCENCE, MODEL, RECOVERY and
+RELEASE. Those four had 3, 5, 7 and 5 historical matches respectively. Related goals can use
+other language. This measures missing traceability, not the absence of all related work.
+
+Use the following measurement groups for RC-58/T51 and RC-63/T56. Each shorthand denotes
+`SLO-<name>-001` unless the suffix is explicit. Each individual target needs its own
+measurement, scope, exclusions, result and proof root. No averaging across groups.
+
+| Targets | Measure at the actual boundary | Independent failure control |
+|---|---|---|
+| INGEST, CONTINUITY, LIVE | Compare acknowledgements with recovered segments. Keep eligible wired observation windows, maintenance and battery profiles separate. Target ≥99.9% continuous windows and p95 ≤750 ms from capture to displayed frame on the named LAN. | Freeze the display while the producer advances. Drop a committed segment and rejoin a source. Timers around encoding alone must fail. |
+| DETECT, ALERT | Clock the first observable evidence to first hypothesis (p95 ≤1.5 s on the declared edge profile), then corroboration to dispatch (p95 ≤3 s on a healthy channel). Report delivery separately. | Shift first visibility, censor a miss, lose an acknowledgement and disable the channel. No success inferred from queueing. |
+| CAL, MODEL | Verify held-out pose/time residuals and calibration on the exact rig. Match model bytes, operator coverage, tolerances, hardware, fallback and repair to one generation. | Move one camera or change one model generation and require only affected results to lapse. |
+| QUALITY, RECALL, FALSE-ALERT | Freeze splits by property and episode. Compute event AUPRC, a recall lower bound and a false-alert upper bound per eligible property-day at a fixed operating point. | Hold out nights and sites. Duplicate a camera or clip and require unchanged exposure. GATE-080 owns thresholds fixed before evaluation. |
+| QUERY, AGENT, AGENT-ORIENT, AGENT-FOLLOW, AGENT-RESUME | Measure warm bounded status query p95 ≤100 ms, initial answer ≤800 tokens and ≤250 ms, cold orientation p95 ≤2 calls and ≤1,600 output tokens, local committed follow p95 ≤250 ms, resume p95 ≤750 ms. | Include refusals and clock uncertainty. Separate transport bytes, view tokens and paid reconstruction. A fresh process on a tiny ledger cannot certify the reference workload. |
+| AGENT-COMPRESSION, AGENT-HANDOFF, AGENT-OBLIGATION, AGENT-ROBUSTNESS | Independently reconstruct every critical fact, protected world, clamp, gap, duty and changed right after transfer. Require zero silent losses and an owner or explicit indeterminacy for every effect. | Remove a single contradiction or lapse a right between prepare and resume. A small reply with a wrong next action fails. |
+| AGENT-DECISION, AGENT-ACCRETION | Compare full-context and bounded decisions at fixed safety. For reviewed proposals score future held-out success per resource plus harm and operator burden. | Blind the reader to treatment. Replay a stale proposal, an initially cheap but correlated probe and an unrecoverable paid read. |
+| ARCHIVE, DELETE, RECOVERY | Reopen scheduled restore samples under independent custody. Reconcile every descendant by policy deadline. Time checkpoint verification and bounded replay through the first authorized read. | Withhold the writer and cache. Include a corrupt tail, ambiguous completion, a held copy and a missing backend. |
+| COST-001, COST-002 | Meter energy and cognition per eligible camera-month, plus object requests, bytes, retries and restores at the dated regional tariff. | Recompute from raw counters. Meter resets, missing intervals or a different price manifest invalidate the estimate. |
+| QUIESCENCE | Count owned tasks, child processes and descriptors before, during and after bounded shutdown across every admitted host class. | Keep one descriptor or worker alive. The [pool tests](SLO_QUIESCENCE_001_QUALIFICATION.md) explicitly exclude this operating-system proof. |
+| RELEASE | Recompute every native asset and receipt against one source, toolchain and sibling closure. Require child retrieval before publication of the release root. | Substitute a rehearsal, stale sibling, missing target or unrelated valid receipt. Neither success on another host nor a matching filename repairs it. |
+
+The [release registry](../architecture/release_qualification.json) marks all 16 required lanes
+`specified`. POLICY and RUST establish the build inputs and executable tests. LAB supplies
+schedule and fault controls. ADAPTER, MEDIA, ARCHIVE, MODEL and GEOMETRY need exact tuples.
+THREAT and AGENT need their respective sealed cohorts. PRIVACY and SCALE need the deployed
+profile, including the separate 100-camera, million-commit scale trial. LINUX, MACOS and
+WINDOWS need native asset evidence for linux-x86_64, darwin-arm64 and windows-x86_64.
+RELEASE must bind them all. Extra diagnostic lane names in scripts cannot replace a registry row.
+
 ## December 18 · End-to-end workspace reality check and bridge plan
 
 **Verdict: Keep `reference_implementation_unqualified` (`qualified = 0`).** At `HEAD 87a7b66b8` (`2026-12-13`) plus **1,399 uncommitted working-tree paths**, the workspace spans **29 crates**, **4,669 `.rs` files**, and **2,952,325 LOC** (`1,571,275` src / `1,381,050` test) with **0 `unsafe`**, **0 `tokio`**, and **0 `todo!()`/`unimplemented!()`**. Pure-Rust MP4/H.264 decode + `models/yolox-nano/yolox_nano.fmpk` inference (`1.22B` MACs/frame) runs offline end-to-end on [after-hours.mp4](../website/public/watch/night-digest/after-hours.mp4), all 46 multicall tools and all 14 `fss/1` operations over CLI and stdio `fss-mcp` are wired, and `fss capabilities --json` matches [website/public/capabilities.json](../website/public/capabilities.json) byte-for-byte (`67` implemented, `2` partial, `8` not implemented, `0` qualified).

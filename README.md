@@ -18,14 +18,13 @@
 > [!IMPORTANT]
 > FSS is an **unqualified reference implementation**. It can import recorded media with custody,
 > capture RTSP (interleaved TCP) and HTTP MJPEG streams into local archives, decode baseline
-> JPEG/MJPEG, H.264 (Baseline, Main and High; progressive 4:2:0) and H.265 (Main, 8-bit 4:2:0), run small models on a scalar executor, detect, track
-> and publish event candidates (including a model-free `fss-event watch` pipeline), and keep a
-> crash-safe local ledger. It ships one trained detector package (YOLOX-Nano, COCO-80,
-> conformance-checked against its upstream ONNX graph; `fss-infer package-detect`). The CLI and
-> local stdio MCP server expose all 14 registered `fss/1` agent operations in the reference
-> deployment. Open gaps include 10-bit and interlaced decoding, detection quality measurement on
-> real footage, cloud archiving, and release qualification. See
-> [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) and `fss capabilities --json`.
+> JPEG/MJPEG, progressive H.264 Baseline/Main/High 4:2:0 and H.265 Main/Main10 4:2:0, and
+> retain event candidates in a local ledger. Use `fss-event watch` for model-free review or
+> `fss-infer package-detect` with the pinned YOLOX-Nano detector. The second trained package,
+> SqueezeNet 1.1, has separate library tests. Its use as a live verifier remains unproven.
+> The CLI and local stdio MCP server expose 14 registered `fss/1` operations. The capability
+> list also includes library code and laboratory fixtures. Check the
+> [installed paths and limitations](#current-status) before planning a deployment.
 
 The [native local S3 archive path](docs/NATIVE_S3_OBJECT_UPLOADS.md) supports
 journaled multipart upload, uncertain-completion observation, and independent
@@ -954,26 +953,27 @@ FSS is not:
 
 ## Current status
 
-**As of 2026-12-12 (`status = reference_implementation_unqualified`, `qualified = 0`).**
-Nothing in this repository is release-qualified until clean passing `scripts/qualify.sh` receipts are retained on `HEAD`. All six public status surfaces (`fss capabilities --json`, `website/public/capabilities.json`, `README.md`, `ROADMAP.md`, `IMPLEMENTATION_STATUS.md`, and `architecture/{claims,release_qualification,readiness_dimensions,capabilities}.json`) report **0 qualified claims** and defer to the machine registries and retained proof bundles.
+**December 22, 2026 • `reference_implementation_unqualified` • 0 qualified claims.**
+The [installed-program review](docs/REALITY_CHECK_BRIDGE_PLAN.md) describes the tested
+revision and the controls behind these limits. `fss capabilities --json` includes a build
+identity and an inventory of reference features. An `implemented` row alone cannot establish
+that the installed service runs a feature on a given site.
 
-Implemented in the reference workspace (unqualified; see `fss capabilities --json` for the canonical live inventory):
+| What you can try locally | Where the evidence stops |
+|---|---|
+| Import and review a recording, retain coverage, publish a reviewed motion candidate and inspect it again. | A missing interval remains unknown. Two single-sensor events do not justify a corroborated alert. |
+| Run quickstart, doctor, status, event queries, session handoff, resume and local backup/restore. | A healthy configuration can have zero observed frames. Confirm source health and custody independently. |
+| Run the daemon with a supported manifest and inspect observation and alert state. | The reviewed parser accepts `rtsp`, `rtsp_hevc`, `tutk`, `unifi_protect`, `onvif_http` and `synthetic`. UVC and Tuya are unavailable through that parser. Real Linux V4L2 negotiation is unproven. |
+| Use `fss` or local stdio `fss-mcp` to inspect the same committed evidence. | The remote dispatcher has loopback library tests. The installed MCP program exposes no network listener. Check the response's recovery instructions before requesting a larger view. |
+| Run the pinned detector, use owner-supplied calibration and inspect associations. | Field accuracy, a live second verifier, autonomous next-camera forecasts and full property reconstruction remain unproven. Pose and cross-camera association require supplied evidence. |
 
-- **Media ingest, codecs & containers:** file import with SHA-256 custody (H.264/H.265 Annex-B, MP4/MOV, Matroska/WebM, MJPEG, rtpplay), RTP H.264/H.265 depacketization, RTSP over interleaved TCP (Digest auth, UniFi Protect stream selection), HTTP MJPEG capture/history watch, safe Linux V4L2/UVC acquisition (`DEP-V4L2-001`), TUTK NewProtocol live capture (`HL_CAM4` lab tuple), live Tuya LAN v3.4/v3.5 daemon supervision (`fss-tuya` + vault zeroize), unified LAN discovery (`fss-discover`), baseline & progressive JPEG decode, H.264 Baseline/Main/High 4:2:0 decode, H.265 Main 8-bit & Main10 10-bit 4:2:0 decode (with tiles and VUI HDR PQ/HLG transfer provenance guard), fragmented-MP4 remux, zero-alloc slab SPSC masked frame ring (`fss-tensor::slab_ring`), and local capture archives with verify/export;
-- **Always-on daemon, Asupersync runtime, vault & alerts:** structured `fss-daemon` Asupersync region tree and cancellation drain (`fss-runtime`, `fss-daemon`, with Mazurkiewicz DPOR & §6.15 HDD schedule shrinking and compile-time ban on ambient `std::thread::spawn`/`sleep`), authenticated local UDS IPC & opt-in pure-Rust RFC 8446 mTLS remote `fss/1` + MCP transport with session-typed OCap caveat attenuation & live CRL revocation (`fss-daemon::remote_agent`), live operator TUI/SSE view (`fss-dashboard`), local encrypted secret vault (`Argon2id` + `XChaCha20-Poly1305` + zeroize) and OS Keychain / Secret Service backend (`fss-vault`), pure-Rust RFC 8446 TLS 1.3 webhook and `ntfy`/`Pushover`/`SMTPS` alerts with durable prepare/commit/observe/reconcile receipts, and live streaming semantic observer driver dispatch;
-- **Storage, ledger, graph intelligence & ATP replication:** MVCC projection store and chunked packfiles (`fss-projection-store`, `fss-pack`) with corrupt-index rebuild, deterministic SSI commit combiner (`fss-ledger`), client-side encrypted S3 multipart upload/verify, GF(256) RaptorQ erasure coding + `(k, r, p)` LRC local-parity repair tier + PoR eviction guard + cold-host restore + graph-complete remote deletion over pure-Rust TLS 1.3 (`fss-object`, `fss-daemon`), all 36/36 registered graph algorithms (`fss-graph-algorithms`, including worst-case-optimal Leapfrog Triejoin + Roaring masks), live DBSP Z-set search + $\mathbb{Z}[X]$ provenance deletion closure (`fss-search`, `fss-daemon::live_search`), and `ALG-BRIDGE-001` / `ALG-DOM-001` / `ALG-GH-001` perception tracking;
-- **Models, tracking, fusion, geometry & agent control plane:** pure-Rust Safetensors/`.fmpk` executor (`fss-tensor`, `fss-model-ir`) with two orthogonal trained packages (`MOD-YOLOX-NANO-001` + `MOD-SQUEEZENET11-001`, uncalibrated on real footage), Tropical min-plus cascade latency guard + log-space betting e-processes + BOCPD shift guard (`fss-fusion`), Kalman/Hungarian tracking, calibrated integer milliban evidence fusion, owner-defined rectangular privacy masking & raw-export refusal, site calibration (`fss-geometry`) + pure-Rust `.obj`/`.glb` to `FSSTWIN1` bridge & live twin handoff (`fss-twin`), 9D affine double-entry `EscrowLedger` budget conservation, monotone submodular VOI probe selection + Wasserstein-$W_1$ DRO/CVaR + Pearl SCM counterfactual guards (`fss-reference`), unified `fss <domain> <verb>` CLI and stdio/remote MCP server (`fss-mcp`) exposing all 14 registered `fss/1` operations (`AOP-001`..`AOP-014`) with compile-time `PlanIntentId`/`CommitIntentId` bijection and 6-section Sheaf $H^1$ contract auditing (`scripts/sheaf_audit.py`).
-
-Partial (unqualified):
-
-- cross-camera association (caller-supplied or site-calibrated ground plane);
-- camera pose and localization (`fss` calibration CLI from owner correspondences or loose JPEG frames).
-
-Not implemented:
-
-- H.265 RExt (4:2:2 / 4:4:4 / 12-bit), interlaced or non-4:2:0 H.264, RTP over UDP, labelled real-footage quality evaluation/calibration for YOLOX-Nano and SqueezeNet1.1, full property reconstruction, and the multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`).
-
-See [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md), [`ROADMAP.md`](ROADMAP.md), [`docs/REALITY_CHECK_BRIDGE_PLAN.md`](docs/REALITY_CHECK_BRIDGE_PLAN.md), and `fss capabilities --json`. Remaining work is tracked in `.beads/`.
+The workspace also contains graph joins, incremental search, probe selection, risk and causal
+models, escrow accounting, a frame pool and local parity repair. Their component tests leave
+open questions about integration, decision correctness, allocations and recovery on a live site.
+Outstanding media work includes H.265 RExt, interlaced or non-4:2:0 H.264 and supervised RTP
+over UDP. Release qualification requires retained `scripts/qualify.sh` results and the complete
+native target matrix. See [implementation status](IMPLEMENTATION_STATUS.md) and the
+[roadmap](ROADMAP.md).
 
 
 ## License

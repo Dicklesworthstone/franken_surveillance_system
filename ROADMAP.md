@@ -1,6 +1,6 @@
 # Franken Surveillance System roadmap
 
-This roadmap is an implementation-order guide. The bead graph, normative architecture, stable registries, qualification lanes, and release gates remain authoritative. A checked box here means the stated reference capability exists; it does not imply production qualification.
+This roadmap is an implementation-order guide. The bead graph, normative architecture, stable registries, qualification lanes, and release gates remain authoritative. Checked items describe reference work. For installed behavior and the evidence still required, see the [December 22 review](docs/REALITY_CHECK_BRIDGE_PLAN.md).
 
 The accepted [Blender twin integration plan](BLENDER_TWIN_INTEGRATION_PLAN.md) is the
 detailed companion for existing-model import, automatic camera registration, world
@@ -25,8 +25,9 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Ordered reference `EvidenceDeltaBatch` authority ledger.
 - [x] Durable journal recovery and incomplete-tail policy.
 - [x] Deterministic virtual source, delivery mutation, replay bundle, and mock-model path.
-- [x] Production object storage, MVCC ledger, rebuild, backup, restore, retention, and graph-complete deletion (`fss-pack`, `fss-projection-store`, `fss-ledger`, reference-verified; release qualification pending).
-- [x] ATP replication with GF(256) RaptorQ erasure coding, PoR eviction guard, cold-host restore, and graph-complete remote deletion over pure-Rust TLS 1.3 (reference-verified; multi-host field qualification pending).
+- [x] Local storage, MVCC projections, rebuild, V2 site backup and restore, retention and deletion reference paths.
+- [x] ATP, RaptorQ, eviction checks and local parity repair components.
+- [ ] Prove a real archive fallback and cold recovery for the same incident after a lost acknowledgement. Follow every held or inaccessible derivative to a blocker or deletion receipt.
 
 ## Phase 2 — Event and external-effect reference path
 
@@ -36,8 +37,9 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Idempotency, obligations, local operation receipts, and indeterminate outcomes.
 - [x] Guarded situation projection that requires exact `Prepared` state before exposing commit.
 - [x] Verified-delivery, lost-acknowledgement, and proved-failure reference scenarios.
-- [x] Production notification boundary, pure-Rust RFC 8446 TLS 1.3 webhooks & `ntfy`/`Pushover`/`SMTPS` relays, idempotent escalation, and retained delivery proof (`D3`/`D5`).
-- [x] Complete cancellation, disconnect, crash, timeout, and compensation campaigns (`QL-SCALE-001` 56 OS `SIGKILL` cuts + 128-seed `LabRuntime` deterministic fault campaign).
+- [x] Notification boundary, webhook and relay implementations, idempotent escalation and retained delivery reference scenarios.
+- [x] Cancellation, disconnect, crash, timeout and compensation fixtures.
+- [ ] Recover the same effect, archive obligation and remaining allowance in a second installed process after interruption.
 
 ## Phase 3 — Agent cognitive operating membrane
 
@@ -45,7 +47,8 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Possible-world envelope with protected adversarial residuals.
 - [x] Capability-valid affordance frontier and categorized control envelope.
 - [x] Situation frame, situation capsule, deterministic publication, and root-closed handoff.
-- [x] Full multidimensional resource state and action costs.
+- [x] Resource state, action costs and an escrow ledger model.
+- [ ] Prove durable multidimensional accounting when CLI and MCP race for the last allowance or lose a paid reply.
 - [x] Semantic context pack and critical-preserving compression receipt.
 - [x] Meaningful-delta classification with protected non-coalescible transitions.
 - [x] Silence certificates and exact continuation streams.
@@ -54,14 +57,18 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Durable mission, objective, session, symbol-table, workspace, and handoff-resume stores (segmented & checkpointed at scale).
 - [x] Attention frontier, investigations, hypotheses, information-value acquisition, contingent plans, execution episodes, and learning proposals.
 - [x] Multi-agent work claims, leases, transfer, duplicate prevention, and orphan recovery.
-- [x] Canonical Rust API/CLI/MCP/TUI/report/subscription payload equivalence (`fss-mcp` 14-tool E2E + unified `fss <domain> <verb>` + `fss-dashboard --live`).
+- [x] Local CLI and stdio MCP operation catalog, dashboard and bounded transcript comparisons.
+- [ ] Demonstrate equivalent decisions, refusal and recovery across all advertised surfaces, including high-gap compact views and an explicitly enabled remote service.
 
 ## Phase 4 — Native sensing, media, models, and graph intelligence
 
 - [ ] Qualified camera discovery, transport, authentication, continuity, and health adapters (loopback `QL-ADAPTER-001` & Wyze/UniFi/ONVIF implementations complete; full multi-vendor physical hardware-tuple field qualification remains open).
-- [x] Pure-Rust media ingest, decode/encode, timing, geometry, calibration, and archive path (reference implementation, unqualified on `HEAD`; `h265_main10_rext` & `h264_interlaced_or_non_420` remain `not_implemented`).
-- [x] Pure-Rust model package verification, execution, batching, calibration, generation transition, and fallback (reference implementation, unqualified on `HEAD`; real-footage YOLOX-Nano calibration remains open).
-- [x] Certified graph/search algorithms with witnesses, incremental maintenance, and deterministic fallback (36/36 registered algorithms implemented & differential-checked against `franken_networkx`; release qualification pending).
+- [x] Pure-Rust reference media paths including H.265 Main and Main10 4:2:0. H.265 RExt and interlaced or non-4:2:0 H.264 remain unsupported.
+- [ ] Prove real Linux V4L2 negotiation and selectable UVC and Tuya supervision, including unplug, generation change and recovery.
+- [x] Pure-Rust package verification and execution for YOLOX-Nano and SqueezeNet 1.1.
+- [ ] Trace one detector proposal through a second verifier to a retained decision and evaluate the cascade on a sealed, authorized cohort.
+- [x] Reference graph algorithms and search kernels with finite differential tests.
+- [ ] Feed the incremental search index from live committed deltas, test retraction on restart and measure the installed join and planner against independent baselines.
 - [ ] Owner-authorized drone capture, explicit flight control boundary, geofence, battery, and evidence custody.
 - [ ] Existing Blender twin import into native immutable visual/geometric/behavioral representations.
 - [ ] Evidence-linked localization atlas and robust 2D-to-3D camera registration.
@@ -73,9 +80,11 @@ links the work to existing FSS requirements and beads without changing their sta
 
 ## Phase 5 — Security, privacy, retention, and operations
 
-- [x] End-to-end capability projection and privacy transforms across all reads and effects (`QL-PRIVACY-001` + 11/11 adversarial H3/canary checks).
+- [x] Capability projection, owner masks, privacy transforms and canary tests on selected reads and effects.
+- [ ] Prove revocation across every derived view, read and effect, including disconnected subscribers and resumed workspaces.
 - [x] Key management, secret isolation (`fss-vault` OS Keychain / Secret Service + zeroize), client-side XChaCha20-Poly1305 AEAD envelope encryption, audit export, tamper evidence, and recovery drills.
-- [x] Retention schedules, legal holds, derivative lineage, deletion completeness, cryptographic erasure, and deletion proof.
+- [x] Retention schedules, holds, derivative lineage and deletion proof components.
+- [ ] Verify deletion or explicit blockers across observer history, search, archives and exports after a cold restart.
 - [x] One-version-universe upgrade, rollback, stale-generation, and mixed-binary refusal campaigns (incremental v1→v2 migration with `SIGKILL` recovery).
 - [x] Bounded service topology, cancellation drains, pressure degradation, observability, and resource accounting under Asupersync (`fss-daemon` + `asupersync_concurrency_guard.py` 0 tokio / 0 unbounded / 0 detached).
 
@@ -90,14 +99,11 @@ links the work to existing FSS requirements and beads without changing their sta
 
 ## Near-term critical path
 
-The existing agent/custody critical path remains:
-
-1. finish FSS-210 schema/registry and context-pack binding;
-2. implement durable session and symbol-table semantics over the existing exact cursor and hydration contracts;
-3. extend real-entrypoint rehearsals through hydration, handoff, stale descriptor, lost acknowledgement, cancellation, and resume;
-4. prove cross-surface canonical equivalence before adding independent presentation logic;
-5. integrate persistent custody, retention, and deletion before treating H3 as production source access;
-6. accumulate retained QL-AGENT evidence and advance GATE-115 only when all required dimensions are terminal.
+1. Pin the source, build, actual command and consumed evidence. Prove each installed capability independently and restore the complete Rust lane (RC-89/98/104/105).
+2. Use the three-recording review to exercise compact byte limits, stable IDs, hydration and a second operator's remaining budget (RC-61/80/90).
+3. Join observation, decision, effect, archive, handoff and recovery on one incident, then remove one premise at a time (RC-54/55/69/70).
+4. Check that denied or expired access stays denied after restart and through deletion (RC-66/86/88).
+5. Measure field quality and cost with named denominators. Advance GATE-115 and GATE-120 only after independent readers verify the required lanes and release inputs (RC-58/63/71).
 
 ### Parallel twin-to-handoff critical path
 

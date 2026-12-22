@@ -1,18 +1,27 @@
 # Implementation status
 
-**As of:** 2026-12-12 America/New_York (dated feature sections below retain their original chronological verification scope)
-**Project state:** `reference_implementation_unqualified` (`0` qualified claims, `0` promoted proof bundles on `HEAD`; capabilities mirror `fss capabilities --json` and `website/public/capabilities.json` verbatim).
-**Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
-**Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+**December 22, 2026 • `reference_implementation_unqualified` • 0 qualified claims.**
+The [installation and replay review](docs/REALITY_CHECK_BRIDGE_PLAN.md) uses
+`4d1162089` as the source baseline. Local CLI and stdio MCP paths, recorded review,
+V2 backup and bounded daemon operation have executable evidence. The next milestone is
+one incident that another operator can independently recover, explain and reconcile.
+Each dated entry below applies only to its stated inputs. Release authority remains
+`scripts/qualify.sh` with retained DSR receipts for all required targets.
 
-## Machine-verifiable current status summary (2026-12-12)
+## Reading the status reports
 
-| Surface | Authoritative status on `HEAD` | Qualified count | Notes |
+| Surface | Reviewed status | Qualified count | Scope |
 |---|---|---:|---|
-| `fss capabilities --json` | `reference_implementation_unqualified` | `0` | Canonical live runtime capability report (`crates/fss-cli/src/fss_cmd.rs`) |
-| `website/public/capabilities.json` | `reference_implementation_unqualified` | `0` | Mechanically synced verbatim with `fss capabilities --json`; verified by `scripts/verify_website_showcase.py` |
+| `fss capabilities --json` | `reference_implementation_unqualified` | `0` | The 79 implemented entries include library and fixture code. Check installed dispatch and proof for the requested mode. |
+| `website/public/capabilities.json` | `reference_implementation_unqualified` | `0` | The captured report matches an unbound diagnostic build. Inspect build provenance separately. Replaying the night digest changes coverage receipts and the Pulse outcome. |
 | `architecture/claims.json` & `scripts/claim_proof_bundle_checker.py` | `0 / 29` promoted claims | `0` | No claim may promote without a verified on-disk proof bundle & passing `HEAD` receipt |
 | `architecture/release_qualification.json` | `unqualified` | `0` | Multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open |
+
+The reviewed daemon rejects UVC and Tuya manifest kinds. The installed MCP program
+uses local stdio. Supervised incremental search, a live second verifier and predictive
+twin handoff need evidence from the running programs. The compact reader and producer
+also need a bounded response when a site has many coverage gaps. The
+[roadmap](ROADMAP.md) identifies the implementation and independent proof work.
 
 Historical chronological engineering notes follow in reverse chronological order.
 
