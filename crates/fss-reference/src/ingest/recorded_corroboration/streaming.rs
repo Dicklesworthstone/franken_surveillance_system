@@ -1304,10 +1304,14 @@ fn prepare_camera(
             // diagnostic can still retain the explicitly labeled requested capsule-hint hull;
             // incomplete screening continues to block all corroboration event publication.
             .or_else(|| {
-                scan.health_diagnostic.as_ref().filter(|diagnostic| {
-                    scan.decoded == 0 && diagnostic.record().summary().frames_screened() == 0
-                        && !diagnostic.record().summary().complete()
-                }).map(|diagnostic| diagnostic.record().capture_scope())
+                scan.health_diagnostic
+                    .as_ref()
+                    .filter(|diagnostic| {
+                        scan.decoded == 0
+                            && diagnostic.record().summary().frames_screened() == 0
+                            && !diagnostic.record().summary().complete()
+                    })
+                    .map(|diagnostic| diagnostic.record().capture_scope())
             })
             .ok_or(RecordedDecodeError::Unavailable)?,
         homography_digest: camera.homography.digest(),

@@ -58,40 +58,46 @@ fn import_bytes(base: &Path, bytes: &[u8]) -> Result<(PathBuf, String), Error> {
     std::fs::write(&source, bytes)?;
     let root = base.join("deployment");
     let report = success(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("import")
-            .arg("--root")
-            .arg(&root)
-            .arg("--site")
-            .arg("site:rtp-cli")
-            .arg("--input")
-            .arg(&source)
-            .args([
-                "--sensor",
-                "sensor:rtp-cli",
-                "--stream",
-                "stream:rtp-cli",
-                "--receive-time-ns",
-                "1000000000",
-                "--media-format",
-                "rtpplay",
-                "--rtp-generation",
-                "1",
-                "--rtp-ssrc",
-                "7",
-                "--rtp-payload-type",
-                "96",
-                "--rtp-mode",
-                "non-interleaved",
-            ])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("import")
+        .arg("--root")
+        .arg(&root)
+        .arg("--site")
+        .arg("site:rtp-cli")
+        .arg("--input")
+        .arg(&source)
+        .args([
+            "--sensor",
+            "sensor:rtp-cli",
+            "--stream",
+            "stream:rtp-cli",
+            "--receive-time-ns",
+            "1000000000",
+            "--media-format",
+            "rtpplay",
+            "--rtp-generation",
+            "1",
+            "--rtp-ssrc",
+            "7",
+            "--rtp-payload-type",
+            "96",
+            "--rtp-mode",
+            "non-interleaved",
+        ])
+        .output()?,
     )?;
     let imported = field(&report, "import_root")?.to_owned();
     std::fs::remove_file(source)?;
     Ok((root, imported))
 }
 fn command(mode: &str, root: &Path, imported: &str) -> Command {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-decode-rtp",
+    ));
     command.arg(mode).arg("--root").arg(root).args([
         "--site",
         "site:rtp-cli",

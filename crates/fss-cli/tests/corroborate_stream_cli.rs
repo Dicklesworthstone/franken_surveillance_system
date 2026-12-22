@@ -179,9 +179,12 @@ fn base(root: &Path, imports: [ContentDigest; 2]) -> Vec<OsString> {
     ]
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(args)
+    .output()?)
 }
 fn good(output: Output) -> Test<String> {
     assert!(

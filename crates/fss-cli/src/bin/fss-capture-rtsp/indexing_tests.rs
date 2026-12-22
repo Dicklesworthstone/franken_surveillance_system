@@ -107,7 +107,10 @@ fn approve(plan: &mut ReconnectPlan) -> Test<ContentDigest> {
     plan.approve = Some(approval);
     Ok(approval)
 }
-fn fixture(options: &crate::legacy_bins::fss_capture_rtsp::plan::Options, settled: bool) -> Test<ContentDigest> {
+fn fixture(
+    options: &crate::legacy_bins::fss_capture_rtsp::plan::Options,
+    settled: bool,
+) -> Test<ContentDigest> {
     let mut publisher = LocalRootPublisher::open(&options.root, options.publication_limits())?;
     let mut pins = HevcArchivePinJournal::create(
         &options.pins,
@@ -157,7 +160,9 @@ fn fixture(options: &crate::legacy_bins::fss_capture_rtsp::plan::Options, settle
 fn journal(options: &crate::legacy_bins::fss_capture_rtsp::plan::Options) -> Test<Vec<u8>> {
     Ok(fs::read(options.pins.join("pins.journal"))?)
 }
-fn snapshot(options: &crate::legacy_bins::fss_capture_rtsp::plan::Options) -> Test<CodecArchiveSnapshot<HevcArchiveCodec>> {
+fn snapshot(
+    options: &crate::legacy_bins::fss_capture_rtsp::plan::Options,
+) -> Test<CodecArchiveSnapshot<HevcArchiveCodec>> {
     let publisher = LocalRootPublisher::open(&options.root, options.publication_limits())?;
     Ok(CodecArchiveSnapshot::load(
         &publisher,
@@ -511,7 +516,10 @@ fn lost_complete_attempt_output_never_indexes_the_next_attempt_and_retry_is_exac
 fn changed_window_inventory_invalidates_approval_even_with_an_unchanged_journal() -> Test {
     use fss_reference::rtsp::recording::local::{RecordingProgress, RecordingPublication};
 
-    fn publish(options: &crate::legacy_bins::fss_capture_rtsp::plan::Options, second: bool) -> Test<ContentDigest> {
+    fn publish(
+        options: &crate::legacy_bins::fss_capture_rtsp::plan::Options,
+        second: bool,
+    ) -> Test<ContentDigest> {
         let packets = source::packets()?;
         let timings = source::timings(4);
         let (packets, timings) = if second {

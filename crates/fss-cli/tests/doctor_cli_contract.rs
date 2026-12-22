@@ -125,8 +125,9 @@ fn test_doctor_without_root_reports_honest_no_deployment_root_status() -> TestRe
     let _serial = serial();
     let (stdout, exit_id) = execute_fss_with_exit(FssCommand::Doctor(DoctorArgs::default()));
     assert_eq!(exit_id, ExitIdentity::SUCCESS);
+    let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
     let expected = format!(
-        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}",
+        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"buildProvenance\":{provenance},\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}",
         env!("CARGO_PKG_VERSION")
     );
     assert_eq!(stdout, expected);

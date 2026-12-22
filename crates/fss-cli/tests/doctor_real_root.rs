@@ -511,8 +511,9 @@ fn test_no_root_doctor_reports_honest_unqualified_status() -> TestResult {
     let exit_code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
+    let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
     let expected = format!(
-        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}\n",
+        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"verdict\":\"no_deployment_root\",\"buildProvenance\":{provenance},\"checks\":[{{\"id\":\"core.contracts\",\"status\":\"present\"}},{{\"id\":\"runtime.acquisition\",\"status\":\"implemented_unqualified\"}},{{\"id\":\"release.qualification\",\"status\":\"not_qualified\"}}]}}\n",
         env!("CARGO_PKG_VERSION")
     );
     let exact_match = stdout == expected && stderr.is_empty();

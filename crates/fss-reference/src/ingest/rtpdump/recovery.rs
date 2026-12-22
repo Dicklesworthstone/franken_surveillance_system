@@ -331,8 +331,7 @@ pub fn inspect_rtp_continuity(
         return Err(RtpContinuityError::IncompleteImport);
     };
     let hex = root_hex(root);
-    let slot =
-        root_slot(root).map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
+    let slot = root_slot(root).map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
     let scope = RtpContinuityScope {
         source_id: SourceId::parse(format!("src:recording:{hex}"))?,
         device_id: DeviceId::parse(format!("device:recording:{hex}"))?,

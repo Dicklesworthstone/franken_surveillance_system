@@ -40,7 +40,10 @@ impl Fixture {
         }
         std::fs::write(&source, bytes)?;
         let result = self
-            .command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"), &["import"])
+            .command(
+                fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"),
+                &["import"],
+            )
             .arg("--input")
             .arg(&source)
             .args([
@@ -74,14 +77,20 @@ impl Fixture {
     }
     fn plan(&self, root: &str) -> Result<String, Error> {
         success(
-            self.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"), &["delete", "plan"])
-                .args(["--import-id", root])
-                .output()?,
+            self.command(
+                fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"),
+                &["delete", "plan"],
+            )
+            .args(["--import-id", root])
+            .output()?,
         )
     }
     fn commit(&self, plan: &str) -> Result<Output, Error> {
         Ok(self
-            .command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"), &["delete", "commit"])
+            .command(
+                fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"),
+                &["delete", "commit"],
+            )
             .args([
                 "--plan",
                 &digest(plan, "plan_digest")?,
@@ -91,7 +100,10 @@ impl Fixture {
             .output()?)
     }
     fn hold(&self, action: &str, root: &str, approval: Option<&str>) -> Result<String, Error> {
-        let mut c = self.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"), &[action]);
+        let mut c = self.command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"),
+            &[action],
+        );
         c.args([
             "--hold-id",
             "incident",
@@ -107,7 +119,10 @@ impl Fixture {
     }
     fn inspect(&self, root: &str) -> Result<Output, Error> {
         Ok(self
-            .command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"), &["inspect"])
+            .command(
+                fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"),
+                &["inspect"],
+            )
             .args(["--source-root", root])
             .output()?)
     }
@@ -180,8 +195,11 @@ fn original_rtp_hold_release_and_delete_use_existing_operator_commands() -> Test
     assert!(success(f.commit(&plan)?)?.contains("already_complete"));
     denied(f.inspect(&root)?);
     let list = success(
-        f.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"), &["list"])
-            .output()?,
+        f.command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"),
+            &["list"],
+        )
+        .output()?,
     )?;
     assert!(list.contains("\"active_holds\":0"));
     assert!(list.contains("\"state\":\"released\""));
@@ -195,9 +213,12 @@ fn sensor_deletion_preserves_another_recording_that_shares_original_packet_bytes
     let south = f.import("south", false)?;
     assert_ne!(north, south);
     let plan = success(
-        f.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"), &["delete", "plan"])
-            .args(["--sensor-id", "sensor:north"])
-            .output()?,
+        f.command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"),
+            &["delete", "plan"],
+        )
+        .args(["--sensor-id", "sensor:north"])
+        .output()?,
     )?;
     assert!(plan.contains(&north));
     success(f.commit(&plan)?)?;
@@ -205,11 +226,14 @@ fn sensor_deletion_preserves_another_recording_that_shares_original_packet_bytes
     success(f.inspect(&south)?)?;
     let images = f.0.join("south.pgm");
     let report = success(
-        f.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"), &["decode"])
-            .args(["--source-root", &south, "--custody", "current"])
-            .arg("--output")
-            .arg(&images)
-            .output()?,
+        f.command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"),
+            &["decode"],
+        )
+        .args(["--source-root", &south, "--custody", "current"])
+        .arg("--output")
+        .arg(&images)
+        .output()?,
     )?;
     assert!(report.contains("decode_complete=true"));
     assert!(images.exists());
@@ -226,16 +250,22 @@ fn malformed_rtp_custody_is_deletable_and_deleted_root_never_creates_pixel_outpu
     success(f.commit(&plan)?)?;
     let images = f.0.join("must-not-exist.pgm");
     denied(
-        f.command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"), &["decode"])
-            .args(["--source-root", &root, "--custody", "current"])
-            .arg("--output")
-            .arg(&images)
-            .output()?,
+        f.command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"),
+            &["decode"],
+        )
+        .args(["--source-root", &root, "--custody", "current"])
+        .arg("--output")
+        .arg(&images)
+        .output()?,
     );
     assert!(!images.exists());
     // Holds may preserve evidence before deletion, never resurrect its old authority after it.
     let late = f
-        .command(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"), &["place"])
+        .command(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"),
+            &["place"],
+        )
         .args([
             "--hold-id",
             "late",

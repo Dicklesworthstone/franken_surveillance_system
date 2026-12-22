@@ -718,9 +718,9 @@ fn terminal_retryable(event: &DigestAvcPoll, eof: bool) -> bool {
 
 fn terminal_source_ended(event: &DigestAvcPoll) -> bool {
     matches!(event, DigestAvcPoll::Client { event, .. }
-        if matches!(event.as_ref(), crate::rtsp::avc_client::AvcClientPoll::Fault {
-            reason: AvcClientError::Session(ClientError::SourceEnded), ..
-        }))
+    if matches!(event.as_ref(), crate::rtsp::avc_client::AvcClientPoll::Fault {
+        reason: AvcClientError::Session(ClientError::SourceEnded), ..
+    }))
 }
 
 #[cfg(test)]

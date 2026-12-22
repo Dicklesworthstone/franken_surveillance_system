@@ -675,8 +675,9 @@ impl Expect {
 
     fn json(&self) -> String {
         let checks: Vec<&str> = self.checks.iter().map(|(_, json)| json.as_str()).collect();
+        let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
         format!(
-            "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"root\":\"{}\",\"verdict\":\"{}\",\"possibly_stale\":{},\"limits\":{},\"checks\":[{}]}}",
+            "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"root\":\"{}\",\"verdict\":\"{}\",\"possibly_stale\":{},\"buildProvenance\":{provenance},\"limits\":{},\"checks\":[{}]}}",
             env!("CARGO_PKG_VERSION"),
             self.root.display(),
             self.verdict,
@@ -2237,8 +2238,9 @@ fn corrupt_and_foreign_spool_entries_are_listed() -> TestResult {
 }
 
 fn early_report(dep: &Path, verdict: &str, layout_check: &str) -> String {
+    let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
     format!(
-        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"root\":\"{}\",\"verdict\":\"{verdict}\",\"possibly_stale\":false,\"limits\":{DEFAULT_LIMITS_JSON},\"checks\":[{layout_check}]}}",
+        "{{\"schema\":\"fss.doctor.v1\",\"version\":\"{}\",\"root\":\"{}\",\"verdict\":\"{verdict}\",\"possibly_stale\":false,\"buildProvenance\":{provenance},\"limits\":{DEFAULT_LIMITS_JSON},\"checks\":[{layout_check}]}}",
         env!("CARGO_PKG_VERSION"),
         dep.display()
     )

@@ -55,13 +55,19 @@ fn binary(name: &str) -> Test<PathBuf> {
     let (variable, compiled) = match name {
         "capture" => (
             "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
         ),
         "import" => (
             "FSS_IMPORT_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-import-rtsp")),
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-import-rtsp")),
         ),
-        "file" => ("FSS_FILE_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-file"))),
+        "file" => (
+            "FSS_FILE_BIN",
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-file")),
+        ),
         _ => return Err("unknown fixture binary".into()),
     };
     std::env::var_os(variable)
