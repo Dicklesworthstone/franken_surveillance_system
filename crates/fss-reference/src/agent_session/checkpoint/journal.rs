@@ -102,7 +102,7 @@ pub enum DurableSessionError {
     CapacityExceeded,
     /// The complete history does not match the independently pinned root.
     RootMismatch,
-    /// Empty journals, foreign record kinds, or incompatible stored limits were found.
+    /// Empty, incompatible, or regressing history cannot establish session authority.
     InvalidHistory,
     /// The handle is fenced; no session response may be published until recovery.
     ReconciliationRequired,
@@ -671,6 +671,9 @@ impl DurableSessionStore {
 
     fn commit_candidate(&mut self, candidate: PendingSession) -> Result<(), DurableSessionError> {
         self.fenced = true;
+        if candidate.record.is_none() && !candidate.memory.preserves_history_of(&self.memory) {
+            return Err(DurableSessionError::InvalidHistory);
+        }
         check_capacity(
             self.journal.committed_len(),
             self.records,

@@ -16,11 +16,12 @@ use crate::{DeploymentLimits, ReplayCx};
 mod agent;
 mod io;
 mod manifest;
+mod native_v2;
 mod snapshot;
 mod transfer;
 
 pub use agent::{AgentBackupSummary, AgentPublicationState, AgentRecoveryState};
-pub use manifest::{BackupFile, BackupManifest, RestoreFence};
+pub use manifest::{BackupFile, BackupManifest, BackupScopeSummary, RestoreFence};
 pub use transfer::{
     create_backup, inspect_agent_state, inspect_backup, prepare_backup, restore_backup,
 };
@@ -29,6 +30,12 @@ pub use transfer::{
 pub const BACKUP_PROFILE: &str = "reference-core-local-v1";
 /// Native agent recovery profile; restored sessions and claims remain historical only.
 pub const AGENT_BACKUP_PROFILE: &str = "reference-local-with-agent-v1";
+/// Native v2 local deployment recovery profile (segmented epochs, sealed packs, standing effects).
+pub const NATIVE_V2_BACKUP_PROFILE: &str = "reference-native-v2";
+/// Native v2 local deployment recovery profile with populated historical agent state.
+pub const NATIVE_V2_AGENT_BACKUP_PROFILE: &str = "reference-native-with-agent-v2";
+/// Additive manifest domain for the native v2 recovery profile.
+pub const NATIVE_V2_BACKUP_MANIFEST_DOMAIN: &str = "fss.deployment_backup_manifest.v3";
 /// Additive manifest domain for the native agent recovery profile.
 pub const AGENT_BACKUP_MANIFEST_DOMAIN: &str = "fss.deployment_backup_manifest.v2";
 /// Manifest commitment domain, independent of convenience JSON.

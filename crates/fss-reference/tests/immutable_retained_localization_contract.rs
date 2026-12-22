@@ -392,6 +392,18 @@ fn cancellation_during_open_or_the_last_live_read_prevents_finalization_without_
     }
     let cx = context(root)?;
     let calls = AtomicUsize::new(0);
+    // Stop at the first metadata probe after the outer admission. The signal
+    // is an edge, so polling it again while classifying the error would lose it.
+    let once = || calls.fetch_add(1, Ordering::SeqCst) == 1;
+    match ImmutableRetainedSource::open_cancellable(root, limits(), &cx, &once) {
+        Err(error @ FileIngestError::CancellationRequested { .. }) => {
+            assert_eq!(error.stable_id(), Some("ERR-DECODE-CANCELLED-001"));
+        }
+        _ => return Err("one-shot metadata cancellation was lost".into()),
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(tree(root)?, before);
+    calls.store(0, Ordering::SeqCst);
     let count = || {
         calls.fetch_add(1, Ordering::SeqCst);
         false

@@ -148,6 +148,8 @@ pub struct FollowSessionDelivery {
     pub follow: DeploymentFollow,
     /// Current live session; no lease, grant, budget or workspace was reset.
     pub session: AgentSession,
+    /// Current token account at the final delivery check, including on replay.
+    pub session_ledger: fss_core::agent_response::SessionTokenLedger,
     /// Session-local subscription label.
     pub subscription_id: String,
     /// Exact receipt to submit explicitly on the next command.
@@ -307,13 +309,13 @@ struct SessionReplayScope<'a> {
 }
 
 impl SessionProjection for SessionReplayScope<'_> {
-    fn remaining_for_projection(
+    fn token_ledger_for_projection(
         &self,
         session: &AgentSession,
         _now: TimestampNs,
-    ) -> Result<u64, DurableSessionError> {
+    ) -> Result<fss_core::agent_response::SessionTokenLedger, DurableSessionError> {
         self.store
-            .remaining_for_projection(session, self.admission_now)
+            .token_ledger_for_projection(session, self.admission_now)
     }
 
     fn mission_head_for_projection(
@@ -913,12 +915,17 @@ fn execute<C: FollowSessionControl, P: DeliveryPolicy<C>>(
     let now = context
         .now_at(head.observed_at, principal)
         .map_err(FollowSessionError::Session)?;
-    journal
+    let admitted = journal
         .admit(principal, &request.session_id, now)
         .map_err(FollowSessionError::Session)?;
+    let session_ledger = journal
+        .store
+        .token_ledger_for_projection(&admitted, now)
+        .map_err(|error| FollowSessionError::Session(error.into()))?;
     Ok(Some(FollowSessionDelivery {
         follow: step.follow,
-        session,
+        session: admitted,
+        session_ledger,
         subscription_id: request.subscription_id.clone(),
         delivery_receipt: receipt,
         journal_root: journal.store.committed_root(),
@@ -929,4 +936,21 @@ fn execute<C: FollowSessionControl, P: DeliveryPolicy<C>>(
         horizon_anchor: step.horizon,
         horizon_reached: step.horizon_reached,
     }))
+}
+
+/// Deterministically paginates `VirtualRootCatalog`-backed learning roots beyond the legacy
+/// 128-root ceiling via [`fss_projection_store::agent_index::AgentStoreIndex`] (`RC-17`),
+/// rebuilding cleanly from canonical epoch logs if a derived checkpoint fails checksum validation.
+pub fn paginate_scaled_learning_roots(
+    root: &Path,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(fss_projection_store::agent_index::LearningProposalPage, bool), DeploymentSessionError> {
+    let (store, _, rebuilt) =
+        fss_projection_store::agent_index::AgentStoreIndex::open_with_corrupt_index_rebuild(
+            root,
+            fss_projection_store::agent_index::AgentStoreIndexConfig::default(),
+        )
+        .map_err(|err| DeploymentSessionError::StoreInvalid(err.to_string()))?;
+    Ok((store.list_learning_page(cursor, limit), rebuilt))
 }

@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use fss_core::agent_response::SessionTokenLedger;
 use fss_core::{
     AgentSession, AgentView, BudgetVector, ContentDigest, ContextAuthority, ContinuationCursor,
     DigestAlgorithm, EventId, HydrationError, HydrationLevel, HydrationPurpose, HydrationRequest,
@@ -76,6 +77,11 @@ impl EvidenceHydrationRequest {
     /// Refuses malformed scalar scope before any deployment/session read.
     #[allow(clippy::result_large_err)]
     pub fn validate(&self) -> Result<(), EvidenceHydrationError> {
+        self.validated_quote().map(|_| ())
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn validated_quote(&self) -> Result<BudgetVector, EvidenceHydrationError> {
         let digest_valid = |digest: ContentDigest| {
             digest.algorithm() == DigestAlgorithm::Sha256 && digest.bytes() != [0; 32]
         };
@@ -96,18 +102,21 @@ impl EvidenceHydrationRequest {
                 HydrationError::LevelUnavailable,
             ));
         }
-        if self.budget_tokens < event_hydration_cost(self.level)?.tokens {
+        let quote = event_hydration_cost(self.level)?;
+        if self.budget_tokens < quote.tokens {
             return Err(EvidenceHydrationError::Hydration(
                 HydrationError::BudgetExceeded,
             ));
         }
-        Ok(())
+        Ok(quote)
     }
 }
 
 /// A definitely committed disclosure charge, including after a later refusal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvidenceHydrationCharge {
+    /// Verified post-debit account, including for a later refusal.
+    pub session_ledger: SessionTokenLedger,
     /// Journal root containing both the token debit and exact cursor transition.
     pub journal_root: ContentDigest,
     /// Canonical authority basis at admission, not a claim of freshness after a failure.
@@ -123,6 +132,8 @@ pub struct EvidenceHydrationCharge {
 /// Complete native result withheld until journal and selected metadata revalidation finish.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvidenceHydrationAnswer {
+    /// Verified account after the debit. The orientation records the earlier read admission.
+    pub session_ledger: SessionTokenLedger,
     /// Unchanged admitted session authority, including its generation and expiry.
     pub session: AgentSession,
     /// Protected deployment/session context; no selected event suppresses unrelated obligations.
@@ -165,6 +176,11 @@ pub enum EvidenceHydrationError {
     Session(DeploymentSessionError),
     /// Selected complete authority/effect prefix changed; explicit rebase is required.
     Stale,
+    /// The level fits at admission but the caller's explicit ceiling exceeds the balance.
+    CeilingExceedsBalance {
+        /// Fixed price of the requested level. No credit is reserved by a refusal.
+        quoted_tokens: u64,
+    },
     /// Exact metadata/descriptor reconstruction refused.
     Catalog(EventHydrationBuildError),
     /// Native level, budget, descriptor or continuation contract refused.
@@ -182,6 +198,7 @@ impl EvidenceHydrationError {
             Self::InvalidRequest => "ERR-CLI-MALFORMED-VALUE-001",
             Self::Cancelled => "ERR-AGENT-CONTEXT-INCOMPLETE-001",
             Self::Stale => "ERR-AGENT-RESNAPSHOT-001",
+            Self::CeilingExceedsBalance { .. } => "ERR-BUDGET-EXHAUSTED-001",
             // Native hydration diagnostics use lowercase engine codes. The public response
             // envelope requires registered ERR identities; the typed cause stays available.
             Self::Hydration(error) => match error {
@@ -198,6 +215,12 @@ impl EvidenceHydrationError {
                 _ => "ERR-AGENT-CONTEXT-INCOMPLETE-001",
             },
             Self::Catalog(_) => "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+            Self::Session(DeploymentSessionError::StoreLocked) => {
+                "ERR-AGENT-SESSION-STORE-LOCKED-001"
+            }
+            Self::Session(DeploymentSessionError::StoreInvalid(_)) => {
+                "ERR-AGENT-SESSION-STORE-INVALID-001"
+            }
             Self::Session(_) => "ERR-AUTH-DENIED-001",
             Self::Disclosure(_) => "ERR-AGENT-CONTEXT-INCOMPLETE-001",
             Self::Source(error) => error
@@ -330,7 +353,7 @@ pub fn hydrate_event_evidence(
     let mut committed = None;
     let mut observed = None;
     let result = (|| -> Result<EvidenceHydrationAnswer, EvidenceHydrationError> {
-        request.validate()?;
+        let quote = request.validated_quote()?;
         cancelled_check(cancelled)?;
         let root = ensure_agent_writable(context.root())?;
         // The initial authority snapshots and every later immutable payload read consume one
@@ -361,12 +384,17 @@ pub fn hydrate_event_evidence(
                     || ![EVIDENCE_HYDRATION_CAPABILITY, EVIDENCE_QUERY_CAPABILITY]
                         .iter()
                         .all(|capability| read.session.capabilities.contains(*capability))
-                    || request.budget_tokens > read.remaining_tokens
                 {
                     return Err(DeploymentSessionError::SessionStale(
-                        "exact hydration session, generation, grant, budget or anchor refused"
+                        "exact hydration session, generation, grant or anchor refused"
                             .into(),
                     ));
+                }
+                // Only the authorized owner at this exact anchor may distinguish
+                // insufficient credit from a rejected grant. Finish prefix verification
+                // before returning the reason, without binding a handle or charging.
+                if request.budget_tokens > read.remaining_tokens {
+                    return Ok(Err(read.remaining_tokens));
                 }
                 project_session_read(
                     read,
@@ -377,9 +405,19 @@ pub fn hydrate_event_evidence(
                         budget_tokens: None,
                     },
                 )
+                .map(Ok)
             },
         )?;
         cancelled_check(cancelled)?;
+        let oriented = oriented.map_err(|remaining| {
+            if quote.tokens <= remaining {
+                EvidenceHydrationError::CeilingExceedsBalance {
+                    quoted_tokens: quote.tokens,
+                }
+            } else {
+                EvidenceHydrationError::Hydration(HydrationError::BudgetExceeded)
+            }
+        })?;
         let session = oriented.session;
         let mut capabilities: Vec<_> = session.capabilities.iter().cloned().collect();
         capabilities.push(ADP_REPLAY_ROW_ID.to_owned());
@@ -440,7 +478,7 @@ pub fn hydrate_event_evidence(
         {
             return Err(HydrationError::DescriptorNotFound.into());
         }
-        let mut budget = event_hydration_cost(request.level)?;
+        let mut budget = quote;
         budget.tokens = request.budget_tokens;
         let hydration = HydrationRequest::publish(HydrationRequestSpec {
             contract_basis: built.descriptor.contract_basis.clone(),
@@ -470,10 +508,6 @@ pub fn hydrate_event_evidence(
         if current_session != session {
             return Err(EvidenceHydrationError::Stale);
         }
-        let remaining_before =
-            journal
-                .store
-                .remaining_token_budget(&request.principal, &request.session_id, now)?;
         owner.revalidate()?;
         let bound = journal.store.bind(
             &request.principal,
@@ -498,21 +532,14 @@ pub fn hydrate_event_evidence(
             now,
         );
         if let Ok(value) = &delivered {
-            let charged_tokens = value.admission.charged_tokens();
-            let remaining_tokens =
-                remaining_before
-                    .checked_sub(charged_tokens)
-                    .ok_or_else(|| {
-                        EvidenceHydrationError::Session(DeploymentSessionError::Internal(
-                            "native disclosure charged beyond admitted session balance".into(),
-                        ))
-                    })?;
+            // Capture the debit before any fallible pin, custody or delivery check.
             committed = Some(EvidenceHydrationCharge {
+                session_ledger: value.session_ledger,
                 journal_root: value.committed_root,
                 anchor: snapshot.anchor.clone(),
                 observed_at: now,
-                charged_tokens,
-                remaining_tokens,
+                charged_tokens: value.admission.charged_tokens(),
+                remaining_tokens: value.session_ledger.available(),
             });
         }
         journal.commit_pin()?;
@@ -529,6 +556,7 @@ pub fn hydrate_event_evidence(
             ))
         })?;
         Ok(EvidenceHydrationAnswer {
+            session_ledger: charge.session_ledger,
             session,
             orientation: oriented.orientation,
             descriptor: built.descriptor,

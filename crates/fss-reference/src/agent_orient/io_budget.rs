@@ -138,11 +138,20 @@ impl ReadonlyPackCatalog {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ReadState {
+    #[default]
+    Active,
+    Failed,
+    Exhausted,
+    Cancelled,
+}
+
 /// Shared, non-replenishing payload-read allowance for synchronous metadata queries.
 /// Counts bytes actually returned by bounded readers, excluding filesystem framing/syscalls.
 #[derive(Clone, Debug)]
-pub(crate) struct MetadataReadBudget {
-    state: std::sync::Arc<std::sync::Mutex<(u64, u64, bool)>>,
+pub struct MetadataReadBudget {
+    state: std::sync::Arc<std::sync::Mutex<(u64, u64, ReadState)>>,
     max_bytes: u64,
     max_objects: u64,
 }
@@ -166,11 +175,12 @@ impl MetadataReadBudget {
             .state
             .lock()
             .map_err(|_| io::Error::other("metadata read budget poisoned"))?;
-        let (bytes, objects, failed) = *state;
-        if failed {
+        let (bytes, objects, status) = *state;
+        if status != ReadState::Active {
             return Err(io::Error::other("previous metadata read failed"));
         }
         if objects >= self.max_objects || bytes > self.max_bytes {
+            state.2 = ReadState::Exhausted;
             return Err(io::Error::other("metadata read budget exhausted"));
         }
         // A zero-byte allowance can still verify an absent or empty payload, such as the
@@ -184,14 +194,15 @@ impl MetadataReadBudget {
             .state
             .lock()
             .map_err(|_| io::Error::other("metadata read budget poisoned"))?;
-        let bytes = state
-            .0
-            .checked_add(length as u64)
-            .ok_or_else(|| io::Error::other("metadata read budget exhausted"))?;
+        let bytes = state.0.checked_add(length as u64);
         let objects = state.1;
-        if bytes > self.max_bytes || objects > self.max_objects {
+        let Some(bytes) = bytes.filter(|&n| n <= self.max_bytes && objects <= self.max_objects)
+        else {
+            if state.2 == ReadState::Active {
+                state.2 = ReadState::Exhausted;
+            }
             return Err(io::Error::other("metadata read budget exhausted"));
-        }
+        };
         *state = (bytes, objects, state.2);
         Ok(())
     }
@@ -203,16 +214,42 @@ impl MetadataReadBudget {
             })
     }
     pub(crate) fn fail(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.2 = true;
+        self.stop(ReadState::Failed);
+    }
+    /// Keep the decision made at admission. A second poll while unwinding
+    /// can lose a one-shot request or newly expire an unrelated failed read.
+    pub(crate) fn observe_cancellation(&self, requested: bool) -> bool {
+        if requested {
+            self.stop(ReadState::Cancelled);
         }
+        requested
+    }
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.2 == ReadState::Cancelled)
+    }
+    fn stop(&self, reason: ReadState) {
+        if let Ok(mut state) = self.state.lock()
+            && state.2 == ReadState::Active
+        {
+            state.2 = reason;
+        }
+    }
+    pub(crate) fn exhaust(&self) {
+        self.stop(ReadState::Exhausted);
+    }
+    pub(crate) fn exhausted(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.2 == ReadState::Exhausted)
     }
     pub(crate) fn ensure_valid(&self) -> io::Result<()> {
         let state = self
             .state
             .lock()
             .map_err(|_| io::Error::other("metadata read budget poisoned"))?;
-        if state.2 {
+        if state.2 != ReadState::Active {
             Err(io::Error::other("previous metadata read failed"))
         } else {
             Ok(())
@@ -275,6 +312,7 @@ impl Reader<'_> {
     /// Reads at most `max` bytes from a regular, non-symlink file; `Ok(None)` when absent.
     pub(super) fn read_file(&mut self, path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
         self.admit()?;
+        let requested = max;
         let max = match &self.budget {
             Some(budget) => budget.allowance(max)?,
             None => max,
@@ -290,6 +328,11 @@ impl Reader<'_> {
             return Err(io::Error::other("not a regular file"));
         }
         if meta.len() > max as u64 {
+            if let Some(budget) = &self.budget
+                && max < requested
+            {
+                budget.exhaust();
+            }
             return Err(io::Error::other("file exceeds its read bound"));
         }
         self.admit()?;
@@ -300,6 +343,11 @@ impl Reader<'_> {
         self.admit()?;
         read?;
         if bytes.len() > max {
+            if let Some(budget) = &self.budget
+                && max < requested
+            {
+                budget.exhaust();
+            }
             return Err(io::Error::other("file exceeds its read bound"));
         }
         if let Some(budget) = &self.budget {
@@ -327,10 +375,13 @@ impl Reader<'_> {
         };
         let bytes = if let Some(catalog) = self.pack_catalog
             && let Some(pack_bytes) = catalog.read_verified(digest, max).map_err(|error| {
+                let over_limit = catalog.record_length(digest).is_some_and(|length| {
+                    length.saturating_sub((PACK_RECORD_HEADER_LEN + PACK_RECORD_TRAILER_LEN) as u64) > max as u64
+                });
                 if let Some(budget) = &self.budget {
-                    budget.fail();
+                    if over_limit { budget.exhaust(); } else { budget.fail(); }
                 }
-                if max < requested_max && error.reason().contains("exceeds max read bound") {
+                if max < requested_max && over_limit {
                     DeploymentReadError::Corrupt {
                         reason: format!(
                             "pack object {digest} exceeds metadata read budget ({max} bytes remaining): {}",
@@ -351,7 +402,7 @@ impl Reader<'_> {
                 .map_err(|_| corrupt("retained read authority cancelled"))?;
             result.map_err(|error| {
                 if let Some(budget) = &self.budget {
-                    budget.fail();
+                    if is_spool_size_limit(&error) { budget.exhaust(); } else { budget.fail(); }
                 }
                 if max < requested_max && is_spool_size_limit(&error) {
                     DeploymentReadError::Corrupt {
@@ -385,6 +436,53 @@ pub(crate) fn is_spool_size_limit(error: &fss_publication::LocalPublicationError
                 kind: fss_object::CorruptionKind::DeclaredLengthExceedsLimit { .. },
                 ..
             } | fss_object::SpoolError::ObjectTooLarge { .. }
+                | fss_object::SpoolError::ReadBudgetExceeded { .. }
         )
     )
+}
+
+#[cfg(test)]
+mod read_stop_tests {
+    use super::MetadataReadBudget;
+
+    #[test]
+    fn preserve_the_first_stop_across_shared_reads() -> std::io::Result<()> {
+        let bytes = MetadataReadBudget::new(8, 3);
+        let observer = bytes.clone();
+        assert_eq!(bytes.allowance(9)?, 8);
+        bytes.charge(8)?;
+        // An empty file can still fit at the boundary.
+        assert_eq!(bytes.allowance(1)?, 0);
+        assert!(!observer.exhausted());
+        assert!(bytes.charge(1).is_err());
+        bytes.fail();
+        assert!(observer.exhausted());
+        assert_eq!(observer.consumed(), (8, 2));
+        assert!(observer.ensure_valid().is_err());
+
+        let objects = MetadataReadBudget::new(8, 1);
+        objects.allowance(1)?;
+        assert!(objects.allowance(1).is_err());
+        assert!(objects.exhausted());
+        objects.observe_cancellation(true);
+        assert!(!objects.was_cancelled());
+        let cancelled = MetadataReadBudget::new(8, 1);
+        let sibling = cancelled.clone();
+        assert!(!cancelled.observe_cancellation(false));
+        assert!(cancelled.observe_cancellation(true));
+        cancelled.fail();
+        cancelled.exhaust();
+        assert!(sibling.was_cancelled());
+        assert!(!sibling.exhausted());
+        assert!(sibling.allowance(1).is_err());
+        assert_eq!(sibling.consumed(), (0, 0));
+        let failed = MetadataReadBudget::new(8, 1);
+        failed.fail();
+        failed.observe_cancellation(true);
+        assert!(!failed.was_cancelled());
+        failed.exhaust();
+        assert!(failed.allowance(1).is_err());
+        assert!(!failed.exhausted());
+        Ok(())
+    }
 }

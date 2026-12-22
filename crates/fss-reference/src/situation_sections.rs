@@ -106,7 +106,7 @@ pub struct ReferenceSituationPublication {
 
 impl ReferenceSituationPublication {
     /// Cost of just the protected set, excluding any optional items that fit in this reply.
-    pub(crate) fn required_context_tokens(&self) -> Result<u64, ReferenceError> {
+    pub fn required_context_tokens(&self) -> Result<u64, ReferenceError> {
         let required = required_context_item_ids(&self.situation)?;
         let items: Vec<_> = self
             .context_pack
@@ -172,22 +172,29 @@ impl ReferenceSituationPublication {
         {
             return Err(ContractError::DigestMismatch.into());
         }
-        let required = required_context_item_ids(&self.situation)?;
-        let selected: BTreeSet<_> = self
-            .context_pack
-            .items
-            .iter()
-            .map(|item| item.item_id.clone())
-            .collect();
-        if !required.is_subset(&selected)
-            || self
-                .compression_receipt
-                .critical_preservation
-                .known_critical_items
-                != required.len() as u64
-            || !self.compression_receipt.critical_preservation.is_lossless()
+        // IDs alone cannot prove that a warning, its state and its evidence survived.
+        // Replay the disclosed frame and check the complete selection and receipt.
+        let spec = ReferenceProjectionSpec {
+            view_id: self.context_pack.view_id.clone(),
+            available_resources: self.resource_state.available,
+            reserved_resources: self.resource_state.reserved,
+            pressure: self.resource_state.pressure,
+            degraded_dimensions: self.resource_state.degraded_dimensions.clone(),
+            target_tokens: self.compression_receipt.target_tokens,
+        };
+        spec.validate()?;
+        let input = context_candidates(&self.situation)?;
+        let source = SourceOmissions::from_receipt(&self.compression_receipt, &input.0)?;
+        let (expected_pack, expected_receipt) =
+            project_context(&self.situation, base, &spec, &source, input)?;
+        if self.context_pack.items != expected_pack.items
+            || self.compression_receipt.critical_preservation
+                != expected_receipt.critical_preservation
         {
             return Err(ContractError::EvidenceRequired.into());
+        }
+        if self.context_pack != expected_pack || self.compression_receipt != expected_receipt {
+            return Err(ContractError::DigestMismatch.into());
         }
         let computed = self.computed_digest()?;
         if computed != self.publication_digest {
@@ -302,6 +309,48 @@ pub struct SourceOmissions {
 }
 
 impl SourceOmissions {
+    // The producer appends one completeness row and transform per source domain,
+    // followed by its handles after the selector's one handle per omitted kind.
+    // These declarations are inputs to replay. Only the producer can attest to
+    // members compiled out before the frame was built.
+    fn from_receipt(
+        receipt: &SemanticCompressionReceipt,
+        candidates: &[ContextCandidate],
+    ) -> Result<Self, ContractError> {
+        let kinds: BTreeSet<_> = candidates.iter().map(|c| c.item.kind.as_str()).collect();
+        let rows = receipt
+            .completeness
+            .get(kinds.len()..)
+            .ok_or(ContractError::EvidenceRequired)?;
+        let start = receipt
+            .transforms
+            .len()
+            .checked_sub(rows.len())
+            .ok_or(ContractError::EvidenceRequired)?;
+        let omissions = rows
+            .iter()
+            .zip(&receipt.transforms[start..])
+            .map(|(row, transform)| SourceOmission {
+                class: row.domain.clone(),
+                omitted_count: row.omitted_count,
+                transform: transform.clone(),
+            })
+            .collect();
+        let selector_count = receipt
+            .omitted_classes
+            .len()
+            .checked_sub(rows.len())
+            .ok_or(ContractError::EvidenceRequired)?;
+        let handles = receipt
+            .expansion_handles
+            .get(selector_count..)
+            .ok_or(ContractError::EvidenceRequired)?
+            .to_vec();
+        let source = Self { omissions, handles };
+        source.validate()?;
+        Ok(source)
+    }
+
     /// Whether nothing was compiled out at the source.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -367,136 +416,13 @@ pub fn project_reference_situation_with_source_omissions(
         &situation.capsule.frame.world_envelope,
         &situation.capsule.affordances,
     )?;
-    let selection = select_context(&situation, spec.target_tokens)?;
-    let identity = if source.is_empty() {
-        projection_identity(base_digest, spec, selection.frontier_digest)
-    } else {
-        let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.reference_projection_identity.source_omissions.v1");
-        encoder.digest(projection_identity(
-            base_digest,
-            spec,
-            selection.frontier_digest,
-        ));
-        source.encode_canonical(&mut encoder);
-        ContentDigest::sha256(&encoder.finish())
-    };
-    let receipt_id = format!("compression:{identity}");
-    let continuation = if selection.omitted.is_empty() && source.is_empty() {
-        None
-    } else {
-        Some(format!("continuation:context:{identity}"))
-    };
-    let context_pack = SemanticContextPack::publish(SemanticContextPackPublishParams {
-        pack_id: format!("context-pack:{identity}"),
-        contract_basis: situation.capsule.contract_basis.clone(),
-        mission_id: situation.capsule.mission_id.clone(),
-        session_id: situation.capsule.session_id.clone(),
-        view_id: spec.view_id.clone(),
-        anchor: situation.capsule.anchor.clone(),
-        situation_fingerprint: situation.capsule.frame.frame_digest()?,
-        items: selection.selected.clone(),
-        compression_receipt_id: receipt_id.clone(),
-        continuation,
-        created_at: situation.capsule.created_at,
-    })?;
-    if context_pack.encoded_bytes() > spec.available_resources.bytes {
-        return Err(ContractError::BudgetExhausted.into());
-    }
-
-    let selected_classes: BTreeSet<_> = selection
-        .selected
-        .iter()
-        .map(|item| item.kind.clone())
-        .collect();
-    let selection_omitted_classes: BTreeSet<_> = selection
-        .omitted
-        .iter()
-        .map(|item| item.kind.clone())
-        .collect();
-    let mut omitted_classes = selection_omitted_classes.clone();
-    let mut completeness = compression_completeness(&selection.selected, &selection.omitted);
-    for omission in &source.omissions {
-        if completeness.iter().any(|row| row.domain == omission.class) {
-            // A source class must never merge with (and so hide inside) a context-item kind.
-            return Err(ContractError::IdempotencyConflict.into());
-        }
-        omitted_classes.insert(omission.class.clone());
-        completeness.push(CompressionCompleteness {
-            domain: omission.class.clone(),
-            state: Completeness::Bounded,
-            omitted_count: omission.omitted_count,
-        });
-    }
-    let mut transforms = vec![CompressionTransform {
-        kind: CompressionTransformKind::Select,
-        scope: "mission-relative situation context".to_owned(),
-        loss_class: CompressionLossClass::DecisionPreserving,
-        details: Some("all critical items are hard inclusions".to_owned()),
-    }];
-    for record in &selection.redundancy_records {
-        transforms.push(CompressionTransform {
-            kind: CompressionTransformKind::Deduplicate,
-            scope: format!("{}:{}", record.kind, record.dropped_item_id),
-            loss_class: CompressionLossClass::Lossless,
-            details: Some(format!(
-                "retained representative: {}; reason: {}",
-                record.retained_item_id, record.reason
-            )),
-        });
-    }
-    if !selection.omitted.is_empty() {
-        transforms.push(CompressionTransform {
-            kind: CompressionTransformKind::Truncate,
-            scope: "optional context beyond target token budget".to_owned(),
-            loss_class: CompressionLossClass::BoundedLoss,
-            details: Some(
-                "omitted classes remain available through priced expansion handles".to_owned(),
-            ),
-        });
-    }
-    transforms.extend(
-        source
-            .omissions
-            .iter()
-            .map(|omission| omission.transform.clone()),
-    );
-    let mut expansion_handles =
-        expansion_handles(&context_pack.pack_id, &selection_omitted_classes)?;
-    expansion_handles.extend(source.handles.iter().cloned());
-    if expansion_handles.len() > SemanticCompressionReceipt::MAX_EXPANSION_HANDLES {
-        return Err(ReferenceError::InvalidSpec(
-            "semantic_compression_expansion_handle_bound_exceeded",
-        ));
-    }
-    let stop_reason = if omitted_classes.is_empty() {
-        CompressionStopReason::Complete
-    } else {
-        CompressionStopReason::TargetBudget
-    };
-    let compression_receipt = SemanticCompressionReceipt {
-        receipt_id,
-        source_anchor: situation.capsule.anchor.clone(),
-        view_id: spec.view_id.clone(),
-        target_tokens: spec.target_tokens,
-        selected_classes,
-        omitted_classes,
-        transforms,
-        completeness,
-        critical_preservation: CriticalPreservation {
-            known_critical_items: selection.critical_count as u64,
-            omitted_critical_items: 0,
-            omitted_invalidations: 0,
-            omitted_contradictions: 0,
-        },
-        actual_tokens: context_pack.token_count,
-        actual_bytes: context_pack.encoded_bytes(),
-        expansion_handles,
-        selection_frontier_digest: Some(selection.frontier_digest),
-        stop_reason,
-        output_digest: context_pack.pack_digest,
-    };
-    compression_receipt.validate_for(&context_pack)?;
+    let (context_pack, compression_receipt) = project_context(
+        &situation,
+        base_digest,
+        spec,
+        source,
+        context_candidates(&situation)?,
+    )?;
 
     situation.proof_roots.insert(resource_state.state_digest());
     situation
@@ -518,6 +444,159 @@ pub fn project_reference_situation_with_source_omissions(
     publication.publication_digest = publication.computed_digest()?;
     publication.verify()?;
     Ok(publication)
+}
+
+fn project_context(
+    situation: &ReferenceSituation,
+    base_digest: ContentDigest,
+    spec: &ReferenceProjectionSpec,
+    source: &SourceOmissions,
+    (candidates, redundancy_records): (Vec<ContextCandidate>, Vec<RedundancyRecord>),
+) -> Result<(SemanticContextPack, SemanticCompressionReceipt), ReferenceError> {
+    let frontier_digest = context_frontier_digest(&candidates);
+    let identity = if source.is_empty() {
+        projection_identity(base_digest, spec, frontier_digest)
+    } else {
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.reference_projection_identity.source_omissions.v1");
+        encoder.digest(projection_identity(base_digest, spec, frontier_digest));
+        source.encode_canonical(&mut encoder);
+        ContentDigest::sha256(&encoder.finish())
+    };
+    let receipt_id = format!("compression:{identity}");
+    let frame_digest = situation.capsule.frame.frame_digest()?;
+    let publish = |items, truncated: bool| {
+        SemanticContextPack::publish(SemanticContextPackPublishParams {
+            pack_id: format!("context-pack:{identity}"),
+            contract_basis: situation.capsule.contract_basis.clone(),
+            mission_id: situation.capsule.mission_id.clone(),
+            session_id: situation.capsule.session_id.clone(),
+            view_id: spec.view_id.clone(),
+            anchor: situation.capsule.anchor.clone(),
+            situation_fingerprint: frame_digest,
+            items,
+            compression_receipt_id: receipt_id.clone(),
+            continuation: (truncated || !source.is_empty())
+                .then(|| format!("continuation:context:{identity}")),
+            created_at: situation.capsule.created_at,
+        })
+    };
+    let byte_budget = spec
+        .available_resources
+        .bytes
+        .saturating_sub(spec.reserved_resources.bytes);
+    let (context_pack, omitted, critical_count) =
+        select_context(candidates, spec.target_tokens, byte_budget, publish)?;
+    if context_pack.encoded_bytes() > byte_budget || context_pack.token_count > spec.target_tokens {
+        return Err(ContractError::BudgetExhausted.into());
+    }
+
+    let selected_classes: BTreeSet<_> = context_pack
+        .items
+        .iter()
+        .map(|item| item.kind.clone())
+        .collect();
+    let selection_omitted_classes: BTreeSet<_> =
+        omitted.iter().map(|item| item.kind.clone()).collect();
+    let mut omitted_classes = selection_omitted_classes.clone();
+    let mut completeness = compression_completeness(&context_pack.items, &omitted);
+    for omission in &source.omissions {
+        if completeness.iter().any(|row| row.domain == omission.class) {
+            // A source class must never merge with (and so hide inside) a context-item kind.
+            return Err(ContractError::IdempotencyConflict.into());
+        }
+        omitted_classes.insert(omission.class.clone());
+        completeness.push(CompressionCompleteness {
+            domain: omission.class.clone(),
+            state: Completeness::Bounded,
+            omitted_count: omission.omitted_count,
+        });
+    }
+    let mut transforms = vec![CompressionTransform {
+        kind: CompressionTransformKind::Select,
+        scope: "mission-relative situation context".to_owned(),
+        loss_class: CompressionLossClass::DecisionPreserving,
+        details: Some(
+            concat!(
+                "Critical items are mandatory. The summary carries the first now statement. ",
+                "Select by new item, class and basis identities per unrounded token byte. ",
+                "Break ties by priority then item ID."
+            )
+            .to_owned(),
+        ),
+    }];
+    for record in &redundancy_records {
+        transforms.push(CompressionTransform {
+            kind: CompressionTransformKind::Deduplicate,
+            scope: format!("{}:{}", record.kind, record.dropped_item_id),
+            loss_class: CompressionLossClass::Lossless,
+            details: Some(format!(
+                "retained representative: {}; reason: {}",
+                record.retained_item_id, record.reason
+            )),
+        });
+    }
+    if !omitted.is_empty() {
+        transforms.push(CompressionTransform {
+            kind: CompressionTransformKind::Truncate,
+            scope: "optional context beyond token, byte or item limits".to_owned(),
+            loss_class: CompressionLossClass::BoundedLoss,
+            details: Some(
+                "omitted classes remain available through priced expansion handles".to_owned(),
+            ),
+        });
+    }
+    transforms.extend(
+        source
+            .omissions
+            .iter()
+            .map(|omission| omission.transform.clone()),
+    );
+    let mut expansion_handles =
+        expansion_handles(&context_pack.pack_id, &selection_omitted_classes)?;
+    expansion_handles.extend(source.handles.iter().cloned());
+    if expansion_handles.len() > SemanticCompressionReceipt::MAX_EXPANSION_HANDLES {
+        return Err(ReferenceError::InvalidSpec(
+            "semantic_compression_expansion_handle_bound_exceeded",
+        ));
+    }
+    let unspent = remaining_token_bytes(spec.target_tokens, &context_pack.items);
+    let stop_reason = if omitted_classes.is_empty() {
+        CompressionStopReason::Complete
+    } else if omitted
+        .iter()
+        .any(|item| item.reference_token_bytes() <= unspent)
+    {
+        // A remaining item would fit the token target. An independent byte or
+        // cardinality ceiling stopped selection.
+        CompressionStopReason::HardBudget
+    } else {
+        CompressionStopReason::TargetBudget
+    };
+    let compression_receipt = SemanticCompressionReceipt {
+        receipt_id,
+        source_anchor: situation.capsule.anchor.clone(),
+        view_id: spec.view_id.clone(),
+        target_tokens: spec.target_tokens,
+        selected_classes,
+        omitted_classes,
+        transforms,
+        completeness,
+        critical_preservation: CriticalPreservation {
+            known_critical_items: critical_count as u64,
+            omitted_critical_items: 0,
+            omitted_invalidations: 0,
+            omitted_contradictions: 0,
+        },
+        actual_tokens: context_pack.token_count,
+        actual_bytes: context_pack.encoded_bytes(),
+        expansion_handles,
+        selection_frontier_digest: Some(frontier_digest),
+        stop_reason,
+        output_digest: context_pack.pack_digest,
+    };
+    compression_receipt.validate_for(&context_pack)?;
+    Ok((context_pack, compression_receipt))
 }
 
 /// Semantic family of the durable publication lineage records.
@@ -1008,76 +1087,140 @@ pub struct RedundancyRecord {
     pub reason: String,
 }
 
-#[derive(Clone, Debug)]
-struct ContextSelection {
-    selected: Vec<ContextItem>,
-    omitted: Vec<ContextItem>,
-    critical_count: usize,
-    frontier_digest: ContentDigest,
-    redundancy_records: Vec<RedundancyRecord>,
+fn remaining_token_bytes(target: u64, items: &[ContextItem]) -> u64 {
+    items.iter().fold(target.saturating_mul(4), |left, item| {
+        left.saturating_sub(item.reference_token_bytes())
+    })
 }
 
+/// Select only from the already disclosed candidates. Canonical pack counts and
+/// the token total are fixed-width fields, so adding an item costs exactly its
+/// canonical length and its unrounded contribution to the estimator.
 fn select_context(
-    situation: &ReferenceSituation,
+    candidates: Vec<ContextCandidate>,
     target_tokens: u64,
-) -> Result<ContextSelection, ReferenceError> {
-    let (mut candidates, redundancy_records) = context_candidates(situation)?;
-    candidates.sort_by(|left, right| {
-        (!left.critical, left.priority, left.item.item_id.as_str()).cmp(&(
-            !right.critical,
-            right.priority,
-            right.item.item_id.as_str(),
-        ))
-    });
-    let frontier_digest = context_frontier_digest(&candidates);
-    let critical_count = candidates.iter().filter(|item| item.critical).count();
-    let mut selected: Vec<ContextItem> = candidates
-        .iter()
-        .filter(|candidate| candidate.critical)
-        .map(|candidate| candidate.item.clone())
-        .collect();
-    if reference_token_count(&selected) > target_tokens {
+    byte_budget: u64,
+    publish: impl Fn(Vec<ContextItem>, bool) -> Result<SemanticContextPack, ContractError>,
+) -> Result<(SemanticContextPack, Vec<ContextItem>, usize), ReferenceError> {
+    let mut required = Vec::new();
+    let mut optional = Vec::new();
+    for candidate in candidates {
+        if candidate.critical {
+            required.push(candidate.item);
+        } else {
+            optional.push(candidate);
+        }
+    }
+    let critical_count = required.len();
+    if critical_count > SemanticContextPack::MAX_ITEMS
+        || reference_token_count(&required) > target_tokens
+    {
         return Err(ContractError::BudgetExhausted.into());
     }
+    let floor = publish(required, false)?;
+    let token_bytes = remaining_token_bytes(target_tokens, &floor.items);
+    let slots = SemanticContextPack::MAX_ITEMS - critical_count;
+    optional.sort_by(|a, b| (a.priority, &a.item.item_id).cmp(&(b.priority, &b.item.item_id)));
+    let costs: Vec<_> = optional
+        .iter()
+        .map(|c| {
+            (
+                c.item.reference_token_bytes(),
+                c.item.canonical_bytes().len() as u64,
+            )
+        })
+        .collect();
+
+    // A complete pack needs no selector continuation. Test that exact size
+    // first, then reserve the continuation before spending any optional bytes.
+    let (tokens, bytes) = costs
+        .iter()
+        .fold((0_u64, floor.encoded_bytes()), |(t, b), &(dt, db)| {
+            (t.saturating_add(dt), b.saturating_add(db))
+        });
+    if optional.len() <= slots && tokens <= token_bytes && bytes <= byte_budget {
+        let mut items = floor.items;
+        items.extend(optional.into_iter().map(|c| c.item));
+        return Ok((publish(items, false)?, Vec::new(), critical_count));
+    }
+    let floor = publish(floor.items, true)?;
+    let bytes = byte_budget
+        .checked_sub(floor.encoded_bytes())
+        .ok_or(ContractError::BudgetExhausted)?;
+    let chosen = marginal_selection(&floor.items, &optional, &costs, slots, token_bytes, bytes);
+    let mut items = floor.items;
     let mut omitted = Vec::new();
-    for candidate in candidates
-        .into_iter()
-        .filter(|candidate| !candidate.critical)
-    {
-        let mut trial = selected.clone();
-        trial.push(candidate.item.clone());
-        if reference_token_count(&trial) <= target_tokens {
-            selected.push(candidate.item);
+    for (candidate, keep) in optional.into_iter().zip(chosen) {
+        if keep {
+            items.push(candidate.item);
         } else {
             omitted.push(candidate.item);
         }
     }
-    selected.sort_by(|left, right| left.item_id.cmp(&right.item_id));
-    omitted.sort_by(|left, right| left.item_id.cmp(&right.item_id));
+    Ok((publish(items, true)?, omitted, critical_count))
+}
 
-    // INV-092: Context selection may remove redundancy but must not remove protected
-    // high-loss worlds, contradictions, or required warnings.
-    for item in &omitted {
-        if matches!(
-            item.kind.as_str(),
-            "protected_world"
-                | "contradiction"
-                | "at_risk"
-                | "hard_clamp"
-                | "obligation"
-                | "epistemic_boundary"
-        ) {
-            return Err(ContractError::EvidenceRequired.into());
+/// Unit-weight coverage of distinct item, class and basis identities. Every
+/// optional item contributes its own identity exactly once. Shared identities
+/// lose their marginal value after the first representative, including those
+/// covered by the critical floor. Keep class and basis namespaces disjoint.
+fn shared_features(item: &ContextItem) -> impl Iterator<Item = (bool, &str)> {
+    std::iter::once((true, item.kind.as_str()))
+        .chain(item.basis.iter().map(|id| (false, id.as_str())))
+}
+
+/// Sparse scalar reference for the ALG-SUBMOD-001 ratio rule. The context
+/// universe can exceed 64 features and has a separate encoded byte ceiling.
+/// Each incidence is retired at most once. At most MAX_ITEMS rounds scan the
+/// affordable candidates, without cloning or serializing a trial pack.
+fn marginal_selection(
+    required: &[ContextItem],
+    optional: &[ContextCandidate],
+    costs: &[(u64, u64)],
+    slots: usize,
+    mut token_bytes: u64,
+    mut bytes: u64,
+) -> Vec<bool> {
+    let covered: BTreeSet<_> = required.iter().flat_map(shared_features).collect();
+    let mut support = BTreeMap::<_, Vec<usize>>::new();
+    let mut gains = vec![1_u64; optional.len()];
+    for (index, candidate) in optional.iter().enumerate() {
+        for key in shared_features(&candidate.item) {
+            if !covered.contains(&key) {
+                support.entry(key).or_default().push(index);
+                gains[index] += 1;
+            }
         }
     }
-
-    Ok(ContextSelection {
-        selected,
-        omitted,
-        critical_count,
-        frontier_digest,
-        redundancy_records,
-    })
+    let mut chosen = vec![false; optional.len()];
+    for _ in 0..slots {
+        let mut best = None;
+        let (mut best_gain, mut best_cost) = (0_u64, 1_u64);
+        for (index, &(cost, encoded)) in costs.iter().enumerate() {
+            if chosen[index] || cost > token_bytes || encoded > bytes {
+                continue;
+            }
+            // Strict comparison preserves priority and item ID on exact ties.
+            let gain = gains[index];
+            if u128::from(gain) * u128::from(best_cost) > u128::from(best_gain) * u128::from(cost) {
+                best = Some(index);
+                best_gain = gain;
+                best_cost = cost;
+            }
+        }
+        let Some(index) = best else { break };
+        chosen[index] = true;
+        token_bytes -= costs[index].0;
+        bytes -= costs[index].1;
+        for key in shared_features(&optional[index].item) {
+            if let Some(affected) = support.remove(&key) {
+                for other in affected {
+                    gains[other] -= 1;
+                }
+            }
+        }
+    }
+    chosen
 }
 
 fn context_candidates(
@@ -1092,6 +1235,23 @@ fn context_candidates(
         .first()
         .cloned()
         .ok_or(ReferenceError::InvalidSpec("frame.now must not be empty"))?;
+    // The pack's situation_fingerprint already commits to the exact frame and
+    // world envelope (including both IDs). Use the summary's inline basis for
+    // direct coverage references when available. Repeating the two labels as
+    // well can displace the mandatory lapsed-lease warning in a Pulse view.
+    let mut boundaries = frame.world_envelope.coverage_boundary_handles.iter();
+    let summary_basis = if boundaries.len() == 0 {
+        BTreeSet::from([
+            frame.frame_id.clone(),
+            frame.world_envelope.envelope_id.clone(),
+        ])
+    } else {
+        boundaries
+            .by_ref()
+            .take(ContextItem::MAX_BASIS)
+            .cloned()
+            .collect()
+    };
     insert_candidate(
         &mut candidates,
         &mut redundancy,
@@ -1101,10 +1261,7 @@ fn context_candidates(
                 kind: "frame".to_owned(),
                 epistemic_state: KnowledgeState::Known,
                 content: summary,
-                basis: BTreeSet::from([
-                    frame.frame_id.clone(),
-                    frame.world_envelope.envelope_id.clone(),
-                ]),
+                basis: summary_basis,
                 expansion_handles: BTreeSet::new(),
             },
             critical: true,
@@ -1112,6 +1269,28 @@ fn context_candidates(
         },
     )?;
 
+    // Overflow remains mandatory, even without an accompanying knowledge cell.
+    let boundaries: Vec<_> = boundaries.map(String::as_str).collect();
+    for group in boundaries.chunks(ContextItem::MAX_BASIS) {
+        // Schema token IDs cannot contain a newline.
+        let digest = ContentDigest::sha256(group.join("\n").as_bytes());
+        insert_candidate(
+            &mut candidates,
+            &mut redundancy,
+            ContextCandidate {
+                item: ContextItem {
+                    item_id: format!("context:coverage:{digest}"),
+                    kind: "coverage_boundary".to_owned(),
+                    epistemic_state: KnowledgeState::Known,
+                    content: "Coverage is limited by the referenced boundaries.".to_owned(),
+                    basis: group.iter().map(|id| (*id).to_owned()).collect(),
+                    expansion_handles: BTreeSet::new(),
+                },
+                critical: true,
+                priority: 0,
+            },
+        )?;
+    }
     for statement in &frame.at_risk {
         insert_statement(
             &mut candidates,
@@ -1314,17 +1493,41 @@ fn context_candidates(
     for cell in &frame.knowledge_cells {
         if cell_state_lane(cell) == CellStateLane::EpistemicBoundary {
             let item_id = format!("context:epistemic:{}", cell.claim_id());
-            if let Some((_, prev_item_id)) = seen_epistemic.iter().find(|(c, _)| {
+            if let Some((_, prev_item_id)) = seen_epistemic.iter().find(|(c, id)| {
                 same_disclosed_statement(c, cell)
                     && c.knowledge_state() == cell.knowledge_state()
+                    && c.state_basis() == cell.state_basis()
+                    && c.valid_until() == cell.valid_until()
+                    && c.provenance() == cell.provenance()
+                    && c.hypothesis() == cell.hypothesis()
                     && c.evidence() == cell.evidence()
                     && c.contradictions() == cell.contradictions()
+                    && candidates
+                        .get(id)
+                        .is_some_and(|previous| previous.item.basis.len() < ContextItem::MAX_BASIS)
             }) {
+                // A shared outage can hide several distinct domains. Preserve
+                // all claim IDs in the hard floor even when the text is shared.
+                let retained = candidates
+                    .get_mut(prev_item_id)
+                    .ok_or(ContractError::NotFound)?;
+                retained.item.basis.insert(cell.claim_id().to_owned());
+                let dropped_item_id = if item_id == *prev_item_id {
+                    let n = redundancy
+                        .iter()
+                        .filter(|r| r.retained_item_id == item_id)
+                        .count()
+                        + 1;
+                    format!("{item_id}:duplicate:{n}")
+                } else {
+                    item_id
+                };
                 redundancy.push(RedundancyRecord {
-                    dropped_item_id: item_id,
+                    dropped_item_id,
                     retained_item_id: prev_item_id.clone(),
                     kind: "epistemic_boundary".to_owned(),
-                    reason: "duplicate epistemic boundary with identical statement and evidence roots; retained earlier representative".to_owned(),
+                    reason: "identical disclosed boundary and evidence roots with merged claim IDs"
+                        .to_owned(),
                 });
             } else {
                 seen_epistemic.push((cell, item_id.clone()));
@@ -1351,7 +1554,9 @@ fn context_candidates(
         }
     }
 
-    for statement in &frame.now {
+    // The first statement already appears verbatim in the mandatory summary
+    // of this frame. Only subsequent statements are optional.
+    for statement in frame.now.iter().skip(1) {
         insert_statement(
             &mut candidates,
             &mut redundancy,
@@ -1676,7 +1881,7 @@ pub fn required_context_item_ids(
 fn context_frontier_digest(candidates: &[ContextCandidate]) -> ContentDigest {
     let mut encoder = CanonicalEncoder::new();
     encoder.text("fss.reference_context_frontier.v1");
-    let mut candidates = candidates.to_vec();
+    let mut candidates: Vec<_> = candidates.iter().collect();
     candidates.sort_by(|left, right| left.item.item_id.cmp(&right.item.item_id));
     encoder.u64(candidates.len() as u64);
     for candidate in &candidates {
@@ -1684,7 +1889,12 @@ fn context_frontier_digest(candidates: &[ContextCandidate]) -> ContentDigest {
         encoder.u8(candidate.priority);
         candidate.item.encode_canonical(&mut encoder);
     }
-    ContentDigest::sha256(&encoder.finish())
+    // Keep the candidate identity stable, but never reuse the old fixed-order
+    // selector's pack or continuation identity for the new policy.
+    let mut policy = CanonicalEncoder::new();
+    policy.text("fss.reference_context_frontier.v2");
+    policy.digest(ContentDigest::sha256(&encoder.finish()));
+    ContentDigest::sha256(&policy.finish())
 }
 
 fn compression_completeness(

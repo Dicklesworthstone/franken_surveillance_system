@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Bounded discovery of retained detection, zone-report and scalar model-run metadata.
+//! Bounded discovery of retained detection, zone, model-run and observer outcome metadata.
 //!
 //! This metadata-only read verifies current cognition declarations, their exact publication
 //! roots and retained report bytes. It does not reconstruct source media, rerun inference,
@@ -8,8 +8,11 @@
 //! Verification is a bounded sequence of observations with live admission, not an atomic
 //! filesystem snapshot or a read lease preventing concurrent mutation.
 
+mod observer;
 mod read;
 mod result;
+mod window;
+mod window_result;
 
 use std::path::Path;
 
@@ -25,12 +28,14 @@ use crate::ingest::FileIngestError;
 use crate::ingest::inference::RecordedInferenceMetadata;
 use crate::ingest::package_event::PACKAGE_DETECTION_FAMILY;
 use crate::ingest::package_zones::PACKAGE_ZONE_FAMILY;
+use crate::observer_cognition::retained::OBSERVER_EVENT_FAMILY;
 use crate::reference_deployment::FAMILY_MODEL_INVOCATION_RECEIPT;
 use crate::retained_source::ImmutableRetainedReadLimits;
 
+pub use observer::{ObserverCatalogCurrentness, ObserverCatalogGap, ObserverCatalogMetadata};
 pub use result::DeploymentReportCatalogQuery;
 
-/// Maximum complete report index, before any filter or pagination is applied.
+/// Maximum complete selected catalog-group index, before interval filtering or pagination.
 pub const MAX_REPORT_CATALOG_REPORTS: usize = 4096;
 /// Maximum returned report handles per page.
 pub const MAX_REPORT_CATALOG_ENTRIES: u32 = 32;
@@ -47,6 +52,8 @@ pub enum ReportCatalogFamily {
     /// A native RecordedInference (`object:model-run`) receipt. Other model receipt producers
     /// are outside this view; model and tensor payloads are not inspected.
     ModelInvocationReceipt,
+    /// Native daemon observer outcome metadata; answer bodies and transcripts are withheld.
+    ObserverEvent,
 }
 
 impl ReportCatalogFamily {
@@ -56,6 +63,7 @@ impl ReportCatalogFamily {
             Self::PackageDetectionRecord => PACKAGE_DETECTION_FAMILY,
             Self::PackageZoneReport => PACKAGE_ZONE_FAMILY,
             Self::ModelInvocationReceipt => FAMILY_MODEL_INVOCATION_RECEIPT,
+            Self::ObserverEvent => OBSERVER_EVENT_FAMILY,
         }
     }
 
@@ -66,6 +74,7 @@ impl ReportCatalogFamily {
             PACKAGE_DETECTION_FAMILY => Ok(Self::PackageDetectionRecord),
             PACKAGE_ZONE_FAMILY => Ok(Self::PackageZoneReport),
             FAMILY_MODEL_INVOCATION_RECEIPT => Ok(Self::ModelInvocationReceipt),
+            OBSERVER_EVENT_FAMILY => Ok(Self::ObserverEvent),
             _ => Err(ReportCatalogError::InvalidRequest("unknown report family")),
         }
     }
@@ -74,7 +83,8 @@ impl ReportCatalogFamily {
 /// Conjunctive predicates over the family and interval declared by retained cognition.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReportCatalogFilter {
-    /// Exact existing cognition family, or all supported families.
+    /// Exact cognition family. Observer events require an explicit selection; omission scans
+    /// the existing detection, zone and native model-run families only.
     pub family: Option<ReportCatalogFamily>,
     /// Inclusive lower endpoint in the declared source-native time domain.
     pub from_ns: Option<i128>,
@@ -100,20 +110,48 @@ impl ReportCatalogFilter {
 
     /// Closed interval overlap of declarations, never precise event timing or coverage.
     pub fn matches(&self, row: &ReportCatalogRow) -> bool {
-        self.family.is_none_or(|family| family == row.family)
-            && self
-                .from_ns
-                .is_none_or(|time| row.validity.latest.0 >= time)
+        self.matches_declaration(row.family, row.validity)
+    }
+
+    fn matches_declaration(&self, family: ReportCatalogFamily, validity: CaptureInterval) -> bool {
+        self.family
+            .map_or(family != ReportCatalogFamily::ObserverEvent, |selected| {
+                selected == family
+            })
+            && self.from_ns.is_none_or(|time| validity.latest.0 >= time)
             && self
                 .through_ns
-                .is_none_or(|time| row.validity.earliest.0 <= time)
+                .is_none_or(|time| validity.earliest.0 <= time)
     }
 
     /// Literal, bounded interpretation of these structured predicates.
     pub fn description(&self) -> String {
         format!(
+            "Retained report metadata; family={}; observer history requires explicit observer_event selection and a separate complete index of at most 4096 records; model receipts are limited to native object:model-run declarations; closed declared source-native overlap [{},{}]; observer answer content is withheld; source availability, reconstruction and QSR eligibility remain unknown",
+            self.family.map_or("any", ReportCatalogFamily::as_str),
+            self.from_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+            self.through_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+        )
+    }
+
+    // Exact pre-observer wording. Both the objective and interpretation are part
+    // of the compiled plan digest and therefore of the continuation witness.
+    fn pre_observer_description(&self) -> String {
+        format!(
             "Retained report metadata; family={}; model receipts are limited to native object:model-run declarations; closed declared source-native overlap [{},{}]; source availability, reconstruction and QSR eligibility remain unknown",
             self.family.map_or("any", ReportCatalogFamily::as_str),
+            self.from_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+            self.through_ns
+                .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
+        )
+    }
+
+    fn window_description(&self) -> String {
+        format!(
+            "Retained observer metadata in windowed mode; verify the complete bounded declaration and lifecycle index before selecting one page; closed declared source-native overlap [{},{}]; max_reports bounds materialized page rows, while max_objects and aggregate I/O limits bound the complete scan; observer answer content is withheld; source availability remains unknown",
             self.from_ns
                 .map_or_else(|| "unbounded".to_owned(), |time| time.to_string()),
             self.through_ns
@@ -184,7 +222,9 @@ impl ReportCatalogRequest {
 pub struct ReportCatalogLimits {
     /// Native metadata reads, report reads and final rereads use this one allowance.
     pub read: ImmutableRetainedReadLimits,
-    /// Complete supported-family report index, before filtering.
+    /// Complete supported-family report index before filtering in the legacy read.
+    /// In [`query_observer_catalog_window`], this instead bounds materialized page rows;
+    /// the requested page size must fit, even if the selected page would be empty.
     pub max_reports: usize,
     /// Maximum ledger objects and committed batches considered.
     pub max_objects: usize,
@@ -281,6 +321,9 @@ pub struct ReportCatalogRow {
     /// Exact scalar-run selectors and retained runtime provenance. Absent for package reports.
     /// These verified metadata declarations do not establish tensor or source availability.
     pub model_run: Option<RecordedInferenceMetadata>,
+    /// Bounded observer lifecycle/accounting metadata and typed currentness gaps. Never contains
+    /// answer values, spatial coordinates, provider logs, transcripts, or recurrent state.
+    pub observer_event: Option<ObserverCatalogMetadata>,
 }
 
 impl ReportCatalogRow {
@@ -307,6 +350,9 @@ impl ReportCatalogRow {
                 crate::ingest::recorded_decode::ComponentInterpretation::Grayscale => 0,
                 crate::ingest::recorded_decode::ComponentInterpretation::YCbCr => 1,
             });
+        }
+        if let Some(observer) = &self.observer_event {
+            encoder.text(&observer.to_json());
         }
         ContentDigest::sha256(&encoder.finish())
     }
@@ -376,6 +422,28 @@ pub fn query_report_catalog(
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<DeploymentReportCatalogQuery, ReportCatalogError> {
     read::query(root, request, limits, cx, cancelled)
+}
+
+/// Read one page of explicitly selected observer metadata without materializing every row.
+///
+/// Every current observer declaration and retained event is verified before a page or an
+/// empty match is returned. A compact, anchor-pinned lifecycle index preserves later resets
+/// and site-wide gaps even when the requested interval excludes them. At most `max_entries`
+/// rows are materialized; that page allowance must fit `limits.max_reports`. Complete history
+/// and payload scanning remain bounded by `max_objects` and the shared aggregate I/O limits.
+/// This is not an indexed O(page) storage read and creates no persistent cache or checkpoint.
+///
+/// Only `family=observer_event` is accepted. Cursors use a distinct, versioned scope and cannot
+/// be exchanged with [`query_report_catalog`], whose complete-index behavior is unchanged.
+#[allow(clippy::result_large_err)]
+pub fn query_observer_catalog_window(
+    root: &Path,
+    request: &ReportCatalogRequest,
+    limits: ReportCatalogLimits,
+    cx: &ReplayCx,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<DeploymentReportCatalogQuery, ReportCatalogError> {
+    window::query(root, request, limits, cx, cancelled)
 }
 
 fn hex(digest: ContentDigest) -> String {

@@ -158,6 +158,17 @@ pub struct InvestigationRevision {
 }
 
 impl InvestigationRevision {
+    /// Check a speculative edit with the same transition rules as a committed change.
+    /// No speculative revision can be mistaken for an authenticated journal record.
+    pub(crate) fn check_private_change(
+        &self,
+        change: &InvestigationChange,
+        now: TimestampNs,
+    ) -> Result<(), InvestigationError> {
+        validation::change_fields(change)?;
+        apply_change(&mut self.clone(), change, now)
+    }
+
     /// Existing AOP-006 record. It cannot be written back as authoritative store state.
     #[must_use]
     pub const fn record(&self) -> &InvestigationState {

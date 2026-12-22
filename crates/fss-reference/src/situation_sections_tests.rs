@@ -289,6 +289,386 @@ fn complete_sections_are_deterministic_and_cross_verified() -> Result<(), Box<dy
 }
 
 #[test]
+fn fss_217_coverage_and_privacy_survive_the_exact_floor() -> Result<(), Box<dyn Error>> {
+    let private = "withheld fixture observation";
+    let mut reference = situation_with_cells(
+        false,
+        vec![
+            cell("claim:private", private, KnowledgeState::Redacted)?,
+            cell(
+                "claim:gap",
+                "Sensor offline.",
+                KnowledgeState::NotObservable,
+            )?,
+        ],
+    )?;
+    let boundaries = &mut reference
+        .capsule
+        .frame
+        .world_envelope
+        .coverage_boundary_handles;
+    boundaries.insert("fss://coverage/second".to_owned());
+    let boundaries = boundaries.clone();
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let floor = full.required_context_tokens()?;
+    let tight = project_reference_situation(reference.clone(), &spec(floor))?;
+    assert_eq!(tight.context_pack.token_count, floor);
+    for handle in boundaries {
+        assert!(
+            tight
+                .context_pack
+                .items
+                .iter()
+                .any(|i| i.basis.contains(&handle)),
+            "coverage boundary lost from the hard floor"
+        );
+    }
+    for state in [KnowledgeState::NotObservable, KnowledgeState::Redacted] {
+        assert!(
+            tight
+                .context_pack
+                .items
+                .iter()
+                .any(|i| i.epistemic_state == state)
+        );
+    }
+    assert!(
+        tight
+            .context_pack
+            .items
+            .iter()
+            .all(|i| !i.content.contains(private))
+    );
+    assert!(matches!(
+        project_reference_situation(reference, &spec(floor - 1)),
+        Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+    ));
+    Ok(())
+}
+
+#[test]
+fn fss_217_marginal_gain_changes_after_shared_evidence_is_covered() -> Result<(), Box<dyn Error>> {
+    let mut reference = situation(false)?;
+    let cells = &mut reference.capsule.frame.knowledge_cells;
+    for (id, root) in [("a", b"one"), ("b", b"one"), ("c", b"two")] {
+        cells.push(KnowledgeCell::new(KnowledgeCellParams {
+            claim_id: format!("claim:{id}"),
+            statement: format!("Fact {id}."),
+            knowledge_state: KnowledgeState::Known,
+            provenance: ProvenanceClass::Derived,
+            hypothesis: None,
+            evidence: vec![ContentDigest::sha256(root)],
+            contradictions: Vec::new(),
+            valid_until: None,
+            state_basis: None,
+        })?);
+    }
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let mut expected = ReferenceSituationPublication::required_context_item_ids(&reference)?;
+    // The three facts have the same cost. A wins the stable tie, then C adds a fresh root.
+    expected.insert("context:knowledge:claim:a".to_owned());
+    expected.insert("context:knowledge:claim:c".to_owned());
+    let items: Vec<_> = full
+        .context_pack
+        .items
+        .into_iter()
+        .filter(|i| expected.contains(&i.item_id))
+        .collect();
+    let target = fss_core::reference_token_count(&items);
+    for _ in 0..2 {
+        let projected = project_reference_situation(reference.clone(), &spec(target))?;
+        assert_eq!(
+            item_ids(&projected),
+            expected.iter().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(projected.context_pack.token_count, target);
+        assert!(
+            projected
+                .compression_receipt
+                .omitted_classes
+                .contains("knowledge")
+        );
+        assert!(projected.context_pack.continuation.is_some());
+        reference.capsule.frame.knowledge_cells.reverse();
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_217_shared_gap_preserves_each_unobservable_domain() -> Result<(), Box<dyn Error>> {
+    let mut cells = Vec::new();
+    for id in ["claim:east", "claim:west"] {
+        cells.push(KnowledgeCell::new(KnowledgeCellParams {
+            claim_id: id.to_owned(),
+            statement: "No coverage during outage.".to_owned(),
+            knowledge_state: KnowledgeState::NotObservable,
+            provenance: ProvenanceClass::Derived,
+            hypothesis: None,
+            evidence: vec![ContentDigest::sha256(b"shared outage")],
+            contradictions: Vec::new(),
+            valid_until: None,
+            state_basis: None,
+        })?);
+    }
+    let reference = situation_with_cells(false, cells)?;
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let tight = project_reference_situation(reference, &spec(full.required_context_tokens()?))?;
+    for id in ["claim:east", "claim:west"] {
+        assert!(
+            tight
+                .context_pack
+                .items
+                .iter()
+                .any(|item| item.epistemic_state == KnowledgeState::NotObservable
+                    && item.basis.contains(id))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_217_inline_coverage_stays_bound_to_frame_and_envelope() -> Result<(), Box<dyn Error>> {
+    let reference = situation(false)?;
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let frame = &reference.capsule.frame;
+    let summary = full
+        .context_pack
+        .items
+        .iter()
+        .find(|i| i.kind == "frame")
+        .ok_or("missing summary")?;
+    assert_eq!(
+        summary.basis,
+        frame.world_envelope.coverage_boundary_handles
+    );
+    assert_eq!(
+        full.context_pack.situation_fingerprint,
+        frame.frame_digest()?
+    );
+    for change_frame in [true, false] {
+        let mut changed = full.clone();
+        let frame = &mut changed.situation.capsule.frame;
+        if change_frame {
+            frame.frame_id.push_str(":replacement");
+        } else {
+            frame.world_envelope.envelope_id.push_str(":replacement");
+        }
+        assert_ne!(
+            changed.context_pack.situation_fingerprint,
+            frame.frame_digest()?
+        );
+        changed.publication_digest = changed.computed_digest()?;
+        assert!(matches!(
+            changed.verify(),
+            Err(ReferenceError::Contract(ContractError::DigestMismatch))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_217_summary_pays_for_first_now_once_and_retains_later_detail() -> Result<(), Box<dyn Error>>
+{
+    let mut reference = situation(false)?;
+    let first = reference.capsule.frame.now[0].clone();
+    let second = "Additional observation.";
+    reference.capsule.frame.now.push(second.to_owned());
+    let full = project_reference_situation(reference, &spec(10_000))?;
+    let items = &full.context_pack.items;
+    assert_eq!(items.iter().filter(|i| i.content == first).count(), 1);
+    assert!(
+        items
+            .iter()
+            .any(|i| i.item_id == "context:frame:summary" && i.content == first)
+    );
+    assert!(items.iter().any(|i| i.kind == "now" && i.content == second));
+    Ok(())
+}
+
+#[test]
+fn fss_217_every_small_token_budget_matches_the_registered_solver() -> Result<(), Box<dyn Error>> {
+    use fss_graph_algorithms::{
+        set_cover::{CoverBudget, CoverSet, SetCoverProblem},
+        submodular::SubmodularProblem,
+    };
+    use std::collections::BTreeMap;
+
+    let reference = situation(false)?;
+    let required = ReferenceSituationPublication::required_context_item_ids(&reference)?;
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let mut sets = Vec::new();
+    let mut weights = BTreeMap::new();
+    let mut costs = BTreeMap::new();
+    let mut mandatory = Vec::new();
+    let mut item_ids = BTreeMap::new();
+    for (index, item) in full.context_pack.items.iter().enumerate() {
+        // Give the independent solver the same stable ordering on exact ties.
+        let priority = match item.kind.as_str() {
+            "now" => 2,
+            "why" => 3,
+            "knowledge" => 4,
+            "evidence_handle" => 6,
+            _ if required.contains(&item.item_id) => 0,
+            _ => return Err("unexpected optional item in oracle fixture".into()),
+        };
+        let action = format!("{priority}:{index:04}");
+        let mut features = vec![format!("item:{index}"), format!("kind:{}", item.kind)];
+        features.extend(item.basis.iter().map(|id| format!("basis:{id}")));
+        sets.push(CoverSet::new(&action, &features)?);
+        weights.extend(features.into_iter().map(|key| (key, 1)));
+        costs.insert(action.clone(), item.reference_token_bytes());
+        if required.contains(&item.item_id) {
+            mandatory.push(action.clone());
+        }
+        item_ids.insert(action, item.item_id.clone());
+    }
+    let support = SetCoverProblem::new(
+        &weights.keys().cloned().collect::<Vec<_>>(),
+        &sets,
+        &mandatory,
+        &[],
+        sets.len(),
+    )?;
+    for target in full.required_context_tokens()?..=full.context_pack.token_count {
+        let oracle = SubmodularProblem::new(support.clone(), &weights, &costs, 4 * target)?
+            .solve(CoverBudget::default())?;
+        let expected: BTreeSet<_> = oracle.selected().iter().map(|id| &item_ids[id]).collect();
+        let publication = project_reference_situation(reference.clone(), &spec(target))?;
+        let actual: BTreeSet<_> = publication
+            .context_pack
+            .items
+            .iter()
+            .map(|i| &i.item_id)
+            .collect();
+        assert_eq!(actual, expected, "budget {target}");
+        assert!(publication.context_pack.token_count <= target);
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_217_large_frontiers_preserve_every_boundary_and_receipt_excess_items()
+-> Result<(), Box<dyn Error>> {
+    let mut reference = situation(false)?;
+    let frame = &mut reference.capsule.frame;
+    frame.world_envelope.coverage_boundary_handles = (0..=fss_core::ContextItem::MAX_BASIS)
+        .map(|i| format!("fss://coverage/{i}"))
+        .collect();
+    frame.evidence_handles = (0..=fss_core::SemanticContextPack::MAX_ITEMS)
+        .map(|i| format!("fss://proof/{i}"))
+        .collect();
+    let mut generous = spec(200_000);
+    generous.available_resources.tokens = 201_000;
+    let publication = project_reference_situation(reference, &generous)?;
+    let items = &publication.context_pack.items;
+    assert_eq!(items.len(), fss_core::SemanticContextPack::MAX_ITEMS);
+    assert_eq!(
+        publication.compression_receipt.stop_reason,
+        fss_core::CompressionStopReason::HardBudget
+    );
+    let boundaries: BTreeSet<_> = items
+        .iter()
+        .filter(|i| i.kind == "frame" || i.kind == "coverage_boundary")
+        .flat_map(|i| i.basis.iter())
+        .filter(|id| id.starts_with("fss://coverage/"))
+        .cloned()
+        .collect();
+    let frame = &publication.situation.capsule.frame;
+    assert_eq!(boundaries, frame.world_envelope.coverage_boundary_handles);
+    let selected = items.iter().filter(|i| i.kind == "evidence_handle").count();
+    let row = publication
+        .compression_receipt
+        .completeness
+        .iter()
+        .find(|row| row.domain == "evidence_handle")
+        .ok_or("missing handle row")?;
+    assert_eq!(
+        selected as u64 + row.omitted_count,
+        frame.evidence_handles.len() as u64
+    );
+    assert!(row.omitted_count > 0);
+    assert!(publication.context_pack.continuation.is_some());
+    Ok(())
+}
+
+#[test]
+fn fss_217_reserved_bytes_protect_obligations_and_account_for_continuation()
+-> Result<(), Box<dyn Error>> {
+    let reference = situation(false)?;
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let floor =
+        project_reference_situation(reference.clone(), &spec(full.required_context_tokens()?))?;
+    let mut limited = spec(10_000);
+    limited.available_resources.bytes =
+        limited.reserved_resources.bytes + floor.context_pack.encoded_bytes();
+    let tight = project_reference_situation(reference.clone(), &limited)?;
+    assert_eq!(tight.context_pack.items, floor.context_pack.items);
+    assert_eq!(
+        tight.compression_receipt.stop_reason,
+        fss_core::CompressionStopReason::HardBudget
+    );
+    assert_eq!(
+        tight.context_pack.encoded_bytes(),
+        floor.context_pack.encoded_bytes()
+    );
+    assert!(tight.context_pack.continuation.is_some());
+    limited.available_resources.bytes -= 1;
+    assert!(matches!(
+        project_reference_situation(reference, &limited),
+        Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+    ));
+    Ok(())
+}
+
+#[test]
+fn fss_217_rejects_rehashed_changes_to_critical_content_or_frontier() -> Result<(), Box<dyn Error>>
+{
+    let original = project_reference_situation(situation(false)?, &spec(10_000))?;
+    for change_content in [true, false] {
+        let mut changed = original.clone();
+        if change_content {
+            let pack = &mut changed.context_pack;
+            let warning = pack
+                .items
+                .iter_mut()
+                .find(|i| i.kind == "at_risk")
+                .ok_or("no risk")?;
+            warning.content = "x".repeat(warning.content.len());
+            pack.pack_digest = pack.computed_digest();
+            changed.compression_receipt.output_digest = pack.pack_digest;
+        } else {
+            changed.compression_receipt.selection_frontier_digest =
+                Some(ContentDigest::sha256(b"foreign"));
+        }
+        changed
+            .situation
+            .proof_roots
+            .remove(&original.context_pack.pack_digest);
+        changed
+            .situation
+            .proof_roots
+            .remove(&original.compression_receipt.receipt_digest());
+        changed
+            .situation
+            .proof_roots
+            .insert(changed.context_pack.pack_digest);
+        changed
+            .situation
+            .proof_roots
+            .insert(changed.compression_receipt.receipt_digest());
+        changed.publication_digest = changed.computed_digest()?;
+        changed
+            .compression_receipt
+            .validate_for(&changed.context_pack)?;
+        assert!(
+            changed.verify().is_err(),
+            "accepted a substitution under valid outer digests"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn hard_budget_cannot_omit_critical_semantics() -> Result<(), Box<dyn Error>> {
     assert!(matches!(
         project_reference_situation(situation(false)?, &spec(1)),

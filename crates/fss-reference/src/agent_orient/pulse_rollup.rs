@@ -89,11 +89,19 @@ pub(super) fn append_coverage_zones(
         .zones
         .iter()
         .any(|zone| zone.native_sample.is_some());
-    let compact_multi_zone = !has_zone_conflicts
-        && ((ctx.heartbeat && (assessment.zones.len() > 1 || has_native))
+    // A single stale zone also has a mandatory boundary. Repeating its gap
+    // in both the site and zone views can cost more than a multi-zone Pulse.
+    // Keep the stale count in the site cell, the exact gap in frame coverage
+    // and the same priced expansion and omission receipt as a larger rollup.
+    let single_stale = matches!(
+        assessment.zones.as_slice(),
+        [zone] if zone.state == ZoneCoverageState::Stale
+    );
+    let roll_up_zones = !has_zone_conflicts
+        && ((ctx.heartbeat && (assessment.zones.len() > 1 || has_native || single_stale))
             || (assessment.zones.len() > 5
                 && (total_zone_witnesses > 16 || total_zone_gaps > 8 || has_native)));
-    if compact_multi_zone {
+    if roll_up_zones {
         let mut stale_count = 0_usize;
         let mut not_observable_count = 0_usize;
         let mut non_covered_labels = Vec::new();

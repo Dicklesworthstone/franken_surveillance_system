@@ -808,10 +808,7 @@ impl Span03LoopbackFixture {
         stream.write_all_bytes(resp.as_bytes())?;
 
         let mut state = SimSessionState::default();
-        loop {
-            let Some((opcode, payload)) = read_client_ws_frame(&mut stream, &mut recv_buf)? else {
-                break;
-            };
+        while let Some((opcode, payload)) = read_client_ws_frame(&mut stream, &mut recv_buf)? {
             self.probe_overlapping_connection(pending_stream);
             match opcode {
                 0x8 => {
@@ -1495,9 +1492,9 @@ impl SimStream {
     }
 }
 
-fn read_upgrade_head(
-    stream: &mut SimStream,
-) -> Result<(Vec<(String, String)>, bool, Zeroizing<Vec<u8>>), ObserverTransportError> {
+type UpgradeHead = (Vec<(String, String)>, bool, Zeroizing<Vec<u8>>);
+
+fn read_upgrade_head(stream: &mut SimStream) -> Result<UpgradeHead, ObserverTransportError> {
     let mut raw = Zeroizing::new(Vec::new());
     let mut chunk = Zeroizing::new([0_u8; SIM_READ_CHUNK]);
     let header_end = loop {

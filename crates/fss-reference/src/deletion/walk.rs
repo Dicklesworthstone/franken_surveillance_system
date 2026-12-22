@@ -55,6 +55,8 @@ use crate::reference_deployment::{
 };
 use crate::{ReferenceDeployment, ReplayCx};
 
+mod observer;
+
 /// Families whose batches are authority history: kept, never deleted, never a source of keys.
 const AUTHORITY_HISTORY_FAMILIES: &[&str] = &[
     FAMILY_EVENT_REVISION,
@@ -233,6 +235,7 @@ pub(super) struct Universe {
     incomplete_deletions: Vec<ContentDigest>,
     current: BTreeMap<String, (u64, String, Plane, CaptureInterval, ContentDigest)>,
     events: Vec<EventRevision>,
+    observers: BTreeMap<usize, observer::Group>,
     batch_digests: Vec<ContentDigest>,
     operations: Vec<OperationReceipt>,
     batch_entries_max: usize,
@@ -372,6 +375,7 @@ impl Universe {
         let mut units: Vec<Unit> = Vec::new();
         let mut writers: BTreeMap<String, Vec<Writer>> = BTreeMap::new();
         let mut events = Vec::new();
+        let mut declarations = BTreeMap::new();
         for (position, batch) in batches.iter().enumerate() {
             let excluded = batch.deltas.iter().any(|delta| {
                 DELETION_FAMILIES.contains(&delta.family.as_str())
@@ -397,6 +401,16 @@ impl Universe {
             let mut identities = BTreeSet::new();
             let mut direct: BTreeSet<ContentDigest> = batch.children.iter().copied().collect();
             for delta in &batch.deltas {
+                if observer::candidate(delta)
+                    && (!crate::observer_cognition::retained::valid_declaration(batch, delta)
+                        || ledger.current().objects.get(&delta.object_id)
+                            != Some(&fss_core::ObjectRevision::from(delta))
+                        || declarations
+                            .insert(delta.payload_digest, (units.len(), batch, delta))
+                            .is_some())
+                {
+                    return Err(DeletionError::RecordMismatch);
+                }
                 identities.insert(delta.payload_digest);
                 direct.insert(delta.payload_digest);
                 if let Some(witness) = delta.witness_digest {
@@ -571,6 +585,16 @@ impl Universe {
                 );
             }
         }
+        let prefixes = if declarations.is_empty() {
+            BTreeMap::new()
+        } else {
+            crate::observer_cognition::retained::evidence_prefixes(
+                deployment.site_lineage(),
+                batches,
+            )
+            .ok_or(DeletionError::RecordMismatch)?
+        };
+        let mut observers = BTreeMap::<usize, observer::Group>::new();
         let mut audit_candidates = BTreeMap::new();
         for digest in &spool_digests {
             checkpoint(cx, STAGE_DELETION_SCAN)?;
@@ -578,6 +602,21 @@ impl Universe {
             // apparently unrelated object may hold the only edge into this closure. Refuse the
             // scan with its custody error rather than authorize a smaller, incomplete deletion.
             let bytes = spool.read(*digest)?;
+            if let Some((unit, batch, delta)) = declarations.remove(digest) {
+                let event =
+                    crate::observer_cognition::retained::RetainedObserverEvent::verified_payload(
+                        &bytes,
+                        deployment.site_lineage(),
+                        batch,
+                        delta,
+                        &prefixes,
+                    )
+                    .ok_or(DeletionError::RecordMismatch)?;
+                observers
+                    .entry(unit)
+                    .or_default()
+                    .record(batch, *digest, &event)?;
+            }
             let proposal = DeletionPlan::is_plan_bytes(&bytes)
                 || CanonicalDecoder::new(&bytes)
                     .text()
@@ -595,6 +634,9 @@ impl Universe {
                 info.manifest_children = manifest.children().to_vec();
             }
             objects.insert(*digest, info);
+        }
+        if !declarations.is_empty() {
+            return Err(DeletionError::RecordMismatch);
         }
 
         // Expand every direct and transitive holder before considering staging exceptions.
@@ -731,6 +773,7 @@ impl Universe {
             anchor: ledger.current().anchor.clone(),
             effect_journal_root: deployment.effects().last_root(),
             units,
+            observers,
             objects,
             protected_audit,
             proposed_plans,
@@ -1070,8 +1113,15 @@ impl Universe {
                 if via[index].is_some() {
                     continue;
                 }
-                if let Some(key) = unit.refs.iter().find(|r| keys.contains(r)) {
-                    via[index] = Some(*key);
+                // A pure observer batch only points at its source. Wait for every
+                // source holder to join before following these downstream edges.
+                let edge = if let Some(group) = self.observers.get(&index) {
+                    group.edge(|source| self.owned_source(source, &via))
+                } else {
+                    unit.refs.iter().find(|r| keys.contains(r)).copied()
+                };
+                if let Some(key) = edge {
+                    via[index] = Some(key);
                     changed = true;
                 }
             }
@@ -1161,6 +1211,16 @@ impl Universe {
                             .iter()
                             .chain(attributed.keys())
                             .find(|holder| {
+                                // Receipt metadata names prior inputs, never owned children.
+                                if self.holders.get(holder).is_some_and(|units| {
+                                    units.iter().any(|i| {
+                                        self.observers
+                                            .get(i)
+                                            .is_some_and(|g| g.beats.contains_key(holder))
+                                    })
+                                }) {
+                                    return false;
+                                }
                                 self.objects
                                     .get(holder)
                                     .is_some_and(|holder_info| holder_info.refs.contains(digest))
@@ -1181,7 +1241,11 @@ impl Universe {
             if let Some(key) = via[index] {
                 units.push(ClosureUnit {
                     id: unit.id.clone(),
-                    kind: unit_kind(&unit.id).to_owned(),
+                    kind: if self.observers.contains_key(&index) {
+                        "observer_beat".to_owned()
+                    } else {
+                        unit_kind(&unit.id).to_owned()
+                    },
                     class: if unit.authority {
                         "authority_history".to_owned()
                     } else {
@@ -1359,6 +1423,13 @@ impl Universe {
         // Events whose history is retained; effects that reference them.
         let mut events: BTreeMap<String, u64> = BTreeMap::new();
         let mut unknown_copies = Vec::new();
+        self.observer_findings(
+            &via,
+            &deletable,
+            &retained,
+            &mut blockers,
+            &mut unknown_copies,
+        );
         if let DeletionScope::ReviewExpiry(selection) = scope {
             for root in selection.roots() {
                 unknown_copies.push(Finding {
@@ -1546,13 +1617,7 @@ impl Universe {
 
     /// Whether every unit holding `digest` is closure content.
     fn exclusive(&self, digest: ContentDigest, via: &[Option<ContentDigest>]) -> bool {
-        !self.protected_audit.contains(&digest)
-            && self.holders.get(&digest).is_some_and(|holders| {
-                holders
-                    .iter()
-                    .all(|h| via[*h].is_some() && !self.units[*h].authority)
-            })
-            && self.foreign_refs_ok(digest, via)
+        self.owned_source(digest, via) && self.foreign_refs_ok(digest, via)
     }
 }
 

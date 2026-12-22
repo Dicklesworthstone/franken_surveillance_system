@@ -1192,7 +1192,12 @@ fn exported_constants_and_tables_integrity() -> Result<(), Box<dyn Error>> {
     // 19 = 17 + retained historical diagnostics + owner-enrolled network observations.
     // 20 = 19 + the owner's exact calibration withdrawal.
     // 21 = 20 + approved per-sensor retention policy generations.
-    assert_eq!(KNOWN_LEDGER_DELTA_FAMILIES.len(), 21);
+    // 22 = 21 + native bounded observer lifecycle and receipt metadata.
+    assert_eq!(KNOWN_LEDGER_DELTA_FAMILIES.len(), 22);
+    assert!(
+        KNOWN_LEDGER_DELTA_FAMILIES
+            .contains(&fss_reference::observer_cognition::retained::OBSERVER_EVENT_FAMILY)
+    );
     assert!(
         KNOWN_LEDGER_DELTA_FAMILIES
             .contains(&fss_reference::reference_deployment::FAMILY_RETENTION_POLICY)
@@ -1243,7 +1248,7 @@ fn exported_constants_and_tables_integrity() -> Result<(), Box<dyn Error>> {
         }
     }
     Record::new("exported_constants_and_tables_integrity")
-        .check("families", 21_usize, KNOWN_LEDGER_DELTA_FAMILIES.len())
+        .check("families", 22_usize, KNOWN_LEDGER_DELTA_FAMILIES.len())
         .check("cancel_stages", 14_usize, DEPLOYMENT_CANCEL_STAGES.len())
         .emit_checked(started.elapsed().as_millis(), true);
     Ok(())

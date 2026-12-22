@@ -46,12 +46,28 @@ mod conv;
 /// Static kernel dispatch decisions and canonical decision-path receipts (FSS-141).
 #[path = "optimized_executor/dispatch_receipt.rs"]
 pub mod dispatch_receipt;
+/// Compile-time E-Graph / rewrite-rule operator fusion (`§6.6`, `RC-20`).
+#[path = "optimized_executor/egraph_fusion.rs"]
+pub mod egraph_fusion;
 #[path = "optimized_executor/layout.rs"]
 mod layout;
+/// Safe `core::simd` INT8/Group-INT4 quantized graph executor with persistent morsel pool (`RC-20`).
+#[cfg(feature = "quant-simd")]
+#[path = "optimized_executor/quant_simd.rs"]
+pub mod quant_simd;
 
 pub use dispatch_receipt::{
     DispatchClass, DispatchReason, FUSED_SILU_CONSUMER_LABEL, KERNEL_DISPATCH_RECEIPT_DOMAIN,
     NodeDispatchDecision, SCALAR_REFERENCE_DIRECT_LABEL, StaticDispatchReceipt,
+};
+pub use egraph_fusion::{
+    AppliedRewrite, Focus2x2Match, FusionRewriteReceipt, FusionRuleKind, analyze_egraph_fusions,
+    fold_conv_batchnorm_weights, run_focus_2x2,
+};
+#[cfg(feature = "quant-simd")]
+pub use quant_simd::{
+    OptimizedQuantGraph, QuantExecMode, QuantExecOutcome, QuantFallbackReason, QuantScratchArena,
+    silu_fast_simd8, silu_fast_simd16,
 };
 #[path = "optimized_executor/matmul.rs"]
 mod matmul;
@@ -69,10 +85,10 @@ mod tests;
 pub const MAX_EXEC_THREADS: usize = 64;
 
 /// Minimum work per thread, in multiply-accumulate equivalents, before a convolution is split
-/// further. Lowered from `1 << 23` to `1 << 21` (~2.1M MACs) because [`conv::ScopedConvPool`]
-/// spawns worker threads and allocates their scratch panels ONCE per graph execution rather than
-/// per convolution layer (`RC-09`). Pure scheduling heuristic: cannot change any output bit.
-const MIN_MACS_PER_THREAD: u64 = 1 << 21;
+/// further. Lowered to `1 << 17` (~131K MACs) because [`conv::ScopedConvPool`] reuses persistent
+/// scoped workers across the entire graph execution (`RC-20`). Pure scheduling heuristic: cannot
+/// change any output bit.
+const MIN_MACS_PER_THREAD: u64 = 1 << 17;
 
 /// Explicit worker-thread count for one optimized execution (1..=[`MAX_EXEC_THREADS`]).
 ///

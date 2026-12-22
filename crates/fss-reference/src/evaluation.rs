@@ -103,6 +103,12 @@ use fss_core::{CanonicalEncoder, ContentDigest};
 #[path = "evaluation/class_breakdown.rs"]
 pub mod class_breakdown;
 
+#[path = "evaluation/property_exposure.rs"]
+pub mod property_exposure;
+
+#[path = "evaluation/detectability_onset.rs"]
+pub mod detectability_onset;
+
 #[cfg(test)]
 #[path = "evaluation/tests.rs"]
 mod tests;
@@ -723,6 +729,22 @@ pub struct FixedOperatingPoint {
     pub digest: ContentDigest,
 }
 
+/// Error and exclusion identities at one inclusive score threshold, in stable ID order.
+/// A below-threshold match and an unmatched observable truth each count as one miss.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FixedThresholdErrors<'a> {
+    /// Metrics to which these identities reconcile.
+    pub point: FixedOperatingPoint,
+    /// Observable events with no match anywhere in the ranking.
+    pub unmatched_event_ids: Vec<&'a str>,
+    /// Observable matches whose scores were too low to trigger an alert.
+    pub below_threshold_event_ids: Vec<&'a str>,
+    /// Scored false positives at or above the threshold, including duplicate alerts.
+    pub false_alert_candidate_ids: Vec<&'a str>,
+    /// Truths excluded from the recall denominator because of coverage gaps.
+    pub not_observable_event_ids: Vec<&'a str>,
+}
+
 /// Final disposition of one truth event under the full matching.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum TruthDisposition {
@@ -863,6 +885,14 @@ fn check_text(field: &'static str, value: &str, max: usize) -> Result<(), Evalua
     match violation {
         Some(violation) => Err(EvaluationError::InvalidText { field, violation }),
         None => Ok(()),
+    }
+}
+
+fn cancellation_checkpoint(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationError> {
+    if cancelled() {
+        Err(EvaluationError::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -1086,13 +1116,7 @@ pub fn evaluate_cancellable(
     maximum_matching_cells: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<EvaluationReport, EvaluationError> {
-    let checkpoint = || {
-        if cancelled() {
-            Err(EvaluationError::Cancelled)
-        } else {
-            Ok(())
-        }
-    };
+    let checkpoint = || cancellation_checkpoint(cancelled);
     checkpoint()?;
     // ---- bounds and identity ------------------------------------------------------------
     check_limit(
@@ -1622,6 +1646,92 @@ impl EvaluationReport {
             report_digest: self.digest,
             digest: finish_digest(encoder)?,
         })
+    }
+
+    /// Identify every miss, false alert and excluded truth without fitting a threshold or
+    /// rerunning matching. Removing a suffix of the score ranking cannot change earlier matches.
+    /// False-positive outcomes omit scores, so join only to the exact bound candidate set.
+    pub fn errors_at_threshold(
+        &self,
+        candidates: &CandidateSet,
+        threshold_ppm: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<FixedThresholdErrors<'_>, EvaluationError> {
+        let checkpoint = || cancellation_checkpoint(cancelled);
+        checkpoint()?;
+        check_limit(
+            EvaluationLimit::TruthEvents,
+            MAX_EVALUATION_TRUTH_EVENTS,
+            self.truth_outcomes.len(),
+        )?;
+        check_limit(
+            EvaluationLimit::Candidates,
+            MAX_EVALUATION_CANDIDATES,
+            candidates.candidates.len(),
+        )?;
+        if self.candidate_outcomes.len() != candidates.candidates.len()
+            || self.pr_curve.len() > candidates.candidates.len()
+        {
+            return Err(EvaluationError::InconsistentReport);
+        }
+        let point = self.at_threshold(threshold_ppm)?;
+        let mut by_id = Vec::with_capacity(candidates.candidates.len());
+        for candidate in &candidates.candidates {
+            checkpoint()?;
+            check_id("candidate_id", &candidate.candidate_id)?;
+            check_id("candidate_clip_id", &candidate.clip_id)?;
+            check_id("candidate_class", &candidate.class)?;
+            if let Some(zone) = &candidate.zone {
+                check_id("candidate_zone", zone)?;
+            }
+            by_id.push(candidate);
+        }
+        by_id.sort_unstable_by(|a, b| a.candidate_id.cmp(&b.candidate_id));
+        checkpoint()?;
+        if candidate_set_digest(&by_id)? != self.candidate_set_digest {
+            return Err(EvaluationError::InconsistentReport);
+        }
+
+        let mut errors = FixedThresholdErrors {
+            point,
+            unmatched_event_ids: Vec::new(),
+            below_threshold_event_ids: Vec::new(),
+            false_alert_candidate_ids: Vec::new(),
+            not_observable_event_ids: Vec::new(),
+        };
+        for outcome in &self.truth_outcomes {
+            checkpoint()?;
+            let id = outcome.event_id.as_str();
+            match &outcome.disposition {
+                TruthDisposition::Detected { score_ppm, .. } if *score_ppm < threshold_ppm => {
+                    errors.below_threshold_event_ids.push(id);
+                }
+                TruthDisposition::Detected { .. } => {}
+                TruthDisposition::Missed => errors.unmatched_event_ids.push(id),
+                TruthDisposition::NotObservable { .. } => errors.not_observable_event_ids.push(id),
+            }
+        }
+        for (candidate, outcome) in by_id.into_iter().zip(&self.candidate_outcomes) {
+            checkpoint()?;
+            if candidate.candidate_id != outcome.candidate_id {
+                return Err(EvaluationError::InconsistentReport);
+            }
+            if candidate.score_ppm >= threshold_ppm
+                && outcome.disposition == CandidateDisposition::FalsePositive
+            {
+                errors.false_alert_candidate_ids.push(&outcome.candidate_id);
+            }
+        }
+        let misses = errors.unmatched_event_ids.len() + errors.below_threshold_event_ids.len();
+        if misses as u64 != point.false_negatives
+            || errors.false_alert_candidate_ids.len() as u64 != point.false_positives
+            || errors.not_observable_event_ids.len() as u64
+                != self.counts.not_observable_truth_events
+        {
+            return Err(EvaluationError::InconsistentReport);
+        }
+        checkpoint()?;
+        Ok(errors)
     }
 
     /// Recomputes the canonical report digest over every field except `digest` itself.

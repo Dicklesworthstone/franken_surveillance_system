@@ -44,24 +44,28 @@ pub(super) fn command(command: &InvestigationCommand) -> Result<(), Investigatio
             case_id, change, ..
         } => {
             id(case_id)?;
-            match change {
-                InvestigationChange::Cite { hypothesis, .. }
-                | InvestigationChange::Assess { hypothesis, .. } => id(hypothesis),
-                InvestigationChange::Conclude {
-                    stop_rule,
-                    residual_unknowns,
-                    ..
-                } => {
-                    text(stop_rule, 1_024)?;
-                    count(residual_unknowns.len(), 256)?;
-                    for residual in residual_unknowns {
-                        id(residual)?;
-                    }
-                    Ok(())
-                }
-                InvestigationChange::Activate | InvestigationChange::SetState { .. } => Ok(()),
-            }
+            change_fields(change)
         }
+    }
+}
+
+pub(super) fn change_fields(change: &InvestigationChange) -> Result<(), InvestigationError> {
+    match change {
+        InvestigationChange::Cite { hypothesis, .. }
+        | InvestigationChange::Assess { hypothesis, .. } => id(hypothesis),
+        InvestigationChange::Conclude {
+            stop_rule,
+            residual_unknowns,
+            ..
+        } => {
+            text(stop_rule, 1_024)?;
+            count(residual_unknowns.len(), 256)?;
+            for residual in residual_unknowns {
+                id(residual)?;
+            }
+            Ok(())
+        }
+        InvestigationChange::Activate | InvestigationChange::SetState { .. } => Ok(()),
     }
 }
 

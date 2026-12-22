@@ -22,7 +22,10 @@ fn invalid<T>() -> Result<T, ReportCatalogError> {
     Err(ReportCatalogError::InvalidRecord)
 }
 
-fn selected_family(family: &str, object: &str) -> Option<ReportCatalogFamily> {
+pub(super) fn selected_family(family: &str, object: &str) -> Option<ReportCatalogFamily> {
+    if family == OBSERVER_EVENT_FAMILY || object.starts_with("obj:observer-event:") {
+        return Some(ReportCatalogFamily::ObserverEvent);
+    }
     let family = ReportCatalogFamily::parse(family).ok()?;
     if family == ReportCatalogFamily::ModelInvocationReceipt
         && !object.starts_with("object:model-run")
@@ -34,11 +37,24 @@ fn selected_family(family: &str, object: &str) -> Option<ReportCatalogFamily> {
     Some(family)
 }
 
-fn selected_declaration(
+// Observer history has its own complete bounded index and must be selected explicitly.
+// Continuously arriving observer records must not consume legacy/default report capacity.
+fn in_selected_group(family: ReportCatalogFamily, request: &ReportCatalogRequest) -> bool {
+    if request.filter.family == Some(ReportCatalogFamily::ObserverEvent) {
+        family == ReportCatalogFamily::ObserverEvent
+    } else {
+        family != ReportCatalogFamily::ObserverEvent
+    }
+}
+
+pub(super) fn selected_declaration(
     batch: &EvidenceDeltaBatch,
     delta: &EvidenceDelta,
 ) -> Option<ReportCatalogFamily> {
     selected_family(&delta.family, delta.object_id.as_str()).or_else(|| {
+        if delta.delta_id.starts_with("delta:observer-event:") {
+            return Some(ReportCatalogFamily::ObserverEvent);
+        }
         // A malformed would-be native declaration cannot evade verification by changing its
         // object prefix while retaining a native batch or delta identity.
         (delta.family == FAMILY_MODEL_INVOCATION_RECEIPT
@@ -84,21 +100,28 @@ pub(super) fn query(
         .current()
         .objects
         .iter()
-        .filter(|(id, value)| selected_family(&value.family, id.as_str()).is_some())
+        .filter(|(id, value)| {
+            selected_family(&value.family, id.as_str())
+                .is_some_and(|family| in_selected_group(family, request))
+        })
         .count();
     if expected_count > limits.max_reports {
         return Err(ReportCatalogError::OverBudget);
     }
 
-    // Build the complete current index before reading payloads or applying user predicates.
+    // Build the complete current catalog-group index before reading payloads or applying
+    // interval/page predicates. Default and legacy families exclude the observer group.
     // Matching a family alone cannot smuggle an arbitrary object into the native report set.
     let mut current = BTreeMap::new();
+    let mut withdrawn = BTreeSet::new();
     for batch in ledger.batches() {
         if cancelled() || cx.checkpoint("report_catalog:index").is_err() {
             return Err(ReportCatalogError::Cancelled);
         }
         for delta in &batch.deltas {
-            let Some(family) = selected_declaration(batch, delta) else {
+            let Some(family) = selected_declaration(batch, delta)
+                .filter(|family| in_selected_group(*family, request))
+            else {
                 continue;
             };
             let revision = ledger
@@ -107,6 +130,14 @@ pub(super) fn query(
                 .get(&delta.object_id)
                 .ok_or(ReportCatalogError::InvalidRecord)?;
             if revision.family != delta.family || revision.generation != delta.new_generation {
+                if family == ReportCatalogFamily::ObserverEvent
+                    && observer::withdrawn_beat(&owner, batch, delta, revision)
+                {
+                    withdrawn.insert(&delta.object_id);
+                }
+                continue;
+            }
+            if withdrawn.contains(&delta.object_id) {
                 continue;
             }
             if revision.payload_digest != delta.payload_digest
@@ -116,7 +147,7 @@ pub(super) fn query(
                 || delta.prior_generation.is_some()
                 || delta.new_generation != 1
                 || delta.operation_id.is_some()
-                || batch.deltas.len() != 1
+                || (family != ReportCatalogFamily::ObserverEvent && batch.deltas.len() != 1)
                 || batch.batch_digest != batch.computed_digest()
                 || !batch.is_canonically_ordered()
                 || batch.new_anchor.site_lineage != owner.site_lineage()
@@ -131,15 +162,26 @@ pub(super) fn query(
             }
         }
     }
-    if current.len() != expected_count {
+    if current.len() + withdrawn.len() != expected_count {
         return invalid();
     }
+    let observer_prefixes = if current
+        .values()
+        .any(|(family, _, _)| *family == ReportCatalogFamily::ObserverEvent)
+    {
+        observer::prefixes(&owner)?
+    } else {
+        BTreeMap::new()
+    };
     let mut rows = Vec::with_capacity(current.len());
     for (_, (family, batch, delta)) in current {
         if cancelled() || cx.checkpoint("report_catalog:metadata").is_err() {
             return Err(ReportCatalogError::Cancelled);
         }
         rows.push(match family {
+            ReportCatalogFamily::ObserverEvent => {
+                observer::read(&owner, batch, delta, &observer_prefixes)?
+            }
             ReportCatalogFamily::PackageDetectionRecord => detection(&owner, batch, delta)?,
             ReportCatalogFamily::PackageZoneReport => zone(&owner, batch, delta)?,
             ReportCatalogFamily::ModelInvocationReceipt => model_run(&owner, batch, delta, cx)
@@ -152,13 +194,31 @@ pub(super) fn query(
                 })?,
         });
     }
+    observer::mark_superseded(&mut rows);
     rows.sort_by_key(|row| (row.family, row.report_digest));
     if !rows.windows(2).all(|pair| {
         (pair[0].family, pair[0].report_digest) < (pair[1].family, pair[1].report_digest)
     }) {
         return invalid();
     }
-    let mut result = result::compile(owner.snapshot().clone(), request, &limits, rows)?;
+    let compile =
+        |description| result::compile(owner.snapshot(), request, &limits, &rows, description);
+    let mut result = match compile(request.filter.description()) {
+        // Before observer discovery, complete cursors committed the same rows and
+        // scope with a different plan description. Try precisely that encoding
+        // once against the same verified snapshot. Never translate an offset.
+        Err(ReportCatalogError::Continuation(ContinuationError::WrongStream))
+            if request.continuation.is_some()
+                && request.filter.family != Some(ReportCatalogFamily::ObserverEvent) =>
+        {
+            if cancelled() || cx.checkpoint("report_catalog:legacy_cursor").is_err() {
+                return Err(ReportCatalogError::Cancelled);
+            }
+            compile(request.filter.pre_observer_description())?
+        }
+        result => result?,
+    };
+    result.withdrawn_beats = withdrawn.len();
     if cancelled() || cx.checkpoint("report_catalog:complete").is_err() {
         return Err(ReportCatalogError::Cancelled);
     }
@@ -271,6 +331,7 @@ fn detection(
         validity,
         committed_sequence: batch.new_anchor.commit_sequence,
         model_run: None,
+        observer_event: None,
     })
 }
 
@@ -331,6 +392,7 @@ fn zone(
         validity: delta.validity,
         committed_sequence: batch.new_anchor.commit_sequence,
         model_run: None,
+        observer_event: None,
     })
 }
 
@@ -358,5 +420,6 @@ fn model_run(
         validity: metadata.validity,
         committed_sequence: metadata.authority_anchor.commit_sequence,
         model_run: Some(metadata),
+        observer_event: None,
     })
 }

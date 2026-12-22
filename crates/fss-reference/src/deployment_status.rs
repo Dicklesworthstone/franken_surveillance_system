@@ -469,7 +469,8 @@ impl StatusReadIo for HostStatusReadIo {
                 .ok_or(StatusError::OverBudget)?;
         }
         checkpoint()?;
-        DeploymentHistory::read(root, limits).map_err(Into::into)
+        // Status inventories the primary and standing journals separately and rechecks both.
+        DeploymentHistory::read_for_status(root, limits).map_err(Into::into)
     }
 
     fn native_writer_state(&self, root: &Path) -> WriterState {
@@ -726,7 +727,23 @@ pub fn inspect_deployment_status_with(
 }
 
 fn replay_standing(bytes: &[u8], limits: &StatusLimits) -> Result<StandingInventory, StatusError> {
-    if bytes.len() > limits.snapshot.max_journal_bytes {
+    let journal =
+        verified_standing_journal(bytes, limits.snapshot.max_journal_bytes, limits.max_objects)?;
+    Ok(StandingInventory {
+        digest: ContentDigest::sha256(bytes),
+        bytes: bytes.len(),
+        operations: journal.operations().cloned().collect(),
+    })
+}
+
+/// Standing notifications never admit an incomplete tail or an unrelated effect intent.
+/// Keep exactly the same verification boundary for status and agent reads.
+pub(crate) fn verified_standing_journal(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_operations: usize,
+) -> Result<fss_core::EffectJournal, StatusError> {
+    if bytes.len() > max_bytes {
         return Err(StatusError::OverBudget);
     }
     let report = fss_ledger::doctor(bytes).map_err(|_| StatusError::Corrupt)?;
@@ -739,10 +756,9 @@ fn replay_standing(bytes: &[u8], limits: &StatusLimits) -> Result<StandingInvent
     let recovery = fss_ledger::recover_bytes(bytes).map_err(|_| StatusError::Corrupt)?;
     let journal = crate::durable_effect::replay_records(recovery.records())
         .map_err(|_| StatusError::Corrupt)?;
-    let mut operations = Vec::new();
-    for op in journal.operations() {
+    for (index, op) in journal.operations().enumerate() {
         // A bounded status page cannot silently omit older unresolved effects.
-        if operations.len() >= limits.max_objects.min(1024) {
+        if index >= max_operations.min(1024) {
             return Err(StatusError::OverBudget);
         }
         let intent = &op.intent;
@@ -758,13 +774,16 @@ fn replay_standing(bytes: &[u8], limits: &StatusLimits) -> Result<StandingInvent
         {
             return Err(StatusError::Corrupt);
         }
-        operations.push(op.clone());
     }
-    Ok(StandingInventory {
-        digest: ContentDigest::sha256(bytes),
-        bytes: bytes.len(),
-        operations,
-    })
+    // The native notifier always prepares this exact obligation. A valid journal
+    // checksum cannot authorize a different meaning of delivery or supply free
+    // text to the agent's obligation projection.
+    if journal.obligations().any(|obligation| {
+        obligation.terminal_predicate != crate::notify::escalation::NOTIFY_TERMINAL_PREDICATE
+    }) {
+        return Err(StatusError::Corrupt);
+    }
+    Ok(journal)
 }
 
 fn inspect_native_status(

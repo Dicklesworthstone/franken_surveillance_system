@@ -334,6 +334,13 @@ fn test_request<'a>(
 }
 
 fn publication(variant: &Variant) -> Result<ReferenceSituationPublication, Box<dyn Error>> {
+    publication_with_frontier(variant, |_, _| {})
+}
+
+fn publication_with_frontier(
+    variant: &Variant,
+    edit: impl FnOnce(&mut Vec<ActionAffordance>, &mut Vec<String>),
+) -> Result<ReferenceSituationPublication, Box<dyn Error>> {
     let mut anchor = LedgerAnchor::genesis("site:meaningful-delta");
     anchor.commit_sequence = variant.sequence;
     let evidence = ContentDigest::sha256(b"meaningful-delta-evidence");
@@ -357,7 +364,7 @@ fn publication(variant: &Variant) -> Result<ReferenceSituationPublication, Box<d
         coverage_boundary_handles: variant.coverage.clone(),
     };
     let retained_worlds = world_envelope.world_ids();
-    let affordances = if variant.include_affordance {
+    let mut affordances = if variant.include_affordance {
         vec![ActionAffordance {
             affordance_id: "affordance:meaningful-delta:investigate".to_owned(),
             operation: "investigate".to_owned(),
@@ -425,10 +432,11 @@ fn publication(variant: &Variant) -> Result<ReferenceSituationPublication, Box<d
     knowledge_cells.extend(variant.custom_cells.iter().cloned());
     knowledge_cells.sort_by(|left, right| left.claim_id().cmp(right.claim_id()));
 
-    let next = affordances
+    let mut next = affordances
         .iter()
         .map(|affordance| affordance.affordance_id.clone())
         .collect();
+    edit(&mut affordances, &mut next);
     let frame = SituationFrame {
         frame_id: format!("frame:meaningful-delta:{}", variant.sequence),
         objective_id: "objective:meaningful-delta".to_owned(),
@@ -500,6 +508,189 @@ fn publication(variant: &Variant) -> Result<ReferenceSituationPublication, Box<d
         },
     )
     .map_err(|error| -> Box<dyn Error> { Box::new(error) })
+}
+
+#[test]
+fn fss_219_changed_action_under_the_same_id_invalidates_the_previous_recommendation()
+-> Result<(), Box<dyn Error>> {
+    use fss_reference::agent_follow::{FollowItem, follow_items};
+
+    let mut variant = Variant::baseline()?;
+    let basis = publication(&variant)?;
+    variant.sequence += 1;
+    type Change = (&'static str, fn(&mut ActionAffordance));
+    let changes: [Change; 7] = [
+        ("operation", |action| {
+            action.operation = "inspect".to_owned()
+        }),
+        ("target", |action| {
+            action.target = "fss://event/replacement/evidence".to_owned()
+        }),
+        ("class", |action| action.class = AffordanceClass::Wait),
+        ("requiredCapabilities", |action| {
+            action
+                .required_capabilities
+                .insert("capability:extra".to_owned());
+        }),
+        ("supportedWorlds", |action| action.supported_worlds.clear()),
+        ("unsafeWorlds", |action| {
+            action.unsafe_worlds = std::mem::take(&mut action.supported_worlds);
+        }),
+        ("reversible", |action| action.reversible = false),
+    ];
+    for (field, change) in changes {
+        let result = publication_with_frontier(&variant, |actions, _| change(&mut actions[0]))?;
+        let delta = classify_reference_meaningful_delta(&basis, &result)?;
+        assert!(delta.classes.contains(&MeaningfulDeltaClass::MaterialState));
+        assert!(
+            delta
+                .classes
+                .contains(&MeaningfulDeltaClass::PlanInvalidation),
+            "{field}"
+        );
+        assert!(delta.is_non_coalescible());
+        assert_eq!(delta.invalidated_assumptions.len(), 1);
+        let reason = &delta.invalidated_assumptions[0];
+        assert!(reason.contains("affordance:meaningful-delta:investigate"));
+        assert!(reason.contains(field), "{reason}");
+        assert!(!reason.contains("fss://") && !reason.contains("capability:extra"));
+        let items = follow_items(&delta);
+        assert_eq!(
+            items,
+            vec![FollowItem::InvalidatedAssumption(reason.clone())]
+        );
+        assert!(items[0].critical());
+        assert_eq!(
+            delta.delta_digest(),
+            classify_reference_meaningful_delta(&basis, &result)?.delta_digest()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_219_frontier_permutation_and_alternative_changes_do_not_invalidate_next()
+-> Result<(), Box<dyn Error>> {
+    let two_actions = |sequence, reverse, alternative_target: &str| {
+        let mut variant = Variant::baseline()?;
+        variant.sequence = sequence;
+        publication_with_frontier(&variant, |actions, _| {
+            let mut other = actions[0].clone();
+            other.affordance_id = "affordance:alternative".to_owned();
+            other.target = alternative_target.to_owned();
+            actions.push(other);
+            if reverse {
+                actions.reverse();
+            }
+        })
+    };
+    let basis = two_actions(1, false, "fss://event/alternative/a")?;
+    let permuted = two_actions(2, true, "fss://event/alternative/a")?;
+    let same = classify_reference_meaningful_delta(&basis, &permuted)?;
+    assert!(same.silence_certificate.is_some());
+    let changed = two_actions(2, true, "fss://event/alternative/b")?;
+    let delta = classify_reference_meaningful_delta(&basis, &changed)?;
+    assert!(delta.classes.contains(&MeaningfulDeltaClass::MaterialState));
+    assert!(delta.invalidated_assumptions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn fss_219_changed_branch_condition_requires_revalidation() -> Result<(), Box<dyn Error>> {
+    let conditional = |sequence, predicate: &str| {
+        let mut variant = Variant::baseline()?;
+        variant.sequence = sequence;
+        publication_with_frontier(&variant, |actions, _| {
+            actions[0].class = AffordanceClass::Conditional;
+            actions[0].branch_predicate = Some(predicate.to_owned());
+        })
+    };
+    let basis = conditional(1, "door is closed")?;
+    let result = conditional(2, "door is locked")?;
+    let delta = classify_reference_meaningful_delta(&basis, &result)?;
+    assert!(
+        delta
+            .classes
+            .contains(&MeaningfulDeltaClass::PlanInvalidation)
+    );
+    assert!(delta.invalidated_assumptions[0].contains("branchPredicate"));
+    assert!(!delta.invalidated_assumptions[0].contains("door"));
+    Ok(())
+}
+
+#[test]
+fn fss_219_next_membership_changes_are_visible_even_with_an_unchanged_frontier()
+-> Result<(), Box<dyn Error>> {
+    let mut variant = Variant::baseline()?;
+    let available = publication_with_frontier(&variant, |_, next| next.clear())?;
+    variant.sequence += 1;
+    let recommended = publication(&variant)?;
+    let enabled = classify_reference_meaningful_delta(&available, &recommended)?;
+    assert!(enabled.silence_certificate.is_none());
+    assert!(
+        enabled
+            .classes
+            .contains(&MeaningfulDeltaClass::MaterialState)
+    );
+    assert!(enabled.invalidated_assumptions.is_empty());
+    variant.sequence += 1;
+    let withdrawn = publication_with_frontier(&variant, |_, next| next.clear())?;
+    let removed = classify_reference_meaningful_delta(&recommended, &withdrawn)?;
+    assert!(
+        removed
+            .classes
+            .contains(&MeaningfulDeltaClass::PlanInvalidation)
+    );
+    assert!(removed.is_non_coalescible());
+    for class in [AffordanceClass::Blocked, AffordanceClass::Unavailable] {
+        assert!(
+            publication_with_frontier(&variant, |actions, _| actions[0].class = class).is_err()
+        );
+        let blocked = publication_with_frontier(&variant, |actions, next| {
+            actions[0].class = class;
+            next.clear();
+        })?;
+        let delta = classify_reference_meaningful_delta(&recommended, &blocked)?;
+        assert_eq!(
+            delta.invalidated_assumptions,
+            removed.invalidated_assumptions
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fss_219_repricing_explanation_and_resource_pressure_are_distinct() -> Result<(), Box<dyn Error>>
+{
+    let mut variant = Variant::baseline()?;
+    let basis = publication(&variant)?;
+    variant.sequence += 1;
+    let cost = BudgetVector::builder().bytes(4096).tokens(400).build()?;
+    let repriced = publication_with_frontier(&variant, |actions, _| actions[0].cost = cost)?;
+    let price = classify_reference_meaningful_delta(&basis, &repriced)?;
+    assert!(price.silence_certificate.is_some());
+    let original = classify_reference_meaningful_delta(&basis, &publication(&variant)?)?;
+    assert_ne!(price.selection_witness, original.selection_witness);
+    let explanation = publication_with_frontier(&variant, |actions, _| {
+        actions[0].rationale = "Check the evidence again.".to_owned();
+    })?;
+    let reason = classify_reference_meaningful_delta(&basis, &explanation)?;
+    assert!(
+        reason
+            .classes
+            .contains(&MeaningfulDeltaClass::MaterialState)
+    );
+    assert!(reason.invalidated_assumptions.is_empty());
+    variant.pressure = ResourcePressure::Constrained;
+    let pressured = publication_with_frontier(&variant, |actions, _| actions[0].cost = cost)?;
+    let pressure = classify_reference_meaningful_delta(&basis, &pressured)?;
+    assert!(
+        pressure
+            .classes
+            .contains(&MeaningfulDeltaClass::BudgetPressure)
+    );
+    assert!(pressure.invalidated_assumptions.is_empty());
+    Ok(())
 }
 
 /// F1: A silence certificate must never be issued under degraded coverage or coverage gaps.
@@ -1366,6 +1557,70 @@ fn test_inv056_silence_certificate_issued_for_identical_nominal_publications()
     );
     cert.validate()?;
     delta.validate()?;
+    Ok(())
+}
+
+#[test]
+fn fss_208_follow_preserves_every_loss_and_recovery_across_three_domains()
+-> Result<(), Box<dyn Error>> {
+    use fss_core::DeltaPriority;
+    use fss_reference::agent_follow::{FollowItem, follow_items};
+
+    let domains = ["fss://coverage/a", "fss://coverage/b", "fss://coverage/c"];
+    let variant = |mask: u8, sequence| -> Result<Variant, Box<dyn Error>> {
+        let mut value = Variant::baseline()?;
+        value.sequence = sequence;
+        value.coverage = domains
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, domain)| (*domain).to_owned())
+            .collect();
+        Ok(value)
+    };
+    for before in 1_u8..8 {
+        let basis = publication(&variant(before, 1)?)?;
+        for after in 1_u8..8 {
+            let result = publication(&variant(after, 2)?)?;
+            let delta = classify_reference_meaningful_delta(&basis, &result)?;
+            delta.validate()?;
+            let lost = before & !after;
+            let recovered = after & !before;
+            assert_eq!(
+                delta.classes.contains(&MeaningfulDeltaClass::CoverageLoss),
+                lost != 0
+            );
+            assert_eq!(
+                delta
+                    .classes
+                    .contains(&MeaningfulDeltaClass::CoverageRecovery),
+                recovered != 0
+            );
+            assert_eq!(delta.silence_certificate.is_some(), before == after);
+            assert_eq!(delta.is_non_coalescible(), before != after);
+            let priority = if lost != 0 {
+                DeltaPriority::Critical
+            } else if recovered != 0 {
+                DeltaPriority::High
+            } else {
+                DeltaPriority::Low
+            };
+            assert_eq!(delta.priority, priority);
+            let items = follow_items(&delta);
+            for (bit, domain) in domains.iter().enumerate() {
+                let direction = if lost & (1 << bit) != 0 {
+                    "lost"
+                } else if recovered & (1 << bit) != 0 {
+                    "recovered"
+                } else {
+                    continue;
+                };
+                let item = FollowItem::Coverage(format!("coverage handle {direction}: {domain}"));
+                assert!(item.critical());
+                assert_eq!(items.iter().filter(|entry| **entry == item).count(), 1);
+            }
+        }
+    }
     Ok(())
 }
 

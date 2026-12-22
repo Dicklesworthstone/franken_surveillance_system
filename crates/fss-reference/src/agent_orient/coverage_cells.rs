@@ -46,10 +46,30 @@ pub(super) fn assess_coverage(
         // Keep transport history separate from independently certified
         // source or analysis intervals. A frame is no observation of absence.
         let zone = ContentDigest::sha256(record.zone_id.as_bytes()).to_text();
+        let mut gaps = vec![format!(
+            "{} {} daemon sample at commit {} [{}..{} ns] was {} with {} active gaps and {} health conflicts. Current activity unknown. Evidence {}.",
+            record.sensor_id.as_str(),
+            sample.zone_label(),
+            sample.committed_sequence,
+            record.window.earliest.0,
+            record.window.latest.0,
+            record.status.as_str(),
+            record.active_gaps,
+            record.health_conflicts,
+            sample.payload_digest,
+        )];
+        if let Some(loss) = sample.last_health_exclusion {
+            gaps.push(format!(
+                "{} {} last health exclusion [{}..{} ns] at commit {}. {} affected revisions, possibly overlapping. Cause uncertain. Evidence {}.",
+                record.sensor_id.as_str(), sample.zone_label(), loss.window.earliest.0,
+                loss.window.latest.0, loss.committed_sequence, loss.record_count, loss.payload_digest,
+            ));
+        }
         assessment.zones.push(ZoneAssessment {
             sensor_id: Some(record.sensor_id.as_str().to_owned()),
             scope: format!("daemon-zone:{}", &zone[7..23]),
             native_sample: Some(sample.payload_digest),
+            native_exclusion: sample.last_health_exclusion,
             zone_id: sample.zone_label(),
             state: ZoneCoverageState::NotObservable,
             window: None,
@@ -58,12 +78,7 @@ pub(super) fn assess_coverage(
             health_conflicts: Vec::new(),
             calibration_invalidations: Vec::new(),
             basis: None,
-            gaps: vec![format!(
-                "{} {} daemon sample at commit {} [{}..{} ns] was {} with {} active gaps and {} health conflicts. Current activity unknown. Evidence {}.",
-                record.sensor_id.as_str(), sample.zone_label(), sample.committed_sequence,
-                record.window.earliest.0, record.window.latest.0, record.status.as_str(),
-                record.active_gaps, record.health_conflicts, sample.payload_digest,
-            )],
+            gaps,
             visibility: None,
             pose_provenance: None,
             pose_uncertainty: None,
@@ -372,6 +387,12 @@ pub(super) fn zone_coverage_cell(
             .iter()
             .copied()
             .chain(zone.native_sample)
+            .chain(zone.native_exclusion.and_then(|loss| loss.prior_hold))
+            .chain(
+                zone.native_exclusion
+                    .map(|loss| loss.payload_digest)
+                    .filter(|digest| Some(*digest) != zone.native_sample),
+            )
             .collect(),
         contradictions: if zone.state == ZoneCoverageState::Covered {
             Vec::new()

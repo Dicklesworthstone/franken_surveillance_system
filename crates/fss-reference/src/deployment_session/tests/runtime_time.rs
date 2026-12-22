@@ -11,7 +11,7 @@ use crate::agent_session::checkpoint::journal::{
 use crate::agent_session::work_claims::WorkClaimLimits;
 use crate::deployment_session::{
     SessionContext, SessionJournal, SessionTimeAuthority, SessionTimeError,
-    orient::{OrientSessionRequest, orient_session},
+    orient::{OrientSessionRequest, orient_session, orient_session_observed},
     plan::hold_planning_context,
 };
 
@@ -71,6 +71,61 @@ fn orient_request(session: &fss_core::SessionId) -> TestResult<OrientSessionRequ
         view: AgentView::Brief,
         budget_tokens: None,
     })
+}
+
+#[test]
+fn refused_view_observes_the_admitted_head_only_after_request_validation() -> TestResult {
+    let fixture = Fixture::new("runtime-shortfall-position", SITE)?;
+    let clock = Clock::new(&fixture.root, START);
+    let mut opening = open_request()?;
+    opening.token_budget = 1_599;
+    let opened = open_session(clock.context(), &opening)?;
+    let history = DeploymentHistory::read(&fixture.root, &OrientLimits::default())?;
+    let head = history.snapshot_at(history.head())?;
+    let mut request = orient_request(&opened.session.session_id)?;
+    let mut position = None;
+    request.budget_tokens = Some(0);
+    assert!(
+        orient_session_observed(clock.context(), &request, |anchor, at| {
+            position = Some((anchor.clone(), at));
+        })
+        .is_err()
+    );
+    assert_eq!(position, None);
+    request.budget_tokens = Some(1_600);
+    assert!(matches!(
+        orient_session_observed(clock.context(), &request, |anchor, at| {
+            position = Some((anchor.clone(), at));
+        }),
+        Err(DeploymentSessionError::SessionViewOverBudget)
+    ));
+    assert_eq!(position, Some((head.anchor, head.latest_evidence_time)));
+    assert_eq!(retained(&fixture.root)?.spent_tokens, 0);
+    Ok(())
+}
+
+#[test]
+fn a_view_over_the_grant_must_recheck_expiry_before_disclosing_the_shortfall() -> TestResult {
+    let fixture = Fixture::new("runtime-shortfall-expiry", SITE)?;
+    let clock = Clock::new(&fixture.root, START);
+    let mut opening = open_request()?;
+    opening.token_budget = 1_599;
+    let opened = open_session(clock.context(), &opening)?;
+    let mut request = orient_request(&opened.session.session_id)?;
+    request.budget_tokens = Some(1_600);
+    clock.set(opened.session.expires_at_ns - 1);
+    clock
+        .advance_after_observation
+        .set(Some(TimestampNs(opened.session.expires_at_ns)));
+    assert!(matches!(
+        orient_session(clock.context(), &request),
+        Err(DeploymentSessionError::SessionUnknown)
+    ));
+    let expired = retained(&fixture.root)?;
+    assert!(expired.closed);
+    assert_eq!(expired.spent_tokens, 0);
+    assert_eq!(expired.last_observed_at.0, opened.session.expires_at_ns);
+    Ok(())
 }
 
 #[test]

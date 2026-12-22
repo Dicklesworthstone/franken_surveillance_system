@@ -49,6 +49,67 @@ fn checkpoint_roundtrip_preserves_heads_history_charges_and_retries() -> TestRes
 }
 
 #[test]
+fn competing_workspace_writers_recover_exact_winner_and_preserve_loser_on_retry() -> TestResult {
+    for (winner, loser) in [("north", "south"), ("south", "north")] {
+        let mut f = Fixture::new()?;
+        let initial = f.write(f.initial())?;
+        let propose = |prior: &WorkspaceRevision, side: &str| {
+            let mut capsule = prior.capsule().clone();
+            capsule.revision += 1;
+            capsule.unknowns.push(format!("unknown:{side}"));
+            capsule.decision_digest = format!("decision:{side}");
+            WorkspaceWrite {
+                expected_head: Some(prior.digest()),
+                mode: WorkspaceWriteMode::Advance,
+                capsule,
+            }
+        };
+        let accepted = propose(&initial, winner);
+        let stale = propose(&initial, loser);
+        let first = f.write(accepted.clone())?;
+        first.capsule().verify_supersedes(initial.capsule(), &[])?;
+
+        // The successful writer loses its acknowledgement. Restart before either retry.
+        let checkpoint = f.workspaces.checkpoint(MAX_WORKSPACE_CHECKPOINT_BYTES)?;
+        f.workspaces = restore(checkpoint.as_bytes(), checkpoint.digest())?;
+        assert!(matches!(f.write(stale), Err(WorkspaceError::StaleHead)));
+        assert_eq!(f.write(accepted.clone())?, first);
+        assert_eq!(
+            f.workspaces.checkpoint(MAX_WORKSPACE_CHECKPOINT_BYTES)?,
+            checkpoint
+        );
+
+        // Only a new proposal naming the winner can retain both observations.
+        let second = f.write(propose(&first, loser))?;
+        second.capsule().verify_supersedes(first.capsule(), &[])?;
+        assert_eq!(second.parent_digest(), Some(first.digest()));
+        let mut expected = initial.capsule().unknowns.clone();
+        expected.extend([format!("unknown:{winner}"), format!("unknown:{loser}")]);
+        assert_eq!(second.capsule().unknowns, expected);
+        let final_checkpoint = f.workspaces.checkpoint(MAX_WORKSPACE_CHECKPOINT_BYTES)?;
+        f.workspaces = restore(final_checkpoint.as_bytes(), final_checkpoint.digest())?;
+        assert_eq!(f.write(accepted)?, first);
+        for revision in [&initial, &first, &second] {
+            let read = f.workspaces.resume(
+                &mut f.sessions,
+                &f.principal,
+                &f.capsule.session_id,
+                revision.digest(),
+                TimestampNs(20),
+            )?;
+            assert_eq!(&read.revision, revision);
+            assert_eq!(read.head_digest, second.digest());
+            assert_eq!(read.superseded, revision != &second);
+        }
+        assert_eq!(
+            f.workspaces.checkpoint(MAX_WORKSPACE_CHECKPOINT_BYTES)?,
+            final_checkpoint
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn recovery_retains_rebase_debt_obligations_and_invalidated_actions() -> TestResult {
     let mut f = Fixture::new()?;
     let first = f.write(f.initial())?;
@@ -74,6 +135,10 @@ fn recovery_retains_rebase_debt_obligations_and_invalidated_actions() -> TestRes
         TimestampNs(20),
     )?;
     assert_eq!(resumed.revision, rebased);
+    resumed
+        .revision
+        .capsule()
+        .verify_supersedes(first.capsule(), resumed.revision.invalidated_actions())?;
     assert_eq!(
         resumed.revision.invalidated_actions(),
         first.capsule.next_actions.as_slice()

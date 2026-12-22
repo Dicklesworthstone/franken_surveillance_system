@@ -91,6 +91,23 @@ pub(crate) use health::{HealthWithdrawals, WitnessSelection};
 /// reported as unattributed (every zone stale), never skipped.
 pub const MAX_COVERAGE_CAPSULE_READS: usize = 4096;
 
+/// Most recent excluded health interval in this retained sensor and zone lineage.
+/// Successive records can describe one hold. Never sum their durations or infer
+/// an outage between separate holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeHealthExclusion {
+    /// Number of affected revisions, including overlapping and superseded ones.
+    pub record_count: u64,
+    /// Bounds of the last excluded revision, including any recovery warm-up.
+    pub window: CaptureInterval,
+    /// Exact retained coverage payload of that revision.
+    pub payload_digest: ContentDigest,
+    /// Position of the excluded revision within the requested prefix.
+    pub committed_sequence: u64,
+    /// Prior conflict establishing the meaning of a legacy release advisory.
+    pub prior_hold: Option<ContentDigest>,
+}
+
 /// Last committed daemon transport and health sample for a sensor/zone.
 /// This cannot certify the absence of an event, even for a covered sample.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,9 +118,40 @@ pub struct NativeCoverage {
     pub payload_digest: ContentDigest,
     /// Position of this sample within the requested prefix.
     pub committed_sequence: u64,
+    /// Historical exclusion survives recovery. It grants no negative-read authority.
+    pub last_health_exclusion: Option<NativeHealthExclusion>,
 }
 
 impl NativeCoverage {
+    pub(super) fn advance(
+        prior: Option<Self>,
+        record: fss_projection_store::CoverageWitnessPayload,
+        payload_digest: ContentDigest,
+        committed_sequence: u64,
+        witnessed: bool,
+    ) -> Self {
+        let prior_hold = prior.as_ref().and_then(|sample| {
+            crate::retained_source::native::extends_health_hold(&sample.record, &record, witnessed)
+                .then_some(sample.payload_digest)
+        });
+        let mut last_health_exclusion = prior.and_then(|sample| sample.last_health_exclusion);
+        if record.health_conflicts > 0 || prior_hold.is_some() {
+            last_health_exclusion = Some(NativeHealthExclusion {
+                record_count: last_health_exclusion.map_or(1, |previous| previous.record_count + 1),
+                window: record.window,
+                payload_digest,
+                committed_sequence,
+                prior_hold,
+            });
+        }
+        Self {
+            record,
+            payload_digest,
+            committed_sequence,
+            last_health_exclusion,
+        }
+    }
+
     /// Do not interpolate arbitrary archived zone text into agent instructions.
     #[must_use]
     pub fn zone_label(&self) -> String {
@@ -312,6 +360,8 @@ pub struct ZoneAssessment {
     pub scope: String,
     /// Historical daemon sample digest, kept separate from negative-read witnesses.
     pub native_sample: Option<ContentDigest>,
+    /// Last withheld health revision for this exact native lineage.
+    pub native_exclusion: Option<NativeHealthExclusion>,
     /// Zone identifier.
     pub zone_id: String,
     /// State.
@@ -704,6 +754,7 @@ pub(super) fn assess(
             sensor_id: Some(sensor.clone()),
             scope: scope.clone(),
             native_sample: None,
+            native_exclusion: None,
             zone_id,
             state: ZoneCoverageState::Stale,
             window: None,
@@ -866,6 +917,7 @@ pub(super) fn assess(
             sensor_id: None,
             scope: format!("event-zone:{zone_id}"),
             native_sample: None,
+            native_exclusion: None,
             zone_id: zone_id.clone(),
             state: ZoneCoverageState::NotObservable,
             window: None,
@@ -917,6 +969,7 @@ fn assess_source_domains(source_records: &[RetainedSourceCoverage]) -> Vec<ZoneA
                 sensor_id: None,
                 scope,
                 native_sample: None,
+                native_exclusion: None,
                 zone_id: domain.to_owned(),
                 state: ZoneCoverageState::NotObservable,
                 window: None,

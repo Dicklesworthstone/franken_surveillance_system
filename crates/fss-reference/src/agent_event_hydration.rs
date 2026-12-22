@@ -239,11 +239,21 @@ pub fn build_event_hydration_catalog(
     if h0.payload.len() > MAX_EVENT_HYDRATION_H0_BYTES {
         return Err(EventHydrationBuildError::Limit);
     }
-    let synopsis = descriptor.to_h1_synopsis(synopsis_content(snapshot, &explanation)?)?;
-    let h1 = synopsis.to_hydration_artifact()?;
-    if h1.payload.len() > MAX_EVENT_HYDRATION_H1_BYTES {
-        return Err(EventHydrationBuildError::Limit);
-    }
+    // Keep every previously issued artifact byte-for-byte stable. Only a size refusal can
+    // select the second encoding, under the same descriptor, price and completeness limits.
+    let compile = |group_edges| {
+        let content = synopsis_content(snapshot, &explanation, group_edges)?;
+        let synopsis = descriptor.to_h1_synopsis(content)?;
+        let h1 = synopsis.to_hydration_artifact()?;
+        if h1.payload.len() > MAX_EVENT_HYDRATION_H1_BYTES {
+            return Err(EventHydrationBuildError::Limit);
+        }
+        Ok((synopsis, h1))
+    };
+    let (synopsis, h1) = match compile(false) {
+        Err(EventHydrationBuildError::Limit) if retained.event.evidence.len() > 1 => compile(true)?,
+        result => result?,
+    };
     let mut catalog = ReferenceHydrationCatalog::with_limits(ReferenceHydrationLimits {
         // Only this event descriptor is reconstructed, but the durable catalog checkpoint
         // also retains unrelated source-custody commitments. That journal-wide metadata uses
@@ -273,6 +283,7 @@ pub fn build_event_hydration_catalog(
 fn synopsis_content(
     snapshot: &DeploymentSnapshot,
     explanation: &EventExplanation,
+    group_edges: bool,
 ) -> Result<H1ContentSpec, EventHydrationBuildError> {
     let retained = &explanation.event;
     let event = &retained.event;
@@ -337,19 +348,7 @@ fn synopsis_content(
     for track in &event.track_ids {
         facts.add("track", track, ProvenanceClass::Observed)?;
     }
-    for edge in &event.evidence {
-        facts.add(
-            "evidence-edge",
-            &format!(
-                "Recorded evidence {} has class {}, relation {}, supports={}, failure domain {}, capsule {}, identity {}. This is an exact recorded reference; its original payload was not read.",
-                edge.digest, fss_core::event::evidence_class_as_str(edge.class), edge.relation.as_str(), edge.supports,
-                edge.failure_domain,
-                edge.capsule_digest.map_or_else(|| "none".to_owned(), |value| value.to_text()),
-                edge.identity_digest.map_or_else(|| "none".to_owned(), |value| value.to_text())
-            ),
-            ProvenanceClass::Observed,
-        )?;
-    }
+    facts.add_evidence(retained, group_edges)?;
     for receipt in &event.model_receipts {
         facts.add(
             "model-receipt-reference",
@@ -471,6 +470,73 @@ struct MetadataFacts<'a> {
     facts: Vec<WorldFact>,
 }
 impl MetadataFacts<'_> {
+    // Each group is a consecutive slice, never a set. Keep repeated references and the
+    // capsule paired with each digest, even when a capsule is absent. Two full SHA-256
+    // pairs and their group label fit within a single 360-byte statement chunk.
+    fn add_evidence(
+        &mut self,
+        retained: &RetainedEvent,
+        group_edges: bool,
+    ) -> Result<(), EventHydrationBuildError> {
+        let runs = retained.event.evidence.chunk_by(|a, b| {
+            group_edges
+                && a.class == b.class
+                && a.relation == b.relation
+                && a.supports == b.supports
+                && a.failure_domain == b.failure_domain
+                && a.identity_digest == b.identity_digest
+        });
+        for (index, run) in runs.enumerate() {
+            let edge = &run[0];
+            let class = fss_core::event::evidence_class_as_str(edge.class);
+            let relation = edge.relation.as_str();
+            let identity = edge
+                .identity_digest
+                .map_or_else(|| "none".to_owned(), |d| d.to_text());
+            if run.len() == 1 {
+                let capsule = edge
+                    .capsule_digest
+                    .map_or_else(|| "none".to_owned(), |d| d.to_text());
+                self.add(
+                    "evidence-edge",
+                    &format!(
+                        "Recorded evidence {} has class {class}, relation {relation}, supports={}, \
+                         failure domain {}, capsule {capsule}, identity {identity}. This is an exact \
+                         recorded reference; its original payload was not read.",
+                        edge.digest, edge.supports, edge.failure_domain,
+                    ),
+                    ProvenanceClass::Observed,
+                )?;
+                continue;
+            }
+            let number = index + 1;
+            self.add(
+                "evidence-run",
+                &format!(
+                    "Group {number}: {} ordered evidence/capsule pairs, class {class}, \
+                     relation {relation}, supports={}, identity {identity}, failure domain {}",
+                    run.len(),
+                    edge.supports,
+                    edge.failure_domain,
+                ),
+                ProvenanceClass::Observed,
+            )?;
+            for pair in run.chunks(2) {
+                let mut statement = format!("Group {number}:");
+                for item in pair {
+                    statement.push_str(&format!(
+                        " {}/{}",
+                        item.digest,
+                        item.capsule_digest
+                            .map_or_else(|| "none".to_owned(), |d| d.to_text()),
+                    ));
+                }
+                self.add("evidence-pairs", &statement, ProvenanceClass::Observed)?;
+            }
+        }
+        Ok(())
+    }
+
     fn add(
         &mut self,
         category: &str,

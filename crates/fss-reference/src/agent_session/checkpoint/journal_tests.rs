@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::error::Error;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -350,6 +352,205 @@ fn hydration_fixture() -> Result<HydrationFixture, Box<dyn Error>> {
         issued_at: TimestampNs(10),
     })?;
     Ok((store, session, alias, request, catalog))
+}
+
+// A stale snapshot can be individually canonical, correctly framed, and covered by
+// the supplied tip. Recovery must also check its relationship to the preceding state.
+fn refuses_regression(store: DurableSessionStore, stale: &ReferenceSessionStore) -> TestResult {
+    let path = store.path().to_path_buf();
+    let limits = store.limits;
+    let predecessor = store.committed_root();
+    let saved = stale.checkpoint(limits.max_checkpoint_bytes)?;
+    drop(store);
+    let mut journal = Journal::open(&path, IncompleteTailPolicy::Reject)?;
+    journal.append(SESSION_CHECKPOINT_RECORD_KIND, saved.as_bytes())?;
+    let tip = journal.last_root();
+    drop(journal);
+    let bytes = std::fs::read(&path)?;
+    let report = recover_bytes(&bytes)?;
+    assert_eq!(report.last_root(), tip);
+    assert_eq!(report.incomplete_tail(), None);
+    assert_ne!(tip, predecessor);
+    assert!(matches!(
+        inspect_session_bytes(&bytes, limits, WorkClaimLimits::default()),
+        Err(DurableSessionError::InvalidHistory)
+    ));
+    for pin in [predecessor, tip] {
+        assert!(matches!(
+            projection::SessionProjectionSnapshot::from_bytes(
+                &bytes,
+                pin,
+                limits,
+                WorkClaimLimits::default(),
+            ),
+            Err(DurableSessionError::InvalidHistory)
+        ));
+    }
+    assert!(matches!(
+        DurableSessionStore::open_existing(&path, tip, limits),
+        Err(DurableSessionError::InvalidHistory)
+    ));
+    assert_eq!(std::fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn complete_checkpoint_cannot_refund_a_committed_charge() -> TestResult {
+    let (mut store, session, alias, request, mut catalog) = hydration_fixture()?;
+    let unpaid = store.memory.clone();
+    let response = store.hydrate(
+        &session.principal_id,
+        &alias,
+        &request,
+        &mut catalog,
+        TimestampNs(10),
+    )?;
+    assert_eq!(response.receipt.cost.tokens, 1);
+    refuses_regression(store, &unpaid)
+}
+
+#[test]
+fn complete_checkpoint_cannot_reopen_a_closed_identity() -> TestResult {
+    let (mut store, session) = opened()?;
+    let live = store.memory.clone();
+    store.close(&session.principal_id, &session.session_id, TimestampNs(10))?;
+    refuses_regression(store, &live)
+}
+
+#[test]
+fn complete_checkpoint_cannot_lose_an_identity_clock_generation_or_binding() -> TestResult {
+    let (store, _) = opened()?;
+    refuses_regression(store, &ReferenceSessionStore::default())?;
+
+    let (mut store, session) = opened()?;
+    let earlier = store.memory.clone();
+    store.session(&session.principal_id, &session.session_id, TimestampNs(11))?;
+    refuses_regression(store, &earlier)?;
+
+    let (mut store, session, _, _, _) = hydration_fixture()?;
+    let old_generation = store.memory.clone();
+    store.rotate_symbols(
+        &session.principal_id,
+        &session.session_id,
+        0,
+        TimestampNs(10),
+    )?;
+    refuses_regression(store, &old_generation)?;
+
+    let (store, session, alias, _, _) = hydration_fixture()?;
+    let mut changed = store.memory.clone();
+    let binding = changed
+        .sessions
+        .get_mut(&session.session_id)
+        .and_then(|entry| entry.symbols.get_mut(&alias.slot))
+        .ok_or("missing bound symbol")?;
+    binding.subject_digest = ContentDigest::sha256(b"different subject");
+    refuses_regression(store, &changed)
+}
+
+#[test]
+fn refresh_rotation_and_expiry_survive_replay_but_cannot_restore_old_grants() -> TestResult {
+    let (mut store, session, _, _, _) = hydration_fixture()?;
+    let principal = &session.principal_id;
+    let id = &session.session_id;
+    let mut anchor = session.current_anchor.clone();
+    anchor.commit_sequence += 1;
+    anchor.schema_epoch += 1;
+    anchor.policy_epoch += 1;
+    anchor.privacy_epoch += 1;
+    let narrowed = store.refresh(
+        principal,
+        id,
+        SessionRefresh {
+            expected_session_digest: session.session_digest(),
+            current_anchor: anchor,
+            capabilities: Default::default(),
+            privacy_scope: Default::default(),
+        },
+        TimestampNs(11),
+    )?;
+    assert_eq!(narrowed.symbol_table_generation, 1);
+    let rotated = store.rotate_symbols(principal, id, 1, TimestampNs(12))?;
+    let mut other = params()?;
+    other.session_id = SessionId::parse("session:second")?;
+    store.open(other.clone(), basis(), TimestampNs(12))?;
+    store.close(principal, &other.session_id, TimestampNs(13))?;
+    store.close(principal, &other.session_id, TimestampNs(14))?;
+    let path = store.path().to_path_buf();
+    let root = store.committed_root();
+    drop(store);
+    let mut store =
+        DurableSessionStore::open_existing(path, root, DurableSessionLimits::default())?;
+    assert_eq!(store.session(principal, id, TimestampNs(12))?, rotated);
+    let prior = &store.memory;
+    for mutation in [
+        "grant",
+        "privacy",
+        "lease",
+        "budget",
+        "principal",
+        "opening",
+        "basis",
+        "fork",
+        "epoch",
+        "schema rollback",
+        "policy rollback",
+        "privacy rollback",
+    ] {
+        let mut changed = prior.clone();
+        let entry = changed.sessions.get_mut(id).ok_or("missing live session")?;
+        // A higher symbol generation alone must never admit an authority change.
+        entry.session.symbol_table_generation += 1;
+        match mutation {
+            "grant" => entry.session.capabilities.clone_from(&session.capabilities),
+            "privacy" => entry
+                .session
+                .privacy_scope
+                .clone_from(&session.privacy_scope),
+            "lease" => entry.session.expires_at_ns += 1,
+            "budget" => entry.session.token_budget += 1,
+            "principal" => entry.session.principal_id = PrincipalId::parse("principal:different")?,
+            "opening" => entry.opening_digest = ContentDigest::sha256(b"changed opening"),
+            "basis" => entry.basis.accepted_nightly = Some("nightly-2026-09-01".to_owned()),
+            "fork" => entry.session.current_anchor.state_root = ContentDigest::sha256(b"fork"),
+            "epoch" => entry.session.current_anchor.ledger_epoch += 1,
+            "schema rollback" | "policy rollback" | "privacy rollback" => {
+                let next = &mut entry.session.current_anchor;
+                next.commit_sequence += 1;
+                match mutation {
+                    "schema rollback" => next.schema_epoch -= 1,
+                    "policy rollback" => next.policy_epoch -= 1,
+                    _ => next.privacy_epoch -= 1,
+                }
+            }
+            _ => return Err("unexpected mutation".into()),
+        }
+        assert!(!changed.preserves_history_of(prior), "{mutation}");
+    }
+    let live = store.memory.clone();
+    assert!(
+        store
+            .session(principal, id, TimestampNs(session.expires_at_ns))
+            .is_err()
+    );
+    store.verify_storage()?;
+    refuses_regression(store, &live)
+}
+
+#[test]
+fn plain_writer_refuses_regression_before_append() -> TestResult {
+    let (mut store, session) = opened()?;
+    let prior = store.memory.clone();
+    store.close(&session.principal_id, &session.session_id, TimestampNs(12))?;
+    let bytes = std::fs::read(store.path())?;
+    let result = store.transact(|candidate| {
+        *candidate = prior;
+        Ok(())
+    });
+    assert!(matches!(result, Err(DurableSessionError::InvalidHistory)));
+    assert!(store.fenced);
+    assert_eq!(std::fs::read(store.path())?, bytes);
+    Ok(())
 }
 
 #[test]

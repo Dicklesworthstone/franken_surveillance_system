@@ -9,13 +9,130 @@ use fss_publication::SlotName;
 
 use super::{
     AGENT_BACKUP_MANIFEST_DOMAIN, AGENT_BACKUP_PROFILE, AgentBackupSummary, BACKUP_MANIFEST_DOMAIN,
-    BACKUP_PROFILE, BackupError, BackupLimits, DeploymentLimits, RESTORE_FENCE_DOMAIN, Result,
+    BACKUP_PROFILE, BackupError, BackupLimits, DeploymentLimits, NATIVE_V2_AGENT_BACKUP_PROFILE,
+    NATIVE_V2_BACKUP_MANIFEST_DOMAIN, NATIVE_V2_BACKUP_PROFILE, RESTORE_FENCE_DOMAIN, Result,
 };
 
 const VERSION: u32 = 1;
+const NATIVE_V2_VERSION: u32 = 3;
+const MAX_SCOPE_ITEMS: usize = 128;
+const MAX_SCOPE_ITEM_BYTES: usize = 256;
 const FENCE_POLICY: &str = "all-alert-preparation-and-dispatch-disabled:no-unfence:v1";
 const AGENT_FENCE_POLICY: &str =
     "all-alert-preparation-and-dispatch-disabled:agent-state-historical-read-only:no-unfence:v1";
+
+/// Exact recovery profile identity distinguishing legacy v1 and native v2 formats.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BackupProfile {
+    CoreV1,
+    AgentV1,
+    NativeV2,
+    NativeV2WithAgent,
+}
+
+impl BackupProfile {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::CoreV1 => BACKUP_PROFILE,
+            Self::AgentV1 => AGENT_BACKUP_PROFILE,
+            Self::NativeV2 => NATIVE_V2_BACKUP_PROFILE,
+            Self::NativeV2WithAgent => NATIVE_V2_AGENT_BACKUP_PROFILE,
+        }
+    }
+
+    pub(super) const fn is_v2(self) -> bool {
+        matches!(self, Self::NativeV2 | Self::NativeV2WithAgent)
+    }
+
+    pub(super) const fn has_agent(self) -> bool {
+        matches!(self, Self::AgentV1 | Self::NativeV2WithAgent)
+    }
+}
+
+/// Explicit secret-free declaration of supported roots, excluded roots, rebuilt derived stores,
+/// external dependencies, and key-recovery requirements reported before any copy.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BackupScopeSummary {
+    /// Canonical roots verified and included in the bundle.
+    pub supported_roots: Vec<String>,
+    /// Roots intentionally excluded from the bundle (secrets, derived caches, runtime sockets).
+    pub excluded_roots: Vec<String>,
+    /// Certified derived stores rebuilt deterministically from canonical history during restore.
+    pub rebuilt_derived_roots: Vec<String>,
+    /// External dependencies named in configuration that are unavailable inside the local bundle.
+    pub external_dependencies: Vec<String>,
+    /// Secret-free key/vault recovery obligations required outside the local bundle.
+    pub key_recovery_requirements: Vec<String>,
+}
+
+fn encode_string_list(e: &mut CanonicalEncoder, values: &[String]) {
+    e.u64(values.len() as u64);
+    for value in values {
+        e.text(value);
+    }
+}
+
+fn decode_string_list(d: &mut CanonicalDecoder<'_>) -> Result<Vec<String>> {
+    let count = size(d.u64()?)?;
+    if count > MAX_SCOPE_ITEMS {
+        return Err(BackupError::Limit("scope_items"));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(count.min(d.remaining() / 8));
+    for _ in 0..count {
+        let item = d.text()?;
+        if item.is_empty() || item.len() > MAX_SCOPE_ITEM_BYTES {
+            return Err(BackupError::Corrupt("scope_item"));
+        }
+        if out.last().is_some_and(|prev| prev.as_str() >= item) {
+            return Err(BackupError::Corrupt("scope_order"));
+        }
+        out.push(item.to_owned());
+    }
+    Ok(out)
+}
+
+impl BackupScopeSummary {
+    pub(super) fn v1_default(with_agent: bool) -> Self {
+        let mut supported_roots = vec![
+            "LAYOUT".to_owned(),
+            "effects/journal.fssj".to_owned(),
+            "ledger/journal.fssj".to_owned(),
+            "objects".to_owned(),
+        ];
+        if with_agent {
+            supported_roots.push("agent".to_owned());
+        }
+        supported_roots.sort();
+        Self {
+            supported_roots,
+            excluded_roots: vec![
+                "external_archives".to_owned(),
+                "secret_stores".to_owned(),
+            ],
+            rebuilt_derived_roots: Vec::new(),
+            external_dependencies: Vec::new(),
+            key_recovery_requirements: Vec::new(),
+        }
+    }
+
+    pub(super) fn encode(&self, e: &mut CanonicalEncoder) {
+        encode_string_list(e, &self.supported_roots);
+        encode_string_list(e, &self.excluded_roots);
+        encode_string_list(e, &self.rebuilt_derived_roots);
+        encode_string_list(e, &self.external_dependencies);
+        encode_string_list(e, &self.key_recovery_requirements);
+    }
+
+    pub(super) fn decode(d: &mut CanonicalDecoder<'_>) -> Result<Self> {
+        Ok(Self {
+            supported_roots: decode_string_list(d)?,
+            excluded_roots: decode_string_list(d)?,
+            rebuilt_derived_roots: decode_string_list(d)?,
+            external_dependencies: decode_string_list(d)?,
+            key_recovery_requirements: decode_string_list(d)?,
+        })
+    }
+}
 
 /// One exact, whitelisted core-deployment file. Locks and transient staging files are excluded.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,6 +265,7 @@ pub(super) fn validate_deployment_limits(
 /// Exact complete snapshot of the supported core-deployment files.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackupManifest {
+    pub(super) profile: BackupProfile,
     pub(super) site: String,
     pub(super) deployment_limits: DeploymentLimits,
     pub(super) source_anchor: LedgerAnchor,
@@ -155,18 +273,28 @@ pub struct BackupManifest {
     pub(super) ledger_bytes: u64,
     pub(super) effects_root: ContentDigest,
     pub(super) effects_bytes: u64,
+    pub(super) standing_effects: Option<(ContentDigest, u64)>,
     pub(super) agent: Option<AgentBackupSummary>,
+    pub(super) scope: BackupScopeSummary,
     pub(super) total_bytes: u64,
     pub(super) files: Vec<BackupFile>,
 }
 impl BackupManifest {
     /// Exact current-format recovery profile.
     pub const fn profile(&self) -> &'static str {
-        if self.agent.is_some() {
-            AGENT_BACKUP_PROFILE
-        } else {
-            BACKUP_PROFILE
-        }
+        self.profile.as_str()
+    }
+    /// True when this manifest describes a native v2 deployment profile.
+    pub const fn is_v2(&self) -> bool {
+        self.profile.is_v2()
+    }
+    /// Exact standing notification effect journal commitment when present on a native v2 site.
+    pub const fn standing_effects(&self) -> Option<(ContentDigest, u64)> {
+        self.standing_effects
+    }
+    /// Supported, excluded, rebuilt derived, external dependency, and key recovery scope.
+    pub const fn scope(&self) -> &BackupScopeSummary {
+        &self.scope
     }
     /// Exact native agent recovery metadata, absent for the unchanged core-only profile.
     pub const fn agent_state(&self) -> Option<&AgentBackupSummary> {
@@ -219,12 +347,19 @@ impl BackupManifest {
     /// Hand-audited canonical format, independent of JSON or filesystem metadata.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut e = CanonicalEncoder::new();
-        if self.agent.is_some() {
-            e.text(AGENT_BACKUP_MANIFEST_DOMAIN);
-            e.u32(2);
-        } else {
-            e.text(BACKUP_MANIFEST_DOMAIN);
-            e.u32(VERSION);
+        match self.profile {
+            BackupProfile::CoreV1 => {
+                e.text(BACKUP_MANIFEST_DOMAIN);
+                e.u32(VERSION);
+            }
+            BackupProfile::AgentV1 => {
+                e.text(AGENT_BACKUP_MANIFEST_DOMAIN);
+                e.u32(2);
+            }
+            BackupProfile::NativeV2 | BackupProfile::NativeV2WithAgent => {
+                e.text(NATIVE_V2_BACKUP_MANIFEST_DOMAIN);
+                e.u32(NATIVE_V2_VERSION);
+            }
         }
         e.text(self.profile());
         e.text(&self.site);
@@ -234,8 +369,21 @@ impl BackupManifest {
         e.u64(self.ledger_bytes);
         e.digest(self.effects_root);
         e.u64(self.effects_bytes);
+        if self.profile.is_v2() {
+            match self.standing_effects {
+                Some((digest, bytes)) => {
+                    e.bool(true);
+                    e.digest(digest);
+                    e.u64(bytes);
+                }
+                None => e.bool(false),
+            }
+        }
         if let Some(agent) = &self.agent {
             agent.encode(&mut e);
+        }
+        if self.profile.is_v2() {
+            self.scope.encode(&mut e);
         }
         e.u64(self.total_bytes);
         e.u64(self.files.len() as u64);
@@ -256,11 +404,21 @@ impl BackupManifest {
             return Err(BackupError::Changed);
         }
         let mut d = CanonicalDecoder::new(bytes);
-        let with_agent = match (d.text()?, d.u32()?, d.text()?) {
-            (BACKUP_MANIFEST_DOMAIN, VERSION, BACKUP_PROFILE) => false,
-            (AGENT_BACKUP_MANIFEST_DOMAIN, 2, AGENT_BACKUP_PROFILE) => true,
+        let profile = match (d.text()?, d.u32()?, d.text()?) {
+            (BACKUP_MANIFEST_DOMAIN, VERSION, BACKUP_PROFILE) => BackupProfile::CoreV1,
+            (AGENT_BACKUP_MANIFEST_DOMAIN, 2, AGENT_BACKUP_PROFILE) => BackupProfile::AgentV1,
+            (NATIVE_V2_BACKUP_MANIFEST_DOMAIN, NATIVE_V2_VERSION, NATIVE_V2_BACKUP_PROFILE) => {
+                BackupProfile::NativeV2
+            }
+            (
+                NATIVE_V2_BACKUP_MANIFEST_DOMAIN,
+                NATIVE_V2_VERSION,
+                NATIVE_V2_AGENT_BACKUP_PROFILE,
+            ) => BackupProfile::NativeV2WithAgent,
             _ => return Err(BackupError::Unsupported("manifest_version")),
         };
+        let with_agent = profile.has_agent();
+        let is_v2 = profile.is_v2();
         let site = d.text()?;
         if site.len() > 256 {
             return Err(BackupError::Limit("site_bytes"));
@@ -278,15 +436,38 @@ impl BackupManifest {
         let ledger_bytes = d.u64()?;
         let effects_root = d.digest()?;
         let effects_bytes = d.u64()?;
-        if ledger_bytes > limits.max_journal_bytes as u64
+        if (!is_v2 && ledger_bytes > limits.max_journal_bytes as u64)
+            || (is_v2 && ledger_bytes > limits.max_total_bytes)
             || effects_bytes > limits.max_journal_bytes as u64
         {
             return Err(BackupError::Limit("journal_bytes"));
         }
+        let standing_effects = if is_v2 {
+            if d.bool()? {
+                let digest = d.digest()?;
+                let sbytes = d.u64()?;
+                if digest.algorithm() != DigestAlgorithm::Sha256 {
+                    return Err(BackupError::Corrupt("digest_algorithm"));
+                }
+                if sbytes > limits.max_journal_bytes as u64 {
+                    return Err(BackupError::Limit("journal_bytes"));
+                }
+                Some((digest, sbytes))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let agent = if with_agent {
             Some(AgentBackupSummary::decode(&mut d, limits)?)
         } else {
             None
+        };
+        let scope = if is_v2 {
+            BackupScopeSummary::decode(&mut d)?
+        } else {
+            BackupScopeSummary::v1_default(with_agent)
         };
         let total_bytes = d.u64()?;
         if total_bytes > limits.max_total_bytes {
@@ -301,9 +482,13 @@ impl BackupManifest {
         let mut total = 0_u64;
         for _ in 0..count {
             let path = d.text()?;
-            valid_path(path)?;
-            if !with_agent && path.starts_with("agent/") {
-                return Err(BackupError::Unsupported("profile_file_role"));
+            if is_v2 {
+                super::native_v2::valid_v2_path(path, with_agent)?;
+            } else {
+                valid_path(path)?;
+                if !with_agent && path.starts_with("agent/") {
+                    return Err(BackupError::Unsupported("profile_file_role"));
+                }
             }
             if files.last().is_some_and(|last| last.path.as_str() >= path) {
                 return Err(BackupError::Corrupt("inventory_order"));
@@ -335,17 +520,57 @@ impl BackupManifest {
         if total != total_bytes {
             return Err(BackupError::Corrupt("inventory_total"));
         }
-        for (required, size) in [
-            ("LAYOUT", None),
-            ("ledger/journal.fssj", Some(ledger_bytes)),
-            ("effects/journal.fssj", Some(effects_bytes)),
-        ] {
-            let file = files
+        if is_v2 {
+            for (required, size) in [
+                ("LAYOUT", None),
+                ("effects/journal.fssj", Some(effects_bytes)),
+                ("ledger/epochs/0000000000000000.fssj", None),
+                ("objects/roots/catalog.fssr", None),
+                ("objects/roots/object-tombstones.fssr", None),
+            ] {
+                let file = files
+                    .iter()
+                    .find(|file| file.path == required)
+                    .ok_or(BackupError::Corrupt("required_file"))?;
+                if size.is_some_and(|size| file.bytes != size) {
+                    return Err(BackupError::Corrupt("journal_length"));
+                }
+            }
+            let epoch_bytes = files
                 .iter()
-                .find(|file| file.path == required)
-                .ok_or(BackupError::Corrupt("required_file"))?;
-            if size.is_some_and(|size| file.bytes != size) {
+                .filter(|file| file.path.starts_with("ledger/epochs/"))
+                .try_fold(0_u64, |acc, file| acc.checked_add(file.bytes))
+                .ok_or(BackupError::Limit("inventory_bytes"))?;
+            if epoch_bytes != ledger_bytes {
                 return Err(BackupError::Corrupt("journal_length"));
+            }
+            if let Some((expected_digest, expected_bytes)) = standing_effects {
+                let file = files
+                    .iter()
+                    .find(|file| file.path == "effects/standing_alerts.fssj")
+                    .ok_or(BackupError::Corrupt("required_file"))?;
+                if file.bytes != expected_bytes || file.digest != expected_digest {
+                    return Err(BackupError::Corrupt("standing_journal_binding"));
+                }
+            } else if files
+                .iter()
+                .any(|file| file.path == "effects/standing_alerts.fssj")
+            {
+                return Err(BackupError::Corrupt("standing_journal_binding"));
+            }
+        } else {
+            for (required, size) in [
+                ("LAYOUT", None),
+                ("ledger/journal.fssj", Some(ledger_bytes)),
+                ("effects/journal.fssj", Some(effects_bytes)),
+            ] {
+                let file = files
+                    .iter()
+                    .find(|file| file.path == required)
+                    .ok_or(BackupError::Corrupt("required_file"))?;
+                if size.is_some_and(|size| file.bytes != size) {
+                    return Err(BackupError::Corrupt("journal_length"));
+                }
             }
         }
         if let Some(agent) = &agent {
@@ -363,6 +588,7 @@ impl BackupManifest {
             }
         }
         let manifest = Self {
+            profile,
             site,
             deployment_limits,
             source_anchor,
@@ -370,7 +596,9 @@ impl BackupManifest {
             ledger_bytes,
             effects_root,
             effects_bytes,
+            standing_effects,
             agent,
+            scope,
             total_bytes,
             files,
         };
@@ -384,7 +612,7 @@ impl BackupManifest {
 /// Irreversible authority record: all alert preparation and dispatch are disabled on restore.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoreFence {
-    with_agent: bool,
+    profile: BackupProfile,
     source_manifest: ContentDigest,
     source_anchor: LedgerAnchor,
     source_ledger_root: ContentDigest,
@@ -393,7 +621,7 @@ pub struct RestoreFence {
 impl RestoreFence {
     pub(super) fn new(manifest: &BackupManifest) -> Self {
         Self {
-            with_agent: manifest.agent.is_some(),
+            profile: manifest.profile,
             source_manifest: manifest.digest(),
             source_anchor: manifest.source_anchor.clone(),
             source_ledger_root: manifest.ledger_root,
@@ -402,7 +630,7 @@ impl RestoreFence {
     }
     /// Whether this profile copied historical agent authority that may never be resumed.
     pub const fn agent_state_read_only(&self) -> bool {
-        self.with_agent
+        self.profile.has_agent()
     }
     /// Pinned snapshot whose historical authority prefix was copied.
     pub const fn source_manifest(&self) -> ContentDigest {
@@ -424,16 +652,12 @@ impl RestoreFence {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut e = CanonicalEncoder::new();
         e.text(RESTORE_FENCE_DOMAIN);
-        e.text(if self.with_agent {
-            AGENT_BACKUP_PROFILE
-        } else {
-            BACKUP_PROFILE
-        });
+        e.text(self.profile.as_str());
         e.digest(self.source_manifest);
         self.source_anchor.encode_canonical(&mut e);
         e.digest(self.source_ledger_root);
         e.digest(self.source_effects_root);
-        e.text(if self.with_agent {
+        e.text(if self.profile.has_agent() {
             AGENT_FENCE_POLICY
         } else {
             FENCE_POLICY
@@ -453,19 +677,21 @@ impl RestoreFence {
         if d.text()? != RESTORE_FENCE_DOMAIN {
             return Err(BackupError::Unsupported("restore_fence_version"));
         }
-        let with_agent = match d.text()? {
-            BACKUP_PROFILE => false,
-            AGENT_BACKUP_PROFILE => true,
+        let profile = match d.text()? {
+            BACKUP_PROFILE => BackupProfile::CoreV1,
+            AGENT_BACKUP_PROFILE => BackupProfile::AgentV1,
+            NATIVE_V2_BACKUP_PROFILE => BackupProfile::NativeV2,
+            NATIVE_V2_AGENT_BACKUP_PROFILE => BackupProfile::NativeV2WithAgent,
             _ => return Err(BackupError::Unsupported("restore_fence_version")),
         };
         let value = Self {
-            with_agent,
+            profile,
             source_manifest: d.digest()?,
             source_anchor: LedgerAnchor::decode_canonical(&mut d)?,
             source_ledger_root: d.digest()?,
             source_effects_root: d.digest()?,
         };
-        let policy = if with_agent {
+        let policy = if profile.has_agent() {
             AGENT_FENCE_POLICY
         } else {
             FENCE_POLICY

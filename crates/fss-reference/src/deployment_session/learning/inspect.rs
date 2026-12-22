@@ -175,21 +175,11 @@ fn inspect_admitted(
     if !read.session.capabilities.contains("CAP-AGENT-EXPLAIN-001") {
         return Err(DurableSessionError::Session(ReferenceSessionError::GrantEscalation).into());
     }
-    if read.remaining_tokens == 0
-        || request
-            .budget_tokens
-            .is_some_and(|tokens| tokens > read.remaining_tokens)
-    {
-        return Err(DurableSessionError::Session(ReferenceSessionError::BudgetExceeded).into());
-    }
     let default_budget = match request.view {
         AgentView::Forensic => 8_000,
         _ => u64::from(request.view.maximum_tokens()),
     };
-    let effective_budget_tokens = request
-        .budget_tokens
-        .unwrap_or(default_budget)
-        .min(read.remaining_tokens);
+    let effective_budget_tokens = read.view_allowance(request.budget_tokens, default_budget)?;
     let now = read.admission_now;
     let sessions = read
         .store

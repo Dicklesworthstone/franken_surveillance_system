@@ -72,6 +72,8 @@ pub mod selection;
 pub mod tcp;
 /// Deterministic transport fallback ladder, bounded backoff reconnect, and coverage-gap witnesses (FSS-049).
 pub mod transport_fallback;
+/// Bounded RTP-over-UDP + RTCP SR/RR receiver with `FORMAL-010` clock-skew clamp and `FSS-049` TCP fallback (`RC-08`).
+pub mod udp;
 /// Shared credential-free RTSP URI syntax validation, without I/O.
 pub mod uri;
 

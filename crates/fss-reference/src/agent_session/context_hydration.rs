@@ -390,12 +390,7 @@ impl ReferenceSessionStore {
             continuation: read.continuation.clone(),
             issued_at: read.issued_at,
         })?;
-        let remaining = entry
-            .session
-            .token_budget
-            .checked_sub(entry.spent_tokens)
-            .ok_or(ReferenceSessionError::BudgetExceeded)?;
-        if request.budget.tokens > remaining {
+        if request.budget.tokens > entry.token_ledger()?.available() {
             return Err(ReferenceSessionError::BudgetExceeded.into());
         }
         let response = deliver(catalog, &request)?;

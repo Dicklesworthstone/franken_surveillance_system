@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::error::Error;
 
 use fss_core::{
@@ -489,6 +491,44 @@ fn superseded_alias_requires_explicit_refresh_and_rebinding() -> TestResult {
     assert_eq!(resolved.handle_id, archived.handle_id);
     assert_ne!(resolved.descriptor_digest, archived.descriptor_digest);
     assert_eq!(replacement.generation, alias.generation + 1);
+    Ok(())
+}
+
+#[test]
+fn refresh_refuses_epoch_rollback_before_invalidating_aliases() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let alias = fixture.bind(TimestampNs(10))?;
+    let old = &fixture.session;
+    for field in 0..3 {
+        let mut refresh = fixture.refresh();
+        let next = &mut refresh.current_anchor;
+        next.commit_sequence += 1;
+        next.adapter_registry_epoch += 1;
+        match field {
+            0 => next.schema_epoch -= 1,
+            1 => next.policy_epoch -= 1,
+            _ => next.privacy_epoch -= 1,
+        }
+        assert!(matches!(
+            fixture
+                .store
+                .refresh(&old.principal_id, &old.session_id, refresh, TimestampNs(11)),
+            Err(ReferenceSessionError::StaleBasis)
+        ));
+        fixture
+            .store
+            .resolve(&old.principal_id, &alias, &fixture.catalog, TimestampNs(11))?;
+    }
+    let mut refresh = fixture.refresh();
+    refresh.current_anchor.commit_sequence += 1;
+    refresh.current_anchor.schema_epoch += 1;
+    refresh.current_anchor.policy_epoch += 1;
+    refresh.current_anchor.privacy_epoch += 1;
+    let next =
+        fixture
+            .store
+            .refresh(&old.principal_id, &old.session_id, refresh, TimestampNs(12))?;
+    assert_eq!(next.symbol_table_generation, alias.generation + 1);
     Ok(())
 }
 

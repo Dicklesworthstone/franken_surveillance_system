@@ -51,6 +51,17 @@ pub fn orient_session(
     root: impl SessionRoot,
     request: &OrientSessionRequest,
 ) -> Result<OrientedSession, DeploymentSessionError> {
+    orient_session_observed(root, request, |_, _| {})
+}
+
+/// Like [`orient_session`], retaining the deployment position for a payload-free refusal.
+/// The observer runs under the session lock before grant validation. It must only copy the
+/// historical anchor and evidence time. Neither is evidence of session authorization.
+pub fn orient_session_observed(
+    root: impl SessionRoot,
+    request: &OrientSessionRequest,
+    observed: impl FnOnce(&LedgerAnchor, TimestampNs),
+) -> Result<OrientedSession, DeploymentSessionError> {
     if !matches!(
         request.view,
         AgentView::Pulse | AgentView::Brief | AgentView::EpistemicMap
@@ -76,7 +87,7 @@ pub fn orient_session(
         |path, limits| DeploymentHistory::read_orientation_cancellable(path, limits, &|| false),
         None,
         &|| false,
-        |_| {},
+        |snapshot| observed(&snapshot.anchor, snapshot.latest_evidence_time),
         |read| project_session_read(read, request),
     )?;
     Ok(oriented)
@@ -124,6 +135,14 @@ fn project_session_read_for(
     let limits = OrientLimits::default();
     let mission = mission_for_workspace(root, session, revision)?;
     let briefs = session_briefs(root, store, session, head, now)?;
+    let ledger = briefs
+        .session_ledger
+        .filter(|ledger| ledger.available() == remaining_tokens)
+        .ok_or_else(|| {
+            DeploymentSessionError::StoreInvalid(
+                "session projection and admitted balance disagree".to_owned(),
+            )
+        })?;
     let binding = OrientSessionBinding {
         mission_id: session.mission_id.clone(),
         session_id: session.session_id.clone(),
@@ -147,14 +166,18 @@ fn project_session_read_for(
         },
         plans: plan::plan_briefs(root, head, &session.mission_id, &session.principal_id)?,
     };
-    let allowance = request.budget_tokens.unwrap_or(maximum);
-    if remaining_tokens == 0 || request.budget_tokens.is_some_and(|n| n > remaining_tokens) {
-        return Err(DurableSessionError::Session(ReferenceSessionError::BudgetExceeded).into());
-    }
+    let allowance = read
+        .view_allowance(request.budget_tokens, maximum)
+        .map_err(|error| match purpose {
+            ReadProjection::CurrentWorkspace => error,
+            ReadProjection::AdmittedProbe => {
+                DurableSessionError::Session(ReferenceSessionError::BudgetExceeded).into()
+            }
+        })?;
     let oriented_request = OrientRequest {
         view: request.view,
         principal: request.principal.clone(),
-        budget_tokens: Some(allowance.min(remaining_tokens)),
+        budget_tokens: Some(allowance),
     };
     let mut orientation = match purpose {
         ReadProjection::CurrentWorkspace => orient_deployment_for_workspace(
@@ -163,6 +186,7 @@ fn project_session_read_for(
             &limits,
             &binding,
             invalidated,
+            remaining_tokens,
         )?,
         ReadProjection::AdmittedProbe => {
             orient_deployment_for_probe(head, &oriented_request, &limits, &binding, invalidated)?
@@ -179,13 +203,14 @@ fn project_session_read_for(
         encoder.digest(journal_root);
     });
     orientation.request_digest = request_digest;
+    super::describe_session_balance(&mut orientation, ledger);
     orientation.degradation.push(if read.runtime_time {
         "Current session projection after durable runtime clock admission; retained workspace, assumptions, grants and budgets are unchanged. No rebase or historical semantic delta is claimed.".to_owned()
     } else {
         "Current read-only session projection; retained workspace, assumptions, grants, clocks and budgets are unchanged. No rebase or historical semantic delta is claimed.".to_owned()
     });
     orientation.degradation.push(
-        "Response budgets meter the deployment snapshot and compiled context. Session-journal replay, root-pin and publication-custody checks, and repeat verification reads are additional bounded work that is not fully metered or claimed to be free.".to_owned()
+        "Session-journal replay, root-pin and publication-custody checks, and repeat verification reads are additional bounded work outside the snapshot and context estimate.".to_owned()
     );
     if read.pinned_root != journal_root {
         orientation.degradation.push(
@@ -221,6 +246,27 @@ pub(super) struct AdmittedSessionRead<'a> {
     pub pinned_root: ContentDigest,
     pub admission_now: TimestampNs,
     pub runtime_time: bool,
+}
+
+impl AdmittedSessionRead<'_> {
+    /// The caller has verified the view limit and operation-specific grants.
+    /// An explicit allowance must fit exactly. Only a default may be capped.
+    pub(super) fn view_allowance(
+        &self,
+        requested: Option<u64>,
+        default: u64,
+    ) -> Result<u64, DeploymentSessionError> {
+        if self.remaining_tokens == 0 {
+            return Err(DeploymentSessionError::SessionGrantExhausted);
+        }
+        match requested {
+            Some(tokens) if tokens > self.remaining_tokens => {
+                Err(DeploymentSessionError::SessionViewOverBudget)
+            }
+            Some(tokens) => Ok(tokens),
+            None => Ok(default.min(self.remaining_tokens)),
+        }
+    }
 }
 
 /// Hold the existing lock across admission, a bounded read, and final prefix verification.
@@ -573,7 +619,16 @@ fn with_admitted_session_history<T>(
             runtime_time: context.is_runtime(),
         });
         checkpoint()?;
-        let result = result?;
+        // Even a payload-free budget answer reveals something about this session.
+        // Release it only after verifying the same prefix and current authority.
+        match result {
+            Ok(_)
+            | Err(
+                DeploymentSessionError::SessionGrantExhausted
+                | DeploymentSessionError::SessionViewOverBudget,
+            ) => {}
+            Err(error) => return Err(error),
+        }
 
         // A cooperating writer is excluded by the existing lock. Out-of-contract drift observed
         // during metadata/custody reads must still withhold the answer rather than mix prefixes.
@@ -606,7 +661,7 @@ fn with_admitted_session_history<T>(
         checkpoint()?;
         let bytes_read = (bytes.len() as u64 + pin_bytes.len() as u64) * 2 + admission_read_bytes;
         Ok((
-            result,
+            result?,
             bytes_read,
             if runtime_journal.is_some() { 6 } else { 4 },
         ))
@@ -640,4 +695,24 @@ fn with_admitted_session_history<T>(
     }
     checkpoint()?;
     result
+}
+
+/// Computes an `O(active + learning_top_k)` scaled orientation summary across durable sessions,
+/// open/indeterminate effects, and `VirtualRootCatalog`-backed learning roots (`RC-17`).
+///
+/// Automatically detects derived index checkpoint corruption (`CorruptDerivedStore`) and rebuilds
+/// deterministically from canonical epoch journals, returning `(summary, rebuilt_from_epochs)`.
+pub fn orient_scaled_agent_index(
+    root: &Path,
+    now: TimestampNs,
+    learning_top_k: usize,
+) -> Result<(fss_projection_store::agent_index::AgentOrientIndexSummary, bool), DeploymentSessionError>
+{
+    let (store, _, rebuilt) =
+        fss_projection_store::agent_index::AgentStoreIndex::open_with_corrupt_index_rebuild(
+            root,
+            fss_projection_store::agent_index::AgentStoreIndexConfig::default(),
+        )
+        .map_err(|err| DeploymentSessionError::StoreInvalid(err.to_string()))?;
+    Ok((store.orient_summary(now, learning_top_k), rebuilt))
 }

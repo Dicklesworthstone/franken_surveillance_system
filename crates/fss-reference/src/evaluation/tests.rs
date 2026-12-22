@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Hand-computed tests for the event-level evaluation harness (fss-zta8j).
 //!
 //! Every expected value below was computed by hand from the documented rules; none is read back
@@ -946,6 +947,95 @@ fn class_fixture() -> (LabelSet, CandidateSet, EvaluationPolicy) {
             },
         ),
     )
+}
+
+#[test]
+fn fixed_errors_match_rescoring_after_filtering_candidates() -> Result<(), EvaluationError> {
+    let (labels, mut candidates, policy) = class_fixture();
+    // An extra tied detection of an already matched event must still cost one false alert.
+    candidates
+        .candidates
+        .push(cand("repeat", "positive", "person", None, 108, 900_000));
+    let report = evaluate(&identity(), &policy, &labels, &candidates)?;
+    candidates.candidates.reverse();
+    for threshold in [0, 600_000, 700_000, 800_000, 800_001, 900_000, 1_000_000] {
+        let errors = report.errors_at_threshold(&candidates, threshold, &|| false)?;
+        let mut filtered = candidates.clone();
+        filtered.candidates.retain(|c| c.score_ppm >= threshold);
+        let oracle = evaluate(&identity(), &policy, &labels, &filtered)?;
+        let mut misses = errors.unmatched_event_ids.clone();
+        misses.extend(&errors.below_threshold_event_ids);
+        misses.sort_unstable();
+        assert_eq!(
+            misses,
+            oracle
+                .truth_outcomes
+                .iter()
+                .filter(|o| o.disposition == TruthDisposition::Missed)
+                .map(|o| o.event_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            errors.false_alert_candidate_ids,
+            oracle
+                .candidate_outcomes
+                .iter()
+                .filter(|o| o.disposition == CandidateDisposition::FalsePositive)
+                .map(|o| o.candidate_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(errors.not_observable_event_ids, ["hidden", "neutral"]);
+        assert_eq!(errors.point, report.at_threshold(threshold)?);
+        if threshold == 800_000 {
+            assert_eq!(errors.unmatched_event_ids, ["missed", "vehicle"]);
+            assert_eq!(errors.below_threshold_event_ids, ["person-b"]);
+            assert_eq!(
+                errors.false_alert_candidate_ids,
+                ["orphan", "person-fp", "repeat", "wrong-class"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_errors_reject_substitutions_and_cancel_before_publication() -> Result<(), EvaluationError>
+{
+    let (labels, candidates, policy) = class_fixture();
+    let mut report = evaluate(&identity(), &policy, &labels, &candidates)?;
+    let mut changed = candidates.clone();
+    changed.candidates[0].score_ppm += 1;
+    for other in [&changed, &CandidateSet::default()] {
+        assert_eq!(
+            report.errors_at_threshold(other, 800_000, &|| false),
+            Err(EvaluationError::InconsistentReport)
+        );
+    }
+    assert_eq!(
+        report.errors_at_threshold(&candidates, 1_000_001, &|| false),
+        Err(EvaluationError::InvalidThreshold)
+    );
+    let calls = std::cell::Cell::new(0);
+    report.errors_at_threshold(&candidates, 800_000, &|| {
+        calls.set(calls.get() + 1);
+        false
+    })?;
+    for stop in 1..=calls.get() {
+        let count = std::cell::Cell::new(0);
+        assert_eq!(
+            report.errors_at_threshold(&candidates, 800_000, &|| {
+                count.set(count.get() + 1);
+                count.get() == stop
+            }),
+            Err(EvaluationError::Cancelled)
+        );
+    }
+    report.truth_outcomes[0].event_id.push('x');
+    assert_eq!(
+        report.errors_at_threshold(&candidates, 800_000, &|| false),
+        Err(EvaluationError::InconsistentReport)
+    );
+    Ok(())
 }
 
 #[test]

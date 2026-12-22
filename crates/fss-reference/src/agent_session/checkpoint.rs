@@ -10,8 +10,8 @@ use std::fmt;
 
 use fss_core::{
     AgentSession, AgentSessionParams, CanonicalDecode, CanonicalDecoder, CanonicalEncode,
-    CanonicalEncoder, ContentDigest, ContractBasis, ContractError, LedgerAnchor, MissionId,
-    PrincipalId, SessionId, TimestampNs,
+    CanonicalEncoder, ContentDigest, ContractBasis, ContractError, DigestAlgorithm, LedgerAnchor,
+    MissionId, PrincipalId, SessionId, TimestampNs,
 };
 
 use super::{ReferenceSessionLimits, ReferenceSessionStore, ResolvedSessionHandle, SessionEntry};
@@ -81,6 +81,18 @@ impl From<ContractError> for SessionCheckpointError {
 }
 
 impl ReferenceSessionStore {
+    // Plain checkpoints retain the whole store. Checking each snapshot in isolation
+    // would let a later, individually valid snapshot erase earlier charges or closes.
+    // Both stores already satisfy the checkpoint's per-entry bounds.
+    fn preserves_history_of(&self, prior: &Self) -> bool {
+        self.limits == prior.limits
+            && prior.sessions.iter().all(|(id, old)| {
+                self.sessions
+                    .get(id)
+                    .is_some_and(|new| new.preserves_history_of(old))
+            })
+    }
+
     /// Seals exact state without changing lease times, grants, or spent-token accounting.
     ///
     /// Failed reads can advance clock watermarks or close expired sessions, so owners must
@@ -255,6 +267,46 @@ fn grant_size(session: &AgentSession) -> Result<(usize, usize), SessionCheckpoin
     }
 }
 
+impl SessionEntry {
+    fn preserves_history_of(&self, old: &Self) -> bool {
+        if self.opening_digest != old.opening_digest
+            || self.basis != old.basis
+            || self.last_observed_at < old.last_observed_at
+            || self.spent_tokens < old.spent_tokens
+        {
+            return false;
+        }
+        let before = &old.session;
+        let after = &self.session;
+        if old.closed || self.closed {
+            // Close and expiry clear the symbols. Repeated closes can advance time.
+            return self.closed
+                && before == after
+                && self.spent_tokens == old.spent_tokens
+                && self.next_slot == old.next_slot;
+        }
+        if after.symbol_table_generation == before.symbol_table_generation {
+            // Slots are dense and immutable within one generation. Binding appends.
+            return before == after && self.symbols.iter().take(old.symbols.len()).eq(&old.symbols);
+        }
+        // Refresh and rotation advance one generation, invalidating all symbols
+        // and the acknowledged situation. Neither operation renews a lease or grant.
+        before.symbol_table_generation.checked_add(1) == Some(after.symbol_table_generation)
+            && self.symbols.is_empty()
+            && self.spent_tokens == old.spent_tokens
+            && after.last_acknowledged_situation_fingerprint.is_none()
+            && before.principal_id == after.principal_id
+            && before.mission_id == after.mission_id
+            && before.created_at_ns == after.created_at_ns
+            && before.expires_at_ns == after.expires_at_ns
+            && before.view == after.view
+            && before.token_budget == after.token_budget
+            && after.capabilities.is_subset(&before.capabilities)
+            && after.privacy_scope.is_subset(&before.privacy_scope)
+            && ReferenceSessionStore::admits_anchor(&before.current_anchor, &after.current_anchor)
+    }
+}
+
 fn validate_entry(
     entry: &SessionEntry,
     limits: ReferenceSessionLimits,
@@ -283,11 +335,25 @@ fn validate_entry(
             return Err(SessionCheckpointError::InvalidState);
         }
     }
+    // Exact retries reuse a slot. A second slot for the same descriptor
+    // cannot be produced by bind, even if the checkpoint digest matches.
+    // Different handles may legitimately share immutable subject bytes.
+    let mut descriptors = BTreeSet::new();
     for (index, (slot, symbol)) in entry.symbols.iter().enumerate() {
         let expected = u64::try_from(index)
             .ok()
             .and_then(|value| value.checked_add(1));
-        if expected != Some(*slot) || *slot > entry.next_slot || symbol.handle_id.is_empty() {
+        let identity = symbol
+            .handle_id
+            .strip_prefix("semantic-handle:")
+            .and_then(|digest| ContentDigest::parse(digest).ok());
+        if expected != Some(*slot)
+            || *slot > entry.next_slot
+            || !identity.is_some_and(|digest| digest.algorithm() == DigestAlgorithm::Sha256)
+            || symbol.descriptor_digest.algorithm() != DigestAlgorithm::Sha256
+            || symbol.subject_digest.bytes() == [0; 32]
+            || !descriptors.insert(symbol.descriptor_digest)
+        {
             return Err(SessionCheckpointError::InvalidState);
         }
     }

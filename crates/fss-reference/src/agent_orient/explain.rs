@@ -4,22 +4,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{
-    ContentDigest, EventId, EventState, EvidenceEdgeRelation, ExplainQuestion, ExplainReceipt,
-    PossibleWorld,
+    ContentDigest, ContractError, EventId, EventState, EvidenceEdgeRelation, ExplainQuestion,
+    ExplainReceipt, PossibleWorld, reference_contract_basis,
 };
 
-use super::events::event_section;
+use super::capsule::event_detail_restricted;
+use super::events::{PlannedEvent, event_section, synopsis_cost};
 use super::frontier::explain_affordance;
 use super::types::{
     AFFORDANCE_REORIENT, DeploymentOrientation, DeploymentSnapshot, EventExplanation, OrientError,
-    RetainedEvent, read_cost,
+    RetainedEvent, plural, read_cost,
 };
+use crate::agent_follow::snapshot_anchor_token;
 
 /// Explains one published event against a compiled orientation of the same snapshot.
 ///
 /// The event's cells and worlds are compiled from its committed revision directly, so every
-/// published event is explainable whether or not the orientation carried it inline. Returns
-/// `Ok(None)` when no committed `event_revision` delta names `event_id`.
+/// disclosed event is explainable whether or not the orientation carried it inline. Returns
+/// `Ok(None)` only for an unknown event at a matching anchor. A stale, ambiguous or missing
+/// expansion, or one requiring withheld detail, fails before any event is returned.
 pub fn explain_event(
     snapshot: &DeploymentSnapshot,
     orientation: &DeploymentOrientation,
@@ -39,19 +42,62 @@ pub fn explain_event_with_question(
     event_id: &EventId,
     question: ExplainQuestion,
 ) -> Result<Option<EventExplanation>, OrientError> {
-    let Some(retained) = snapshot.event(event_id) else {
-        return Ok(None);
-    };
-    let Some(hydration) = orientation
+    let capsule = orientation.capsule();
+    if capsule.anchor != snapshot.anchor
+        || capsule.contract_basis != reference_contract_basis()
+        || orientation.anchor_token != snapshot_anchor_token(snapshot)
+    {
+        return Err(ContractError::StaleAnchor.into());
+    }
+    // The publication guards the principal, inline claims and control envelope. The
+    // expansion catalogue is separate, so replay the selected row before trusting it.
+    orientation.publication.verify()?;
+    let mut rows = snapshot
+        .events
+        .iter()
+        .filter(|row| &row.event.event_id == event_id);
+    let mut slots = orientation
         .hydration
         .iter()
-        .find(|slot| slot.event_id == *event_id)
-        .cloned()
-    else {
-        return Ok(None);
+        .filter(|slot| &slot.event_id == event_id);
+    let (retained, slot) = match (rows.next(), slots.next()) {
+        (None, None) => return Ok(None),
+        (Some(row), Some(slot)) => (row, slot),
+        _ => return Err(ContractError::EvidenceRequired.into()),
     };
+    if rows.next().is_some() || slots.next().is_some() {
+        return Err(ContractError::GenerationConflict.into());
+    }
+    if event_detail_restricted(snapshot, capsule.principal_id.as_str(), event_id) {
+        // EventExplanation includes the complete lineage. It cannot safely project
+        // just the public portion of an observer outcome.
+        return Err(OrientError::EventDetailRestricted);
+    }
+    retained
+        .event
+        .verify()
+        .map_err(|_| ContractError::EventRevisionMalformed)?;
+    if retained.event.revision_digest() != retained.revision_digest
+        || retained.revisions.last() != Some(&retained.event)
+    {
+        return Err(ContractError::DigestMismatch.into());
+    }
     let section = event_section(retained, snapshot.retained_absences.get(event_id.as_str()))?;
-    let capsule = orientation.capsule();
+    let inline = capsule
+        .frame
+        .knowledge_cells
+        .iter()
+        .any(|cell| cell.claim_id() == section.lifecycle_claim);
+    let planned = PlannedEvent {
+        retained,
+        section,
+        inline,
+    };
+    let hydration = planned.hydration(synopsis_cost(snapshot)?)?;
+    if &hydration != slot {
+        return Err(ContractError::DigestMismatch.into());
+    }
+    let section = planned.section;
     let worlds: Vec<PossibleWorld> = section.worlds().cloned().collect();
     let residual_ids = section
         .residuals
@@ -82,19 +128,28 @@ pub fn explain_event_with_question(
     let mut would_change = Vec::new();
     if !retained.corroborated() {
         would_change.push(format!(
-            "Supporting evidence from a failure domain other than [{}] would allow corroboration.",
+            "Supporting evidence from a failure domain other than [{}] could help establish corroboration after resolving contradictions and open tamper.",
             domains.iter().cloned().collect::<Vec<_>>().join(",")
         ));
     }
-    would_change.push(
-        "A contradicting evidence edge in a new revision would make the presence claim conflicted."
-            .to_owned(),
-    );
-    would_change.push(
-        "A complete continuous CoverageWitness over the zone would be required before absence \
-         could be certified."
-            .to_owned(),
-    );
+    if !section.contradicted {
+        would_change.push(
+            "A contradicting evidence edge in a new revision would make the presence claim conflicted."
+                .to_owned(),
+        );
+    }
+    let certified = snapshot.retained_absences.contains_key(event_id.as_str());
+    if certified {
+        would_change.push(
+            "Invalidation of the retained coverage record or a frame analysis would reopen the uncertified absence alternative.".to_owned(),
+        );
+    } else {
+        would_change.push(
+            "A complete continuous CoverageWitness over the zone would be required before absence \
+             could be certified."
+                .to_owned(),
+        );
+    }
     if event.state == EventState::Indeterminate {
         would_change.push(
             "A policy revision adjudicating the candidate would replace the indeterminate state."
@@ -163,7 +218,7 @@ pub fn explain_event_with_question(
                 ),
             );
         }
-        if !snapshot.retained_absences.contains_key(event_id.as_str()) {
+        if !certified {
             would_change.push(
                 "Why not certified absent: no complete continuous certifying CoverageWitness backs an absence ruling for this event revision."
                     .to_owned(),
@@ -181,9 +236,17 @@ pub fn explain_event_with_question(
         );
     }
 
-    let mut subgraph = vec![retained.event_root, retained.revision_digest];
-    subgraph.extend(event.evidence.iter().map(|edge| edge.digest));
-    subgraph.extend(event.model_receipts.iter().copied());
+    // Select direct dependencies of this event only. The section roots include
+    // non-supporting edges, model receipts and open tamper. A certification cell
+    // additionally cites each frame's analysis, which the summary need not carry.
+    let mut subgraph = section.proof_roots;
+    for cell in &section.cells {
+        subgraph.extend(cell.evidence().iter().map(|reference| reference.digest));
+        subgraph.extend_from_slice(cell.contradictions());
+    }
+    for world in &worlds {
+        subgraph.extend_from_slice(&world.evidence);
+    }
     let handles = vec![
         hydration.handle.clone(),
         format!("fss://event/{}/coverage", event_id.as_str()),
@@ -216,29 +279,64 @@ pub(super) fn deletion_warnings(snapshot: &DeploymentSnapshot) -> Vec<String> {
         .iter()
         .take(MAX_LISTED_DELETIONS)
         .map(|entry| {
+            if !entry.is_complete() {
+                return format!(
+                    "{} is withdrawn under deletion plan {}. Its evidence handles resolve to \
+                     `deleted`, not missing. Local cleanup pending for a plan covering {} object(s) \
+                     and {} byte(s). Resume the same approved commit to verify removal.",
+                    deleted_subject(&entry.plan, "Import"),
+                    entry.plan_digest,
+                    entry.plan.deletable.len(),
+                    entry.plan.deletable_bytes(),
+                );
+            }
             format!(
                 "{} was deleted under deletion plan {} ({} object(s), {} byte(s) unlinked \
-                 from local custody, not cryptographically erased; completion {}): its evidence \
+                 from local custody, not cryptographically erased; completion durable): its evidence \
                  handles resolve to `deleted`, not missing; {} event(s) keep their revision \
                  history over deleted evidence.",
                 deleted_subject(&entry.plan, "Import"),
                 entry.plan_digest,
                 entry.plan.deletable.len(),
                 entry.plan.deletable_bytes(),
-                if entry.is_complete() {
-                    "durable"
-                } else {
-                    "pending (rerun the same commit)"
-                },
                 entry.plan.events.len()
             )
         })
         .collect();
     if entries.len() > MAX_LISTED_DELETIONS {
+        let pending = entries[MAX_LISTED_DELETIONS..]
+            .iter()
+            .filter(|entry| !entry.is_complete())
+            .count();
         warnings.push(format!(
             "{} further committed deletion(s) are not listed; their evidence handles also \
              resolve to `deleted`.",
             entries.len() - MAX_LISTED_DELETIONS
+        ));
+        if pending > 0 {
+            warnings.push(format!(
+                "Local cleanup pending for {pending} unlisted deletion plan(s). Resume the same approved commits."
+            ));
+        }
+    }
+    let off_host = entries
+        .iter()
+        .flat_map(|entry| &entry.plan.unknown_copies)
+        .filter(|finding| {
+            matches!(
+                finding.kind.as_str(),
+                "external_observer_egress" | "owner_lan_observer"
+            )
+        })
+        .count();
+    if off_host > 0 {
+        warnings.push(format!(
+            "Deletion plans cite {}. Remote erasure remains unverified.",
+            plural(
+                off_host,
+                "off-host observer receipt",
+                "off-host observer receipts"
+            )
         ));
     }
     warnings
@@ -319,7 +417,7 @@ fn deleted_evidence_warnings(
             .any(|reference| reference.object_id == object)
         {
             warnings.push(format!(
-                "{} cites evidence of {}, which deletion plan {} removed; the event keeps \
+                "{} cites evidence of {}, which deletion plan {} withdrew; the event keeps \
                  every committed revision and no new revision was minted.",
                 event.event_id.as_str(),
                 deleted_subject(&entry.plan, "import"),

@@ -512,7 +512,7 @@ fn later_privacy_policy_preserves_old_historical_receipt_and_deletion_stays_expl
     drop(deployment);
     let history = DeploymentHistory::read(&fixture.root, &limits)?;
     for position in [history.head(), before.position] {
-        let deleted = history.snapshot_at(position)?;
+        let mut deleted = history.snapshot_at(position)?;
         assert_eq!(deleted.historical_health.len(), 1);
         let HistoricalHealthMetadata::Deleted(custody) = &deleted.historical_health[0].metadata
         else {
@@ -572,6 +572,24 @@ fn later_privacy_policy_preserves_old_historical_receipt_and_deletion_stays_expl
                         && handle.purpose.contains("fss-event health read")
                 )
         );
+
+        // A second route to the same digest must honor the deletion even on an old prefix.
+        deleted.obligations.push(fss_core::Obligation {
+            obligation_id: fss_core::ObligationId::parse("obligation:health:review")?,
+            operation_id: OperationId::parse("operation:health:review")?,
+            state: fss_core::ObligationState::Verified,
+            terminal_predicate: "review the historical diagnostic".to_owned(),
+            proof_digest: Some(record.digest()),
+        });
+        let mut rows = Vec::new();
+        crate::agent_orient::frontier::append_terminal_obligations(
+            &deleted,
+            &mut rows,
+            &mut Vec::new(),
+        );
+        let row = rows.last().ok_or("missing local disposition")?;
+        assert!(row.reason.contains("withheld"));
+        assert!(!row.reason.contains(&record.digest().to_text()));
     }
     let follow = follow_deployment(
         &history,

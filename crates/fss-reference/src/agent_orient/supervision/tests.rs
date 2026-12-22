@@ -29,6 +29,7 @@ fn snapshot() -> DeploymentSnapshot {
         completed_imports: Vec::new(),
         deletions_committed: 0,
         effect_journal_present: false,
+        standing_coverage: crate::agent_orient::StandingCoverage::Separate,
         effect_journal_digest: ContentDigest::sha256(&[]),
         effect_journal_root: ContentDigest::sha256(&[]),
         effect_tail_uncommitted: false,
@@ -45,6 +46,7 @@ fn snapshot() -> DeploymentSnapshot {
         coverage_evidence_unattributed: false,
         latest_evidence_time: TimestampNs(0),
         deletions: crate::deletion::DeletionIndex::default(),
+        observer_outcomes: None,
         files_read: 2,
         bytes_read: 256,
     }

@@ -15,6 +15,7 @@ use fss_core::{
 use fss_projection_store::{FAMILY_OBLIGATION, ObligationPayload, ProjectionRecordPayload};
 
 use super::read_and_merge;
+use crate::agent_orient::frontier::{append_terminal_obligations, attention_frontier};
 use crate::agent_orient::{
     CLAIM_EFFECT_JOURNAL, DeploymentHistory, DeploymentReadError, HistoryPosition, OrientLimits,
     OrientRequest, orient_deployment, read_deployment,
@@ -157,6 +158,111 @@ fn request() -> Test<OrientRequest> {
 }
 
 #[test]
+fn uncertain_obligations_lead_attention_without_reordering_canonical_ids() -> Test {
+    let mut fixture = Fixture::new("uncertainty")?;
+    let limits = OrientLimits::default();
+    let early = pending("a")?;
+    let mut late = pending("z")?;
+    late.state = ObligationState::Indeterminate;
+    fixture.retain("object:repair:a", 1, &early, true)?;
+    fixture.retain("object:repair:z", 1, &late, false)?;
+    let snapshot = read_deployment(&fixture.root, &limits)?;
+    let oriented = orient_deployment(&snapshot, &request()?, &limits)?;
+    let rows: Vec<_> = oriented
+        .attention
+        .iter()
+        .filter(|item| item.kind == "obligation")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].handle, "fss://obligation/obligation:repair:z");
+    assert!(rows[0].reason.contains(late.operation_id.as_str()));
+    assert!(rows[0].reason.contains("indeterminate"));
+    assert!(rows[0].reason.contains("Reconcile"));
+    assert!(!rows[0].reason.contains(&late.terminal_predicate));
+    assert_eq!(rows[1].handle, "fss://obligation/obligation:repair:a");
+    assert_eq!(
+        oriented.capsule().obligations,
+        vec![early.obligation_id, late.obligation_id]
+    );
+    Ok(())
+}
+
+#[test]
+fn full_attention_keeps_uncertainty_and_all_open_ids_ahead_of_terminal_proof() -> Test {
+    let fixture = Fixture::new("capacity")?;
+    let limits = OrientLimits::default();
+    let mut snapshot = read_deployment(&fixture.root, &limits)?;
+    for index in 0..130 {
+        snapshot.obligations.push(pending(&format!("p{index:03}"))?);
+    }
+    snapshot.obligations.push(Obligation {
+        state: ObligationState::Verified,
+        proof_digest: Some(ContentDigest::sha256(b"prior disposition")),
+        ..pending("v")?
+    });
+    snapshot.obligations.push(Obligation {
+        state: ObligationState::Indeterminate,
+        ..pending("z")?
+    });
+    // Exercise the schema limit independently. A Brief this large must still refuse.
+    let mut rows = attention_frontier(&snapshot, &[], "fss://deployment", None);
+    let mut degradation = Vec::new();
+    append_terminal_obligations(&snapshot, &mut rows, &mut degradation);
+    assert_eq!(rows.len(), 128);
+    assert_eq!(rows[0].handle, "fss://obligation/obligation:repair:z");
+    assert_eq!(rows[127].handle, "fss://obligation/obligation:repair:p126");
+    assert!(rows.iter().all(|row| row.priority_class == "critical"));
+    assert!(
+        degradation
+            .iter()
+            .any(|reason| reason.contains("1 terminal obligation"))
+    );
+    assert_eq!(snapshot.open_obligations().len(), 131);
+    assert!(matches!(
+        orient_deployment(&snapshot, &request()?, &limits),
+        Err(crate::agent_orient::OrientError::ContextBudgetExceeded { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn terminal_references_never_displace_live_context_or_invent_missing_proof() -> Test {
+    let fixture = Fixture::new("terminal-capacity")?;
+    let limits = OrientLimits::default();
+    let mut snapshot = read_deployment(&fixture.root, &limits)?;
+    snapshot.obligations.push(pending("a")?);
+    snapshot.obligations.push(Obligation {
+        state: ObligationState::Cancelled,
+        ..pending("b")?
+    });
+    let proof = ContentDigest::sha256(b"terminal failure");
+    for index in 0..130 {
+        snapshot.obligations.push(Obligation {
+            state: ObligationState::Failed,
+            proof_digest: Some(proof),
+            ..pending(&format!("f{index:03}"))?
+        });
+    }
+    let oriented = orient_deployment(&snapshot, &request()?, &limits)?;
+    assert_eq!(oriented.capsule().obligations.len(), 1);
+    let rows = &oriented.attention;
+    assert_eq!(rows.len(), 128);
+    assert_eq!(rows[0].priority_class, "critical");
+    assert_eq!(rows[1].kind, "coverage_gap");
+    assert!(rows[2].reason.contains("cancelled"));
+    assert!(rows[2].reason.contains("No proof reference"));
+    assert!(rows[3].reason.contains("failed"));
+    assert!(rows[3].reason.contains(&proof.to_text()));
+    assert!(
+        oriented
+            .degradation
+            .iter()
+            .any(|reason| reason.contains("5 terminal obligations"))
+    );
+    Ok(())
+}
+
+#[test]
 fn canonical_debt_reaches_cold_orient_and_historical_terminal_states_stay_exact() -> Test {
     let mut fixture = Fixture::new("prefix")?;
     let limits = OrientLimits::default();
@@ -193,13 +299,26 @@ fn canonical_debt_reaches_cold_orient_and_historical_terminal_states_stay_exact(
         vec![obligation]
     );
     let current = history.snapshot_at(history.head())?;
-    assert_eq!(current.obligations, vec![resolved]);
+    assert_eq!(current.obligations, vec![resolved.clone()]);
     assert!(current.open_obligations().is_empty());
+    let closed = orient_deployment(&current, &request()?, &limits)?;
+    assert!(closed.capsule().obligations.is_empty());
+    let row = closed
+        .attention
+        .last()
+        .ok_or("missing terminal disposition")?;
+    assert_eq!(row.kind, "obligation");
+    assert_eq!(row.priority_class, "low");
+    assert_eq!(row.handle, "fss://obligation/obligation:repair:prefix");
+    assert!(row.reason.contains("verified"));
+    let proof = resolved.proof_digest.ok_or("missing proof")?.to_string();
+    assert!(row.reason.contains(&proof));
+    assert!(!row.reason.contains(&resolved.terminal_predicate));
     assert!(
-        orient_deployment(&current, &request()?, &limits)?
-            .capsule()
-            .obligations
-            .is_empty()
+        oriented
+            .attention
+            .iter()
+            .all(|item| !item.reason.contains(&proof))
     );
     Ok(())
 }

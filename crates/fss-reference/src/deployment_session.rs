@@ -60,6 +60,8 @@ use fss_publication::{
     PublishCutPoint, SlotName,
 };
 
+use fss_core::agent_response::SessionTokenLedger;
+
 use crate::ReferenceError;
 use crate::agent_follow::{
     AnchorRefusal, AnchorToken, FollowItem, follow_items, resolve_anchor, snapshot_anchor_token,
@@ -68,6 +70,7 @@ use crate::agent_orient::{
     DeploymentHistory, DeploymentOrientation, DeploymentReadError, DeploymentSnapshot,
     OrientCaseBrief, OrientClaimBrief, OrientError, OrientFindingBrief, OrientLimits,
     OrientMissionBrief, OrientRequest, OrientSessionBinding, orient_deployment_for,
+    orient_deployment_for_session,
 };
 use crate::agent_session::checkpoint::journal::coordination::investigations::{
     DurableInvestigationError, InvestigationError, InvestigationLimits,
@@ -208,6 +211,10 @@ pub enum DeploymentSessionError {
     SessionUnknown,
     /// The session or workspace basis no longer admits the request.
     SessionStale(String),
+    /// An authorized session view, handoff or resume found an exactly spent grant.
+    SessionGrantExhausted,
+    /// A valid explicit view allowance exceeds the positive balance at admission.
+    SessionViewOverBudget,
     /// No handoff with that identity is published in this deployment.
     HandoffUnknown,
     /// The handoff is tampered, incomplete, expired, unauthorized, or foreign.
@@ -253,6 +260,10 @@ impl fmt::Display for DeploymentSessionError {
                 f.write_str("the session is unknown, closed, expired, or held by another principal")
             }
             Self::SessionStale(reason) => write!(f, "session basis is stale: {reason}"),
+            Self::SessionGrantExhausted => f.write_str("the session token grant is exhausted"),
+            Self::SessionViewOverBudget => {
+                f.write_str("the requested view allowance exceeds the remaining session tokens")
+            }
             Self::HandoffUnknown => f.write_str("no handoff with that identity is published"),
             Self::HandoffInvalid(reason) => write!(f, "handoff refused: {reason}"),
             Self::StoreLocked => f.write_str("the agent-session store is held by another command"),
@@ -1598,7 +1609,9 @@ fn orient_bound(
     // A snapshot is read-only. Hydration and other metered work debit the journal.
     // The opening preflight has no ledger yet. Once admitted, even an exact retry or
     // historical handoff uses today's balance, never the original grant alone.
-    let remaining = briefs.remaining_tokens.unwrap_or(mission.token_budget);
+    let remaining = briefs
+        .session_ledger
+        .map_or(mission.token_budget, SessionTokenLedger::available);
     if remaining == 0 {
         return Err(DurableSessionError::Session(ReferenceSessionError::BudgetExceeded).into());
     }
@@ -1636,18 +1649,34 @@ fn orient_bound(
             None => Vec::new(),
         },
     };
-    Ok(orient_deployment_for(
-        snapshot,
-        &request,
-        limits,
-        Some(&binding),
-    )?)
+    let mut orientation = match (briefs.session_view, briefs.session_ledger) {
+        (true, Some(ledger)) => {
+            orient_deployment_for_session(snapshot, &request, limits, &binding, ledger.available())?
+        }
+        _ => orient_deployment_for(snapshot, &request, limits, Some(&binding))?,
+    };
+    if let Some(ledger) = briefs.session_ledger {
+        describe_session_balance(&mut orientation, ledger);
+    }
+    Ok(orientation)
+}
+
+/// Keep the verified journal balance separate from this view's unused context
+/// allowance. Never report an opening preflight as a verified session balance.
+fn describe_session_balance(orientation: &mut DeploymentOrientation, ledger: SessionTokenLedger) {
+    orientation.session_ledger = Some(ledger);
+    let balance = ledger.available();
+    orientation.degradation.push(format!(
+        "The session journal has {balance} tokens available at admission. Constructing a view \
+         does not debit the session."
+    ));
 }
 
 /// The session's own agent-plane state its situation lists: open cases, non-terminal claims,
 /// and active findings.
 struct SessionBriefs {
-    remaining_tokens: Option<u64>,
+    session_ledger: Option<SessionTokenLedger>,
+    session_view: bool,
     mission_progress: Option<crate::agent_orient::OrientMissionProgress>,
     cases: Vec<OrientCaseBrief>,
     claims: Vec<OrientClaimBrief>,
@@ -1659,11 +1688,35 @@ struct SessionBriefs {
     captured_learning: Option<learning::CapturedLearningInventory>,
 }
 
+impl SessionBriefs {
+    // Only an admitted balance can establish exhaustion. Preserve the separate
+    // error contracts of internal projections and the uncharged opening preflight.
+    fn require_session_credit(&self) -> Result<(), DeploymentSessionError> {
+        if self
+            .session_ledger
+            .is_some_and(|ledger| ledger.available() == 0)
+        {
+            return Err(DeploymentSessionError::SessionGrantExhausted);
+        }
+        Ok(())
+    }
+
+    /// Publish the verified balance on current lifecycle views. Opening preflight
+    /// has no verified balance. Internal projections and immutable handoff records
+    /// keep their original view-bound publication and compression identities.
+    fn for_session_view(mut self) -> Result<Self, DeploymentSessionError> {
+        self.require_session_credit()?;
+        self.session_view = true;
+        Ok(self)
+    }
+}
+
 impl Default for SessionBriefs {
     fn default() -> Self {
         // Used only for the opening orientation, before this new identity can own work.
         Self {
-            remaining_tokens: None,
+            session_ledger: None,
+            session_view: false,
             mission_progress: None,
             cases: Vec::new(),
             claims: Vec::new(),
@@ -1746,7 +1799,8 @@ fn session_briefs(
         None
     };
     Ok(SessionBriefs {
-        remaining_tokens: Some(store.remaining_for_projection(session, now)?),
+        session_ledger: Some(store.token_ledger_for_projection(session, now)?),
+        session_view: false,
         mission_progress,
         captured_learning,
         cases: investigation::case_briefs(store, session, anchor),
@@ -2198,7 +2252,7 @@ pub fn open_session(
         &session.mission_id,
         &session.session_id,
         &limits,
-        session_briefs(root, &journal.store, &session, &snapshot, now)?,
+        session_briefs(root, &journal.store, &session, &snapshot, now)?.for_session_view()?,
         &mission,
     )?;
     journal.commit_pin()?;
@@ -2317,6 +2371,7 @@ pub fn prepare_handoff(
         ));
     }
     let mut briefs = session_briefs(root, &journal.store, &session, &snapshot, now)?;
+    briefs.require_session_credit()?;
     let learning_children = briefs
         .captured_learning
         .as_mut()
@@ -2469,7 +2524,7 @@ impl PreparedHandoff {
     }
 
     /// [`Self::publish`] with a crash injected at one publication cut point (tests only).
-    pub(crate) fn publish_at(
+    pub fn publish_at(
         self,
         children: &[Vec<u8>],
         crash: Option<PublishCutPoint>,
@@ -2735,7 +2790,7 @@ pub fn resume_session(
         &session.mission_id,
         session_id,
         &limits,
-        session_briefs(root, &journal.store, &session, &basis_snapshot, now)?,
+        session_briefs(root, &journal.store, &session, &basis_snapshot, now)?.for_session_view()?,
         &mission,
     )?;
     let result = orient_bound(
@@ -2746,7 +2801,7 @@ pub fn resume_session(
         &session.mission_id,
         session_id,
         &limits,
-        session_briefs(root, &journal.store, &session, &head, now)?,
+        session_briefs(root, &journal.store, &session, &head, now)?.for_session_view()?,
         &mission,
     )?;
     // A historical evidence anchor does not restore the old agent-plane state. Comparing two

@@ -178,6 +178,31 @@ fn missing_and_foreign_roots_are_not_deployments() -> TestResult {
 }
 
 #[test]
+fn comparison_cost_checks_both_projections_and_refuses_overflow() -> TestResult {
+    let root = empty_deployment("comparison-cost")?;
+    let limits = OrientLimits::default();
+    let snapshot = read_deployment(&root, &limits)?;
+    let mut basis = orient_deployment(&snapshot, &request(AgentView::Brief)?, &limits)?;
+    let mut head = basis.clone();
+    head.requested.tokens += 1;
+    let (admitted, used) = basis.comparison_budget(&head)?;
+    assert_eq!(admitted.tokens, 2 * basis.requested.tokens + 1);
+    assert_eq!(used.tokens, 2 * basis.consumed.tokens);
+    assert_eq!(
+        used.storage_operations,
+        2 * basis.consumed.storage_operations
+    );
+    head.requested.tokens = u64::MAX;
+    assert!(basis.comparison_budget(&head).is_err());
+    head.requested = basis.requested;
+    basis.consumed.bytes = u64::MAX;
+    head.consumed.bytes = 1;
+    assert!(basis.comparison_budget(&head).is_err());
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
 fn empty_deployment_orients_to_not_observable_without_invented_facts() -> TestResult {
     let root = empty_deployment("empty")?;
     let limits = OrientLimits::default();
@@ -1197,6 +1222,269 @@ fn orient_succeeds_after_retaining_many_coverage_witnesses_across_five_sensors()
         );
     }
     fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn fss_223_explanation_rejects_unbound_or_ambiguous_expansions() -> TestResult {
+    let (root, snapshot) = synthetic_catalogue("explain-binding", 2)?;
+    let orientation = orient_deployment(
+        &snapshot,
+        &request(AgentView::Brief)?,
+        &OrientLimits::default(),
+    )?;
+    let id = &snapshot.events[0].event.event_id;
+    let slot = orientation
+        .hydration
+        .iter()
+        .position(|slot| &slot.event_id == id)
+        .ok_or("missing expansion")?;
+    assert!(explain_event(&snapshot, &orientation, &EventId::parse("event:none")?)?.is_none());
+    let mut changed = snapshot.clone();
+    changed.effect_journal_root = ContentDigest::sha256(b"other prefix");
+    assert!(matches!(
+        explain_event(&changed, &orientation, id),
+        Err(OrientError::Contract(crate::ReferenceError::Contract(
+            fss_core::ContractError::StaleAnchor
+        )))
+    ));
+    changed = snapshot.clone();
+    changed.anchor.commit_sequence += 1;
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    changed = snapshot.clone();
+    changed.events[0]
+        .event
+        .zone_ids
+        .push("another-zone".to_owned());
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    add_synthetic_edge(&mut changed.events[0], EvidenceEdgeRelation::DerivedFrom)?;
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    changed = snapshot.clone();
+    changed.events.push(snapshot.events[0].clone());
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    changed = snapshot.clone();
+    changed.events[0].event_root = changed.events[1].event_root;
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    changed = snapshot.clone();
+    changed.events[0].revisions.clear();
+    assert!(explain_event(&changed, &orientation, id).is_err());
+    let mut forged = orientation.clone();
+    forged.publication.publication_digest = ContentDigest::sha256(b"other publication");
+    assert!(explain_event(&snapshot, &forged, id).is_err());
+
+    let mut missing = orientation.clone();
+    missing.hydration.remove(slot);
+    assert!(matches!(
+        explain_event(&snapshot, &missing, id),
+        Err(OrientError::Contract(crate::ReferenceError::Contract(
+            fss_core::ContractError::EvidenceRequired
+        )))
+    ));
+    let mut duplicate = orientation.clone();
+    duplicate
+        .hydration
+        .push(orientation.hydration[slot].clone());
+    assert!(explain_event(&snapshot, &duplicate, id).is_err());
+    let mut wrong = orientation.clone();
+    wrong.hydration[slot].handle = orientation.hydration[1 - slot].handle.clone();
+    assert!(explain_event(&snapshot, &wrong, id).is_err());
+    wrong = orientation.clone();
+    wrong.hydration[slot].source_cost = BudgetVector::builder().bytes(1).build()?;
+    assert!(explain_event(&snapshot, &wrong, id).is_err());
+    wrong = orientation.clone();
+    wrong.hydration[slot]
+        .protected_world_ids
+        .push("world:bogus".to_owned());
+    assert!(explain_event(&snapshot, &wrong, id).is_err());
+    wrong = orientation.clone();
+    wrong.hydration[slot].cells_inline = !orientation.hydration[slot].cells_inline;
+    assert!(explain_event(&snapshot, &wrong, id).is_err());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn fss_223_receipt_selects_exact_certification_and_adverse_evidence() -> TestResult {
+    use crate::ingest::source_coverage::FrameAnalysis;
+
+    let (root, mut snapshot) = synthetic_catalogue("explain-proof", 2)?;
+    let row = &mut snapshot.events[0];
+    let frame = ContentDigest::sha256(b"frame");
+    let result = ContentDigest::sha256(b"analysis result");
+    row.event.model_receipts.push(result);
+    row.event.evidence.push(EventEvidence {
+        digest: result,
+        class: EvidenceClass::Derived,
+        failure_domain: "sensor:scale-risk".to_owned(),
+        supports: false,
+        relation: EvidenceEdgeRelation::Contradicts,
+        capsule_digest: Some(frame),
+        identity_digest: None,
+    });
+    row.event.state = EventState::Rejected;
+    let witness_object = add_synthetic_edge(row, EvidenceEdgeRelation::Contradicts)?;
+    let id = row.event.event_id.clone();
+    let record = ContentDigest::sha256(b"retained record");
+    let witness = ContentDigest::sha256(b"coverage witness");
+    let mut expected =
+        BTreeSet::from([row.event_root, row.revision_digest, result, witness_object]);
+    let coverage = RetainedAbsence {
+        record_digest: record,
+        record_sequence: 1,
+        witness_digest: witness,
+        witness_object,
+        basis_sequence: 0,
+        interval: row.event.interval,
+        domains: BTreeSet::from(["sensor:scale-risk".to_owned()]),
+        analysis: Some(FrameAnalysis {
+            generation_id: "generation:test".to_owned(),
+            model_spec_digest: ContentDigest::sha256(b"spec"),
+            results: BTreeMap::from([(frame, result)]),
+        }),
+    };
+    let explain = |source: &super::DeploymentSnapshot| -> Result<_, Box<dyn Error>> {
+        let orientation = orient_deployment(
+            source,
+            &request(AgentView::Brief)?,
+            &OrientLimits::default(),
+        )?;
+        explain_event_with_question(source, &orientation, &id, ExplainQuestion::WhyNot)?
+            .ok_or_else(|| "expected explanation".into())
+    };
+    let missing = explain(&snapshot)?;
+    assert!(
+        missing
+            .residual_ids
+            .iter()
+            .any(|world| world.ends_with("absence-uncertified"))
+    );
+    assert_eq!(
+        missing.receipt.evidence_subgraph(),
+        expected.iter().copied().collect::<Vec<_>>()
+    );
+    let mut delivery_only = coverage.clone();
+    delivery_only.analysis = None;
+    snapshot
+        .retained_absences
+        .insert(id.as_str().to_owned(), delivery_only);
+    assert!(explain(&snapshot).is_err());
+    let mut unrelated = coverage.clone();
+    unrelated.witness_object = ContentDigest::sha256(b"unrelated witness");
+    snapshot
+        .retained_absences
+        .insert(id.as_str().to_owned(), unrelated);
+    assert!(explain(&snapshot).is_err());
+    snapshot
+        .retained_absences
+        .insert(id.as_str().to_owned(), coverage);
+    let certified = explain(&snapshot)?;
+    assert!(
+        certified
+            .cells
+            .iter()
+            .any(|cell| cell.evidence_digests().contains(&result))
+    );
+    assert!(
+        !certified
+            .residual_ids
+            .iter()
+            .any(|world| world.ends_with("absence-uncertified"))
+    );
+    expected.extend([record, witness]);
+    assert_eq!(
+        certified.receipt.evidence_subgraph(),
+        expected.iter().copied().collect::<Vec<_>>()
+    );
+    assert_ne!(
+        missing.receipt.receipt_digest(),
+        certified.receipt.receipt_digest()
+    );
+    assert_eq!(
+        certified.receipt.expansion_handles()[0],
+        certified.hydration.handle
+    );
+    add_synthetic_edge(&mut snapshot.events[1], EvidenceEdgeRelation::SensorTamper)?;
+    snapshot.events.reverse();
+    assert_eq!(explain(&snapshot)?.receipt, certified.receipt);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn fss_223_expansion_honors_current_observer_disclosure() -> TestResult {
+    use fss_core::semantic_observer::{
+        ObserverOutcomeKind, ObserverOutcomeRecord, ObserverPlaneLocks,
+        ObserverTranscriptDisposition,
+    };
+    let (root, mut snapshot) = synthetic_catalogue("explain-disclosure", 2)?;
+    let id = snapshot.events[0].event.event_id.clone();
+    let source = add_synthetic_edge(&mut snapshot.events[0], EvidenceEdgeRelation::DerivedFrom)?;
+    let record = ObserverOutcomeRecord {
+        record_seq: 1,
+        recorded_at_ns: 10,
+        kind: ObserverOutcomeKind::BeatDerived,
+        idempotency_key: "beat:sensor:test:1".to_owned(),
+        sensor_id: SensorId::parse("sensor:test")?,
+        source_frame_digest: Some(source),
+        stream_generation: Some(1),
+        world_id: "world:observer:sensor:test".to_owned(),
+        case_id: None,
+        case_witness_digest: None,
+        provider_id: None,
+        session_id: "obs:1".to_owned(),
+        memory_epoch: 1,
+        mask_epoch: 1,
+        question_epoch: 1,
+        beat_seq: 1,
+        mask_binding_digest: ContentDigest::sha256(b"mask"),
+        provenance: fss_core::ProvenanceClass::Derived,
+        knowledge_state: KnowledgeState::Estimated,
+        budget_rung: 0,
+        cost_micro_usd: 0,
+        input_tokens: 10,
+        output_tokens: 2,
+        reasoning_tokens_unbilled: 0,
+        receipt_digest: Some(ContentDigest::sha256(b"observer receipt")),
+        transcript_disposition: ObserverTranscriptDisposition::default_omission(),
+        shared_provenance_domain: "observer:shared:sensor:test".to_owned(),
+        anchor_commit_sequence: snapshot.anchor.commit_sequence,
+        anchor_state_root: snapshot.anchor.state_root,
+        linked_event_id: Some(id.clone()),
+        summary_tag: "beat:seq=1".to_owned(),
+        observer_recommended_action: None,
+        terminal_disposition: false,
+        invalidator: None,
+        plane_locks: ObserverPlaneLocks::all_locked(),
+    };
+    record.validate()?;
+    let req = request(AgentView::Brief)?;
+    let mut observer = super::RetainedObserverOutcomes {
+        records: vec![record],
+        authorized_principals: vec![req.principal.as_str().to_owned()],
+        pending_crash_stage: None,
+        withheld_detail: BTreeSet::new(),
+    };
+    snapshot.observer_outcomes = Some(Box::new(observer.clone()));
+    let orientation = orient_deployment(&snapshot, &req, &OrientLimits::default())?;
+    let answer = explain_event(&snapshot, &orientation, &id)?.ok_or("authorized event")?;
+    assert!(answer.receipt.evidence_subgraph().contains(&source));
+    // Current withdrawal vetoes a retained orientation even at the same historical prefix.
+    observer.withheld_detail.insert(1);
+    snapshot.observer_outcomes = Some(Box::new(observer.clone()));
+    assert!(matches!(
+        explain_event(&snapshot, &orientation, &id),
+        Err(OrientError::EventDetailRestricted)
+    ));
+    assert!(explain_event(&snapshot, &orientation, &snapshot.events[1].event.event_id)?.is_some());
+    observer.withheld_detail.clear();
+    observer.authorized_principals.clear();
+    snapshot.observer_outcomes = Some(Box::new(observer));
+    let restricted = orient_deployment(&snapshot, &req, &OrientLimits::default())?;
+    assert!(matches!(
+        explain_event(&snapshot, &restricted, &id),
+        Err(OrientError::EventDetailRestricted)
+    ));
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 

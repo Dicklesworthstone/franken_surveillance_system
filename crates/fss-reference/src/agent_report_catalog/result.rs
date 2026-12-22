@@ -16,7 +16,10 @@ use fss_core::{
 /// One exact page of retained report handles after complete-index metadata verification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeploymentReportCatalogQuery {
-    filter: ReportCatalogFilter,
+    pub(super) filter: ReportCatalogFilter,
+    pub(super) windowed_observer: bool,
+    /// Verified withdrawal count across the selected observer group, before the interval filter.
+    pub(super) withdrawn_beats: usize,
     /// Current verified deployment metadata; no writer or recovery owner was opened.
     pub snapshot: DeploymentSnapshot,
     /// Registered AOP-005 metadata discovery plan.
@@ -61,7 +64,7 @@ impl DeploymentReportCatalogQuery {
             EnvelopeProposition {
                 id: "claim:report-catalog:selection".to_owned(),
                 statement: format!(
-                    "Verified {} current retained detection, zone and native RecordedInference model-run metadata declarations; {} match the requested family and declared interval; this page returns {} from position {}; {} remain. Metadata handles, canonical publications and retained metadata bytes are verified. Source availability remains unknown; source reconstruction, tensor payload verification and model execution are not performed.",
+                    "Verified {} current retained metadata declarations in the selected catalog group; {} match the requested family and declared interval; this page returns {} from position {}; {} remain. Metadata handles, native committed custody and retained metadata bytes are verified. Observer records expose lifecycle/accounting metadata and typed gaps; answer bodies, coordinates, provider logs and transcript references are not retained by the observer metadata format. Source availability remains unknown; source reconstruction, tensor payload verification and model execution are not performed.",
                     self.scanned_reports, self.matched_reports, self.rows.len(),
                     self.cursor.position, self.remaining_reports(),
                 ),
@@ -77,6 +80,23 @@ impl DeploymentReportCatalogQuery {
                 evidence: Vec::new(),
             },
         ];
+        if self.withdrawn_beats != 0 {
+            let noun = if self.withdrawn_beats == 1 {
+                "beat"
+            } else {
+                "beats"
+            };
+            propositions.push(EnvelopeProposition {
+                id: "claim:report-catalog:withdrawn".to_owned(),
+                statement: format!(
+                    "{} observer {noun} withdrawn by committed deletion across this catalog before interval filtering. Earlier observations cannot be ruled out. Remote erasure is unverified.",
+                    self.withdrawn_beats
+                ),
+                state: KnowledgeState::Known,
+                provenance: "derived".to_owned(),
+                evidence: vec![self.selection_witness.to_text()],
+            });
+        }
         for row in &self.rows {
             propositions.push(EnvelopeProposition {
                 id: format!(
@@ -101,10 +121,20 @@ impl DeploymentReportCatalogQuery {
         EnvelopeEpistemic {
             propositions,
             assumptions: vec![
-                self.filter.description(),
+                if self.windowed_observer {
+                    self.filter.window_description()
+                } else {
+                    self.filter.description()
+                },
                 "The principal is an audit label, not authentication. This metadata read grants no source-media disclosure, inference or effect authority.".to_owned(),
                 "A native v2 zone-report schema is a retained declaration; QSR eligibility still requires the separate native source-verified query.".to_owned(),
                 "Model-run discovery covers native RecordedInference declarations only; executor_activity receipts and other model-invocation producers are not interpreted by this catalog.".to_owned(),
+                "Observer beat metadata retains original derived/vendor-claimed provenance, declared knowledge state and an original-receipt commitment. Answer content is not retained and that commitment is not a hydratable receipt handle. Current privacy/source custody is not established; lifecycle changes and deletion produce explicit metadata gaps, never evidence of absence.".to_owned(),
+                if self.windowed_observer {
+                    "Explicit windowed observer history verifies every current observer declaration and retained payload under the unchanged aggregate history/I/O ceilings. A compact lifecycle index preserves later invalidators; only this page's metadata rows are materialized. max_reports is the page-row allowance, not a full-history count. This read still scans complete bounded history and is not an O(page) storage index.".to_owned()
+                } else {
+                    "Observer history requires explicit family=observer_event and has its own complete index of at most 4096 retained records. Default and legacy-family discovery do not enumerate observer payloads. Larger selected indexes refuse before filtering or pagination.".to_owned()
+                },
                 "Verification is a bounded sequence of metadata observations with live admission, not an atomic filesystem snapshot or a read lease.".to_owned(),
             ],
             invalidators: vec![
@@ -118,11 +148,15 @@ impl DeploymentReportCatalogQuery {
     pub fn coverage(&self) -> EnvelopeCoverage {
         let remaining = self.remaining_reports();
         EnvelopeCoverage {
-            authorized_domain: vec!["current retained package_detection_record, package_zone_report and native object:model-run model_invocation_receipt metadata".to_owned()],
-            observed_domain: vec!["exact supported native report declarations, publication manifests and retained metadata bytes; native model-run frame/import metadata linkage".to_owned()],
+            authorized_domain: vec![if self.filter.family == Some(ReportCatalogFamily::ObserverEvent) {
+                "explicitly selected current retained observer_event metadata".to_owned()
+            } else {
+                "current retained package_detection_record, package_zone_report and native object:model-run model_invocation_receipt metadata; observer_event excluded".to_owned()
+            }],
+            observed_domain: vec!["exact supported native report declarations and retained metadata bytes; native model-run frame/import metadata linkage; observer ledger-prefix, lifecycle and currentness metadata".to_owned()],
             not_observable_domain: vec![
                 "other report families and model-invocation producers, source media, current source availability, model/input/output payloads, report semantic reconstruction and QSR eligibility".to_owned(),
-                "physical identity, presence, absence, live coverage, trusted UTC and precise occurrence time".to_owned(),
+                "physical identity, presence, absence, live coverage, trusted UTC, precise occurrence time, observer answer values, spatial coordinates, provider transcripts and recurrent state".to_owned(),
             ],
             omitted_count: remaining as u64,
             omission_reasons: if remaining == 0 { Vec::new() } else {
@@ -133,7 +167,7 @@ impl DeploymentReportCatalogQuery {
     }
 }
 
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     let mut encoded = String::new();
     encoded.push('"');
     for character in value.chars() {
@@ -156,7 +190,7 @@ fn quote(value: &str) -> String {
 /// Exact native row fields inside the existing statement, without a second outer envelope.
 /// Times and commit sequences are decimal strings so JSON consumers preserve all i128/u64 bits.
 fn row_json(row: &ReportCatalogRow) -> String {
-    let details = match &row.model_run {
+    let mut details = match &row.model_run {
         None => ",\"qsr_eligibility\":\"unknown\"".to_owned(),
         Some(run) => format!(
             concat!(
@@ -177,6 +211,9 @@ fn row_json(row: &ReportCatalogRow) -> String {
             }),
         ),
     };
+    if let Some(observer) = &row.observer_event {
+        details = format!(",\"observer_event\":{}", observer.to_json());
+    }
     format!(
         concat!(
             "{{\"family\":{},\"report_digest\":{},\"record_digest\":{},",
@@ -200,12 +237,13 @@ fn row_json(row: &ReportCatalogRow) -> String {
 
 #[allow(clippy::result_large_err)]
 pub(super) fn compile(
-    snapshot: DeploymentSnapshot,
+    snapshot: &DeploymentSnapshot,
     request: &ReportCatalogRequest,
     limits: &ReportCatalogLimits,
-    ordered: Vec<ReportCatalogRow>,
+    ordered: &[ReportCatalogRow],
+    description: String,
 ) -> Result<DeploymentReportCatalogQuery, ReportCatalogError> {
-    let anchor_token = snapshot_anchor_token(&snapshot);
+    let anchor_token = snapshot_anchor_token(snapshot);
     let selected: Vec<_> = ordered
         .iter()
         .filter(|row| request.filter.matches(row))
@@ -247,14 +285,9 @@ pub(super) fn compile(
     )
     .map_err(|_| ReportCatalogError::Contract)?;
     let interpretation_id = "interpretation:retained-report-metadata";
-    let interpretation = QueryInterpretation::new(
-        interpretation_id,
-        request.filter.description(),
-        true,
-        true,
-        None,
-    )
-    .map_err(|_| ReportCatalogError::Contract)?;
+    let interpretation =
+        QueryInterpretation::new(interpretation_id, description.clone(), true, true, None)
+            .map_err(|_| ReportCatalogError::Contract)?;
     let targets = if selected.len() <= 128 {
         selected
             .iter()
@@ -272,7 +305,7 @@ pub(super) fn compile(
         scope,
         vec!["taint:structured-operator-input".to_owned()],
         snapshot.anchor.clone(),
-        request.filter.description(),
+        description,
         targets,
         vec![
             PACKAGE_DETECTION_FAMILY.to_owned(),
@@ -295,7 +328,7 @@ pub(super) fn compile(
     encoder.digest(scope);
     encoder.digest(plan.plan_digest());
     encoder.u64(ordered.len() as u64);
-    for row in &ordered {
+    for row in ordered {
         encoder.digest(row.row_digest());
     }
     let selection_witness = ContentDigest::sha256(&encoder.finish());
@@ -371,7 +404,9 @@ pub(super) fn compile(
     let decision_digest = ContentDigest::sha256(&encoder.finish());
     Ok(DeploymentReportCatalogQuery {
         filter: request.filter.clone(),
-        snapshot,
+        windowed_observer: false,
+        withdrawn_beats: 0,
+        snapshot: snapshot.clone(),
         plan,
         admission,
         anchor_token,

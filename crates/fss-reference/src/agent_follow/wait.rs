@@ -352,17 +352,17 @@ pub(crate) fn account(
     progress: &mut FollowWaitProgress,
     follow: &DeploymentFollow,
 ) -> Result<(), FollowWaitError> {
-    let requested = follow
+    let (admitted, spent) = follow
         .basis
-        .requested
-        .checked_add(&follow.result.requested)
-        .and_then(|cost| progress.requested.checked_add(&cost))
+        .comparison_budget(&follow.result)
         .map_err(|_| FollowWaitError::AccountingOverflow)?;
-    let consumed = follow
-        .basis
+    let requested = progress
+        .requested
+        .checked_add(&admitted)
+        .map_err(|_| FollowWaitError::AccountingOverflow)?;
+    let consumed = progress
         .consumed
-        .checked_add(&follow.result.consumed)
-        .and_then(|cost| progress.consumed.checked_add(&cost))
+        .checked_add(&spent)
         .map_err(|_| FollowWaitError::AccountingOverflow)?;
     let comparisons = progress
         .completed_comparisons

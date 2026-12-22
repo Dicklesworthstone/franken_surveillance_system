@@ -8,6 +8,7 @@ use fss_core::{CaseHypothesis, KnowledgeState, TimestampNs};
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::{
     InvestigationChange, InvestigationError, ProbeCitationTarget,
 };
+use fss_reference::deployment_session::investigation::branch::{BranchConflict, PrivateCaseBranch};
 use fss_reference::deployment_session::investigation::{
     CaseAction, CaseDeadline, CaseDraft, InvestigateRequest, investigate,
 };
@@ -140,18 +141,8 @@ fn runtime_case_deadline_is_rechecked_after_native_work_before_exact_linkage() -
     native_case_link("runtime-case-deadline", true)
 }
 
-#[allow(clippy::expect_used)]
-fn native_case_link(tag: &str, expire_before_link: bool) -> TestResult {
-    let clock = Clock::at(START);
-    let fixture = runtime_fixture(tag, &clock)?;
-    let sources = fixture.authority_and_sources()?;
-    clock.now.set(START + 1);
-    let configured = action(
-        &fixture,
-        &clock,
-        SupervisionAction::ConfigureSchedule { total_windows: 1 },
-    )?;
-    let draft = CaseDraft {
+fn runtime_case(deadline: i128) -> CaseDraft {
+    CaseDraft {
         case_id: "case:runtime-clock".into(),
         question: "Does the retained synthetic report support the selected hypothesis?".into(),
         decision_informed: "Whether to collect another independent observation".into(),
@@ -173,12 +164,267 @@ fn native_case_link(tag: &str, expire_before_link: bool) -> TestResult {
         discriminators: Vec::new(),
         probes: vec![SUBSCRIPTION.into()],
         stop_rules: vec!["Preserve uncertainty".into()],
-        deadline: CaseDeadline::After(if expire_before_link {
-            4
-        } else {
-            3_600_000_000_000
-        }),
+        deadline: CaseDeadline::After(deadline),
+    }
+}
+
+fn branch_request(fixture: &Fixture, clock: &Clock) -> TestResult<InvestigateRequest> {
+    let session = &fixture.opened.session;
+    let mut request = InvestigateRequest {
+        session_id: session.session_id.clone(),
+        principal: session.principal_id.clone(),
+        action: CaseAction::Open(Box::new(runtime_case(100))),
     };
+    let answer = investigate(SessionContext::runtime(&fixture.root, clock), &request)?;
+    request.action = CaseAction::Change {
+        case_id: "case:runtime-clock".into(),
+        expected: answer.revision.ok_or("case absent")?.digest(),
+        change: InvestigationChange::Cite {
+            hypothesis: "hypothesis:configured".into(),
+            evidence: ContentDigest::sha256(b"session-private citation"),
+            contradicts: true,
+        },
+    };
+    Ok(request)
+}
+
+#[test]
+fn private_case_branch_is_visible_only_on_explicit_owner_publication() -> TestResult {
+    let clock = Clock::at(START);
+    let f = runtime_fixture("private-branch", &clock)?;
+    let root = || SessionContext::runtime(&f.root, &clock);
+    let request = branch_request(&f, &clock)?;
+    let (owner, session) = (&request.principal, &request.session_id);
+    let evidence = ContentDigest::sha256(b"session-private citation");
+    let journal = f.root.join("agent/sessions/journal.fssj");
+    let branch = PrivateCaseBranch::draft(root(), &request)?;
+    let review = branch.review(root(), owner, session)?;
+    assert!(review.conflicts().is_empty());
+    assert!(matches!(
+        review.change(),
+        Some(InvestigationChange::Cite { .. })
+    ));
+    assert_eq!(review.board().cases.len(), 1);
+    let original = &review.board().cases[0];
+    assert_eq!(original.record().revision, 1);
+    assert!(original.record().hypotheses[0].contradictions.is_empty());
+    let retry = PrivateCaseBranch::draft(root(), &request)?;
+    assert_eq!(
+        review.digest(),
+        retry.review(root(), owner, session)?.digest()
+    );
+    let mut other = request.clone();
+    if let CaseAction::Change {
+        change: InvestigationChange::Cite { contradicts, .. },
+        ..
+    } = &mut other.action
+    {
+        *contradicts = false;
+    }
+    let alternative = PrivateCaseBranch::draft(root(), &other)?;
+    let other_digest = alternative.review(root(), owner, session)?.digest();
+    assert_ne!(review.digest(), other_digest);
+    assert!(
+        review
+            .publish(root(), owner, session, other_digest)
+            .is_err()
+    );
+    assert!(
+        !fs::read(&journal)?
+            .windows(32)
+            .any(|w| w == evidence.bytes())
+    );
+
+    let accepted = review.publish(root(), owner, session, review.digest())?;
+    assert!(accepted.committed);
+    let head = accepted.revision.ok_or("shared head absent")?;
+    assert_eq!(head.predecessor(), Some(original.digest()));
+    assert_eq!(head.record().revision, 2);
+    assert_eq!(head.record().hypotheses[0].contradictions, vec![evidence]);
+    assert!(
+        fs::read(&journal)?
+            .windows(32)
+            .any(|w| w == evidence.bytes())
+    );
+    assert!(matches!(
+        review.publish(root(), owner, session, review.digest()),
+        Err(DeploymentSessionError::CaseRefused(
+            InvestigationError::StaleRevision
+        ))
+    ));
+    let old = investigate(
+        root(),
+        &InvestigateRequest {
+            action: CaseAction::Inspect {
+                case_id: "case:runtime-clock".into(),
+                revision: Some(original.digest()),
+            },
+            ..request
+        },
+    )?;
+    assert_eq!(old.revision.as_ref(), Some(original));
+    assert_eq!(old.cases, vec![head]);
+    Ok(())
+}
+
+#[test]
+fn private_case_branch_rechecks_the_owner_and_detects_a_competing_writer() -> TestResult {
+    let clock = Clock::at(START);
+    let f = runtime_fixture("private-race", &clock)?;
+    let root = || SessionContext::runtime(&f.root, &clock);
+    let request = branch_request(&f, &clock)?;
+    let (owner, session) = (&request.principal, &request.session_id);
+    let branch = PrivateCaseBranch::draft(root(), &request)?;
+    let pending = branch.review(root(), owner, session)?;
+    let mut second = f.request.clone();
+    second.token_budget -= 1;
+    let peer = open_session(root(), &second)?.session;
+    assert_eq!(peer.mission_id, f.opened.session.mission_id);
+    assert_ne!(peer.session_id, *session);
+    assert!(branch.review(root(), owner, &peer.session_id).is_err());
+    assert!(
+        branch
+            .review(root(), &PrincipalId::parse("principal:other")?, session)
+            .is_err()
+    );
+    assert!(
+        pending
+            .publish(root(), owner, &peer.session_id, pending.digest())
+            .is_err()
+    );
+    let mut rival = request.clone();
+    rival.session_id = peer.session_id;
+    if let CaseAction::Change { change, .. } = &mut rival.action {
+        *change = InvestigationChange::Activate;
+    }
+    let competing = investigate(root(), &rival)?
+        .revision
+        .ok_or("missing rival")?;
+    assert!(matches!(
+        pending.publish(root(), owner, session, pending.digest()),
+        Err(DeploymentSessionError::CaseRefused(
+            InvestigationError::StaleRevision
+        ))
+    ));
+    let review = branch.review(root(), owner, session)?;
+    assert_eq!(review.conflicts(), &[BranchConflict::RevisionChanged]);
+    assert!(review.change().is_none());
+    assert_eq!(review.board().revision.as_ref(), Some(&competing));
+    assert!(
+        review
+            .publish(root(), owner, session, review.digest())
+            .is_err()
+    );
+    let evidence = ContentDigest::sha256(b"session-private citation").bytes();
+    assert!(
+        !fs::read(f.root.join("agent/sessions/journal.fssj"))?
+            .windows(evidence.len())
+            .any(|w| w == evidence)
+    );
+    Ok(())
+}
+
+#[test]
+fn private_case_branch_rejects_same_anchor_workspace_drift_on_resume() -> TestResult {
+    let clock = Clock::at(START);
+    let f = runtime_fixture("branch-resume", &clock)?;
+    let root = || SessionContext::runtime(&f.root, &clock);
+    let handoff = prepare_handoff(root(), &f.handoff_request())?.publish_with_time(&[], &clock)?;
+    let request = branch_request(&f, &clock)?;
+    let (owner, session) = (&request.principal, &request.session_id);
+    let branch = PrivateCaseBranch::draft(root(), &request)?;
+    let pending = branch.review(root(), owner, session)?;
+    let resumed = resume_session(
+        root(),
+        &ResumeRequest {
+            handoff_id: handoff.record.capsule.handoff_id,
+            principal: owner.clone(),
+        },
+    )?;
+    assert!(!resumed.anchor_moved);
+    assert!(resumed.committed);
+    assert_ne!(resumed.revision.digest(), pending.board().workspace_digest);
+    assert!(matches!(
+        pending.publish(root(), owner, session, pending.digest()),
+        Err(DeploymentSessionError::CaseRefused(
+            InvestigationError::StaleBasis
+        ))
+    ));
+    let stale = branch.review(root(), owner, session)?;
+    assert!(
+        stale
+            .conflicts()
+            .contains(&BranchConflict::WorkspaceChanged)
+    );
+    assert_eq!(stale.board().revision, pending.board().revision);
+    assert!(stale.change().is_none());
+    let fresh = PrivateCaseBranch::draft(root(), &request)?;
+    let updated = fresh.review(root(), owner, session)?;
+    assert_ne!(updated.digest(), pending.digest());
+    assert!(updated.conflicts().is_empty());
+    Ok(())
+}
+
+#[test]
+fn private_case_branch_checks_transition_and_deadline_again_at_publish() -> TestResult {
+    let clock = Clock::at(START);
+    let f = runtime_fixture("branch-deadline", &clock)?;
+    let root = || SessionContext::runtime(&f.root, &clock);
+    let request = branch_request(&f, &clock)?;
+    let (owner, session) = (&request.principal, &request.session_id);
+    let mut invalid = request.clone();
+    if let CaseAction::Change {
+        change: InvestigationChange::Cite { hypothesis, .. },
+        ..
+    } = &mut invalid.action
+    {
+        *hypothesis = "hypothesis:missing".into();
+    }
+    assert!(matches!(
+        PrivateCaseBranch::draft(root(), &invalid),
+        Err(DeploymentSessionError::CaseRefused(
+            InvestigationError::InvalidRecord
+        ))
+    ));
+    let branch = PrivateCaseBranch::draft(root(), &request)?;
+    clock.now.set(START + 99);
+    let review = branch.review(root(), owner, session)?;
+    clock.now.set(START + 100);
+    assert!(matches!(
+        review.publish(root(), owner, session, review.digest()),
+        Err(DeploymentSessionError::CaseRefused(
+            InvestigationError::DeadlineElapsed
+        ))
+    ));
+    let late = branch.review(root(), owner, session)?;
+    assert_eq!(
+        late.conflicts(),
+        &[BranchConflict::Transition(
+            InvestigationError::DeadlineElapsed
+        )]
+    );
+    assert_eq!(late.board().cases[0].record().revision, 1);
+    clock.now.set(START + SESSION_LEASE_NS);
+    assert!(branch.review(root(), owner, session).is_err());
+    Ok(())
+}
+
+#[allow(clippy::expect_used)]
+fn native_case_link(tag: &str, expire_before_link: bool) -> TestResult {
+    let clock = Clock::at(START);
+    let fixture = runtime_fixture(tag, &clock)?;
+    let sources = fixture.authority_and_sources()?;
+    clock.now.set(START + 1);
+    let configured = action(
+        &fixture,
+        &clock,
+        SupervisionAction::ConfigureSchedule { total_windows: 1 },
+    )?;
+    let draft = runtime_case(if expire_before_link {
+        4
+    } else {
+        3_600_000_000_000
+    });
     let mut request = InvestigateRequest {
         session_id: fixture.opened.session.session_id.clone(),
         principal: fixture.opened.session.principal_id.clone(),

@@ -61,6 +61,20 @@ pub(super) fn event_section(
 ) -> Result<EventSection, ReferenceError> {
     let event = &retained.event;
     let id = &event.event_id;
+    // The reader verifies retained coverage against the ledger. At this join,
+    // never let a delivery-only record or another event's witness certify absence.
+    if let Some(certification) = absence
+        && (event.state != EventState::Rejected
+            || certification
+                .analysis
+                .as_ref()
+                .is_none_or(|analysis| analysis.results.is_empty())
+            || !event.evidence.iter().any(|edge| {
+                edge.digest == certification.witness_object && edge.counts_as_contradiction()
+            }))
+    {
+        return Err(ContractError::CoverageUncertified.into());
+    }
     let lifecycle_claim = event_claim(id, "lifecycle");
     let physical_claim = event_claim(id, "unknown-presence");
     let corroboration_claim = event_claim(id, "corroboration");
@@ -447,55 +461,65 @@ pub(super) fn event_hydration(
     snapshot: &DeploymentSnapshot,
     planned: &[PlannedEvent<'_>],
 ) -> Result<Vec<EventHydration>, ContractError> {
-    let synopsis_cost = BudgetVector::builder()
+    let cost = synopsis_cost(snapshot)?;
+    planned.iter().map(|event| event.hydration(cost)).collect()
+}
+
+pub(super) fn synopsis_cost(snapshot: &DeploymentSnapshot) -> Result<BudgetVector, ContractError> {
+    BudgetVector::builder()
         .tokens(u64::from(AgentView::DecisionDiff.maximum_tokens()))
         .bytes(snapshot.bytes_read)
         .storage_operations(snapshot.files_read)
         .build()
-        .map_err(|_| ContractError::BudgetExhausted)?;
-    planned
-        .iter()
-        .map(|event| {
-            let retained = event.retained;
-            Ok(EventHydration {
-                event_id: retained.event.event_id.clone(),
-                handle: format!(
-                    "fss://event/{}/revision/{}",
-                    event.id(),
-                    retained.event.revision
-                ),
-                revision_digest: retained.revision_digest,
-                world_ids: event
-                    .section
-                    .worlds()
-                    .map(|world| world.world_id.clone())
-                    .collect(),
-                protected_world_ids: event
-                    .section
-                    .worlds()
-                    .filter(|world| world.protected)
-                    .map(|world| world.world_id.clone())
-                    .collect(),
-                cells_inline: event.inline,
-                cell_count: event.section.cells.len(),
-                physical_state: event.section.physical_state,
-                consequence_severity: event.section.protected_severity(),
-                summary: format!(
-                    "Revision {} in state {}; physical presence {}; {}.",
-                    retained.event.revision,
-                    retained.event.state.as_str(),
-                    event.section.physical_state.as_str(),
-                    if retained.corroborated() {
-                        "corroborated"
-                    } else {
-                        "not corroborated"
-                    }
-                ),
-                synopsis_cost,
-                source_cost: read_cost(retained.object_bytes, retained.object_reads)?,
-            })
+        .map_err(|_| ContractError::BudgetExhausted)
+}
+
+impl PlannedEvent<'_> {
+    /// Shared by orientation and the exact single-event replay before disclosure.
+    pub(super) fn hydration(
+        &self,
+        synopsis_cost: BudgetVector,
+    ) -> Result<EventHydration, ContractError> {
+        let retained = self.retained;
+        Ok(EventHydration {
+            event_id: retained.event.event_id.clone(),
+            event_root: retained.event_root,
+            handle: format!(
+                "fss://event/{}/revision/{}",
+                self.id(),
+                retained.event.revision
+            ),
+            revision_digest: retained.revision_digest,
+            world_ids: self
+                .section
+                .worlds()
+                .map(|world| world.world_id.clone())
+                .collect(),
+            protected_world_ids: self
+                .section
+                .worlds()
+                .filter(|world| world.protected)
+                .map(|world| world.world_id.clone())
+                .collect(),
+            cells_inline: self.inline,
+            cell_count: self.section.cells.len(),
+            physical_state: self.section.physical_state,
+            consequence_severity: self.section.protected_severity(),
+            summary: format!(
+                "Revision {} in state {}; physical presence {}; {}.",
+                retained.event.revision,
+                retained.event.state.as_str(),
+                self.section.physical_state.as_str(),
+                if retained.corroborated() {
+                    "corroborated"
+                } else {
+                    "not corroborated"
+                }
+            ),
+            synopsis_cost,
+            source_cost: read_cost(retained.object_bytes, retained.object_reads)?,
         })
-        .collect()
+    }
 }
 
 /// What this view compiled out at the source, and its bounded, priced expansion paths.

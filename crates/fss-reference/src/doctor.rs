@@ -640,6 +640,10 @@ impl DoctorReport {
         }
         parts.push(format!("\"verdict\":\"{}\"", self.verdict.as_str()));
         parts.push(format!("\"possibly_stale\":{}", self.possibly_stale));
+        parts.push(format!(
+            "\"buildProvenance\":{}",
+            fss_core::build_provenance::BuildProvenance::current().to_json()
+        ));
         parts.push(format!("\"limits\":{}", self.limits.to_json()));
         let checks: Vec<String> = self.checks.iter().map(DoctorCheck::to_json).collect();
         parts.push(format!("\"checks\":[{}]", checks.join(",")));

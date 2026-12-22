@@ -124,7 +124,8 @@ impl ReferenceHydrationCatalog {
 
     fn check_laboratory_roots(&self, artifact: &HydrationArtifact) -> Result<(), HydrationError> {
         if artifact.level != HydrationLevel::H4 {
-            self.laboratory_outputs.check_production_artifact(artifact)?;
+            self.laboratory_outputs
+                .check_production_artifact(artifact)?;
         }
         Ok(())
     }
@@ -164,7 +165,8 @@ impl ReferenceHydrationCatalog {
     ///
     /// An exact retry is a no-op even after supersession; it never makes the old revision current.
     /// Changed descriptors require a strictly newer commit in the same ledger epoch and a
-    /// nondecreasing publication time. Epoch changes require rebuilding the reference catalog.
+    /// nondecreasing publication time. Adapter, schema, policy and privacy epochs must
+    /// not regress. Ledger epoch changes require rebuilding the reference catalog.
     pub fn register_descriptor(
         &mut self,
         descriptor: SemanticHandle,
@@ -185,7 +187,7 @@ impl ReferenceHydrationCatalog {
             {
                 return Err(ContractError::GenerationConflict.into());
             }
-            if descriptor.anchor.commit_sequence <= existing.anchor.commit_sequence
+            if !descriptor.anchor.advances_from(&existing.anchor)
                 || descriptor.published_at < existing.published_at
             {
                 return Err(ContractError::StaleAnchor.into());
@@ -256,7 +258,9 @@ impl ReferenceHydrationCatalog {
         if artifact.level == HydrationLevel::H4 {
             // Fully preflight the canonical body and verify this exact producer descriptor.
             // No fallible storage step follows a successful origin registration.
-            let descriptor = self.descriptors.get(&(handle_id.to_owned(), descriptor_digest))
+            let descriptor = self
+                .descriptors
+                .get(&(handle_id.to_owned(), descriptor_digest))
                 .ok_or(HydrationError::DescriptorNotFound)?;
             self.laboratory_outputs.register(descriptor, &artifact)?;
         }

@@ -5,6 +5,8 @@
 #[path = "package_evaluation_support/mod.rs"]
 mod package_support;
 mod qsr_observations_support;
+#[path = "agent_report_catalog_contract/v1.rs"]
+mod v1;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -190,8 +192,26 @@ fn native_pagination_filters_and_exact_query_scope_cannot_be_reinterpreted() -> 
     assert_eq!(first.selection_witness, second.selection_witness);
     assert_ne!(first.request_digest, second.request_digest);
 
+    // Reconstruct both published v1 streams on this exact history. A token
+    // captured against another root cannot serve as a continuation here.
+    let [legacy, current] = v1::page_two(&first, &second)?;
+    assert_eq!(second.cursor, current);
+    let mut previous = request.clone();
+    previous.continuation = Some(legacy.token().to_owned());
+    let resumed = query_report_catalog(root, &previous, limits, &cx, &|| false)?;
+    assert_eq!(resumed.cursor, legacy);
+    assert_eq!(resumed.rows, second.rows);
+    assert_ne!(resumed.selection_witness, second.selection_witness);
+    assert!(resumed.page.next_cursor.is_none());
+
     let mut changed_limits = limits;
     changed_limits.read.max_read_bytes -= 1;
+    assert!(matches!(
+        query_report_catalog(root, &previous, changed_limits, &cx, &|| false),
+        Err(ReportCatalogError::Continuation(
+            fss_core::ContinuationError::WrongStream
+        ))
+    ));
     assert!(matches!(
         query_report_catalog(root, &request, changed_limits, &cx, &|| false),
         Err(ReportCatalogError::Continuation(_))
@@ -304,8 +324,9 @@ fn completed_native_source_deletion_revokes_derivatives_without_poisoning_discov
             let native = match row.family {
                 ReportCatalogFamily::PackageDetectionRecord => "package-detection",
                 ReportCatalogFamily::PackageZoneReport => "package-zones",
-                ReportCatalogFamily::ModelInvocationReceipt => {
-                    return Err("fixture unexpectedly contains a scalar model run".into());
+                ReportCatalogFamily::ModelInvocationReceipt
+                | ReportCatalogFamily::ObserverEvent => {
+                    return Err("fixture unexpectedly contains a non-package report".into());
                 }
             };
             let identity: String = row

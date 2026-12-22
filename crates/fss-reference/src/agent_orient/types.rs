@@ -3,6 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fss_core::semantic_observer::{
+    ObserverOutcomeInvalidator, ObserverOutcomeLedger, ObserverOutcomeRecord,
+    ObserverOutcomeStageRecord,
+};
 use fss_core::{
     AgentView, BudgetVector, CanonicalEncode, CanonicalEncoder, ContentDigest, ContractError,
     EffectState, EventHypothesis, EventId, EventState, ExplainReceipt, KnowledgeCell,
@@ -174,6 +178,60 @@ pub struct HistoryPosition {
     pub effect_records: Option<u64>,
 }
 
+/// Anchor-pinned durable observer outcomes and principal policy read from `<root>/state/`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RetainedObserverOutcomes {
+    /// Observer outcome records committed at or before the snapshot position.
+    pub records: Vec<ObserverOutcomeRecord>,
+    /// Principals authorized to view unredacted derived observer detail.
+    pub authorized_principals: Vec<String>,
+    /// Unreconciled pre-publication staged observer receipt left behind by a crash.
+    pub pending_crash_stage: Option<ObserverOutcomeStageRecord>,
+    /// Sequence numbers in this prefix whose detail has since been withdrawn.
+    pub(super) withheld_detail: BTreeSet<u64>,
+}
+
+impl RetainedObserverOutcomes {
+    /// Evaluate current privacy against the full verified ledger before choosing a
+    /// historical position. The daemon uses the same rule to avoid repeated withdrawals.
+    /// Source deletion covers every use of that digest. A sensor boundary only
+    /// withdraws detail recorded before the boundary, leaving fresh epochs readable.
+    #[must_use]
+    pub fn privacy_withheld_sequences(ledger: &ObserverOutcomeLedger) -> BTreeSet<u64> {
+        let deleted: BTreeSet<_> = ledger
+            .records
+            .iter()
+            .filter(|r| r.invalidator == Some(ObserverOutcomeInvalidator::SourceDeleted))
+            .filter_map(|r| r.source_frame_digest)
+            .collect();
+        let mut revoked = BTreeSet::new();
+        let mut withheld = BTreeSet::new();
+        // Ledger decoding verifies strict record sequence order.
+        for record in ledger.records.iter().rev() {
+            if record.kind.carries_redactable_detail()
+                && (revoked.contains(&record.sensor_id)
+                    || record.invalidator == Some(ObserverOutcomeInvalidator::SourceDeleted)
+                    || record
+                        .source_frame_digest
+                        .is_some_and(|d| deleted.contains(&d)))
+            {
+                withheld.insert(record.record_seq);
+            }
+            if matches!(
+                record.invalidator,
+                Some(
+                    ObserverOutcomeInvalidator::PrivacyRevoked
+                        | ObserverOutcomeInvalidator::PrivacyMaskRotated
+                        | ObserverOutcomeInvalidator::LeaseExpired
+                )
+            ) {
+                revoked.insert(&record.sensor_id);
+            }
+        }
+        withheld
+    }
+}
+
 /// Complete read-only snapshot of one deployment root at one committed position (by default its
 /// head).
 #[derive(Clone, Debug, PartialEq)]
@@ -220,17 +278,19 @@ pub struct DeploymentSnapshot {
     pub deletions_committed: usize,
     /// Whether the durable effect journal existed at [`Self::position`].
     pub effect_journal_present: bool,
-    /// Digest of the committed effect-journal prefix at [`Self::position`] (the empty digest when
-    /// absent).
+    /// Completeness of the independent notification journal for this projection.
+    pub standing_coverage: super::StandingCoverage,
+    /// Digest of the committed primary effect prefix, additionally bound to any
+    /// verified standing prefix by the versioned agent commitment.
     pub effect_journal_digest: ContentDigest,
-    /// Root of the last committed effect-journal record in the prefix (zero when none).
+    /// Last primary record root (zero when none), bound to the same standing prefix.
     pub effect_journal_root: ContentDigest,
     /// Whether the effect journal file ends with an incomplete or foreign tail, as read now.
     pub effect_tail_uncommitted: bool,
     /// Canonical-ledger and effect-journal obligations in stable obligation-ID order.
     /// Exact mirrors deduplicate; conflicting committed records refuse the snapshot.
     pub obligations: Vec<Obligation>,
-    /// Durable operation receipts in journal order.
+    /// Primary receipts followed by distinct standing receipts, each in stable ID order.
     pub operations: Vec<OperationReceipt>,
     /// Published events in event-identity order.
     pub events: Vec<RetainedEvent>,
@@ -259,6 +319,8 @@ pub struct DeploymentSnapshot {
     /// Committed deletions of the whole history (custody is a fact about now): digests they
     /// name resolve to the `deleted` availability, never to a missing object.
     pub deletions: crate::deletion::DeletionIndex,
+    /// Anchor-pinned durable observer outcomes, principal policy, and any unreconciled crash stage (`RC-26`).
+    pub observer_outcomes: Option<Box<RetainedObserverOutcomes>>,
     /// Files a read of this position opens (all reads are bounded; none is opened for writing):
     /// `LAYOUT`, the ledger, the effect journal when present, and every spool object read back.
     pub files_read: u64,
@@ -410,6 +472,8 @@ pub struct EventHydration {
     pub event_id: EventId,
     /// Stable expansion slot (`fss://event/<id>/revision/<n>`).
     pub handle: String,
+    /// The exact publication, including the legacy manifest when distinct from the revision.
+    pub event_root: ContentDigest,
     /// Latest committed revision digest (the handle's subject).
     pub revision_digest: ContentDigest,
     /// Every per-event world the slot hydrates.
@@ -436,6 +500,8 @@ pub struct EventHydration {
 /// Why an orientation could not be compiled for a readable deployment.
 #[derive(Debug)]
 pub enum OrientError {
+    /// Full event expansion would disclose restricted observer detail.
+    EventDetailRestricted,
     /// The view is not an orientation view.
     UnsupportedView(AgentView),
     /// The critical context does not fit the admitted token budget.
@@ -471,6 +537,9 @@ impl From<ContractError> for OrientError {
 impl std::fmt::Display for OrientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::EventDetailRestricted => {
+                f.write_str("current disclosure rules withhold the event explanation")
+            }
             Self::UnsupportedView(view) => {
                 write!(f, "view {} is not an orientation view", view.name())
             }
@@ -524,6 +593,9 @@ pub struct DeploymentOrientation {
     pub requested: BudgetVector,
     /// Resources consumed by the answer (reads and context tokens; time is not metered).
     pub consumed: BudgetVector,
+    /// Journal admission for a bound session. The two cost vectors above describe
+    /// reconstruction work, even when several views use this same account.
+    pub session_ledger: Option<fss_core::agent_response::SessionTokenLedger>,
     /// Canonical request digest ([`OrientRequest::digest_at`]).
     pub request_digest: ContentDigest,
     /// The read-only orientation objective this answer serves.
@@ -553,10 +625,20 @@ pub struct DeploymentOrientation {
     pub anchor_token: String,
     /// Per-zone coverage from retained witnesses; `None` when no coverage record is retained.
     pub coverage: Option<CoverageAssessment>,
+    /// Canonical `FSS-244` certified-absence objects derived at this exact anchor (`RC-74`).
+    pub certified_absences: Vec<crate::certified_absence::CertifiedAbsenceObject>,
+    /// Canonical `FSS-243` `WorldEnvelopeBuilder` selection witness digest (`RC-74`).
+    pub world_selection_witness_digest: Option<ContentDigest>,
     /// Open investigation cases of the bound mission (empty when no session is bound).
     pub active_investigations: Vec<String>,
+    /// Live hypotheses across open investigation cases of the bound mission (sorted, deduplicated).
+    pub active_hypotheses: Vec<String>,
     /// Active plans of the bound mission (empty when no session is bound).
     pub active_plans: Vec<String>,
+    /// Number of compatible [`super::CognitiveFacet`] projections composed into this capsule.
+    pub composed_facet_count: usize,
+    /// Order-invariant canonical digest of the composed [`super::CognitiveFacet`] narrow waist.
+    pub facet_manifest_digest: ContentDigest,
     /// Non-terminal work claims (leases) of the bound mission (empty when no session is bound).
     pub active_claims: Vec<String>,
     /// Active (neither superseded nor withdrawn) findings of the bound mission.
@@ -571,6 +653,19 @@ pub struct DeploymentOrientation {
 }
 
 impl DeploymentOrientation {
+    /// Total admitted and consumed work for a comparison of two projections.
+    /// Neither projection extends the session grant. Even equal anchors require
+    /// two reconstructions, potentially at different admitted view limits.
+    pub fn comparison_budget(
+        &self,
+        result: &Self,
+    ) -> Result<(BudgetVector, BudgetVector), fss_core::BudgetError> {
+        Ok((
+            self.requested.checked_add(&result.requested)?,
+            self.consumed.checked_add(&result.consumed)?,
+        ))
+    }
+
     /// The compiled capsule.
     #[must_use]
     pub const fn capsule(&self) -> &SituationCapsule {
@@ -710,7 +805,14 @@ pub struct EventExplanation {
 #[derive(Clone, Copy)]
 pub(super) enum ProjectionPurpose {
     Orientation,
-    AdmittedWorkspace,
+    /// AOP-001/002 have the ordinary view profile and a live session ledger.
+    AdmittedSession {
+        available_tokens: u64,
+    },
+    /// AOP-003 may also project Case after explicit workspace admission.
+    AdmittedWorkspace {
+        available_tokens: u64,
+    },
     AdmittedProbe,
 }
 

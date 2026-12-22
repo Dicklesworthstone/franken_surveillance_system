@@ -32,11 +32,20 @@ fn orient_budget(view: AgentView) -> Result<OrientBudget, ContractError> {
 
 fn projection_spec(
     view: AgentView,
-    tokens: u64,
+    target_tokens: u64,
+    purpose: ProjectionPurpose,
     degraded: bool,
 ) -> Result<ReferenceProjectionSpec, ContractError> {
+    // The context target limits this response. Only a verified session read can
+    // also price further work against the journal's remaining grant. Bind the
+    // resource vector before deriving the pack, receipt and publication digests.
+    let available_tokens = match purpose {
+        ProjectionPurpose::AdmittedSession { available_tokens }
+        | ProjectionPurpose::AdmittedWorkspace { available_tokens } => available_tokens,
+        ProjectionPurpose::Orientation | ProjectionPurpose::AdmittedProbe => target_tokens,
+    };
     let available = BudgetVector::builder()
-        .tokens(tokens)
+        .tokens(available_tokens)
         .bytes(4 * 1024 * 1024)
         .build()
         .map_err(|_| ContractError::BudgetExhausted)?;
@@ -54,7 +63,7 @@ fn projection_spec(
         } else {
             BTreeSet::new()
         },
-        target_tokens: tokens,
+        target_tokens,
     })
 }
 
@@ -125,6 +134,25 @@ pub fn orient_deployment_with_advisories(
     )
 }
 
+/// A current open or resume response, with the balance from the same admission.
+pub(crate) fn orient_deployment_for_session(
+    snapshot: &DeploymentSnapshot,
+    request: &OrientRequest,
+    limits: &OrientLimits,
+    session: &OrientSessionBinding,
+    available_tokens: u64,
+) -> Result<DeploymentOrientation, OrientError> {
+    orient_deployment_for_with_advisories(
+        snapshot,
+        request,
+        limits,
+        Some(session),
+        session.trauma_warnings.as_deref(),
+        &[],
+        ProjectionPurpose::AdmittedSession { available_tokens },
+    )
+}
+
 /// Native admitted session snapshots preserve rebase warnings in mandatory context.
 pub(crate) fn orient_deployment_for_workspace(
     snapshot: &DeploymentSnapshot,
@@ -132,6 +160,7 @@ pub(crate) fn orient_deployment_for_workspace(
     limits: &OrientLimits,
     session: &OrientSessionBinding,
     workspace_invalidations: &[String],
+    available_tokens: u64,
 ) -> Result<DeploymentOrientation, OrientError> {
     orient_deployment_for_with_advisories(
         snapshot,
@@ -140,7 +169,7 @@ pub(crate) fn orient_deployment_for_workspace(
         Some(session),
         session.trauma_warnings.as_deref(),
         workspace_invalidations,
-        ProjectionPurpose::AdmittedWorkspace,
+        ProjectionPurpose::AdmittedWorkspace { available_tokens },
     )
 }
 
@@ -182,11 +211,11 @@ fn orient_deployment_for_with_advisories(
         AgentView::Pulse | AgentView::Brief | AgentView::EpistemicMap
     ) && !(session.is_some()
         && match purpose {
-            ProjectionPurpose::AdmittedWorkspace => request.view == AgentView::Case,
+            ProjectionPurpose::AdmittedWorkspace { .. } => request.view == AgentView::Case,
             ProjectionPurpose::AdmittedProbe => {
                 matches!(request.view, AgentView::Case | AgentView::Forensic)
             }
-            ProjectionPurpose::Orientation => false,
+            ProjectionPurpose::Orientation | ProjectionPurpose::AdmittedSession { .. } => false,
         })
     {
         return Err(OrientError::UnsupportedView(request.view));
@@ -209,9 +238,7 @@ fn orient_deployment_for_with_advisories(
         workspace_invalidations,
         purpose,
     )?;
-    if let Some(binding) = session {
-        compiled.capsule.mission_id = binding.mission_id.clone();
-        compiled.capsule.session_id = binding.session_id.clone();
+    if let Some(_binding) = session {
         compiled
             .degradation
             .retain(|line| line != UNBOUND_SESSION_DEGRADATION);
@@ -231,7 +258,7 @@ fn orient_deployment_for_with_advisories(
     let project = |situation: ReferenceSituation, tokens: u64, degraded: bool| {
         project_reference_situation_with_source_omissions(
             situation,
-            &projection_spec(request.view, tokens, degraded)?,
+            &projection_spec(request.view, tokens, purpose, degraded)?,
             &compiled.source,
         )
     };
@@ -281,8 +308,7 @@ fn orient_deployment_for_with_advisories(
         .build()
         .map_err(|_| ContractError::BudgetExhausted)?;
     degradation.push(
-        "Latency and CPU time are not metered by this reference path; consumed reports reads and \
-         context tokens only."
+        "The view cost includes reads and context tokens. Native projection latency and CPU time are unmetered."
             .to_owned(),
     );
     let summarized = compiled
@@ -334,6 +360,7 @@ fn orient_deployment_for_with_advisories(
         epistemic_state: compiled.epistemic_state,
         requested,
         consumed,
+        session_ledger: None,
         request_digest,
         objective,
         attention: compiled.attention,
@@ -351,8 +378,18 @@ fn orient_deployment_for_with_advisories(
             .map(|entry| entry.plan_digest.to_text()),
         anchor_token: compiled.anchor_token,
         coverage: compiled.coverage,
+        certified_absences: compiled.certified_absences,
+        world_selection_witness_digest: compiled.world_selection_witness_digest,
         active_investigations: cases.iter().map(|case| case.case_id.clone()).collect(),
+        active_hypotheses: cases
+            .iter()
+            .flat_map(|case| case.live_hypotheses.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         active_plans: plans.iter().map(|plan| plan.plan_id.clone()).collect(),
+        composed_facet_count: compiled.composed_facet_count,
+        facet_manifest_digest: compiled.facet_manifest_digest,
         active_claims: claims.iter().map(|claim| claim.claim_id.clone()).collect(),
         active_findings: findings
             .iter()

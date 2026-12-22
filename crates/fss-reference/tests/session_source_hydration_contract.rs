@@ -13,6 +13,9 @@ use fss_core::{
     TimestampNs, TombstoneReason, TombstoneRecord,
 };
 use fss_object::{InMemoryObjectStore, ObjectLimits, ObjectManifest};
+use fss_reference::agent_session::checkpoint::{
+    MAX_SESSION_CHECKPOINT_BYTES, SessionCheckpointError,
+};
 use fss_reference::agent_session::hydration::SessionSourceHydrationError as DeliveryError;
 use fss_reference::{
     PublishedSourceReader, ReferenceHydrationCatalog, ReferenceSessionError, ReferenceSessionStore,
@@ -200,6 +203,152 @@ impl PublishedSourceReader for WrongBytes {
     ) -> Result<Vec<u8>, SourceHydrationError> {
         Ok(b"not the bound source".to_vec())
     }
+}
+
+#[test]
+fn doc_034_foreign_request_cannot_observe_or_advance_the_alias_owner() -> TestResult {
+    let mut f = fixture()?;
+    let mut other = f.params.clone();
+    other.session_id = SessionId::parse("session:other")?;
+    f.sessions.open(
+        other.clone(),
+        f.descriptor.contract_basis.clone(),
+        TimestampNs(10),
+    )?;
+    let reader = Counted {
+        store: &f.store,
+        calls: Cell::new(0),
+    };
+    let before = f.sessions.checkpoint(MAX_SESSION_CHECKPOINT_BYTES)?;
+    let mut wrong = request(&f, HydrationLevel::H2)?;
+    wrong.session_id = other.session_id;
+    reseal(&mut wrong);
+    // The same refusal covers a missing slot, stale generation or live binding.
+    // Neither an expired descriptor nor an earlier clock exposes the slot.
+    for time in [20, 100, 9] {
+        for (generation, slot) in [(0, 1), (1, 1), (0, 2)] {
+            let alias = SessionAlias {
+                generation,
+                slot,
+                ..f.alias.clone()
+            };
+            assert!(matches!(
+                f.sessions.hydrate(
+                    &f.params.principal_id,
+                    &alias,
+                    &wrong,
+                    &mut f.catalog,
+                    TimestampNs(time)
+                ),
+                Err(ReferenceSessionError::StaleAlias)
+            ));
+            assert_eq!(
+                f.sessions
+                    .checkpoint(MAX_SESSION_CHECKPOINT_BYTES)?
+                    .digest(),
+                before.digest()
+            );
+        }
+    }
+    let foreign = PrincipalId::parse("principal:foreign")?;
+    for (principal, time) in [(&foreign, 20), (&f.params.principal_id, 1000)] {
+        assert!(matches!(
+            f.sessions.hydrate(
+                principal,
+                &f.alias,
+                &wrong,
+                &mut f.catalog,
+                TimestampNs(time)
+            ),
+            Err(ReferenceSessionError::Unavailable)
+        ));
+    }
+    wrong.requested_level = HydrationLevel::H3;
+    reseal(&mut wrong);
+    assert!(matches!(
+        f.sessions.hydrate_from_source(
+            &f.params.principal_id,
+            &f.alias,
+            &wrong,
+            &mut f.catalog,
+            &reader,
+            TimestampNs(20)
+        ),
+        Err(DeliveryError::Session(ReferenceSessionError::StaleAlias))
+    ));
+    assert_eq!(reader.calls.get(), 0);
+    assert_eq!(f.catalog.issued_cursor_count(), 0);
+    assert_eq!(
+        f.sessions
+            .checkpoint(MAX_SESSION_CHECKPOINT_BYTES)?
+            .digest(),
+        before.digest()
+    );
+    Ok(())
+}
+
+#[test]
+fn doc_034_cold_recovery_rejects_duplicate_or_malformed_symbol_bindings() -> TestResult {
+    let mut f = fixture()?;
+    let mut other = f.descriptor.clone();
+    other.subject_id = "subject:second".to_owned();
+    other.handle_id = format!("semantic-handle:{}", other.identity_digest());
+    other.descriptor_digest = other.computed_descriptor_digest();
+    f.catalog.register_descriptor(other.clone())?;
+    let second = f.sessions.bind(
+        &f.params.principal_id,
+        &SessionBindingRequest {
+            session_id: f.params.session_id.clone(),
+            generation: f.alias.generation,
+            handle_id: other.handle_id.clone(),
+            descriptor_digest: other.descriptor_digest,
+        },
+        &f.catalog,
+        TimestampNs(10),
+    )?;
+    assert_eq!(second.slot, f.alias.slot + 1);
+    let checkpoint = f.sessions.checkpoint(MAX_SESSION_CHECKPOINT_BYTES)?;
+    let restore = |bytes: &[u8]| {
+        ReferenceSessionStore::restore_checkpoint(
+            bytes,
+            ContentDigest::sha256(bytes),
+            Default::default(),
+            MAX_SESSION_CHECKPOINT_BYTES,
+        )
+    };
+    let mut restored = restore(checkpoint.as_bytes())?;
+    for (alias, handle) in [(&f.alias, &f.descriptor), (&second, &other)] {
+        let resolved =
+            restored.resolve(&f.params.principal_id, alias, &f.catalog, TimestampNs(10))?;
+        assert_eq!(resolved.handle_id, handle.handle_id);
+        assert_eq!(resolved.descriptor_digest, handle.descriptor_digest);
+    }
+
+    // Replace just the final binding in a real checkpoint, keeping its slot
+    // dense and recomputing the outer digest to exercise semantic validation.
+    let binding = |handle: &SemanticHandle| {
+        let mut encoder = fss_core::CanonicalEncoder::new();
+        encoder.text(&handle.handle_id);
+        encoder.digest(handle.descriptor_digest);
+        encoder.digest(handle.subject_digest);
+        encoder.finish_checked()
+    };
+    let original = binding(&other)?;
+    let prefix = checkpoint
+        .as_bytes()
+        .strip_suffix(original.as_slice())
+        .ok_or("expected final binding")?;
+    let mut malformed = other.clone();
+    malformed.handle_id = "semantic-handle:invalid".to_owned();
+    for replacement in [&f.descriptor, &malformed] {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(binding(replacement)?);
+        assert!(matches!(
+            restore(&bytes),
+            Err(SessionCheckpointError::InvalidState)
+        ));
+    }
+    Ok(())
 }
 
 #[test]

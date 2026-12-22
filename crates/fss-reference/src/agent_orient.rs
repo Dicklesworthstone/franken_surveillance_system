@@ -60,6 +60,8 @@ use crate::doctor::DoctorVerdict;
 
 mod canonical_obligations;
 mod capsule;
+/// Constitutional `CognitiveFacet` narrow-waist ABI, composer, and omission-counterfactual verifier (`FSS-206`).
+pub mod cognitive_facet;
 mod constants;
 pub mod coverage;
 mod coverage_cells;
@@ -76,12 +78,19 @@ pub mod projection_bridge;
 mod pulse_rollup;
 mod reader;
 mod snapshot;
+mod standing;
 mod supervision;
 mod trauma_guard;
 mod types;
+pub mod world_absence;
 
 #[cfg(test)]
 use capsule::compile_capsule;
+pub use cognitive_facet::{
+    CognitiveFacet, CognitiveFacetComposer, ComposedFacetSet, FacetCompositionError,
+    FacetCoverageHealth, FacetSemanticOwner, MAX_COMPOSED_FACETS, OmissionCounterfactualError,
+    OmissionCounterfactualReport, verify_omission_counterfactual,
+};
 pub use coverage::{
     CoverageAssessment, CoverageHealthConflict, MAX_COVERAGE_CAPSULE_READS,
     RECORDED_COVERAGE_PROVENANCE, RetainedCoverage, RetainedSourceCoverage,
@@ -102,11 +111,14 @@ pub(crate) use io_budget::is_spool_size_limit;
 pub use learning::OrientLearningBrief;
 pub use mission::{OrientMissionBrief, OrientMissionProgress};
 pub use project::{orient_deployment, orient_deployment_for, orient_deployment_with_advisories};
-pub(crate) use project::{orient_deployment_for_probe, orient_deployment_for_workspace};
-pub(crate) use reader::MetadataReadBudget;
+pub(crate) use project::{
+    orient_deployment_for_probe, orient_deployment_for_session, orient_deployment_for_workspace,
+};
+pub use reader::MetadataReadBudget;
 #[cfg(test)]
 use reader::{CancellableHistoryJournal, Reader};
 pub use reader::{DeploymentHistory, read_deployment, read_deployment_cancellable};
+pub use standing::StandingCoverage;
 #[cfg(test)]
 use types::ProjectionPurpose;
 pub use types::{
@@ -120,7 +132,7 @@ pub use types::{
     EpistemicDebtItem, EventExplanation, EventHydration, HistoryPosition, MAX_DEPLOYMENT_EVENTS,
     ORIENT_DATA_CLASSES, OrientCaseBrief, OrientClaimBrief, OrientError, OrientFindingBrief,
     OrientLimits, OrientPlanBrief, OrientRequest, OrientSessionBinding, OrientValidity,
-    RetainedEvent, SOURCE_CLASS_EVENT_DETAIL, SOURCE_CLASS_WORLD_DETAIL,
+    RetainedEvent, RetainedObserverOutcomes, SOURCE_CLASS_EVENT_DETAIL, SOURCE_CLASS_WORLD_DETAIL,
     UNBOUND_SESSION_DEGRADATION, WORLD_EVENTS_PREFIX, WORLD_PROTECTED_SUMMARY,
     WORLD_UNOBSERVED_ACTIVITY, inline_event_budget, obligation_state_str,
 };

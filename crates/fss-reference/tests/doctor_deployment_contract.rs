@@ -775,6 +775,12 @@ impl SpyLockTable {
                 let meta = fs::metadata(path)?;
                 let (major, minor) = decode_st_dev(meta.dev());
                 targets.push((major, minor, meta.ino()));
+                if major == 0
+                    && let Some((sb_major, sb_minor)) =
+                        HostLockTableSource.resolve_btrfs_superblock_dev(path)
+                {
+                    targets.push((sb_major, sb_minor, meta.ino()));
+                }
             }
             Ok(Self {
                 targets,
@@ -855,6 +861,10 @@ impl LockTableSource for SpyLockTable {
     #[cfg(not(target_os = "linux"))]
     fn supports_shared_probe_fallback(&self) -> bool {
         HostLockTableSource.supports_shared_probe_fallback()
+    }
+
+    fn resolve_btrfs_superblock_dev(&self, path: &Path) -> Option<(u32, u32)> {
+        HostLockTableSource.resolve_btrfs_superblock_dev(path)
     }
 }
 

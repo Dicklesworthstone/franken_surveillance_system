@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Admitted read projections of captured session history, without a writable journal handle.
 
+use fss_core::agent_response::SessionTokenLedger;
 use fss_core::{AgentSession, ContentDigest, PrincipalId, SessionId, TimestampNs};
 
 use super::coordination::investigations::InvestigationRevision;
@@ -20,11 +21,11 @@ use crate::agent_session::workspace::WorkspaceRevision;
 /// No method grants mutation, renews a lease, acknowledges delivery or advances a clock.
 pub(crate) trait SessionProjection {
     /// Read the ledger of the exact admitted owner without advancing its clock.
-    fn remaining_for_projection(
+    fn token_ledger_for_projection(
         &self,
         session: &AgentSession,
         now: TimestampNs,
-    ) -> Result<u64, DurableSessionError>;
+    ) -> Result<SessionTokenLedger, DurableSessionError>;
     fn mission_head_for_projection(
         &self,
         session: &AgentSession,
@@ -46,11 +47,11 @@ pub(crate) trait SessionProjection {
     fn work_claim_heads(&self) -> Vec<WorkClaimRevision>;
 }
 
-fn remaining_for_projection(
+fn token_ledger_for_projection(
     memory: &crate::agent_session::ReferenceSessionStore,
     session: &AgentSession,
     now: TimestampNs,
-) -> Result<u64, DurableSessionError> {
+) -> Result<SessionTokenLedger, DurableSessionError> {
     let entry = memory
         .sessions
         .get(&session.session_id)
@@ -63,24 +64,19 @@ fn remaining_for_projection(
             ReferenceSessionError::ClockRegression,
         ));
     }
-    session
-        .token_budget
-        .checked_sub(entry.spent_tokens)
-        .ok_or(DurableSessionError::Session(
-            ReferenceSessionError::BudgetExceeded,
-        ))
+    entry.token_ledger().map_err(DurableSessionError::Session)
 }
 
 impl SessionProjection for DurableSessionStore {
-    fn remaining_for_projection(
+    fn token_ledger_for_projection(
         &self,
         session: &AgentSession,
         now: TimestampNs,
-    ) -> Result<u64, DurableSessionError> {
+    ) -> Result<SessionTokenLedger, DurableSessionError> {
         if self.fenced {
             return Err(DurableSessionError::ReconciliationRequired);
         }
-        remaining_for_projection(&self.memory, session, now)
+        token_ledger_for_projection(&self.memory, session, now)
     }
 
     fn mission_head_for_projection(
@@ -220,12 +216,12 @@ impl SessionProjectionSnapshot {
 }
 
 impl SessionProjection for SessionProjectionSnapshot {
-    fn remaining_for_projection(
+    fn token_ledger_for_projection(
         &self,
         session: &AgentSession,
         now: TimestampNs,
-    ) -> Result<u64, DurableSessionError> {
-        remaining_for_projection(&self.restored.memory, session, now)
+    ) -> Result<SessionTokenLedger, DurableSessionError> {
+        token_ledger_for_projection(&self.restored.memory, session, now)
     }
 
     fn mission_head_for_projection(

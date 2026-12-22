@@ -5,10 +5,16 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use fss_core::semantic_observer::{
+    MAX_OBSERVER_OUTCOMES_FILE_BYTES, MAX_OBSERVER_OUTCOMES_STAGING_BYTES,
+    OBSERVER_OUTCOMES_FILENAME, OBSERVER_OUTCOMES_STAGING_FILENAME, ObserverOutcomeLedger,
+    ObserverOutcomeStageRecord,
+};
 use fss_core::{ContentDigest, EvidenceDeltaBatch, LedgerAnchor};
 
-pub(crate) use super::io_budget::MetadataReadBudget;
+pub use super::io_budget::MetadataReadBudget;
 pub(super) use super::io_budget::{CancellableHistoryJournal, Reader, ReadonlyPackCatalog};
+use super::standing::Standing;
 use super::types::{
     DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits, corrupt,
 };
@@ -19,6 +25,12 @@ use crate::migration::{
 };
 use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 
+#[derive(Clone, Copy)]
+enum JournalScope {
+    Agent,
+    SeparateStatus,
+}
+
 /// Every committed prefix of one deployment root, read once without writing anything under it.
 ///
 /// [`Self::read`] classifies the root with the read-only doctor, parses `LAYOUT` with a bound,
@@ -26,14 +38,17 @@ use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 /// the committed position of every batch with [`fss_ledger::committed_batch_positions`], refusing
 /// a ledger whose records do not reproduce), and reads the durable effect journal once with a
 /// bound, replaying its committed records. [`Self::snapshot_at`] then compiles the snapshot of any
-/// committed position from those records alone: the ledger batches through its commit sequence,
-/// the effect records through its record count, and the spool objects those batches name. Both
+/// committed position from the ledger batches through its commit sequence, the effect records
+/// through its record count, and the spool objects those batches name. Observer disclosure
+/// also requires current deletion, policy and ledger checks, even for a cached position. Both
 /// journals are append-only, so the snapshot of an earlier position is the state the root held
 /// when that position was its head (the doctor verdict and tail flags describe the files as read
 /// now).
 #[derive(Clone, Debug)]
 pub struct DeploymentHistory {
     pub(super) site_lineage: String,
+    pub(super) root: std::path::PathBuf,
+    pub(super) standing: Standing,
     pub(super) objects: std::path::PathBuf,
     pub(super) doctor_verdict: DoctorVerdict,
     pub(super) doctor_inspected: bool,
@@ -51,12 +66,63 @@ pub struct DeploymentHistory {
     pub(super) effect_tail_uncommitted: bool,
     pub(super) limits: OrientLimits,
     pub(super) metadata_budget: Option<MetadataReadBudget>,
+    // Payloads actually read by this history, independent of concurrent
+    // users of the same allowance and probes of absent optional files.
+    metadata_files_read: u64,
+    metadata_bytes_read: u64,
     pub(super) pack_catalog: Option<ReadonlyPackCatalog>,
     /// Exact legacy interpretation admitted from a verified canonical migration prefix.
     pub(super) migration: Option<VerifiedMigrationBasis>,
+    /// Verified read-only durable observer outcome ledger (`state/observer_outcomes.bin`), if any.
+    pub(super) observer_outcomes: Option<ObserverOutcomeLedger>,
+    /// Uncommitted pre-publication observer staging receipt (`state/observer_outcomes.staging.bin`), if any.
+    pub(super) observer_pending_stage: Option<ObserverOutcomeStageRecord>,
 }
 
 impl DeploymentHistory {
+    /// A cached prefix cannot confer continuing disclosure rights. Require
+    /// a fresh history if its observer policy or outcome ledger changed. A crash
+    /// can leave the sidecar unchanged after a native mask commit, so verify the
+    /// same authority roots as an immutable retained read before releasing detail.
+    pub(super) fn revalidate_observer_outcomes(
+        &self,
+        reader: &mut Reader<'_>,
+    ) -> Result<(), DeploymentReadError> {
+        // Share the caller's non-replenishing allowance. This reads metadata
+        // only, without running the doctor or recursively building a snapshot.
+        let budget = reader.budget.clone().unwrap_or_default();
+        let scope = if matches!(self.standing, Standing::Separate) {
+            JournalScope::SeparateStatus
+        } else {
+            JournalScope::Agent
+        };
+        let current =
+            Self::read_metadata_with_scope(&self.root, &self.limits, &budget, scope, &|| {
+                reader.cancelled.is_some_and(|cancel| cancel())
+            })?;
+        if current.layout_digest != self.layout_digest
+            || current.site_lineage != self.site_lineage
+            || current.migration != self.migration
+            || current.head() != self.head()
+            || current.roots_at(current.head()) != self.roots_at(self.head())
+            || current.observer_outcomes != self.observer_outcomes
+        {
+            return Err(DeploymentReadError::Unreadable {
+                reason: "observer disclosure basis changed, reopen the deployment history"
+                    .to_owned(),
+            });
+        }
+        // Epoch replay runs inside the native inspector. Its logical committed
+        // prefix is separate from the payload files charged by Reader.
+        reader.bytes_read += current.metadata_bytes_read;
+        reader.files_read += current.metadata_files_read;
+        if self.has_native_packs() {
+            reader.files_read += 1;
+            reader.bytes_read += self.ledger_positions.last().map_or(0, |p| p.prefix_len);
+        }
+        Ok(())
+    }
+
     /// Reads the committed history of one deployment root without writing anything under it.
     ///
     /// A missing root, a non-directory, or a root without a parseable `LAYOUT` is
@@ -65,6 +131,22 @@ impl DeploymentHistory {
     /// [`DeploymentReadError::Corrupt`]. An incomplete journal tail is not an error: only the
     /// committed prefix is read, and the history records that the tail exists.
     pub fn read(root: &Path, limits: &OrientLimits) -> Result<Self, DeploymentReadError> {
+        Self::read_with_scope(root, limits, JournalScope::Agent)
+    }
+
+    /// Status opens and verifies the separate journal under its own inventory limits.
+    pub(crate) fn read_for_status(
+        root: &Path,
+        limits: &OrientLimits,
+    ) -> Result<Self, DeploymentReadError> {
+        Self::read_with_scope(root, limits, JournalScope::SeparateStatus)
+    }
+
+    fn read_with_scope(
+        root: &Path,
+        limits: &OrientLimits,
+        scope: JournalScope,
+    ) -> Result<Self, DeploymentReadError> {
         let doctor_verdict = inspect_deployment(root).verdict;
         match doctor_verdict {
             DoctorVerdict::NotADeployment => {
@@ -81,7 +163,15 @@ impl DeploymentHistory {
             }
             DoctorVerdict::Healthy | DoctorVerdict::AttentionRequired => {}
         }
-        Self::read_inner(root, limits, doctor_verdict, true, None, None, None)
+        Self::read_inner(
+            root,
+            limits,
+            (doctor_verdict, true),
+            scope,
+            None,
+            None,
+            None,
+        )
     }
 
     /// Reads committed history under a request-owned cancellation probe.
@@ -131,8 +221,8 @@ impl DeploymentHistory {
         Self::read_inner(
             root,
             limits,
-            doctor_verdict,
-            true,
+            (doctor_verdict, true),
+            JournalScope::Agent,
             None,
             Some(&stopped),
             Some(&journal),
@@ -187,8 +277,8 @@ impl DeploymentHistory {
         Self::read_inner(
             root,
             limits,
-            doctor_verdict,
-            doctor_inspected,
+            (doctor_verdict, doctor_inspected),
+            JournalScope::Agent,
             None,
             Some(&stopped),
             Some(&journal),
@@ -241,10 +331,20 @@ impl DeploymentHistory {
     }
 
     /// The borrowed admission is checked before every payload read, including history metadata.
-    pub(crate) fn read_metadata_cancellable(
+    pub fn read_metadata_cancellable(
         root: &Path,
         limits: &OrientLimits,
         budget: &MetadataReadBudget,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, DeploymentReadError> {
+        Self::read_metadata_with_scope(root, limits, budget, JournalScope::Agent, cancelled)
+    }
+
+    fn read_metadata_with_scope(
+        root: &Path,
+        limits: &OrientLimits,
+        budget: &MetadataReadBudget,
+        scope: JournalScope,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, DeploymentReadError> {
         if cancelled() {
@@ -270,8 +370,8 @@ impl DeploymentHistory {
         Self::read_inner(
             root,
             limits,
-            DoctorVerdict::AttentionRequired,
-            false,
+            (DoctorVerdict::AttentionRequired, false),
+            scope,
             Some(budget.clone()),
             Some(cancelled),
             None,
@@ -281,8 +381,8 @@ impl DeploymentHistory {
     fn read_inner(
         root: &Path,
         limits: &OrientLimits,
-        doctor_verdict: DoctorVerdict,
-        doctor_inspected: bool,
+        (doctor_verdict, doctor_inspected): (DoctorVerdict, bool),
+        scope: JournalScope,
         budget: Option<MetadataReadBudget>,
         cancelled: Option<&dyn Fn() -> bool>,
         journal_io: Option<&dyn fss_ledger::JournalReadIo>,
@@ -318,6 +418,7 @@ impl DeploymentHistory {
             return Self::read_inner_v2(
                 root,
                 layout_v2,
+                scope,
                 layout_len,
                 layout_digest,
                 limits,
@@ -459,11 +560,14 @@ impl DeploymentHistory {
                 (Some(bytes), recovery.records().to_vec(), tail)
             }
         };
+        let (observer_outcomes, observer_pending_stage) =
+            read_observer_outcomes_readonly(root, &mut reader)?;
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
         Ok(Self {
             site_lineage: site,
+            root: root.to_owned(),
             objects: root.join(&layout.objects_relpath),
             doctor_verdict,
             doctor_inspected,
@@ -475,13 +579,18 @@ impl DeploymentHistory {
             batches: ledger.batches.clone(),
             ledger_positions,
             ledger_tail_uncommitted: !ledger.is_clean(),
+            standing: Standing::Separate,
             effect_bytes,
             effect_records,
             effect_tail_uncommitted,
             limits: *limits,
             metadata_budget: budget,
+            metadata_files_read: reader.files_read,
+            metadata_bytes_read: reader.bytes_read,
             pack_catalog: None,
             migration: None,
+            observer_outcomes,
+            observer_pending_stage,
         })
     }
 
@@ -489,6 +598,7 @@ impl DeploymentHistory {
     fn read_inner_v2(
         root: &Path,
         layout: DeploymentLayoutV2,
+        scope: JournalScope,
         layout_len: u64,
         layout_digest: ContentDigest,
         limits: &OrientLimits,
@@ -565,6 +675,17 @@ impl DeploymentHistory {
                 (Some(bytes), recovery.records().to_vec(), tail)
             }
         };
+        let standing = match scope {
+            JournalScope::SeparateStatus => Standing::Separate,
+            JournalScope::Agent => Standing::read(root, reader, limits.max_journal_bytes)?,
+        };
+        if effect_bytes.is_none() && matches!(standing, Standing::Verified { .. }) {
+            return Err(DeploymentReadError::Unreadable {
+                reason: "standing history requires the primary effects journal".to_owned(),
+            });
+        }
+        let (observer_outcomes, observer_pending_stage) =
+            read_observer_outcomes_readonly(root, reader)?;
         if cancelled.is_some_and(|c| c()) {
             return Err(corrupt("retained read authority cancelled"));
         }
@@ -574,6 +695,7 @@ impl DeploymentHistory {
         };
         Ok(Self {
             site_lineage: site,
+            root: root.to_owned(),
             objects: objects_dir,
             doctor_verdict,
             doctor_inspected,
@@ -585,13 +707,18 @@ impl DeploymentHistory {
             batches: inspected.batches,
             ledger_positions: inspected.positions,
             ledger_tail_uncommitted: inspected.incomplete_tail,
+            standing,
             effect_bytes,
             effect_records,
             effect_tail_uncommitted,
             limits: *limits,
             metadata_budget: budget,
+            metadata_files_read: reader.files_read,
+            metadata_bytes_read: reader.bytes_read,
             pack_catalog: Some(pack_catalog),
             migration,
+            observer_outcomes,
+            observer_pending_stage,
         })
     }
 
@@ -672,6 +799,7 @@ impl DeploymentHistory {
             .allowance(length)
             .map_err(|_| corrupt("native pack read bound exhausted"))?;
         if allowance < length {
+            budget.exhaust();
             return Err(corrupt("native pack read bound exhausted"));
         }
         budget
@@ -833,15 +961,19 @@ impl DeploymentHistory {
         }
     }
 
-    /// Whether `position` is a committed prefix of this history.
+    /// Whether the full effect projection is available at this committed position.
+    /// The standing file has no cross-journal sequence. Only the head can pin it.
     #[must_use]
     pub fn contains(&self, position: HistoryPosition) -> bool {
-        self.ledger_prefix(position.commit_sequence).is_some()
+        (position == self.head() || !matches!(self.standing, Standing::Verified { .. }))
+            && self.ledger_prefix(position.commit_sequence).is_some()
             && self.effect_prefix(position.effect_records).is_some()
     }
 
     /// The authority anchor, ledger record root, and effect-journal record root at `position`;
     /// `None` when the position is not a committed prefix. Reads nothing.
+    /// A ledger-only lookup can still verify a past import. The effect commitment
+    /// binds the current standing file. Check `contains` before issuing an agent token.
     #[must_use]
     pub fn roots_at(
         &self,
@@ -862,8 +994,65 @@ impl DeploymentHistory {
             None => zero,
             Some(last) => self.effect_records.get(last)?.root(),
         };
-        Some((anchor, ledger_root, effect_root))
+        Some((anchor, ledger_root, self.standing.bind(effect_root)))
     }
+}
+
+/// Reads `<root>/state/observer_outcomes.bin` and `<root>/state/observer_outcomes.staging.bin`
+/// strictly read-only, refusing symlinks or corrupted/unsupported-version payloads (`RC-26`).
+fn read_observer_outcomes_readonly(
+    root: &Path,
+    reader: &mut Reader<'_>,
+) -> Result<(Option<ObserverOutcomeLedger>, Option<ObserverOutcomeStageRecord>), DeploymentReadError> {
+    let state_dir = root.join("state");
+    reader
+        .admit()
+        .map_err(|_| corrupt("retained read authority cancelled"))?;
+    match fs::symlink_metadata(&state_dir) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_dir() => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((None, None)),
+        Ok(_) => {
+            return Err(corrupt(
+                "deployment state directory is symlinked or not a directory",
+            ));
+        }
+        Err(err) => {
+            return Err(DeploymentReadError::Unreadable {
+                reason: format!("observer state dir: {err}"),
+            });
+        }
+    }
+    let ledger = match reader
+        .read_file(
+            &state_dir.join(OBSERVER_OUTCOMES_FILENAME),
+            MAX_OBSERVER_OUTCOMES_FILE_BYTES,
+        )
+        .map_err(|err| DeploymentReadError::Unreadable {
+            reason: format!("observer outcomes ledger: {err}"),
+        })? {
+        None => None,
+        Some(bytes) => {
+            let (_ver, parsed) = ObserverOutcomeLedger::decode_framed(&bytes)
+                .map_err(|err| corrupt(format!("observer_outcomes.bin: {err}")))?;
+            Some(parsed)
+        }
+    };
+    let stage = match reader
+        .read_file(
+            &state_dir.join(OBSERVER_OUTCOMES_STAGING_FILENAME),
+            MAX_OBSERVER_OUTCOMES_STAGING_BYTES,
+        )
+        .map_err(|err| DeploymentReadError::Unreadable {
+            reason: format!("observer outcomes staging: {err}"),
+        })? {
+        None => None,
+        Some(bytes) => {
+            let parsed = ObserverOutcomeStageRecord::decode_framed(&bytes)
+                .map_err(|err| corrupt(format!("observer_outcomes.staging.bin: {err}")))?;
+            Some(parsed)
+        }
+    };
+    Ok((ledger, stage))
 }
 
 /// Reads one deployment root at its committed head without writing anything under it.

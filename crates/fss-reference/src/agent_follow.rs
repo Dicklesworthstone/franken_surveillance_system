@@ -69,6 +69,9 @@ pub mod replay;
 
 /// Prefix of every anchor token.
 pub const ANCHOR_TOKEN_PREFIX: &str = "anchor:";
+/// View offered by the full orientation frontier. A successful Brief does not
+/// establish that both snapshots will fit the smaller default Pulse.
+pub const ORIENTATION_FOLLOW_VIEW: AgentView = AgentView::Brief;
 /// Default number of delta items delivered per follow page.
 pub const DEFAULT_FOLLOW_MAX_ENTRIES: u32 = 64;
 /// Largest admitted follow page.
@@ -164,6 +167,9 @@ pub fn history_anchor_token(
     history: &DeploymentHistory,
     position: HistoryPosition,
 ) -> Option<AnchorToken> {
+    if !history.contains(position) {
+        return None;
+    }
     let (anchor, ledger_root, effect_root) = history.roots_at(position)?;
     AnchorToken::parse(&render_token(
         history.site_lineage(),
@@ -278,6 +284,9 @@ pub fn resolve_anchor(
         // The token saw an effect journal this root no longer has.
         (Some(_), None) => return Err(AnchorRefusal::Unknown),
         _ => {}
+    }
+    if !history.contains(position) {
+        return Err(AnchorRefusal::Unknown);
     }
     let (anchor, ledger_root, effect_root) =
         history.roots_at(position).ok_or(AnchorRefusal::Unknown)?;

@@ -62,7 +62,7 @@ fn bounded_prefix_verification_accepts_descendants_and_rejects_rollback() -> Tes
         &OperationId::parse("op:read-head")?,
         EffectState::Failed,
         TimestampNs(2),
-        None,
+        Some(ContentDigest::sha256(b"read-head-failure-evidence")),
         Some("ERR-TEST-FAILURE-001".to_owned()),
     )?;
     let failed = (journal.committed_len(), journal.last_root());

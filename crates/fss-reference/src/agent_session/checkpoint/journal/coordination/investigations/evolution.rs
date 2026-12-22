@@ -173,10 +173,8 @@ impl ReferenceInvestigationStore {
                 let old = &next.record.basis_anchor;
                 if &entry.session.current_anchor != anchor
                     || entry.basis != next.record.contract_basis
-                    || old.site_lineage != anchor.site_lineage
-                    || old.ledger_epoch != anchor.ledger_epoch
-                    || anchor.commit_sequence <= old.commit_sequence
-                    || anchor.adapter_registry_epoch < old.adapter_registry_epoch
+                    || anchor == old
+                    || !ReferenceSessionStore::admits_anchor(old, anchor)
                 {
                     return Err(InvestigationError::StaleBasis);
                 }

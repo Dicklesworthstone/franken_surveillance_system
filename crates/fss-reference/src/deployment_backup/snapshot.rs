@@ -399,7 +399,13 @@ fn snapshot_inner(
         .iter()
         .try_fold(0_u64, |total, file| total.checked_add(file.bytes))
         .ok_or(BackupError::Limit("inventory_bytes"))?;
+    let profile = if agent.is_some() {
+        super::manifest::BackupProfile::AgentV1
+    } else {
+        super::manifest::BackupProfile::CoreV1
+    };
     let manifest = BackupManifest {
+        profile,
         site: layout.site_lineage,
         deployment_limits,
         source_anchor: ledger.snapshot.anchor,
@@ -407,7 +413,9 @@ fn snapshot_inner(
         ledger_bytes: ledger_file.bytes,
         effects_root: effect_report.last_root(),
         effects_bytes: effect_bytes.len() as u64,
+        standing_effects: None,
         agent: agent.as_ref().map(|state| state.summary.clone()),
+        scope: super::manifest::BackupScopeSummary::v1_default(agent.is_some()),
         total_bytes,
         files: first,
     };

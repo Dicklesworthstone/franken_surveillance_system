@@ -224,6 +224,75 @@ fn every_protected_omission_is_refused_atomically() -> TestResult {
 }
 
 #[test]
+fn rebase_checks_every_epoch_against_the_previous_revision() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let first = fixture.write(fixture.initial())?;
+    let session = fixture.sessions.session(
+        &fixture.principal,
+        &fixture.capsule.session_id,
+        TimestampNs(20),
+    )?;
+    let mut request = fixture.append(&first);
+    request.mode = WorkspaceWriteMode::Rebase;
+    request.capsule.current_anchor.commit_sequence += 1;
+    request.capsule.current_anchor.adapter_registry_epoch += 1;
+    request.capsule.current_anchor.schema_epoch += 1;
+    request.capsule.current_anchor.policy_epoch += 1;
+    request.capsule.current_anchor.privacy_epoch += 1;
+    let refreshed = fixture.sessions.refresh(
+        &fixture.principal,
+        &fixture.capsule.session_id,
+        SessionRefresh {
+            expected_session_digest: session.session_digest(),
+            current_anchor: request.capsule.current_anchor.clone(),
+            capabilities: session.capabilities.clone(),
+            privacy_scope: session.privacy_scope.clone(),
+        },
+        TimestampNs(20),
+    )?;
+    refreshed.verify_refresh_preserves_identity(&session)?;
+    request.capsule.situation_capsule_digest = "situation:next".to_owned();
+    request.capsule.decision_digest = "decision:next".to_owned();
+    request.capsule.next_actions.clear();
+    request
+        .capsule
+        .epistemic_debt
+        .extend(first.capsule.assumptions.clone());
+    let previous = fixture.write(request)?;
+    // Returning to a base epoch still satisfies the capsule's base-to-current
+    // check. Replay must also compare with the last published revision.
+    let mut request = fixture.append(&previous);
+    request.mode = WorkspaceWriteMode::Rebase;
+    request.capsule.current_anchor.commit_sequence += 1;
+    request.capsule.situation_capsule_digest = "situation:third".to_owned();
+    request.capsule.decision_digest = "decision:third".to_owned();
+    assert!(validate_successor(Some(&previous), &request).is_ok());
+    request.capsule.verify_supersedes(previous.capsule(), &[])?;
+    for field in 0..4 {
+        let mut rolled_back = request.clone();
+        let next = &mut rolled_back.capsule.current_anchor;
+        match field {
+            0 => next.schema_epoch -= 1,
+            1 => next.policy_epoch -= 1,
+            2 => next.privacy_epoch -= 1,
+            _ => next.adapter_registry_epoch -= 1,
+        }
+        validate_capsule(&rolled_back.capsule, MAX_WORKSPACE_REVISION_BYTES)?;
+        assert!(
+            rolled_back
+                .capsule
+                .verify_supersedes(previous.capsule(), &[])
+                .is_err()
+        );
+        assert!(matches!(
+            validate_successor(Some(&previous), &rolled_back),
+            Err(WorkspaceError::InvalidAnchor)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn rebase_is_explicit_and_retains_invalidated_actions() -> TestResult {
     let mut f = Fixture::new()?;
     let first = f.write(f.initial())?;
@@ -381,14 +450,14 @@ fn equal_sequence_fork_and_independent_epoch_regression_are_refused() -> TestRes
     old.adapter_registry_epoch = 4;
     let mut fork = old.clone();
     fork.state_root = ContentDigest::sha256(b"fork");
-    assert!(!anchor_successor(&old, &fork));
+    assert!(!ReferenceSessionStore::admits_anchor(&old, &fork));
     fork.commit_sequence = 9;
     fork.adapter_registry_epoch = 3;
-    assert!(!anchor_successor(&old, &fork));
+    assert!(!ReferenceSessionStore::admits_anchor(&old, &fork));
     fork.adapter_registry_epoch = 4;
-    assert!(anchor_successor(&old, &fork));
+    assert!(ReferenceSessionStore::admits_anchor(&old, &fork));
     fork.site_lineage = "site:other".to_owned();
-    assert!(!anchor_successor(&old, &fork));
+    assert!(!ReferenceSessionStore::admits_anchor(&old, &fork));
     Ok(())
 }
 

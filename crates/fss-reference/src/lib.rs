@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![feature(portable_simd)]
 //! Deterministic virtual acquisition and replay reference for FSS.
 //!
 //! Source truth is generated before transport truth. Delivery loss, duplication, reordering, and
@@ -18,6 +20,8 @@ pub mod adapter_compatibility;
 pub mod ns_4_exact_tuple_drift;
 /// North Star Scenario `NS-5` (`fss-x4a.5.58.5`): manual drone-assisted calibration optimizer, 20-step proof matrix, root-last bundle publisher, and standalone verifier.
 pub mod ns_5_manual_drone_calibration;
+/// Integrated one-version `media -> model -> graph -> event -> ATP` replay scenario (`FSS-199`).
+pub mod one_version_replay;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
@@ -28,6 +32,10 @@ mod adapter_s3_import;
 pub mod adapter_uvc;
 pub mod adapter_uvc_mode;
 pub mod adapter_uvc_session;
+/// Pure-Rust `#![forbid(unsafe_code)]` Linux V4L2/UVC capture driver, hot-unplug gap recovery, and `/proc/self/fd` `INV-008` zero-audio audit (`RC-08`).
+pub mod adapter_uvc_v4l2;
+/// Safe Linux V4L2/UVC kernel boundary, Hindsight replay, anti-spin guard, and `BufferAccountant` ceiling (`DEP-V4L2-001`, `RC-93`).
+pub mod adapter_uvc_v4l2_kernel;
 mod adapter_wyze;
 /// Exact adjacent event-revision changes under current immutable metadata authority.
 pub mod agent_event_changes;
@@ -45,6 +53,8 @@ pub mod agent_orient;
 pub mod agent_qsr;
 /// Bounded AOP-005 queries of committed event records, with exact continuations.
 pub mod agent_query;
+/// Conjunctive multi-camera query routing via pure-Rust Leapfrog Triejoin (`ALG-LEAPFROG-001`, `RC-100`).
+pub mod agent_query_leapfrog;
 /// Protected deployment context for exact native recording metadata queries.
 pub mod agent_recording_context;
 /// Read-only, exactly pinned native AVC/HEVC catalog metadata discovery.
@@ -60,6 +70,8 @@ mod alert;
 pub mod alert_control;
 /// Owner-attested reconciliation of a dispatched alert (operator_asserted, never a provider receipt).
 pub mod alert_reconcile;
+/// Opt-in pure-Rust G.711 (mu-law/A-law) & AAC-LC audio anomaly energy/spectral gate (`RC-23`, `INV-008`).
+pub mod audio_anomaly_gate;
 /// Shared bounded immutable custody reads for retained source consumers.
 pub mod retained_source;
 /// Native HTTP alert relay with durable-before-send commitment and explicit outcomes.
@@ -74,6 +86,14 @@ mod calibration;
 /// Calibration invalidators, cross-camera cascade, and two-phase atomic rollback (`FSS-091`).
 pub mod calibration_lifecycle;
 mod capture;
+/// Certified-absence objects carrying all 8 FSS-244 witnesses and `FSSABS01` durable codec.
+pub mod certified_absence;
+/// Wasserstein-W1 DRO + CVaR tail-risk WorldEnvelope guards and Pearl SCM do-calculus (`RC-102`).
+pub mod dro_scm_guard;
+/// Live `fss-search` DBSP operational-memory and trauma-guard bridge (`RC-92`).
+pub mod live_search_memory;
+/// Monotone submodular VOI probe selection over partition matroids with Lagrangian shadow pricing (`RC-101`).
+pub mod voi_submodular;
 mod clock;
 mod clock_sync;
 mod context_binding;
@@ -81,6 +101,10 @@ mod context_binding;
 pub mod coverage_graph;
 /// Exact certain-witness timelines over one committed deployment; read-only.
 pub mod coverage_timeline;
+/// Second independent local `.fmpk` crop verifier (`MOD-FSS-CROP-VERIFIER-001`, `RC-20`, `INV-055`).
+pub mod crop_verifier_package;
+/// Second genuinely trained orthogonal-architecture `.fmpk` verifier (`MOD-SQUEEZENET11-001`, `RC-95`, `INV-055`).
+pub mod squeezenet_verifier_package;
 pub mod decode;
 /// Graph-complete deletion closure of retained imports (FSS-037; effect plane).
 pub mod deletion;
@@ -167,24 +191,12 @@ pub mod rtsp;
 /// Native, scoped S3-compatible multipart writes to explicitly approved local endpoints.
 pub mod s3_upload;
 pub mod scalar_executor;
+/// Cold-host independent scenario receipt verifier across NS-1..NS-15 media replay and mission handoff (`RC-48` / `RC-T41`).
+pub mod scenario_receipt_verifier;
 /// Bounded sans-I/O site manifest and probe-receipt onboarding contracts.
 pub mod site;
 /// Bounded measurement of recorded native protocol evidence for site onboarding.
 pub mod site_probe;
-/// Deterministic `SLO-AGENT-001` initial-answer token/latency & resumable-refinement qualification & `GATE-110` verifier (`fss-x4a.30.62`).
-pub mod slo_agent_001;
-/// Deterministic `SLO-AGENT-FOLLOW-001` subscribed delta latency & protected-delta non-coalescing qualification & `GATE-115` verifier (`fss-x4a.30.74`).
-pub mod slo_agent_follow_001;
-/// Deterministic `SLO-AGENT-HANDOFF-001` handoff/resume drift-matrix qualification & `GATE-115` verifier (`fss-x4a.30.76`).
-pub mod slo_agent_handoff_001;
-/// Deterministic `SLO-AGENT-ORIENT-001` cold mission orientation qualification & `GATE-115` verifier (`fss-x4a.30.73`).
-pub mod slo_agent_orient_001;
-/// Deterministic `SLO-DELETE-001` deletion-closure deadline & legal-hold qualification & `GATE-120` verifier (`fss-x4a.30.72`).
-pub mod slo_delete_001;
-/// Deterministic `SLO-ALERT-001` alert-dispatch latency & separate-delivery qualification & `GATE-060` verifier (`fss-x4a.30.60`).
-pub mod slo_alert_001;
-/// Deterministic `SLO-LIVE-001` glass-to-glass live-proxy latency qualification & `GATE-020` verifier (`fss-x4a.30.58`).
-pub mod slo_live_001;
 mod situation;
 mod situation_guard;
 mod situation_sections;
@@ -194,6 +206,12 @@ pub mod time_tolerance;
 pub mod unifi;
 /// Experimental sans-I/O direct UniFi controller negotiation reference.
 pub mod unifi_direct;
+/// Expected decision-loss and value-of-information (EVOI) reference scheduler (`FSS-216`).
+pub mod voi_scheduler;
+/// Deterministic reference `WorldEnvelope` builder, action classifier, and transition verifier (`FSS-243`).
+pub mod world_envelope_builder;
+/// Material-alternative and adversarial-residual world frontier generator with protected high-loss retention and shared-failure-domain accounting (`FSS-245`).
+pub mod world_frontier_generator;
 
 #[cfg(test)]
 mod adapter_replay_tests;
@@ -411,9 +429,13 @@ pub use model_receipt::{
     execute_and_record_receipt,
 };
 pub use optimized_executor::{
-    DispatchClass, DispatchReason, ExecThreads, ExecThreadsError, FUSED_SILU_CONSUMER_LABEL,
+    AppliedRewrite, DispatchClass, DispatchReason, ExecThreads, ExecThreadsError,
+    FUSED_SILU_CONSUMER_LABEL, Focus2x2Match, FusionRewriteReceipt, FusionRuleKind,
     KERNEL_DISPATCH_RECEIPT_DOMAIN, KernelBackend, MAX_EXEC_THREADS, NodeDispatchDecision,
-    OptimizedGraph, OptimizedRunReport, SCALAR_REFERENCE_DIRECT_LABEL, StaticDispatchReceipt,
+    OptimizedGraph, OptimizedQuantGraph, OptimizedRunReport, QuantExecMode, QuantExecOutcome,
+    QuantFallbackReason, QuantScratchArena, SCALAR_REFERENCE_DIRECT_LABEL, StaticDispatchReceipt,
+    analyze_egraph_fusions, fold_conv_batchnorm_weights, run_focus_2x2, silu_fast_simd8,
+    silu_fast_simd16,
 };
 pub use outcome::{
     ALERT_OUTCOME_FAMILY, ReferenceAlertOutcome, ReferenceAlertOutcomeReceipt,

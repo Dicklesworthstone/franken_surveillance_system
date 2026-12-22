@@ -94,37 +94,110 @@ fn authorize(authority: &ContextAuthority) -> Result<PrincipalId, SessionCancell
     PrincipalId::parse(&authority.principal).map_err(|_| SessionCancellationError::Unauthorized)
 }
 
-/// The native deployment owner holds this same lock for authority/effect writes. Open only an
-/// existing ordinary file: taking the lock must not initialize a spool or trigger recovery.
-fn lock_deployment(root: &Path) -> Result<SpoolLock, DeploymentSessionError> {
-    let directory = root.join(crate::reference_deployment::RELATIVE_PATH_OBJECTS);
-    admit_agent_directory(&directory, false)?;
-    let path = directory.join(fss_object::SPOOL_LOCK_FILE);
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|error| io_failure("session cancellation deployment lock", &error))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(DeploymentSessionError::StoreInvalid(
-            "deployment lock is not an ordinary file".into(),
-        ));
+// Never initialize storage to take a lock. A v2 pack writer, epoch writer and
+// notification writer can each operate independently, so exclude all three.
+struct DeploymentLocks {
+    layout: Vec<u8>,
+    held: Vec<(PathBuf, fs::Metadata, SpoolLock)>,
+}
+
+fn deployment_layout(root: &Path) -> Result<Vec<u8>, DeploymentSessionError> {
+    read_bounded(&root.join("LAYOUT"), 4096)
+        .map_err(|error| io_failure("session cancellation layout", &error))?
+        .ok_or_else(|| DeploymentSessionError::StoreInvalid("deployment layout missing".into()))
+}
+
+fn lock_error(error: io::Error) -> DeploymentSessionError {
+    io_failure("session cancellation deployment lock", &error)
+}
+
+fn check_owner(
+    path: &Path,
+    admitted: &fs::Metadata,
+    current: &fs::Metadata,
+) -> Result<(), DeploymentSessionError> {
+    let invalid = || {
+        DeploymentSessionError::StoreInvalid(
+            "deployment writer file changed or is not an ordinary file".into(),
+        )
+    };
+    if !current.is_file() || (path.ends_with("LOCK") && current.len() != 0) {
+        return Err(invalid());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
+        if current.nlink() != 1
+            || (admitted.dev(), admitted.ino()) != (current.dev(), current.ino())
+        {
+            return Err(invalid());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = admitted;
+    Ok(())
+}
+
+impl DeploymentLocks {
+    fn verify(&self, root: &Path) -> Result<(), DeploymentSessionError> {
+        if deployment_layout(root)? != self.layout {
             return Err(DeploymentSessionError::StoreInvalid(
-                "deployment lock is hardlinked".into(),
+                "deployment layout changed during cancellation".into(),
             ));
         }
-    }
-    let file = File::open(path)
-        .map_err(|error| io_failure("session cancellation deployment lock", &error))?;
-    match SpoolLock::try_acquire(file, Arc::new(HostSpoolIo)) {
-        Ok(lock) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(DeploymentSessionError::StoreLocked),
-        Err(TryLockError::Error(error)) => {
-            Err(io_failure("session cancellation deployment lock", &error))
+        for (path, admitted, _) in &self.held {
+            admit_agent_directory(path.parent().unwrap_or(root), false)?;
+            check_owner(
+                path,
+                admitted,
+                &fs::symlink_metadata(path).map_err(lock_error)?,
+            )?;
         }
+        Ok(())
     }
+}
+
+fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionError> {
+    let layout = deployment_layout(root)?;
+    let invalid = || DeploymentSessionError::StoreInvalid("invalid cancellation layout".into());
+    let text = std::str::from_utf8(&layout).map_err(|_| invalid())?;
+    let paths: &[&str] = if crate::DeploymentLayout::parse_canonical_text(text).is_ok() {
+        &["objects/LOCK"]
+    } else {
+        crate::migration::DeploymentLayoutV2::parse_canonical_text(text).map_err(|_| invalid())?;
+        if !cfg!(unix) {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "v2 cancellation requires writer file identity".into(),
+            ));
+        }
+        &[
+            "LOCK",
+            "ledger/LOCK",
+            crate::reference_deployment::RELATIVE_PATH_EFFECTS,
+        ]
+    };
+    let mut locks = DeploymentLocks {
+        layout,
+        held: Vec::with_capacity(paths.len()),
+    };
+    for relative in paths {
+        let path = root.join(relative);
+        admit_agent_directory(path.parent().ok_or_else(invalid)?, false)?;
+        let admitted = fs::symlink_metadata(&path).map_err(lock_error)?;
+        check_owner(&path, &admitted, &admitted)?;
+        let file = crate::ingest::file_adapter::existing_read_options()
+            .open(&path)
+            .map_err(lock_error)?;
+        check_owner(&path, &admitted, &file.metadata().map_err(lock_error)?)?;
+        let guard =
+            SpoolLock::try_acquire(file, Arc::new(HostSpoolIo)).map_err(|err| match err {
+                TryLockError::WouldBlock => DeploymentSessionError::StoreLocked,
+                TryLockError::Error(error) => lock_error(error),
+            })?;
+        locks.held.push((path, admitted, guard));
+    }
+    locks.verify(root)?;
+    Ok(locks)
 }
 
 /// Preview, commit with exact approval, or recover an already committed session revocation.
@@ -167,7 +240,7 @@ fn cancel_session_in(
     };
     // This guard remains alive through the final ROOT pin write. Native external effects cannot
     // change the approval's complete authority/effect prefix while session revocation commits.
-    let _deployment_lock = lock_deployment(&root)?;
+    let deployment_locks = lock_deployment(&root)?;
     ensure_agent_writable(&root)?;
     let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
     let pin_bytes = read_bounded(&pin_path, MAX_PIN_BYTES)
@@ -249,9 +322,10 @@ fn cancel_session_in(
                 store,
                 _lock: lock,
             };
+            deployment_locks.verify(&root)?;
             let admitted = journal.admit(&principal, session_id, now);
             drop(journal);
-            drop(_deployment_lock);
+            drop(deployment_locks);
             admitted?;
             return cancel_session_in(context, session_id, authority, approval, true);
         }
@@ -362,6 +436,7 @@ fn cancel_session_in(
     {
         return Err(DurableSessionError::RootMismatch.into());
     }
+    deployment_locks.verify(&root)?;
     if approval.is_none() {
         return Ok(SessionCancellation {
             session,
@@ -383,6 +458,7 @@ fn cancel_session_in(
         limits,
         WorkClaimLimits::default(),
     )?;
+    deployment_locks.verify(&root)?;
     let mut journal = SessionJournal {
         root,
         directory,

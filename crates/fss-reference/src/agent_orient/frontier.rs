@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::agent_follow::ORIENTATION_FOLLOW_VIEW;
+use crate::situation_guard::local_effect_knowledge_state;
 use fss_core::{
     ActionAffordance, AffordanceClass, BudgetVector, CanonicalEncode, ContentDigest, ContractError,
-    EventState, ObjectiveContract, ObjectiveContractParams, ObjectiveScope, OperationReceipt,
-    SituationCapsule,
+    EventState, KnowledgeState, ObjectiveContract, ObjectiveContractParams, ObjectiveScope,
+    Obligation, ObligationState, OperationReceipt, SituationCapsule,
 };
 
 use super::coverage::{CoverageAssessment, ZoneCoverageState};
@@ -74,6 +76,64 @@ pub(super) fn explain_affordance(
     .build()
 }
 
+const MAX_ATTENTION_ITEMS: usize = 128;
+
+fn obligation_attention(obligation: &Obligation, detail: &str) -> AttentionItem {
+    let id = obligation.obligation_id.as_str();
+    let open = matches!(
+        obligation.state,
+        ObligationState::Pending | ObligationState::Indeterminate
+    );
+    AttentionItem {
+        item_id: format!("attention:obligation:{id}"),
+        kind: "obligation",
+        priority_class: if open { "critical" } else { "low" },
+        mission_relevance: 1.0,
+        decision_impact: if open { 5.0 } else { 0.0 },
+        reason: format!(
+            "Local obligation {id} for operation {} is {}.{detail}",
+            obligation.operation_id.as_str(),
+            obligation_state_str(obligation.state)
+        ),
+        handle: format!("fss://obligation/{id}"),
+    }
+}
+
+/// Fill only the space left after live obligations, effects, events, coverage and sensor health.
+/// The retained digest is a local reference. Do not hydrate it or copy free-form predicates.
+pub(super) fn append_terminal_obligations(
+    snapshot: &DeploymentSnapshot,
+    items: &mut Vec<AttentionItem>,
+    degradation: &mut Vec<String>,
+) {
+    items.truncate(MAX_ATTENTION_ITEMS);
+    let mut omitted = 0;
+    for obligation in &snapshot.obligations {
+        match obligation.state {
+            ObligationState::Pending | ObligationState::Indeterminate => continue,
+            ObligationState::Verified | ObligationState::Failed | ObligationState::Cancelled => {}
+        }
+        if items.len() == MAX_ATTENTION_ITEMS {
+            omitted += 1;
+            continue;
+        }
+        let detail = match obligation.proof_digest {
+            Some(proof) if snapshot.deletions.object(proof).is_some() => {
+                " Proof reference withheld by deletion.".to_owned()
+            }
+            Some(proof) => format!(" Recorded proof reference {proof}."),
+            None => " No proof reference recorded.".to_owned(),
+        };
+        items.push(obligation_attention(obligation, &detail));
+    }
+    if omitted != 0 {
+        degradation.push(format!(
+            "{} omitted from the bounded attention frontier. The open obligation list is unchanged.",
+            plural(omitted, "terminal obligation", "terminal obligations")
+        ));
+    }
+}
+
 /// Ranked attention frontier: open obligations and indeterminate effects, the coverage gap, and
 /// the highest-consequence unresolved event.
 pub(super) fn attention_frontier(
@@ -83,7 +143,11 @@ pub(super) fn attention_frontier(
     coverage: Option<&CoverageAssessment>,
 ) -> Vec<AttentionItem> {
     let mut items = Vec::new();
-    for operation in snapshot.indeterminate_operations() {
+    for operation in snapshot
+        .indeterminate_operations()
+        .into_iter()
+        .take(MAX_ATTENTION_ITEMS)
+    {
         let id = operation.intent.operation_id.as_str();
         items.push(AttentionItem {
             item_id: format!("attention:effect:{id}"),
@@ -95,20 +159,33 @@ pub(super) fn attention_frontier(
             handle: format!("fss://operation/{id}"),
         });
     }
-    for obligation in snapshot.open_obligations() {
-        let id = obligation.obligation_id.as_str();
-        items.push(AttentionItem {
-            item_id: format!("attention:obligation:{id}"),
-            kind: "obligation",
-            priority_class: "critical",
-            mission_relevance: 1.0,
-            decision_impact: 5.0,
-            reason: format!(
-                "Obligation {id} is {}.",
-                obligation_state_str(obligation.state)
-            ),
-            handle: format!("fss://obligation/{id}"),
-        });
+    // A committed operation may still carry a pending obligation. Keep the two states
+    // distinct and preserve the snapshot's stable ID order within each risk group.
+    let uncertain_operations: BTreeSet<_> = snapshot
+        .operations
+        .iter()
+        .filter(|op| local_effect_knowledge_state(op.state) == KnowledgeState::Indeterminate)
+        .map(|op| &op.intent.operation_id)
+        .collect();
+    let open = snapshot.open_obligations();
+    for urgent in [true, false] {
+        for obligation in &open {
+            if items.len() == MAX_ATTENTION_ITEMS {
+                return items;
+            }
+            let effect_uncertain = uncertain_operations.contains(&obligation.operation_id);
+            if urgent != (effect_uncertain || obligation.state == ObligationState::Indeterminate) {
+                continue;
+            }
+            let detail = if effect_uncertain {
+                " The external effect may have occurred. Reconcile before any resend."
+            } else if urgent {
+                " Reconcile the obligation before any resend."
+            } else {
+                ""
+            };
+            items.push(obligation_attention(obligation, detail));
+        }
     }
     if let Some(top) = planned.first() {
         let severity = top.section.protected_severity();
@@ -173,7 +250,7 @@ pub(super) fn attention_frontier(
     }
     // The schema bounds the frontier; everything past the head stays in obligations and
     // indeterminateEffects, which are never truncated.
-    items.truncate(128);
+    items.truncate(MAX_ATTENTION_ITEMS);
     items
 }
 
@@ -498,6 +575,14 @@ pub(super) fn build_capsule_affordances(
             }
             .build(),
         );
+        // Immediate follow constructs both the basis and the head, even when
+        // the ledger has not advanced. Quote both reads at this anchor and
+        // reserve room for the registered fallback on each projection.
+        let mut follow_read = input.deployment_read;
+        follow_read.tokens = u64::from(ORIENTATION_FOLLOW_VIEW.maximum_tokens());
+        let follow_cost = follow_read
+            .checked_add(&follow_read)
+            .map_err(|_| ContractError::BudgetExhausted)?;
         affordances.push(
             ListedAffordance {
                 affordance_id: AFFORDANCE_FOLLOW.to_owned(),
@@ -506,12 +591,14 @@ pub(super) fn build_capsule_affordances(
                 // this capsule's own, named by its anchor token in the answer's proof pointers
                 // and by the affordance's basis anchor.
                 target: format!("{}/follow", input.deployment_handle),
-                rationale: "Follow deltas since this capsule's anchor (its anchor token is the answer's `anchor:` proof pointer)."
-                    .to_owned(),
+                rationale: format!(
+                    "Use --view {} with this capsule's `anchor:` proof pointer. The quote covers two context limits and reads at this anchor. Recheck after changes.",
+                    ORIENTATION_FOLLOW_VIEW.name()
+                ),
                 class: AffordanceClass::Wait,
                 supported_worlds: input.all_worlds.clone(),
                 required_capability: CAPABILITY_SITUATION_READ,
-                cost: input.deployment_read,
+                cost: follow_cost,
             }
             .build(),
         );

@@ -162,6 +162,63 @@ fn superseded_descriptors_cannot_serve_retained_payloads() -> Result<(), Hydrati
 }
 
 #[test]
+fn doc_034_a_later_commit_cannot_roll_back_a_projection_epoch() -> Result<(), HydrationError> {
+    let (mut catalog, old) = catalog()?;
+    let mut current = revision(&old, 2, HandleAvailability::Available);
+    current.anchor.adapter_registry_epoch += 1;
+    current.anchor.schema_epoch += 1;
+    current.anchor.policy_epoch += 1;
+    current.anchor.privacy_epoch += 1;
+    current.descriptor_digest = current.computed_descriptor_digest();
+    catalog.register_descriptor(current.clone())?;
+    catalog.register_artifact(
+        &current.handle_id,
+        current.descriptor_digest,
+        artifact(&current, HydrationLevel::H0)?,
+    )?;
+    let exact = request(&current)?;
+    let hit = catalog.hydrate(&exact, TimestampNs(40))?;
+    assert!(hit.artifact.is_some());
+    for coordinate in 0..4 {
+        let mut rollback = revision(&current, 3, HandleAvailability::Available);
+        match coordinate {
+            0 => rollback.anchor.adapter_registry_epoch -= 1,
+            1 => rollback.anchor.schema_epoch -= 1,
+            2 => rollback.anchor.policy_epoch -= 1,
+            _ => rollback.anchor.privacy_epoch -= 1,
+        }
+        rollback.descriptor_digest = rollback.computed_descriptor_digest();
+        assert_eq!(
+            catalog.register_descriptor(rollback.clone()),
+            Err(HydrationError::Contract(ContractError::StaleAnchor))
+        );
+        assert!(
+            catalog
+                .descriptor(&rollback.handle_id, rollback.descriptor_digest)
+                .is_none()
+        );
+        assert_eq!(catalog.current_descriptor(&old.handle_id), Some(&current));
+        assert_eq!(catalog.hydrate(&exact, TimestampNs(40))?, hit);
+    }
+    // A real narrowing of the projection invalidates even the exact cached request.
+    let mut restricted = revision(&current, 3, HandleAvailability::Available);
+    restricted.anchor.privacy_epoch += 1;
+    restricted.privacy_class = "private:restricted".to_owned();
+    restricted.descriptor_digest = restricted.computed_descriptor_digest();
+    catalog.register_descriptor(restricted.clone())?;
+    catalog.register_descriptor(current)?;
+    assert_eq!(
+        catalog.current_descriptor(&old.handle_id),
+        Some(&restricted)
+    );
+    assert_eq!(
+        catalog.hydrate(&exact, TimestampNs(40)),
+        Err(HydrationError::Contract(ContractError::StaleAnchor))
+    );
+    Ok(())
+}
+
+#[test]
 fn equal_anchor_replacement_and_terminal_resurrection_are_refused() -> Result<(), HydrationError> {
     let (mut catalog, old) = catalog()?;
     let fork = revision(&old, 1, HandleAvailability::Deleted);

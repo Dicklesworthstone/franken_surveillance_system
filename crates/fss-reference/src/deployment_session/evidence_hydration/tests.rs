@@ -35,6 +35,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Test<Self> {
+        Self::with_tokens(label, 100_000)
+    }
+
+    fn with_tokens(label: &str, token_budget: u64) -> Test<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = loop {
             let path = std::env::temp_dir().join(format!(
@@ -112,7 +116,7 @@ impl Fixture {
                 objective: "Inspect metadata without granting source-media disclosure".into(),
                 principal: principal.clone(),
                 view: AgentView::Brief,
-                token_budget: 100_000,
+                token_budget,
             },
         )?;
         let request = EvidenceHydrationRequest {
@@ -196,6 +200,75 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn two_readers_competing_for_the_last_h0_charge_recheck_every_quote() -> Test {
+    use crate::deployment_session::orient::with_admitted_session_read;
+
+    let cost = event_hydration_cost(HydrationLevel::H0)?.tokens;
+    // Lowercase reads the balance. Uppercase requests delivery. These are all
+    // order-preserving merges of aA and bB. A quote alone is never a debit.
+    let mut stale_overspends = Vec::new();
+    for schedule in ["aAbB", "abAB", "abBA", "bBaA", "baAB", "baBA"] {
+        let fixture = Fixture::with_tokens(schedule, cost)?;
+        let request = &fixture.request;
+        assert_eq!(request.budget_tokens, cost);
+        let authority = fixture.authority_digests()?;
+        let mut affordable = [false; 2];
+        let mut stale_balance = i128::from(cost);
+        let mut balance = cost;
+        for step in schedule.bytes() {
+            let actor = usize::from(step.eq_ignore_ascii_case(&b'b'));
+            if step.is_ascii_lowercase() {
+                let (available, _, _) = with_admitted_session_read(
+                    &fixture.root,
+                    &request.principal,
+                    &request.session_id,
+                    |read| Ok(read.remaining_tokens),
+                )?;
+                assert_eq!(available, balance, "{schedule}");
+                affordable[actor] = available >= cost;
+            } else {
+                // Negative control spends a previously observed allowance twice.
+                if affordable[actor] {
+                    stale_balance -= i128::from(cost);
+                }
+                let result = hydrate_event_evidence(&fixture.root, request, &|| false);
+                if balance == cost {
+                    let answer = result?;
+                    assert_eq!(answer.charged_tokens, cost);
+                    assert_eq!(answer.remaining_tokens, 0);
+                    assert_eq!(answer.journal_root, fixture.retained()?.inspection.root);
+                    balance = 0;
+                } else {
+                    let refused = result.expect_err("the exhausted grant cannot deliver");
+                    assert_eq!(
+                        refused.error.code(),
+                        "ERR-BUDGET-EXHAUSTED-001",
+                        "{schedule}"
+                    );
+                    assert!(refused.committed.is_none());
+                }
+            }
+            assert_eq!(fixture.spent()?, cost - balance, "{schedule}");
+        }
+        if stale_balance < 0 {
+            assert_eq!(stale_balance, -i128::from(cost));
+            stale_overspends.push(schedule);
+        }
+        assert_eq!(balance, 0);
+        let mut foreign = request.clone();
+        foreign.principal = PrincipalId::parse("principal:foreign-reader")?;
+        let denied = hydrate_event_evidence(&fixture.root, &foreign, &|| false)
+            .expect_err("a foreign principal must not learn the remaining grant");
+        assert_eq!(denied.error.code(), "ERR-AUTH-DENIED-001");
+        assert!(denied.committed.is_none());
+        assert_eq!(fixture.spent()?, cost);
+        assert_eq!(fixture.authority_digests()?, authority);
+    }
+    assert_eq!(stale_overspends, ["abAB", "abBA", "baAB", "baBA"]);
+    Ok(())
+}
+
+#[test]
 fn spent_grant_survives_open_retry_handoff_and_cold_resume() -> Test {
     use crate::agent_orient::OrientError;
     use crate::deployment_session::{
@@ -253,6 +326,100 @@ fn spent_grant_survives_open_retry_handoff_and_cold_resume() -> Test {
 }
 
 #[test]
+fn empty_grant_blocks_handoff_and_resume_without_losing_the_reason() -> Test {
+    use crate::deployment_session::{
+        HandoffRequest, ResumeRequest, prepare_handoff, resume_session,
+    };
+
+    let fixture = Fixture::with_tokens("spent-handoff", 5_000)?;
+    let root = &fixture.root;
+    let principal = fixture.request.principal.clone();
+    let handoff = HandoffRequest {
+        session_id: fixture.request.session_id.clone(),
+        principal: principal.clone(),
+        note: None,
+    };
+    let published = prepare_handoff(root, &handoff)?.publish(&[])?;
+    let mut resume = ResumeRequest {
+        handoff_id: published.record.capsule.handoff_id.clone(),
+        principal,
+    };
+    let paid = hydrate_event_evidence(root, &fixture.request, &|| false)?;
+    assert_eq!(paid.remaining_tokens, 0);
+    let after = fixture.journal_bytes()?;
+    assert!(matches!(
+        resume_session(root, &resume),
+        Err(DeploymentSessionError::SessionGrantExhausted)
+    ));
+    assert!(matches!(
+        prepare_handoff(root, &handoff),
+        Err(DeploymentSessionError::SessionGrantExhausted)
+    ));
+    resume.principal = PrincipalId::parse("principal:other-reader")?;
+    assert!(matches!(
+        resume_session(root, &resume),
+        Err(DeploymentSessionError::HandoffInvalid(_))
+    ));
+    assert_eq!(fixture.journal_bytes()?, after);
+    assert_eq!(fixture.spent()?, 5_000);
+    Ok(())
+}
+
+#[test]
+fn cold_resume_uses_the_live_balance_on_both_sides_of_a_pre_charge_handoff() -> Test {
+    use crate::deployment_session::{
+        HandoffRequest, ResumeRequest, prepare_handoff, resume_session,
+    };
+
+    let fixture = Fixture::with_tokens("balance-after-handoff", 37_000)?;
+    let root = &fixture.root;
+    let principal = fixture.request.principal.clone();
+    let handoff = HandoffRequest {
+        session_id: fixture.request.session_id.clone(),
+        principal: principal.clone(),
+        note: None,
+    };
+    let published = prepare_handoff(root, &handoff)?.publish(&[])?;
+    assert_eq!(published.record.token_budget, 37_000);
+    let request = ResumeRequest {
+        handoff_id: published.record.capsule.handoff_id.clone(),
+        principal,
+    };
+    let initial = resume_session(root, &request)?;
+    assert_eq!(
+        initial.result.publication.resource_state.available.tokens,
+        37_000
+    );
+    let delivery = hydrate_event_evidence(root, &fixture.request, &|| false)?;
+    assert_eq!(delivery.remaining_tokens, 32_000);
+    let after = fixture.journal_bytes()?;
+    for _ in 0..2 {
+        let resumed = resume_session(root, &request)?;
+        assert!(!resumed.committed);
+        assert_eq!(resumed.handoff, published.record);
+        for view in [&resumed.basis, &resumed.result] {
+            let publication = &view.publication;
+            publication.verify()?;
+            assert_eq!(publication.resource_state.available.tokens, 32_000);
+            assert_eq!(publication.resource_state.reserved.tokens, 0);
+            assert_eq!(view.requested.tokens, initial.result.requested.tokens);
+            assert_eq!(view.consumed.tokens, initial.result.consumed.tokens);
+            assert_ne!(
+                publication.publication_digest,
+                initial.result.publication.publication_digest
+            );
+            assert_eq!(
+                view.capsule().decision_fingerprint()?,
+                initial.result.capsule().decision_fingerprint()?
+            );
+        }
+        assert_eq!(fixture.journal_bytes()?, after);
+    }
+    assert_eq!(fixture.spent()?, 5_000);
+    Ok(())
+}
+
+#[test]
 fn h0_h1_cold_reopen_charges_once_per_delivery_and_never_revives_consumed_cursor() -> Test {
     let fixture = Fixture::new("progressive")?;
     let authority = fixture.authority_digests()?;
@@ -267,6 +434,8 @@ fn h0_h1_cold_reopen_charges_once_per_delivery_and_never_revives_consumed_cursor
     assert_eq!(identity, h0.descriptor.to_h0_identity()?);
     assert_eq!(h0.charged_tokens, 5_000);
     assert_eq!(h0.remaining_tokens, 95_000);
+    assert_eq!(h0.session_ledger.settled(), h0.charged_tokens);
+    assert_eq!(h0.session_ledger.available(), h0.remaining_tokens);
     assert_eq!(fixture.retained()?.inspection.root, h0.journal_root);
     let mut request = fixture.request.clone();
     request.level = HydrationLevel::H1;
@@ -288,6 +457,12 @@ fn h0_h1_cold_reopen_charges_once_per_delivery_and_never_revives_consumed_cursor
     assert_eq!(h1.response.receipt.continuation, None);
     assert_eq!(h1.charged_tokens, 16_000);
     assert_eq!(h1.remaining_tokens, 79_000);
+    assert_eq!(h1.session_ledger.granted(), h0.session_ledger.granted());
+    assert_eq!(
+        h1.session_ledger.settled(),
+        h0.charged_tokens + h1.charged_tokens
+    );
+    assert_eq!(h1.session_ledger.available(), h1.remaining_tokens);
     assert_eq!(fixture.spent()?, 21_000);
     let retained = fixture.retained()?;
     assert_eq!(
@@ -372,6 +547,51 @@ fn changed_scope_or_precommit_cancellation_has_no_disclosure_or_charge() -> Test
 }
 
 #[test]
+fn ceiling_advice_requires_authority_and_an_affordable_quote() -> Test {
+    for grant in [4_999, 5_000, 5_001] {
+        let fixture = Fixture::with_tokens("ceiling-admission", grant)?;
+        let before = fixture.journal_bytes()?;
+        let mut request = fixture.request.clone();
+        request.budget_tokens = 5_001;
+        for foreign in [true, false] {
+            let mut invalid = request.clone();
+            if foreign {
+                invalid.principal = PrincipalId::parse("principal:other")?;
+            } else {
+                invalid.generation += 1;
+            }
+            let failure = hydrate_event_evidence(&fixture.root, &invalid, &|| false)
+                .expect_err("a rejected principal or generation must not learn affordability");
+            assert_eq!(failure.error.code(), "ERR-AUTH-DENIED-001");
+            assert!(failure.committed.is_none());
+        }
+        assert_eq!(fixture.journal_bytes()?, before);
+        let result = hydrate_event_evidence(&fixture.root, &request, &|| false);
+        if grant == 5_001 {
+            let answer = result?;
+            assert_eq!(answer.charged_tokens, 5_000);
+            assert_eq!(answer.remaining_tokens, 1);
+        } else {
+            let failure = result.expect_err("an oversized ceiling cannot be silently reduced");
+            assert!(failure.committed.is_none());
+            assert_eq!(failure.error.code(), "ERR-BUDGET-EXHAUSTED-001");
+            assert_eq!(
+                matches!(
+                    failure.error,
+                    EvidenceHydrationError::CeilingExceedsBalance {
+                        quoted_tokens: 5_000
+                    }
+                ),
+                grant == 5_000
+            );
+            assert_eq!(fixture.journal_bytes()?, before);
+            assert_eq!(fixture.spent()?, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn stored_grants_and_privacy_cannot_be_recreated_by_metadata_request() -> Test {
     for removed in [
         EVIDENCE_HYDRATION_CAPABILITY,
@@ -437,10 +657,13 @@ fn postcommit_cancellation_withholds_artifact_but_preserves_charge_and_cursor() 
     assert_eq!(charge.journal_root, retained.inspection.root);
     assert_eq!(charge.charged_tokens, 5_000);
     assert_eq!(charge.remaining_tokens, 95_000);
+    assert_eq!(charge.session_ledger.settled(), fixture.spent()?);
+    assert_eq!(charge.session_ledger.available(), charge.remaining_tokens);
     assert_eq!(fixture.spent()?, 5_000);
     // A retry is a separately charged delivery and reuses, rather than resets, native issuance.
     let retry = hydrate_event_evidence(&fixture.root, &fixture.request, &|| false)?;
     assert_eq!(retry.remaining_tokens, 90_000);
+    assert_eq!(retry.session_ledger.settled(), fixture.spent()?);
     assert!(retry.response.receipt.continuation.is_some());
     assert_eq!(fixture.spent()?, 10_000);
     Ok(())

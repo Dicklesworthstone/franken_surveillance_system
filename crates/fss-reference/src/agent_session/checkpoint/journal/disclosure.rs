@@ -7,6 +7,7 @@
 use std::fmt;
 use std::path::Path;
 
+use fss_core::agent_response::SessionTokenLedger;
 use fss_core::{
     AgentSession, AgentSessionParams, CanonicalDecoder, CanonicalEncoder, ContentDigest,
     ContractBasis, HydrationError, HydrationRequest, HydrationResponse, PrincipalId, SessionId,
@@ -128,6 +129,8 @@ pub struct JournaledDisclosure<T> {
     pub response: T,
     /// Historical admission metadata, not transport acknowledgement.
     pub admission: DisclosureAdmission,
+    /// Account reconstructed from the exact admission record before publication.
+    pub session_ledger: SessionTokenLedger,
     /// Exact journal root after the atomic admission record.
     pub committed_root: ContentDigest,
 }
@@ -578,7 +581,7 @@ fn deliver_atomic<T>(
             Err(error)
         }
         Ok((response, admission)) => {
-            let prepared = (|| -> Result<Vec<u8>, DisclosureError> {
+            let prepared = (|| -> Result<(Vec<u8>, SessionTokenLedger), DisclosureError> {
                 let cursors = catalog.checkpoint_cursors(now, MAX_RECORD_BYTES)?;
                 let payload = encode(
                     sessions.checkpoint_digest,
@@ -609,17 +612,23 @@ fn deliver_atomic<T>(
                         )?);
                     }
                 }
-                restore_record(
+                let restored = restore_record(
                     &payload,
                     ContentDigest::sha256(&payload),
                     Some(&sessions.memory),
                     &mut cursor_history,
                     sessions.limits,
                 )?;
-                Ok(payload)
+                let ledger = restored
+                    .sessions
+                    .get(&admission.session)
+                    .ok_or(DurableSessionError::InvalidHistory)?
+                    .token_ledger()
+                    .map_err(|_| DurableSessionError::InvalidHistory)?;
+                Ok((payload, ledger))
             })();
-            let payload = match prepared {
-                Ok(payload) => payload,
+            let (payload, session_ledger) = match prepared {
+                Ok(verified) => verified,
                 Err(error) => {
                     sessions.fenced = true;
                     return Err(error);
@@ -636,6 +645,7 @@ fn deliver_atomic<T>(
             Ok(JournaledDisclosure {
                 response,
                 admission,
+                session_ledger,
                 committed_root: sessions.committed_root(),
             })
         }
@@ -785,12 +795,16 @@ pub(super) fn restore_record(
         );
     }
     if !is_record(payload) {
-        return Ok(ReferenceSessionStore::restore_checkpoint(
+        let restored = ReferenceSessionStore::restore_checkpoint(
             payload,
             payload_digest,
             limits.sessions,
             limits.max_checkpoint_bytes,
-        )?);
+        )?;
+        if previous.is_some_and(|prior| !restored.preserves_history_of(prior)) {
+            return Err(DurableSessionError::InvalidHistory);
+        }
+        return Ok(restored);
     }
     if ContentDigest::sha256(payload) != payload_digest {
         return Err(DurableSessionError::RootMismatch);

@@ -566,7 +566,7 @@ pub(crate) fn local_state_effect_cell(
 /// established (KSTATE-003). Every dispatched non-terminal state may already have produced the
 /// external effect, so it keeps both reconciliation branches open (KSTATE-008). The match is
 /// exhaustive so a new operation state must be classified here rather than defaulting to `known`.
-const fn local_effect_knowledge_state(state: EffectState) -> KnowledgeState {
+pub(crate) const fn local_effect_knowledge_state(state: EffectState) -> KnowledgeState {
     match state {
         EffectState::Verified | EffectState::Failed | EffectState::Cancelled => {
             KnowledgeState::Known

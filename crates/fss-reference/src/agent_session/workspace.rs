@@ -427,14 +427,6 @@ fn authorize_revision(
     Ok(())
 }
 
-fn anchor_successor(old: &LedgerAnchor, new: &LedgerAnchor) -> bool {
-    old == new
-        || (old.site_lineage == new.site_lineage
-            && old.ledger_epoch == new.ledger_epoch
-            && new.commit_sequence > old.commit_sequence
-            && new.adapter_registry_epoch >= old.adapter_registry_epoch)
-}
-
 fn contains_all<T: Ord>(new: &[T], old: &[T]) -> bool {
     let retained: BTreeSet<_> = new.iter().collect();
     old.iter().all(|item| retained.contains(item))
@@ -498,7 +490,7 @@ fn validate_successor(
         }
         WorkspaceWriteMode::Rebase => {
             if old.current_anchor == new.current_anchor
-                || !anchor_successor(&old.current_anchor, &new.current_anchor)
+                || !ReferenceSessionStore::admits_anchor(&old.current_anchor, &new.current_anchor)
             {
                 return Err(WorkspaceError::InvalidAnchor);
             }
@@ -562,30 +554,9 @@ fn validate_capsule(value: &SessionCapsule, byte_limit: usize) -> Result<(), Wor
         .checked_add(value.bookmarked_evidence.len() * 33)
         .filter(|n| *n <= byte_limit)
         .ok_or(WorkspaceError::CapacityExceeded)?;
-    // The core fields are public. Re-run construction rather than trusting a once-valid value.
-    SessionCapsule::new(SessionCapsuleParams {
-        session_id: value.session_id.clone(),
-        revision: value.revision,
-        principal: value.principal.clone(),
-        capability_projection: value.capability_projection.clone(),
-        objective_digest: value.objective_digest.clone(),
-        base_anchor: value.base_anchor.clone(),
-        current_anchor: value.current_anchor.clone(),
-        situation_capsule_digest: value.situation_capsule_digest.clone(),
-        active_hypotheses: value.active_hypotheses.clone(),
-        assumptions: value.assumptions.clone(),
-        unknowns: value.unknowns.clone(),
-        not_observable_domains: value.not_observable_domains.clone(),
-        epistemic_debt: value.epistemic_debt.clone(),
-        open_obligations: value.open_obligations.clone(),
-        budget_ledger: value.budget_ledger,
-        bookmarked_evidence: value.bookmarked_evidence.clone(),
-        next_actions: value.next_actions.clone(),
-        decision_digest: value.decision_digest.clone(),
-    })?;
-    if !anchor_successor(&value.base_anchor, &value.current_anchor) {
-        return Err(WorkspaceError::InvalidAnchor);
-    }
+    // Public fields may have changed. Use the constructor's validation without
+    // allocating a second copy of the private workspace.
+    value.validate()?;
     Ok(())
 }
 

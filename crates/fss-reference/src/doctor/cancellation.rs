@@ -242,6 +242,13 @@ impl LockTableSource for CancellableLockTable<'_> {
     fn supports_shared_probe_fallback(&self) -> bool {
         self.inner.supports_shared_probe_fallback()
     }
+
+    fn resolve_btrfs_superblock_dev(&self, path: &Path) -> Option<(u32, u32)> {
+        self.admission.check().ok()?;
+        let dev = self.inner.resolve_btrfs_superblock_dev(path);
+        self.admission.check().ok()?;
+        dev
+    }
 }
 
 #[cfg(test)]

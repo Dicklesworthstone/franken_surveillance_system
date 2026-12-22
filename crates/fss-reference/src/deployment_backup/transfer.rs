@@ -16,6 +16,10 @@ use super::io::{
     BLOCK_BYTES, PinnedSpoolIo, ReadIo, WriteTree, admit_root_directory, fresh_path, source_locks,
 };
 use super::manifest::{BackupFile, BackupManifest, RestoreFence};
+use super::native_v2::{
+    SourceLayout, append_v2_fence_and_rebuild, create_v2_tree, detect_source_layout,
+    v2_snapshot_with_agent, v2_source_locks,
+};
 use super::snapshot::{DIRECTORIES, PAYLOAD_GUARD, SnapshotKind, snapshot, snapshot_with_agent};
 use super::{
     BACKUP_MANIFEST_FILENAME, BACKUP_PAYLOAD_DIRECTORY, BackupAccess, BackupAuthority, BackupError,
@@ -42,15 +46,31 @@ pub fn prepare_backup(
     let gate = || authorize(authority, BackupAccess::ReadDeployment { source }, cx);
     gate()?;
     let root = admit_root_directory(source)?;
-    let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
-    let io = ReadIo::new(cx, &gate, limits);
-    snapshot(
-        &root,
-        deployment_limits,
-        limits,
-        &io,
-        SnapshotKind::Source { agent: with_agent },
-    )
+    match detect_source_layout(&root, cx, &gate)? {
+        SourceLayout::V1 => {
+            let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
+            let io = ReadIo::new(cx, &gate, limits);
+            snapshot(
+                &root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )
+        }
+        SourceLayout::V2 => {
+            let (_locks, with_agent) = v2_source_locks(&root, cx, &gate)?;
+            let io = ReadIo::new(cx, &gate, limits);
+            v2_snapshot_with_agent(
+                &root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )
+            .map(|(manifest, _)| manifest)
+        }
+    }
 }
 
 /// Inspect complete private cognition through native pure replay; no mutable session opener,
@@ -66,15 +86,30 @@ pub fn inspect_agent_state(
     let gate = || authorize(authority, BackupAccess::ReadDeployment { source }, cx);
     gate()?;
     let root = admit_root_directory(source)?;
-    let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
-    let io = ReadIo::new(cx, &gate, limits);
-    let (_, agent) = snapshot_with_agent(
-        &root,
-        deployment_limits,
-        limits,
-        &io,
-        SnapshotKind::Source { agent: with_agent },
-    )?;
+    let (_, agent) = match detect_source_layout(&root, cx, &gate)? {
+        SourceLayout::V1 => {
+            let (_locks, with_agent) = source_locks(&root, cx, &gate)?;
+            let io = ReadIo::new(cx, &gate, limits);
+            snapshot_with_agent(
+                &root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )?
+        }
+        SourceLayout::V2 => {
+            let (_locks, with_agent) = v2_source_locks(&root, cx, &gate)?;
+            let io = ReadIo::new(cx, &gate, limits);
+            v2_snapshot_with_agent(
+                &root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )?
+        }
+    };
     agent.ok_or(BackupError::Unsupported("agent_state_absent"))
 }
 
@@ -211,15 +246,29 @@ pub fn create_backup(
     gate()?;
     let source_root = admit_root_directory(source)?;
     let bundle_root = fresh_path(bundle, &[&source_root])?;
-    let (_locks, with_agent) = source_locks(&source_root, cx, &gate)?;
+    let layout_kind = detect_source_layout(&source_root, cx, &gate)?;
+    let (_locks, with_agent) = match layout_kind {
+        SourceLayout::V1 => source_locks(&source_root, cx, &gate)?,
+        SourceLayout::V2 => v2_source_locks(&source_root, cx, &gate)?,
+    };
     let io = ReadIo::new(cx, &gate, limits);
-    let manifest = snapshot(
-        &source_root,
-        deployment_limits,
-        limits,
-        &io,
-        SnapshotKind::Source { agent: with_agent },
-    )?;
+    let manifest = match layout_kind {
+        SourceLayout::V1 => snapshot(
+            &source_root,
+            deployment_limits,
+            limits,
+            &io,
+            SnapshotKind::Source { agent: with_agent },
+        )?,
+        SourceLayout::V2 => v2_snapshot_with_agent(
+            &source_root,
+            deployment_limits,
+            limits,
+            &io,
+            SnapshotKind::Source { agent: with_agent },
+        )?
+        .0,
+    };
     if manifest.digest() != expected_manifest {
         return Err(BackupError::Changed);
     }
@@ -238,7 +287,11 @@ pub fn create_backup(
         PAYLOAD_GUARD,
         &gate,
     )?;
-    create_tree(&mut writer, &payload, &manifest, &gate)?;
+    if manifest.is_v2() {
+        create_v2_tree(&mut writer, &payload, &manifest, false, &gate)?;
+    } else {
+        create_tree(&mut writer, &payload, &manifest, &gate)?;
+    }
     copy_files(
         CopyOptions {
             source: &source_root,
@@ -251,20 +304,49 @@ pub fn create_backup(
         &gate,
         cx,
     )?;
-    if snapshot(
-        &source_root,
-        deployment_limits,
-        limits,
-        &io,
-        SnapshotKind::Source { agent: with_agent },
-    )? != manifest
-        || snapshot(
-            &payload,
-            deployment_limits,
-            limits,
-            &io,
-            SnapshotKind::BundlePayload,
-        )? != manifest
+    let (source_recheck, payload_recheck) = if manifest.is_v2() {
+        (
+            v2_snapshot_with_agent(
+                &source_root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )?
+            .0,
+            v2_snapshot_with_agent(
+                &payload,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::BundlePayload,
+            )?
+            .0,
+        )
+    } else {
+        (
+            snapshot(
+                &source_root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )?,
+            snapshot(
+                &payload,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::BundlePayload,
+            )?,
+        )
+    };
+    if source_recheck != manifest || payload_recheck.files() != manifest.files()
+        || payload_recheck.source_anchor() != manifest.source_anchor()
+        || payload_recheck.ledger_root() != manifest.ledger_root()
+        || payload_recheck.effects_root() != manifest.effects_root()
+        || payload_recheck.standing_effects() != manifest.standing_effects()
+        || payload_recheck.agent_state() != manifest.agent_state()
     {
         return Err(BackupError::Changed);
     }
@@ -331,14 +413,36 @@ fn read_bundle_inner(
         limits.max_manifest_bytes as u64,
     )?;
     let manifest = BackupManifest::from_bytes(&bytes, expected_manifest, limits)?;
-    let observed = snapshot(
-        &bundle.join(BACKUP_PAYLOAD_DIRECTORY),
-        *manifest.deployment_limits(),
-        limits,
-        io,
-        SnapshotKind::BundlePayload,
-    )?;
-    if observed != manifest {
+    let observed = if manifest.is_v2() {
+        v2_snapshot_with_agent(
+            &bundle.join(BACKUP_PAYLOAD_DIRECTORY),
+            *manifest.deployment_limits(),
+            limits,
+            io,
+            SnapshotKind::BundlePayload,
+        )?
+        .0
+    } else {
+        snapshot(
+            &bundle.join(BACKUP_PAYLOAD_DIRECTORY),
+            *manifest.deployment_limits(),
+            limits,
+            io,
+            SnapshotKind::BundlePayload,
+        )?
+    };
+    if observed.profile() != manifest.profile()
+        || observed.site() != manifest.site()
+        || observed.source_anchor() != manifest.source_anchor()
+        || observed.ledger_root() != manifest.ledger_root()
+        || observed.ledger_bytes() != manifest.ledger_bytes()
+        || observed.effects_root() != manifest.effects_root()
+        || observed.effects_bytes() != manifest.effects_bytes()
+        || observed.standing_effects() != manifest.standing_effects()
+        || observed.agent_state() != manifest.agent_state()
+        || observed.total_bytes() != manifest.total_bytes()
+        || observed.files() != manifest.files()
+    {
         return Err(BackupError::Changed);
     }
     Ok(manifest)
@@ -572,7 +676,9 @@ pub fn restore_backup(
     let io = ReadIo::new(cx, &gate, limits);
     let manifest = read_bundle(&bundle_root, expected_manifest, limits, &io)?;
     let fence = RestoreFence::new(&manifest);
-    fence_capacity(&manifest, &fence, limits)?;
+    if !manifest.is_v2() {
+        fence_capacity(&manifest, &fence, limits)?;
+    }
     let payload = bundle_root.join(BACKUP_PAYLOAD_DIRECTORY);
     let layout = io.read_exact(&payload.join("LAYOUT"), 4096)?;
     let marker = format!(
@@ -589,7 +695,11 @@ pub fn restore_backup(
         &gate,
     )?;
     checkpoint(cx, STAGE_RESTORE_RESERVED)?;
-    create_tree(&mut writer, &destination_root, &manifest, &gate)?;
+    if manifest.is_v2() {
+        create_v2_tree(&mut writer, &destination_root, &manifest, true, &gate)?;
+    } else {
+        create_tree(&mut writer, &destination_root, &manifest, &gate)?;
+    }
     if manifest.agent_state().is_some() {
         for lock in super::agent::LOCKS {
             writer.write_new(&destination_root.join(lock), &[], &gate)?;
@@ -612,6 +722,43 @@ pub fn restore_backup(
     // history. A bundle changed during transfer never acquires an active restored LAYOUT.
     if read_bundle(&bundle_root, expected_manifest, limits, &io)? != manifest {
         return Err(BackupError::Changed);
+    }
+    if manifest.is_v2() {
+        let (destination_anchor, destination_ledger_root) =
+            append_v2_fence_and_rebuild(&destination_root, &manifest, &fence, &gate)?;
+        checkpoint(cx, STAGE_RESTORE_FENCED)?;
+        for file in manifest.files().iter().filter(|file| {
+            file.relative_path() != "LAYOUT"
+                && !file.relative_path().starts_with("ledger/epochs/")
+                && !file.relative_path().starts_with("objects/packs/")
+        }) {
+            let digest = io.digest_owned(
+                &mut writer.open_read(&destination_root.join(file.relative_path()))?,
+                file.byte_len(),
+            )?;
+            if digest != file.digest() {
+                return Err(BackupError::Changed);
+            }
+        }
+        if io.read_owned(
+            &mut writer.open_read(&destination_root.join(RESTORE_INCOMPLETE_FILENAME))?,
+            marker.len() as u64,
+        )? != marker.as_bytes()
+        {
+            return Err(BackupError::Changed);
+        }
+        checkpoint(cx, STAGE_RESTORE_ACTIVATE)?;
+        gate()?;
+        writer.write_new(&destination_root.join("LAYOUT"), &layout, &gate)?;
+        gate()?;
+        writer.remove_marker(&destination_root.join(RESTORE_INCOMPLETE_FILENAME), &gate)?;
+        cx.checkpoint_post_commit(STAGE_RESTORE_ACTIVATE);
+        return Ok(RestoreReceipt {
+            manifest,
+            destination_anchor,
+            destination_ledger_root,
+            fence_digest: fence.digest(),
+        });
     }
     // Keep both owners, including the publisher/spool locks, through the activation point.
     let (_publisher, ledger, destination_anchor, destination_ledger_root, journal_pin) =

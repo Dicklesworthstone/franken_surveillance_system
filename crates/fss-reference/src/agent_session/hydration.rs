@@ -132,11 +132,23 @@ impl ReferenceSessionStore {
         now: TimestampNs,
         deliver: impl FnOnce(&mut ReferenceHydrationCatalog) -> Result<HydrationResponse, E>,
     ) -> Result<HydrationResponse, E> {
+        // Resolving advances the owner's clock and can close an expired session.
+        // Preserve the opaque availability refusal without mutating the owner or
+        // inspecting any slot, generation, descriptor or cursor on a mismatch.
+        if request.session_id != alias.session_id {
+            if !self.sessions.get(&alias.session_id).is_some_and(|entry| {
+                &entry.session.principal_id == principal
+                    && !entry.closed
+                    && now.0 < entry.session.expires_at_ns
+            }) {
+                return Err(ReferenceSessionError::Unavailable.into());
+            }
+            return Err(ReferenceSessionError::StaleAlias.into());
+        }
         let resolved = self.resolve(principal, alias, catalog, now)?;
         let entry = self.live_entry(principal, &alias.session_id, now)?;
         request.verify().map_err(ReferenceSessionError::from)?;
-        if request.session_id != alias.session_id
-            || request.handle_id != resolved.handle_id
+        if request.handle_id != resolved.handle_id
             || request.expected_descriptor_digest != resolved.descriptor_digest
             || request.expected_subject_digest != resolved.subject_digest
         {
@@ -158,12 +170,7 @@ impl ReferenceSessionStore {
         {
             return Err(ReferenceSessionError::GrantEscalation.into());
         }
-        let remaining = entry
-            .session
-            .token_budget
-            .checked_sub(entry.spent_tokens)
-            .ok_or(ReferenceSessionError::BudgetExceeded)?;
-        if request.budget.tokens > remaining {
+        if request.budget.tokens > entry.token_ledger()?.available() {
             return Err(ReferenceSessionError::BudgetExceeded.into());
         }
 
@@ -188,10 +195,6 @@ impl ReferenceSessionStore {
         now: TimestampNs,
     ) -> Result<u64, ReferenceSessionError> {
         let entry = self.live_entry(principal, session_id, now)?;
-        entry
-            .session
-            .token_budget
-            .checked_sub(entry.spent_tokens)
-            .ok_or(ReferenceSessionError::BudgetExceeded)
+        Ok(entry.token_ledger()?.available())
     }
 }

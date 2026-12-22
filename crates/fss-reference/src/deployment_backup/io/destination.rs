@@ -18,10 +18,8 @@ use super::{directory, regular, same_file};
 use crate::deployment_backup::{BackupError, Result};
 
 // A bundle holds its parent, root and payload root in addition to every fixed profile
-// directory. Restoration uses one fewer pin because it has no separate payload root.
-const MAX_PINNED_DIRECTORIES: usize = 3
-    + crate::deployment_backup::snapshot::DIRECTORIES.len()
-    + crate::deployment_backup::agent::DIRECTORIES.len();
+// directory (including native v2 subdirectories and optional sharded forward-request dirs).
+const MAX_PINNED_DIRECTORIES: usize = 384;
 
 // Platform open(2) UAPI values for zero-unsafe O_NONBLOCK | O_NOFOLLOW | O_DIRECTORY.
 // Verified against Linux UAPI headers (x86_64/aarch64) and macOS SDK <sys/fcntl.h>.
@@ -225,6 +223,32 @@ impl WriteTree {
         self.directories.insert(path.to_path_buf(), pin);
         self.check()?;
         gate()
+    }
+    pub(in crate::deployment_backup) fn ensure_directory(
+        &mut self,
+        path: &Path,
+        gate: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        if self.directories.contains_key(path) {
+            return Ok(());
+        }
+        if !path.starts_with(&self.root) {
+            return Err(BackupError::InvalidPath);
+        }
+        let rel = path
+            .strip_prefix(&self.root)
+            .map_err(|_| BackupError::InvalidPath)?;
+        let mut current = self.root.clone();
+        for component in rel.components() {
+            match component {
+                Component::Normal(part) => current.push(part),
+                _ => return Err(BackupError::InvalidPath),
+            }
+            if !self.directories.contains_key(&current) {
+                self.create_directory(&current, gate)?;
+            }
+        }
+        Ok(())
     }
     pub(in crate::deployment_backup) fn write_new(
         &self,

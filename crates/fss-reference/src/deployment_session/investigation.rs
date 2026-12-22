@@ -41,6 +41,9 @@ use crate::agent_session::checkpoint::journal::coordination::investigations::{
 };
 use fss_core::CanonicalEncode;
 
+/// Session-private edits and explicit proposals for the shared case board.
+pub mod branch;
+
 /// Privacy domain every case is admitted under (the session's only privacy class).
 pub const CASE_PRIVACY_CLASS: &str = SESSION_PRIVACY_SCOPE;
 
@@ -179,6 +182,8 @@ pub struct InvestigateRequest {
 pub struct CaseAnswer {
     /// The live session after the command.
     pub session: AgentSession,
+    /// Committed workspace revision used for this read or mutation.
+    pub workspace_digest: ContentDigest,
     /// The addressed revision (absent for `List`).
     pub revision: Option<InvestigationRevision>,
     /// Heads of every case visible to the session, in stable identity order.
@@ -449,6 +454,14 @@ pub fn investigate(
     root: impl super::SessionRoot,
     request: &InvestigateRequest,
 ) -> Result<CaseAnswer, DeploymentSessionError> {
+    investigate_bound(root, request, None)
+}
+
+fn investigate_bound(
+    root: impl super::SessionRoot,
+    request: &InvestigateRequest,
+    proposal: Option<&branch::PrivateCaseBranch>,
+) -> Result<CaseAnswer, DeploymentSessionError> {
     let context = root.session_context();
     let root = context.root();
     let limits = OrientLimits::default();
@@ -480,6 +493,14 @@ pub fn investigate(
             CaseAction::List => {}
             // No case was ever opened in this deployment: indistinguishable from an unknown case.
             _ => return refused(&journal, InvestigationError::Unavailable),
+        }
+    }
+    // Check again under the same journal ownership as the append. A stale proposal must
+    // never enter the shared request log, even as a refused investigation command.
+    if let Some(branch) = proposal {
+        let cases = visible_cases(&journal.store, &session);
+        if let Err(error) = branch.admit(&session, workspace.digest(), head_moved, &cases, now) {
+            return refused(&journal, error);
         }
     }
     let heads_before: Vec<ContentDigest> = journal
@@ -653,6 +674,7 @@ pub fn investigate(
     Ok(CaseAnswer {
         claims: super::claims::visible_claims(&journal.store, &session),
         session,
+        workspace_digest: workspace.digest(),
         revision,
         cases,
         orientation,

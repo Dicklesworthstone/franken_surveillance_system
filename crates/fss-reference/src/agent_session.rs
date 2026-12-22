@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use fss_core::agent_response::SessionTokenLedger;
 use fss_core::{
     AgentSession, AgentSessionParams, ContentDigest, ContractBasis, ContractError,
     HandleAvailability, HydrationError, HydrationLevel, LedgerAnchor, PrincipalId, SemanticHandle,
@@ -182,6 +183,14 @@ struct SessionEntry {
     spent_tokens: u64,
     last_observed_at: TimestampNs,
     closed: bool,
+}
+
+impl SessionEntry {
+    // The current journal serializes immediate charges and has no live hold records.
+    fn token_ledger(&self) -> Result<SessionTokenLedger, ReferenceSessionError> {
+        SessionTokenLedger::new(self.session.token_budget, self.spent_tokens, 0)
+            .map_err(|_| ReferenceSessionError::BudgetExceeded)
+    }
 }
 
 /// Bounded in-process session authority reference, not a production durable/authentication store.
@@ -393,12 +402,7 @@ impl ReferenceSessionStore {
         }
         let old = &entry.session.current_anchor;
         let new = &refresh.current_anchor;
-        if old != new
-            && (old.site_lineage != new.site_lineage
-                || old.ledger_epoch != new.ledger_epoch
-                || new.commit_sequence <= old.commit_sequence
-                || new.adapter_registry_epoch < old.adapter_registry_epoch)
-        {
+        if !Self::admits_anchor(old, new) {
             return Err(ReferenceSessionError::StaleBasis);
         }
         if old == new
@@ -468,6 +472,12 @@ impl ReferenceSessionStore {
             return Err(ReferenceSessionError::StaleGeneration);
         }
         Ok(())
+    }
+
+    // Apply the SessionCapsule ordering to the immediate predecessor as well as
+    // the original base. A higher commit sequence cannot undo an epoch change.
+    fn admits_anchor(old: &LedgerAnchor, new: &LedgerAnchor) -> bool {
+        old == new || new.advances_from(old)
     }
 
     fn invalidate_symbols(entry: &mut SessionEntry) -> Result<(), ReferenceSessionError> {

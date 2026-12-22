@@ -28,7 +28,7 @@ use crate::{ReferenceDeployment, ReplayCx};
 /// Immutable daemon GOP custody and privacy-screened native keyframe decoding.
 pub mod native;
 
-const STAGE: &str = "retained_source:read";
+pub(crate) const STAGE: &str = "retained_source:read";
 static NEVER_CANCEL: fn() -> bool = || false;
 
 mod sealed {
@@ -362,7 +362,8 @@ impl<'a> ImmutableRetainedSource<'a> {
                 detail: "immutable retained read allowances must be positive".to_owned(),
             });
         }
-        let admission = || cancelled() || cx.checkpoint(STAGE).is_err();
+        let admission =
+            || budget.observe_cancellation(cancelled() || cx.checkpoint(STAGE).is_err());
         if admission() {
             return Err(cancelled_error());
         }
@@ -372,7 +373,7 @@ impl<'a> ImmutableRetainedSource<'a> {
             &budget,
             &admission,
         )
-        .map_err(|error| read_error(&budget, cx, cancelled, error))?;
+        .map_err(|error| read_error(&budget, error))?;
         if history.has_uncommitted_tail() {
             budget.fail();
             return Err(corrupt(
@@ -381,7 +382,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         }
         let snapshot = history
             .snapshot_at_cancellable(history.head(), &admission)
-            .map_err(|error| read_error(&budget, cx, cancelled, error))?;
+            .map_err(|error| read_error(&budget, error))?;
         Ok(Self {
             root: root.to_path_buf(),
             limits,
@@ -420,7 +421,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         let mut current = self
             .history
             .snapshot_at_cancellable(self.history.head(), &|| self.admission_cancelled())
-            .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
+            .map_err(|error| read_error(&self.budget, error))?;
         // Counter fields measure individual passes; equality concerns their complete metadata.
         current.bytes_read = self.snapshot.bytes_read;
         current.files_read = self.snapshot.files_read;
@@ -480,17 +481,22 @@ impl<'a> ImmutableRetainedSource<'a> {
     }
 
     fn admit(&self) -> Result<(), FileIngestError> {
-        if (self.cancelled)() || self.cx.checkpoint(STAGE).is_err() {
-            self.budget.fail();
-            return Err(cancelled_error());
+        if self.admission_cancelled() {
+            return Err(budget_failure(&self.budget));
         }
         self.budget
             .ensure_valid()
-            .map_err(|_| corrupt("immutable retained read allowance is no longer usable"))
+            .map_err(|_| budget_failure(&self.budget))
     }
 
     fn admission_cancelled(&self) -> bool {
-        (self.cancelled)() || self.cx.checkpoint(STAGE).is_err()
+        self.budget
+            .observe_cancellation((self.cancelled)() || self.cx.checkpoint(STAGE).is_err())
+    }
+
+    fn context_cancelled(&self) -> bool {
+        self.budget
+            .observe_cancellation(self.cx.checkpoint(STAGE).is_err())
     }
 
     /// Rehash selected source payloads, recheck custody/publications, then observe authority.
@@ -526,9 +532,9 @@ impl<'a> ImmutableRetainedSource<'a> {
             // The final caller probe was evaluated by admit() above. Do not invoke
             // it during or after the final authority observation: it can mutate a
             // privacy declaration after the epoch inspector has captured its head.
-            &|| self.cx.checkpoint(STAGE).is_err(),
+            &|| self.context_cancelled(),
         )
-        .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
+        .map_err(|error| read_error(&self.budget, error))?;
         // No caller callback follows the final authority observation.
         if current.has_uncommitted_tail()
             || current.metadata_layout_digest() != self.history.metadata_layout_digest()
@@ -545,7 +551,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         }
         self.budget
             .ensure_valid()
-            .map_err(|_| corrupt("immutable retained read allowance is no longer usable"))
+            .map_err(|_| budget_failure(&self.budget))
     }
 }
 
@@ -594,20 +600,20 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         let maximum = self
             .budget
             .allowance(maximum.min(MAX_RETAINED_PAYLOAD_BYTES as usize))
-            .map_err(|_| {
-                self.budget.fail();
-                corrupt("immutable retained aggregate read allowance exhausted")
-            })?;
+            .map_err(|_| budget_failure(&self.budget))?;
         let bytes =
             fss_publication::read_verified(self.history.replay_objects_root(), digest, maximum)
                 .map_err(|error| {
+                    if crate::agent_orient::is_spool_size_limit(&error) {
+                        self.budget.exhaust();
+                        return FileIngestError::RetainedReadLimit;
+                    }
                     self.budget.fail();
                     FileIngestError::from(error)
                 })?;
-        self.budget.charge(bytes.len()).map_err(|_| {
-            self.budget.fail();
-            corrupt("immutable retained aggregate read allowance exhausted")
-        })?;
+        self.budget
+            .charge(bytes.len())
+            .map_err(|_| budget_failure(&self.budget))?;
         self.objects.borrow_mut().insert(digest, bytes.len());
         Ok(bytes)
     }
@@ -634,13 +640,11 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         }
         self.history
             .wait_check_tombstone(digest)
-            .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
+            .map_err(|error| read_error(&self.budget, error))?;
         let mut custody = self.custody.borrow_mut();
         if !custody.contains(&digest) && custody.len() >= self.limits.max_read_objects {
-            self.budget.fail();
-            return Err(corrupt(
-                "immutable retained custody index exceeds its bound",
-            ));
+            self.budget.exhaust();
+            return Err(FileIngestError::RetainedReadLimit);
         }
         custody.insert(digest);
         Ok(())
@@ -667,7 +671,7 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         let actual = self
             .history
             .wait_read_publication_cancellable(slot, expected.len(), &|| self.admission_cancelled())
-            .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
+            .map_err(|error| read_error(&self.budget, error))?;
         if actual != expected {
             self.budget.fail();
             return Err(corrupt("retained publication differs from its authority"));
@@ -787,15 +791,22 @@ fn corrupt(detail: &str) -> FileIngestError {
     }
 }
 
-fn read_error(
-    budget: &MetadataReadBudget,
-    cx: &ReplayCx,
-    cancelled: &dyn Fn() -> bool,
-    _error: DeploymentReadError,
-) -> FileIngestError {
-    budget.fail();
-    if cancelled() || cx.is_cancelled() {
+fn budget_failure(budget: &MetadataReadBudget) -> FileIngestError {
+    if budget.exhausted() {
+        FileIngestError::RetainedReadLimit
+    } else if budget.was_cancelled() {
         cancelled_error()
+    } else {
+        corrupt("immutable retained read allowance is no longer usable")
+    }
+}
+
+fn read_error(budget: &MetadataReadBudget, _error: DeploymentReadError) -> FileIngestError {
+    // Never call back into an arbitrary reader from error handling, especially
+    // after the final authority observation. The first stop is already pinned.
+    budget.fail();
+    if budget.was_cancelled() || budget.exhausted() {
+        budget_failure(budget)
     } else {
         corrupt("immutable retained metadata or custody could not be verified")
     }

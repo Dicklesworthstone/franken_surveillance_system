@@ -100,6 +100,7 @@ pub(super) fn resume_if_present(
         // changed advisory state refuses instead of inventing a lost first frame.
         return Ok(None);
     };
+    let briefs = session_briefs(root, &journal.store, &session, snapshot, now)?;
     let orientation = orient_bound(
         Some((root, snapshot)),
         snapshot,
@@ -108,7 +109,7 @@ pub(super) fn resume_if_present(
         &session.mission_id,
         &session.session_id,
         limits,
-        session_briefs(root, &journal.store, &session, snapshot, now)?,
+        briefs.for_session_view()?,
         &mission,
     )?;
     if revision.contract_basis() != &orientation.capsule().contract_basis {

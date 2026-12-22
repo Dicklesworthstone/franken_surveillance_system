@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Anchor-pinned snapshot compilation from a committed [`super::DeploymentHistory`] prefix.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{CanonicalDecode, ContentDigest, EventHypothesis, EventState, TimestampNs};
 use fss_object::ObjectManifest;
@@ -12,7 +12,7 @@ use super::historical_health;
 use super::reader::{DeploymentHistory, Reader};
 use super::types::{
     DeploymentReadError, DeploymentSnapshot, HistoryPosition, MAX_DEPLOYMENT_EVENTS, RetainedEvent,
-    corrupt,
+    RetainedObserverOutcomes, corrupt,
 };
 use crate::MockModelResult;
 use crate::ingest::calibration_adoption::{AdoptionError, retained_adoptions_from_batches};
@@ -56,11 +56,65 @@ fn coverage_retraction(
 }
 
 impl DeploymentHistory {
+    /// A native mask commit can outlive the observer sidecar update. Apply
+    /// that withdrawal even before the daemon restarts. Consult the full
+    /// verified history only to restrict disclosure of the selected prefix.
+    fn withhold_before_mask_changes(
+        &self,
+        records: &[fss_core::semantic_observer::ObserverOutcomeRecord],
+        withheld: &mut BTreeSet<u64>,
+        reader: &Reader<'_>,
+    ) -> Result<(), DeploymentReadError> {
+        use crate::ingest::privacy_mask::mask_object_id;
+        let mut by_mask = BTreeMap::new();
+        for record in records {
+            if record.kind.carries_redactable_detail() && !withheld.contains(&record.record_seq) {
+                let object = mask_object_id(&record.sensor_id)
+                    .map_err(|_| corrupt("invalid observer mask identity"))?;
+                let (affected, _, _) = by_mask.entry(object).or_insert((Vec::new(), None, 0));
+                affected.push(record);
+            }
+        }
+        if by_mask.is_empty() {
+            return Ok(());
+        }
+        for batch in &self.batches {
+            reader
+                .admit()
+                .map_err(|_| corrupt("retained read authority cancelled"))?;
+            for delta in &batch.deltas {
+                let Some((_, previous, changed_at)) = by_mask.get_mut(&delta.object_id) else {
+                    continue;
+                };
+                if delta.family != fss_projection_store::FAMILY_PRIVACY_MASK_POLICY
+                    || delta.plane != fss_core::Plane::Authority
+                {
+                    return Err(corrupt("invalid observer mask authority"));
+                }
+                // The canonical payload excludes the declaration generation.
+                // Repeating a policy preserves the original boundary. Changing
+                // it and later restoring it must never revive old detail.
+                if *previous != Some(delta.payload_digest) {
+                    *previous = Some(delta.payload_digest);
+                    *changed_at = batch.new_anchor.commit_sequence;
+                }
+            }
+        }
+        for (affected, _, changed_at) in by_mask.into_values() {
+            for record in affected {
+                if record.anchor_commit_sequence < changed_at {
+                    withheld.insert(record.record_seq);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Compiles the snapshot of one committed `position` from the records inside it.
     ///
-    /// Only the ledger batches through the position's commit sequence, the effect records through
-    /// its record count, and the spool objects those batches publish are read back (each object
-    /// rehashed). A position that is not a committed prefix is
+    /// The selected prefix supplies the facts and counts. Later deletions and mask changes
+    /// in the opened history may restrict disclosure. Reopen after authority changes.
+    /// A position that is not a committed prefix is
     /// [`DeploymentReadError::NotCommitted`].
     pub fn snapshot_at(
         &self,
@@ -113,7 +167,7 @@ impl DeploymentHistory {
             cancelled: Some(cancelled),
             pack_catalog: self.pack_catalog.as_ref(),
         };
-        let (effect_journal_digest, obligations, operations) = match effect_count {
+        let (effect_journal_digest, mut obligations, mut operations) = match effect_count {
             None => (ContentDigest::sha256(&[]), Vec::new(), Vec::new()),
             Some(count) => {
                 let records = self.effect_records.get(..count).ok_or_else(not_committed)?;
@@ -138,6 +192,18 @@ impl DeploymentHistory {
             }
         };
 
+        // No standing record carries a cross-journal commit coordinate. In particular,
+        // never project today's verification onto a historical, possibly pending send.
+        if position != self.head()
+            && matches!(self.standing, super::standing::Standing::Verified { .. })
+        {
+            return Err(DeploymentReadError::NotCommitted {
+                reason: "standing history is only pinned at the current head, resnapshot"
+                    .to_owned(),
+            });
+        }
+        self.standing.merge(&mut operations, &mut obligations)?;
+        let effect_journal_digest = self.standing.bind(effect_journal_digest);
         let mut family_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut completed_imports = Vec::new();
         let mut legacy_timing = coverage::LegacyImportTiming::default();
@@ -456,7 +522,7 @@ impl DeploymentHistory {
             }
             // A deleted or superseded revision must never unmask an older
             // observation for the same object, even on a historical read.
-            native_coverage.remove(&delta.object_id);
+            let prior = native_coverage.remove(&delta.object_id);
             if deletions.object(digest).is_some() {
                 continue;
             }
@@ -475,11 +541,13 @@ impl DeploymentHistory {
                     verify_native_sample(&delta.object_id, delta.validity, delta.plane, &record)?;
                     native_coverage.insert(
                         delta.object_id.clone(),
-                        coverage::NativeCoverage {
+                        coverage::NativeCoverage::advance(
+                            prior,
                             record,
-                            payload_digest: digest,
+                            digest,
                             committed_sequence,
-                        },
+                            delta.witness_digest.is_some(),
+                        ),
                     );
                 }
                 continue;
@@ -670,6 +738,92 @@ impl DeploymentHistory {
             .map_err(|error| corrupt(format!("retained sensor liveness: {error}")))?
         };
 
+        let (observer_records, observer_authorized_principals) = match &self.observer_outcomes {
+            Some(ledger) => (
+                ledger.records_up_to_commit(position.commit_sequence),
+                ledger.authorized_principals.clone(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let observer_pending_crash_stage = self
+            .observer_pending_stage
+            .as_ref()
+            .filter(|stage| {
+                position.commit_sequence == self.head().commit_sequence
+                    && !observer_records
+                        .iter()
+                        .any(|rec| rec.idempotency_key == stage.idempotency_key)
+            })
+            .cloned();
+        let no_outcomes = observer_records.is_empty() && observer_pending_crash_stage.is_none();
+        let observer_outcomes = if no_outcomes {
+            None
+        } else {
+            // A later withdrawal limits disclosure without introducing future
+            // records, gaps or counts into the selected historical snapshot.
+            let mut withheld_detail = self
+                .observer_outcomes
+                .as_ref()
+                .map(RetainedObserverOutcomes::privacy_withheld_sequences)
+                .unwrap_or_default();
+            withheld_detail.retain(|seq| {
+                observer_records
+                    .binary_search_by_key(seq, |r| r.record_seq)
+                    .is_ok()
+            });
+            self.withhold_before_mask_changes(&observer_records, &mut withheld_detail, &reader)?;
+            // Logical eviction of a frame can precede removal of its pack
+            // and need not emit a separate observer marker. Read the native
+            // owner's current log even for a cached historical position.
+            if self.has_native_packs()
+                && observer_records
+                    .iter()
+                    .any(|r| r.kind.carries_redactable_detail() && r.source_frame_digest.is_some())
+            {
+                let roots = objects.join("roots");
+                reader
+                    .admit()
+                    .map_err(|_| corrupt("retained read authority cancelled"))?;
+                if !std::fs::symlink_metadata(&roots).is_ok_and(|m| m.file_type().is_dir()) {
+                    return Err(corrupt(
+                        "observer source deletion directory is unverifiable",
+                    ));
+                }
+                let bytes = reader
+                    .read_file(
+                        &roots.join("object-tombstones.fssr"),
+                        limits.max_object_bytes,
+                    )
+                    .map_err(|_| corrupt("observer source deletion log is unreadable"))?
+                    .ok_or_else(|| corrupt("observer source deletion log is absent"))?;
+                let deleted = fss_pack::ObjectTombstoneLog::decode_readonly(&bytes)
+                    .map_err(|_| corrupt("observer source deletion log is corrupt"))?;
+                for record in &observer_records {
+                    if let Some(source) = record.source_frame_digest
+                        && source.algorithm() == fss_core::DigestAlgorithm::Sha256
+                        && deleted.contains_key(&source.bytes())
+                    {
+                        withheld_detail.insert(record.record_seq);
+                    }
+                }
+            }
+            if observer_records
+                .iter()
+                .any(|r| r.kind.carries_redactable_detail())
+            {
+                self.revalidate_observer_outcomes(&mut reader)?;
+            }
+            Some(Box::new(RetainedObserverOutcomes {
+                records: observer_records,
+                authorized_principals: observer_authorized_principals,
+                pending_crash_stage: observer_pending_crash_stage,
+                withheld_detail,
+            }))
+        };
+
+        let standing_coverage =
+            self.standing
+                .recheck(&self.root, &mut reader, self.limits.max_journal_bytes)?;
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
@@ -688,6 +842,7 @@ impl DeploymentHistory {
             ledger_tail_uncommitted: self.ledger_tail_uncommitted,
             family_counts,
             effect_journal_present: effect_count.is_some(),
+            standing_coverage,
             effect_journal_digest,
             effect_journal_root,
             effect_tail_uncommitted: effect_count.is_some() && self.effect_tail_uncommitted,
@@ -713,6 +868,7 @@ impl DeploymentHistory {
                 .filter(|delta| delta.family == crate::reference_deployment::FAMILY_DELETION_RECORD)
                 .count(),
             deletions,
+            observer_outcomes,
             files_read: reader.files_read,
             bytes_read: reader.bytes_read,
         })

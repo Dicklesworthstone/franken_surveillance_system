@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{
-    ActionAffordance, AffordanceClass, CanonicalEncode, CanonicalEncoder, Completeness,
-    ContentDigest, ContractError, DeltaPriority, HypothesisDisposition, KnowledgeCell,
-    KnowledgeState, MeaningfulDelta, MeaningfulDeltaClass, ResourcePressure, SilenceCertificate,
-    TimestampNs, WorldEnvelope,
+    ActionAffordance, CanonicalEncode, CanonicalEncoder, Completeness, ContentDigest,
+    ContractError, DeltaPriority, HypothesisDisposition, KnowledgeCell, KnowledgeState,
+    MeaningfulDelta, MeaningfulDeltaClass, ResourcePressure, SilenceCertificate, TimestampNs,
+    WorldEnvelope,
 };
 
 use fss_core::ObligationId;
@@ -288,6 +288,7 @@ fn classify(
         || basis_frame.now != result_frame.now
         || basis_frame.at_risk != result_frame.at_risk
         || basis_frame.unknown != result_frame.unknown
+        || basis_frame.next != result_frame.next
         || world_semantic_digest(&basis_frame.world_envelope)
             != world_semantic_digest(&result_frame.world_envelope)
         || affordance_frontier_digest(&basis_capsule.affordances)
@@ -383,23 +384,19 @@ fn classify(
             .push("result situation has no active coverage boundary handles".to_owned());
     }
 
-    let result_actionable: BTreeSet<_> = result_capsule
-        .affordances
-        .iter()
-        .filter(|affordance| {
-            !matches!(
-                affordance.class,
-                AffordanceClass::Blocked | AffordanceClass::Unavailable
-            )
-        })
-        .map(|affordance| affordance.affordance_id.as_str())
-        .collect();
-    for prior in &basis_frame.next {
-        if !result_actionable.contains(prior.as_str())
-            || !result_frame.next.iter().any(|current| current == prior)
-        {
+    let current_next = recommended_actions(result_capsule);
+    for (id, previous) in recommended_actions(basis_capsule) {
+        let Some(current) = current_next.get(id) else {
             invalidated_assumptions.push(format!(
-                "previous next affordance {prior} is no longer actionable"
+                "previous next affordance {id} is no longer actionable"
+            ));
+            continue;
+        };
+        let changed = changed_action_fields(previous, current);
+        if !changed.is_empty() {
+            invalidated_assumptions.push(format!(
+                "previous next affordance {id} requires revalidation after changes to {}",
+                changed.join(", ")
             ));
         }
     }
@@ -1341,10 +1338,53 @@ fn affordance_frontier_digest(affordances: &[ActionAffordance]) -> ContentDigest
     ContentDigest::sha256(&encoder.finish())
 }
 
+/// Both publications have been verified. Each next ID resolves to exactly one
+/// actionable row. A listed alternative is not necessarily a recommendation.
+fn recommended_actions(capsule: &fss_core::SituationCapsule) -> BTreeMap<&str, &ActionAffordance> {
+    let next: BTreeSet<_> = capsule.frame.next.iter().map(String::as_str).collect();
+    capsule
+        .affordances
+        .iter()
+        .filter(|row| next.contains(row.affordance_id.as_str()))
+        .map(|row| (row.affordance_id.as_str(), row))
+        .collect()
+}
+
+/// A stable ID does not preserve an earlier recommendation's execution
+/// assumptions. Report only field names in follow output. Rationale edits
+/// change the frontier digest, and repricing is handled by resource state.
+fn changed_action_fields(
+    prior: &ActionAffordance,
+    current: &ActionAffordance,
+) -> Vec<&'static str> {
+    [
+        ("operation", prior.operation != current.operation),
+        ("target", prior.target != current.target),
+        ("class", prior.class != current.class),
+        (
+            "supportedWorlds",
+            prior.supported_worlds != current.supported_worlds,
+        ),
+        ("unsafeWorlds", prior.unsafe_worlds != current.unsafe_worlds),
+        (
+            "requiredCapabilities",
+            prior.required_capabilities != current.required_capabilities,
+        ),
+        ("reversible", prior.reversible != current.reversible),
+        (
+            "branchPredicate",
+            prior.branch_predicate != current.branch_predicate,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, changed)| changed.then_some(field))
+    .collect()
+}
+
 fn delta_priority(classes: &BTreeSet<MeaningfulDeltaClass>) -> DeltaPriority {
     if classes.contains(&MeaningfulDeltaClass::PolicyOrAuthority) {
         DeltaPriority::Constitutional
-    } else if classes.iter().any(|class| class.is_non_coalescible()) {
+    } else if classes.iter().any(|class| class.requires_urgent_delivery()) {
         DeltaPriority::Critical
     } else if classes.iter().any(|class| {
         matches!(
@@ -1446,7 +1486,7 @@ mod comparison_rule_tests {
 
     use std::error::Error;
 
-    use fss_core::{BudgetVector, KnowledgeCellParams, ProvenanceClass};
+    use fss_core::{AffordanceClass, BudgetVector, KnowledgeCellParams, ProvenanceClass};
 
     use super::*;
 
