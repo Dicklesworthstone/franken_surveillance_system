@@ -72,6 +72,7 @@ pub struct PackReader {
     pub(crate) fd_pool: Arc<FdPool>,
     pub(crate) reader_epochs: Arc<ReaderEpochTracker>,
     pub(crate) tombstones: Arc<RwLock<ObjectTombstoneLog>>,
+    pub(crate) cumulative_read_bytes: Arc<AtomicU64>,
     pub(crate) max_object_bytes: u64,
     pub(crate) max_read_bytes: u64,
 }
@@ -110,13 +111,16 @@ impl PackReader {
             let guard = self.index.read().map_err(|_| PackError::LockPoisoned)?;
             guard.get(digest).ok_or(PackError::MissingObject(*digest))?
         };
-        read_verified_location(
+        let bytes = read_verified_location(
             &self.fd_pool,
             *digest,
             location,
             self.max_object_bytes,
             self.max_read_bytes,
-        )
+        )?;
+        self.cumulative_read_bytes
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(bytes)
     }
 
     /// Reads and verifies an object while charging a cumulative [`PackReadBudget`].
@@ -147,13 +151,16 @@ impl PackReader {
         };
         let record_len = location.record_len()?;
         budget.reserve(record_len)?;
-        read_verified_location(
+        let bytes = read_verified_location(
             &self.fd_pool,
             *digest,
             location,
             self.max_object_bytes,
             self.max_read_bytes,
-        )
+        )?;
+        self.cumulative_read_bytes
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(bytes)
     }
 
     /// Returns a reference to the shared bounded open-FD pool.

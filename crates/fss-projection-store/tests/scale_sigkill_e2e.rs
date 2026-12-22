@@ -145,7 +145,7 @@ fn proj_cfg_for_sigkill() -> ProjectionStoreConfig {
 
 fn emit_line(line: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
+    let _ = writeln!(out, "\n{line}");
     let _ = out.flush();
 }
 
@@ -459,6 +459,7 @@ fn sigkill_child_worker_entrypoint() -> TestResult {
 struct ChildAckLog {
     ready: bool,
     lines: Vec<String>,
+    diag: Vec<String>,
 }
 
 struct KilledChildOutcome {
@@ -482,12 +483,14 @@ fn spawn_and_sigkill_child(
         .env("FSS_SIGKILL_DIR", work_dir)
         .env("FSS_SIGKILL_CUT_ID", cut_id.to_string())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
 
     let stdout = child.stdout.take().ok_or("child stdout pipe unavailable")?;
+    let stderr = child.stderr.take().ok_or("child stderr pipe unavailable")?;
     let log = Arc::new(Mutex::new(ChildAckLog::default()));
     let log_reader = Arc::clone(&log);
+    let log_stderr = Arc::clone(&log);
 
     let reader_handle = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -498,29 +501,63 @@ fn spawn_and_sigkill_child(
             }
             let trimmed = line.trim().to_owned();
             if let Ok(mut guard) = log_reader.lock() {
-                if trimmed == "READY" {
+                if trimmed == "READY" || trimmed.ends_with(" READY") {
                     guard.ready = true;
-                } else if trimmed.starts_with("ACK_") {
-                    guard.lines.push(trimmed);
+                } else if let Some(ack_idx) = trimmed.find("ACK_") {
+                    guard.lines.push(trimmed[ack_idx..].to_owned());
+                } else if !trimmed.is_empty() && guard.diag.len() < 32 {
+                    guard.diag.push(format!("stdout: {trimmed}"));
                 }
             }
             line.clear();
         }
     });
 
-    // Wait up to 10 seconds for child to signal READY (store opened & entering hot I/O loop).
+    let stderr_handle = thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim().to_owned();
+            if let Ok(mut guard) = log_stderr.lock()
+                && !trimmed.is_empty()
+                && guard.diag.len() < 32
+            {
+                guard.diag.push(format!("stderr: {trimmed}"));
+            }
+            line.clear();
+        }
+    });
+
+    // Wait up to 30 seconds for child to signal READY (store opened & entering hot I/O loop),
+    // failing fast with captured stdout/stderr if the child exits before READY.
     let wait_start = Instant::now();
     loop {
         let is_ready = log.lock().map(|g| g.ready).unwrap_or(false);
         if is_ready {
             break;
         }
-        if wait_start.elapsed() > Duration::from_secs(10) {
+        if let Some(exit_status) = child.try_wait()? {
+            let _ = reader_handle.join();
+            let _ = stderr_handle.join();
+            let diag = log.lock().map(|g| g.diag.join(" | ")).unwrap_or_default();
+            return Err(format!(
+                "child exited early ({exit_status}) before READY in phase {phase} cut {cut_id}: {diag}"
+            )
+            .into());
+        }
+        if wait_start.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(
-                format!("child timed out waiting for READY in phase {phase} cut {cut_id}").into(),
-            );
+            let _ = reader_handle.join();
+            let _ = stderr_handle.join();
+            let diag = log.lock().map(|g| g.diag.join(" | ")).unwrap_or_default();
+            return Err(format!(
+                "child timed out waiting for READY in phase {phase} cut {cut_id}: {diag}"
+            )
+            .into());
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -530,6 +567,7 @@ fn spawn_and_sigkill_child(
     child.kill()?;
     let status = child.wait()?;
     let _ = reader_handle.join();
+    let _ = stderr_handle.join();
 
     #[cfg(unix)]
     let killed_by_sigkill = {
@@ -601,12 +639,46 @@ struct CutRecord {
     delay_us: u64,
     killed_by_sigkill: bool,
     pre_kill_acks: usize,
-    recovered_commits_or_objects: u64,
+    recovered_commits_or_objects: Option<u64>,
+    truncated_tail_bytes: Option<u64>,
+    elapsed_ms: u64,
+    status: &'static str,
+    failure_disposition: Option<String>,
     data_loss_count: u64,
     partial_roots_count: u64,
-    orphan_files_after_recovery: usize,
-    scrubber_clean: bool,
-    projection_equivalent: bool,
+    orphan_files_after_recovery: Option<usize>,
+    scrubber_clean: Option<bool>,
+    projection_equivalent: Option<bool>,
+}
+
+fn json_opt_u64(v: Option<u64>) -> String {
+    v.map_or_else(|| "null".to_owned(), |x| x.to_string())
+}
+
+fn json_opt_usize(v: Option<usize>) -> String {
+    v.map_or_else(|| "null".to_owned(), |x| x.to_string())
+}
+
+fn json_opt_bool(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    }
+}
+
+fn json_opt_str(v: Option<&str>) -> String {
+    match v {
+        None => "null".to_owned(),
+        Some(s) => {
+            let escaped = s
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r");
+            format!("\"{escaped}\"")
+        }
+    }
 }
 
 impl CutRecord {
@@ -616,7 +688,9 @@ impl CutRecord {
                 "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"cut\",",
                 "\"cut_index\":{},\"category\":\"{}\",\"delay_us\":{},",
                 "\"killed_by_sigkill\":{},\"pre_kill_acks\":{},",
-                "\"recovered_count\":{},\"data_loss_count\":{},",
+                "\"status\":\"{}\",\"failure_disposition\":{},",
+                "\"elapsed_ms\":{},\"recovered_count\":{},",
+                "\"truncated_tail_bytes\":{},\"data_loss_count\":{},",
                 "\"partial_roots_count\":{},\"orphan_files_after_recovery\":{},",
                 "\"scrubber_clean\":{},\"projection_equivalent\":{}}}"
             ),
@@ -625,18 +699,40 @@ impl CutRecord {
             self.delay_us,
             self.killed_by_sigkill,
             self.pre_kill_acks,
-            self.recovered_commits_or_objects,
+            self.status,
+            json_opt_str(self.failure_disposition.as_deref()),
+            self.elapsed_ms,
+            json_opt_u64(self.recovered_commits_or_objects),
+            json_opt_u64(self.truncated_tail_bytes),
             self.data_loss_count,
             self.partial_roots_count,
-            self.orphan_files_after_recovery,
-            self.scrubber_clean,
-            self.projection_equivalent,
+            json_opt_usize(self.orphan_files_after_recovery),
+            json_opt_bool(self.scrubber_clean),
+            json_opt_bool(self.projection_equivalent),
         )
     }
 }
 
+fn persist_cut_row(log_file: &mut fs::File, rec: &CutRecord) -> TestResult {
+    writeln!(log_file, "{}", rec.to_jsonl())?;
+    log_file.sync_data()?;
+    Ok(())
+}
+
 #[test]
 fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
+    // Open and truncate the run's JSONL log BEFORE cut #1 so stale green residue from an
+    // earlier run can NEVER survive a mid-campaign open/recovery failure (`RC-126` / `RC-T118`).
+    let out_dir = log_output_dir();
+    fs::create_dir_all(&out_dir)?;
+    let log_path = out_dir.join("sigkill_campaign.jsonl");
+    let mut log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)?;
+    log_file.sync_data()?;
+
     let mut rng = XorShift64::new(0x516B_1111_CAFE_BEEF);
     let mut records: Vec<CutRecord> = Vec::with_capacity(CUTS_PER_CATEGORY * 5);
     let mut cut_index = 0_usize;
@@ -646,6 +742,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     // -----------------------------------------------------------------------
     for c in 0..CUTS_PER_CATEGORY {
         cut_index += 1;
+        let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat1-{c:02}"))?;
         let delay_us = if c < 2 {
             4_000 + (rng.next_u64() % 12_000)
@@ -658,7 +755,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             "cut {cut_index} did not terminate via SIGKILL"
         );
 
-        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
         let mut acked: Vec<(u64, ContentDigest)> = Vec::new();
         for line in &outcome.ack_lines {
             let parts: Vec<&str> = line.splitn(3, ':').collect();
@@ -668,6 +764,36 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
                 acked.push((idx, digest));
             }
         }
+
+        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024)) {
+            Ok(s) => s,
+            Err(err) => {
+                let fail_rec = CutRecord {
+                    cut_index,
+                    category: PHASE_PACK_APPEND,
+                    delay_us,
+                    killed_by_sigkill: outcome.killed_by_sigkill,
+                    pre_kill_acks: acked.len(),
+                    recovered_commits_or_objects: None,
+                    truncated_tail_bytes: None,
+                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    status: "fail",
+                    failure_disposition: Some(format!("pack_open_failed: {err}")),
+                    data_loss_count: 0,
+                    partial_roots_count: 0,
+                    orphan_files_after_recovery: None,
+                    scrubber_clean: None,
+                    projection_equivalent: None,
+                };
+                persist_cut_row(&mut log_file, &fail_rec)?;
+                return Err(err.into());
+            }
+        };
+        // Capture recovered prefix & object count BEFORE any post-recovery append!
+        let recovered_before_write = reopened.telemetry_snapshot()?.indexed_objects as u64;
+        let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
+
         for &(idx, digest) in &acked {
             let expected = deterministic_payload(PHASE_PACK_APPEND, c, idx, 2_048);
             let got = reopened.read_verified(&digest)?;
@@ -690,19 +816,25 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         )])?;
         assert_eq!(reopened.read_verified(&post_digest)?, post);
 
-        records.push(CutRecord {
+        let rec = CutRecord {
             cut_index,
             category: PHASE_PACK_APPEND,
             delay_us,
             killed_by_sigkill: outcome.killed_by_sigkill,
             pre_kill_acks: acked.len(),
-            recovered_commits_or_objects: reopened.telemetry_snapshot()?.indexed_objects as u64,
+            recovered_commits_or_objects: Some(recovered_before_write),
+            truncated_tail_bytes: Some(truncated_tail),
+            elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status: "pass",
+            failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: orphans,
-            scrubber_clean: true,
-            projection_equivalent: true,
-        });
+            orphan_files_after_recovery: Some(orphans),
+            scrubber_clean: Some(true),
+            projection_equivalent: Some(true),
+        };
+        persist_cut_row(&mut log_file, &rec)?;
+        records.push(rec);
     }
 
     // -----------------------------------------------------------------------
@@ -710,6 +842,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     // -----------------------------------------------------------------------
     for c in 0..CUTS_PER_CATEGORY {
         cut_index += 1;
+        let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat2-{c:02}"))?;
         let delay_us = if c < 2 {
             4_000 + (rng.next_u64() % 12_000)
@@ -719,7 +852,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         let outcome = spawn_and_sigkill_child(PHASE_ROOT_PUBLISH, &dir.root, c, delay_us)?;
         assert!(outcome.killed_by_sigkill);
 
-        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(12 * 1024))?;
         let mut ack_roots = Vec::new();
         for line in &outcome.ack_lines {
             // Format: ACK_ROOT:<iter>:<root_id>:sha256:<hex>
@@ -736,6 +868,33 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
                 ack_roots.push((iter, root_id.to_owned(), digest));
             }
         }
+
+        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(12 * 1024)) {
+            Ok(s) => s,
+            Err(err) => {
+                let fail_rec = CutRecord {
+                    cut_index,
+                    category: PHASE_ROOT_PUBLISH,
+                    delay_us,
+                    killed_by_sigkill: outcome.killed_by_sigkill,
+                    pre_kill_acks: ack_roots.len(),
+                    recovered_commits_or_objects: None,
+                    truncated_tail_bytes: None,
+                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    status: "fail",
+                    failure_disposition: Some(format!("pack_open_failed: {err}")),
+                    data_loss_count: 0,
+                    partial_roots_count: 0,
+                    orphan_files_after_recovery: None,
+                    scrubber_clean: None,
+                    projection_equivalent: None,
+                };
+                persist_cut_row(&mut log_file, &fail_rec)?;
+                return Err(err.into());
+            }
+        };
+        let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
         // Every pre-kill acknowledged root MUST be Live and backed by verified bytes.
         for (iter, root_id, digest) in &ack_roots {
             let entry = reopened
@@ -764,19 +923,25 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         assert_eq!(orphans, 0);
         let _ = verify_full_scrubber_clean(&reopened)?;
 
-        records.push(CutRecord {
+        let rec = CutRecord {
             cut_index,
             category: PHASE_ROOT_PUBLISH,
             delay_us,
             killed_by_sigkill: outcome.killed_by_sigkill,
             pre_kill_acks: ack_roots.len(),
-            recovered_commits_or_objects: total_visible_roots,
+            recovered_commits_or_objects: Some(total_visible_roots),
+            truncated_tail_bytes: Some(truncated_tail),
+            elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status: "pass",
+            failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: orphans,
-            scrubber_clean: true,
-            projection_equivalent: true,
-        });
+            orphan_files_after_recovery: Some(orphans),
+            scrubber_clean: Some(true),
+            projection_equivalent: Some(true),
+        };
+        persist_cut_row(&mut log_file, &rec)?;
+        records.push(rec);
     }
 
     // -----------------------------------------------------------------------
@@ -784,6 +949,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     // -----------------------------------------------------------------------
     for c in 0..CUTS_PER_CATEGORY {
         cut_index += 1;
+        let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat3-{c:02}"))?;
         let delay_us = 10_000 + (rng.next_u64() % 35_000);
         let outcome = spawn_and_sigkill_child(PHASE_LEDGER_EPOCH, &dir.root, c, delay_us)?;
@@ -851,19 +1017,25 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         let post_report = reopened.verify_full_chain()?;
         assert_eq!(post_report.batches_verified, post_seq);
 
-        records.push(CutRecord {
+        let rec = CutRecord {
             cut_index,
             category: PHASE_LEDGER_EPOCH,
             delay_us,
             killed_by_sigkill: outcome.killed_by_sigkill,
             pre_kill_acks: max_ack_seq as usize,
-            recovered_commits_or_objects: report.batches_verified,
+            recovered_commits_or_objects: Some(report.batches_verified),
+            truncated_tail_bytes: None,
+            elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status: "pass",
+            failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: 0,
-            scrubber_clean: true,
-            projection_equivalent: true,
-        });
+            orphan_files_after_recovery: Some(0),
+            scrubber_clean: None,
+            projection_equivalent: Some(true),
+        };
+        persist_cut_row(&mut log_file, &rec)?;
+        records.push(rec);
     }
 
     // -----------------------------------------------------------------------
@@ -871,6 +1043,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     // -----------------------------------------------------------------------
     for c in 0..CUTS_PER_CATEGORY {
         cut_index += 1;
+        let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat4-{c:02}"))?;
         let delay_us = 2_000 + (rng.next_u64() % 22_000);
         let outcome = spawn_and_sigkill_child(PHASE_PACK_COMPACT, &dir.root, c, delay_us)?;
@@ -890,7 +1063,32 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             "expected held items prior to compaction SIGKILL"
         );
 
-        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
+        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024)) {
+            Ok(s) => s,
+            Err(err) => {
+                let fail_rec = CutRecord {
+                    cut_index,
+                    category: PHASE_PACK_COMPACT,
+                    delay_us,
+                    killed_by_sigkill: outcome.killed_by_sigkill,
+                    pre_kill_acks: held_items.len(),
+                    recovered_commits_or_objects: None,
+                    truncated_tail_bytes: None,
+                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    status: "fail",
+                    failure_disposition: Some(format!("pack_open_failed: {err}")),
+                    data_loss_count: 0,
+                    partial_roots_count: 0,
+                    orphan_files_after_recovery: None,
+                    scrubber_clean: None,
+                    projection_equivalent: None,
+                };
+                persist_cut_row(&mut log_file, &fail_rec)?;
+                return Err(err.into());
+            }
+        };
+        let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
         let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
         assert_eq!(
             orphans, 0,
@@ -913,19 +1111,27 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         }
         let _ = verify_full_scrubber_clean(&reopened)?;
 
-        records.push(CutRecord {
+        let rec = CutRecord {
             cut_index,
             category: PHASE_PACK_COMPACT,
             delay_us,
             killed_by_sigkill: outcome.killed_by_sigkill,
             pre_kill_acks: held_items.len(),
-            recovered_commits_or_objects: reopened.telemetry_snapshot()?.indexed_objects as u64,
+            recovered_commits_or_objects: Some(
+                reopened.telemetry_snapshot()?.indexed_objects as u64,
+            ),
+            truncated_tail_bytes: Some(truncated_tail),
+            elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status: "pass",
+            failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: orphans_after,
-            scrubber_clean: true,
-            projection_equivalent: true,
-        });
+            orphan_files_after_recovery: Some(orphans_after),
+            scrubber_clean: Some(true),
+            projection_equivalent: Some(true),
+        };
+        persist_cut_row(&mut log_file, &rec)?;
+        records.push(rec);
     }
 
     // -----------------------------------------------------------------------
@@ -933,6 +1139,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     // -----------------------------------------------------------------------
     for c in 0..CUTS_PER_CATEGORY {
         cut_index += 1;
+        let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat5-{c:02}"))?;
         let delay_us = if c < 2 {
             8_000 + (rng.next_u64() % 15_000)
@@ -957,7 +1164,32 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             ledger_cfg_for_sigkill(),
             IncompleteTailPolicy::Truncate,
         )?;
-        let packs = PackStore::open(dir.root.join("packs"), pack_cfg_for_sigkill(16 * 1024))?;
+        let packs = match PackStore::open(dir.root.join("packs"), pack_cfg_for_sigkill(16 * 1024)) {
+            Ok(s) => s,
+            Err(err) => {
+                let fail_rec = CutRecord {
+                    cut_index,
+                    category: PHASE_MVCC_WAL_SNAP,
+                    delay_us,
+                    killed_by_sigkill: outcome.killed_by_sigkill,
+                    pre_kill_acks: max_ack_seq as usize,
+                    recovered_commits_or_objects: None,
+                    truncated_tail_bytes: None,
+                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    status: "fail",
+                    failure_disposition: Some(format!("pack_open_failed: {err}")),
+                    data_loss_count: 0,
+                    partial_roots_count: 0,
+                    orphan_files_after_recovery: None,
+                    scrubber_clean: None,
+                    projection_equivalent: None,
+                };
+                persist_cut_row(&mut log_file, &fail_rec)?;
+                return Err(err.into());
+            }
+        };
+        let truncated_tail = packs.recovery_report().packs.truncated_tail_bytes;
         let resolver = PackStorePayloadResolver::new(&packs);
         let proj = MvccProjectionStore::open_or_rebuild_with_config(
             dir.root.join("projections/mvcc"),
@@ -995,31 +1227,47 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         );
         let _ = verify_full_scrubber_clean(&packs)?;
 
-        records.push(CutRecord {
+        let rec = CutRecord {
             cut_index,
             category: PHASE_MVCC_WAL_SNAP,
             delay_us,
             killed_by_sigkill: outcome.killed_by_sigkill,
             pre_kill_acks: max_ack_seq as usize,
-            recovered_commits_or_objects: ledger.commit_sequence(),
+            recovered_commits_or_objects: Some(ledger.commit_sequence()),
+            truncated_tail_bytes: Some(truncated_tail),
+            elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status: "pass",
+            failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: 0,
-            scrubber_clean: true,
-            projection_equivalent: true,
-        });
+            orphan_files_after_recovery: Some(0),
+            scrubber_clean: Some(true),
+            projection_equivalent: Some(true),
+        };
+        persist_cut_row(&mut log_file, &rec)?;
+        records.push(rec);
     }
 
-    assert_eq!(records.len(), 50);
+    // Recompute summary strictly from eligible passed cut rows.
+    let expected_total = CUTS_PER_CATEGORY * 5;
+    assert_eq!(records.len(), expected_total);
+    assert!(records.iter().all(|r| r.status == "pass"));
     assert!(records.iter().all(|r| r.killed_by_sigkill));
-    assert!(records.iter().all(|r| r.data_loss_count == 0));
-    assert!(records.iter().all(|r| r.partial_roots_count == 0));
-    assert!(records.iter().all(|r| r.orphan_files_after_recovery == 0));
-    assert!(
-        records
-            .iter()
-            .all(|r| r.scrubber_clean && r.projection_equivalent)
-    );
+    let data_loss_total: u64 = records.iter().map(|r| r.data_loss_count).sum();
+    let partial_roots_total: u64 = records.iter().map(|r| r.partial_roots_count).sum();
+    let orphans_total: usize = records
+        .iter()
+        .map(|r| r.orphan_files_after_recovery.unwrap_or(0))
+        .sum();
+    let all_scrubber_clean = records.iter().filter_map(|r| r.scrubber_clean).all(|ok| ok);
+    let all_projection_equivalent = records
+        .iter()
+        .filter_map(|r| r.projection_equivalent)
+        .all(|ok| ok);
+    assert_eq!(data_loss_total, 0);
+    assert_eq!(partial_roots_total, 0);
+    assert_eq!(orphans_total, 0);
+    assert!(all_scrubber_clean && all_projection_equivalent);
     for phase in [
         PHASE_PACK_APPEND,
         PHASE_ROOT_PUBLISH,
@@ -1027,6 +1275,8 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         PHASE_PACK_COMPACT,
         PHASE_MVCC_WAL_SNAP,
     ] {
+        let phase_count = records.iter().filter(|r| r.category == phase).count();
+        assert_eq!(phase_count, CUTS_PER_CATEGORY);
         let phase_acks: usize = records
             .iter()
             .filter(|r| r.category == phase)
@@ -1038,30 +1288,25 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         );
     }
 
-    // Persist JSONL campaign log to target/test-logs/scale-benchmark/sigkill_campaign.jsonl.
-    let out_dir = log_output_dir();
-    fs::create_dir_all(&out_dir)?;
-    let log_path = out_dir.join("sigkill_campaign.jsonl");
-    {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&log_path)?;
-        for rec in &records {
-            writeln!(f, "{}", rec.to_jsonl())?;
-        }
-        writeln!(
-            f,
-            "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"summary\",\"total_cuts\":{},\"categories\":5,\"cuts_per_category\":{},\"data_loss_total\":0,\"partial_roots_total\":0,\"orphans_total\":0,\"all_scrubber_clean\":true,\"all_projection_equivalent\":true}}",
-            records.len(),
-            CUTS_PER_CATEGORY
-        )?;
-    }
+    writeln!(
+        log_file,
+        "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"summary\",\"total_cuts\":{},\"categories\":5,\"cuts_per_category\":{},\"data_loss_total\":{},\"partial_roots_total\":{},\"orphans_total\":{},\"all_scrubber_clean\":{},\"all_projection_equivalent\":{}}}",
+        records.len(),
+        CUTS_PER_CATEGORY,
+        data_loss_total,
+        partial_roots_total,
+        orphans_total,
+        all_scrubber_clean,
+        all_projection_equivalent,
+    )?;
+    log_file.sync_data()?;
 
     println!(
-        "{{\"event\":\"sigkill_campaign_complete\",\"total_cuts\":{},\"categories\":5,\"data_loss\":0,\"partial_roots\":0,\"orphans\":0,\"log_path\":\"{}\"}}",
+        "{{\"event\":\"sigkill_campaign_complete\",\"total_cuts\":{},\"categories\":5,\"data_loss\":{},\"partial_roots\":{},\"orphans\":{},\"log_path\":\"{}\"}}",
         records.len(),
+        data_loss_total,
+        partial_roots_total,
+        orphans_total,
         log_path.display()
     );
 

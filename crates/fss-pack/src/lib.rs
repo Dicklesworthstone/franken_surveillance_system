@@ -46,19 +46,18 @@ pub use archive::{
     ColdS3Limits, ColdStorageTier, ColdStream, ColdStreamConnector, ColdUploadMode,
     DEFAULT_COLD_MAX_PACK_BYTES, DEFAULT_COLD_MIN_PACK_BYTES, DEFAULT_COLD_TARGET_PACK_BYTES,
     DEFAULT_MULTIPART_PART_BYTES, DEFAULT_MULTIPART_THRESHOLD_BYTES, LocalPackEvictionReceipt,
-    MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PACK_COLD_ARCHIVE_MANIFEST_DOMAIN,
-    PACK_COLD_ENDPOINT_DOMAIN, PACK_COLD_HTTPS_ENDPOINT_DOMAIN,
-    PACK_COLD_RETRIEVABILITY_AUDIT_DOMAIN, S3CompatiblePackTransport, archive_sealed_pack,
-    archive_sealed_pack_with_pin, audit_cold_pack_retrievability,
-    audit_cold_pack_retrievability_with_cancel, evict_local_sealed_pack, fetch_cold_pack_manifest,
-    restore_cold_pack, restore_cold_pack_to_dir,
+    MAX_COLD_MANIFEST_DOWNLOAD_BYTES, PACK_COLD_ARCHIVE_MANIFEST_DOMAIN, PACK_COLD_ENDPOINT_DOMAIN,
+    PACK_COLD_HTTPS_ENDPOINT_DOMAIN, PACK_COLD_RETRIEVABILITY_AUDIT_DOMAIN,
+    S3CompatiblePackTransport, archive_sealed_pack, archive_sealed_pack_with_pin,
+    audit_cold_pack_retrievability, audit_cold_pack_retrievability_with_cancel,
+    evict_local_sealed_pack, fetch_cold_pack_manifest, restore_cold_pack, restore_cold_pack_to_dir,
 };
 pub use catalog::{
     CATALOG_FORMAT_VERSION, CATALOG_JOURNAL_MAGIC, CATALOG_SNAPSHOT_MAGIC, CatalogRecoveryReport,
     CatalogRootEntry, CompactionReceipt, MAX_CATALOG_SNAPSHOT_BYTES, MAX_JOURNAL_BODY_BYTES,
-    MAX_ROOT_ID_BYTES, MAX_ROOT_KIND_BYTES, PACK_VIRTUAL_ROOT_RECORD_DOMAIN, QuotaStatus, RootPage,
-    ReadonlyCatalogSnapshot, RootPublishReceipt, RootStatus, VirtualRootCatalog, VirtualRootRecord,
-    validate_root_id,
+    MAX_ROOT_ID_BYTES, MAX_ROOT_KIND_BYTES, PACK_VIRTUAL_ROOT_RECORD_DOMAIN, QuotaStatus,
+    ReadonlyCatalogSnapshot, RootPage, RootPublishReceipt, RootStatus, VirtualRootCatalog,
+    VirtualRootRecord, validate_root_id,
 };
 pub use compaction::{
     COMPACT_STAGING_SUFFIX, CompactionPassReport, CompactionPolicy,
@@ -109,7 +108,10 @@ pub use media_chunk::{
     MediaCodec, MediaFrameEntry, MediaFrameReceipt,
 };
 pub use packfile::{
-    PackConfig, PackRecoveryReport, PackWriter, QuotaPolicy, SealedPackReceipt, verify_sealed_pack,
+    PACK_BOUNDARY_END_MAGIC, PACK_BOUNDARY_FILE_NAME, PACK_BOUNDARY_FLAG_SEAL_PLANNED,
+    PACK_BOUNDARY_MAGIC, PACK_BOUNDARY_RECORD_LEN, PACK_BOUNDARY_TMP_NAME, PACK_BOUNDARY_VERSION,
+    PackBoundaryRecord, PackBoundaryState, PackConfig, PackHealthState, PackInspectionReport,
+    PackRecoveryReport, PackWriter, QuotaPolicy, SealedPackReceipt, verify_sealed_pack,
 };
 pub use retention::{
     CapacityPressure, DEFAULT_WATERMARK_HARD_PCT, DEFAULT_WATERMARK_SOFT_PCT, DeletionTombstone,

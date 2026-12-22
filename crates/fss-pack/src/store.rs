@@ -26,8 +26,8 @@ use crate::fd_pool::{FdPool, FdPoolStats};
 use crate::format::{PackFooter, PackId, PackLocation, PackObjectInput};
 use crate::index::PackIndex;
 use crate::packfile::{
-    PackConfig, PackRecoveryReport, PackWriter, SealedPackReceipt, recover_packs_and_index,
-    verify_sealed_pack,
+    PackConfig, PackHealthState, PackInspectionReport, PackRecoveryReport, PackWriter,
+    SealedPackReceipt, inspect_packs_read_only, recover_packs_and_index, verify_sealed_pack,
 };
 use crate::retention::ObjectTombstoneLog;
 
@@ -72,8 +72,18 @@ pub struct PackTelemetrySnapshot {
     pub live_roots: u64,
     /// Cumulative packfile durability barriers executed.
     pub pack_fsync_count: u64,
+    /// Cumulative durable append-boundary (`pack-boundary.fssb`) barriers executed.
+    pub boundary_fsync_count: u64,
     /// Cumulative catalog durability barriers executed.
     pub catalog_fsync_count: u64,
+    /// Cumulative physical pack + boundary bytes written during this store session.
+    pub cumulative_write_bytes: u64,
+    /// Cumulative verified payload bytes read during this store session.
+    pub cumulative_read_bytes: u64,
+    /// Wall latency of the most recent pack append/seal operation in microseconds.
+    pub last_append_latency_us: u64,
+    /// Current pack-store health classification.
+    pub health_state: PackHealthState,
     /// Open-FD LRU cache statistics.
     pub fd_pool: FdPoolStats,
 }
@@ -95,6 +105,10 @@ pub struct PackStore {
     catalog_mutation: Mutex<()>,
     catalog: RwLock<VirtualRootCatalog>,
     pack_fsync_count: Arc<AtomicU64>,
+    boundary_fsync_count: Arc<AtomicU64>,
+    cumulative_write_bytes: Arc<AtomicU64>,
+    cumulative_read_bytes: Arc<AtomicU64>,
+    last_append_latency_us: Arc<AtomicU64>,
     recovery_report: StoreRecoveryReport,
 }
 
@@ -140,8 +154,13 @@ impl PackStore {
         )?;
         let tombstoned_snapshot = tombstone_log.snapshot_map();
 
-        let (pack_index, active_state, next_seq, pack_recovery) =
+        let recovered =
             recover_packs_and_index(&packs_dir, &index_dir, config, &tombstoned_snapshot)?;
+        let pack_index = recovered.index;
+        let active_state = recovered.active_state;
+        let next_seq = recovered.next_seq;
+        let next_boundary_generation = recovered.next_boundary_generation;
+        let pack_recovery = recovered.report;
         let (catalog, catalog_recovery) =
             VirtualRootCatalog::open(roots_dir, config.durability, config.quota)?;
 
@@ -150,6 +169,10 @@ impl PackStore {
         let reader_epochs = Arc::new(ReaderEpochTracker::new());
         let tombstones = Arc::new(RwLock::new(tombstone_log));
         let pack_fsync_count = Arc::new(AtomicU64::new(0));
+        let boundary_fsync_count = Arc::new(AtomicU64::new(0));
+        let cumulative_write_bytes = Arc::new(AtomicU64::new(0));
+        let cumulative_read_bytes = Arc::new(AtomicU64::new(0));
+        let last_append_latency_us = Arc::new(AtomicU64::new(0));
         let writer = PackWriter::new(
             packs_dir.clone(),
             index_dir.clone(),
@@ -158,7 +181,11 @@ impl PackStore {
             Arc::clone(&tombstones),
             active_state,
             next_seq,
+            next_boundary_generation,
             Arc::clone(&pack_fsync_count),
+            Arc::clone(&boundary_fsync_count),
+            Arc::clone(&cumulative_write_bytes),
+            Arc::clone(&last_append_latency_us),
         );
 
         Ok(Self {
@@ -175,11 +202,30 @@ impl PackStore {
             catalog_mutation: Mutex::new(()),
             catalog: RwLock::new(catalog),
             pack_fsync_count,
+            boundary_fsync_count,
+            cumulative_write_bytes,
+            cumulative_read_bytes,
+            last_append_latency_us,
             recovery_report: StoreRecoveryReport {
                 packs: pack_recovery,
                 catalog: catalog_recovery,
             },
         })
+    }
+
+    /// Inspects packfiles and durable append boundaries strictly read-only (`RC-126`).
+    ///
+    /// Never creates directories, acquires write handles, truncates packs, removes staging files,
+    /// or modifies index/boundary snapshots on disk.
+    pub fn inspect_read_only(
+        root_dir: impl AsRef<Path>,
+        config: PackConfig,
+    ) -> Result<PackInspectionReport, PackError> {
+        let config = config.validate()?;
+        let objects_dir = root_dir.as_ref().join("objects");
+        let packs_dir = objects_dir.join("packs");
+        let index_dir = objects_dir.join("index");
+        inspect_packs_read_only(&packs_dir, &index_dir, config)
     }
 
     /// Returns the store root directory path.
@@ -209,6 +255,7 @@ impl PackStore {
             fd_pool: Arc::clone(&self.fd_pool),
             reader_epochs: Arc::clone(&self.reader_epochs),
             tombstones: Arc::clone(&self.tombstones),
+            cumulative_read_bytes: Arc::clone(&self.cumulative_read_bytes),
             max_object_bytes: self.config.max_object_bytes,
             max_read_bytes: self.config.max_read_bytes,
         }
@@ -519,7 +566,12 @@ impl PackStore {
             total_payload_bytes,
             live_roots,
             pack_fsync_count: self.pack_fsync_count.load(Ordering::Relaxed),
+            boundary_fsync_count: self.boundary_fsync_count.load(Ordering::Relaxed),
             catalog_fsync_count,
+            cumulative_write_bytes: self.cumulative_write_bytes.load(Ordering::Relaxed),
+            cumulative_read_bytes: self.cumulative_read_bytes.load(Ordering::Relaxed),
+            last_append_latency_us: self.last_append_latency_us.load(Ordering::Relaxed),
+            health_state: self.recovery_report.packs.health_state,
             fd_pool: self.fd_pool.stats(),
         })
     }

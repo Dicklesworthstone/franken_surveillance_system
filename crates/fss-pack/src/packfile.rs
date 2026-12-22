@@ -6,6 +6,7 @@
 //! per batch**, rotating and sealing with a canonical `FSSF`..`FSSE` sorted footer and
 //! whole-pack SHA-256 once `target_pack_bytes` is reached.
 
+pub mod boundary;
 mod recovery;
 pub(crate) mod verified;
 
@@ -15,6 +16,7 @@ use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
 use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher, sha256};
 
@@ -29,10 +31,18 @@ use crate::format::{
 use crate::index::{IndexRebuildReason, PackIndex, PackInventoryEntry};
 use crate::retention::ObjectTombstoneLog;
 
-pub(crate) use recovery::{
-    read_sealed_footer_from_file, read_verified_location, recover_packs_and_index,
+pub use boundary::{
+    PACK_BOUNDARY_END_MAGIC, PACK_BOUNDARY_FILE_NAME, PACK_BOUNDARY_FLAG_SEAL_PLANNED,
+    PACK_BOUNDARY_MAGIC, PACK_BOUNDARY_RECORD_LEN, PACK_BOUNDARY_TMP_NAME, PACK_BOUNDARY_VERSION,
+    PackBoundaryRecord, PackBoundaryState,
 };
-pub use recovery::{verify_sealed_pack, verify_sealed_pack_with_digest};
+pub use recovery::{
+    PackHealthState, PackInspectionReport, verify_sealed_pack, verify_sealed_pack_with_digest,
+};
+pub(crate) use recovery::{
+    inspect_packs_read_only, read_sealed_footer_from_file, read_verified_location,
+    recover_packs_and_index,
+};
 
 /// Verifies a complete sealed pack already held in memory, including every indexed payload.
 pub fn verify_sealed_pack_bytes(
@@ -181,6 +191,14 @@ pub struct PackRecoveryReport {
     pub cleaned_staging_packs: Vec<String>,
     /// Unrecognized entries observed in `objects/packs/` (never deleted automatically).
     pub foreign_entries: Vec<String>,
+    /// Durable boundary state observed on open, if a `pack-boundary.fssb` record was present.
+    pub boundary_state: Option<PackBoundaryState>,
+    /// Durable boundary generation observed on open, if present.
+    pub boundary_generation: Option<u64>,
+    /// True iff an authenticated `IntentInFlight` boundary proof authorized recovering an incomplete tail or rolling forward a verified write.
+    pub boundary_recovery_applied: bool,
+    /// Overall pack-store health classification after recovery.
+    pub health_state: PackHealthState,
 }
 
 /// Active packfile state maintained by [`PackWriter`].
@@ -201,7 +219,11 @@ pub struct PackWriter {
     tombstones: Arc<RwLock<ObjectTombstoneLog>>,
     active: Option<ActivePackState>,
     next_seq: u64,
+    next_boundary_generation: u64,
     fsync_count: Arc<AtomicU64>,
+    boundary_fsync_count: Arc<AtomicU64>,
+    cumulative_write_bytes: Arc<AtomicU64>,
+    last_append_latency_us: Arc<AtomicU64>,
 }
 
 impl PackWriter {
@@ -214,7 +236,11 @@ impl PackWriter {
         tombstones: Arc<RwLock<ObjectTombstoneLog>>,
         active: Option<ActivePackState>,
         next_seq: u64,
+        next_boundary_generation: u64,
         fsync_count: Arc<AtomicU64>,
+        boundary_fsync_count: Arc<AtomicU64>,
+        cumulative_write_bytes: Arc<AtomicU64>,
+        last_append_latency_us: Arc<AtomicU64>,
     ) -> Self {
         Self {
             packs_dir,
@@ -224,8 +250,29 @@ impl PackWriter {
             tombstones,
             active,
             next_seq,
+            next_boundary_generation,
             fsync_count,
+            boundary_fsync_count,
+            cumulative_write_bytes,
+            last_append_latency_us,
         }
+    }
+
+    fn alloc_boundary_generation(&mut self) -> Result<u64, PackError> {
+        let generation = self.next_boundary_generation;
+        self.next_boundary_generation = self
+            .next_boundary_generation
+            .checked_add(1)
+            .ok_or(PackError::ArithmeticOverflow)?;
+        Ok(generation)
+    }
+
+    fn publish_boundary(&mut self, record: &PackBoundaryRecord) -> Result<(), PackError> {
+        record.save_atomic(&self.index_dir, self.config.durability)?;
+        self.boundary_fsync_count.fetch_add(1, Ordering::Relaxed);
+        self.cumulative_write_bytes
+            .fetch_add(PACK_BOUNDARY_RECORD_LEN as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Returns the total number of packfile `fsync`/`sync_data` durability barriers executed.
@@ -344,6 +391,7 @@ impl PackWriter {
                 .collect();
         }
 
+        let append_started = Instant::now();
         let mut sealed_packs: Vec<PackId> = Vec::new();
         let mut cursor = 0_usize;
         while cursor < to_write.len() {
@@ -396,75 +444,163 @@ impl PackWriter {
             let mut staged_entries: Vec<(usize, PackFooterEntry)> =
                 Vec::with_capacity(cursor - seg_start);
 
-            let active = self.active.as_mut().ok_or(PackError::LockPoisoned)?;
-            let pack_id = active.pack_id;
-            let rollback_offset = active.offset;
-            let rollback_entries_len = active.entries.len();
-            let rollback_hasher = active.hasher.clone();
+            let (
+                pack_id,
+                rollback_offset,
+                rollback_entries_len,
+                rollback_hasher,
+                rollback_prefix_sha,
+                rec_offset,
+                sealed_total_len,
+                post_prefix_sha,
+                post_entry_count,
+            ) = {
+                let active = self.active.as_mut().ok_or(PackError::LockPoisoned)?;
+                let pack_id = active.pack_id;
+                let rollback_offset = active.offset;
+                let rollback_entries_len = active.entries.len();
+                let rollback_hasher = active.hasher.clone();
+                let rollback_prefix_sha = rollback_hasher.clone().finalize()?;
 
-            let mut rec_offset = active.offset;
-            for &(idx, digest_bytes) in &to_write[seg_start..cursor] {
-                let obj = &objects[idx];
-                let before = write_buf.len();
-                let _crc = encode_record_into(
-                    obj.flags,
-                    obj.object_kind,
-                    digest_bytes,
-                    obj.payload,
-                    &mut write_buf,
-                );
-                let rec_slice = &write_buf[before..];
-                active.hasher.update(rec_slice);
-                let entry = PackFooterEntry {
-                    sha256: digest_bytes,
-                    offset: rec_offset,
-                    len: obj.payload.len() as u64,
-                    kind: obj.object_kind,
-                    flags: obj.flags,
-                };
-                active.entries.push(entry);
-                staged_entries.push((idx, entry));
-                rec_offset = rec_offset
-                    .checked_add(rec_slice.len() as u64)
-                    .ok_or(PackError::ArithmeticOverflow)?;
-            }
+                let mut rec_offset = active.offset;
+                for &(idx, digest_bytes) in &to_write[seg_start..cursor] {
+                    let obj = &objects[idx];
+                    let before = write_buf.len();
+                    let _crc = encode_record_into(
+                        obj.flags,
+                        obj.object_kind,
+                        digest_bytes,
+                        obj.payload,
+                        &mut write_buf,
+                    );
+                    let rec_slice = &write_buf[before..];
+                    active.hasher.update(rec_slice);
+                    let entry = PackFooterEntry {
+                        sha256: digest_bytes,
+                        offset: rec_offset,
+                        len: obj.payload.len() as u64,
+                        kind: obj.object_kind,
+                        flags: obj.flags,
+                    };
+                    active.entries.push(entry);
+                    staged_entries.push((idx, entry));
+                    rec_offset = rec_offset
+                        .checked_add(rec_slice.len() as u64)
+                        .ok_or(PackError::ArithmeticOverflow)?;
+                }
 
-            let sealed_total_len = if seal_now {
-                let (footer_bytes, _whole_sha) =
-                    encode_sealed_footer(&active.entries, rec_offset, active.hasher.clone())?;
-                write_buf.extend_from_slice(&footer_bytes);
-                Some(
-                    rec_offset
+                let (sealed_total_len, post_prefix_sha) = if seal_now {
+                    let (footer_bytes, _whole_sha) =
+                        encode_sealed_footer(&active.entries, rec_offset, active.hasher.clone())?;
+                    let mut full_hasher = active.hasher.clone();
+                    full_hasher.update(&footer_bytes);
+                    write_buf.extend_from_slice(&footer_bytes);
+                    let total = rec_offset
                         .checked_add(footer_bytes.len() as u64)
-                        .ok_or(PackError::ArithmeticOverflow)?,
+                        .ok_or(PackError::ArithmeticOverflow)?;
+                    (Some(total), full_hasher.finalize()?)
+                } else {
+                    (None, active.hasher.clone().finalize()?)
+                };
+                let post_entry_count = active.entries.len() as u64;
+                (
+                    pack_id,
+                    rollback_offset,
+                    rollback_entries_len,
+                    rollback_hasher,
+                    rollback_prefix_sha,
+                    rec_offset,
+                    sealed_total_len,
+                    post_prefix_sha,
+                    post_entry_count,
                 )
-            } else {
-                None
             };
 
-            let io_result = (|| -> Result<(), PackError> {
-                write_all_bounded(&mut active.file, &write_buf)?;
-                self.config.durability.sync_file(&active.file)?;
-                Ok(())
-            })();
+            let planned_end_offset = sealed_total_len.unwrap_or(rec_offset);
+            let intent_gen = self.alloc_boundary_generation()?;
+            let intent = PackBoundaryRecord::intent_in_flight(
+                pack_id,
+                intent_gen,
+                rollback_offset,
+                rollback_prefix_sha,
+                rollback_entries_len as u64,
+                planned_end_offset,
+                sha256(&write_buf),
+                sealed_total_len.is_some(),
+            );
+            if let Err(err) = self.publish_boundary(&intent) {
+                if let Some(active) = self.active.as_mut() {
+                    active.offset = rollback_offset;
+                    active.entries.truncate(rollback_entries_len);
+                    active.hasher = rollback_hasher;
+                }
+                return Err(err);
+            }
+
+            let io_result = {
+                let active = self.active.as_mut().ok_or(PackError::LockPoisoned)?;
+                (|| -> Result<(), PackError> {
+                    write_all_bounded(&mut active.file, &write_buf)?;
+                    self.config.durability.sync_file(&active.file)?;
+                    Ok(())
+                })()
+            };
 
             if let Err(err) = io_result {
-                let _ = active.file.set_len(rollback_offset);
-                let _ = active.file.seek(SeekFrom::Start(rollback_offset));
-                active.offset = rollback_offset;
-                active.entries.truncate(rollback_entries_len);
-                active.hasher = rollback_hasher;
+                if let Some(active) = self.active.as_mut() {
+                    let _ = active.file.set_len(rollback_offset);
+                    let _ = active.file.seek(SeekFrom::Start(rollback_offset));
+                    let _ = self.config.durability.sync_file(&active.file);
+                    active.offset = rollback_offset;
+                    active.entries.truncate(rollback_entries_len);
+                    active.hasher = rollback_hasher;
+                }
+                if let Ok(revert_gen) = self.alloc_boundary_generation() {
+                    let reverted = PackBoundaryRecord::committed(
+                        pack_id,
+                        revert_gen,
+                        rollback_offset,
+                        rollback_prefix_sha,
+                        rollback_entries_len as u64,
+                    );
+                    let _ = self.publish_boundary(&reverted);
+                }
                 return Err(err);
             }
 
             self.fsync_count.fetch_add(1, Ordering::Relaxed);
-            active.offset = sealed_total_len.unwrap_or(rec_offset);
+            self.cumulative_write_bytes
+                .fetch_add(write_buf.len() as u64, Ordering::Relaxed);
+
+            let commit_gen = self.alloc_boundary_generation()?;
+            let committed_boundary = if let Some(total_len) = sealed_total_len {
+                PackBoundaryRecord::sealed(
+                    pack_id,
+                    commit_gen,
+                    total_len,
+                    post_prefix_sha,
+                    post_entry_count,
+                )
+            } else {
+                PackBoundaryRecord::committed(
+                    pack_id,
+                    commit_gen,
+                    rec_offset,
+                    post_prefix_sha,
+                    post_entry_count,
+                )
+            };
+            self.publish_boundary(&committed_boundary)?;
+
+            if let Some(active) = self.active.as_mut() {
+                active.offset = planned_end_offset;
+            }
             let final_state = if sealed_total_len.is_some() {
                 PackObjectState::Sealed
             } else {
                 PackObjectState::Active
             };
-            let final_file_len = active.offset;
+            let final_file_len = planned_end_offset;
 
             if sealed_total_len.is_some() {
                 self.active = None;
@@ -505,6 +641,10 @@ impl PackWriter {
                 let _ = index_snapshot.save_atomic(&self.index_dir, self.config.durability)?;
             }
         }
+        self.last_append_latency_us.store(
+            u64::try_from(append_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
 
         for (dup_idx, first_idx) in intra_batch_dups {
             results[dup_idx] = results[first_idx];
@@ -536,11 +676,32 @@ impl PackWriter {
 
         let footer_offset = active.offset;
         let entry_count = active.entries.len() as u64;
+        let pre_seal_sha = active.hasher.clone().finalize()?;
         let (footer_bytes, whole_sha) =
             encode_sealed_footer(&active.entries, footer_offset, active.hasher.clone())?;
+        let mut full_hasher = active.hasher.clone();
+        full_hasher.update(&footer_bytes);
+        let post_seal_sha = full_hasher.finalize()?;
         let total_bytes = footer_offset
             .checked_add(footer_bytes.len() as u64)
             .ok_or(PackError::ArithmeticOverflow)?;
+        let pack_id = active.pack_id;
+
+        let intent_gen = self.alloc_boundary_generation()?;
+        let seal_intent = PackBoundaryRecord::intent_in_flight(
+            pack_id,
+            intent_gen,
+            footer_offset,
+            pre_seal_sha,
+            entry_count,
+            total_bytes,
+            sha256(&footer_bytes),
+            true,
+        );
+        if let Err(err) = self.publish_boundary(&seal_intent) {
+            self.active = Some(active);
+            return Err(err);
+        }
 
         let write_res = (|| -> Result<(), PackError> {
             write_all_bounded(&mut active.file, &footer_bytes)?;
@@ -551,13 +712,30 @@ impl PackWriter {
         if let Err(err) = write_res {
             let _ = active.file.set_len(footer_offset);
             let _ = active.file.seek(SeekFrom::Start(footer_offset));
+            let _ = self.config.durability.sync_file(&active.file);
             self.active = Some(active);
+            if let Ok(revert_gen) = self.alloc_boundary_generation() {
+                let reverted = PackBoundaryRecord::committed(
+                    pack_id,
+                    revert_gen,
+                    footer_offset,
+                    pre_seal_sha,
+                    entry_count,
+                );
+                let _ = self.publish_boundary(&reverted);
+            }
             return Err(err);
         }
 
         self.fsync_count.fetch_add(1, Ordering::Relaxed);
-        let pack_id = active.pack_id;
+        self.cumulative_write_bytes
+            .fetch_add(footer_bytes.len() as u64, Ordering::Relaxed);
         drop(active);
+
+        let seal_gen = self.alloc_boundary_generation()?;
+        let sealed_rec =
+            PackBoundaryRecord::sealed(pack_id, seal_gen, total_bytes, post_seal_sha, entry_count);
+        self.publish_boundary(&sealed_rec)?;
 
         {
             let mut index_guard = self.index.write().map_err(|_| PackError::LockPoisoned)?;
