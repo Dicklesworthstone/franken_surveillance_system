@@ -98,9 +98,29 @@ def check(row, registry):
             raise ValueError("work exceeds admitted budget")
 
 
+def scenario_rows(stdout, stderr, marker):
+    # Local libtest writes to stdout. RCH may forward the entire test stream
+    # on stderr. Never splice two runs or accept markers inside diagnostics.
+    def records(stream):
+        for line in stream.splitlines():
+            if line.startswith("test "):
+                line = line.partition(" ... ")[2]
+            if line.startswith(marker):
+                yield parse_strict_json(line[len(marker):])
+
+    out = list(records(stdout))
+    err = list(records(stderr))
+    if out and err:
+        raise ValueError("ambiguous graph proof across output streams")
+    return out or err
+
+
 def run_scenarios(target, marker, package="fss-graph-algorithms"):
-    cmd = ["cargo", "test", "--locked", "--offline", "-p", package,
-           "--test", target, "--", "--test-threads=1", "--nocapture"]
+    cmd = ["cargo", "test", "--locked", "--offline", "-p", package]
+    # Make an explicit Cargo job budget visible to remote build admission.
+    if jobs := os.environ.get("CARGO_BUILD_JOBS"):
+        cmd.append(f"-j{jobs}")
+    cmd.extend(["--test", target, "--", "--test-threads=1", "--nocapture"])
     with tempfile.TemporaryDirectory(prefix="graph-proof-") as tmp:
         run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900,
                              env={**os.environ, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp})
@@ -109,7 +129,7 @@ def run_scenarios(target, marker, package="fss-graph-algorithms"):
     if run.returncode:
         sys.stderr.write((run.stderr + run.stdout)[-8192:])
         raise SystemExit(run.returncode)
-    return [parse_strict_json(line.partition(marker)[2]) for line in run.stdout.splitlines() if marker in line]
+    return scenario_rows(run.stdout, run.stderr, marker)
 
 
 def replay():

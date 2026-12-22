@@ -47,10 +47,18 @@ class TestDoc040SourceCensusAuditor(unittest.TestCase):
         s1 = r_census["summary"]
         s2 = r_ledger["summary"]
         self.assertEqual(s1["status"], "pass", r_census["findings"])
-        self.assertEqual(s1["siblingProjectCount"], 12)
-        self.assertEqual(s1["adjacentCandidateCount"], 7)
+        self.assertEqual(s1["siblingProjectCount"], 13)
+        self.assertEqual(s1["adjacentCandidateCount"], 6)
         self.assertEqual(s1["referencesDocUrlCount"], 26)
-        self.assertEqual(s1["importsBoundCount"], 47)
+        self.assertEqual(s1["importsBoundCount"], 48)
+        for mechanism, source in (
+            ("IMP-FTUI-COCKPIT-001", "SRC-ADJ-FRANKENTUI-001"),
+            ("IMP-FSQL-AGENT-001", "SRC-SIB-FRANKENSQLITE-001"),
+        ):
+            self.assertIn(
+                {"from": mechanism, "rel": "sourced_from", "to": source},
+                r_census["provenance_graph"]["edges"],
+            )
         self.assertEqual(s1["laboratoryOracleCount"], 10)
         self.assertEqual(s1["provenanceGraphDigest"], s2["provenanceGraphDigest"])
         self.assertEqual(s1["licenseInventoryDigest"], s2["licenseInventoryDigest"])

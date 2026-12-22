@@ -73,6 +73,8 @@ def find_tool(explicit: str | None, name: str) -> str | None:
 
 
 def find_fss_probe(explicit: str | None) -> str | None:
+    if explicit is None:
+        explicit = os.environ.get("FSS_PROBE_BIN")
     if explicit:
         p = Path(explicit)
         return str(p) if p.is_file() and os.access(p, os.X_OK) else None

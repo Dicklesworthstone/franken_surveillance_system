@@ -89,7 +89,7 @@ jobs:
         run: bash scripts/check_reference_rust.sh activity
       - name: Verify event replay admission and approved recovery rehearsal
         if: success() || failure()
-        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-cli --bin fss-event --bin fss-replay-dwell --test agent_rehearsal_contract
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-cli --bin fss --test agent_rehearsal_contract
       - name: Verify owned multipart upload and durable restart recovery
         if: success() || failure()
         run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-object --test multipart_family --test uploader_family --test durable_upload_contract --test recovered_upload_authority --test upload_journal_namespace
@@ -137,7 +137,7 @@ jobs:
         run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --test rtsp_catalog_import_contract --test rtsp_import_contract
       - name: Verify RTSP catalog and window operator commands
         if: success() || failure()
-        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test rtsp_catalog_import_cli --test rtsp_import_cli --bin fss-import-rtsp
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test rtsp_catalog_import_cli --test rtsp_import_cli --bin fss
       - name: Compile and execute native reference contracts
         run: cargo +nightly-2026-12-07 test --locked --offline --workspace --all-targets
       - name: Execute repository-owned Rust qualification lane

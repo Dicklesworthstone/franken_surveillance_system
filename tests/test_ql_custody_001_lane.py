@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -106,12 +107,15 @@ class TestQlCustody001Lane(unittest.TestCase):
             self.assertTrue(vdoc["ok"], vdoc)
             self.assertEqual(vdoc["state"], "verified")
 
+            sh_env = dict(os.environ)
+            sh_env["FSS_CUSTODY_BUNDLE_DIR"] = str(Path(td) / "sh-bundle")
             p_sh = subprocess.run(
                 ["bash", str(SCRIPTS_DIR / "lanes" / "custody.sh")],
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=120,
+                env=sh_env,
             )
             self.assertIn("QL-CUSTODY-001 verified", p_sh.stdout)
 

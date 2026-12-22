@@ -1263,7 +1263,10 @@ def _digest_domain_cells(line: str) -> list[str] | None:
     stripped = line.strip()
     if not stripped.startswith("|"):
         return None
-    parts = [p.strip().strip("`") for p in stripped.split("|")[1:-1]]
+    # The final cell contains preimages such as `text(domain) || key` and
+    # command alternatives. Splitting those pipes loses part of the contract.
+    body = stripped[1:].removesuffix("|")
+    parts = [p.strip().strip("`") for p in body.split("|", 4)]
     # Short reserved-ID/tombstone tables do not declare digest domains.
     if len(parts) < 5:
         return None
@@ -1286,23 +1289,17 @@ def _digest_domain_cells(line: str) -> list[str] | None:
 
 
 def parse_digest_domains_md(digest_domains_path: Path) -> list[DigestDomainDeclaration]:
-    """Parse table rows from registries/DIGEST_DOMAINS.md."""
+    """Return every declaration, including conflicts for the caller to diagnose."""
     if not digest_domains_path.is_file():
         return []
 
     text = digest_domains_path.read_text(encoding="utf-8")
     domains: list[DigestDomainDeclaration] = []
-    seen_ids: set[str] = set()
-    seen_domains: set[str] = set()
 
-    for line_no, line in enumerate(text.splitlines(), 1):
+    for line in text.splitlines():
         parts = _digest_domain_cells(line)
         if parts is not None:
-            sid, dname, scope, auth, rule = parts[0], parts[1], parts[2], parts[3], parts[4]
-            if sid in seen_ids or dname in seen_domains:
-                continue
-            seen_ids.add(sid)
-            seen_domains.add(dname)
+            sid, dname, scope, auth, rule = parts
             domains.append(
                 DigestDomainDeclaration(
                     stable_id=sid,
@@ -1544,7 +1541,7 @@ def validate_schema_constitution(
         for line_no, line in enumerate(text.splitlines(), 1):
             parts = _digest_domain_cells(line)
             if parts is not None:
-                sid, dname, scope, auth, rule = parts[0], parts[1], parts[2], parts[3], parts[4]
+                sid, dname, scope, auth, rule = parts
                 if not STABLE_ID_PATTERN.match(sid):
                     validator.emit(
                         CODE_INVALID_STABLE_ID,

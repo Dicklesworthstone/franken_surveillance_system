@@ -24,6 +24,7 @@ Zero third-party dependencies (Python stdlib + sibling scripts only).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -716,30 +717,32 @@ class OfflineReleaseRehearsalRunner:
         minisign_present = shutil.which("minisign") is not None
         sig_info: dict[str, Any] = {"minisignAvailable": minisign_present, "builder": self.req.builder, "signer": self.req.signer}
         if minisign_present and self.req.require_minisign_if_present:
-            key_dir = self.req.work_dir / "ephemeral-keys"
-            key_dir.mkdir(parents=True, exist_ok=True)
-            pub_file = key_dir / "signer.pub"
-            sec_file = key_dir / "signer.key"
-            subprocess.run(
-                ["minisign", "-G", "-W", "-p", str(pub_file), "-s", str(sec_file)],
-                env=offline_env,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-            )
-            pub_key = pub_file.read_text(encoding="utf-8").splitlines()[-1].strip()
-            sig_path = self.req.work_dir / "release-build-manifest.json.minisig"
-            sign_out = self._run_script(
-                [
-                    sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "sign",
-                    "--manifest", str(manifest_for_sig),
-                    "--signer", self.req.signer,
-                    "--key", str(sec_file),
-                    "--out", str(sig_path),
-                ],
-                offline_env,
-            )
+            # Rehearsal keys are disposable. Never stage them with the evidence,
+            # including on failed signing or cancellation.
+            with tempfile.TemporaryDirectory(prefix="fss-rehearsal-sign-") as private_dir:
+                key_dir = Path(private_dir)
+                pub_file = key_dir / "signer.pub"
+                sec_file = key_dir / "signer.key"
+                subprocess.run(
+                    ["minisign", "-G", "-W", "-p", str(pub_file), "-s", str(sec_file)],
+                    env=offline_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=30,
+                )
+                pub_key = pub_file.read_text(encoding="utf-8").splitlines()[-1].strip()
+                sig_path = self.req.work_dir / "release-build-manifest.json.minisig"
+                sign_out = self._run_script(
+                    [
+                        sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "sign",
+                        "--manifest", str(manifest_for_sig),
+                        "--signer", self.req.signer,
+                        "--key", str(sec_file),
+                        "--out", str(sig_path),
+                    ],
+                    offline_env,
+                )
             ver_out = self._run_script(
                 [
                     sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "verify",
@@ -760,6 +763,10 @@ class OfflineReleaseRehearsalRunner:
                     recovery_guidance="verify separated signer key material and manifest digest",
                     details=details,
                 )
+            # Retain only the public verification bytes for standalone replay of this fixture.
+            sig_info["verificationKeyHex"] = base64.b64decode(pub_key, validate=True).hex()
+            sig_info["signatureSha256"] = sha256_bytes(sig_path.read_bytes())
+            sig_info["manifestSha256"] = sha256_bytes(manifest_for_sig.read_bytes())
         else:
             sig_info["signState"] = "minisign_unavailable_explicitly_excluded"
         details["signingAuthority"] = sig_info

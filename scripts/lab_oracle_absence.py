@@ -30,10 +30,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import foreign_model_runtime_absence  # noqa: E402
 
-LAB_SYMBOLS = re.compile(
-    r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
-    r"\bLabSession\b|\bLabOracleExecutor\b|\bLabTaint\b|\bLabOutput\b"
-)
+LAB_SYMBOLS = foreign_model_runtime_absence.LAB_SYMBOLS_RE
 
 GATE_LINE = re.compile(
     r'#\[cfg\(any\(feature = "lab-oracle", test\)\)\]'
@@ -155,7 +152,7 @@ def check_sources(repo: Path | None = None) -> None:
         except (OSError, UnicodeDecodeError) as exc:
             violation(f"{rs}: failed to read Rust source as UTF-8 (fail closed): {exc}")
             continue
-        if not LAB_SYMBOLS.search(text):
+        if not foreign_model_runtime_absence.references_lab_surface(text):
             continue
         if rs == src_root / "lab.rs" or lab_dir in rs.parents:
             continue  # the module itself

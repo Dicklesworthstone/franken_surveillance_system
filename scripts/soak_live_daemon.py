@@ -20,8 +20,10 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 import platform
+import select
 import subprocess
 import sys
 import tempfile
@@ -42,9 +44,29 @@ def percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    idx = int(((len(ordered) - 1) * pct) / 100.0)
+    # Nearest rank includes a slow final observation in small p99 samples.
+    idx = math.ceil(len(ordered) * pct / 100.0) - 1
     idx = max(0, min(idx, len(ordered) - 1))
     return ordered[idx]
+
+
+def orient_percentile(values: list[float], pct: int) -> float | None:
+    return round(percentile(values, pct), 3) if values else None
+
+
+def orient_within_limit(values: list[float], count: int, errors: int, limit: float) -> bool:
+    return bool(values) and len(values) == count and errors == 0 and percentile(values, 99) < limit
+
+
+def publish_records(path: Path, records: list[dict[str, Any]], *, pretty: bool = False) -> None:
+    # Keep partial JSON and incomplete time series out of the visible result.
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        staged = Path(work) / path.name
+        with staged.open("w", encoding="utf-8") as stream:
+            for record in records:
+                json.dump(record, stream, indent=2 if pretty else None, allow_nan=False)
+                stream.write("\n")
+        staged.replace(path)
 
 
 def fss_supports_site_run(binary: Path) -> bool:
@@ -63,12 +85,8 @@ def fss_supports_site_run(binary: Path) -> bool:
         return False
 
 
-def resolve_binaries(bin_dir_override: str | None) -> tuple[Path, Path, Path, str]:
-    """Resolves (fss, fss-mcp, fss-file, profile_label).
-
-    Prefers up-to-date release binaries when present so MCP orient reflects real optimized
-    latency, falling back cleanly to debug binaries when release is absent or older.
-    """
+def resolve_binaries(bin_dir_override: str | None) -> tuple[Path, Path, str]:
+    """Select a single profile for site, MCP and the in-process file importer."""
     candidates: list[tuple[str, Path]] = []
     if bin_dir_override:
         candidates.append(("custom", Path(bin_dir_override)))
@@ -78,32 +96,14 @@ def resolve_binaries(bin_dir_override: str | None) -> tuple[Path, Path, Path, st
         candidates.append(("release", target_root / "release"))
         candidates.append(("debug", target_root / "debug"))
 
-    fss_bin: Path | None = None
-    fss_profile = "unknown"
     for label, directory in candidates:
-        cand = directory / "fss"
-        if fss_supports_site_run(cand):
-            fss_bin = cand
-            fss_profile = label
-            break
-
-    if fss_bin is None:
-        raise RuntimeError(
-            "Unable to locate an executable `fss` binary supporting `site run`. "
-            "Build with `cargo build --offline -p fss-cli --bin fss --bin fss-mcp --bin fss-file` "
-            "or pass --bin-dir."
-        )
-
-    def find_companion(name: str) -> Path:
-        for _, directory in candidates:
-            cand = directory / name
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return cand
-        raise RuntimeError(f"Unable to locate companion executable `{name}` in {candidates}")
-
-    mcp_bin = find_companion("fss-mcp")
-    file_bin = find_companion("fss-file")
-    return fss_bin, mcp_bin, file_bin, fss_profile
+        mcp = directory / "fss-mcp"
+        if mcp.is_file() and os.access(mcp, os.X_OK) and fss_supports_site_run(directory / "fss"):
+            return directory / "fss", mcp, label
+    raise RuntimeError(
+        "Build both fss and fss-mcp with cargo build --locked --offline -p fss-cli --bins "
+        "or pass --bin-dir pointing to one installed version."
+    )
 
 
 def sample_rss_kb(pid: int) -> int:
@@ -242,12 +242,12 @@ def build_smoke_manifest(daemon_root: Path, ring_cap_bytes: int, pack_target_byt
     }
 
 
-def init_companion_reference_deployment(file_bin: Path, orient_root: Path) -> None:
+def init_companion_reference_deployment(fss_bin: Path, orient_root: Path) -> None:
     if not DEFAULT_FIXTURE_JPEG.is_file():
         raise RuntimeError(f"Missing fixture JPEG at {DEFAULT_FIXTURE_JPEG}")
     proc = subprocess.run(
         [
-            str(file_bin),
+            str(fss_bin),
             "import",
             "--root",
             str(orient_root),
@@ -262,6 +262,7 @@ def init_companion_reference_deployment(file_bin: Path, orient_root: Path) -> No
             "--receive-time-ns",
             "1000000000",
         ],
+        env={**os.environ, "FSS_MULTICALL_ARGV0": "fss-file"},
         capture_output=True,
         text=True,
         timeout=20,
@@ -281,28 +282,51 @@ class McpOrientClient:
             [str(mcp_bin), "--root", str(root)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
         )
         self._next_id = 1
         self.warmup_ms: list[float] = []
-        self._handshake()
+        try:
+            self._handshake()
+        except BaseException:
+            self.close()
+            raise
 
     def _send(self, payload: dict[str, Any]) -> None:
         assert self._proc.stdin is not None
         self._proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
         self._proc.stdin.flush()
 
-    def _recv(self) -> dict[str, Any]:
+    def _recv(self, request_id: int, timeout: float = 15.0) -> dict[str, Any]:
         assert self._proc.stdout is not None
-        line = self._proc.stdout.readline()
-        if not line:
-            stderr_text = ""
-            if self._proc.stderr is not None:
-                stderr_text = self._proc.stderr.read()
-            raise RuntimeError(f"fss-mcp closed stdout unexpectedly; stderr={stderr_text!r}")
-        return json.loads(line)
+        return self.read_reply(self._proc.stdout.fileno(), request_id, timeout)
+
+    @staticmethod
+    def read_reply(fd: int, request_id: int, timeout: float) -> dict[str, Any]:
+        # A future timeout alone cannot interrupt a blocked readline on executor shutdown.
+        # This UDS harness issues one request at a time and expects one complete NDJSON reply.
+        deadline = time.monotonic() + timeout
+        line = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise TimeoutError("fss-mcp reply deadline exceeded")
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise RuntimeError("fss-mcp closed stdout before a complete reply")
+            line.extend(chunk)
+            if len(line) > 16 * 1024 * 1024:
+                raise ValueError("fss-mcp reply exceeds the soak harness limit")
+            if b"\n" in chunk:
+                break
+        response = json.loads(line)
+        if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
+                or type(response.get("id")) is not int or response["id"] != request_id
+                or ("result" in response) == ("error" in response)):
+            raise ValueError("invalid or mismatched fss-mcp reply")
+        return response
 
     def _handshake(self) -> None:
         req_id = self._next_id
@@ -319,9 +343,9 @@ class McpOrientClient:
                 },
             }
         )
-        resp = self._recv()
-        if "result" not in resp:
-            raise RuntimeError(f"fss-mcp initialize failed: {resp}")
+        resp = self._recv(req_id)
+        if not isinstance(resp.get("result"), dict):
+            raise RuntimeError("fss-mcp initialize failed")
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         # Warm up steady-state file cache and process pages before timed soak sampling.
         for _ in range(3):
@@ -342,7 +366,7 @@ class McpOrientClient:
                 "params": {"name": "session_orient", "arguments": {"view": "pulse"}},
             }
         )
-        resp = self._recv()
+        resp = self._recv(req_id)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         result = resp.get("result")
         ok = isinstance(result, dict) and not result.get("isError", False)
@@ -359,6 +383,9 @@ class McpOrientClient:
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait(timeout=5)
+        finally:
+            if self._proc.stdout is not None:
+                self._proc.stdout.close()
 
 
 def poll_site_status(fss_bin: Path, daemon_root: Path) -> tuple[float, dict[str, Any]]:
@@ -394,7 +421,7 @@ def run_doctor(fss_bin: Path, root: Path) -> tuple[str, int, dict[str, Any]]:
             counts = check.get("counts", {})
             if isinstance(counts, dict) and "unreferenced_objects" in counts:
                 unreferenced = int(counts["unreferenced_objects"])
-    return verdict, unreferenced, report
+    return verdict if proc.returncode == 0 else "failed", unreferenced, report
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -423,7 +450,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--orient-root",
         type=str,
         default=None,
-        help="Optional v1 deployment root for concurrent fss-mcp session_orient & fss doctor checks.",
+        help="V1 root for session_orient and doctor. A live run without this or a v1 --root cannot pass.",
     )
     parser.add_argument(
         "--duration-s",
@@ -471,32 +498,36 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--bin-dir",
         type=str,
         default=None,
-        help="Optional explicit directory containing fss, fss-mcp, and fss-file binaries.",
+        help="Optional explicit directory containing the fss and fss-mcp binaries.",
     )
     return parser.parse_args(argv)
 
 
 def run_soak(args: argparse.Namespace) -> int:
-    fss_bin, mcp_bin, file_bin, profile_label = resolve_binaries(args.bin_dir)
+    if os.environ.get("FSS_MULTICALL_ARGV0"):
+        raise ValueError("Unset FSS_MULTICALL_ARGV0 before running the daemon soak")
     duration_s = (
         float(args.duration_hours) * 3600.0
         if args.duration_hours is not None
         else float(args.duration_s)
     )
-    if duration_s <= 0.0:
-        raise ValueError("Soak duration must be positive")
+    if not math.isfinite(duration_s) or duration_s <= 0.0:
+        raise ValueError("Soak duration must be finite and positive")
     poll_interval_s = (
         float(args.poll_interval_s)
         if args.poll_interval_s is not None
         else (0.25 if args.mode == "deterministic-smoke" else 10.0)
     )
-    if poll_interval_s <= 0.0:
-        raise ValueError("--poll-interval-s must be positive")
-
+    if not math.isfinite(poll_interval_s) or poll_interval_s <= 0.0:
+        raise ValueError("--poll-interval-s must be finite and positive")
+    if not math.isfinite(args.orient_p99_limit_ms) or args.orient_p99_limit_ms <= 0:
+        raise ValueError("--orient-p99-limit-ms must be finite and positive")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     timeseries_path = output_dir / "soak_timeseries.jsonl"
     receipt_path = output_dir / "soak_receipt.json"
+    publish_records(receipt_path, [{"schema": "fss.soak_receipt.v1", "verdict": "incomplete"}])
+    fss_bin, mcp_bin, profile_label = resolve_binaries(args.bin_dir)
 
     with tempfile.TemporaryDirectory(prefix="fsss-", dir="/tmp") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -511,7 +542,7 @@ def run_soak(args: argparse.Namespace) -> int:
                 json.dumps(manifest_obj, indent=2) + "\n", encoding="utf-8"
             )
             assert orient_root is not None
-            init_companion_reference_deployment(file_bin, orient_root)
+            init_companion_reference_deployment(fss_bin, orient_root)
         else:
             if not args.manifest or not args.root:
                 raise ValueError("--mode live requires --manifest <site.json> and --root <deploy>")
@@ -607,13 +638,12 @@ def run_soak(args: argparse.Namespace) -> int:
                     status_ms, status_json = status_fut.result(timeout=15)
                     status_samples_ms.append(status_ms)
 
+                    orient_ms = None
                     if orient_fut is not None:
                         orient_ms, orient_ok = orient_fut.result(timeout=15)
                         if not orient_ok:
                             orient_errors += 1
-                    else:
-                        orient_ms = status_ms
-                    orient_samples_ms.append(orient_ms)
+                        orient_samples_ms.append(orient_ms)
 
                     daemon_pid = int(status_json.get("pid", daemon_proc.pid))
                     rss_kb = sample_rss_kb(daemon_pid)
@@ -648,9 +678,10 @@ def run_soak(args: argparse.Namespace) -> int:
                         "ring_used_bytes": ring_used,
                         "ring_cap_bytes": ring_cap,
                         "commits": commits,
-                        "orient_ms": round(orient_ms, 3),
-                        "orient_p50_ms": round(percentile(orient_samples_ms, 50.0), 3),
-                        "orient_p99_ms": round(percentile(orient_samples_ms, 99.0), 3),
+                        "orient_observation": "not_observable" if orient_ms is None else "observed",
+                        "orient_ms": round(orient_ms, 3) if orient_ms is not None else None,
+                        "orient_p50_ms": orient_percentile(orient_samples_ms, 50),
+                        "orient_p99_ms": orient_percentile(orient_samples_ms, 99),
                         "status_ms": round(status_ms, 3),
                         "reconnects": reconnects,
                         "gaps": gaps_now,
@@ -705,18 +736,18 @@ def run_soak(args: argparse.Namespace) -> int:
         peak_pack_bytes = max(peak_pack_bytes, final_pack_bytes)
 
         doctor_verdict = "skipped"
-        doctor_unreferenced = 0
-        doctor_healthy = True
+        doctor_unreferenced = -1
+        doctor_healthy = False
         if orient_root is not None:
             doctor_verdict, doctor_unreferenced, _ = run_doctor(fss_bin, orient_root)
             doctor_healthy = doctor_verdict == "healthy" and doctor_unreferenced == 0
 
         # Evaluate hard pass/fail assertions.
-        orient_p50_ms = round(percentile(orient_samples_ms, 50.0), 3)
-        orient_p99_ms = round(percentile(orient_samples_ms, 99.0), 3)
+        orient_p50_ms = orient_percentile(orient_samples_ms, 50)
+        orient_p99_ms = orient_percentile(orient_samples_ms, 99)
         split = max(1, len(orient_samples_ms) // 2)
-        early_orient_p99_ms = round(percentile(orient_samples_ms[:split], 99.0), 3)
-        late_orient_p99_ms = round(percentile(orient_samples_ms[split:], 99.0), 3)
+        early_orient_p99_ms = orient_percentile(orient_samples_ms[:split], 99)
+        late_orient_p99_ms = orient_percentile(orient_samples_ms[split:], 99)
 
         if rss_samples_kb:
             rss_split = max(1, len(rss_samples_kb) // 2)
@@ -729,9 +760,10 @@ def run_soak(args: argparse.Namespace) -> int:
             early_rss_kb = 0
             late_rss_kb = 0
             rss_max_kb = 0
-            rss_flat = True
+            rss_flat = False
+        rss_flat = rss_flat and len(rss_samples_kb) == len(timeseries_records)
 
-        orphans = max(0, doctor_unreferenced) + v2_temp_orphans
+        orphans = doctor_unreferenced + v2_temp_orphans if doctor_unreferenced >= 0 else None
         disk_bounded = peak_pack_bytes <= disk_bound_bytes
         active_tasks = int(shutdown_json.get("active_tasks", -1))
         leaked_obligations = int(shutdown_json.get("leaked_obligations", -1))
@@ -745,21 +777,22 @@ def run_soak(args: argparse.Namespace) -> int:
             and verified_batches > 0
             and socket_removed
         )
-        orient_bounded = orient_p99_ms < args.orient_p99_limit_ms and orient_errors == 0
+        orient_bounded = orient_within_limit(
+            orient_samples_ms, len(timeseries_records), orient_errors, args.orient_p99_limit_ms
+        )
+        orphans_zero = doctor_unreferenced == 0 and v2_temp_orphans == 0
 
         all_passed = (
             orient_bounded
             and disk_bounded
-            and orphans == 0
+            and orphans_zero
             and rss_flat
             and shutdown_clean
             and doctor_healthy
         )
 
         # Write JSONL timeseries and final receipt atomically.
-        with timeseries_path.open("w", encoding="utf-8") as fh:
-            for rec in timeseries_records:
-                fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+        publish_records(timeseries_path, timeseries_records)
 
         receipt = {
             "schema": "fss.soak_receipt.v1",
@@ -770,6 +803,10 @@ def run_soak(args: argparse.Namespace) -> int:
             "poll_interval_s": poll_interval_s,
             "commits_max": max_commits,
             "verified_batches": verified_batches,
+            "orient_observation": "observed" if orient_samples_ms else "not_observable",
+            "orient_samples": len(orient_samples_ms),
+            "rss_samples": len(rss_samples_kb),
+            "percentile_method": "nearest_rank",
             "orient_p50_ms": orient_p50_ms,
             "orient_p99_ms": orient_p99_ms,
             "orient_early_p99_ms": early_orient_p99_ms,
@@ -804,7 +841,7 @@ def run_soak(args: argparse.Namespace) -> int:
             "assertions": {
                 "orient_p99_lt_limit": orient_bounded,
                 "disk_bounded": disk_bounded,
-                "orphans_zero": orphans == 0,
+                "orphans_zero": orphans_zero,
                 "rss_flat": rss_flat,
                 "shutdown_clean": shutdown_clean,
                 "doctor_healthy": doctor_healthy,
@@ -813,7 +850,7 @@ def run_soak(args: argparse.Namespace) -> int:
             "timeseries_path": str(timeseries_path),
             "receipt_path": str(receipt_path),
         }
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        publish_records(receipt_path, [receipt], pretty=True)
         print(json.dumps(receipt, indent=2))
         return 0 if all_passed else 1
 

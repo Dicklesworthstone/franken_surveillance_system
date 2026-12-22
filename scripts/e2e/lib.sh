@@ -1382,8 +1382,12 @@ e2e_cargo_test() {
     else
         local matched_regular=1
         if [[ -n "${_E2E_SCRIPT_PATH:-}" && -f "$_E2E_SCRIPT_PATH" ]]; then
-            local IFS=','
-            for p in $_E2E_ONLY; do
+            # Limit comma splitting to the selection list. A function-wide IFS
+            # would also join every logged Cargo argument with a comma.
+            local -a patterns
+            local p
+            IFS=, read -r -a patterns <<< "$_E2E_ONLY"
+            for p in "${patterns[@]}"; do
                 p="$(echo "$p" | tr -d '\"'\'' ')"
                 if [[ -z "$p" ]] || ! grep -qE "e2e_(step|skip|expect_eq|expect_exit|expect_json_field)[[:space:]]+(\")?${p}(\")?" "$_E2E_SCRIPT_PATH" 2>/dev/null; then
                     matched_regular=0

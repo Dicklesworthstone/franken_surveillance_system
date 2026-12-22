@@ -36,7 +36,7 @@ e2e_expect_exit "wired_core_consumers_delta_and_session" 0
 
 e2e_step "wired_cli_envelope_dispatch_consumer" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked -q -p fss-cli --test fss_242_universal_envelope_dispatch_contract -- --nocapture
+  "${RUN[@]}" bash "$ROOT/scripts/with_cli_readers.sh" cargo --offline test --locked -q -p fss-qual-sim --test fss_242_universal_envelope_dispatch_contract -- --nocapture
 e2e_expect_exit "wired_cli_envelope_dispatch_consumer" 0
 
 e2e_step "schema_constitution_contract_basis_owner_check" -- \

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ import ql_native_lane  # noqa: E402
 
 
 class TestQlNative001Lane(unittest.TestCase):
-    def test_nominal_live_native_linux_and_standalone_verification(self) -> None:
+    def test_rehearsal_cannot_pass_live_verification(self) -> None:
         host_triple = ql_native_lane.detect_host_triple()
         with tempfile.TemporaryDirectory(prefix="test-ql-native-nom-") as td:
             bundle = Path(td) / "bundle"
@@ -34,7 +35,7 @@ class TestQlNative001Lane(unittest.TestCase):
                 lane_id="QL-NATIVE-001",
                 host_id="linux-native-01",
                 target=host_triple,
-                execution_mode="live_native",
+                execution_mode="harness_self_test",
                 seed=20260831,
                 expiry_hours=24,
                 now_utc=fixed_now,
@@ -42,14 +43,16 @@ class TestQlNative001Lane(unittest.TestCase):
             self.assertTrue(res["ok"], res)
             self.assertEqual(res["laneId"], "QL-NATIVE-001")
             self.assertEqual(res["state"], "passed")
-            self.assertTrue(res["identity"]["liveNativeHostProven"])
-            self.assertEqual(len(res["childArtifacts"]), 6)
-
-            # Standalone verification succeeds with require_live_native_host=True.
+            self.assertFalse(res["identity"]["liveNativeHostProven"])
+            self.assertEqual(len(res["childArtifacts"]), 7)
+            self.assertIn("rel_inv_005", res["childArtifacts"])
+            self.assertFalse(ql_native_lane.verify_bundle(
+                bundle, require_live_native_host=True, now_utc=fixed_now,
+            )["ok"])
             ver = ql_native_lane.verify_bundle(
                 bundle,
                 lane_id="QL-NATIVE-001",
-                require_live_native_host=True,
+                require_live_native_host=False,
                 now_utc=fixed_now + dt.timedelta(hours=1),
             )
             self.assertTrue(ver["ok"], ver)
@@ -115,6 +118,7 @@ class TestQlNative001Lane(unittest.TestCase):
                     bdir,
                     lane_id="QL-NATIVE-001",
                     target=host_triple,
+                    execution_mode="harness_self_test",
                     fault_mode=mode,
                 )
                 self.assertFalse(res["ok"], f"{mode} must fail closed")
@@ -128,16 +132,20 @@ class TestQlNative001Lane(unittest.TestCase):
                 resumed,
                 lane_id="QL-NATIVE-001",
                 target=host_triple,
+                execution_mode="harness_self_test",
                 fault_mode="none",
             )
             self.assertTrue(ok_res["ok"], ok_res)
-            self.assertTrue(ql_native_lane.verify_bundle(resumed, lane_id="QL-NATIVE-001", require_live_native_host=True)["ok"])
+            self.assertTrue(ql_native_lane.verify_bundle(resumed)["ok"])
+            self.assertFalse(ql_native_lane.verify_bundle(resumed, require_live_native_host=True)["ok"])
 
     def test_lane_shell_entrypoint_and_cli_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test-ql-native-cli-") as td:
             bdir = Path(td) / "cli-bundle"
             p_run = subprocess.run(
-                [sys.executable, str(SCRIPTS_DIR / "ql_native_lane.py"), "run", "--lane-id", "QL-NATIVE-001", "--bundle-dir", str(bdir)],
+                [sys.executable, str(SCRIPTS_DIR / "ql_native_lane.py"), "run", "--lane-id", "QL-NATIVE-001",
+                 "--execution-mode", "harness_self_test", "--simulated-host-triple", "x86_64-unknown-linux-gnu",
+                 "--bundle-dir", str(bdir)],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -149,15 +157,18 @@ class TestQlNative001Lane(unittest.TestCase):
                 [sys.executable, str(SCRIPTS_DIR / "ql_native_lane.py"), "verify-bundle", "--lane-id", "QL-NATIVE-001", "--bundle-dir", str(bdir), "--require-live-native-host"],
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
                 timeout=30,
             )
             vdoc = json.loads(p_ver.stdout)
-            self.assertTrue(vdoc["ok"], vdoc)
-            self.assertEqual(vdoc["state"], "verified")
+            self.assertEqual(p_ver.returncode, 1)
+            self.assertFalse(vdoc["ok"], vdoc)
+            self.assertEqual(vdoc["state"], "verification_failed")
 
             p_sh = subprocess.run(
                 ["bash", str(SCRIPTS_DIR / "lanes" / "native.sh")],
+                env={**os.environ, "FSS_NATIVE_EXECUTION_MODE": "harness_self_test",
+                     "FSS_NATIVE_BUNDLE_DIR": str(Path(td) / "direct")},
                 capture_output=True,
                 text=True,
                 check=True,

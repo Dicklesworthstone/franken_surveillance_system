@@ -6,6 +6,7 @@ release execution with GitHub-hosted runners unavailable.
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -45,6 +46,18 @@ class TestOfflineReleaseWithoutGitHubRunners(unittest.TestCase):
             res = orh.OfflineReleaseRehearsalRunner(_req(work)).run()
             self.assertTrue(res.ok, res.receipt)
             self.assertEqual(res.state, "published_verified")
+            self.assertFalse(list(work.rglob("signer.key")))
+            signing = res.receipt["details"]["signingAuthority"]
+            if signing["minisignAvailable"]:
+                self.assertEqual(signing["verifyState"], "verified")
+                public = base64.b64encode(bytes.fromhex(signing["verificationKeyHex"])).decode("ascii")
+                replay = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "verify",
+                     "--manifest", str(work / "release-build-manifest.json"), "--signer", signing["signer"],
+                     "--public-key", public, "--signature", str(work / "release-build-manifest.json.minisig")],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+                self.assertEqual(json.loads(replay.stdout)["state"], "verified")
             self.assertEqual(res.receipt["githubHostedStatus"], "unavailable_by_construction")
             self.assertFalse(res.receipt["authority"]["hostedCiAuthority"])
             self.assertEqual(res.receipt["details"]["ghUnavailableProbe"]["exitCode"], 127)

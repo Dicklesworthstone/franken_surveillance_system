@@ -954,15 +954,17 @@ else:
         self.assertIn("doctor_cli_contract", src)
 
         run_doctor_fn = _extract_bash_fn(src, "run_doctor")
-        # Verify synthetic failure on the 1st of 3 cargo commands still propagates exit 1 under
+        # Verify failure on the checked doctor filter still propagates exit 1 under
         # `set -euo pipefail` + `run_doctor || overall=1`.
         script = f"""
 set -euo pipefail
 TOOLCHAIN="+nightly-2026-08-31"
-cargo() {{
+FIRST_RC="$1"
+cargo() {{ return 0; }}
+checked_reference_tests() {{
   case "$*" in
-    *"doctor::tests"*) return 1 ;;
-    *) return 0 ;;
+    *"--lib -- doctor::tests::") return "$FIRST_RC" ;;
+    *) exit 3 ;;
   esac
 }}
 {run_doctor_fn}
@@ -970,8 +972,27 @@ overall=0
 run_doctor || overall=1
 exit "$overall"
 """
-        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
-        self.assertEqual(res.returncode, 1, "run_doctor swallowed first-command failure under ||")
+        for code in (0, 1):
+            res = subprocess.run(["bash", "-c", script, "doctor", str(code)],
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, code, res.stderr)
+
+    def test_reference_loopback_does_not_lose_first_failure_in_all_mode(self):
+        runner = _extract_bash_fn(CHECK_REF.read_text(), "run_loopback_cli_contracts")
+        program = """
+set -euo pipefail
+TOOLCHAIN_CHANNEL=test
+TOOLCHAIN=+test
+cargo() { return 7; }
+rustup() { echo unexpected; }
+""" + runner + """
+overall=0
+run_loopback_cli_contracts || overall=1
+exit "$overall"
+"""
+        proc = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "")
 
 
 if __name__ == "__main__":

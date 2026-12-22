@@ -41,7 +41,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import qualification_receipt  # noqa: E402
 import rel_inv_checker  # noqa: E402
 import sibling_closure  # noqa: E402
@@ -138,12 +138,18 @@ def _check_normative_rust_contract(repo_root: Path) -> dict[str, Any]:
             "rust_lane()",
             "cargo --offline fmt --all --check",
             "cargo check --locked --offline --workspace --all-targets",
-            "cargo clippy --locked --offline --workspace --all-targets -- -D warnings",
             "cargo test --locked --offline --workspace --all-targets",
             "cargo test --locked --offline --workspace --doc",
         ):
             if needle not in qtxt:
                 findings.append(f"scripts/qualify.sh rust_lane missing {needle!r}")
+        if not re.search(
+            r'cargo clippy --locked --offline --workspace --all-targets(?:\s+"\$\{target_flag\[@\]\}")?\s+-- -D warnings',
+            qtxt,
+        ):
+            findings.append(
+                "scripts/qualify.sh rust_lane missing 'cargo clippy --locked --offline --workspace --all-targets -- -D warnings'"
+            )
 
     return {
         "ok": not findings,
@@ -477,7 +483,7 @@ def run_rust_lane(
         ),
     }
 
-    secret_leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
         receipt["ok"] = False
         receipt["verdict"] = "failed"
@@ -511,7 +517,7 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if recorded_digest != recomputed_digest:
         findings.append(f"bundleDigest tamper mismatch: recorded={recorded_digest} recomputed={recomputed_digest}")
 
-    if dsr_admission_gate.scan_for_secret_leaks(receipt):
+    if secret_leak_scan.scan_for_secret_leaks(receipt):
         findings.append("secret tokens present in bundle receipt")
 
     check_now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)

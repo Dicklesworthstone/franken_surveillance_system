@@ -405,6 +405,23 @@ def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
     return find_crate_bindings(text, _FOREIGN_CRATE_SET, pre_cleaned=pre_cleaned)
 
 
+LAB_SYMBOLS_RE = re.compile(
+    r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
+    r"\bLabSession\b|\bLabOracleExecutor\b|\bLabTaint\b|\bLabOutput\b"
+)
+
+
+def references_lab_surface(text: str) -> bool:
+    """Keep FSS oracle references visible even in tests, including unqualified lab:: paths."""
+    if not LAB_SYMBOLS_RE.search(text):
+        return False
+    # The Asupersync simulator shares the name "lab". It is permitted only
+    # when every such reference is inside an item that requires cfg(test).
+    if LAB_SYMBOLS_RE.search(re.sub(r"\basupersync::lab::", "asupersync::", text)):
+        return True
+    return LAB_SYMBOLS_RE.search(strip_cfg_test_sections(text)) is not None
+
+
 def find_ungated_lab_lines(
     raw: str,
     lab_symbols_re: re.Pattern[str],

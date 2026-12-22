@@ -27,7 +27,7 @@ e2e_expect_exit "fss_053_probe_lib_tests" 0
 
 e2e_step "fss_053_probe_cli_tests" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked -q -p fss-cli --bin fss-probe
+  "${RUN[@]}" cargo --offline test --locked -q -p fss-cli --bin fss legacy_bins::fss_probe::
 e2e_expect_exit "fss_053_probe_cli_tests" 0
 
 e2e_summary

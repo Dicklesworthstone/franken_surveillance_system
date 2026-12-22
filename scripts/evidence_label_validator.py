@@ -47,7 +47,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 LEDGER_SCHEMA = "fss.evidence_label_ledger.v1"
@@ -558,7 +558,7 @@ def run_evidence_label_e2e(
         "findings": findings,
         "replayCommand": f"python3 scripts/evidence_label_validator.py e2e --bundle-dir <DIR> --seed {seed}",
     }
-    if dsr_admission_gate.scan_for_secret_leaks(receipt):
+    if secret_leak_scan.scan_for_secret_leaks(receipt):
         receipt["ok"] = False
         receipt["verdict"] = "failed"
         receipt["state"] = "failed_secret_leak"

@@ -104,12 +104,12 @@ EX = ERR_DEP_EXEC_FAILED
 PD = ERR_DEP_PENDING_DECISION
 
 GOOD_RUSTC = (
-    "rustc 1.100.0-nightly (908501772 2026-08-30)\n"
+    "rustc 1.102.0-nightly (d25cb0721 2026-12-06)\n"
     "binary: rustc\n"
-    "commit-hash: 90850177249efe0321573c569aec5d12b257f8d6\n"
-    "commit-date: 2026-08-30\n"
+    "commit-hash: d25cb07212941b71917f49611ea55e2472ac2f40\n"
+    "commit-date: 2026-12-06\n"
     "host: x86_64-unknown-linux-gnu\n"
-    "release: 1.100.0-nightly\n"
+    "release: 1.102.0-nightly\n"
     "LLVM version: 23.1.0\n"
 )
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -822,9 +822,9 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         self.assertEqual(self.toolchain(rustc=GOOD_RUSTC.replace("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")), [])
         stable = "rustc 1.80.0 (0123456 2024-01-01)\nbinary: rustc\ncommit-hash: 0123456789abcdef0123456789abcdef01234567\ncommit-date: 2024-01-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.80.0\n"
         self.assertEqual(self.toolchain(rustc=stable), [(I, "#/rustc/commit-date"), (I, "#/rustc/commit-hash"), (I, "#/rustc/release"), (I, "#/rustc/release")])
-        other = GOOD_RUSTC.replace("908501772 2026-08-30", "dead00000 2025-01-01").replace("commit-date: 2026-08-30", "commit-date: 2025-01-01").replace("90850177249efe0321573c569aec5d12b257f8d6", "dead000000000000000000000000000000000000")
+        other = GOOD_RUSTC.replace("d25cb0721 2026-12-06", "dead00000 2025-01-01").replace("commit-date: 2026-12-06", "commit-date: 2025-01-01").replace("d25cb07212941b71917f49611ea55e2472ac2f40", "dead000000000000000000000000000000000000")
         self.assertEqual(self.toolchain(rustc=other), [(I, "#/rustc/commit-date"), (I, "#/rustc/commit-hash")])
-        future = GOOD_RUSTC.replace("2026-08-30", "2026-09-05")
+        future = GOOD_RUSTC.replace("2026-12-06", "2026-12-10")
         self.assertEqual(self.toolchain(rustc=future), [(I, "#/rustc/commit-date"), (I, "#/rustc/commit-date")])
         for host in ("i686-pc-windows-gnu", "riscv64gc-unknown-linux-gnu", "x86_64-unknown-freebsd"):
             with self.subTest(host=host):
@@ -841,7 +841,7 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         self.assertEqual(self.toolchain(good + "[extra]\nx = 1\n"), [(C, "#/extra")])
         for channel in ("nightly", "nightly-2026-09-01", "nightly-2026-02-30", "beta-2026-08-31"):
             with self.subTest(channel=channel):
-                self.assertEqual(self.toolchain(good.replace("nightly-2026-08-31", channel)), [(I, "#/toolchain/channel")])
+                self.assertEqual(self.toolchain(good.replace("nightly-2026-12-07", channel)), [(I, "#/toolchain/channel")])
         self.write(TC, good)
         self.write("rust-toolchain", "stable\n")
         self.assertEqual(self.toolchain(), [(I, "#")])
@@ -849,7 +849,7 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
     def test_rustc_execution_failures_are_exec_failed(self) -> None:
         """rustc that cannot run, times out, exits non-zero, or prints garbage is EXEC-FAILED."""
         for rustc, rc in (("garbage\n", 0), (GOOD_RUSTC.replace("host: x86_64-unknown-linux-gnu\n", ""), 0), ("", 0), (GOOD_RUSTC, 1),
-                          (GOOD_RUSTC.replace("commit-hash: 90850177249efe0321573c569aec5d12b257f8d6", "commit-hash: 9085"), 0),
+                          (GOOD_RUSTC.replace("commit-hash: d25cb07212941b71917f49611ea55e2472ac2f40", "commit-hash: d25c"), 0),
                           (GOOD_RUSTC + "host: aarch64-apple-darwin\n", 0)):
             with self.subTest(rustc=rustc[:30], rc=rc):
                 self.assertEqual(self.toolchain(rustc=rustc, rustc_rc=rc), [(EX, "#")])
@@ -1328,10 +1328,10 @@ class TestRoundTwoConstitutionFindings(ConstitutionCase):
         self.assertEqual(REQUIRED_RUST_CHANNEL, tomllib.loads((ROOT / self.LQ).read_text(encoding="utf-8"))["toolchain"]["channel"])
         good = self.text(self.LQ)
         for label, old, new, expected in (
-            ("hash", 'rustc_commit_hash = "90850177249efe0321573c569aec5d12b257f8d6"', 'rustc_commit_hash = "' + "ab" * 20 + '"', [(I, "#/rustc/commit-hash")]),
-            ("release", 'rustc_release = "1.100.0-nightly"', 'rustc_release = "1.99.0-nightly"', [(I, "#/rustc/release")]),
-            ("date", 'rustc_commit_date = "2026-08-30"', 'rustc_commit_date = "2026-08-29"', [(I, "#/rustc/commit-date")]),
-            ("channel", 'channel = "nightly-2026-08-31"', 'channel = "nightly-2026-08-30"', [(I, "#/toolchain/channel")]),
+            ("hash", 'rustc_commit_hash = "d25cb07212941b71917f49611ea55e2472ac2f40"', 'rustc_commit_hash = "' + "ab" * 20 + '"', [(I, "#/rustc/commit-hash")]),
+            ("release", 'rustc_release = "1.102.0-nightly"', 'rustc_release = "1.99.0-nightly"', [(I, "#/rustc/release")]),
+            ("date", 'rustc_commit_date = "2026-12-06"', 'rustc_commit_date = "2026-12-05"', [(I, "#/rustc/commit-date")]),
+            ("channel", 'channel = "nightly-2026-12-07"', 'channel = "nightly-2026-12-06"', [(I, "#/toolchain/channel")]),
             ("linux triple removed", '"x86_64-unknown-linux-gnu" = "linux-x86_64"\n', "", [(I, "#/rustc/host")]),
             ("triple mapped to an unregistered scope", '"x86_64-unknown-linux-gnu" = "linux-x86_64"', '"x86_64-unknown-linux-gnu" = "linux-riscv"', [(I, "#/rustc/host"), (I, "#/toolchain/host_triples/x86_64-unknown-linux-gnu")]),
         ):
@@ -1344,9 +1344,9 @@ class TestRoundTwoConstitutionFindings(ConstitutionCase):
 
     def test_k_consistent_bump_needs_only_data(self) -> None:
         """Moving both rust-toolchain.toml and local_qualification.toml to a new identity passes with no code change."""
-        self.write(TC, self.text(TC).replace("nightly-2026-08-31", "nightly-2026-09-10"))
-        self.write(self.LQ, self.text(self.LQ).replace('channel = "nightly-2026-08-31"', 'channel = "nightly-2026-09-10"').replace("1.100.0-nightly", "1.101.0-nightly").replace("90850177249efe0321573c569aec5d12b257f8d6", "ab" * 20).replace('rustc_commit_date = "2026-08-30"', 'rustc_commit_date = "2026-09-09"'))
-        bumped = GOOD_RUSTC.replace("1.100.0-nightly", "1.101.0-nightly").replace("908501772 2026-08-30", "ababababa 2026-09-09").replace("90850177249efe0321573c569aec5d12b257f8d6", "ab" * 20).replace("commit-date: 2026-08-30", "commit-date: 2026-09-09")
+        self.write(TC, self.text(TC).replace("nightly-2026-12-07", "nightly-2026-12-10"))
+        self.write(self.LQ, self.text(self.LQ).replace('channel = "nightly-2026-12-07"', 'channel = "nightly-2026-12-10"').replace("1.102.0-nightly", "1.103.0-nightly").replace("d25cb07212941b71917f49611ea55e2472ac2f40", "ab" * 20).replace('rustc_commit_date = "2026-12-06"', 'rustc_commit_date = "2026-12-09"'))
+        bumped = GOOD_RUSTC.replace("1.102.0-nightly", "1.103.0-nightly").replace("d25cb0721 2026-12-06", "ababababa 2026-12-09").replace("d25cb07212941b71917f49611ea55e2472ac2f40", "ab" * 20).replace("commit-date: 2026-12-06", "commit-date: 2026-12-09")
         self.assertEqual(self.toolchain(rustc=bumped), [])
         self.assertEqual(self.toolchain(), [(I, "#/rustc/commit-date"), (I, "#/rustc/commit-hash"), (I, "#/rustc/release")])
 
@@ -1355,10 +1355,10 @@ class TestRoundTwoConstitutionFindings(ConstitutionCase):
         good = self.text(self.LQ)
         windows = '"x86_64-pc-windows-msvc" = "windows-x86_64"\n'
         for label, text, expected in (
-            ("no channel", good.replace('channel = "nightly-2026-08-31"\n', "", 1), [(M, "#/toolchain/channel")]),
+            ("no channel", good.replace('channel = "nightly-2026-12-07"\n', "", 1), [(M, "#/toolchain/channel")]),
             ("no host table", good[:good.index("[toolchain.host_triples]")] + good[good.index(windows) + len(windows):], [(M, "#/toolchain/host_triples")]),
-            ("hash not hex", good.replace("90850177249efe0321573c569aec5d12b257f8d6", "not-a-hash"), [(C, "#/toolchain")]),
-            ("stable channel", good.replace('channel = "nightly-2026-08-31"', 'channel = "stable"', 1), [(I, "#/toolchain/channel")]),
+            ("hash not hex", good.replace("d25cb07212941b71917f49611ea55e2472ac2f40", "not-a-hash"), [(C, "#/toolchain")]),
+            ("stable channel", good.replace('channel = "nightly-2026-12-07"', 'channel = "stable"', 1), [(I, "#/toolchain/channel")]),
         ):
             with self.subTest(label):
                 self.write(self.LQ, text)
@@ -1366,7 +1366,7 @@ class TestRoundTwoConstitutionFindings(ConstitutionCase):
                 with patch("subprocess.run", side_effect=self.fake_run()):
                     self.assertIsNone(validate_toolchain_identity(self.tmp_root, res))
                 self.assertEqual(sorted((e.code, e.target) for e in res.errors), expected)
-        self.write(self.LQ, good.replace('channel = "nightly-2026-08-31"', "channel = 5", 1))
+        self.write(self.LQ, good.replace('channel = "nightly-2026-12-07"', "channel = 5", 1))
         res = dependency_constitution_checker.ValidationResult()
         with patch("subprocess.run", side_effect=self.fake_run()):
             self.assertIsNone(validate_toolchain_identity(self.tmp_root, res))

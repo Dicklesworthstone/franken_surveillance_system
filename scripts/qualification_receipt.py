@@ -111,6 +111,33 @@ def safe_bundle_path(bundle_dir: Path | str, rel: Any) -> Path | None:
         return None
     return cand
 
+
+def compiled_tests_passed(result: Any) -> bool:
+    """Require a completed, nonempty Rust test run with consistent integer counters."""
+    return (
+        isinstance(result, dict) and result.get("verified") is True
+        and type(result.get("testsPassed")) is int and result["testsPassed"] > 0
+        and all(type(result.get(k)) is int and result[k] == 0
+                for k in ("exitCode", "testsFailed", "testsIgnored"))
+    )
+
+
+def read_bundle_bytes(bundle_dir: Path, relative: Path, *, limit: int = 4 * 1024 * 1024) -> bytes:
+    """Read one nonempty, bounded regular artifact for parsing and hashing together."""
+    path = safe_bundle_path(bundle_dir, relative.as_posix())
+    if path is None:
+        raise ValueError("invalid artifact path")
+    guards = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | guards)) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("invalid artifact type or size")
+        data = stream.read(limit + 1)
+        if len(data) != info.st_size:
+            raise ValueError("artifact size changed during read")
+        return data
+
+
 # Maps every `scripts/qualify.sh` lane profile name to its canonical lane ID registered in
 # `architecture/local_qualification.toml` and `architecture/release_qualification.json`
 # (REL-INV-001 bijection). DSR sub-lanes (`custody`, `security`, `perf`, `reference`, `native`)

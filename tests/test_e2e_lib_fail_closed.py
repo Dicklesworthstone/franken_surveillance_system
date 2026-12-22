@@ -194,6 +194,21 @@ class E2eLibFailClosed(unittest.TestCase):
                                             stderr=REAL_RCH_STDERR)
         self.assert_pass(rc, recs, log, res, ["alpha", "beta"])
 
+    def test_filtered_cargo_log_records_the_command_with_argument_boundaries(self):
+        rc, recs, log, res = self.run_suite(
+            '_E2E_ONLY=alpha\ne2e_cargo_test "fss-reference" "contract" "test_alpha"\ne2e_summary',
+            stderr=f"CAPLOG {PASS_A}\n",
+            extra_env={"FSS_E2E_CARGO_JOBS": "1"},
+        )
+        self.assert_pass(rc, recs, log, res, ["alpha"])
+        record = next(r for r in recs if r["step"] == "alpha")
+        self.assertEqual(
+            record["cmd"],
+            "RCH_REQUIRE_REMOTE=1 rch exec -- cargo test -p fss-reference "
+            "--test contract --locked --offline -j 1 -- --nocapture test_alpha",
+        )
+        self.assertTrue(record["repro"].endswith(" --only alpha"))
+
     def test_fail_on_stderr_only_fails_closed(self):
         rc, recs, log, res = self.run_suite('e2e_cargo_test "fss-reference" "contract"\ne2e_summary',
                                             stderr=f"running 1 test\nCAPLOG {FAIL_H}\n")

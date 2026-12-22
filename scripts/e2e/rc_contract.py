@@ -533,7 +533,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         basis.update(
             views_sha256=digest(pathlib.Path("architecture/agent_views.json").read_bytes()),
             campaign_sha256=digest(pathlib.Path(
-                "crates/fss-reference/src/slo_agent_handoff_001.rs"
+                "crates/fss-qual-sim/src/slo_agent_handoff_001.rs"
             ).read_bytes()),
             campaign_budget_seed=20261124213,
         )
@@ -554,7 +554,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         ])
         for run in (1, 2):
             stage(f"handoff-{run}", lambda: tests(
-                "fss-reference", ["--test", "slo_agent_handoff_001_qualification_contract"], [
+                "fss-qual-sim", ["--test", "slo_agent_handoff_001_qualification_contract"], [
                     "slo_agent_handoff_001_registry_provenance_matches_normative_files",
                     "slo_agent_handoff_001_reference_campaign_is_bit_identical_and_qualifies_gate_115",
                     "gate_115_handoff_rejects_all_22_prereq_drift_tamper_expiry_upgrade_and_overclaim_classes",
@@ -920,7 +920,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         stage(
             "campaign",
             lambda: tests(
-                "fss-reference",
+                "fss-qual-sim",
                 ["--test", "slo_alert_001_qualification_contract"],
                 [
                     "slo_alert_001_registry_provenance_matches_normative_files",

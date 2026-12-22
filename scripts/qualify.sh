@@ -39,11 +39,12 @@ export QUALIFY_SEAL_MODE="$SEAL_MODE"
 # cannot smuggle -Z features, a different toolchain, or build-behavior flags into the lanes past
 # the static text checks. The scrub deny-list is prefix-aware (CARGO_UNSTABLE_*, RUSTDOC_*) and
 # keeps everything the lanes legitimately need (PATH, HOME, CARGO_HOME, RUSTUP_HOME,
-# CARGO_NET_OFFLINE, RUSTUP_AUTO_INSTALL, QUALIFY_SEAL_MODE, FSS_*).
+# CARGO_NET_OFFLINE, RUSTUP_AUTO_INSTALL, QUALIFY_SEAL_MODE and lane-specific FSS_*).
 SCRUB_DENY_PREFIXES=("CARGO_UNSTABLE_" "RUSTDOC_")
 SCRUB_DENY_EXACT=(
   RUSTUP_TOOLCHAIN RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
   RUSTC_BOOTSTRAP RUST_MIN_STACK CARGO CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR
+  FSS_MULTICALL_ARGV0
 )
 SCRUB_FLAGS=()
 SCRUBBED_LIST=""
@@ -100,11 +101,12 @@ chmod +x "$RUSTC_WRAPPER_DIR/rustc"
 export PATH="$RUSTC_WRAPPER_DIR:$PATH"
 LANE="full"
 RECEIPT_DIR="${FSS_RECEIPT_DIR:-}"
+QUALIFY_TARGET_DIR="${FSS_QUALIFY_TARGET_DIR:-}"
 WRITE_RECEIPT=1
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: scripts/qualify.sh [--lane LANE] [--receipt-dir DIR] [--no-receipt]
+Usage: scripts/qualify.sh [--lane LANE] [--receipt-dir DIR] [--target-dir DIR] [--no-receipt]
        scripts/qualify.sh [policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release]
        scripts/qualify.sh --recording-lifecycle
 
@@ -126,6 +128,7 @@ while (($#)); do
   case "$1" in
     --lane) LANE="${2:?missing lane after --lane}"; shift 2 ;;
     --receipt-dir) RECEIPT_DIR="${2:?missing directory after --receipt-dir}"; shift 2 ;;
+    --target-dir) QUALIFY_TARGET_DIR="${2:?missing directory after --target-dir}"; shift 2 ;;
     --no-receipt) WRITE_RECEIPT=0; shift ;;
     -h|--help) usage; exit 0 ;;
     policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release)
@@ -138,6 +141,32 @@ case "$LANE" in
   policy|docs|rust|full|reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|release-preflight|release) ;;
   *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; usage; exit 4 ;;
 esac
+
+# Rehearsals are available directly through the lane scripts. Registered
+# qualification and the release aggregate always require live native execution.
+native_lane_id=""
+case "$LANE" in
+  linux-native) native_lane_id=QL-LINUX-001; native_target=x86_64-unknown-linux-gnu ;;
+  macos-native) native_lane_id=QL-MACOS-001; native_target=aarch64-apple-darwin ;;
+  windows-native) native_lane_id=QL-WINDOWS-001; native_target=x86_64-pc-windows-msvc ;;
+  native|release)
+    native_lane_id=QL-NATIVE-001
+    native_target="${FSS_TARGET_TRIPLE:-${CARGO_BUILD_TARGET:-}}"
+    if [[ -z "$native_target" ]]; then
+      native_target="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ql_native_lane as q; print(q.detect_host_triple())' "$ROOT/scripts")"
+    fi
+    ;;
+esac
+if [[ -n "$native_lane_id" ]]; then
+  if [[ "${FSS_NATIVE_EXECUTION_MODE:-live_native}" != live_native ||
+        "${FSS_NATIVE_EXECUTE_CARGO:-1}" != 1 ||
+        "${FSS_TARGET_TRIPLE:-$native_target}" != "$native_target" ||
+        "${CARGO_BUILD_TARGET:-$native_target}" != "$native_target" ]]; then
+    printf '%s requires a live %s build. Run the lane script directly for self-tests.\n' "$LANE" "$native_target" >&2
+    exit 4
+  fi
+  export FSS_TARGET_TRIPLE="$native_target"
+fi
 
 cd "$ROOT"
 started_ns="$(python3 - <<'PY'
@@ -181,6 +210,14 @@ run() {
   printf '==> [%s]' "$id" >&2
   printf ' %q' "$@" >&2
   printf '\n' >&2
+  # Both writers append. A late stdout open must never truncate earlier stderr.
+  # Keep shell steps in this shell so their exports reach subsequent steps.
+  local out_fd err_fd out_pid err_pid rc out_rc err_rc
+  : > "$log"
+  exec {out_fd}> >(tee -a "$log")
+  out_pid=$!
+  exec {err_fd}> >(tee -a "$log" >&2)
+  err_pid=$!
   set +e
   if declare -f "$1" > /dev/null 2>&1; then
     # Shell function: inherits the script's environment (exports at the top
@@ -189,16 +226,26 @@ run() {
     # Capture output to the step log exactly like command steps: the digest
     # reader requires the log to exist for every step kind.
     if [[ "$SEAL_MODE" == "namespace" ]]; then
-      unshare -n "$@" > >(tee "$log") 2> >(tee -a "$log" >&2)
+      unshare -n "$@"
     else
-      "$@" > >(tee "$log") 2> >(tee -a "$log" >&2)
+      "$@"
     fi
   elif [[ "$SEAL_MODE" == "namespace" ]]; then
-    env "${SCRUB_FLAGS[@]}" unshare -n "$@" > >(tee "$log") 2> >(tee -a "$log" >&2)
+    env "${SCRUB_FLAGS[@]}" unshare -n "$@"
   else
-    env "${SCRUB_FLAGS[@]}" "$@" > >(tee "$log") 2> >(tee -a "$log" >&2)
+    env "${SCRUB_FLAGS[@]}" "$@"
+  fi 1>&"$out_fd" 2>&"$err_fd"
+  rc=$?
+  # Close the producers before waiting. Hash only after both writers have
+  # drained. Preserve a command failure even if capture failed as well.
+  exec {err_fd}>&- {out_fd}>&-
+  wait "$err_pid"
+  err_rc=$?
+  wait "$out_pid"
+  out_rc=$?
+  if ((rc == 0)); then
+    rc=$((out_rc != 0 ? out_rc : err_rc))
   fi
-  local rc=$?
   set -e
   local digest
   digest="sha256:$(python3 - "$log" <<'PY'
@@ -338,6 +385,10 @@ policy_lane() {
   run stable-id-audit python3 scripts/stable_id_audit.py
   run seed-requirements python3 scripts/seed_requirement_checker.py
   run dependency-audit python3 scripts/dependency_audit.py
+  run dep-inv-002 python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify \
+    --authority local-qualification --bundle-dir "$RECEIPT_DIR/dep-inv-002" --surface cli
+  run dep-inv-002-verify python3 scripts/dep_inv_002_one_shipping_language_verifier.py \
+    verify-bundle "$RECEIPT_DIR/dep-inv-002" --require-live
   run lab-oracle-absence python3 scripts/lab_oracle_absence.py
   run foreign-model-runtime-absence python3 scripts/foreign_model_runtime_absence.py
   run production-absence-gate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_production_absence_gates.py
@@ -352,11 +403,18 @@ policy_lane() {
   run slo-cost-consistency-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_slo_operation_cost_consistency.py
   run architecture-registry-consistency-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_architecture_registry_consistency.py
   run manifest-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_manifest_audit.py
+  run tree-admission-check python3 scripts/tree_admission_check.py --root "$ROOT" --skip-content-hash --emit-repro-dir "$RECEIPT_DIR/repro-pack" --json
+  run tree-provenance-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_rc_t82_tree_provenance.py
+  run sheaf-h1-audit python3 scripts/sheaf_audit.py --root "$ROOT" --report "$RECEIPT_DIR/sheaf_obstructions.json" --json
+  run sheaf-h1-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_rc_t92_sheaf_and_interference.py
   run stable-id-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_stable_id_audit.py
   run seed-requirements-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_seed_requirement_checker.py
   run dependency-dag-checker python3 scripts/dependency_dag_checker.py
   run dependency-dag-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_dependency_dag_checker.py
   run claim-proof-bundle-checker python3 scripts/claim_proof_bundle_checker.py
+  run no-zero-cargo-theater python3 scripts/no_zero_cargo_theater_checker.py
+  run secret-leak-scan-tests python3 -B tests/test_secret_leak_scan.py
+  run no-zero-cargo-theater-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_no_zero_cargo_theater.py
   run claim-proof-bundle-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_claim_proof_bundle_checker.py
   run unsafe-prohibition-checker python3 scripts/unsafe_prohibition_checker.py
   run unsafe-prohibition-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_unsafe_prohibition_checker.py
@@ -379,6 +437,7 @@ policy_lane() {
   run ql-perf-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_perf_lane.py
   run ql-agent-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_agent_lane.py
   run ql-threat-lane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_ql_threat_lane.py
+  run rc-t14-synthetic-controls python3 -B -m unittest discover -s tests -p test_rc_t14_smoke.py
   run robot-docs python3 scripts/robot_docs_checker.py
   run robot-docs-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_robot_docs.py
   run json-instance-validate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_json_instance_validate.py
@@ -420,6 +479,9 @@ policy_lane() {
   run fss-mcp-bridge-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_fss_mcp_bridge.py
   run generate-manifest-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_generate_manifest.py
   run hydration-transcript-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_hydration_transcript.py
+  run cli-packaging-tests python3 -B tests/test_cli_packaging.py
+  run cargo-selection-tests python3 -B tests/test_cargo_selection.py
+  run daemon-soak-tests python3 -B tests/test_soak_live_daemon.py
   run owner-session-preflight-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_owner_session_preflight.py
   run perf-ledger-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_perf_ledger_contract.py
   run pricing-reference-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_pricing_reference_contract.py
@@ -483,9 +545,10 @@ policy_lane() {
     scripts/lanes/security.sh scripts/lanes/threat.sh scripts/lanes/perf.sh \
     scripts/lanes/reference.sh scripts/lanes/scale_benchmark.sh scripts/lanes/macos_parity.sh \
     scripts/lanes/native.sh scripts/lanes/linux_native.sh scripts/lanes/macos_native.sh \
-    scripts/lanes/windows_native.sh
+    scripts/lanes/windows_native.sh scripts/lanes/formal.sh
   run python-syntax env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 -m py_compile \
     scripts/check-policy.py scripts/dependency_audit.py scripts/manifest_audit.py scripts/stable_id_audit.py \
+    scripts/tree_admission_check.py scripts/package_cli.py scripts/sheaf_audit.py \
     scripts/schema_validate.py scripts/slo_validate.py scripts/architecture_registry_consistency.py \
     scripts/dependency_dag_checker.py scripts/claim_proof_bundle_checker.py scripts/unsafe_prohibition_checker.py \
     scripts/dependency_closure_scanner.py scripts/semantic_plane_checker.py scripts/qualification_receipt.py \
@@ -496,6 +559,8 @@ policy_lane() {
     scripts/lab/ffmpeg_media_differential.py \
     scripts/lab_oracle_absence.py scripts/foreign_model_runtime_absence.py \
     scripts/capacity_check.py scripts/netseal_selftest.py \
+    scripts/no_zero_cargo_theater_checker.py scripts/ql_formal_lane.py \
+    scripts/rust_qual_exec.py scripts/secret_leak_scan.py \
     scripts/agent_abstraction_checker.py scripts/agent_hydration_profile_checker.py \
     scripts/agent_operation_registry_checker.py scripts/capability_registry_checker.py \
     scripts/dependency_registry_checker.py scripts/device_adapter_checker.py \
@@ -503,6 +568,7 @@ policy_lane() {
     scripts/knowledge_state_checker.py scripts/operation_crosswalk_checker.py \
     scripts/provenance_registry_checker.py scripts/target_matrix.py \
     scripts/e2e/validate_log.py scripts/e2e/runner_verdict.py scripts/e2e/supervised_child.py \
+    scripts/e2e/rc_t14_smoke.py scripts/lanes/verify_test_lane.py tests/test_rc_t14_smoke.py \
     tests/test_e2e_lib.py tests/test_e2e_lib_fail_closed.py tests/test_e2e_validate_log.py \
     tests/test_supervised_child.py tests/test_qualify_lane_wiring.py \
     tests/test_e2e_cap_exec_scalar.py tests/test_e2e_cap_fixtures_h264.py \
@@ -529,9 +595,12 @@ policy_lane() {
     tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
     tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
+    tests/test_rc_t82_tree_provenance.py \
     tests/test_release_publication.py tests/test_fss_194_github_unavailable_release.py \
     tests/test_fss_118_ffmpeg_lab_differential.py \
-    tests/test_ql_agent_lane.py tests/test_ql_custody_lane.py tests/test_ql_perf_lane.py \
+    tests/test_ql_agent_lane.py tests/test_ql_archive_lane.py tests/test_ql_custody_lane.py \
+    tests/test_ql_geometry_lane.py tests/test_ql_media_lane.py tests/test_ql_model_lane.py \
+    tests/test_ql_perf_lane.py tests/test_ql_privacy_lane.py \
     tests/test_ql_reference_lane.py tests/test_ql_security_lane.py tests/test_ql_threat_lane.py \
     tests/test_schema_validate.py tests/test_slo_validate.py tests/test_slo_operation_cost_consistency.py \
     tests/test_architecture_registry_consistency.py tests/test_dependency_dag_checker.py \
@@ -552,16 +621,27 @@ docs_lane() {
 rust_lane() {
   local toolchain
   toolchain="$(pinned_toolchain)"
+  while IFS='=' read -r k v; do
+    [[ -n "$k" ]] && export "$k=$v"
+  done < <(python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --skip-content-hash --emit-env)
+  local -a target_flag=()
+  if [[ -n "$QUALIFY_TARGET_DIR" ]]; then
+    mkdir -p "$QUALIFY_TARGET_DIR"
+    target_flag=(--target-dir "$QUALIFY_TARGET_DIR")
+  fi
   run rustup-present bash -c 'command -v rustup >/dev/null 2>&1'
   run rustc-version rustup run "$toolchain" rustc -Vv
   run cargo-version rustup run "$toolchain" cargo --offline -V
   run metadata rustup run "$toolchain" cargo metadata --locked --offline --format-version 1
   run fmt rustup run "$toolchain" cargo --offline fmt --all --check
-  run check rustup run "$toolchain" cargo check --locked --offline --workspace --all-targets
-  run clippy rustup run "$toolchain" cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-  run test rustup run "$toolchain" cargo test --locked --offline --workspace --all-targets
-  run contract-property-family rustup run "$toolchain" cargo test --locked --offline -p fss-core --test contract_property_family -- --nocapture
-  run doctest rustup run "$toolchain" cargo test --locked --offline --workspace --doc
+  run check rustup run "$toolchain" cargo check --locked --offline --workspace --all-targets "${target_flag[@]}"
+  run clippy rustup run "$toolchain" cargo clippy --locked --offline --workspace --all-targets "${target_flag[@]}" -- -D warnings
+  run test rustup run "$toolchain" cargo test --locked --offline --workspace --all-targets "${target_flag[@]}"
+  run installed-cli bash -o pipefail -c '"$@" | python3 -B tests/test_cli_packaging.py --cargo' installed-cli \
+    rustup run "$toolchain" cargo build --locked --offline -p fss-cli -p fss-daemon --bins \
+    --message-format=json-render-diagnostics "${target_flag[@]}"
+  run contract-property-family rustup run "$toolchain" cargo test --locked --offline -p fss-core --test contract_property_family "${target_flag[@]}" -- --nocapture
+  run doctest rustup run "$toolchain" cargo test --locked --offline --workspace --doc "${target_flag[@]}"
 }
 
 claim_lane() {
@@ -580,7 +660,20 @@ claim_lane() {
     export "$env_var=$lane_bundle_dir"
   fi
   case "$LANE" in
-    agent|custody|perf|reference|security|threat)
+    native|linux-native|macos-native|windows-native)
+      # Always retain the exact bundle verified by this run, even if the
+      # parent environment names another direct-invocation output directory.
+      export "$env_var=$lane_bundle_dir"
+      run "$LANE" "$script"
+      run "$LANE-verify" python3 scripts/ql_native_lane.py verify-bundle \
+        --lane-id "$native_lane_id" --bundle-dir "$lane_bundle_dir" --require-live-native-host
+      ;;
+    agent|threat|privacy|media|model|geometry|archive)
+      local lane_dir="$RECEIPT_DIR/lane-receipt-${script_stem}"
+      run "$LANE" "$script" --receipt-dir "$lane_dir"
+      run "$LANE-verify" "$script" --verify-receipt "$lane_dir/${script_stem}-receipt.json"
+      ;;
+    custody|perf|reference|security)
       run "$LANE" "$script" --receipt-dir "$RECEIPT_DIR/lane-receipt-${script_stem}"
       ;;
     *)
@@ -591,6 +684,7 @@ claim_lane() {
 
 clean_tree_lane() {
   run git-clean bash -c 'test -z "$(git status --porcelain --untracked-files=all)"'
+  run tree-admission-clean python3 scripts/tree_admission_check.py --root "$ROOT" --require-git-clean --emit-repro-dir "$RECEIPT_DIR/repro-pack" --json
   run lock-present test -f Cargo.lock
 }
 
@@ -648,7 +742,7 @@ PY
     ((rc != 0)) || rc=1
   elif [[ "$entry_source" == "$unbound_source" ]]; then
     printf 'no clean Git source binding. Diagnostic results only.\n' >&2
-    if [[ "$LANE" == release || "$LANE" == release-preflight ]]; then
+    if [[ -n "$native_lane_id" || "$LANE" == release-preflight ]]; then
       final_status="failed"
       ((rc != 0)) || rc=1
     fi
@@ -685,8 +779,16 @@ trap finalize EXIT
 # (pressure) or error fails the lane closed with reclaim guidance.
 capacity_preflight() {
   local need="${FSS_CAPACITY_NEED_BYTES:-10737418240}"
+  local check_path="${QUALIFY_TARGET_DIR:-${FSS_CAPACITY_PATH:-}}"
   local out rc
-  out="$(python3 "$ROOT/scripts/capacity_check.py" "$need")" && rc=0 || rc=$?
+  if [[ -n "$check_path" ]]; then
+    mkdir -p "$check_path"
+    export FSS_CAPACITY_PATH="$check_path"
+    export FSS_QUALIFY_TARGET_DIR="$check_path"
+    out="$(python3 "$ROOT/scripts/capacity_check.py" "$need" "$check_path")" && rc=0 || rc=$?
+  else
+    out="$(python3 "$ROOT/scripts/capacity_check.py" "$need")" && rc=0 || rc=$?
+  fi
   printf '%s\n' "$out"
   case "$rc" in
     0|2) return 0 ;;
@@ -697,14 +799,45 @@ capacity_preflight() {
 run netseal python3 "$ROOT/scripts/netseal_selftest.py"
 run capacity-preflight capacity_preflight
 
+run_sub_lane() {
+  local sub="$1"
+  local stem="${sub//-/_}"
+  local script="$ROOT/scripts/lanes/${stem}.sh"
+  local bdir="$RECEIPT_DIR/lane-bundle-${stem}"
+  mkdir -p "$bdir"
+  local env_var="FSS_${stem^^}_BUNDLE_DIR"
+  export "$env_var=$bdir"
+  export FSS_LANE_EXECUTE_CARGO="${FSS_LANE_EXECUTE_CARGO:-1}"
+  export FSS_NATIVE_EXECUTE_CARGO="${FSS_NATIVE_EXECUTE_CARGO:-1}"
+  run "lane-${sub}" bash "$script"
+}
+
 case "$LANE" in
   policy) policy_lane ;;
   docs) docs_lane ;;
   rust) policy_lane; rust_lane ;;
-  full) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh" ;;
-  reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native) claim_lane ;;
+  full)
+    policy_lane
+    rust_lane
+    run_sub_lane lab
+    run_sub_lane media
+    run_sub_lane archive
+    run_sub_lane privacy
+    run_sub_lane scale-benchmark
+    ;;
+  reference|lab|adapter|media|archive|model|geometry|threat|agent|privacy|security|custody|perf|scale-benchmark|macos-parity|native|linux-native|macos-native|windows-native|formal) claim_lane ;;
   release-preflight) policy_lane; clean_tree_lane; rust_lane ;;
-  release) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh"; clean_tree_lane ;;
+  release)
+    policy_lane
+    rust_lane
+    run_sub_lane lab
+    run_sub_lane media
+    run_sub_lane archive
+    run_sub_lane privacy
+    run_sub_lane scale-benchmark
+    run_sub_lane native
+    clean_tree_lane
+    ;;
   *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; exit 4 ;;
 esac
 printf 'qualification lane %s completed\n' "$LANE" >&2

@@ -13,5 +13,5 @@ probe_test_status=0
 cargo "+$channel" test --locked --offline --no-fail-fast \
   -p fss-container --lib probe:: || probe_test_status=1
 cargo "+$channel" test --locked --offline --no-fail-fast \
-  -p fss-cli --bin fss-probe || probe_test_status=1
+  -p fss-cli --bin fss legacy_bins::fss_probe:: || probe_test_status=1
 exit "$probe_test_status"

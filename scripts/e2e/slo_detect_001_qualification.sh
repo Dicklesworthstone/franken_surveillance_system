@@ -9,5 +9,5 @@ source "${SCRIPT_DIR}/lib.sh"
 _E2E_SCRIPT_PATH="scripts/e2e/slo_detect_001_qualification.sh"
 e2e_init "slo_detect_001_qualification" "fss-x4a.30.59" "$@"
 export FSS_EXPECTED_ROSTER="slo_detect_001_nominal_and_fault_qualification,slo_detect_001_statistics_math,gate_060_refuses_all_15_invalid_manifest_classes,slo_detect_001_deterministic_replay_parity"
-e2e_cargo_test "fss-model-ir" "slo_detect_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_detect_001_qualification_contract"
 e2e_summary

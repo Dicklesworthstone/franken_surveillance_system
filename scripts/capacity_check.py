@@ -29,7 +29,7 @@ import sys
 SCHEMA = "fss.capacity_check.v1"
 
 
-def probe_sbh(need_bytes: int) -> dict:
+def probe_sbh(need_bytes: int, check_path: str | None = None) -> dict:
     """Runs the host's disk-pressure authority (sbh) and maps the result to a
     typed capacity state. sbh is the sanctioned tool for this machine class;
     other hosts report unavailable rather than pretending a probe ran."""
@@ -38,10 +38,13 @@ def probe_sbh(need_bytes: int) -> dict:
             "state": "unavailable",
             "evidence": "sbh not installed on this host; capacity unproven",
         }
-    cmd = ["sbh", "check", "--need", str(need_bytes)]
+    target_path = (check_path or os.environ.get("FSS_CAPACITY_PATH", "")).strip()
+    cmd = ["sbh", "check", "--json", "--need", str(need_bytes)]
     target_free = os.environ.get("FSS_CAPACITY_TARGET_FREE", "").strip()
     if target_free:
         cmd += ["--target-free", target_free]
+    if target_path:
+        cmd.append(target_path)
     try:
         proc = subprocess.run(
             cmd,
@@ -51,27 +54,60 @@ def probe_sbh(need_bytes: int) -> dict:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"state": "error", "evidence": f"sbh probe failed: {exc}"}
-    # sbh prints one JSON record on stdout; the exit code is the state.
+    # sbh --json prints one JSON record on stdout (with optional config banners on stderr/stdout).
     available = None
-    try:
-        report = json.loads(proc.stdout.strip().splitlines()[-1])
-        available = report.get("container_available_bytes")
-    except (ValueError, IndexError, AttributeError):
-        pass
+    mount_point = None
+    free_pct = None
+    threshold_pct = None
+    for raw_line in reversed(proc.stdout.strip().splitlines()):
+        raw_line = raw_line.strip()
+        if not raw_line.startswith("{"):
+            continue
+        try:
+            report = json.loads(raw_line)
+            if isinstance(report, dict):
+                available = (
+                    report.get("container_available_bytes")
+                    if report.get("container_available_bytes") is not None
+                    else report.get("volume_available_bytes")
+                    if report.get("volume_available_bytes") is not None
+                    else report.get("free_bytes")
+                )
+                mount_point = report.get("mount_point")
+                free_pct = report.get("free_pct")
+                threshold_pct = report.get("threshold_pct")
+                break
+        except ValueError:
+            continue
+    telemetry: dict = {"availableBytes": available}
+    if target_path:
+        telemetry["path"] = target_path
+    if mount_point is not None:
+        telemetry["mountPoint"] = mount_point
+    if free_pct is not None:
+        telemetry["freePct"] = round(float(free_pct), 2)
+    if threshold_pct is not None:
+        telemetry["thresholdPct"] = round(float(threshold_pct), 2)
     if proc.returncode == 0:
         return {
             "state": "sufficient",
-            "evidence": f"sbh reports headroom for {need_bytes} bytes",
-            "availableBytes": available,
+            "evidence": f"sbh reports headroom for {need_bytes} bytes"
+            + (f" on {mount_point}" if mount_point else ""),
+            **telemetry,
         }
     return {
         "state": "insufficient",
-        "evidence": f"sbh check --need {need_bytes} refused: insufficient headroom; reclaim before qualifying",
-        "availableBytes": available,
+        "evidence": (
+            f"sbh check --need {need_bytes} refused"
+            + (f" on {mount_point} ({telemetry.get('freePct')}% free < {telemetry.get('thresholdPct')}% threshold)" if mount_point and free_pct is not None else "")
+            + ": insufficient headroom; reclaim before qualifying or pass --target-dir on a high-free-space volume"
+        ),
+        **telemetry,
     }
 
 
 def main() -> int:
+    check_path = None
     if len(sys.argv) > 1:
         raw_need = sys.argv[1]
         try:
@@ -87,9 +123,11 @@ def main() -> int:
             }
             print(json.dumps(payload, sort_keys=True))
             return 3
+        if len(sys.argv) > 2:
+            check_path = sys.argv[2]
     else:
         need = 10 * 1024**3
-    result = probe_sbh(need)
+    result = probe_sbh(need, check_path=check_path)
     result["schema"] = SCHEMA
     result["needBytes"] = need
     print(json.dumps(result, sort_keys=True))

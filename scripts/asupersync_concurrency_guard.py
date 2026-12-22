@@ -12,10 +12,9 @@ fails closed on any violation:
   ASYNC-GUARD-003  Detached `std::thread::spawn(` or `thread::Builder::new()`
                    in production code (use `std::thread::scope`, `asupersync`
                    regions, or `fss_runtime::asupersync_ops::ScopedWorkerGroup`).
-  ASYNC-GUARD-004  Blocking `loop { ... }` containing `std::thread::sleep(` or
-                   `thread::sleep(` without an explicit cancellation/budget
-                   checkpoint (`is_cancel`, `checkpoint`, `shutdown`, `cancel`,
-                   `lease.check`, `CxTimerBoundary`, or audited marker).
+  ASYNC-GUARD-004  Any production `std::thread::sleep` / `thread::sleep` across all
+                   29 workspace crates (RC-94 zero ambient thread sleep invariant),
+                   plus `sleep_cooperative_flag` in `fss-daemon`.
 
 Zero external dependencies (Python 3 stdlib only). Secret-free output.
 """
@@ -59,13 +58,19 @@ DETACHED_SPAWN_RE = re.compile(
     r"(?:\b(?:std::)?thread::spawn\s*\(|\b(?:std::)?thread::Builder::new\s*\()"
 )
 RAW_SLEEP_RE = re.compile(r"\b(?:std::)?thread::sleep\s*\(")
+DAEMON_SLEEP_RE = re.compile(
+    r"\bthread\s*::\s*(?:sleep\b|\{[^{};]*\bsleep\b)|\bsleep_cooperative_flag\b"
+)
+THREAD_ALIAS_RE = re.compile(r"\bthread\s+as\s+(\w+)\b")
 LOOP_START_RE = re.compile(r"(?:^|[^\w])loop\s*\{")
-CFG_TEST_MOD_RE = re.compile(
-    r"#\[cfg\([^\]]*\btest\b[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{"
+# Only skip items whose cfg requires tests. Both not(test) and any(test, unix)
+# can compile into a production binary.
+TEST_ITEM = (
+    r"#\[cfg\(\s*(?:test|all\(\s*test\b[^\]]*\))\s*\)\]\s*"
+    r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
 )
-CFG_TEST_FN_RE = re.compile(
-    r"#\[cfg\([^\]]*\btest\b[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+[A-Za-z0-9_]+\s*[^{]*\{"
-)
+CFG_TEST_MOD_RE = re.compile(TEST_ITEM + r"mod\s+[A-Za-z0-9_]+\s*\{")
+CFG_TEST_FN_RE = re.compile(TEST_ITEM + r"(?:async\s+)?fn\s+[A-Za-z0-9_]+\s*[^{]*\{")
 
 COOPERATIVE_LOOP_MARKERS = (
     "is_cancel",
@@ -277,37 +282,37 @@ def scan_source_text(rel_path: str, raw_text: str) -> list[GuardFinding]:
             )
         )
 
-    # Rule 4: No un-Cx'd blocking infinite `loop { ... thread::sleep(...) ... }`.
-    for match in LOOP_START_RE.finditer(clean):
-        brace_idx = match.end() - 1
-        depth = 0
-        end = len(clean)
-        for idx in range(brace_idx, len(clean)):
-            c = clean[idx]
-            if c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-                if depth == 0:
-                    end = idx + 1
-                    break
-        body_clean = clean[brace_idx:end]
-        sleep_match = RAW_SLEEP_RE.search(body_clean)
-        if not sleep_match:
-            continue
-        start_ln = line_of(brace_idx)
-        end_ln = line_of(end)
-        raw_block = "\n".join(raw_lines[max(0, start_ln - 1):end_ln])
-        if any(marker in raw_block for marker in COOPERATIVE_LOOP_MARKERS):
-            continue
-        sleep_ln = line_of(brace_idx + sleep_match.start())
+    # Rule 4 (RC-94): Zero production `std::thread::sleep` / `thread::sleep` across ALL 29
+    # workspace crates (plus `sleep_cooperative_flag` forbidden in `fss-daemon`).
+    if rel_path.startswith("crates/fss-daemon/src/"):
+        matches = list(DAEMON_SLEEP_RE.finditer(clean))
+        for alias in set(THREAD_ALIAS_RE.findall(clean)):
+            matches.extend(re.finditer(rf"\b{re.escape(alias)}\s*::\s*sleep\b", clean))
+        for match in sorted(matches, key=lambda item: item.start()):
+            ln = line_of(match.start())
+            findings.append(GuardFinding(
+                code="ASYNC-GUARD-004",
+                file=rel_path,
+                line=ln,
+                snippet=snippet_of(ln),
+                remediation="Use a cancellable CxTimerBoundary wait in the daemon region.",
+            ))
+        return findings
+
+    sleep_matches = list(
+        re.finditer(r"\bthread\s*::\s*(?:sleep\b|\{[^{};]*\bsleep\b)", clean)
+    )
+    for alias in set(THREAD_ALIAS_RE.findall(clean)):
+        sleep_matches.extend(re.finditer(rf"\b{re.escape(alias)}\s*::\s*sleep\b", clean))
+    for match in sorted(sleep_matches, key=lambda item: item.start()):
+        ln = line_of(match.start())
         findings.append(
             GuardFinding(
                 code="ASYNC-GUARD-004",
                 file=rel_path,
-                line=sleep_ln,
-                snippet=snippet_of(sleep_ln),
-                remediation="Gate blocking loop sleep with CxTimerBoundary / WorkerCancelToken or explicit cancellation/deadline checkpoint.",
+                line=ln,
+                snippet=snippet_of(ln),
+                remediation="RC-94: replace ambient std::thread::sleep with fss_runtime::asupersync_ops::CxTimerBoundary.",
             )
         )
 
@@ -329,7 +334,7 @@ def iter_production_rust_files(root: Path) -> Iterable[Path]:
     return files
 
 
-def audit_workspace(root: Path = ROOT) -> tuple[list[GuardFinding], dict[str, int]]:
+def audit_workspace(root: Path = ROOT, *, daemon_only: bool = False) -> tuple[list[GuardFinding], dict[str, int]]:
     findings: list[GuardFinding] = []
     files_scanned = 0
     crates_seen: set[str] = set()
@@ -350,6 +355,8 @@ def audit_workspace(root: Path = ROOT) -> tuple[list[GuardFinding], dict[str, in
 
     for path in iter_production_rust_files(root):
         rel = path.relative_to(root).as_posix()
+        if daemon_only and not rel.startswith("crates/fss-daemon/src/"):
+            continue
         files_scanned += 1
         parts = path.relative_to(root).parts
         if len(parts) >= 2:
@@ -388,7 +395,7 @@ def run_self_test() -> int:
     clean_cases = [
         "fn f() { std::thread::scope(|s| { s.spawn(|| {}); }); }",
         "use std::sync::mpsc;\nfn f() { let _ = mpsc::sync_channel::<u8>(8); }",
-        "fn f(cancel: &AtomicBool) { loop { if cancel.load(Ordering::Acquire) { break; } std::thread::sleep(d); } }",
+        "fn f(cancel: &AtomicBool) { let _ = CxTimerBoundary::sleep_bounded_sync(d, step, || cancel.load(Ordering::Acquire)); }",
         "#[cfg(test)]\nmod tests { fn t() { let _ = std::thread::spawn(|| {}); let _ = mpsc::channel::<u8>(); } }",
         "// tokio::spawn and std::thread::spawn in comments are ignored\nfn f() {}",
     ]
@@ -398,7 +405,32 @@ def run_self_test() -> int:
             print(f"[SELF-TEST FAIL] unexpected findings for clean snippet {snippet!r}: {found}")
             return 1
 
-    print("[PASS] asupersync_concurrency_guard self-test passed (5 negative + 5 positive cases)")
+    daemon = "crates/fss-daemon/src/planted.rs"
+    daemon_cases = [
+        "use std::thread; fn f() { while !cancel() { thread::sleep(d); } }",
+        "fn f() { std :: thread :: sleep(d); }",
+        "use std::thread::{self, sleep as park}; fn f() { park(d); }",
+        "use std::thread as worker; fn f() { worker::sleep(d); }",
+        "fn f() { CxTimerBoundary::sleep_cooperative_flag(flag, d, step); }",
+        "#[cfg(not(test))] fn f() { thread::sleep(d); }",
+        "#[cfg(any(test, unix))] mod production { fn f() { thread::sleep(d); } }",
+        "#[cfg(test)] mod tests { fn t() { thread::sleep(d); } }\nfn f() { thread::sleep(d); }",
+    ]
+    for snippet in daemon_cases:
+        found = scan_source_text(daemon, snippet)
+        if [item.code for item in found] != ["ASYNC-GUARD-004"]:
+            print(f"[SELF-TEST FAIL] expected one daemon wait refusal for {snippet!r}: {found}")
+            return 1
+    clean_daemon = (
+        "// thread::sleep(d)\n"
+        "#[cfg(test)] mod tests { fn f() { thread::sleep(d); } }\n"
+        "#[cfg(all(test, unix))] fn t() { thread::sleep(d); }\n"
+        "async fn run() { CxTimerBoundary::sleep(cx, d).await; }"
+    )
+    if scan_source_text(daemon, clean_daemon):
+        print("[SELF-TEST FAIL] comments, tests or a runtime timer flagged as daemon sleeps")
+        return 1
+    print(f"[PASS] asupersync_concurrency_guard self-test passed ({len(cases) + len(daemon_cases)} negative + {len(clean_cases) + 1} positive cases)")
     return 0
 
 
@@ -408,12 +440,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     parser.add_argument("--self-test", action="store_true", help="Run embedded planted-violation tests.")
+    parser.add_argument("--daemon-only", action="store_true", help="Check the daemon source for RC-T05.")
     args = parser.parse_args(argv)
 
     if args.self_test:
         return run_self_test()
 
-    findings, stats = audit_workspace(ROOT)
+    findings, stats = audit_workspace(ROOT, daemon_only=args.daemon_only)
+    if not stats["files_scanned"]:
+        print("No production Rust sources found for the requested scope.", file=sys.stderr)
+        return 1
     if args.json:
         payload = {
             "status": "pass" if not findings else "fail",

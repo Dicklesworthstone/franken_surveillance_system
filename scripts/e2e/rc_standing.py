@@ -108,7 +108,7 @@ def receive(tls, signing_key):
     return payload, "sha256:" + sha(bytes(raw) + response)
 
 
-def mcp_gap(bins, root, state):
+def mcp_gap(bins, root, state, standing_obligation=None):
     calls = [
         ("initialize", dict(protocolVersion="2025-11-25", capabilities={},
                             clientInfo=dict(name="commission", version="1"))),
@@ -128,6 +128,9 @@ def mcp_gap(bins, root, state):
             "missing MCP orientation")
     oriented = json.loads(page["result"]["content"][0]["text"])
     check_gap(oriented, state)
+    if standing_obligation is not None:
+        require(oriented["payload"]["obligations"] == [standing_obligation],
+                "MCP lost the pending standing notification")
     anchor = oriented["payload"]["anchor"]
     require(anchor["capsuleSequence"] == state["sequence"]
             and anchor["authorityRoot"] == state["state_root"], "MCP anchor drift")
@@ -211,9 +214,15 @@ def run(bins, directory):
         finally:
             stop_child(proc)
         final = commission_snapshot(bins, root, stop)
-        review(final)
-        mcp_gap(bins, root, final)
         payload, transcript = receipt
+        # Derive the expected identity from the authenticated wire delivery,
+        # independently of all status and orientation projections.
+        obligation = "ob:standing:" + sha(payload["operation_id"].encode())[:32]
+        review(final, standing_obligation=obligation)
+        mcp_gap(bins, root, final, obligation)
+        compact = cli(bins, "orient", "--view", "brief", "--compact", "--root", root,
+                      "--principal", "principal:commission")
+        require(compact["payload"]["obligations"] == [obligation], "compact view lost the pending send")
         event = payload["event"]
         witness = stop["first_admitted_single_sensor_model_witness"]
         require(witness["package_digest"] == quick["detector_model"]["sha256"]
@@ -234,7 +243,7 @@ def run(bins, directory):
                 "missing local operation or premature verification")
         restart = disconnected(bins, root, sensor, extra)
         resumed = commission_snapshot(bins, root, restart)
-        mcp_gap(bins, root, resumed)
+        mcp_gap(bins, root, resumed, obligation)
         require(not select.select([sink], [], [], 0)[0]
                 and cli(bins, "status", "--root", root)["standing_alerts"] == standing,
                 "resend or receipt drift on restart")

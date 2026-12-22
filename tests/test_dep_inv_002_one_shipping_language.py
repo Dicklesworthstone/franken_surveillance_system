@@ -119,7 +119,10 @@ class DepInv002LiveRepositoryTests(unittest.TestCase):
             self.assertGreaterEqual(rep["closureScan"]["workspaceCrateCount"], 20)
             self.assertGreater(rep["closureScan"]["resolvedPackageCount"], 0)
             self.assertEqual(rep["closureScan"]["metadataMode"], "live_locked_offline")
-            self.assertIn("fss-ndxis", rep["closureScan"]["pendingOwnerDecisions"])
+            self.assertNotIn("fss-ndxis", rep["closureScan"]["pendingOwnerDecisions"])
+            self.assertIn("ADR-0015", rep["closureScan"]["resolvedDrifts"]["fss-ndxis"])
+            self.assertEqual(rep["languageCensus"]["bootstrapProcesses"], [v.QUALIFY_BOOTSTRAP])
+            self.assertTrue(v.verify_bundle(b1, require_live=True)[0])
             self.assertEqual(
                 rep["languageCensus"]["negativeControls"]["fired"],
                 rep["languageCensus"]["negativeControls"]["total"],
@@ -129,6 +132,19 @@ class DepInv002LiveRepositoryTests(unittest.TestCase):
             ok, vb_doc = v.verify_bundle(b1)
             self.assertTrue(ok, vb_doc)
             self.assertEqual(vb_doc["verdict"], "pass")
+
+            events = [json.loads(line) for line in (b1 / "events.jsonl").read_bytes().splitlines()]
+            for field, value in (
+                ("closureScan", {"lockPackageCount": 1}),
+                ("constitution", {"digests": {}}),
+                ("languageCensus", {"negativeControls": {"fired": 1, "total": 1}}),
+                ("languageCensus", {"bootstrapProcesses": [{"entrypoint": "other.sh"}]}),
+            ):
+                with self.subTest(field=field, value=value):
+                    changed = {**rep, field: {**rep[field], **value}}
+                    v.publish_bundle(b2, report=changed, events=events, census=changed["languageCensus"],
+                                     closure_summary=changed["closureScan"])
+                    self.assertFalse(v.verify_bundle(b2, require_live=True)[0])
 
 
 class DepInv002AdversarialFixtureTests(unittest.TestCase):
@@ -159,6 +175,87 @@ class DepInv002AdversarialFixtureTests(unittest.TestCase):
             rc, rep = self._run_fixture(repo)
             self.assertEqual(rc, 0, rep["findings"])
             self.assertEqual(rep["verdict"], "pass")
+
+    def test_exact_clause_includes_bootstrap_limits_even_with_identical_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_clean_repo(Path(td))
+            for doc in [repo / "DEPENDENCY_CONSTITUTION.md", repo / "docs/DEPENDENCY_CONSTITUTION.md"]:
+                doc.write_text(doc.read_text().replace("does not own surveillance", "owns surveillance"))
+            rc, rep = self._run_fixture(repo)
+            self.assertEqual(rc, 1)
+            self.assertIn("ERR-DEP-INV-002-CONTRACT-CLAUSE-001", {f["code"] for f in rep["findings"]})
+
+    def test_source_scan_cannot_disappear_under_target_and_binds_file_contents(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_clean_repo(Path(td) / "target")
+            src = repo / "crates/fss-sample/src/lib.rs"
+            before = v.verify_production_source_and_controls(repo, [])
+            self.assertEqual(before["productionRustFilesScanned"], 1)
+            src.write_text('fn bad() { let _ = Command::new("/bin/bash"); }\n')
+            findings = []
+            after = v.verify_production_source_and_controls(repo, findings)
+            self.assertIn("ERR-DEP-INV-002-SRC-FOREIGN-PROCESS-001", {f["code"] for f in findings})
+            self.assertNotEqual(before["sourceDigest"], after["sourceDigest"])
+
+    def test_only_the_fixed_bootstrap_invocation_is_admitted(self) -> None:
+        rel = "crates/fss-cli/src/fss_cmd.rs"
+        source = (REPO_ROOT / rel).read_text()
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_clean_repo(Path(td))
+            dest = repo / rel
+            dest.parent.mkdir(parents=True)
+            for name, text in (
+                ("original", source),
+                ("script", source.replace('.arg("scripts/qualify.sh")', '.arg("scripts/other.sh")')),
+                ("inline", source.replace('.arg("--")', '.arg("-c")')),
+                ("extra", source + '\nfn extra() { let _ = Command::new("bash"); }\n'),
+                ("caller", source + '\nfn other() { run_qualification_bootstrap(root, args); }\n'),
+            ):
+                with self.subTest(name=name):
+                    dest.write_text(text)
+                    findings = []
+                    result = v.verify_production_source_and_controls(repo, findings)
+                    if name == "original":
+                        self.assertEqual(findings, [])
+                        self.assertEqual(len(result["bootstrapProcesses"]), 1)
+                    else:
+                        self.assertIn("ERR-DEP-INV-002-SRC-FOREIGN-PROCESS-001", {f["code"] for f in findings})
+
+    def test_empty_closure_and_invalid_injected_metadata_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_clean_repo(Path(td))
+            for data in ({}, {"packages": [], "resolve": None}, {"packages": [None]}):
+                rc, rep = self._run_fixture(repo, metadata=data)
+                self.assertEqual(rc, 1)
+                self.assertTrue(rep["findings"])
+            shutil.rmtree(repo / "crates")
+            rc, rep = self._run_fixture(repo)
+            self.assertEqual(rc, 1)
+            self.assertTrue(rep["findings"])
+
+    def test_lock_counts_package_versions_and_refuses_unlocked_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_clean_repo(Path(td))
+            lock = repo / "Cargo.lock"
+            with lock.open("a", encoding="utf-8") as out:
+                out.write('\n[[package]]\nname = "fss-sample"\nversion = "0.0.2"\n')
+            rc, report = self._run_fixture(repo)
+            self.assertEqual(rc, 0, report["findings"])
+            self.assertEqual(report["closureScan"]["lockPackageCount"], 2)
+            metadata = {
+                "workspace_members": ["sample"],
+                "packages": [{"id": "sample", "name": "fss-sample", "edition": "2024",
+                              "version": "0.0.1", "targets": [{"kind": ["lib"]}]}],
+                "resolve": {"nodes": [{"id": "sample", "features": []}]},
+            }
+            rc, report = self._run_fixture(repo, metadata)
+            self.assertEqual(rc, 0, report["findings"])
+            metadata["packages"][0]["version"] = "0.0.3"
+            rc, report = self._run_fixture(repo, metadata)
+            self.assertEqual(rc, 1)
+            self.assertIn("ERR-DEP-INV-002-METADATA-PARSE-001", {f["code"] for f in report["findings"]})
+            lock.write_text('[[package]]\nname = "fss-sample"\n', encoding="utf-8")
+            self.assertEqual(self._run_fixture(repo)[0], 1)
 
     def test_rejects_foreign_crates_in_lockfile_and_metadata(self) -> None:
         for crate in ("pyo3", "deno_core", "jni", "cxx", "cc", "libloading", "ort", "opencv"):
@@ -260,6 +357,46 @@ class DepInv002AdversarialFixtureTests(unittest.TestCase):
 
 
 class DepInv002AuthorityCancellationAndBundleIntegrityTests(unittest.TestCase):
+    def test_bundle_consistency_and_live_gate_reject_incomplete_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = make_synthetic_clean_repo(root)
+            bundle = root / "bundle"
+            self.assertEqual(v.main([
+                "verify", "--authority", "test", "--repo-root", str(repo),
+                "--skip-cargo-metadata", "--bundle-dir", str(bundle),
+            ]), 0)
+            path = bundle / "manifest.json"
+            original = path.read_bytes()
+            for field in ("terminalState", "artifacts", "contractBasis"):
+                with self.subTest(field=field):
+                    manifest = json.loads(original)
+                    if field == "artifacts":
+                        manifest[field]["findings.json"] = manifest[field]["report.json"]
+                    else:
+                        manifest[field] = "inconsistent"
+                    del manifest["manifestDigest"]
+                    manifest["manifestDigest"] = v.sha256_bytes(v.canonical_json_bytes(manifest))
+                    path.write_bytes(v.canonical_json_bytes(manifest))
+                    self.assertFalse(v.verify_bundle(bundle)[0])
+            path.write_bytes(b"[]")
+            self.assertFalse(v.verify_bundle(bundle)[0])
+            path.write_bytes(original)
+            self.assertTrue(v.verify_bundle(bundle)[0])
+            self.assertFalse(v.verify_bundle(bundle, require_live=True)[0])
+
+            # Even a correctly checksummed set cannot omit a phase or disagree
+            # about which files the verifier scanned.
+            report = json.loads((bundle / "report.json").read_bytes())
+            events = [json.loads(line) for line in (bundle / "events.jsonl").read_bytes().splitlines()]
+            for changed_events, census in (
+                (events[:-1], report["languageCensus"]),
+                (events, {**report["languageCensus"], "productionRustFilesScanned": 7}),
+            ):
+                v.publish_bundle(bundle, report=report, events=changed_events, census=census,
+                                 closure_summary=report["closureScan"])
+                self.assertFalse(v.verify_bundle(bundle)[0])
+
     def test_unauthorized_stale_generation_and_cancellation_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = make_synthetic_clean_repo(Path(td))
@@ -278,6 +415,9 @@ class DepInv002AuthorityCancellationAndBundleIntegrityTests(unittest.TestCase):
             rc = v.main(["verify", "--authority", "a", "--repo-root", str(repo), "--cancel-after-phase", "2", "--skip-cargo-metadata", "--bundle-dir", str(b_cancel)])
             self.assertEqual(rc, 1)
             self.assertEqual(json.loads((b_cancel / "report.json").read_text())["terminalState"], "cancelled")
+            for negative in (b_stale, b_cancel):
+                self.assertTrue(v.verify_bundle(negative)[0])
+                self.assertFalse(v.verify_bundle(negative, require_live=True)[0])
 
     def test_verify_bundle_rejects_tamper_traversal_and_secret_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:

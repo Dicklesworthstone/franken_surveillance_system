@@ -32,6 +32,12 @@ MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_CORPUS_BYTES = 64 * 1024 * 1024
 MAX_SOURCES = 4096
 ID_RE = re.compile(r"\bFSS-\d{3}\b")
+# Dated proof paths use lowercase filenames. Resolve the numeric reference
+# through the same owner lookup as prose while preserving source locations.
+PROOF_SEED = re.compile(
+    r'(?<="qualification-artifacts/)fss-(?=[0-9]{3}-[a-z]+(?:-[a-z]+)*-'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.patch)?")'
+)
 # Treat backticked lowercase compound identifiers as single lexical tokens. A
 # seed-like substring inside another name is not a separate requirement reference.
 SEED_SPELLING = re.compile(
@@ -135,6 +141,8 @@ def check(root: Path = ROOT) -> dict[str, Any]:
         except (OSError, ValueError, UnicodeError):
             findings.append(finding("INPUT", rel))
             continue
+        if rel.endswith(".json") and rel != REGISTRY:
+            text = PROOF_SEED.sub("FSS-", text)
         texts[rel] = text
         # Only allowlisted IDs/count integers/locations, never source lines/titles.
         sources.append({"path": rel, "digest": digest(raw), "bytes": len(raw),

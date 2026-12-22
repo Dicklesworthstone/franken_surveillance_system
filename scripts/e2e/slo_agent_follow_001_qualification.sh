@@ -17,5 +17,5 @@ e2e_init "slo_agent_follow_001_qualification" "fss-x4a.30.74" "$@"
 export FSS_EXPECTED_ROSTER="slo_agent_follow_001_registry_provenance_matches_normative_files,slo_agent_follow_001_reference_campaign_is_bit_identical_and_qualifies_gate_115,gate_115_follow_rejects_all_22_latency_coalescing_capture_tamper_expiry_and_overclaim_classes,slo_agent_follow_001_never_drops_nominal_failures_from_denominator_or_percentiles"
 e2e_step "slo_registry_validate" python3 scripts/slo_validate.py --quiet
 e2e_expect_exit "slo_registry_validate" 0
-e2e_cargo_test "fss-reference" "slo_agent_follow_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_agent_follow_001_qualification_contract"
 e2e_summary

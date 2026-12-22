@@ -112,4 +112,4 @@ jobs:
         run: bash scripts/check_rtsp_capture_smoke.sh follow-continuity
       - name: Capture and event CLI Clippy
         if: success() || failure()
-        run: cargo +nightly-2026-12-07 clippy --no-deps --locked --offline -p fss-cli --bin fss-capture-rtsp --bin fss-event -- -D warnings
+        run: cargo +nightly-2026-12-07 clippy --no-deps --locked --offline -p fss-cli --bin fss -- -D warnings

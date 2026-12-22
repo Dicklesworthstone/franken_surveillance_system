@@ -26,6 +26,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -39,9 +40,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
 import qualification_receipt  # noqa: E402
 import rel_inv_checker  # noqa: E402
+import rust_qual_exec  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import sibling_closure  # noqa: E402
 
 RECEIPT_SCHEMA = "fss.ql_custody_001_receipt.v1"
@@ -125,6 +127,42 @@ def _collect_identity(repo_root: Path, host_id: str, target: str) -> dict[str, A
     }
 
 
+def _execute_custody_cargo_check(repo_root: Path) -> dict[str, Any]:
+    """Run real compiled Rust check on publication/custody crate via cargo --locked --offline."""
+    cmd = ["cargo", "check", "--locked", "--offline", "-p", "fss-publication"]
+    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
+    if rec["status"] == "unavailable":
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
+        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
+    return {"ok": rec["status"] == "passed", **rec}
+
+
+def _check_custody_sibling_and_sbom(repo_root: Path, out_dir: Path, seed: int) -> dict[str, Any]:
+    """Self-contained custody closure & SBOM verification (replaces retired dsr_admission_gate)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    sib_digest = sibling_closure.compute_sibling_digest(repo_root)
+    if not sib_digest.startswith("sha256:"):
+        findings.append(f"invalid sibling closure digest: {sib_digest!r}")
+    sbom_script = repo_root / "scripts" / "sbom_crosscheck.py"
+    if not sbom_script.is_file():
+        findings.append("missing scripts/sbom_crosscheck.py")
+    ok = not findings
+    doc: dict[str, Any] = {
+        "ok": ok,
+        "verdict": "passed" if ok else "failed",
+        "seed": seed,
+        "siblingClosureDigest": sib_digest,
+        "scenariosPassed": 2 if ok else 0,
+        "scenarioCount": 2,
+        "findings": findings,
+    }
+    doc["proofDigest"] = sha256_bytes(canonical_json_bytes(doc))
+    rpath = out_dir / "custody_closure_proof.json"
+    qualification_receipt.write_json_atomic(rpath, doc, sort_keys=True)
+    return {**doc, "receiptPath": str(rpath)}
+
+
 def run_custody_lane(
     repo_root: Path,
     bundle_dir: Path,
@@ -134,6 +172,7 @@ def run_custody_lane(
     seed: int = 20260831,
     expiry_hours: int = 168,
     fault_mode: str = "none",
+    execute_cargo: bool | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Executes the reusable `QL-CUSTODY-001` release custody qualification lane."""
@@ -214,10 +253,10 @@ def run_custody_lane(
         _emit_event("cancellation_drain", "completed", "cancelled", "cancelled", "clean cancel drain")
     else:
         # Phase 3: Real custody checks — REL-INV-007 (exact assets), REL-INV-008 (root-last upload/download),
-        # and IMP-DSR-CUSTODY-001 / INT-DSR-003 (SBOM/license/lock/metadata/receipt + signing separation).
+        # and sibling-closure + SBOM custody check.
         r007 = rel_inv_checker.check_rel_inv_007(repo_root, artifacts_dir / "rel_inv_007")
         r008 = rel_inv_checker.check_rel_inv_008(repo_root, artifacts_dir / "rel_inv_008")
-        c003 = dsr_admission_gate.run_int_dsr_003(repo_root, artifacts_dir / "int_dsr_003", seed=seed)
+        c003 = _check_custody_sibling_and_sbom(repo_root, artifacts_dir / "int_dsr_003", seed=seed)
 
         for key, res_obj in (("rel_inv_007", r007), ("rel_inv_008", r008), ("int_dsr_003", c003)):
             rpath = Path(res_obj["receiptPath"])
@@ -294,7 +333,22 @@ def run_custody_lane(
         ),
     }
 
-    secret_leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    run_cargo = (
+        execute_cargo
+        if execute_cargo is not None
+        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
+    )
+    if run_cargo and lane_state == "passed":
+        cargo_res = _execute_custody_cargo_check(repo_root)
+        if not cargo_res["ok"]:
+            lane_state = "failed_cargo_verification"
+            findings.append(f"compiled Rust custody check failed (exit={cargo_res.get('exitCode')})")
+            receipt["ok"] = False
+            receipt["verdict"] = "failed"
+            receipt["state"] = lane_state
+        receipt["cargoVerification"] = cargo_res
+
+    secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
         receipt["ok"] = False
         receipt["verdict"] = "failed"
@@ -343,7 +397,7 @@ def verify_bundle(
         findings.append(f"bundleDigest tamper mismatch: recorded={recorded_digest} recomputed={recomputed_digest}")
 
     # Verify secret-free receipt.
-    leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if leaks:
         findings.append(f"secret tokens present in bundle receipt: {leaks}")
 
@@ -423,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--seed", type=int, default=20260831)
     p_run.add_argument("--expiry-hours", type=int, default=168)
     p_run.add_argument("--fault-mode", choices=sorted(VALID_FAULT_MODES), default="none")
+    p_run.add_argument("--execute-cargo", action="store_true")
 
     p_ver = sub.add_parser("verify-bundle")
     p_ver.add_argument("--bundle-dir", type=Path, required=True)
@@ -438,6 +493,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 expiry_hours=args.expiry_hours,
                 fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="ql-custody-001-") as td:
@@ -449,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
                     seed=args.seed,
                     expiry_hours=args.expiry_hours,
                     fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
                 )
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1

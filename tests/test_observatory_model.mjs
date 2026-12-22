@@ -47,6 +47,18 @@ test('unassigned domains never become named independent failure domains',()=>{
  const s=m.evidenceSummary({edges:[{digest:'x',relation:'supports',failureDomain:''}]});
  assert.equal(s.namedDomains,0);assert.equal(s.unassigned,1);
 });
+test('only attributed references count toward a shared failure domain',()=>{
+ const edges=['room','',undefined,'   '].map((failureDomain,i)=>({failureDomain,digest:String(i),relation:'supports'}));
+ const first=m.evidenceSummary({record:{evidence:edges}});
+ assert.equal(first.edges,edges);
+ assert.equal(first.namedDomains,1);
+ assert.equal(first.assignedReferences,1);
+ assert.equal(first.unassigned,3);
+ const mixed=m.evidenceSummary({edges:[...edges,{...edges[0],relation:'contradicts'}]});
+ assert.equal(mixed.assignedReferences,2);
+ assert.equal(mixed.assignedReferences+mixed.unassigned,mixed.references);
+ assert.equal(mixed.contradictions,1);
+});
 test('frontier filtering never mutates or silently filters the spatial inventory',()=>{
  const all=m.bindThreats(scene(),metadata,now), saved=all.map(t=>t.id);
  assert.equal(m.frontierItems(all,'unplaced').length,1);
@@ -132,4 +144,28 @@ test('evidence constellation preserves correlation structure without inventing i
  assert.equal(c.domains[0].repeatedReferences,1);
  assert.equal(c.domains[1].neutral,1);
  assert.equal(c.domains[2].contradictions,1);
+});
+
+test('failure domain counts reconcile with references across repeated and unassigned objects',()=>{
+ const evidence=[
+  {relation:'supports',digest:'a',failureDomain:'room'},
+  {relation:'contradicts',digest:'a',failureDomain:'room'},
+  {relation:'derived_from',digest:'b',failureDomain:'room'},
+  {relation:'supports',digest:'b',failureDomain:''},
+ ];
+ const c=m.evidenceConstellation({record:{evidence}});
+ assert.equal(c.namedDomains,1);
+ assert.equal(c.unassigned,1);
+ assert.equal(c.uniqueObjects,2);
+ assert.equal(c.duplicateReferences,2);
+ assert.equal(c.domains[0].uniqueObjects,2);
+ assert.equal(c.domains[0].repeatedReferences,1);
+ for(const key of ['supports','contradictions','neutral','references']){
+  assert.equal(c.domains.reduce((n,d)=>n+d[key],0),c[key]);
+ }
+ const missing=m.evidenceConstellation({edges:[evidence[3]]});
+ assert.equal(missing.namedDomains,0);
+ assert.equal(missing.unassigned,1);
+ assert.equal(missing.domains[0].supports,1);
+ assert.deepEqual(m.evidenceConstellation({edges:[]}).domains,[]);
 });

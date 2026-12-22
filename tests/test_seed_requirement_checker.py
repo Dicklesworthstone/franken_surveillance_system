@@ -181,6 +181,18 @@ class SeedCorpusTests(unittest.TestCase):
         findings = self.assert_failure("ERR-SEED-IDENTITIES-001")["findings"]
         self.assertEqual(sum(row["file"] == "docs/seed-planted.md" for row in findings), 2)
 
+    def test_dated_proof_paths_resolve_owners_without_hiding_malformed_ids(self):
+        path = self.root / "docs/seed-proof.json"
+        value = "qualification-artifacts/fss-217-selector-2026-12-18"
+        path.write_text(json.dumps({"proof_root": value, "overlay": value + ".patch"}))
+        report = checker.check(self.root)
+        self.assertEqual(report["findings"], [])
+        row = next(r for r in report["sources"] if r["path"] == "docs/seed-proof.json")
+        self.assertEqual([entry["id"] for entry in row["identities"]], ["FSS-217", "FSS-217"])
+        path.write_text(json.dumps({"proof_root": value.replace("217", "999"), "bad": "fss-217"}))
+        findings = self.assert_failure("ERR-SEED-OWNER-001")["findings"]
+        self.assertEqual({row["code"] for row in findings}, {"ERR-SEED-OWNER-001", "ERR-SEED-IDENTITIES-001"})
+
     def test_unknown_reference_and_conflicting_definition_have_no_owner(self):
         path = self.root / "docs/seed-planted.md"
         for prose in ("This requirement depends on FSS-999.\n",

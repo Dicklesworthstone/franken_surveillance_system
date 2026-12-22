@@ -17,5 +17,5 @@ e2e_init "slo_delete_001_qualification" "fss-x4a.30.72" "$@"
 export FSS_EXPECTED_ROSTER="slo_delete_001_registry_provenance_matches_normative_files,slo_delete_001_reference_campaign_is_bit_identical_and_satisfies_gate_120,gate_120_rejects_all_15_deletion_deadline_bypass_tamper_and_overclaim_classes,slo_delete_001_never_drops_deadline_breaches_and_segregates_remote_backends"
 e2e_step "slo_registry_validate" python3 scripts/slo_validate.py --quiet
 e2e_expect_exit "slo_registry_validate" 0
-e2e_cargo_test "fss-reference" "slo_delete_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_delete_001_qualification_contract"
 e2e_summary

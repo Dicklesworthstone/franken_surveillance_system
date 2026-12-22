@@ -23,7 +23,7 @@ import sys
 sys.stdout.write("Line before secret\n")
 sys.stdout.write("Auth" + "orization: Basic dXNlcjpwYXNz\n")
 sys.stdout.write("password hunter42\n")
-sys.stdout.write("token=ghp_ABC123secrettoken456\n")
+sys.stdout.write("token=ghp_" "ABC123secrettoken456\n")
 # Value-redacted pattern:
 sys.stdout.write("Bearer secretbearer789\n")
 sys.stdout.write("Line after secret\n")

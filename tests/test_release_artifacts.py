@@ -47,7 +47,7 @@ def digest(path: Path) -> str:
 
 
 class ReleaseArtifactTests(unittest.TestCase):
-    def make_input(self, root: Path) -> None:
+    def make_input(self, root: Path, target: str = "x86_64-unknown-linux-gnu") -> None:
         stage = root / "stage"
         receipts = root / "receipts"
         artifacts = root / "artifacts"
@@ -64,16 +64,16 @@ class ReleaseArtifactTests(unittest.TestCase):
                 {
                     "schema": "fss.release_build_receipt.v1",
                     "version": "0.0.1",
-                    "target": "fixture",
-                    "hostTarget": "fixture",
+                    "target": target,
+                    "hostTarget": target,
                     "toolchain": "nightly-2026-08-31",
                     "sourceCommit": COMMIT,
                     "sourceDateEpoch": EPOCH,
-                    "cargoLockSha256": "0" * 64,
-                    "repositoryManifestSha256": "0" * 64,
-                    "cargoMetadataSha256": "0" * 64,
-                    "smokeHelpSha256": "0" * 64,
-                    "capabilitiesSha256": "0" * 64,
+                    "cargoLockSha256": "1" * 64,
+                    "repositoryManifestSha256": "2" * 64,
+                    "cargoMetadataSha256": "3" * 64,
+                    "smokeHelpSha256": "4" * 64,
+                    "capabilitiesSha256": "5" * 64,
                     "claimBoundary": "design_skeleton",
                 },
                 sort_keys=True,
@@ -110,7 +110,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         )
 
     def run_case(self, root: Path, target: str) -> Path:
-        self.make_input(root)
+        self.make_input(root, target)
         common = [
             "--version",
             "0.0.1",
@@ -281,6 +281,57 @@ class ReleaseArtifactTests(unittest.TestCase):
             for path in candidates
             if path.is_file()
         }
+
+    def test_native_stage_accepts_long_commit_and_complete_layered_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.make_input(root)
+            path = root / "receipts" / "build.json"
+            build = json.loads(path.read_bytes())
+            build.update(sourceCommit="a" * 64, repositoryManifestBaseSha256="b" * 64,
+                         repositoryManifestDeltaSha256="c" * 64,
+                         repositoryManifestEffectiveRoot="sha256:" + build["repositoryManifestSha256"])
+            path.write_text(json.dumps(build), encoding="utf-8")
+            args = [sys.executable, str(SCRIPT), *self.verify_args(root)]
+            subprocess.run(args, check=True, timeout=30)
+            build["repositoryManifestEffectiveRoot"] = "sha256:" + "1" * 64
+            path.write_text(json.dumps(build), encoding="utf-8")
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("inconsistent manifest root", proc.stderr)
+
+    def test_native_identity_required_before_verification_or_packaging(self) -> None:
+        target = "aarch64-apple-darwin"
+        for key, value in (
+            ("hostTarget", "x86_64-unknown-linux-gnu"), ("target", "x86_64-apple-darwin"),
+            ("hostTarget", None), ("version", "0.0.2"), ("sourceDateEpoch", EPOCH + 1),
+            ("schema", "unrecognized"), ("sourceCommit", "2" * 40), ("duplicate", target),
+            ("cargoLockSha256", "0" * 64), ("toolchain", "nightly-2026-02-30"),
+            ("smokeHelpSha256", None), ("repositoryManifestBaseSha256", "a" * 64),
+        ):
+            with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                self.make_input(root, target)
+                path = root / "receipts" / "build.json"
+                doc = json.loads(path.read_bytes())
+                if key == "duplicate":
+                    raw = '{"hostTarget":"wrong",' + json.dumps(doc)[1:]
+                else:
+                    doc[key] = value
+                    raw = json.dumps(doc)
+                path.write_text(raw, encoding="utf-8")
+                if key != "sourceCommit":
+                    verified = subprocess.run(
+                        [sys.executable, str(SCRIPT), *self.verify_args(root, target)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(verified.returncode, 0)
+                    self.assertIn("REL-INV-005", verified.stderr)
+                packaged = self.run_package(root, target)
+                self.assertNotEqual(packaged.returncode, 0)
+                self.assertIn("REL-INV-005", packaged.stderr)
+                self.assertEqual(list((root / "artifacts").iterdir()), [])
+                self.assertEqual(list((root / "receipts").iterdir()), [path])
 
     def test_package_refuses_leftover_atomic_writer_temp_file(self) -> None:
         """fss-0uofb: a `.<name>.tmp.<suffix>` file left in the artifacts directory by a killed

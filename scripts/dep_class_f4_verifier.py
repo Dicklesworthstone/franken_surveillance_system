@@ -106,10 +106,7 @@ FOREIGN_PROCESS_RE = re.compile(
     r'Command\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:ffmpeg|ffprobe|python|python3|node|onnxruntime|java)"'
 )
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b")
-LAB_SYMBOLS_RE = re.compile(
-    r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
-    r"\bLabSession\b|\bLabOracleExecutor\b|\bLabTaint\b|\bLabOutput\b"
-)
+LAB_SYMBOLS_RE = foreign_model_runtime_absence.LAB_SYMBOLS_RE
 LAB_GATE_LINE_RE = re.compile(r'#\[cfg\(any\(feature = "lab-oracle", test\)\)\]')
 BUILD_FOREIGN_RE = re.compile(
     r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)|bindgen|pkg_config|cmake|autotools|download|reqwest|ureq|curl)'
@@ -697,7 +694,7 @@ def verify_cargo_closure_and_sources(
                 _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", rel,
                              "production source uses dynamic library loading (libloading/dlopen/LoadLibrary)",
                              "Remove dynamic loading from production source.")
-            if LAB_SYMBOLS_RE.search(raw):
+            if foreign_model_runtime_absence.references_lab_surface(raw):
                 if rs == rt_src / "lab.rs":
                     continue
                 if rs == rt_src / "lib.rs":

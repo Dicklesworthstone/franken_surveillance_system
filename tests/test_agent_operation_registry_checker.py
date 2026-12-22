@@ -92,6 +92,29 @@ class AgentOperationRegistryCheckerTests(unittest.TestCase):
         _, codes = self.error_codes()
         self.assertIn(ERR_OP_REGISTRY_DRIFT, codes)
 
+    def test_recovery_additions_cannot_be_dropped_or_moved_into_frozen_rows(self) -> None:
+        path = self.fake_root / "crates/fss-core/src/agent_operation.rs"
+        original = path.read_text(encoding="utf-8")
+        addition = '("AOP-001", OperationRetryClass::SafeReadRetry),'
+        self.assertIn(addition, original)
+        missing = original.replace(addition, "")
+        row = extract_rust_canonical_rows(path)["AOP-001"]
+        for changed in (
+            missing,
+            missing.replace(row, row + ";safe_read_retry"),
+            original.replace(addition, addition + addition),
+            original.replace(addition, addition.replace("AOP-001", "AOP-099")),
+        ):
+            with self.subTest(change=changed.find(addition)):
+                path.write_text(changed, encoding="utf-8")
+                _, codes = self.error_codes()
+                self.assertIn(ERR_OP_RUST_DRIFT, codes)
+
+    def test_registered_response_extensions_must_match_exactly(self) -> None:
+        self.replace_row("AOP-012", lambda row: row["retryClasses"].pop())
+        _, codes = self.error_codes()
+        self.assertIn(ERR_OP_RUST_DRIFT, codes)
+
     def test_markdown_missing_row_is_detected(self) -> None:
         md_path = self.fake_root / "registries/AGENT_OPERATIONS.md"
         lines = [

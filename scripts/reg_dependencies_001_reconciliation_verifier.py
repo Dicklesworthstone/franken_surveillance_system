@@ -13,7 +13,7 @@ Builds and verifies the deterministic aggregate coverage manifest uniting:
     verifiers, unit/adversarial test suites, and E2E scripts;
   - Allowlist invariants (`architecture/dependency_allowlist.toml`), including
     exact family/project bijection, disjoint laboratory-oracle row split, and
-    neutral preservation of pending owner decision `fss-ndxis`;
+    verification of the ADR-0015 resolution of `fss-ndxis` alongside pending decisions;
   - Live execution of `scripts/dependency_registry_checker.py` (optional skip in
     synthetic fixtures) and root-last 6-file proof bundle publication + offline
     `verify-bundle`.
@@ -36,6 +36,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import dependency_authority  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.reg_dependencies_001_report.v1"
@@ -43,7 +44,12 @@ BUNDLE_SCHEMA = "fss.reg_dependencies_001_bundle.v1"
 EVENT_SCHEMA = "fss.reg_dependencies_001_event.v1"
 COVERAGE_SCHEMA = "fss.reg_dependencies_001_coverage_manifest.v1"
 DIGESTS_SCHEMA = "fss.reg_dependencies_001_cross_registry_digests.v1"
-VERIFIER_GENERATION = "fss-reg-dependencies-001-verifier:v1"
+VERIFIER_GENERATION = "fss-reg-dependencies-001-verifier:v2"
+
+# The decision is historical. Pin the accepted document and the exact scope
+# of its allowlist record, independently of later closure version updates.
+ADR_0015_SHA256 = "sha256:cb4f9882e9d71428ed86ab64e5a09dadf2c841f00da35fc0d4d4570c37601f9a"
+NDXIS_RESOLUTION_SHA256 = "sha256:ab987538a9f2bbf2f78ff0dba8ec629eb252c8df6c09317ec99d95ae70e0f5e2"
 
 CONTRACT_BASIS = {
     "stableId": "REG-DEPENDENCIES-001",
@@ -298,6 +304,7 @@ def reconcile_registries(
         "rootConstitutionMd": "DEPENDENCY_CONSTITUTION.md",
         "docsConstitutionMd": "docs/DEPENDENCY_CONSTITUTION.md",
         "dependencyAllowlistToml": "architecture/dependency_allowlist.toml",
+        "adr0015": "docs/adr/ADR-0015-asupersync-closure-and-mechanism-owned-f3-admission.md",
         "frankenImportsJson": "architecture/franken_imports.json",
         "crateTopologyJson": "architecture/crate_topology.json",
     }
@@ -308,6 +315,7 @@ def reconcile_registries(
         "registryFreezeDigest": None,
         "constitutionFreezeDigest": None,
         "pendingOwnerDecisions": {},
+        "resolvedOwnerDecisions": {},
     }
     coverage: dict[str, Any] = {
         "schema": COVERAGE_SCHEMA,
@@ -357,6 +365,17 @@ def reconcile_registries(
             "architecture/",
             f"Failed to parse machine dependency authority files: {exc}",
             "Repair malformed JSON/TOML in architecture/.",
+        )
+        return coverage, digests
+
+    shape_errors = []
+    dependency_authority.validate_shape(
+        allow_doc, dependency_authority.ALLOWLIST_SPEC, required_files["dependencyAllowlistToml"], "#", shape_errors
+    )
+    if shape_errors:
+        _add_finding(
+            findings, "ERR-REG-DEP-001-PARSE-ERROR-001", required_files["dependencyAllowlistToml"],
+            "Invalid dependency allowlist structure.", "Repair the allowlist using dependency_authority.ALLOWLIST_SPEC.",
         )
         return coverage, digests
 
@@ -587,7 +606,7 @@ def reconcile_registries(
             "e2e": imeta["e2e"],
         })
 
-    # 6. Validate allowlist cross-invariants + pending owner decision fss-ndxis preservation
+    # 6. Check both pending decisions and the accepted resolution.
     in_house = allow_doc.get("in_house", {})
     allowed_fams = set(in_house.get("allowed_families", []))
     proj_union: set[str] = set()
@@ -617,24 +636,30 @@ def reconcile_registries(
             "Ensure every excluded oracle appears in exactly one DEP-CLASS-F4 registry row list.",
         )
 
-    pending = allow_doc.get("pending_owner_decisions", {})
-    if "fss-ndxis" not in pending:
+    pending = allow_doc["pending_owner_decisions"]
+    for dec_id, dec_val in sorted(pending.items()):
+        digests["pendingOwnerDecisions"][dec_id] = {
+            "registryRow": dec_val["registry_row"],
+            "crates": dec_val["crates"],
+            "status": "pending_owner_decision",
+        }
+    record_digest = sha256_bytes(allow_doc["resolved_drifts"].get("fss-ndxis", "").encode("utf-8"))
+    if ("fss-ndxis" in pending or record_digest != NDXIS_RESOLUTION_SHA256
+            or digests["files"]["adr0015"] != ADR_0015_SHA256):
         _add_finding(
             findings,
             "ERR-REG-DEP-001-PENDING-DECISION-DROPPED-001",
-            "architecture/dependency_allowlist.toml#pending_owner_decisions",
-            "Open owner decision fss-ndxis was removed or silently resolved.",
-            "Preserve pending_owner_decisions.fss-ndxis until the owner explicitly records a decision.",
-            expected="fss-ndxis_present",
-            actual="missing",
+            "architecture/dependency_allowlist.toml#resolved_drifts.fss-ndxis",
+            "Missing, changed or conflicting ADR-0015 resolution of fss-ndxis.",
+            "Check the accepted ADR and its transitive-only scope. Preserve DEP-AUD-023.",
+            expected=NDXIS_RESOLUTION_SHA256,
+            actual=record_digest,
         )
     else:
-        for dec_id, dec_val in sorted(pending.items()):
-            digests["pendingOwnerDecisions"][dec_id] = {
-                "registryRow": dec_val.get("registry_row"),
-                "crates": list(dec_val.get("crates", [])),
-                "status": "pending_owner_decision",
-            }
+        digests["resolvedOwnerDecisions"]["fss-ndxis"] = {
+            "decision": "ADR-0015",
+            "recordDigest": record_digest,
+        }
 
     coverage["allowlistInvariants"] = {
         "inHouseFamilyCount": len(allowed_fams),
@@ -642,6 +667,7 @@ def reconcile_registries(
         "asupersyncClosureCount": len(allow_doc.get("asupersync_closure", {}).get("crates", [])),
         "forbiddenCrateCount": len(allow_doc.get("forbidden", {}).get("crates", [])),
         "pendingOwnerDecisionIds": sorted(pending.keys()),
+        "resolvedOwnerDecisionIds": sorted(digests["resolvedOwnerDecisions"]),
     }
 
     # 7. Built-in negative self-controls (verify predicate sensitivity)
@@ -649,7 +675,7 @@ def reconcile_registries(
         ("embedded_count_is_5", len(EMBEDDED_SNAPSHOT_ROW_IDS) == 5),
         ("class_count_is_5", len(EXPECTED_CLASS_IDS) == 5),
         ("invariant_count_is_10", len(EXPECTED_INVARIANT_IDS) == 10),
-        ("secret_redaction_active", "[REDACTED_GH_TOKEN]" in redact_text("ghp_1234567890abcdef1234567890")),
+        ("secret_redaction_active", "[REDACTED_GH_TOKEN]" in redact_text("ghp_" "1234567890abcdef1234567890")),
         ("bearer_redaction_active", "[REDACTED]" in redact_text("Authorization: Bearer supersecrettoken12345")),
     ]
     fired = sum(1 for _, ok in controls if ok)
@@ -689,6 +715,7 @@ def publish_bundle(
         f"- **Registry Freeze Digest:** `{redacted_digests.get('registryFreezeDigest')}`",
         f"- **Constitution Freeze Digest:** `{redacted_digests.get('constitutionFreezeDigest')}`",
         f"- **Pending Owner Decisions Preserved:** `{sorted(redacted_digests.get('pendingOwnerDecisions', {}).keys())}`",
+        f"- **Verified Owner Decisions:** `{sorted(redacted_digests.get('resolvedOwnerDecisions', {}).keys())}`",
         f"- **Findings:** `{len(redacted_report['findings'])}`",
         f"- **No-Claim Boundary:** {redacted_report['noClaimBoundary']}",
         "",
@@ -729,25 +756,45 @@ def publish_bundle(
 def verify_bundle(bundle_dir: Path) -> tuple[bool, dict[str, Any]]:
     errors: list[str] = []
     manifest_path = bundle_dir / "manifest.json"
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink() or not manifest_path.is_file():
         return False, {"verified": False, "verdict": "fail", "errors": ["manifest.json missing"]}
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return False, {"verified": False, "verdict": "fail", "errors": [f"manifest.json unreadable: {exc}"]}
+        manifest, issues = dependency_authority.parse_json_text(manifest_path.read_text(encoding="utf-8"), "manifest.json")
+        if issues or not isinstance(manifest, dict) or not isinstance(manifest.get("artifacts"), list):
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        return False, {"verified": False, "verdict": "fail", "errors": ["manifest.json unreadable or malformed"]}
 
     if manifest.get("schema") != BUNDLE_SCHEMA:
-        errors.append(f"unexpected manifest schema: {manifest.get('schema')}")
+        errors.append("unexpected manifest schema")
+    if manifest.get("contractBasis") != CONTRACT_BASIS:
+        errors.append("unexpected contract basis")
+    generation = manifest.get("verifierGeneration")
+    if generation not in ("fss-reg-dependencies-001-verifier:v1", VERIFIER_GENERATION):
+        errors.append("unknown verifier generation")
+        generation = None
+    verdict = manifest.get("verdict")
+    if verdict not in ("pass", "fail") or type(manifest.get("leasedGeneration")) is not int:
+        errors.append("invalid verdict or generation")
+        verdict = "fail"
 
     claimed_digest = manifest.get("manifestDigest")
     body = {k: v for k, v in manifest.items() if k != "manifestDigest"}
-    expected_digest = sha256_bytes(canonical_json_bytes(body))
+    try:
+        expected_digest = sha256_bytes(canonical_json_bytes(body))
+    except (ValueError, RecursionError):
+        return False, {"verified": False, "verdict": "fail", "errors": ["invalid manifest encoding"]}
     if claimed_digest != expected_digest:
-        errors.append(f"manifestDigest mismatch: claimed={claimed_digest} expected={expected_digest}")
+        errors.append("manifestDigest mismatch")
+        claimed_digest = None
 
+    required = {"report.json", "coverage_manifest.json", "cross_registry_digests.json", "events.jsonl", "summary.md"}
     seen_names: set[str] = set()
-    for item in manifest.get("artifacts", []):
-        rel = str(item.get("path", ""))
+    for item in manifest["artifacts"]:
+        rel = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(rel, str) or rel not in required or rel in seen_names:
+            errors.append("unknown or duplicate artifact")
+            continue
         seen_names.add(rel)
         try:
             target = qualification_receipt.safe_bundle_path(bundle_dir, rel)
@@ -757,24 +804,42 @@ def verify_bundle(bundle_dir: Path) -> tuple[bool, dict[str, Any]]:
         if not target.is_file():
             errors.append(f"missing artifact {rel}")
             continue
-        raw = target.read_bytes()
-        if len(raw) != item.get("bytes"):
-            errors.append(f"byte length mismatch for {rel}: expected {item.get('bytes')} got {len(raw)}")
+        try:
+            raw = target.read_bytes()
+        except OSError:
+            errors.append(f"unreadable artifact {rel}")
+            continue
+        if type(item.get("bytes")) is not int or len(raw) != item["bytes"]:
+            errors.append(f"byte length mismatch for {rel}")
         if sha256_bytes(raw) != item.get("sha256"):
             errors.append(f"sha256 mismatch for {rel}")
+        if rel == "report.json":
+            fields = ("contractBasis", "verifierGeneration", "verdict", "terminalState", "leasedGeneration")
+            try:
+                report, issues = dependency_authority.parse_json_text(raw.decode("utf-8"), rel)
+                if issues or not isinstance(report, dict) or report.get("schema") != SCHEMA:
+                    raise ValueError
+                if any(k not in report or k not in manifest or type(report[k]) is not type(manifest[k])
+                       or report[k] != manifest[k] for k in fields):
+                    errors.append("manifest disagrees with report")
+                if report.get("verdict") == "pass" and (
+                    report.get("findings") != [] or report.get("terminalState") != "completed"
+                ):
+                    errors.append("passing report contains findings or is incomplete")
+            except (ValueError, RecursionError):
+                errors.append("unreadable or malformed report")
 
-    required = {"report.json", "coverage_manifest.json", "cross_registry_digests.json", "events.jsonl", "summary.md"}
     missing_req = sorted(required - seen_names)
     if missing_req:
         errors.append(f"missing required artifacts: {missing_req}")
 
     verified = len(errors) == 0
-    bundle_verdict = str(manifest.get("verdict", "fail"))
     return verified, {
         "schema": BUNDLE_SCHEMA,
         "verified": verified,
-        "bundleVerdict": bundle_verdict,
-        "verdict": bundle_verdict if verified else "fail",
+        "verifierGeneration": generation,
+        "bundleVerdict": verdict,
+        "verdict": verdict if verified else "fail",
         "manifestDigest": claimed_digest,
         "errors": errors,
     }
@@ -834,31 +899,37 @@ def run_verify(args: argparse.Namespace) -> int:
         emit(
             1,
             "reconcile_registries",
-            "ok",
+            "fail" if findings else "ok",
             f"rows={len(coverage.get('registryRows', []))} classes={len(coverage.get('constitutionClasses', []))} invariants={len(coverage.get('constitutionalInvariants', []))}",
         )
         if args.cancel_after_phase == 1:
             cancelled = True
 
         if not cancelled and not args.skip_registry_checker:
-            checker = repo_root / "scripts" / "dependency_registry_checker.py"
-            if checker.is_file():
-                proc = subprocess.run(
-                    [sys.executable, "-B", str(checker), "--repo-root", str(repo_root)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=120,
-                )
-                if proc.returncode != 0:
+            checker = _check_regular_file(
+                repo_root, "scripts/dependency_registry_checker.py", findings,
+                "ERR-REG-DEP-001-REGISTRY-CHECKER-FAILED-001",
+            )
+            if checker is None:
+                emit(2, "dependency_registry_checker", "fail", "missing or unsafe checker")
+            else:
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, "-B", str(checker), "--repo-root", str(repo_root)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=120,
+                    )
+                    passed, detail = proc.returncode == 0, f"rc={proc.returncode}"
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    passed, detail = False, type(exc).__name__
+                if not passed:
                     _add_finding(
                         findings,
                         "ERR-REG-DEP-001-REGISTRY-CHECKER-FAILED-001",
                         "scripts/dependency_registry_checker.py",
-                        f"dependency_registry_checker.py failed (exit {proc.returncode}): {(proc.stdout + proc.stderr).strip()[:240]}",
+                        f"dependency_registry_checker.py failed ({detail}).",
                         "Repair registry/mirror/freeze-digest drift reported by dependency_registry_checker.py.",
                     )
-                emit(2, "dependency_registry_checker", "ok" if proc.returncode == 0 else "fail", f"rc={proc.returncode}")
+                emit(2, "dependency_registry_checker", "ok" if passed else "fail", detail)
 
         if cancelled:
             _add_finding(
@@ -891,6 +962,7 @@ def run_verify(args: argparse.Namespace) -> int:
             "constitutionClassCount": len(coverage.get("constitutionClasses", [])),
             "constitutionalInvariantCount": len(coverage.get("constitutionalInvariants", [])),
             "pendingOwnerDecisionIds": sorted(digests.get("pendingOwnerDecisions", {}).keys()),
+            "resolvedOwnerDecisionIds": sorted(digests.get("resolvedOwnerDecisions", {}).keys()),
         },
         "digests": digests,
         "findings": findings,
@@ -898,7 +970,7 @@ def run_verify(args: argparse.Namespace) -> int:
             "Reconciles REG-DEPENDENCIES-001 (all 5 embedded 2026-08-31 rows + versioned v2 DEP-CLOSURE-001, "
             "all 5 DEP-CLASS-F0..F4 classes, and all 10 DEP-INV-001..010 invariants) against machine registries, "
             "human Markdown mirrors, allowlist cross-invariants, and on-disk verifier/test/E2E artifacts while "
-            "preserving open owner decision fss-ndxis neutrally. Does not claim full cross-registry graph closure "
+            "checking the ADR-0015 resolution of fss-ndxis. Does not claim full cross-registry graph closure "
             "(owned by fss-x4a.30.105) or release-host DSR receipts beyond this repository snapshot."
         ),
     }
@@ -919,6 +991,7 @@ def run_verify(args: argparse.Namespace) -> int:
             "constitutionClassCount": redacted["coverageSummary"]["constitutionClassCount"],
             "constitutionalInvariantCount": redacted["coverageSummary"]["constitutionalInvariantCount"],
             "pendingOwnerDecisionIds": redacted["coverageSummary"]["pendingOwnerDecisionIds"],
+            "resolvedOwnerDecisionIds": redacted["coverageSummary"]["resolvedOwnerDecisionIds"],
         }
         print(json.dumps(compact, sort_keys=True))
     else:

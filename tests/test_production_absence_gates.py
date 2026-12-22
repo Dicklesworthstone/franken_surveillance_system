@@ -75,6 +75,38 @@ class LabOracleAbsenceGateTests(unittest.TestCase):
             )
             self.assertEqual(self._run_all(root), [])
 
+    def test_test_only_asupersync_lab_is_distinct_from_the_oracle(self) -> None:
+        import dep_class_f4_verifier as f4
+        import dep_inv_008_lab_oracle_quarantine_verifier as inv8
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            source = root / "crates/fss-app/src/lib.rs"
+            runtime = "use asupersync::lab::{LabConfig, LabRuntime};"
+            test_only = "#[cfg(test)]\nmod tests { " + runtime + " }"
+            for text, forbidden in (
+                (test_only, False),
+                (runtime, True),
+                ("#[cfg(any(test, unix))]\n" + runtime, True),
+                ("// #[cfg(test)]\n" + runtime, True),
+                (test_only + " use lab::helper;", True),
+                (test_only + "\nuse fss_runtime::lab::LabSession;", True),
+                ("#[cfg(test)]\nuse fss_runtime::lab::LabSession;", True),
+            ):
+                with self.subTest(text=text):
+                    source.write_text(text, encoding="utf-8")
+                    violations = self._run_all(root)
+                    self.assertEqual(len(violations), int(forbidden), violations)
+                    for check, code in (
+                        (f4.verify_cargo_closure_and_sources, "ERR-DEP-F4-SOURCE-LEAK-001"),
+                        (inv8.verify_production_fallback_and_release_closure,
+                         "ERR-DEP-INV-008-LAB-SURFACE-BREACH-001"),
+                    ):
+                        findings = []
+                        check(root, findings, skip_cargo_metadata=True)
+                        self.assertEqual(code in {f["code"] for f in findings}, forbidden, findings)
+
     def test_target_cfg_and_build_and_workspace_deps_fail_closed(self) -> None:
         cases = [
             (

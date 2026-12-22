@@ -4,7 +4,12 @@ and that scripts/qualify.sh preserves fail-closed CLI validation and retained la
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,10 +30,111 @@ WIRED_LANES: tuple[tuple[str, str, str, str], ...] = (
 
 
 class TestQualifyLaneWiring(unittest.TestCase):
+    def test_native_claims_reject_simulation_and_target_overrides(self) -> None:
+        for lane in ("linux-native", "macos-native", "windows-native", "native", "release"):
+            for override in (
+                {"FSS_NATIVE_EXECUTION_MODE": "harness_self_test"},
+                {"FSS_NATIVE_EXECUTE_CARGO": "0"},
+                {"FSS_TARGET_TRIPLE": "aarch64-apple-darwin", "CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu"},
+            ):
+                with self.subTest(lane=lane, override=override), tempfile.TemporaryDirectory() as td:
+                    process = subprocess.run(
+                        ["bash", str(QUALIFY_SH), "--lane", lane, "--receipt-dir", td],
+                        env={**os.environ, **override}, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(process.returncode, 4, process.stderr[-300:])
+                    self.assertIn(f"{lane} requires", process.stderr)
+                    self.assertFalse((Path(td) / "qualification-receipt.json").exists())
+
+    def test_graph_proof_uses_one_complete_test_stream(self) -> None:
+        original_path = sys.path.copy()
+        try:
+            runner = runpy.run_path(str(REPO_ROOT / "scripts/e2e/graph_absence.py"))
+            from json_instance_validate import JsonInstanceValidationError
+        finally:
+            sys.path[:] = original_path
+
+        rows = runner["scenario_rows"]
+        first = 'test graph ... REBUILD {"seed":0}\n'
+        second = 'REBUILD {"seed":1}\n'
+        noise = 'warning: REBUILD {"seed":9}\n'
+        expected = [{"seed": 0}, {"seed": 1}]
+        self.assertEqual(rows(first + second, noise, "REBUILD "), expected)
+        self.assertEqual(rows("", noise + first + second, "REBUILD "), expected)
+        self.assertEqual(rows(noise, "", "REBUILD "), [])
+        for other in (first, second):
+            with self.assertRaisesRegex(ValueError, "ambiguous graph proof"):
+                rows(first, other, "REBUILD ")
+        with self.assertRaises(JsonInstanceValidationError):
+            rows("", first + 'REBUILD {"seed":1,"seed":2}', "REBUILD ")
+
+    def test_receipt_hashes_drained_logs_and_propagates_capture_failures(self) -> None:
+        # Exercise the production helpers without launching a full qualification. Delay
+        # both readers so a short-lived step finishes before either opens its log.
+        source = QUALIFY_SH.read_text(encoding="utf-8")
+        helpers = source[source.index("append_record() {"):source.index("pinned_toolchain() {")]
+        probe = r"""
+set -euo pipefail
+RECEIPT_DIR=$1
+records=$1/commands.jsonl
+SEAL_MODE=unavailable
+SCRUB_FLAGS=()
+tee() {
+    sleep 0.2
+    command tee "$@" || return $?
+    return "$writer_rc"
+}
+emit() {
+    printf 'out\n'
+    printf 'err\n' >&2
+    return "$command_rc"
+}
+command_rc=$2
+writer_rc=$3
+shift 3
+run probe "$@"
+"""
+        for command, status, writer, expected in [
+            (["emit"], 0, 0, 0),
+            (["emit"], 17, 0, 17),
+            (["emit"], 0, 23, 23),
+            (["emit"], 17, 23, 17),
+            (["bash", "-c", "echo out; echo err >&2"], 0, 0, 0),
+        ]:
+            with self.subTest(command=command, status=status, writer=writer), tempfile.TemporaryDirectory() as td:
+                process = subprocess.run(
+                    ["bash", "-c", helpers + probe, "test", td, str(status), str(writer), *command],
+                    capture_output=True, check=False, timeout=10,
+                )
+                self.assertEqual(process.returncode, expected, process.stderr)
+                log = (Path(td) / "probe.log").read_bytes()
+                self.assertEqual(sorted(log.splitlines()), [b"err", b"out"])
+                self.assertIn(b"out\n", process.stdout)
+                self.assertIn(b"err\n", process.stderr)
+                record = json.loads((Path(td) / "commands.jsonl").read_bytes())
+                self.assertEqual(record["status"], "failed" if expected else "passed")
+                self.assertEqual(record["outputDigest"], "sha256:" + hashlib.sha256(log).hexdigest())
+
     def test_shell_syntax_qualify_and_wired_lanes(self) -> None:
         scripts = [str(QUALIFY_SH), *(str(REPO_ROOT / rel) for _, rel, _, _ in WIRED_LANES)]
-        p = subprocess.run(["bash", "-n", *scripts], capture_output=True, text=True, check=False)
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        scripts.extend(str(REPO_ROOT / "scripts" / "lanes" / f"{lane}.sh") for lane in ("agent", "threat", "privacy", "media", "model", "geometry", "archive"))
+        # bash -n parses only the first filename. Further words are positional arguments.
+        for script in scripts:
+            with self.subTest(script=script):
+                p = subprocess.run(["bash", "-n", script], capture_output=True, text=True, check=False)
+                self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+
+    def test_agent_and_threat_require_full_receipt_replay(self) -> None:
+        # The individual lane suites execute the verifier against both genuine static
+        # receipts and tampered logs. Check the parent requests the strict profile.
+        text = QUALIFY_SH.read_text(encoding="utf-8").split("claim_lane() {", 1)[1]
+        branch = text.split("\n}", 1)[0].partition("agent|threat|privacy|media|model|geometry|archive)")[2].partition(";;")[0]
+        self.assertIn('local lane_dir="$RECEIPT_DIR/lane-receipt-${script_stem}"', branch)
+        self.assertEqual([line.strip() for line in branch.splitlines() if line.strip().startswith("run ")], [
+            'run "$LANE" "$script" --receipt-dir "$lane_dir"',
+            'run "$LANE-verify" "$script" --verify-receipt "$lane_dir/${script_stem}-receipt.json"',
+        ])
+        self.assertNotIn("--allow-static-only", branch)
 
     def test_help_advertises_all_wired_lanes_and_unknown_lane_fails_closed(self) -> None:
         p_help = subprocess.run(["bash", str(QUALIFY_SH), "--help"], capture_output=True, text=True, check=False)

@@ -419,7 +419,32 @@ def commissioning_watch(bins, site):
     token = pending["continuation"]
     require(token.startswith("continuation:follow-ack:"), "missing subscription receipt")
 
-    def check(state):
+    def check(state, *, standing_obligation=None):
+        if standing_obligation is not None:
+            # A new, independently ordered alert history invalidates both bases.
+            # Neither the retry nor its ACK may advance the old subscription.
+            scope = ("--principal", "principal:commission", "--root", site)
+            ack = token.removeprefix("continuation:follow-ack:")
+            for extra in ((), ("--acknowledge", ack)):
+                stale = cli(bins, *args, *extra, *scope, success=False)
+                require(stale["errorId"] == "ERR-AGENT-FOLLOW-ANCHOR-UNKNOWN-001"
+                        and stale["resnapshotRequired"] and not stale.get("continuation"),
+                        "stale standing cursor advanced or no resnapshot required")
+            stale = cli(bins, "session", "resume", "--handoff",
+                        handoff["payload"]["handoffId"], *scope, success=False)
+            require(stale["errorId"] == "ERR-AGENT-HANDOFF-INVALID-001",
+                    "pre-alert handoff admitted a different journal")
+            current = opened()
+            fresh = agent("session", "handoff", "--session", current["sessionId"],
+                          "--note", "Reconcile the outstanding notification")
+            resume = agent("session", "resume", "--handoff", fresh["payload"]["handoffId"])
+            require(resume["payload"]["anchor"]["authorityRoot"] == state["state_root"]
+                    and resume["payload"]["obligations"] == [standing_obligation],
+                    "successor lost the pending notification")
+            check_gap(resume, state)
+            state["standing_resnapshot"] = True
+            state["handoff_sequence"] = resume["payload"]["anchor"]["capsuleSequence"]
+            return
         retry = agent(*args)
         require(retry["continuation"] == token and retry["payload"] == pending["payload"],
                 "unacknowledged page changed")

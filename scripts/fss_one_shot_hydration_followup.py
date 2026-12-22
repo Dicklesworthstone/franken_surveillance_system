@@ -201,11 +201,11 @@ def run_rust_gates() -> None:
     command(["cargo", "test", "--workspace", "--all-targets"])
     for scenario in ("success", "expired"):
         first = command(
-            ["cargo", "run", "-q", "-p", "fss-cli", "--bin", "fss-hydration-rehearsal", "--", scenario],
+            ["env", "FSS_MULTICALL_ARGV0=fss-hydration-rehearsal", "cargo", "run", "-q", "--locked", "--offline", "-p", "fss-cli", "--bin", "fss", "--", "--scenario", scenario],
             capture=True,
         )
         second = command(
-            ["cargo", "run", "-q", "-p", "fss-cli", "--bin", "fss-hydration-rehearsal", "--", scenario],
+            ["env", "FSS_MULTICALL_ARGV0=fss-hydration-rehearsal", "cargo", "run", "-q", "--locked", "--offline", "-p", "fss-cli", "--bin", "fss", "--", "--scenario", scenario],
             capture=True,
         )
         if first != second:

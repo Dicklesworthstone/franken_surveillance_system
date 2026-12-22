@@ -34,6 +34,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import platform
 import re
 import subprocess
@@ -49,8 +50,9 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
 import qualification_receipt  # noqa: E402
+import rust_qual_exec  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import sibling_closure  # noqa: E402
 
 RECEIPT_SCHEMA = "fss.ql_security_001_receipt.v1"
@@ -134,7 +136,7 @@ def scan_text_for_secrets(text: str) -> list[str]:
     for label, pat in EXTRA_SECRET_PATTERNS:
         if pat.search(text):
             hits.append(label)
-    for hit in dsr_admission_gate.scan_for_secret_leaks(text):
+    for hit in secret_leak_scan.scan_for_secret_leaks(text):
         safe_label = TOKEN_CLASS_LABELS.get(hit, "forbidden_secret_pattern")
         if safe_label not in hits:
             hits.append(safe_label)
@@ -620,6 +622,16 @@ def _check_retention_and_deletion(repo_root: Path, *, inject_violation: bool = F
     }
 
 
+def _execute_security_cargo_suite(repo_root: Path) -> dict[str, Any]:
+    """Run real compiled Rust secret-vault tests via cargo --locked --offline."""
+    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-vault", "--lib"]
+    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
+    if rec["status"] == "unavailable":
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
+        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
+    return {"ok": rec["status"] == "passed", **rec}
+
+
 def run_security_lane(
     repo_root: Path,
     bundle_dir: Path,
@@ -631,6 +643,7 @@ def run_security_lane(
     expiry_hours: int = 168,
     fault_mode: str = "none",
     with_static_tree_audits: bool = False,
+    execute_cargo: bool | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Executes the reusable `QL-SECURITY-001` security/privacy qualification lane."""
@@ -817,6 +830,21 @@ def run_security_lane(
         ),
     }
 
+    run_cargo = (
+        execute_cargo
+        if execute_cargo is not None
+        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
+    )
+    if run_cargo and lane_state == "passed":
+        cargo_res = _execute_security_cargo_suite(repo_root)
+        if not cargo_res["ok"]:
+            lane_state = "failed_cargo_verification"
+            findings.append(f"compiled Rust security suite failed (exit={cargo_res.get('exitCode')})")
+            receipt["ok"] = False
+            receipt["verdict"] = "failed"
+            receipt["state"] = lane_state
+        receipt["cargoVerification"] = cargo_res
+
     # Final leak barrier across receipt + event log + every child artifact before signing bundleDigest.
     leaks = scan_text_for_secrets(json.dumps(receipt, sort_keys=True))
     leaks.extend(h for h in scan_text_for_secrets(jsonl_bytes.decode("utf-8", errors="replace")) if h not in leaks)
@@ -964,6 +992,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--expiry-hours", type=int, default=168)
     p_run.add_argument("--fault-mode", choices=sorted(VALID_FAULT_MODES), default="none")
     p_run.add_argument("--with-static-tree-audits", action="store_true")
+    p_run.add_argument("--execute-cargo", action="store_true")
 
     p_ver = sub.add_parser("verify-bundle")
     p_ver.add_argument("--bundle-dir", type=Path, required=True)
@@ -981,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
                 expiry_hours=args.expiry_hours,
                 fault_mode=args.fault_mode,
                 with_static_tree_audits=args.with_static_tree_audits,
+                execute_cargo=args.execute_cargo or None,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="ql-security-001-") as td:
@@ -994,6 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
                     expiry_hours=args.expiry_hours,
                     fault_mode=args.fault_mode,
                     with_static_tree_audits=args.with_static_tree_audits,
+                execute_cargo=args.execute_cargo or None,
                 )
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1

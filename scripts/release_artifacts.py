@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from qualification_receipt import atomic_write_bytes, is_atomic_temp_name, write_json_atomic
+from json_instance_validate import InstanceValidator, JsonInstanceValidationError, SchemaSyntaxError, parse_strict_json
+from qualification_receipt import atomic_write_bytes, is_atomic_temp_name, read_bundle_bytes, write_json_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXED_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
@@ -120,8 +121,56 @@ def write_single_checksum(path: Path) -> Path:
     return output
 
 
-def verify_stage(ctx: Context) -> dict[str, Any]:
+class NativeReceiptError(ValueError):
+    """REL-INV-005 rejected a build receipt before artifact generation."""
+
+
+def native_build_receipt(ctx: Context, source_commit: str | None = None) -> bytes:
+    """Bind the original receipt bytes to this host/target pair and release."""
+    try:
+        raw = read_bundle_bytes(ctx.receipts, Path("build.json"))
+        build = parse_strict_json(raw.decode("utf-8"))
+    except (OSError, ValueError, JsonInstanceValidationError, RecursionError) as exc:
+        raise NativeReceiptError("REL-INV-005 missing or malformed build.json") from exc
+    if not isinstance(build, dict):
+        raise NativeReceiptError("REL-INV-005 expected a build receipt object")
+    expected = {
+        "schema": "fss.release_build_receipt.v1",
+        "version": ctx.version,
+        "target": ctx.target,
+        "hostTarget": ctx.target,
+        "sourceDateEpoch": ctx.source_date_epoch,
+    }
+    if source_commit is not None:
+        expected["sourceCommit"] = source_commit
+    for field, value in expected.items():
+        if type(build.get(field)) is not type(value) or build[field] != value:
+            raise NativeReceiptError(f"REL-INV-005 build receipt {field} mismatch")
+    schema = ROOT / "schemas/release_build_receipt.v1.json"
+    try:
+        spec = parse_strict_json(schema.read_text(encoding="utf-8"))
+        InstanceValidator(schema.parent).validate(spec, build, schema.name)
+        dt.date.fromisoformat(build["toolchain"].removeprefix("nightly-"))
+    except (OSError, ValueError, JsonInstanceValidationError, SchemaSyntaxError, RecursionError) as exc:
+        raise NativeReceiptError("REL-INV-005 invalid native build receipt") from exc
+    # ReleaseBuildReceiptV1 additionally rejects placeholder hashes and
+    # requires the legacy manifest digest to equal the effective layered root.
+    for key, value in build.items():
+        if (key == "sourceCommit" or key.endswith("Sha256")) and not value.strip("0"):
+            raise NativeReceiptError(f"REL-INV-005 placeholder {key}")
+    if ("repositoryManifestEffectiveRoot" in build
+            and build["repositoryManifestEffectiveRoot"] != "sha256:" + build["repositoryManifestSha256"]):
+        raise NativeReceiptError("REL-INV-005 inconsistent manifest root")
+    return raw
+
+
+def verify_stage(ctx: Context, source_commit: str | None = None) -> dict[str, Any]:
     release_artifact_files(ctx.receipts)
+    native_build_receipt(ctx, source_commit)
+    return _verify_stage_files(ctx)
+
+
+def _verify_stage_files(ctx: Context) -> dict[str, Any]:
     files = release_artifact_files(ctx.stage)
     if not files:
         raise ValueError(f"release stage is empty: {ctx.stage}")
@@ -368,7 +417,8 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
     release_artifact_files(ctx.artifacts)
     release_artifact_files(ctx.stage)
     release_artifact_files(ctx.receipts)
-    verification = verify_stage(ctx)
+    build_bytes = native_build_receipt(ctx, source_commit)
+    verification = _verify_stage_files(ctx)
     metadata = load_metadata(metadata_path)
     stage_files = [(path, path.relative_to(ctx.stage).as_posix()) for path in release_artifact_files(ctx.stage)]
 
@@ -404,8 +454,9 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
     license_path = ctx.artifacts / f"{ctx.target_base}.license-inventory.json"
     write_json(license_path, license_inventory(metadata, ctx))
 
-    build_source = ctx.receipts / "build.json"
-    build_asset = copy_receipt(build_source, ctx.artifacts / f"{ctx.target_base}.build.json")
+    # Keep the checked bytes even if the staging receipt changes during compression.
+    build_asset = ctx.artifacts / f"{ctx.target_base}.build.json"
+    atomic_write_bytes(build_asset, build_bytes)
     verification_asset = copy_receipt(
         ctx.receipts / "verification.json", ctx.artifacts / f"{ctx.target_base}.verification.json"
     )
@@ -416,7 +467,7 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
     provenance_path = ctx.artifacts / f"{ctx.target_base}.provenance.intoto.json"
     write_json(
         provenance_path,
-        slsa_provenance(ctx, primary, build_source, metadata_path, source_manifest_path, source_commit),
+        slsa_provenance(ctx, primary, build_asset, metadata_path, source_manifest_path, source_commit),
     )
 
     support_paths = [
@@ -483,11 +534,14 @@ def main() -> int:
     ctx.receipts.mkdir(parents=True, exist_ok=True)
     try:
         if args.command == "verify":
-            verify_stage(ctx)
+            verify_stage(ctx, args.source_commit)
             return 0
         if args.metadata is None or args.source_commit is None:
             parser.error("package requires --metadata and --source-commit")
         package(ctx, args.metadata.resolve(), args.source_commit)
+    except NativeReceiptError as exc:
+        print(f"release_artifacts: {exc}", file=sys.stderr)
+        return 2
     except LeftoverAtomicTempFileError as exc:
         print(f"release_artifacts: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_LEFTOVER_ATOMIC_TEMP

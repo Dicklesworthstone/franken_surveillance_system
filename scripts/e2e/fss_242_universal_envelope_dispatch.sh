@@ -14,7 +14,7 @@ _E2E_SCRIPT_PATH="scripts/e2e/fss_242_universal_envelope_dispatch.sh"
 
 e2e_init "fss_242_universal_envelope_dispatch" "fss-x4a.24.42" "$@"
 
-e2e_cargo_test "fss-cli" "fss_242_universal_envelope_dispatch"
+e2e_cargo_test "fss-qual-sim" "fss_242_universal_envelope_dispatch"
 
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml" 2>/dev/null || true)"
@@ -32,7 +32,7 @@ e2e_expect_exit "fss_core_envelope_contracts" 0
 
 e2e_step "fss_242_live_four_surface_contract" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-cli --test fss_242_universal_envelope_dispatch_contract -- --nocapture
+  "${RUN[@]}" bash "$ROOT/scripts/with_cli_readers.sh" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-qual-sim --test fss_242_universal_envelope_dispatch_contract -- --nocapture
 e2e_expect_exit "fss_242_live_four_surface_contract" 0
 
 e2e_summary

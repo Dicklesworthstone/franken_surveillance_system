@@ -6,6 +6,7 @@ fault-matrix, expiry, tamper, and standalone verification tests (`fss-x4a.29.13`
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import os
@@ -24,6 +25,132 @@ import ql_native_lane  # noqa: E402
 
 
 class TestQlMacos001Lane(unittest.TestCase):
+    def test_native_build_proof_requires_matching_binary_and_smoke(self) -> None:
+        target = "aarch64-apple-darwin"
+        pin = "nightly-2026-12-07"
+        digest = "sha256:" + "a" * 64
+        identity = dict(target=target, sourceCommit="1" * 40, sourceTree="2" * 40)
+        proof = {
+            "command": ["rustup", "run", pin, "cargo", "build", "--locked", "--offline", "--release",
+                        "--target", target, "-p", "fss-cli", "--bin", "fss", "--message-format=json-render-diagnostics"],
+            "binarySha256": digest,
+            "smoke": {key: dict(returncode=0, stdoutBytes=40, stdoutSha256=digest)
+                      for key in ("version", "doctor", "capabilities")},
+            "buildProvenance": dict(schema="fss.build_provenance.v1", source_mode="git_checkout",
+                                    binding_status="clean_git", clean_tree=True, git_commit_sha="1" * 40,
+                                    git_tree_sha256="2" * 40, toolchain_channel=pin,
+                                    manifest_root_sha256=digest, admission_receipt_sha256=digest),
+        }
+        ql_native_lane._verify_native_build(proof, identity, pin)
+        for key, new in (("git_commit_sha", "c" * 40), ("git_tree_sha256", "d" * 40),
+                         ("clean_tree", False), ("toolchain_channel", "nightly"),
+                         ("manifest_root_sha256", None), ("admission_receipt_sha256", "bad")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                altered = {**proof, "buildProvenance": {**proof["buildProvenance"], key: new}}
+                ql_native_lane._verify_native_build(altered, identity, pin)
+        for key, new in (("command", proof["command"][:-1]), ("binarySha256", "missing"),
+                         ("smoke", {}), ("smoke", {**proof["smoke"], "doctor": {"returncode": 1}})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                ql_native_lane._verify_native_build({**proof, key: new}, identity, pin)
+
+    def test_resealed_bundle_must_match_the_executed_lane(self) -> None:
+        lane, target = "QL-MACOS-001", "aarch64-apple-darwin"
+        now = dt.datetime(2026, 12, 20, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            bundle = Path(td)
+            run = ql_native_lane.run_native_lane(
+                REPO_ROOT, bundle, lane_id=lane, execution_mode="harness_self_test",
+                simulated_host_triple=target, expiry_hours=1, now_utc=now,
+            )
+            self.assertTrue(run["ok"], run["findings"])
+            root = Path(run["receiptPath"])
+            original = json.loads(root.read_bytes())
+
+            def verify(*, live=False, when=now):
+                return ql_native_lane.verify_bundle(
+                    bundle, lane_id=lane, require_live_native_host=live, now_utc=when,
+                )["ok"]
+
+            def seal(doc):
+                doc.pop("bundleDigest", None)
+                doc["bundleDigest"] = ql_native_lane.sha256_bytes(ql_native_lane.canonical_json_bytes(doc))
+                root.write_bytes(ql_native_lane.canonical_json_bytes(doc))
+
+            self.assertTrue(verify())
+            direct = bundle / "artifacts/native_equivalence/direct/offline_release_rehearsal_receipt.json"
+            dsr = bundle / "artifacts/native_equivalence/dsr/offline_release_rehearsal_receipt.json"
+            self.assertFalse(list(bundle.rglob("signer.key")))
+            original_dsr = dsr.read_bytes()
+            dsr.write_bytes(direct.read_bytes())
+            self.assertFalse(verify())
+            dsr.write_bytes(original_dsr)
+            if json.loads(original_dsr)["details"]["signingAuthority"]["minisignAvailable"]:
+                signature = dsr.parent / "release-build-manifest.json.minisig"
+                before = signature.read_bytes()
+                signature.write_bytes(before[:-1])
+                self.assertFalse(verify())
+                signature.write_bytes(before)
+            self.assertTrue(verify())
+            for delta in (-1, 3600):
+                with self.subTest(delta=delta):
+                    self.assertFalse(verify(when=now + dt.timedelta(seconds=delta)))
+            for key, value in (
+                ("scope", "linux-x86_64"), ("dsrCommand", "dsr build --target linux/amd64"),
+                ("contractBasisDigest", "sha256:" + "0" * 64), ("seed", True),
+                ("cleanupState", "cancelled"), ("faultMode", "cancel"),
+                ("findings", ["failed"]), ("identity", []), ("childArtifacts", ["missing"]),
+                ("excludedDimensions", []),
+                ("issuedAtUtc", "missing"), ("expiresAtUtc", "2027-01-01"),
+            ):
+                with self.subTest(key=key):
+                    seal({**original, key: value})
+                    self.assertFalse(verify())
+
+            for mode in ("harness_self_test", "live_native"):
+                with self.subTest(mode=mode):
+                    doc = copy.deepcopy(original)
+                    doc["identity"].update(liveNativeHostProven=True, executionMode=mode, observedHostTriple=target)
+                    doc["contractBasisDigest"] = ql_native_lane.sha256_bytes(ql_native_lane.canonical_json_bytes(
+                        {"lane": lane, "identity": doc["identity"], "seed": doc["seed"]}))
+                    doc["excludedDimensions"] = []
+                    seal(doc)
+                    self.assertFalse(verify(live=True))
+
+            with self.subTest(case="mismatched prerequisite"):
+                doc = copy.deepcopy(original)
+                doc["childArtifacts"]["rel_inv_003"] = doc["childArtifacts"]["rel_inv_002"]
+                seal(doc)
+                self.assertFalse(verify())
+
+            events = bundle / original["eventsLog"]["relativePath"]
+            rows = [json.loads(row) for row in events.read_bytes().splitlines()]
+            for field, value in (("status", "failed"), ("seed", 123), ("target", "other"),
+                                 ("phase", "skipped"), ("proofDigest", "wrong")):
+                with self.subTest(field=field):
+                    doc = copy.deepcopy(original)
+                    changed = [*rows[:-1], {**rows[-1], field: value}]
+                    data = b"".join(map(ql_native_lane.canonical_json_bytes, changed))
+                    events.write_bytes(data)
+                    doc["eventsLog"]["sha256"] = ql_native_lane.sha256_bytes(data)
+                    seal(doc)
+                    self.assertFalse(verify())
+            events.write_bytes(b"".join(map(ql_native_lane.canonical_json_bytes, rows)))
+            seal(copy.deepcopy(original))
+            self.assertTrue(verify())
+            doc = copy.deepcopy(original)
+            meta = doc["childArtifacts"]["rel_inv_002"]
+            child = bundle / meta["relativePath"]
+            proof = json.loads(child.read_bytes())
+            proof["scenariosPassed"] -= 1
+            child.write_bytes(ql_native_lane.canonical_json_bytes(proof))
+            meta["sha256"] = ql_native_lane.sha256_bytes(child.read_bytes())
+            seal(doc)
+            self.assertFalse(verify())
+            for raw in (b"[]", b"null", b"\xff", b'{"schema":1,"schema":2}'):
+                with self.subTest(raw=raw):
+                    root.write_bytes(raw)
+                    self.assertFalse(verify())
+
     def test_live_mode_fails_closed_on_non_darwin_arm64_host(self) -> None:
         if ql_native_lane.detect_host_triple() == "aarch64-apple-darwin":
             return

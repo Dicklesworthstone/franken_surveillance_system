@@ -10,6 +10,10 @@ TOOLCHAIN_CHANNEL="${FSS_TOOLCHAIN_CHANNEL:-nightly-2026-12-07}"
 TOOLCHAIN="+${TOOLCHAIN_CHANNEL}"
 STAGE="${1:-all}"
 
+checked_reference_tests() {
+  python3 -B scripts/check_cargo_tests.py cargo "${TOOLCHAIN}" test --locked --offline "$@"
+}
+
 run_digest_registry() {
   python3 -B tests/test_schema_validate.py \
     TestSchemaConstitutionCrossReviewRegressions.test_digest_domain_markdown_structure_is_not_a_declaration \
@@ -19,7 +23,7 @@ run_digest_registry() {
 
 run_event_read() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::recorded_event::tests || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::recorded_event::tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test package_event_reader_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test long_event_replay_immutable_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test recorded_event_cli_contract || status=1
@@ -28,24 +32,24 @@ run_event_read() {
 
 run_health_read() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::historical_health::tests || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::historical_health::tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test historical_health_cli || status=1
   return "${status}"
 }
 
 run_sources() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_orient::tests || status=1
+  checked_reference_tests -p fss-reference --lib -- agent_orient::tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_sources_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp --test sources_query_cli_contract || status=1
+  checked_reference_tests -p fss-cli --bin fss-mcp --test sources_query_cli_contract || status=1
   return "${status}"
 }
 
 run_explanations() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_event_changes_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib event_counterfactual:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp --test explain_fusion_cli_contract --test event_counterfactual_cli_contract || status=1
+  checked_reference_tests -p fss-cli --lib -- event_counterfactual:: || status=1
+  checked_reference_tests -p fss-cli --bin fss-mcp --test explain_fusion_cli_contract --test event_counterfactual_cli_contract || status=1
   return "${status}"
 }
 
@@ -54,21 +58,21 @@ run_hydration() {
   python3 scripts/agent_hydration_profile_checker.py || status=1
   python3 -m unittest discover -s tests -p test_json_instance_validate.py || status=1
   python3 -m unittest discover -s tests -p test_agent_hydration_profile_checker.py || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --lib contract_basis::hydration_profile_tests || status=1
+  checked_reference_tests -p fss-core --lib -- contract_basis::hydration_profile_tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_event_hydration_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_session::evidence_hydration::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::disclosure::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib event_hydration_query_cmd:: || status=1
+  checked_reference_tests -p fss-reference --lib -- deployment_session::evidence_hydration::tests:: || status=1
+  checked_reference_tests -p fss-reference --lib -- agent_session::checkpoint::journal::disclosure::tests:: || status=1
+  checked_reference_tests -p fss-cli --lib -- event_hydration_query_cmd:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test event_hydration_query_cli_contract || status=1
   return "${status}"
 }
 
 run_qsr_parity() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::qsr_observations::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test package_zones_contract health::qsr || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::qsr_observations::tests:: || status=1
+  checked_reference_tests -p fss-reference --test package_zones_contract -- health::qsr:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test qsr_observations_existing_contract --test qsr_observations_immutable_contract --test agent_qsr_contract --test agent_tracks_contract --test agent_report_catalog_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp || status=1
+  checked_reference_tests -p fss-cli --bin fss-mcp || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test qsr_query_cli_contract --test tracks_query_cli_contract --test report_catalog_query_cli_contract || status=1
   return "${status}"
 }
@@ -76,9 +80,9 @@ run_qsr_parity() {
 run_review() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --test review_delivery_record_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib review_media:: || status=1
+  checked_reference_tests -p fss-reference --lib -- review_media:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test review_media_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-export review:: || status=1
+  checked_reference_tests -p fss-cli --bin fss -- legacy_bins::fss_export::review:: || status=1
   return "${status}"
 }
 
@@ -86,7 +90,7 @@ run_onvif_metadata() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-packet --test onvif_metadata_receiver_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test onvif_rtp_metadata_custody --test agent_onvif_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-onvif-metadata --test onvif_rtp_metadata_cli || status=1
+  checked_reference_tests -p fss-cli --bin fss --test onvif_rtp_metadata_cli || status=1
   return "${status}"
 }
 
@@ -94,13 +98,13 @@ run_activity() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test effect_journal_contract --test spool_read_budget || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test recorded_activity_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-infer --test recorded_activity_cli_contract --test evidence_activity_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::supervision:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::historical_health::exposure:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib alert::source_health:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib json_input:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib supervisor::retained:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib custody_review:: || status=1
+  checked_reference_tests -p fss-cli --bin fss --test recorded_activity_cli_contract --test evidence_activity_contract || status=1
+  checked_reference_tests -p fss-reference --lib -- agent_session::checkpoint::journal::supervision:: || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::historical_health::exposure:: || status=1
+  checked_reference_tests -p fss-reference --lib -- alert::source_health:: || status=1
+  checked_reference_tests -p fss-cli --lib -- json_input:: || status=1
+  checked_reference_tests -p fss-cli --lib -- supervisor::retained:: || status=1
+  checked_reference_tests -p fss-cli --lib -- custody_review:: || status=1
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test supervisor_retained_contract --test supervisor_e2e_contract --test query_surface_contract || status=1
   return "${status}"
 }
@@ -108,27 +112,27 @@ run_activity() {
 run_export() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test original_media_export_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-export --bin fss-review --test rtsp_event_media_export_cli || status=1
+  checked_reference_tests -p fss-cli --bin fss --test rtsp_event_media_export_cli || status=1
   return "${status}"
 }
 
 run_status() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_status::tests || status=1
+  checked_reference_tests -p fss-reference --lib -- deployment_status::tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test status_real_root || status=1
   return "${status}"
 }
 
 run_doctor() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib doctor::tests || status=1
+  checked_reference_tests -p fss-reference --lib -- doctor::tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test doctor_deployment_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test doctor_cli_contract --test doctor_real_root || status=1
   return "${status}"
 }
 
 run_deployment_session() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_session::
+  checked_reference_tests -p fss-reference --lib -- deployment_session::
 }
 
 run_writer_recovery() {
@@ -142,41 +146,42 @@ run_writer_recovery() {
 run_discovery_liveness() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test discovery_watchdog_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib discovery::retained_liveness || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib network_outage_and_rediscovery_cannot_reuse_a_prior_absence_witness || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib overlapping_prior_liveness_cannot_be_hidden_by_a_new_coverage_basis || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-discover || status=1
+  checked_reference_tests -p fss-reference --lib -- discovery::retained_liveness:: || status=1
+  checked_reference_tests -p fss-reference --lib -- --exact ingest::source_coverage::tests::network_outage_and_rediscovery_cannot_reuse_a_prior_absence_witness || status=1
+  checked_reference_tests -p fss-reference --lib -- --exact ingest::source_coverage::tests::overlapping_prior_liveness_cannot_be_hidden_by_a_new_coverage_basis || status=1
+  checked_reference_tests -p fss-cli --bin fss -- legacy_bins::fss_discover:: || status=1
   return "${status}"
 }
 
 run_localization() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test recorded_twin_localization_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-file --test retained_localization_cli || status=1
+  checked_reference_tests -p fss-cli --bin fss --test retained_localization_cli || status=1
   return "${status}"
 }
 
 run_dwell() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_dwell::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_dwell_replay::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_event_replay:: || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::long_dwell::tests:: || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::long_dwell_replay::tests:: || status=1
+  checked_reference_tests -p fss-reference --lib -- ingest::long_event_replay:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test watch_stream_detector_cli --test watch_stream_dwell_cli --test long_event_replay_cli || status=1
   return "${status}"
 }
 
 run_follow() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_follow:: || status=1
+  checked_reference_tests -p fss-reference --lib -- agent_follow:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_wait_partitioned_custody_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_replay_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_session_delivery_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib follow_cmd:: || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp || status=1
+  checked_reference_tests -p fss-reference --lib -- agent_session::checkpoint::journal::follow::tests:: || status=1
+  checked_reference_tests -p fss-cli --lib -- follow_cmd:: || status=1
+  checked_reference_tests -p fss-cli --bin fss-mcp || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_cli_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_subscription_cli_contract || status=1
-  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract --test fss_177_mcp_request_regions_contract --test fss_242_universal_envelope_dispatch || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract --test fss_177_mcp_request_regions_contract || status=1
+  rustup run "$TOOLCHAIN_CHANNEL" bash scripts/with_cli_readers.sh cargo test --no-fail-fast --locked --offline -p fss-qual-sim --test fss_242_universal_envelope_dispatch || status=1
   return "${status}"
 }
 
@@ -748,42 +753,7 @@ run_loopback_live_archive_contracts() {
 }
 
 run_cli_bin_unittests() {
-  local status=0
-  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
-    --bin fss-archive \
-    --bin fss-capture \
-    --bin fss-capture-onvif \
-    --bin fss-capture-reconnect \
-    --bin fss-capture-rtsp \
-    --bin fss-capture-tutk \
-    --bin fss-capture-tuya \
-    --bin fss-clock-align \
-    --bin fss-cover \
-    --bin fss-custody \
-    --bin fss-dashboard \
-    --bin fss-decode-rtp \
-    --bin fss-evaluate \
-    --bin fss-event \
-    --bin fss-evidence \
-    --bin fss-export-package || status=1
-  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
-    --bin fss-fuse \
-    --bin fss-hold \
-    --bin fss-import-http \
-    --bin fss-import-rtsp \
-    --bin fss-import-s3 \
-    --bin fss-provision \
-    --bin fss-recover-http \
-    --bin fss-replay \
-    --bin fss-scene-fuse \
-    --bin fss-sentinel-http-history \
-    --bin fss-sentinel-rtsp-campaign \
-    --bin fss-unifi-discover \
-    --bin fss-video \
-    --bin fss-watch-http-history \
-    --bin fss-watch-rtsp-campaign \
-    --bin fss-watch-rtsp-selected || status=1
-  return "${status}"
+  checked_reference_tests --no-fail-fast -p fss-cli --bin fss
 }
 
 run_cli_lib_unittests() {
@@ -832,7 +802,6 @@ run_loopback_cli_contracts() {
     --test capture_rtsp_reset_cli \
     --test capture_rtsp_source_cli \
     --test fss_049_transport_fallback_reconnect \
-    --test fss_235_transcript_equivalence \
     --test lab_pipeline \
     --test mcp_full_rehearsal_contract \
     --test native_clock_contract \
@@ -840,7 +809,9 @@ run_loopback_cli_contracts() {
     --test site_probe_cli_contract \
     --test site_probe_file \
     --test vit_002_site_plan_e2e_contract \
-    --test vit_004_unifi_site_e2e_contract
+    --test vit_004_unifi_site_e2e_contract || return 1
+  rustup run "$TOOLCHAIN_CHANNEL" bash scripts/with_cli_readers.sh python3 -B scripts/check_cargo_tests.py cargo test --no-fail-fast --locked --offline -p fss-qual-sim \
+    --test fss_235_transcript_equivalence
 }
 
 run_fmt_follow() {

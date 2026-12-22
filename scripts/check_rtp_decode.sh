@@ -13,7 +13,7 @@ case "${1:-tests}" in
       --test rtpdump_deletion_contract --test rtpdump_hold_contract \
       --test rtpdump_avc_contract --test rtpdump_recovery_contract || status=1
     cargo +nightly-2026-12-07 test --locked --offline --no-fail-fast -p fss-cli \
-      --bin fss-decode-rtp --bin fss-file --test retained_rtp_decode_cli \
+      --bin fss --test retained_rtp_decode_cli \
       --test rtp_lifecycle_cli \
       --test rtp_current_custody_cli --test rtp_receipts_cli --test rtp_motion_cli || status=1
     exit "$status"

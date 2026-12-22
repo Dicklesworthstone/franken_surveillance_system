@@ -18,6 +18,7 @@ EXPECTED = {
     "h4-qualified": ("ok", "H4", "H4", "available", "complete", False),
 }
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+MAX_RECORD_BYTES = 16_384
 BASE_FIELDS = {
     "schema", "scenario", "outcome", "handleId", "descriptorDigest", "requestDigest",
     "requestedLevel", "artifactDigest", "continuationDigest",
@@ -40,12 +41,11 @@ def reject_constant(value: str) -> None:
 def validate(scenario: str, payload: bytes) -> dict[str, Any]:
     if scenario not in EXPECTED:
         raise ValueError("unknown scenario")
-    if len(payload) > 16_384:
+    if len(payload) > MAX_RECORD_BYTES:
         raise ValueError("transcript exceeds the reference record limit")
-    lines = payload.decode("utf-8").splitlines()
-    if len(lines) != 1:
+    if not payload.endswith(b"\n") or b"\n" in payload[:-1] or b"\r" in payload.removesuffix(b"\r\n"):
         raise ValueError("expected exactly one complete NDJSON record")
-    record = json.loads(lines[0], object_pairs_hook=unique_object, parse_constant=reject_constant)
+    record = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
     if not isinstance(record, dict):
         raise ValueError("record must be an object")
     expected = EXPECTED[scenario]
@@ -86,7 +86,7 @@ def validate(scenario: str, payload: bytes) -> dict[str, Any]:
     expected_time = 100 if scenario == "expired" else 20
     if type(record["serviceTimeNs"]) is not int or record["serviceTimeNs"] != expected_time:
         raise ValueError("wrong service time")
-    if record["reproduction"] != f"cargo run -q -p fss-cli --bin fss-hydration-rehearsal -- --scenario {scenario}":
+    if record["reproduction"] != f"fss-hydration-rehearsal --scenario {scenario}":
         raise ValueError("wrong reproduction command")
     return record
 
@@ -97,8 +97,10 @@ def main() -> int:
     root = pathlib.Path(sys.argv[1])
     digests = {}
     for scenario in EXPECTED:
-        first = (root / f"{scenario}.first.ndjson").read_bytes()
-        second = (root / f"{scenario}.second.ndjson").read_bytes()
+        with (root / f"{scenario}.first.ndjson").open("rb") as stream:
+            first = stream.read(MAX_RECORD_BYTES + 1)
+        with (root / f"{scenario}.second.ndjson").open("rb") as stream:
+            second = stream.read(MAX_RECORD_BYTES + 1)
         validate(scenario, first)
         validate(scenario, second)
         if first != second:

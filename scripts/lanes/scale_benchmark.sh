@@ -29,7 +29,7 @@ done
 
 export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/fss-mac-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${FSS_QUALIFY_TARGET_DIR:-$ROOT/target}}"
 export FSS_SCALE_LOG_DIR="${FSS_SCALE_LOG_DIR:-$ROOT/target/test-logs/scale-benchmark}"
 
 if [[ "$FAST_MODE" -eq 1 ]]; then
@@ -47,22 +47,22 @@ fi
 
 mkdir -p "$FSS_SCALE_LOG_DIR"
 
-CMD1="${RUN[*]} cargo test --release --offline -p fss-projection-store --test scale_million_commit_benchmark -- --nocapture"
-CMD2="${RUN[*]} cargo test --release --offline -p fss-projection-store --test scale_sigkill_e2e -- --nocapture"
-CMD3="${RUN[*]} cargo test --release --offline -p fss-reference --test scale_migration_sigkill_e2e -- --nocapture"
+CMD1="${RUN[*]} cargo test --locked --release --offline -p fss-projection-store --test scale_million_commit_benchmark -- --nocapture"
+CMD2="${RUN[*]} cargo test --locked --release --offline -p fss-projection-store --test scale_sigkill_e2e -- --nocapture"
+CMD3="${RUN[*]} cargo test --locked --release --offline -p fss-reference --test scale_migration_sigkill_e2e -- --nocapture"
 
 echo "[QL-SCALE-001] Mode: $([[ "$FAST_MODE" -eq 1 ]] && echo fast || echo full)"
 echo "[QL-SCALE-001] Artifacts dir: $FSS_SCALE_LOG_DIR"
 echo "[QL-SCALE-001] Step 1/3: 100-camera / 1M-commit scale benchmark..."
-"${RUN[@]}" cargo test --release --offline -p fss-projection-store \
+"${RUN[@]}" cargo test --locked --release --offline -p fss-projection-store \
   --test scale_million_commit_benchmark -- --nocapture
 
 echo "[QL-SCALE-001] Step 2/3: 50-cut real OS SIGKILL crash-recovery campaign..."
-"${RUN[@]}" cargo test --release --offline -p fss-projection-store \
+"${RUN[@]}" cargo test --locked --release --offline -p fss-projection-store \
   --test scale_sigkill_e2e -- --nocapture
 
 echo "[QL-SCALE-001] Step 3/3: v1->v2 migration SIGKILL recovery & orient speedup..."
-"${RUN[@]}" cargo test --release --offline -p fss-reference \
+"${RUN[@]}" cargo test --locked --release --offline -p fss-reference \
   --test scale_migration_sigkill_e2e -- --nocapture
 
 echo "[QL-SCALE-001] Aggregating consolidated proof bundle..."

@@ -29,7 +29,7 @@ check() {
 check package-detection-immutable cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --test package_detect_immutable_contract -- --test-threads=1
 check package-detection-preview-operator cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-infer package_cli:: -- --test-threads=1
+    -p fss-cli --bin fss legacy_bins::fss_infer::package_cli:: -- --test-threads=1
 check alert-reconciliation-custody cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --test alert_reconciliation_contract --test alert_operation_status_contract
 check alert-lifecycle-operator cargo "+$channel" test --locked --offline --no-fail-fast \
@@ -49,22 +49,22 @@ check http-history-sentinel cargo "+$channel" test --locked --offline --no-fail-
 check history-sentinel-resource-pool cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --lib ingest::long_sentinel::pool::tests
 check http-history-sentinel-operator cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-sentinel-http-history --test http_history_sentinel_cli \
+    -p fss-cli --bin fss --test http_history_sentinel_cli \
     --test http_history_watch_cli
 check http-capture-sentinel-operator cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-capture-reconnect --test capture_reconnect_sentinel_cli
+    -p fss-cli --bin fss --test capture_reconnect_sentinel_cli
 check http-prefix-sentinel cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --test http_prefix_sentinel_contract
 check sentinel-output-reservation cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-infer output
+    -p fss-cli --bin fss legacy_bins::fss_infer::
 check sentinel-replay-admission cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-infer long_sentinel_cli::tests
+    -p fss-cli --bin fss legacy_bins::fss_infer::long_sentinel_cli::tests
 check retained-localization cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --test recorded_twin_localization_contract
 check retained-scene-calibration cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --lib ingest::scene_calibration::
 check retained-scene-reconstruction cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-scene-fuse
+    -p fss-cli --bin fss legacy_bins::fss_scene_fuse::
 check incremental-dwell cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --lib ingest::long_dwell
 check package-detection-source-shape cargo "+$channel" test --locked --offline --no-fail-fast \
@@ -78,7 +78,7 @@ check package-track-confirmation cargo "+$channel" test --locked --offline --no-
 check rtsp-history-continuation cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-reference --test rtsp_campaign_history_contract
 check rtsp-continuation-controller cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-capture-rtsp reconnect::history_tests
+    -p fss-cli --bin fss legacy_bins::fss_capture_rtsp::reconnect::history_tests
 check rtsp-cold-process-continuation cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-cli --test capture_rtsp_cli history::continuation
 check retained-agent-probe cargo "+$channel" test --locked --offline --no-fail-fast \
@@ -107,14 +107,14 @@ check event-fusion cargo "+$channel" test --locked --offline --no-fail-fast \
 check durable-follow-cli cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-cli --lib follow_cmd::
 check native-onvif-cli cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-onvif-metadata
+    -p fss-cli --bin fss legacy_bins::fss_onvif_metadata::
 check durable-follow-mcp cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-cli --bin fss-mcp durable_follow
 check episode-learning-compatibility cargo "+$channel" test --locked --offline --no-fail-fast \
     -p fss-cli --test agent_effect_cli_contract \
     closed_episode_feedback_publishes_captured_learning_with_cold_cli_mcp_recovery
 check operator-unit cargo "+$channel" test --locked --offline --no-fail-fast \
-    -p fss-cli --bin fss-file --bin fss-event --bin fss-fusion-profile
+    -p fss-cli --bin fss
 # Integration targets require Cargo's normal executable builds. These suites also invoke
 # fss and fss-replay-dwell; limiting unit-test binaries does not suppress those executable builds.
 check operator-integration cargo "+$channel" test --locked --offline --no-fail-fast \

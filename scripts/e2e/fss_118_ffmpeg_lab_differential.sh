@@ -17,10 +17,16 @@ TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml" 2
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 
 DIFF_OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fss-118-e2e.XXXXXX")"
+cleanup_probe() { rm -rf -- "$DIFF_OUT_DIR/bin"; }
+e2e_on_exit cleanup_probe
 
-e2e_step "build_fss_probe_offline" -- \
+unset FSS_MULTICALL_ARGV0
+export FSS_PROBE_BIN="$DIFF_OUT_DIR/bin/fss-probe"
+build_fss_probe() {
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline build --locked -q -p fss-cli --bin fss-probe
+    "${RUN[@]}" python3 -B "$ROOT/scripts/package_cli.py" --build debug "$DIFF_OUT_DIR/bin" --alias fss-probe
+}
+e2e_step "build_fss_probe_offline" -- build_fss_probe
 e2e_expect_exit "build_fss_probe_offline" 0
 
 e2e_step "run_ffmpeg_lab_differential" -- \

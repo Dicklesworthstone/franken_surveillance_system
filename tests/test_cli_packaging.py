@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""File publication and Cargo selection faults. Product lanes exercise the real programs."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from agent_hydration_profile_checker import basis_fixture  # noqa: E402
+from package_cli import companion_names, fingerprint, install  # noqa: E402
+from verify_agent_reply import Catalog, Reader, Rejected, strict_json  # noqa: E402
+
+SUFFIX = ".exe" if os.name == "nt" else ""
+FINISHED = {"reason": "build-finished", "success": True}
+
+
+class CliPackaging(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.build = Path(tmp.name) / "build output"
+        self.build.mkdir()
+        self.dest = Path(tmp.name) / "install"
+        self.artifacts = []
+        for name in ("fss", "fss-daemon", "fss-mcp"):
+            file = self.build / (name + SUFFIX)
+            file.write_text(name)
+            file.chmod(0o755)
+            owner = "fss-daemon" if name == "fss-daemon" else "fss-cli"
+            self.artifacts.append({
+                "reason": "compiler-artifact",
+                "manifest_path": str(ROOT / "crates" / owner / "Cargo.toml"),
+                "target": {"name": name, "kind": ["bin"]},
+                "executable": str(file),
+            })
+
+    def package(self, messages, *aliases, success=False):
+        check = contextlib.nullcontext() if success else self.assertRaises((ValueError, OSError))
+        with check, contextlib.redirect_stderr(io.StringIO()):
+            install(self.dest, aliases, map(json.dumps, messages))
+
+    def test_missing_or_misdirected_companion(self):
+        src = ROOT / "crates/fss-cli/src"
+        registry = (src / "multicall.rs").read_text()
+        dispatch = (src / "legacy_bins.rs").read_text()
+        (self.build / "multicall.rs").write_text(registry)
+        for changed in (dispatch.replace('"fss-file"', '"fss-missing"'),
+                        dispatch.replace('Some(fss_file::main())', 'Some(fss_event::main())'),
+                        dispatch.replace('"fss-file" =>', '// "fss-file" =>')):
+            (self.build / "legacy_bins.rs").write_text(changed)
+            with self.assertRaises(ValueError):
+                companion_names(self.build)
+
+    def test_fresh_install_and_rollback(self):
+        (self.build / ("fss-file" + SUFFIX)).write_text("stale")
+        self.package([*self.artifacts, FINISHED], success=True)
+        main = self.dest / ("fss" + SUFFIX)
+        self.assertEqual(len(list(self.dest.iterdir())), 49)
+        self.assertEqual(sum(item.samefile(main) for item in self.dest.iterdir()), 47)
+        self.assertEqual((self.dest / ("fss-file" + SUFFIX)).resolve().name, "fss-file" + SUFFIX)
+        Path(self.artifacts[0]["executable"]).write_text("replacement")
+        self.package([*self.artifacts, FINISHED])
+        self.assertEqual(main.read_text(), "fss")
+        self.assertEqual((self.dest / ("fss-mcp" + SUFFIX)).read_text(), "fss-mcp")
+
+    def test_lane_uses_only_selected_names(self):
+        self.package([self.artifacts[0], FINISHED], "fss-probe", success=True)
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {"fss" + SUFFIX, "fss-probe" + SUFFIX})
+
+    def test_reader_build_requires_both_programs_and_no_daemon(self):
+        main, _, mcp = self.artifacts
+        with self.assertRaises(ValueError):
+            install(self.dest, [], map(json.dumps, [main, FINISHED]), readers=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            install(self.dest, [], map(json.dumps, [mcp, main, FINISHED]), readers=True)
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {"fss" + SUFFIX, "fss-mcp" + SUFFIX})
+
+    def test_refuse_unknown_or_duplicate_alias(self):
+        for args in (["../escape"], ["fss-mcp"], ["fss-file"] * 2):
+            self.package([self.artifacts[0], FINISHED], *args)
+            self.assertFalse(self.dest.exists())
+
+    def test_incomplete_failed_duplicate_or_misdirected_build(self):
+        main, *others = self.artifacts
+        for rows in ([], [None], [main, FINISHED], self.artifacts,
+                     [*self.artifacts, dict(FINISHED, success=False)],
+                     [*self.artifacts, main, FINISHED], [*self.artifacts, FINISHED, main],
+                     [dict(main, manifest_path=others[0]["manifest_path"]), *others, FINISHED],
+                     [dict(main, executable=others[0]["executable"]), *others, FINISHED],
+                     [dict(main, target={"name": "fss", "kind": ["test"]}), *others, FINISHED]):
+            self.package(rows)
+            self.assertFalse(self.dest.exists())
+
+    def test_missing_file_never_publishes_partial_directory(self):
+        self.build.joinpath("fss-mcp" + SUFFIX).rename(self.build / "moved")
+        self.package([*self.artifacts, FINISHED])
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.build.parent.iterdir()), [self.build])
+
+    def test_changed_artifact_between_messages(self):
+        def messages():
+            yield self.artifacts[0]
+            Path(self.artifacts[0]["executable"]).write_text("other build")
+            yield from self.artifacts[1:]
+            yield FINISHED
+        self.package(messages())
+        self.assertFalse(self.dest.exists())
+
+    def test_empty_or_same_binary_under_two_names(self):
+        main, daemon, _ = [Path(row["executable"]) for row in self.artifacts]
+        daemon.write_bytes(b"")
+        self.package([*self.artifacts, FINISHED])
+        daemon.rename(self.build / "saved")
+        os.link(main, daemon)
+        self.package([*self.artifacts, FINISHED])
+        self.assertFalse(self.dest.exists())
+
+    @unittest.skipUnless(os.name == "posix", "requires executable shell scripts")
+    def test_unsuccessful_producer_after_success_message(self):
+        messages = "\n".join(map(json.dumps, [*self.artifacts, FINISHED])) + "\n"
+        cargo = self.build / "cargo"
+        cargo.write_text("#!/bin/sh\nprintf %s " + shlex.quote(messages) + "\nexit 17\n")
+        cargo.chmod(0o755)
+        for args in ([], ["--build", "debug"]):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, ROOT / "scripts/package_cli.py", self.dest, *args],
+                                        input=messages, capture_output=True, text=True, timeout=10,
+                                        env={**os.environ, "PATH": str(self.build)})
+                self.assertNotEqual(result.returncode, 0)
+                if args:
+                    self.assertIn("17", result.stderr)
+                self.assertFalse(self.dest.exists())
+
+    @unittest.skipUnless(os.name == "posix", "requires executable shell scripts")
+    def test_generic_help_is_not_dispatch(self):
+        Path(self.artifacts[0]["executable"]).write_text(
+            "#!/bin/sh\necho " + " ".join(companion_names()) + "\n")
+        self.package([*self.artifacts, FINISHED], success=True)
+        with self.assertRaisesRegex(ValueError, "help"):
+            check_installed(self.dest)
+
+
+class OfflineReader(unittest.TestCase):
+    def test_every_frozen_field_is_bound(self):
+        bases = frozen_bases()
+        check_bases(bases[::-1])
+        for index, row in enumerate(bases):
+            for field in row:
+                incomplete = row.copy()
+                del incomplete[field]
+                for wrong in (incomplete, {**row, field: "changed"}, dict(row, extra=True)):
+                    with self.subTest(index=index, field=field), self.assertRaises(ValueError):
+                        check_bases([*bases[:index], wrong, *bases[index + 1:]])
+        mixed = dict(bases[1], schemaCatalogDigest=bases[0]["schemaCatalogDigest"])
+        for invalid in ([bases[0]] * 3, bases[:-1], [*bases, bases[0]], [bases[0], mixed, bases[2]]):
+            with self.assertRaises(ValueError):
+                check_bases(invalid)
+
+    def test_ambiguous_or_invalid_json(self):
+        for bad in (b'{"a":{"key":0,"key":1}}', b'1e999', b'NaN', b'"\\ud800"', b'"\xff"'):
+            with self.assertRaises(ValueError):
+                strict_json(bad)
+
+    def test_no_resolution_outside_the_advertised_map(self):
+        root = "https://franken-surveillance-system.invalid/schemas/"
+        sensor = "https://franken-surveillance-system.dev/schemas/sensor_capsule.v1.json"
+        name = "agent_response_envelope.v1.json"
+
+        def resource(filename, doc, base):
+            source = json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema", **doc})
+            return {"name": filename, "source": source, "baseUri": base,
+                    "uris": sorted({base, root + filename}),
+                    "digest": "sha256:" + hashlib.sha256(source.encode()).hexdigest()}
+
+        def envelope(ref):
+            return resource(name, {"$id": "schemas/" + name, "$ref": ref}, root + name)
+
+        def catalog(*rows):
+            return Catalog({"format": "fss.offline-schema-bundle/1", "registryDigest": "sha256:" + "0" * 64,
+                            "contractBases": frozen_bases(), "resources": list(rows)})
+
+        child = resource("sensor_capsule.v1.json", {"$id": sensor, "$defs": {"a/b~": {"$ref": "#"}},
+                                                    "anyOf": [True]}, sensor)
+        parent = envelope("sensor_capsule.v1.json#/$defs/a~1b~0")
+        self.assertEqual(catalog(parent, child).bindings, catalog(child, parent).bindings)
+        self.assertIs(catalog(envelope("sensor_capsule.v1.json#/anyOf/0"), child).edges[0][2], True)
+        for rows in ((parent,), (parent, child, child), (parent, dict(child, uris=[sensor])),
+                     (parent, dict(child, source=child["source"] + " ")),
+                     (parent, dict(child, uris=child["uris"] + [root + name]))):
+            with self.assertRaises(Rejected):
+                catalog(*rows)
+        for ref in (sensor, "file:///sensor_capsule.v1.json", "../sensor_capsule.v1.json",
+                    "sensor_capsule.v1.json#/$defs/a~2b", "sensor_capsule.v1.json#/$id",
+                    "sensor_capsule.v1.json#/anyOf/00", "sensor_capsule.v1.json#/%24defs"):
+            with self.subTest(ref=ref), self.assertRaises(Rejected):
+                catalog(envelope(ref), child)
+
+    def test_pin_checked_before_parsing(self):
+        with self.assertRaisesRegex(Rejected, "pin mismatch"):
+            Reader(b"torn", "0" * 64)
+
+
+def frozen_bases():
+    """Read the three current FSSBAS01 fixtures independently of the installed producer."""
+    def decode(filename):
+        raw = (ROOT / "tests/fixtures" / filename).read_bytes()
+        payload = raw[16:-32]
+        if basis_fixture(payload) != raw:
+            raise ValueError("invalid contract basis fixture")
+        stream = io.BytesIO(payload)
+
+        def take(size):
+            if size > len(payload) or len(data := stream.read(size)) != size:
+                raise ValueError("truncated contract basis")
+            return data
+
+        def text():
+            return take(int.from_bytes(take(8), "big")).decode("utf-8")
+
+        def digest():
+            if take(1) != b"\x01":
+                raise ValueError("unknown digest type")
+            return "sha256:" + take(32).hex()
+
+        row = {"schema": "fss.agent_contract_basis.v1", "semanticProtocol": text(),
+               "schemaCatalogDigest": digest(), "ontologyGenerationId": text()}
+        for name in ("operation", "view", "capability", "error", "cost"):
+            row[name + "RegistryDigest"] = digest()
+        row["producerReleaseId"] = text()
+        if stream.read() != b"\x00":
+            raise ValueError("unexpected nightly or trailing bytes")
+        row["acceptedNightly"] = None
+        return row
+
+    return [decode(name) for name in ("contract_basis_v4.bin", "contract_basis_probe_v3.bin",
+                                      "contract_basis_event_hydration_v2.bin")]
+
+
+def check_bases(bases):
+    expected = frozen_bases()
+    if (not isinstance(bases, list) or len(bases) != len(expected)
+            or any(bases.count(row) != 1 for row in expected)):
+        raise ValueError("installed contract bases differ from frozen fixtures")
+
+
+def check_schema_bundle(bundle):
+    """Verify installed bytes and recompute retrieval aliases from the source registry."""
+    def digest(raw):
+        return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    registry = (ROOT / "registries/SCHEMAS.md").read_bytes()
+    names = sorted(re.findall(rb"`schemas/([a-zA-Z0-9_.-]+\.json)`", registry))
+    names = [name.decode("ascii") for name in names]
+    resources = bundle["resources"]
+    if (bundle["format"] != "fss.offline-schema-bundle/1" or not names
+            or bundle["registryDigest"] != digest(registry)
+            or [row["name"] for row in resources] != names):
+        raise ValueError("installed schema registry mismatch")
+    check_bases(bundle["contractBases"])
+    for row in resources:
+        name = row["name"]
+        raw = (ROOT / "schemas" / name).read_bytes()
+        if row["source"].encode("utf-8") != raw or row["digest"] != digest(raw):
+            raise ValueError(f"installed schema bytes differ for {name}")
+    return Catalog(bundle)
+
+
+def check_reply_reader(path):
+    """Additional consumer check with jsonschema installed. Authenticate from the checkout first."""
+    raw = path.read_bytes()
+    check_schema_bundle(strict_json(raw))
+    pin = hashlib.sha256(raw).hexdigest()
+    reader = Reader(raw, pin)
+    sample = ROOT / "website/public/watch/evidence-read"
+    reply = strict_json((sample / "open-tight.json").read_bytes())
+    refused = strict_json((sample / "h1-exhausted.json").read_bytes())
+    if not reader.verify(reply) or reader.verify(refused):
+        raise ValueError("expected a payload and a refusal without a payload")
+    fractional = strict_json((sample / "open-tight.json").read_bytes())
+    fractional["budgets"]["requested"]["tokens"] = strict_json(b"1.00000000000000001")
+    for bad in (fractional, dict(reply, operationId=reply["operationId"] + "\n"),
+                dict(reply, contractBasis=dict(reply["contractBasis"], producerReleaseId="fss:release:v9")),
+                dict(reply, payloadSchema="fss.agent_session.v1"),
+                dict(reply, payload={"schema": reply["payloadSchema"]}),
+                dict(refused, payloadSchema="fss.unknown.v1")):
+        try:
+            reader.verify(bad)
+        except Rejected:
+            continue
+        raise ValueError("altered reply passed offline verification")
+    print(f"verified payload, refusal and six mutations against {pin}")
+
+
+def check_installed(directory):
+    """Run installed programs with only the tested directory available for command lookup."""
+    directory = directory.resolve(strict=True)
+    names = companion_names()
+    expected = {n + SUFFIX for n in ["fss", "fss-mcp", "fss-daemon", *names]}
+    if {p.name for p in directory.iterdir()} != expected:
+        raise ValueError("incomplete or unexpected installed command set")
+    main = directory / ("fss" + SUFFIX)
+    programs = [main, directory / ("fss-mcp" + SUFFIX), directory / ("fss-daemon" + SUFFIX)]
+    if len({fingerprint(p)[:2] for p in programs}) != len(programs):
+        raise ValueError("expected three distinct executable files")
+    with tempfile.TemporaryDirectory() as work:
+        env = {"PATH": str(directory), "HOME": work, "TMPDIR": work, "LANG": "C"}
+        if os.name == "nt":
+            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        seen_help = set()
+        for name in names:
+            companion = directory / (name + SUFFIX)
+            if companion.is_symlink() or not main.samefile(companion):
+                raise ValueError(f"unexpected companion file: {name}")
+            outputs = []
+            for command, context in [(companion, env), (main, {**env, "FSS_MULTICALL_ARGV0": name})]:
+                result = subprocess.run([command, "--help"], cwd=work, env=context, timeout=20,
+                                        stdin=subprocess.DEVNULL, capture_output=True, check=True)
+                outputs.append((result.stdout, result.stderr))
+            token = rb"(?<![a-z0-9-])" + re.escape(name.encode()) + rb"(?![a-z0-9-])"
+            if (outputs[0] != outputs[1] or outputs[0] in seen_help
+                    or not re.search(token, b"\n".join(outputs[0]))):
+                raise ValueError(f"help mismatch: {name}")
+            seen_help.add(outputs[0])
+            print(f"{name} --help OK", flush=True)
+
+        def export(*args):
+            result = subprocess.run([main, "capabilities", *args], cwd=work, env=env, timeout=20,
+                                    stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            if result.stderr:
+                raise ValueError("unexpected schema export diagnostic")
+            return result.stdout
+
+        raw = export("--json", "--schema-bundle")
+        if raw != export("--schema-bundle", "--json"):
+            raise ValueError("inconsistent installed schema exports")
+        catalog = check_schema_bundle(strict_json(raw))
+        print(f"{len(catalog.docs)} schemas, {len(catalog.edges)} references, "
+              f"3 frozen contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--cargo"]:
+        with tempfile.TemporaryDirectory() as work:
+            dest = Path(work) / "bin"
+            install(dest, [], sys.stdin)
+            check_installed(dest)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        check_installed(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--reader":
+        check_reply_reader(Path(sys.argv[2]))
+    else:
+        unittest.main()

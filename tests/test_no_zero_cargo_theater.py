@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Unit & adversarial fault tests for `scripts/no_zero_cargo_theater_checker.py` (`RC-T01`)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import no_zero_cargo_theater_checker as checker  # noqa: E402
+
+
+class TestNoZeroCargoTheater(unittest.TestCase):
+    def test_synthetic_python_receipt_without_cargo_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fss-theater-neg-") as td:
+            d = Path(td)
+            fake = d / "fake_wp999_qualification.py"
+            fake.write_text(
+                'import json\n'
+                'def emit_receipt(out):\n'
+                '    doc = {"schema": "fake.v1", "status": "passed", "note": "cargo mentioned in prose only"}\n'
+                '    out.write_text(json.dumps(doc))\n',
+                encoding="utf-8",
+            )
+            report = checker.audit_directory(d)
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["violationCount"], 1)
+            self.assertIn("fake_wp999_qualification.py", report["violations"][0])
+
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "no_zero_cargo_theater_checker.py"), "--scripts-dir", str(d)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0, "checker must exit non-zero on theater script")
+
+    def test_real_cargo_or_formal_verifier_script_passes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fss-theater-pos-") as td:
+            d = Path(td)
+            real = d / "real_rust_qualification.py"
+            real.write_text(
+                'import json, subprocess\n'
+                'def run_qual():\n'
+                '    res = subprocess.run(["cargo", "test", "--locked", "--offline"], check=True)\n'
+                '    return {"receipt": True, "status": "passed", "rc": res.returncode}\n',
+                encoding="utf-8",
+            )
+            formal = d / "real_lean_qualification.py"
+            formal.write_text(
+                'import subprocess\n'
+                'def run_formal():\n'
+                '    subprocess.run(["lake", "build"], check=True)\n'
+                '    return {"verdict": "passed"}\n',
+                encoding="utf-8",
+            )
+            report = checker.audit_directory(d)
+            self.assertEqual(report["status"], "passed", report["violations"])
+            self.assertEqual(report["violationCount"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

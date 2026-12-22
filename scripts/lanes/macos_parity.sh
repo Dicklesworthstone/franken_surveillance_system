@@ -5,6 +5,8 @@
 #   scripts/lanes/macos_parity.sh                 # Full lane (all 7 checks incl. workspace clippy)
 #   scripts/lanes/macos_parity.sh --skip-clippy   # Debug mode: skip Check 1 (workspace clippy)
 set -Eeuo pipefail
+# The embedded fixture checks use Python assertions.
+unset PYTHONOPTIMIZE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -45,7 +47,7 @@ done
 
 export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/fss-mac-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${FSS_QUALIFY_TARGET_DIR:-$ROOT/target}}"
 export FSS_MACOS_PARITY_LOG_DIR="${FSS_MACOS_PARITY_LOG_DIR:-$ROOT/target/test-logs/macos-parity}"
 
 OS_NAME="$(uname -s)"
@@ -64,14 +66,9 @@ REPORT_FILE="$FSS_MACOS_PARITY_LOG_DIR/macos_parity_report.json"
 CLIPPY_LOG="$FSS_MACOS_PARITY_LOG_DIR/clippy_output.log"
 : > "$MATRIX_FILE"
 
-WORK_BASE="/tmp/fss-macos-parity-$$"
-CANON_BASE=""
-SYMLINK_BASE=""
+WORK_BASE="$(mktemp -d "/tmp/fss-macos-parity.XXXXXX")"
 cleanup() {
   rm -rf "$WORK_BASE" 2>/dev/null || true
-  if [[ -n "$SYMLINK_BASE" && -L "$SYMLINK_BASE" ]]; then
-    rm -f "$SYMLINK_BASE" 2>/dev/null || true
-  fi
 }
 trap cleanup EXIT
 
@@ -111,8 +108,10 @@ run_check() {
   local start_ms end_ms dur_ms rc detail_file detail
   start_ms="$(now_ms)"
   detail_file="$FSS_MACOS_PARITY_LOG_DIR/${check_id}.log"
+  # The parent collects failures so subsequent checks can run. A check must
+  # stop at its first failure, including a non-final command in a pipeline.
   set +e
-  "$@" > "$detail_file" 2>&1
+  ( set -e; "$@" ) > "$detail_file" 2>&1
   rc=$?
   set -e
   end_ms="$(now_ms)"
@@ -150,17 +149,15 @@ fi
 
 # Build the real CLI binaries once for Checks 2, 3, 4, and 6.
 echo "[QL-MACOS-001] Building real CLI binaries (fss, fss-file, fss-backup, fss-dashboard)..."
-${RUN[@]+"${RUN[@]}"} cargo build --offline -p fss-cli \
-  --bin fss --bin fss-file --bin fss-backup --bin fss-dashboard
-
-BIN_DIR="$CARGO_TARGET_DIR/debug"
+unset FSS_MULTICALL_ARGV0
+BIN_DIR="$WORK_BASE/bin"
+${RUN[@]+"${RUN[@]}"} python3 -B scripts/package_cli.py --build debug "$BIN_DIR" --alias fss-file --alias fss-backup --alias fss-dashboard
 FSS_BIN="$BIN_DIR/fss"
 FSS_FILE_BIN="$BIN_DIR/fss-file"
 FSS_BACKUP_BIN="$BIN_DIR/fss-backup"
 FSS_DASHBOARD_BIN="$BIN_DIR/fss-dashboard"
 JPEG_FIXTURE="$ROOT/crates/fss-cli/tests/fixtures/retained_file_8x8.jpg"
 
-mkdir -p "$WORK_BASE"
 DEPLOY_ROOT="$WORK_BASE/deployment"
 
 # ---------------------------------------------------------------------------
@@ -293,9 +290,8 @@ check_symlink_root_and_backup_roundtrip() {
     sym_root="$DEPLOY_ROOT"
     canon_root="/private${DEPLOY_ROOT}"
   else
-    SYMLINK_BASE="/tmp/fss-macos-parity-sym-$$"
-    ln -sfn "$WORK_BASE" "$SYMLINK_BASE"
-    sym_root="$SYMLINK_BASE/deployment"
+    sym_root="$WORK_BASE/deployment-link"
+    ln -s "$DEPLOY_ROOT" "$sym_root"
     canon_root="$DEPLOY_ROOT"
   fi
 
@@ -373,17 +369,15 @@ run_check "symlink_root_and_backup_roundtrip" check_symlink_root_and_backup_roun
 # ---------------------------------------------------------------------------
 # Check 5: mcp_14_tool_lifecycle
 # ---------------------------------------------------------------------------
+PARITY_TEST=(${RUN[@]+"${RUN[@]}"} python3 -B scripts/check_cargo_tests.py cargo test --locked --offline)
+
 check_mcp_14_tool_lifecycle() {
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-cli \
+  "${PARITY_TEST[@]}" -p fss-cli \
     --test mcp_cli_contract \
     --test operational_mcp_targets_contract \
     --test hydration_h2_h3_contract
-  if [[ -f "$ROOT/crates/fss-cli/tests/mcp_14_ops_adversarial_e2e.rs" ]]; then
-    # Latency SLO assertions (<10ms warm orient, <15ms 4-agentx8-camera p99) require --release
-    # and --test-threads=1 so Scenario 3's 8-camera stress test does not contend with Scenario 1.
-    ${RUN[@]+"${RUN[@]}"} cargo test --offline --release -p fss-cli \
-      --test mcp_14_ops_adversarial_e2e -- --test-threads=1
-  fi
+  # Run the latency assertions in release mode without inter-scenario contention.
+  "${PARITY_TEST[@]}" --release -p fss-cli --test mcp_14_ops_adversarial_e2e -- --test-threads=1
 }
 run_check "mcp_14_tool_lifecycle" check_mcp_14_tool_lifecycle
 
@@ -402,7 +396,7 @@ assert isinstance(snap, dict) and snap, "empty dashboard --snapshot JSON"
 assert isinstance(live, dict) and live.get("daemon_live") is False, f"expected MVCC fallback daemon_live=false: {live}"
 print(f"dashboard snapshot keys={len(snap)} live_fallback daemon_live={live.get('daemon_live')}")
 PY
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-cli --test dashboard_live_contract
+  "${PARITY_TEST[@]}" -p fss-cli --test dashboard_live_contract
 }
 run_check "dashboard_snapshot_and_live_smoke" check_dashboard_snapshot_and_live_smoke
 
@@ -410,16 +404,16 @@ run_check "dashboard_snapshot_and_live_smoke" check_dashboard_snapshot_and_live_
 # Check 7: macos_unit_parity_tests
 # ---------------------------------------------------------------------------
 check_macos_unit_parity_tests() {
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-reference --lib \
+  "${PARITY_TEST[@]}" -p fss-reference --lib -- --exact \
     deployment_session::tests::runtime_time::later_open_retries_retain_the_original_lease_workspace_mission_and_narrowed_grants
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-reference --lib \
+  "${PARITY_TEST[@]}" -p fss-reference --lib -- --exact \
     agent_orient::mission::tests::literal_goal_is_critical_context_without_rendering_success_as_mission_success
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-reference --lib \
+  "${PARITY_TEST[@]}" -p fss-reference --lib -- --exact \
     agent_orient::historical_health::tests::cold_health_projection_and_follow_keep_old_suspicion_after_no_findings
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-reference --test watch_report_golden
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-publication --test pinned_namespace_contract
-  ${RUN[@]+"${RUN[@]}"} cargo test --offline -p fss-cli --bin fss-mcp \
-    aliased_duplex_descriptors_preserve_the_true_original_flags
+  "${PARITY_TEST[@]}" -p fss-reference --test watch_report_golden
+  "${PARITY_TEST[@]}" -p fss-publication --test pinned_namespace_contract
+  "${PARITY_TEST[@]}" -p fss-cli --bin fss-mcp -- --exact \
+    stdio::tests::aliased_duplex_descriptors_preserve_the_true_original_flags
 }
 run_check "macos_unit_parity_tests" check_macos_unit_parity_tests
 

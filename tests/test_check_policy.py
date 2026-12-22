@@ -731,6 +731,40 @@ class CheckPolicyDigestDomainRegistrationTests(CheckPolicyFixtureCase):
         )
         self.assertEqual(check_policy.digest_domain_registration_policy(self.root, allowlist=frozenset()), [])
 
+    def test_observer_window_requires_unique_registered_producers(self) -> None:
+        prefix = "fss.agent_report_catalog.observer_window."
+        registry = ROOT / "registries/DIGEST_DOMAINS.md"
+        rows = [line for line in registry.read_text(encoding="utf-8").splitlines() if prefix in line]
+        self.assertEqual(len(rows), 8)
+        for name in ("window.rs", "window_result.rs"):
+            source = f"crates/fss-reference/src/agent_report_catalog/{name}"
+            self._rust(source, (ROOT / source).read_text(encoding="utf-8"))
+
+        def problems(entries: list[str]) -> list[str]:
+            self._registries(digest_rows="\n".join(entries) + "\n")
+            return check_policy.digest_domain_registration_policy(self.root, allowlist=frozenset())
+
+        self.assertEqual(problems(rows[::-1]), [])
+        for i, row in enumerate(rows):
+            tag = row.split("|")[2].strip().strip("`")
+            others = rows[:i] + rows[i + 1:]
+            for case, replacement in (
+                ("missing", []),
+                ("duplicate", [row, row]),
+                ("wrong owner", [row.replace("fss-reference::", "other::")]),
+                ("wrong authority", [row.replace("derived metadata", "effect")]),
+                ("wrong stable ID", [row.replace("-001`", "-002`")]),
+            ):
+                with self.subTest(tag=tag, case=case):
+                    errors = problems(others + replacement)
+                    self.assertTrue(any(tag in error for error in errors), errors)
+
+        # An otherwise valid tag in a second Rust module is an unregistered producer.
+        tag = prefix + "scope.v1"
+        self._rust("crates/fss-x/src/lib.rs", f'fn write() {{ encoder.text("{tag}"); }}\n')
+        errors = problems(rows)
+        self.assertTrue(any(tag in error and "fss-x" in error for error in errors), errors)
+
     def test_inline_tag_comment_lines_do_not_fire(self) -> None:
         self._registries()
         self._rust(

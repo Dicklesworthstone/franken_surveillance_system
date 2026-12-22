@@ -14,7 +14,7 @@ _E2E_SCRIPT_PATH="scripts/e2e/fss_235_transcript_equivalence.sh"
 
 e2e_init "fss_235_transcript_equivalence" "fss-x4a.24.35" "$@"
 
-e2e_cargo_test "fss-cli" "fss_235_transcript_equivalence"
+e2e_cargo_test "fss-qual-sim" "fss_235_transcript_equivalence"
 
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml" 2>/dev/null || true)"
@@ -22,12 +22,12 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 
 e2e_step "transcript_equivalence_unit_suite" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-cli --lib transcript_equivalence -- --nocapture
+  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-qual-sim --lib transcript_equivalence:: -- --nocapture
 e2e_expect_exit "transcript_equivalence_unit_suite" 0
 
 e2e_step "fss_235_live_three_surface_harness" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-cli --test fss_235_transcript_equivalence_harness -- --nocapture
+  "${RUN[@]}" bash "$ROOT/scripts/with_cli_readers.sh" cargo --offline test --locked --manifest-path "$ROOT/Cargo.toml" -q -p fss-qual-sim --test fss_235_transcript_equivalence_harness -- --nocapture
 e2e_expect_exit "fss_235_live_three_surface_harness" 0
 
 e2e_step "operation_crosswalk_contract" -- \

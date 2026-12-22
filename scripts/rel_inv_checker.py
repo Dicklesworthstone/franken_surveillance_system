@@ -36,6 +36,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import claim_proof_bundle_checker  # noqa: E402
 import evidence_label_validator  # noqa: E402
+import imp_dsr_matrix_001_gate  # noqa: E402
+from json_instance_validate import JsonInstanceValidationError, parse_strict_json  # noqa: E402
 import offline_release_harness  # noqa: E402
 import public_claim_evaluator  # noqa: E402
 import qualification_receipt  # noqa: E402
@@ -574,6 +576,104 @@ def check_rel_inv_010(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     receipt_path = work_dir / "rel_inv_010_proof.json"
     qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
     receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
+def check_rel_inv_005(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Exercise native identity enforcement. This proof cannot qualify any host."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    title = "native behavior is tested natively"
+    doc = _check_doc_invariant(repo_root, "REL-INV-005", title, (
+        "macOS/Apple Silicon, Linux ISA profiles, Windows, device adapters, accelerators, "
+        "filesystems, and network/media boundaries are qualified on the actual required hosts or hardware.",
+        "Cross-compilation can establish buildability, not native behavioral readiness.",
+    ))
+    cfg, toml_sha, errors = _load_local_qual_toml(repo_root)
+    findings = list(doc["findings"]) + errors
+    # Independent expected tuples for the three registered platform lanes.
+    targets = {
+        "x86_64-unknown-linux-gnu": ("QL-LINUX-001", "linux-x86_64", "linux/amd64"),
+        "aarch64-apple-darwin": ("QL-MACOS-001", "darwin-arm64", "darwin/arm64"),
+        "x86_64-pc-windows-msvc": ("QL-WINDOWS-001", "windows-x86_64", "windows/amd64"),
+    }
+    toolchain = (cfg or {}).get("toolchain")
+    if not isinstance(toolchain, dict) or toolchain.get("host_triples") != {
+        target: scope for target, (_, scope, _) in targets.items()
+    }:
+        findings.append("registered native host triples or platform scopes differ")
+    registry_sha = None
+    try:
+        raw = (repo_root / "architecture/release_qualification.json").read_bytes()
+        registry_sha = sha256_bytes(raw)
+        rows = parse_strict_json(raw.decode("utf-8"))["lanes"]
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("invalid lane list")
+        native = [row for row in rows if row.get("kind") == "native_release"]
+        if len(native) != len(targets):
+            findings.append("native release lane count differs")
+        for lane, scope, dsr_target in targets.values():
+            matches = [row for row in rows if row.get("id") == lane]
+            if (len(matches) != 1 or matches[0] not in native or matches[0].get("authority") != "local"
+                    or matches[0].get("scope") != scope
+                    or matches[0].get("command") != f"dsr build --target {dsr_target}"):
+                findings.append(f"{lane} missing, duplicated or inconsistent with native execution")
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, JsonInstanceValidationError):
+        findings.append("invalid native release lane registry")
+
+    scenarios = []
+    # Evaluate the DSR decision and the real stage verifier independently for
+    # every pair. Use disposable local inputs, with no build or publication.
+    with tempfile.TemporaryDirectory(dir=work_dir) as td:
+        root = Path(td)
+        for target, (lane, _, _) in targets.items():
+            for host in (*targets, ""):
+                expected = host == target
+                admission = imp_dsr_matrix_001_gate.enforce_native_host_match(
+                    host_target=host, requested_target=target,
+                )
+                case = root / str(len(scenarios))
+                ctx = release_artifacts.Context("0.0.1", target, case / "stage", case / "artifacts",
+                                                case / "receipts", 0)
+                ctx.stage.mkdir(parents=True)
+                ctx.receipts.mkdir()
+                qualification_receipt.atomic_write_bytes(ctx.stage / "fixture.txt", b"conformance only\n")
+                build = {
+                    "schema": "fss.release_build_receipt.v1", "version": ctx.version,
+                    "target": target, "hostTarget": host, "sourceDateEpoch": 0,
+                    "sourceCommit": "1" * 40, "toolchain": "nightly-2026-12-07",
+                    "cargoLockSha256": "1" * 64, "repositoryManifestSha256": "2" * 64,
+                    "cargoMetadataSha256": "3" * 64, "smokeHelpSha256": "4" * 64,
+                    "capabilitiesSha256": "5" * 64, "claimBoundary": "design_skeleton",
+                }
+                qualification_receipt.atomic_write_bytes(ctx.receipts / "build.json", canonical_json_bytes(build))
+                try:
+                    release_artifacts.verify_stage(ctx)
+                    verified = True
+                except release_artifacts.NativeReceiptError:
+                    verified = False
+                outputs = {p.name for p in ctx.receipts.iterdir()} - {"build.json"}
+                passed = (admission["admitted"] is expected and verified is expected
+                          and outputs == ({"verification.json", "STAGE_SHA256SUMS.txt"} if expected else set()))
+                scenarios.append({
+                    "scenario": f"{lane}:{host or 'missing'}", "verdict": "pass" if passed else "fail",
+                    "target": target, "host": host, "expectedAdmission": expected, "stageVerified": verified,
+                    "dsrDecision": admission["reason"], "buildDigest": sha256_bytes(canonical_json_bytes(build)),
+                })
+                if not passed:
+                    findings.append(f"{lane} failed host/target enforcement for {host or 'missing host'}")
+    receipt = {
+        "schema": SCHEMA, "invariantId": "REL-INV-005", "invariantTitle": title,
+        "beadId": "fss-x4a.29.16.5", "ok": not findings, "verdict": "failed" if findings else "passed",
+        "normativeSource": doc, "localQualificationTomlSha256": toml_sha,
+        "releaseQualificationJsonSha256": registry_sha, "scenarios": scenarios,
+        "scenarioCount": len(scenarios), "scenariosPassed": sum(s["verdict"] == "pass" for s in scenarios),
+        "findings": findings, "excludedDimensions": ["live_native_execution", "physical_hardware", "publication"],
+        "recoveryGuidance": "Check the platform registry and repeat native qualification on the exact controlled host.",
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    path = work_dir / "rel_inv_005_proof.json"
+    qualification_receipt.write_json_atomic(path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(path)
     return receipt
 
 
@@ -1895,9 +1995,16 @@ def evaluate_clean_source_snapshot(git_dir: Path) -> dict[str, Any]:
             timeout=30,
         )
 
-    head = _git("rev-parse", "HEAD")
-    tree = _git("rev-parse", "HEAD^{tree}")
-    if head.returncode != 0 or tree.returncode != 0:
+    # Match qualification_source: an export under a checkout cannot inherit
+    # its parent's identity, and the tree must come from the resolved commit.
+    root = _git("rev-parse", "--show-toplevel")
+    if root.returncode or Path(root.stdout.rstrip("\n")).resolve() != git_dir.resolve():
+        return {"ok": False, "state": "invalid_git_repo", "findings": ["expected a Git root"]}
+    head = _git("rev-parse", "--verify", "HEAD^{commit}")
+    if head.returncode:
+        return {"ok": False, "state": "invalid_git_repo", "findings": ["failed resolving HEAD"]}
+    tree = _git("rev-parse", "--verify", head.stdout.strip() + "^{tree}")
+    if tree.returncode:
         return {"ok": False, "state": "invalid_git_repo", "findings": ["failed resolving HEAD/tree"]}
 
     findings: list[str] = []
@@ -1908,15 +2015,19 @@ def evaluate_clean_source_snapshot(git_dir: Path) -> dict[str, Any]:
     if _git("diff", "--cached", "--quiet").returncode != 0:
         error_codes.append("dirty_staged_change")
         findings.append("staged uncommitted changes present")
-    untracked = _git("status", "--porcelain", "--untracked-files=all").stdout.strip()
-    if untracked:
-        for line in untracked.splitlines():
-            if line.startswith("??"):
-                error_codes.append("dirty_untracked_file")
-                findings.append(f"untracked file present: {line[3:]}")
-                break
-    ignored = _git("status", "--porcelain", "--ignored=matching").stdout.strip()
-    ignored_files = [line[3:] for line in ignored.splitlines() if line.startswith("!!")]
+    status = _git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                  "--ignored=matching", "--ignore-submodules=none")
+    if status.returncode:
+        error_codes.append("git_status_failed")
+        findings.append("could not verify checkout cleanliness")
+    lines = status.stdout.splitlines()
+    if any(line.startswith("?? ") for line in lines):
+        error_codes.append("dirty_untracked_file")
+        findings.append("untracked file present")
+    if not error_codes and any(not line.startswith("!! ") for line in lines):
+        error_codes.append("dirty_tracked_modification")
+        findings.append("checkout changed during source verification")
+    ignored_files = [line[3:] for line in lines if line.startswith("!! ")]
     if ignored_files:
         error_codes.append("ignored_local_artifact_present")
         findings.append(f"ignored local developer artifact(s) present: {ignored_files}")
@@ -1924,6 +2035,10 @@ def evaluate_clean_source_snapshot(git_dir: Path) -> dict[str, Any]:
     if fsck.returncode != 0:
         error_codes.append("git_fsck_failed")
         findings.append(f"git fsck --full failed: {fsck.stderr.strip()}")
+    final_head = _git("rev-parse", "--verify", "HEAD")
+    if final_head.returncode or final_head.stdout != head.stdout:
+        error_codes.append("source_commit_changed")
+        findings.append("HEAD changed during source verification")
 
     return {
         "ok": not findings,
@@ -1966,7 +2081,13 @@ def check_rel_inv_002(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     # 2. Verify repository scripts enforce clean-tree gates & tracked-only source archival.
     scripts_ok = True
     for rel, tokens in (
-        ("scripts/qualify.sh", ("clean_tree_lane()", "git status --porcelain --untracked-files=all", "git rev-parse HEAD", "HEAD^{tree}")),
+        ("scripts/qualify.sh", (
+            "clean_tree_lane()", "git status --porcelain --untracked-files=all",
+            "qualification_source()", '[[ "$top" -ef "$ROOT" ]]',
+            "git rev-parse --verify 'HEAD^{commit}'", 'git rev-parse --verify "$commit^{tree}"',
+            'entry_source="$(qualification_source)"', 'exit_source="$(qualification_source)"',
+            '[[ "$entry_source" != "$exit_source" ]]',
+        )),
         ("scripts/release_qualify.sh", ("git diff --quiet", "git diff --cached --quiet", "git status --porcelain --untracked-files=normal", "git fsck --full", "scripts/manifest_audit.py")),
         ("scripts/release_artifacts.py", ("git", "ls-files", "source_manifest")),
         ("scripts/manifest_audit.py", ("MANIFEST.sha256", "MANIFEST.delta.sha256", "ManifestError")),
@@ -2693,23 +2814,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-001", "check-rel-inv-002", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-009", "check-rel-inv-010"):
-        p = sub.add_parser(cmd_name)
-        p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-        p.add_argument("--work-dir", type=Path, default=None)
-
-    args = parser.parse_args(argv)
     dispatch = {
         "check-rel-inv-001": (check_rel_inv_001, "rel-inv-001-"),
         "check-rel-inv-002": (check_rel_inv_002, "rel-inv-002-"),
         "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
         "check-rel-inv-004": (check_rel_inv_004, "rel-inv-004-"),
+        "check-rel-inv-005": (check_rel_inv_005, "rel-inv-005-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
         "check-rel-inv-007": (check_rel_inv_007, "rel-inv-007-"),
         "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
         "check-rel-inv-009": (check_rel_inv_009, "rel-inv-009-"),
         "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
     }
+    for cmd_name in dispatch:
+        p = sub.add_parser(cmd_name)
+        p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+        p.add_argument("--work-dir", type=Path, default=None)
+    args = parser.parse_args(argv)
     fn, prefix = dispatch[args.cmd]
     if args.work_dir is not None:
         res = fn(args.repo_root, args.work_dir)

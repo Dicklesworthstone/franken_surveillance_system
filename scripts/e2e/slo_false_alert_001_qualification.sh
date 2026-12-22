@@ -16,5 +16,5 @@ e2e_init "slo_false_alert_001_qualification" "fss-x4a.30.70" "$@"
 export FSS_EXPECTED_ROSTER="slo_false_alert_001_registry_provenance_matches_normative_files,slo_false_alert_001_garwood_poisson_ucb_math_is_monotone_and_exact,slo_false_alert_001_reference_campaign_is_bit_identical_and_passes_gate_080,gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_classes,slo_false_alert_001_never_drops_false_alert_bursts_from_denominator"
 e2e_step "slo_registry_validate" python3 scripts/slo_validate.py --quiet
 e2e_expect_exit "slo_registry_validate" 0
-e2e_cargo_test "fss-model-ir" "slo_false_alert_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_false_alert_001_qualification_contract"
 e2e_summary

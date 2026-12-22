@@ -261,6 +261,54 @@ class TestManifestAudit(unittest.TestCase):
             finally:
                 module.ROOT = old_root
 
+    def test_gitignored_local_caches_pass_while_untracked_and_1byte_flip_fail(self) -> None:
+        # RC-T01 Step 1: gitignored local caches pass manifest audit cleanly, while an
+        # untracked non-ignored file OR a 1-byte tracked file mutation fails closed!
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            tracked = fixture / "tracked.txt"
+            tracked.write_text("canonical-bytes\n", encoding="utf-8")
+            for rel in (
+                ".pytest_cache/v/cache/nodeids",
+                "website/.next-prod/BUILD_ID",
+                "website/.ruff_cache/0.1/cache",
+                "website/art/estate/build/render.tmp",
+                "storage.sqlite3",
+                "storage.sqlite3-wal",
+                "storage.sqlite3-shm",
+            ):
+                p = fixture / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("transient\n", encoding="utf-8")
+            base = fixture / "MANIFEST.sha256"
+            delta = fixture / "MANIFEST.delta.sha256"
+            base.write_text(f"{sha(tracked)}  tracked.txt\n", encoding="utf-8")
+            delta.write_text("", encoding="utf-8")
+            old_root = module.ROOT
+            module.ROOT = fixture
+            try:
+                report = module.audit(base, delta)
+                self.assertEqual(report["status"], "passed")
+                self.assertEqual(report["effectiveEntries"], 1)
+
+                # Inject an untracked non-ignored file -> MUST fail closed.
+                stray = fixture / "stray_untracked.rs"
+                stray.write_text("// rogue\n", encoding="utf-8")
+                with self.assertRaises(module.ManifestError) as ctx_untracked:
+                    module.audit(base, delta)
+                self.assertIn("stray_untracked.rs", str(ctx_untracked.exception))
+                stray.unlink()
+
+                # Flip 1 byte in tracked file without updating MANIFEST -> MUST fail closed.
+                raw = bytearray(tracked.read_bytes())
+                raw[0] ^= 0x01
+                tracked.write_bytes(bytes(raw))
+                with self.assertRaises(module.ManifestError) as ctx_flip:
+                    module.audit(base, delta)
+                self.assertIn("digest mismatch", str(ctx_flip.exception))
+            finally:
+                module.ROOT = old_root
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestManifestAudit)

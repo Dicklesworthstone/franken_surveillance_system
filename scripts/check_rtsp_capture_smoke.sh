@@ -111,7 +111,7 @@ run_hevc_barriers() {
 
 run_capture_cli() {
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli \
-    --bin fss-capture-rtsp --test capture_rtsp_cli --test capture_rtsp_reconnect_cli \
+    --bin fss --test capture_rtsp_cli --test capture_rtsp_reconnect_cli \
     --test capture_rtsp_progress_cli \
     --test corroborate_stream_geometry_cli --test corroborate_stream_cli \
     --test corroborate_stream_detector_cli --test historical_health_corroboration_cli \

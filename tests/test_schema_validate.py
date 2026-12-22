@@ -13,6 +13,7 @@ Covers:
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -788,6 +789,38 @@ class TestSubprocessCleanEnvironment(unittest.TestCase):
             self.assertIn(schema_validate.CODE_INVALID_DIALECT, result.stderr)
 
 
+def inventory_digest(records: list[Any]) -> str:
+    data = json.dumps(records, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -> None:
+    # Stable-ID order binds the name, producer, authority and preimage rule of every row.
+    # RC-51 reconciled 1518 existing domains, 11 graph, 6 search and 10 observer domains (1545),
+    # plus 2 standing-effects domains (fss.agent_standing_effects.v1, fss.doctor_standing_effects.v1).
+    # RC-83 extends only the existing notification outbox preimage with admission
+    # records (tag 2) and the exact withdrawn-incident recovery pair (tag 3).
+    # FSS-217 adds fss.reference_context_frontier.v2 and preserves all prior rows.
+    # RC-73 adds fss.deployment_backup_manifest.v3 (1549 domains) and RC-59/RC-79 implements
+    # fss.agent_response_compact_envelope.v1 (75 implemented schemas), preserving all prior rows.
+    test.assertEqual(result["digestDomainCount"], 1549)
+    test.assertEqual(
+        inventory_digest(result["digestDomains"]),
+        "855b8cb2e41cbe54517165d24c7ee02afc6c904ddab6602288d48c766fd267de",
+        "review the changed digest declarations before updating the inventory",
+    )
+    owners = sorted(
+        (row["name"], row["owner"]["crate"], row["owner"]["type"], row["owner"]["file"])
+        for row in result["schemas"] if row["status"] == "implemented"
+    )
+    test.assertEqual(result["implementedCount"], 75)
+    test.assertEqual(
+        inventory_digest(owners),
+        "42405374346db8d908a6fa48abd404fed77705c5f1a0b98b7c79f1369a1c28eb",
+        "review the changed schema owner mapping (source line numbers are excluded)",
+    )
+
+
 class TestSchemaConstitution(unittest.TestCase):
     def test_authoritative_constitution(self) -> None:
         validator = schema_validate.Validator()
@@ -845,114 +878,7 @@ class TestSchemaConstitution(unittest.TestCase):
         unreg_findings = [f for f in validator.findings if f.code == schema_validate.CODE_UNREGISTERED_IMPLEMENTED_SCHEMA]
         self.assertEqual(len(unreg_findings), 0)
         self.assertEqual(result["unregisteredImplementedCount"], 0)
-        # 109 = 105 + four privacy-mask digest domains (fss-bgqkd).
-        # 114 = 109 + four graph digest domains and the coverage single-points report (fss-w96u7).
-        # 115 = 114 + the masked RGB evidence recipe (fss-g9gml).
-        # 118 = 115 + the new deletion-closure digest domains (fss-x4a.9.7).
-        # 120 = 118 + the store-pin and lineage-write-seal domains (fss-1s6ac).
-        # 122 = 120 + the sensor/event-scoped deletion plan and completion v2 domains
-        # (fss-x4a.30.86.20).
-        # 125 = 122 + the owner evidence-hold record v1/v2 and approval domains.
-        # 126 = 125 + the owner site calibration record (fss-x8j0v follow-up).
-        # 127 = 126 + the frame-input site calibration record v2 (fss-x8j0v pixels in).
-        # 128 = 127 + the coverage pose-provenance domain (fss-x8j0v calibration binding).
-        # 130 = 128 + the adoption receipt and adoption approval domains (fss-x8j0v adoption).
-        # 131 = 130 + the coverage pose-uncertainty domain (fss-x8j0v covariance propagation).
-        # 138 = 131 + seven owner FSS-160 set-cover and budgeted-coverage digest domains.
-        # 142 = 138 + the executor model result, activity threshold policy, activity model and
-        # RGB decode receipt domains (fss-2h5zq.51).
-        # 144 = 142 + the alert cancel proof (fss-thzlz, previously unregistered) and the alert
-        # cooperative cancel proof (fss-51xqy) domains.
-        # 145 = 144 + the lab geometric coverage domain (fss-2h5zq.55).
-        # 146 = 145 + the lab simulated provider record domain (fss-2h5zq.15).
-        # 209 = 146 + the 63 previously unregistered digest-domain constants of the fss-rir2v
-        # baseline (the bead's 57 plus the alert operator cancel evidence/approval, deletion
-        # plan/completion v3, retention selection and Model IR operator table domains).
-        # Count: 209 + SCHEMA-DOMAIN-SOURCE-COVERAGE-{RECORD,APPROVAL}-001 (fss-tch7u)
-        # + SCHEMA-DOMAIN-RECORDED-DWELL-{RULE,ANALYSIS,OBSERVATION,CANDIDATE,APPROVAL}-001 (FSS-083)
-        # + SCHEMA-DOMAIN-RTPDUMP-IMPORT-{IDENTITY,REPORT}-001 (fss-2h5zq.27)
-        # + SCHEMA-DOMAIN-LONG-DWELL-{ANALYSIS,FRAME,EPISODE,APPROVAL}-001
-        # + SCHEMA-DOMAIN-RTPDUMP-IMPORT-{IDENTITY,REPORT}-002 (fss-2h5zq.27 access units)
-        # + SCHEMA-DOMAIN-MOCK-MODEL-RESULT-001 (fss-f8jls) = 225.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-PLAN-001 and -PLAN-IDENTITY-001 (AOP-007) = 227.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-FEEDBACK-IDENTITY-001 (AOP-013) = 228.
-        # + SCHEMA-DOMAIN-ALERT-OPERATOR-RECONCILIATION-{EVIDENCE,APPROVAL}-001 = 230.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-EPISODE-{,IDENTITY-,REQUEST-}001 (FSS-230) = 233
-        # + SCHEMA-DOMAIN-RECORDED-DECODE-REFUSAL-001 (fss-2h5zq.41) = 234.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-{WORK-SCOPE,CLAIM-REQUEST}-001 (FSS-226) = 236.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-FINDING-{,IDENTITY-,REQUEST-}001 (FSS-227) = 239.
-        # + SCHEMA-DOMAIN-GRAPH-{WEIGHTED-PROJECTION,QUERY-INPUT}-001 and {SCC,TOPO,DOM,SP,MSD,FLOW}-{OUTPUT,DECISION-PATH}-001 (WP-170) = 253.
-        # + SCHEMA-DOMAIN-GRAPH-{MST,GH,MCF,MATCH,MULTIMATCH}-{OUTPUT,DECISION-PATH}-001 and -ASSIGNMENT-PROJECTION-001 (WP-170) = 264.
-        # + SCHEMA-DOMAIN-GRAPH-{KSP,TREACH,DYNCONN}-{OUTPUT,DECISION-PATH}-001 and -TEMPORAL-PROJECTION-001 (WP-170) = 271.
-        # + SCHEMA-DOMAIN-FUSION-{QUERY,DECISION}-001 (fss-x4a.16.9) = 273.
-        # + SCHEMA-DOMAIN-FUSION-SCORE-CALIBRATION-001 (fss-x4a.16.9) = 274.
-        # + SCHEMA-DOMAIN-GRAPH-RELIABILITY-{MODEL,OUTPUT,DECISION-PATH}-001 and -INTERDICT-{OUTPUT,DECISION-PATH}-001 (WP-170) = 279.
-        # + SCHEMA-DOMAIN-COVERAGE-RELIABILITY-001 (fss-event graph reliability) = 280.
-        # + SCHEMA-DOMAIN-COVERAGE-BLIND-PATHS-001 (fss-event graph blind-paths) = 281
-        # + SCHEMA-DOMAIN-RECORDED-SENSOR-HEALTH-{PLAN,,COVERAGE,COVERAGE-ANALYSIS,COVERAGE-PIPELINE,COVERAGE-ZONE}-001 (7c932d6) and fusion calibrated-input/decision domains (25c396d, aec31c3), registered without a pin bump = 288.
-        # + SCHEMA-DOMAIN-EXECUTOR-ACTIVITY-PACKAGE-SPEC-001 (fss-2h5zq.49) = 289.
-        # + recorded corroboration dependencies, assessment, cluster, edge and health-decision = 294.
-        # + SCHEMA-DOMAIN-ACQUISITION-WINDOWED-DEGRADATION-001 = 295.
-        # + whole-recording zone-entry analysis/frame/entry/approval = 299.
-        # + HTTP archive import proof/request/identity/CLI approval = 303.
-        # + exact durable reconnect capture approval = 304.
-        # + whole-recording corroboration plan/camera/analysis/frame/observation/association/proposal = 311.
-        # + exact retained HTTP history watch and CLI original-retention plans = 313.
-        # + exact source-preserving RTSP import request/identity/proof/CLI plan = 317.
-        # + whole-recording detector recipe/outcome and deployment backup/restore fence + historical health record/approval = 323.
-        # + exact native RTSP capture approval and relative fixed-clock policy = 325.
-        # + complete RTSP catalog request, identity, origin and CLI approval = 329.
-        # + retained agent backup history and report identities = 331.
-        # + complete RTSP page-list request, identity, origin and CLI approval = 335.
-        # + SCHEMA-DOMAIN-DECISION-CARD-EVAL-001 = 336.
-        # + HEVC protected work, retirement and pin journal; existing AVC retirement registration, then adjacent follow page and four durable delivery domains = 345; then the fss-bja6m inline-tag retirement batch 1 (14 durable domains) = 359.
-        # + 18 RTP/activity/reconnect/video/acquisition-checkpoint/tracking digest domains (fss-e85iz) = 377.
-        # + 19 graph atlas domains (fss-esder/fss-8d1g1) + SCHEMA-DOMAIN-DEPLOYMENT-GRAPH-ANALYSIS-001 (fss-57i58) = 397.
-        # + SCHEMA-DOMAIN-ANTI-PATTERN-WARNING-001 (fss-gj2wd) = 398 + 4 supervisor/eprocess domains (fss-becce) + 5 RTP/RTSP domains = 407.
-        # Complete current registry, including retained discovery source validation and two
-        # durable cumulative supervision schedule/advance domains, plus supervision inventory
-        # output, receipt and protected orientation metadata domains.
-        # Four explicit mission criterion/revision/history/command domains.
-        # Current registry, including three event-health inventory, selected-row and delivery domains.
-        # Current registry, including five evidence-bound fusion and supervisor transcript domains.
-        # Three explicit source-once fusion and three supervisor accounting domains.
-        # Three offline fusion sequence checkpoint/raw/transcript domains.
-        # Reconciled baseline: 700 distinct digest-only domains after merging eight
-        # duplicate schema registrations; table headers are not declarations. Add one
-        # source-byte retention domain, seven UTC-set domains, six UTC-discovery domains
-        # and four durable retention-policy domains, followed by eight cross-session UTC domains.
-        # Current registry, including eight source-query and eight localization-query domains; Markdown headings/separators
-        # and the reserved-ID tombstone are not digest declarations.
-        # Add the versioned canonical-manifest provider oracle (FSS-061/FSS-062).
-        # Rich webhook disclosure adds route-v1 and canonical plan-v2 domains.
-        # Add movie-output v2 with the full u64 track identifier; preserve historical v1.
-        # Six MPEG-TS extraction/import domains were registered. The ONVIF zone policy
-        # and event revision comparison retain their canonical tags in their schema rows.
-        # Local branch added FSS-132 remote provider fault schedule and simulator report domains,
-        # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
-        # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
-        # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
-        # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
-        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4,
-        # VIT-022, and VIT-019 domains (1214).
-        # origin/main added v2 Radix-Merkle/epoch-ledger, local IPC wire, packfile catalog,
-        # Cx-scoped secret vault, OSD ignore-region, MVCC projection store, multi-stream ML
-        # model-pool, retention/compaction/scrubber/epoch-archival, live bounded-clock
-        # corroboration, v1-to-v2 migration, agent/effect/learning epoch-index, H2/H3 hydration,
-        # AEAD packfile encryption, continuous fss-daemon, operational fss/1 + fss-mcp, TLS 1.3
-        # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
-        # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
-        # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1516 distinct digest-only domains
-        # (1509 prior rows + 2 Wave-3 semantic observer domains:
-        # fss.observer.pre_egress_redaction.v1 [SSO-04],
-        # fss.observer.calibration_manifest.v1 [SSO-09]
-        # + 5 from the integrated 2026-11-21 review stack:
-        # fss.recorded_coverage.presentation_breaks.v2 (FSSCOV01 v9),
-        # fss.recorded_coverage.source_gap_confirmation.v1 (source-gap retention identity),
-        # fss.rtsp_jpeg_capture_plan.v2 and fss.rtsp_jpeg_capture_plan.auto_ssrc.v2
-        # (privacy-bound JPEG plans), and the retired fss.rtsp_jpeg_capture_plan.auto_ssrc.v1).
-        self.assertEqual(result["digestDomainCount"], 1518)
+        assert_reviewed_inventory(self, result)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -972,6 +898,46 @@ class TestSchemaConstitution(unittest.TestCase):
             else:
                 self.assertEqual(item["status"], "declared")
                 self.assertIsNone(item["owner"])
+
+    def test_domain_reader_preserves_duplicate_and_complete_preimage(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "DIGEST_DOMAINS.md"
+            row = "| SCHEMA-DOMAIN-TEST-001 | fss.test.v1 | Owner | plane | hash(a || b) |\n"
+            path.write_text(row * 2, encoding="utf-8")
+            parsed = schema_validate.parse_digest_domains_md(path)
+            self.assertEqual([d.invariant_rule for d in parsed], ["hash(a || b)"] * 2)
+
+    def test_observer_window_registry_mutations(self) -> None:
+        source = ROOT / "registries" / "DIGEST_DOMAINS.md"
+        prefix = "fss.agent_report_catalog.observer_window."
+        rows = [line for line in source.read_text(encoding="utf-8").splitlines() if prefix in line]
+        self.assertEqual(len(rows), 8)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / source.name
+
+            def parse(lines: list[str]) -> list[dict[str, str]]:
+                path.write_text("\n".join(lines), encoding="utf-8")
+                parsed = schema_validate.parse_digest_domains_md(path)
+                return [d.to_dict() for d in sorted(parsed, key=lambda d: d.stable_id)]
+
+            original = parse(rows)
+            self.assertEqual(len(original), 8)
+            expected = "61b44d3eca78fbfe51a227093cf195bfe6240d7ff97dbfea62103709e4136722"
+            self.assertEqual(inventory_digest(original), expected)
+            for i, row in enumerate(rows):
+                remaining = rows[:i] + rows[i + 1:]
+                with self.subTest(row=i):
+                    self.assertEqual(len(parse(remaining)), 7)
+                    self.assertEqual(len(parse(rows + [row])), 9, "duplicate must remain visible")
+                    for changed in (
+                        rows[(i + 1) % len(rows)],
+                        row.replace(prefix, prefix + "renamed."),
+                        row.replace("fss-reference::", "wrong-producer::"),
+                        row.replace("SHA-256", "wrong-preimage"),
+                    ):
+                        mutated = parse(remaining + [changed])
+                        self.assertEqual(len(mutated), 8)
+                        self.assertNotEqual(inventory_digest(mutated), expected)
 
     def test_duplicate_stable_id_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1476,149 +1442,7 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         )
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["unregisteredImplementedCount"], 0)
-        # 109 = 105 + four privacy-mask digest domains (fss-bgqkd).
-        # 114 = 109 + four graph digest domains and the coverage single-points report (fss-w96u7).
-        # 115 = 114 + the masked RGB evidence recipe (fss-g9gml).
-        # 118 = 115 + the new deletion-closure digest domains (fss-x4a.9.7).
-        # 120 = 118 + the store-pin and lineage-write-seal domains (fss-1s6ac).
-        # 122 = 120 + the sensor/event-scoped deletion plan and completion v2 domains
-        # (fss-x4a.30.86.20).
-        # 125 = 122 + the owner evidence-hold record v1/v2 and approval domains.
-        # 126 = 125 + the owner site calibration record (fss-x8j0v follow-up).
-        # 127 = 126 + the frame-input site calibration record v2 (fss-x8j0v pixels in).
-        # 128 = 127 + the coverage pose-provenance domain (fss-x8j0v calibration binding).
-        # 130 = 128 + the adoption receipt and adoption approval domains (fss-x8j0v adoption).
-        # 131 = 130 + the coverage pose-uncertainty domain (fss-x8j0v covariance propagation).
-        # 138 = 131 + seven owner FSS-160 set-cover and budgeted-coverage digest domains.
-        # 142 = 138 + the executor model result, activity threshold policy, activity model and
-        # RGB decode receipt domains (fss-2h5zq.51).
-        # 144 = 142 + the alert cancel proof (fss-thzlz, previously unregistered) and the alert
-        # cooperative cancel proof (fss-51xqy) domains.
-        # 145 = 144 + the lab geometric coverage domain (fss-2h5zq.55).
-        # 146 = 145 + the lab simulated provider record domain (fss-2h5zq.15).
-        # 209 = 146 + the 63 previously unregistered digest-domain constants of the fss-rir2v
-        # baseline (the bead's 57 plus the alert operator cancel evidence/approval, deletion
-        # plan/completion v3, retention selection and Model IR operator table domains).
-        # Count: 209 + SCHEMA-DOMAIN-SOURCE-COVERAGE-{RECORD,APPROVAL}-001 (fss-tch7u)
-        # + SCHEMA-DOMAIN-RECORDED-DWELL-{RULE,ANALYSIS,OBSERVATION,CANDIDATE,APPROVAL}-001 (FSS-083)
-        # + SCHEMA-DOMAIN-RTPDUMP-IMPORT-{IDENTITY,REPORT}-001 (fss-2h5zq.27)
-        # + SCHEMA-DOMAIN-LONG-DWELL-{ANALYSIS,FRAME,EPISODE,APPROVAL}-001
-        # + SCHEMA-DOMAIN-RTPDUMP-IMPORT-{IDENTITY,REPORT}-002 (fss-2h5zq.27 access units)
-        # + SCHEMA-DOMAIN-MOCK-MODEL-RESULT-001 (fss-f8jls) = 225.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-PLAN-001 and -PLAN-IDENTITY-001 (AOP-007) = 227.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-FEEDBACK-IDENTITY-001 (AOP-013) = 228.
-        # + SCHEMA-DOMAIN-ALERT-OPERATOR-RECONCILIATION-{EVIDENCE,APPROVAL}-001 = 230.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-EPISODE-{,IDENTITY-,REQUEST-}001 (FSS-230) = 233
-        # + SCHEMA-DOMAIN-RECORDED-DECODE-REFUSAL-001 (fss-2h5zq.41) = 234.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-{WORK-SCOPE,CLAIM-REQUEST}-001 (FSS-226) = 236.
-        # + SCHEMA-DOMAIN-REFERENCE-AGENT-FINDING-{,IDENTITY-,REQUEST-}001 (FSS-227) = 239.
-        # + SCHEMA-DOMAIN-GRAPH-{WEIGHTED-PROJECTION,QUERY-INPUT}-001 and {SCC,TOPO,DOM,SP,MSD,FLOW}-{OUTPUT,DECISION-PATH}-001 (WP-170) = 253.
-        # + SCHEMA-DOMAIN-GRAPH-{MST,GH,MCF,MATCH,MULTIMATCH}-{OUTPUT,DECISION-PATH}-001 and -ASSIGNMENT-PROJECTION-001 (WP-170) = 264.
-        # + SCHEMA-DOMAIN-GRAPH-{KSP,TREACH,DYNCONN}-{OUTPUT,DECISION-PATH}-001 and -TEMPORAL-PROJECTION-001 (WP-170) = 271.
-        # + SCHEMA-DOMAIN-FUSION-{QUERY,DECISION}-001 (fss-x4a.16.9) = 273.
-        # + SCHEMA-DOMAIN-FUSION-SCORE-CALIBRATION-001 (fss-x4a.16.9) = 274.
-        # + SCHEMA-DOMAIN-GRAPH-RELIABILITY-{MODEL,OUTPUT,DECISION-PATH}-001 and -INTERDICT-{OUTPUT,DECISION-PATH}-001 (WP-170) = 279.
-        # + SCHEMA-DOMAIN-COVERAGE-RELIABILITY-001 (fss-event graph reliability) = 280.
-        # + SCHEMA-DOMAIN-COVERAGE-BLIND-PATHS-001 (fss-event graph blind-paths) = 281
-        # + SCHEMA-DOMAIN-RECORDED-SENSOR-HEALTH-{PLAN,,COVERAGE,COVERAGE-ANALYSIS,COVERAGE-PIPELINE,COVERAGE-ZONE}-001 (7c932d6) and fusion calibrated-input/decision domains (25c396d, aec31c3), registered without a pin bump = 288.
-        # + SCHEMA-DOMAIN-EXECUTOR-ACTIVITY-PACKAGE-SPEC-001 (fss-2h5zq.49) = 289.
-        # + recorded corroboration dependencies, assessment, cluster, edge and health-decision = 294.
-        # + SCHEMA-DOMAIN-ACQUISITION-WINDOWED-DEGRADATION-001 = 295.
-        # + whole-recording zone-entry analysis/frame/entry/approval = 299.
-        # + HTTP archive import proof/request/identity/CLI approval = 303.
-        # + exact durable reconnect capture approval = 304.
-        # + whole-recording corroboration plan/camera/analysis/frame/observation/association/proposal = 311.
-        # + exact retained HTTP history watch and CLI original-retention plans = 313.
-        # + exact source-preserving RTSP import request/identity/proof/CLI plan = 317.
-        # + whole-recording detector recipe/outcome and deployment backup/restore fence + historical health record/approval = 323.
-        # + exact native RTSP capture approval and relative fixed-clock policy = 325.
-        # + complete RTSP catalog request, identity, origin and CLI approval = 329.
-        # + retained agent backup history and report identities = 331.
-        # + complete RTSP page-list request, identity, origin and CLI approval = 335.
-        # + SCHEMA-DOMAIN-DECISION-CARD-EVAL-001 = 336.
-        # + HEVC protected work, retirement and pin journal; existing AVC retirement registration, then adjacent follow page and four durable delivery domains = 345; then the fss-bja6m inline-tag retirement batch 1 (14 durable domains) = 359.
-        # + 13 RTP/activity/reconnect/video/acquisition-checkpoint digest domains (fss-e85iz) = 372.
-        # + 5 RTP detection/tracking domains + 1 corroboration fusion assessment domain (fss-808pm)
-        # + 18 Certified Graph Atlas domains (ALG-PPR/HITS/CENTRAL/STEINER/COMM/SPECTRAL/FACTOR/ZSET, fss-6gf89)
-        # + 1 retained deployment graph analysis CLI domain (fss-57i58)
-        # + 1 trauma guard domain (fss-gj2wd) + 4 e-process/supervisor domains (fss-becce) + 5 RTP/RTSP domains = 407.
-        # Complete current registry, including retained discovery source validation and two
-        # durable cumulative supervision schedule/advance domains, plus supervision inventory
-        # output, receipt and protected orientation metadata domains.
-        # Four explicit mission criterion/revision/history/command domains.
-        # Current registry, including three event-health inventory, selected-row and delivery domains.
-        # Current registry, including five evidence-bound fusion and supervisor transcript domains.
-        # Three explicit source-once fusion and three supervisor accounting domains.
-        # Three offline fusion sequence checkpoint/raw/transcript domains.
-        # Reconciled baseline: 700 distinct digest-only domains after merging eight
-        # duplicate schema registrations; table headers are not declarations. Add one
-        # source-byte retention domain, seven UTC-set domains, six UTC-discovery domains
-        # and four durable retention-policy domains, followed by eight cross-session UTC domains.
-        # Current registry, including eight source-query and eight localization-query domains; Markdown headings/separators
-        # and the reserved-ID tombstone are not digest declarations.
-        # Add the versioned canonical-manifest provider oracle (FSS-061/FSS-062).
-        # Rich webhook disclosure adds route-v1 and canonical plan-v2 domains.
-        # Add movie-output v2 with the full u64 track identifier; preserve historical v1.
-        # Six MPEG-TS extraction/import domains were registered. The ONVIF zone policy
-        # and event revision comparison retain their canonical tags in their schema rows.
-        # Local branch added FSS-132 remote provider fault schedule and simulator report domains,
-        # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
-        # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
-        # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
-        # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
-        # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4,
-        # VIT-022, and VIT-019 domains (1214).
-        # origin/main added v2 Radix-Merkle/epoch-ledger, local IPC wire, packfile catalog,
-        # Cx-scoped secret vault, OSD ignore-region, MVCC projection store, multi-stream ML
-        # model-pool, retention/compaction/scrubber/epoch-archival, live bounded-clock
-        # corroboration, v1-to-v2 migration, agent/effect/learning epoch-index, H2/H3 hydration,
-        # AEAD packfile encryption, continuous fss-daemon, operational fss/1 + fss-mcp, TLS 1.3
-        # notification, health-screened dwell v2, CLI approval, daemon retention-delete,
-        # supervised HTTP parser, recording/perception/privacy-bound pages, native event-review,
-        # prediction/H3, localization, explanation, projection, and H2 receipt domains (1218).
-        # Harmonized union in registries/DIGEST_DOMAINS.md: 1516 distinct digest-only domains
-        # (1509 prior rows + 2 Wave-3 semantic observer domains:
-        # fss.observer.pre_egress_redaction.v1 [SSO-04],
-        # fss.observer.calibration_manifest.v1 [SSO-09]
-        # + 5 from the integrated 2026-11-21 review stack:
-        # fss.recorded_coverage.presentation_breaks.v2 (FSSCOV01 v9),
-        # fss.recorded_coverage.source_gap_confirmation.v1 (source-gap retention identity),
-        # fss.rtsp_jpeg_capture_plan.v2 and fss.rtsp_jpeg_capture_plan.auto_ssrc.v2
-        # (privacy-bound JPEG plans), and the retired fss.rtsp_jpeg_capture_plan.auto_ssrc.v1).
-        self.assertEqual(result["digestDomainCount"], 1518)
-        # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
-        # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
-        #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)
-        # + fss.agent_mission.v1 / fss.agent_objective_contract.v1 / fss.agent_session.v1 /
-        #   fss.agent_session_capsule.v1 (owners MissionContract / ObjectiveContract /
-        #   AgentSession / SessionCapsule, fss-x4a.30.83.41-44)
-        # + fss.agent_query_plan.v1 (owner AgentQueryPlan, fss-x4a.30.83.50)
-        # + fss.agent_affordance.v1 / fss.agent_handoff_capsule.v1 /
-        #   fss.investigation_state.v1 (owners ActionAffordance / HandoffCapsule /
-        #   InvestigationState, fss-x4a.30.83.51-55)
-        # + fss.agent_work_claim.v1 / fss.agent_finding.v1 / fss.agent_learning_proposal.v1 /
-        #   fss.experience_capsule.v1 / fss.agent_execution_episode.v1
-        #   (owners WorkClaim / AgentFinding / LearningProposal / ExperienceCapsule /
-        #   ExecutionEpisode, fss-x4a.30.83.57-62)
-        # + fss.agent_hypothesis_workspace.v1 / fss.agent_control_plan.v1 /
-        #   fss.agent_feedback_proposal.v1 (owners HypothesisWorkspace / ControlPlan /
-        #   AgentFeedbackProposal, fss-x4a.30.83.52/56/61)
-        # + fss.agent_cognitive_envelope.v1 / fss.agent_response_envelope.v1
-        #   (owners AgentCognitiveEnvelope / AgentResponseEnvelope, fss-x4a.30.83.64-65).
-        # -1: the retired unregistered fss.agent_knowledge_cell.v1 digest tag left the Rust
-        # corpus when the canonical encoding bumped to v2 (DRIFT-005/DIGEST_DOMAINS v2 row).
-        # 50 = 49 + fss.graph_algorithm_witness.v1 (owner GraphAlgorithmWitness, fss-w96u7).
-        # 52 = 50 + fss.semantic_handle.v1 (owner SemanticHandle) and
-        # fss.evidence_delta_batch.v1 (owner EvidenceDeltaBatch): typed SCHEMA constants
-        # landed 2026-10-10 (fss-x4a.30.51/30.18 realization, camera-ingest lane).
-        # 53 = 52 + fss.experiment_receipt.v1 (owner ExperimentReceipt, FSS-196/fss-x4a.26.16).
-        # Current named Rust owners after reconciling the complete schema inventory
-        # (includes realized fss-core typed V1 structs such as CalibrationCertificateV1,
-        # ModelExecutionReceiptV1, ModelPackageManifestV1, CancellationDrainCertificateV1,
-        # TransferManifestV1, TransferReceiptV1, EvidenceBundleV1,
-        # AdapterCompatibilityCertificateV1, ReleaseQualificationReceiptV1,
-        # SourceManifestV1, ReleaseStageVerificationV1, and ReleaseBuildReceiptV1).
-        self.assertEqual(result["implementedCount"], 74)
+        assert_reviewed_inventory(self, result)
 
         unreg_findings = [
             f for f in validator.findings

@@ -19,7 +19,7 @@ run_localization_custody() {
 
 run_localization_cli() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-file localization_replay:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss legacy_bins::fss_file::localization_replay:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline --no-fail-fast -p fss-cli \
     --test localizations_query_cli_contract \
     --test retained_localization_cli \
@@ -52,7 +52,7 @@ run_lineage() {
 
 run_transport() {
   local status=0
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-event replay:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss legacy_bins::fss_event::replay:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline --no-fail-fast -p fss-cli \
     --bin fss-mcp \
     --test event_counterfactual_cli_contract \

@@ -139,7 +139,7 @@ import hashlib, json, os, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, "scripts")
-from qualification_receipt import write_json_atomic
+from qualification_receipt import _no_duplicate_keys, read_bundle_bytes, write_json_atomic
 
 def digest(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -150,6 +150,17 @@ for line in Path(os.path.join(os.environ["RECEIPT_DIR"], "repository-manifest-au
         manifest_root = line.split("=", 1)[1]
 if not manifest_root or not manifest_root.startswith("sha256:"):
     raise SystemExit("effective repository manifest root missing")
+
+capabilities = read_bundle_bytes(Path(os.environ["RECEIPT_DIR"]), Path("capabilities.json"))
+capabilities_doc = json.loads(capabilities.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+# A smoke command describes the implementation. It cannot certify the target
+# matrix. Legacy v1 captures without a status retain the lowest claim boundary.
+if (not isinstance(capabilities_doc, dict)
+        or capabilities_doc.get("schema") != "fss.capabilities.v1"
+        or capabilities_doc.get("status", "design_skeleton") not in (
+            "design_skeleton", "reference_implementation_unqualified")
+        or capabilities_doc.get("qualified", []) != []):
+    raise SystemExit("unsupported capabilities schema or release readiness claim")
 
 receipt = {
     "schema": "fss.release_build_receipt.v1",
@@ -166,7 +177,7 @@ receipt = {
     "repositoryManifestEffectiveRoot": manifest_root,
     "cargoMetadataSha256": digest(os.path.join(os.environ["RECEIPT_DIR"], "cargo-metadata.json")),
     "smokeHelpSha256": digest(os.path.join(os.environ["RECEIPT_DIR"], "smoke-help.txt")),
-    "capabilitiesSha256": digest(os.path.join(os.environ["RECEIPT_DIR"], "capabilities.json")),
+    "capabilitiesSha256": hashlib.sha256(capabilities).hexdigest(),
     "claimBoundary": "design_skeleton",
 }
 write_json_atomic(sys.argv[1], receipt, sort_keys=True)

@@ -707,7 +707,7 @@ class TestDependencyRegistryChecker(AuthorityCase):
             "oracle double row": original.replace('"DEP-ORACLE-001" = ["networkx", "pytorch"]', '"DEP-ORACLE-001" = ["networkx", "pytorch", "ffmpeg"]', 1),
             "fundamental adds tokio": original.replace(fundamental_block, 'allowed_subject_to_audit = ["chacha20poly1305", "nix", "serde", "serde_json", "zeroize", "zmij", "tokio"]', 1),
             "empty forbidden": original.replace('"pyo3", "opencv", "ffmpeg-next", "gstreamer", "ort", "tch"\n]', ']', 1).replace('crates = [\n  "tokio", "async-std", "smol", "glommio", "monoio", "rayon",\n  "reqwest", "hyper", "rusqlite", "sqlx", "diesel", "rocksdb",\n  ]', "crates = []", 1),
-            "exception also fundamental": original.replace('"blake3", "thiserror"', '"blake3", "serde", "thiserror"', 1),
+            "exception also fundamental": original.replace('"blake3", "rustls"', '"blake3", "serde", "rustls"', 1),
             "pending crate not fundamental": original.replace(fundamental_block, 'allowed_subject_to_audit = ["chacha20poly1305", "nix", "serde_json", "zeroize", "zmij"]', 1) + pending_block,
             "pending row wrong": original + pending_block.replace('registry_row = "DEP-FUND-001"', 'registry_row = "DEP-LAB-001"', 1),
             "pending id not tracker": original + pending_block.replace("[pending_owner_decisions.fss-ndxis]", "[pending_owner_decisions.someday]", 1),

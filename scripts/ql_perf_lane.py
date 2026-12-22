@@ -52,8 +52,9 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
 import qualification_receipt  # noqa: E402
+import rust_qual_exec  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import sibling_closure  # noqa: E402
 
 RECEIPT_SCHEMA = "fss.ql_perf_001_receipt.v1"
@@ -497,6 +498,16 @@ def _run_same_binary_aab(
     return manifest, aab_result
 
 
+def _execute_perf_cargo_check(repo_root: Path) -> dict[str, Any]:
+    """Run real compiled Rust check on performance-critical fss-tensor crate via cargo --locked --offline."""
+    cmd = ["cargo", "check", "--locked", "--offline", "-p", "fss-tensor"]
+    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
+    if rec["status"] == "unavailable":
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
+        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
+    return {"ok": rec["status"] == "passed", **rec}
+
+
 def run_perf_lane(
     repo_root: Path,
     bundle_dir: Path,
@@ -512,6 +523,7 @@ def run_perf_lane(
     max_thermal_delta_c: float = 10.0,
     expiry_hours: int = 168,
     fault_mode: str = "none",
+    execute_cargo: bool | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Executes the reusable `QL-PERF-001` performance/energy qualification lane."""
@@ -695,7 +707,22 @@ def run_perf_lane(
         ),
     }
 
-    secret_leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    run_cargo = (
+        execute_cargo
+        if execute_cargo is not None
+        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
+    )
+    if run_cargo and lane_state == "passed":
+        cargo_res = _execute_perf_cargo_check(repo_root)
+        if not cargo_res["ok"]:
+            lane_state = "failed_cargo_verification"
+            findings.append(f"compiled Rust perf check failed (exit={cargo_res.get('exitCode')})")
+            receipt["ok"] = False
+            receipt["verdict"] = "failed"
+            receipt["state"] = lane_state
+        receipt["cargoVerification"] = cargo_res
+
+    secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
         receipt["ok"] = False
         receipt["verdict"] = "failed"
@@ -731,7 +758,7 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if recorded_digest != recomputed_digest:
         findings.append(f"bundleDigest tamper mismatch: recorded={recorded_digest} recomputed={recomputed_digest}")
 
-    leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if leaks:
         findings.append(f"secret tokens present in bundle receipt: {leaks}")
 
@@ -818,6 +845,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--warmup", type=int, default=3)
     p_run.add_argument("--expiry-hours", type=int, default=168)
     p_run.add_argument("--fault-mode", choices=sorted(VALID_FAULT_MODES), default="none")
+    p_run.add_argument("--execute-cargo", action="store_true")
 
     p_ver = sub.add_parser("verify-bundle")
     p_ver.add_argument("--bundle-dir", type=Path, required=True)
@@ -836,6 +864,7 @@ def main(argv: list[str] | None = None) -> int:
                 warmup=args.warmup,
                 expiry_hours=args.expiry_hours,
                 fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="ql-perf-001-") as td:
@@ -850,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
                     warmup=args.warmup,
                     expiry_hours=args.expiry_hours,
                     fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
                 )
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1

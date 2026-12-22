@@ -17,6 +17,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import reg_dependencies_001_reconciliation_verifier as v  # noqa: E402
 
+ADR = "docs/adr/ADR-0015-asupersync-closure-and-mechanism-owned-f3-admission.md"
+
 
 def make_synthetic_reg_repo(base: Path) -> Path:
     repo = base / "repo"
@@ -27,6 +29,7 @@ def make_synthetic_reg_repo(base: Path) -> Path:
         "DEPENDENCY_CONSTITUTION.md",
         "docs/DEPENDENCY_CONSTITUTION.md",
         "architecture/dependency_allowlist.toml",
+        ADR,
         "architecture/franken_imports.json",
         "architecture/crate_topology.json",
     ):
@@ -70,7 +73,9 @@ class RegDependencies001LiveTests(unittest.TestCase):
             self.assertEqual(rep["coverageSummary"]["registryRowCount"], 6)
             self.assertEqual(rep["coverageSummary"]["constitutionClassCount"], 5)
             self.assertEqual(rep["coverageSummary"]["constitutionalInvariantCount"], 10)
-            self.assertIn("fss-ndxis", rep["coverageSummary"]["pendingOwnerDecisionIds"])
+            self.assertNotIn("fss-ndxis", rep["coverageSummary"]["pendingOwnerDecisionIds"])
+            self.assertEqual(rep["coverageSummary"]["resolvedOwnerDecisionIds"], ["fss-ndxis"])
+            self.assertEqual(rep["digests"]["files"]["adr0015"], v.sha256_file(REPO_ROOT / ADR))
 
             ok, doc = v.verify_bundle(b1)
             self.assertTrue(ok, doc)
@@ -119,14 +124,47 @@ class RegDependencies001AdversarialTests(unittest.TestCase):
             (repo / "docs" / "DEPENDENCY_CONSTITUTION.md").write_text("# drifted\n", encoding="utf-8")
             ap = repo / "architecture" / "dependency_allowlist.toml"
             txt = ap.read_text(encoding="utf-8")
-            idx = txt.index("[pending_owner_decisions.fss-ndxis]")
-            ap.write_text(txt[:idx], encoding="utf-8")
+            row, = (line for line in txt.splitlines() if line.startswith("fss-ndxis = "))
+            ap.write_text(txt.replace(row, ""), encoding="utf-8")
 
             rc, rep = self._run(repo)
             self.assertNotEqual(rc, 0)
             codes = {f["code"] for f in rep["findings"]}
             self.assertIn("ERR-REG-DEP-001-CONSTITUTION-MIRROR-DRIFT-001", codes)
             self.assertIn("ERR-REG-DEP-001-PENDING-DECISION-DROPPED-001", codes)
+
+    def test_resolution_requires_the_accepted_adr_and_exact_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_reg_repo(Path(td))
+            ap = repo / "architecture/dependency_allowlist.toml"
+            original = ap.read_text(encoding="utf-8")
+            future = (
+                '\n[pending_owner_decisions.fss-future]\nregistry_row = "DEP-FUND-001"\n'
+                'crates = ["blake3"]\nquestion = "Synthetic future decision"\n'
+            )
+            for content in (
+                original.replace("remain forbidden (DEP-AUD-023)", "are allowed"),
+                original + future.replace("fss-future", "fss-ndxis"),
+                original + future.replace('crates = ["blake3"]', 'crates = false'),
+            ):
+                ap.write_text(content, encoding="utf-8")
+                rc, rep = self._run(repo)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(rep["coverageSummary"]["resolvedOwnerDecisionIds"], [])
+            ap.write_text(original + future, encoding="utf-8")
+            rc, rep = self._run(repo)
+            self.assertEqual(rc, 0)
+            self.assertIn("fss-future", rep["coverageSummary"]["pendingOwnerDecisionIds"])
+            self.assertEqual(rep["coverageSummary"]["resolvedOwnerDecisionIds"], ["fss-ndxis"])
+            adr = repo / ADR
+            adr.write_text(adr.read_text().replace("Accepted", "Draft"))
+            rc, rep = self._run(repo)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(rep["coverageSummary"]["resolvedOwnerDecisionIds"], [])
+            adr.rename(adr.with_suffix(".missing"))
+            rc, rep = self._run(repo)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(rep["errorCode"], "ERR-REG-DEP-001-MISSING-AUTHORITY-001")
 
     def test_rejects_unauthorized_stale_cancel_and_bundle_tamper(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -151,6 +189,34 @@ class RegDependencies001AdversarialTests(unittest.TestCase):
             ok_t, doc_t = v.verify_bundle(tampered)
             self.assertFalse(ok_t)
             self.assertTrue(any("sha256" in e or "byte length" in e for e in doc_t["errors"]))
+
+    def test_missing_checker_and_relabelled_failure_cannot_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_synthetic_reg_repo(Path(td))
+            bundle = Path(td) / "proof"
+            rc = v.main(["verify", "--authority", "test", "--repo-root", str(repo),
+                         "--skip-artifact-file-checks", "--bundle-dir", str(bundle)])
+            self.assertEqual(rc, 1)
+            ok, verified = v.verify_bundle(bundle)
+            self.assertTrue(ok, verified)
+            self.assertEqual(verified["verdict"], "fail")
+            path = bundle / "manifest.json"
+            body = json.loads(path.read_bytes())
+            del body["manifestDigest"]
+            body.update(verdict="pass", terminalState="completed")
+            body["manifestDigest"] = v.sha256_bytes(v.canonical_json_bytes(body))
+            path.write_bytes(v.canonical_json_bytes(body))
+            self.assertFalse(v.verify_bundle(bundle)[0])
+
+    def test_malformed_or_ambiguous_manifest_is_never_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for invalid in (b"[]", b'{"artifacts":null}', b'{"artifacts":[null]}',
+                            b'{"artifacts":[],"artifacts":[]}', br'{"artifacts":[],"id":"\ud800"}'):
+                (root / "manifest.json").write_bytes(invalid)
+                ok, report = v.verify_bundle(root)
+                self.assertFalse(ok)
+                self.assertEqual(report["verdict"], "fail")
 
 
 if __name__ == "__main__":

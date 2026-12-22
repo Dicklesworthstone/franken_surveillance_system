@@ -191,8 +191,8 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
-cargo run -q -p fss-cli --bin fss-hydration-rehearsal -- success
-cargo run -q -p fss-cli --bin fss-hydration-rehearsal -- expired
+fss-hydration-rehearsal --scenario success
+fss-hydration-rehearsal --scenario expired
 bash scripts/qualify.sh --lane agent --no-receipt
 bash scripts/qualify.sh --lane policy --no-receipt
 ```
@@ -236,7 +236,7 @@ def deterministic_rehearsal() -> None:
         second = directory / f"{scenario}-2.ndjson"
         with first.open("w") as output:
             subprocess.run(
-                ["cargo", "run", "-q", "-p", "fss-cli", "--bin", "fss-hydration-rehearsal", "--", scenario],
+                ["env", "FSS_MULTICALL_ARGV0=fss-hydration-rehearsal", "cargo", "run", "-q", "--locked", "--offline", "-p", "fss-cli", "--bin", "fss", "--", "--scenario", scenario],
                 cwd=ROOT,
                 check=True,
                 text=True,
@@ -244,7 +244,7 @@ def deterministic_rehearsal() -> None:
             )
         with second.open("w") as output:
             subprocess.run(
-                ["cargo", "run", "-q", "-p", "fss-cli", "--bin", "fss-hydration-rehearsal", "--", scenario],
+                ["env", "FSS_MULTICALL_ARGV0=fss-hydration-rehearsal", "cargo", "run", "-q", "--locked", "--offline", "-p", "fss-cli", "--bin", "fss", "--", "--scenario", scenario],
                 cwd=ROOT,
                 check=True,
                 text=True,

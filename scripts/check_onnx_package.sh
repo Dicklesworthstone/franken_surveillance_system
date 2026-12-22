@@ -23,7 +23,7 @@ run_tests() {
   local label="$1"
   shift
   printf 'Running %s\n' "$label"
-  if cargo "+$toolchain" test --no-fail-fast --locked --offline "$@"; then
+  if python3 -B scripts/check_cargo_tests.py cargo "+$toolchain" test --no-fail-fast --locked --offline "$@"; then
     return 0
   else
     result=1
@@ -41,7 +41,7 @@ if [[ "$selection" == all ]]; then
   run_tests 'source-preserving ONNX packages and native retained-frame detection' \
     -p fss-reference --test onnx_package_import
   run_tests 'strict ONNX import command admission and package options' \
-    -p fss-cli --bin fss-infer onnx_cli::
+    -p fss-cli --bin fss -- legacy_bins::fss_infer::onnx_cli::
 fi
 
 exit "$result"

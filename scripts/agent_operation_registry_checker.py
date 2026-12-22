@@ -15,6 +15,7 @@ Enforces the registered `fss/1` operation contract (AOP-001..AOP-014):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -118,6 +119,10 @@ ROW_KEYS = [
 
 DELIMITER_ROW_RE = re.compile(r"^\s*\|(?:\s*:?-+:?\s*\|)+\s*$")
 CANONICAL_ROW_RE = re.compile(r'"(AOP-\d{3}\|[^"\n]+)"')
+
+# SHA-256 of the original public-v1 "id|retry;...\n" rows in stable ID order.
+# Public-v2 only changed a response schema. Both generations retain this codec.
+FROZEN_RETRY_DIGEST = "ea33df66741c10a729754b398c1db5a41723173993a3810ad6a2c83cca422284"
 
 
 @dataclass(frozen=True)
@@ -234,6 +239,28 @@ def extract_rust_canonical_rows(
             raise ValueError("public-v2 must override exactly the AOP-006 response row")
         rows.update(additions)
     return rows
+
+
+def response_recovery_additions(rs_path: Path) -> dict[str, list[str]]:
+    """Read the typed response additions separately from persisted row bytes."""
+    content = rs_path.read_text(encoding="utf-8")
+    tables = re.findall(r"\bconst RESPONSE_RECOVERY_ADDITIONS:[^=]+=\s*&\[(.*?)\];", content, re.S)
+    if len(tables) != 1:
+        raise ValueError("expected one response recovery table")
+    entry = re.compile(r'\s*\("([^"]+)",\s*OperationRetryClass::(\w+)\),')
+    result: dict[str, list[str]] = {}
+    remaining = tables[0].strip()
+    while remaining:
+        match = entry.match(remaining)
+        if not match:
+            raise ValueError("malformed response recovery addition")
+        opid, variant = match.groups()
+        label = re.sub(r"(?<!^)([A-Z])", r"_\1", variant).lower()
+        if opid not in EXPECTED_IDS or label not in REGISTERED_RETRY_CLASSES:
+            raise ValueError(f"unregistered response recovery addition {opid}/{label}")
+        result.setdefault(opid, []).append(label)
+        remaining = remaining[match.end():].lstrip()
+    return result
 
 
 def canonical_fields_from_json(row: dict[str, Any]) -> dict[str, Any]:
@@ -552,6 +579,11 @@ def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
         for opid, row in json_map.items() if opid in legacy_map
     }
     if rs_path.is_file():
+        try:
+            additions = response_recovery_additions(rs_path)
+        except (ValueError, OSError) as exc:
+            result.add_error(ERR_OP_RUST_DRIFT, AGENT_OPERATION_RS_PATH, "#/responseRecovery", str(exc))
+            additions = {}
         for selected_generation, expected_rows in (
             (BASELINE_GENERATION, legacy_machine), (generation, json_map),
         ):
@@ -570,6 +602,7 @@ def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
                         ERR_OP_RUST_DRIFT, AGENT_OPERATION_RS_PATH, f"{target}/{opid}",
                         f"typed operation table is missing canonical row '{opid}'",
                     )
+            frozen_retries = hashlib.sha256()
             for opid in sorted(rust_rows):
                 if opid not in EXPECTED_IDS:
                     result.add_error(
@@ -584,6 +617,14 @@ def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
                         f"canonical row '{opid}' does not have exactly 14 fields",
                     )
                     continue
+                retries = rust_fields["retryClasses"]
+                frozen_retries.update(f"{opid}|{';'.join(retries)}\n".encode())
+                retries.extend(additions.get(opid, []))
+                if len(set(retries)) != len(retries):
+                    result.add_error(
+                        ERR_OP_RUST_DRIFT, AGENT_OPERATION_RS_PATH, f"{target}/{opid}/retryClasses",
+                        "duplicate response recovery class",
+                    )
                 if opid in incomplete or opid not in expected_rows:
                     continue
                 json_fields = canonical_fields_from_json(expected_rows[opid])
@@ -594,6 +635,11 @@ def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
                             f"Rust row field '{key}' ({rust_fields[key]!r}) drifted from "
                             f"{selected_generation} machine registry ({json_fields[key]!r})",
                         )
+            if frozen_retries.hexdigest() != FROZEN_RETRY_DIGEST:
+                result.add_error(
+                    ERR_OP_RUST_DRIFT, AGENT_OPERATION_RS_PATH, f"{target}/retryClasses",
+                    "frozen retry classes changed in the persisted operation codec",
+                )
 
     return result
 

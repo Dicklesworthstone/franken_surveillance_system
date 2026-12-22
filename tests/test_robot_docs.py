@@ -68,6 +68,14 @@ def count_errors_md_rows(path: Path) -> int:
     return len(ids)
 
 
+# Independent expectations shared by the discovery and missing-line mutations.
+STATUS_USAGE = "fss status --json [--root <dir>] [--site <site-id>]"
+DOCTOR_USAGE = (
+    "fss doctor --json [--root <dir>] [--site <site-id>] "
+    "[--principal <id>] [--envelope | --agent]"
+)
+
+
 class RobotDocsContractTests(unittest.TestCase):
     """Exhaustive contract tests for robot documentation generation and verification."""
 
@@ -1631,13 +1639,13 @@ class RobotDocsContractTests(unittest.TestCase):
         fss_cmd_file.write_text(orig_text.replace("fss status --json", "fss status --json --verbose", 1), encoding="utf-8")
         _, js_str = generate_docs(self.fake_root)
         disc = json.loads(js_str)["discovery"]
-        self.assertEqual(disc["status"]["cli"], "fss status --json --verbose [--root <dir>]", "CLI discovery must reflect help_text changes")
+        self.assertEqual(disc["status"]["cli"], STATUS_USAGE.replace("--json", "--json --verbose"), "CLI discovery must reflect help_text changes")
 
         # 2. Changing doctor usage in help_text updates discovery doctor cli string
         fss_cmd_file.write_text(orig_text.replace("fss doctor --json", "fss doctor --format json", 1), encoding="utf-8")
         _, js_str = generate_docs(self.fake_root)
         disc = json.loads(js_str)["discovery"]
-        self.assertEqual(disc["doctor"]["cli"], "fss doctor --format json [--root <dir>]", "CLI discovery must reflect help_text changes")
+        self.assertEqual(disc["doctor"]["cli"], DOCTOR_USAGE.replace("--json", "--format json"), "CLI discovery must reflect help_text changes")
 
         # 3. Changing negative-evidence list to ls in help_text updates negative_evidence cli string
         fss_cmd_file.write_text(orig_text.replace("fss negative-evidence <init|list|verify|append>", "fss negative-evidence <init|ls|verify|append>", 1), encoding="utf-8")
@@ -1652,7 +1660,7 @@ class RobotDocsContractTests(unittest.TestCase):
         )
         _, js_str = generate_docs(self.fake_root)
         disc = json.loads(js_str)["discovery"]
-        self.assertEqual(disc["status"]["cli"], "fss state --json [--root <dir>]", "CLI discovery must reflect parser match arms")
+        self.assertEqual(disc["status"]["cli"], STATUS_USAGE.replace("status", "state"), "CLI discovery must reflect parser match arms")
 
         # 5. Changing status doc comment updates description
         fss_cmd_file.write_text(orig_text.replace("/// Report system status in JSON format.", "/// Report CHANGED status.", 1), encoding="utf-8")
@@ -1673,8 +1681,8 @@ class RobotDocsContractTests(unittest.TestCase):
         content = fss_cmd_file.read_text(encoding="utf-8")
         _, document = generate_docs(self.fake_root)
         discovery = json.loads(document)["discovery"]
-        self.assertEqual(discovery["doctor"]["cli"], "fss doctor --json [--root <dir>]")
-        self.assertEqual(discovery["status"]["cli"], "fss status --json [--root <dir>]")
+        self.assertEqual(discovery["doctor"]["cli"], DOCTOR_USAGE)
+        self.assertEqual(discovery["status"]["cli"], STATUS_USAGE)
         fss_cmd_file.write_text(
             content.replace("parse_doctor_tokens(tokens)", "missing_parser(tokens)", 1),
             encoding="utf-8",
@@ -1807,7 +1815,7 @@ class RobotDocsContractTests(unittest.TestCase):
         """P2c: Removing doctor usage line from help_text() raises ERR-ROBOT-DOCS-CORRUPT-001."""
         cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
         raw = cmd_file.read_text(encoding="utf-8")
-        target_line = "  fss doctor --json [--root <dir>]\\n"
+        target_line = rf"  {DOCTOR_USAGE}\n"
         self.assertIn(target_line, raw)
         cmd_file.write_text(raw.replace(target_line, ""), encoding="utf-8")
         with self.assertRaises(RobotDocsError) as ctx:
@@ -1901,9 +1909,9 @@ class RobotDocsContractTests(unittest.TestCase):
         cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
         orig = cmd_file.read_text(encoding="utf-8")
         help_cases = [
-            ("capabilities", r"  fss capabilities --json\n"),
-            ("doctor", r"  fss doctor --json [--root <dir>]\n"),
-            ("status", r"  fss status --json [--root <dir>]\n"),
+            ("capabilities", r"  fss capabilities --json [--schema-bundle]\n"),
+            ("doctor", rf"  {DOCTOR_USAGE}\n"),
+            ("status", rf"  {STATUS_USAGE}\n"),
             ("negative_evidence", r"  fss negative-evidence <init|list|verify|append> [--path <file>] [--json]\n"),
         ]
         for name, line in help_cases:
@@ -1940,7 +1948,7 @@ class RobotDocsContractTests(unittest.TestCase):
         """fss-77my8: Removing status usage line from help_text() raises ERR-ROBOT-DOCS-CORRUPT-001 (kills S4)."""
         cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
         orig = cmd_file.read_text(encoding="utf-8")
-        target_line = r"  fss status --json [--root <dir>]\n"
+        target_line = rf"  {STATUS_USAGE}\n"
         self.assertIn(target_line, orig)
         cmd_file.write_text(orig.replace(target_line, ""), encoding="utf-8")
         with self.assertRaises(RobotDocsError) as ctx:

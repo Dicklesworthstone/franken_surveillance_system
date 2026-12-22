@@ -16,5 +16,5 @@ _E2E_SCRIPT_PATH="scripts/e2e/slo_alert_001_qualification.sh"
 e2e_init "slo_alert_001_qualification" "fss-x4a.30.60" "$@"
 export FSS_EXPECTED_ROSTER="slo_alert_001_registry_provenance_matches_normative_files,slo_alert_001_reference_campaign_is_bit_identical_and_passes_gate_060,gate_060_rejects_all_15_breach_tamper_expiry_drift_conflation_and_overclaim_classes,slo_alert_001_never_drops_nominal_failures_and_reports_delivery_separately"
 e2e_step "slo_registry_validate" -- python3 scripts/slo_validate.py --quiet
-e2e_cargo_test "fss-reference" "slo_alert_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_alert_001_qualification_contract"
 e2e_summary

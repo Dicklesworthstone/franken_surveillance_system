@@ -132,10 +132,7 @@ HIDDEN_FALLBACK_PROCESS_RE = re.compile(
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|dlsym|LoadLibrary|LoadLibraryW|LoadLibraryA)\b")
 EXTERN_C_FFI_RE = re.compile(r'\bextern\s+"(?:C|C-unwind|system|stdcall|cdecl|fastcall)"\s*\{')
 
-LAB_SYMBOLS_RE = re.compile(
-    r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
-    r"\bLabSession\b|\bLabOracleExecutor\b|\bLabTaint\b|\bLabOutput\b"
-)
+LAB_SYMBOLS_RE = foreign_model_runtime_absence.LAB_SYMBOLS_RE
 LAB_GATE_LINE_RE = re.compile(r'#\[cfg\(any\(feature = "lab-oracle", test\)\)\]')
 
 LAB_EFFECT_ESCALATION_RE = re.compile(
@@ -664,7 +661,7 @@ def verify_production_fallback_and_release_closure(
                     'production source declares extern "C" FFI block',
                     'Remove extern "C" FFI; C/C++ FFI is constitutionally forbidden.',
                 )
-            if LAB_SYMBOLS_RE.search(raw):
+            if foreign_model_runtime_absence.references_lab_surface(raw):
                 if rs == rt_src / "lab.rs":
                     continue
                 if rs == rt_src / "lib.rs":

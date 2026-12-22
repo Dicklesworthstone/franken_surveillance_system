@@ -16,7 +16,7 @@ THREADS="${FSS_ADAPTER_TEST_THREADS:-2}"
   --test vit_019_clock_witness_e2e \
   --test vit_022_recorder_retrieval \
   -- --test-threads="$THREADS"
-"${RUN[@]}" cargo --offline test -q -p fss-cli \
+"${RUN[@]}" cargo --offline test --locked -q -p fss-cli \
   --test capture_rtsp_cli \
   --test capture_rtsp_duration_cli \
   --test capture_rtsp_index_cli \

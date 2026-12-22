@@ -16,7 +16,7 @@ Authoritative machine contract:
        `fss-qualify` must subsume it before the first operational release."
 
 Verification phases:
-  1. `constitution_and_mirrors`: verifies root + `docs/` mirror byte-identity and pinned SHA-256,
+  1. `constitution_and_mirrors`: verifies mirror byte-identity and the pinned DEP-INV-002 section,
      `architecture/dependency_constitution.json`, `architecture/dependency_allowlist.toml`,
      root `Cargo.toml` (`edition = "2024"`, `production_language = "rust"`), and pinned nightly
      `rust-toolchain.toml`.
@@ -25,15 +25,14 @@ Verification phases:
      loading crates (Python/JS/TS/Java/Go/C/C++/ML/media), every FSS workspace crate uses Rust 2024
      with zero `package.links` to foreign native libraries, zero C/C++/network `build.rs` scripts,
      and zero foreign language manifests (`package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`,
-     etc.) inside `crates/**`. Preserves open owner decisions (`fss-ndxis`) as `pending_owner_decision`
-     without resolving them silently.
+     etc.) inside `crates/**`. Reports pending decisions separately from resolved drifts.
   3. `production_source_and_controls`: scans `crates/*/src/**` for forbidden non-Rust source files
      (explicitly distinguishing static browser-UI presentation assets under declared `web/` or
      `preview/` directories and inert `fixtures/` data files), forbidden `extern "C"` / `#[link(...)]`,
      foreign language-runtime bindings, dynamic loading, and foreign interpreter/runtime `Command::new`
      spawns; runs deterministic negative controls proving every rule actually fires.
-  4. `bootstrap_orchestration_boundary`: verifies Bash DSR/bootstrap scripts remain outside Rust
-     production binaries, verifies `fss-qualify` replacement tracking in `architecture/dependencies.json`
+  4. `bootstrap_orchestration_boundary`: binds the RC-18 DSR entrypoint and checks
+     `fss-qualify` replacement tracking in `architecture/dependencies.json`
      and `registries/DEPENDENCIES.md`, and emits an explicit honest No-Claim boundary.
 
 Publishes 6 secret-redacted bundle files root-last via `qualification_receipt.atomic_write_bytes`
@@ -49,6 +48,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -64,11 +64,19 @@ SCHEMA = "fss.dep_inv_002_report.v1"
 BUNDLE_SCHEMA = "fss.dep_inv_002_bundle.v1"
 EVENT_SCHEMA = "fss.dep_inv_002_event.v1"
 CENSUS_SCHEMA = "fss.dep_inv_002_language_census.v1"
-VERIFIER_GENERATION = "fss-dep-inv-002-verifier:v1"
+VERIFIER_GENERATION = "fss-dep-inv-002-verifier:v2"
 
 EXPECTED_CONSTITUTION_SHA256 = (
     "b63bca7ed8e027b0a1d3d779b0c39af186e850629fdfbda8fbf4f27bef29446d"
 )
+# The original document (6738178c0) predates the expanded machine mirror.
+# The bytes from the invariant heading up to the next heading are unchanged.
+SECTION_SHA256 = "9032a04ec51af03e4b1a9e974d7262425acfa1323894e730afcc8aa3e502a6ba"
+QUALIFY_BOOTSTRAP = {
+    "source": "crates/fss-cli/src/fss_cmd.rs",
+    "entrypoint": "scripts/qualify.sh",
+    "functionSha256": "sha256:fe6c00ce081f1f99ad886010ceb445110fab74497b22bf11a2bd3f2c236113f0",
+}
 
 CONTRACT_BASIS = {
     "stableId": "DEP-INV-002",
@@ -76,18 +84,16 @@ CONTRACT_BASIS = {
     "beadId": "fss-x4a.30.88.7",
     "sourceDocument": "DEPENDENCY_CONSTITUTION.md",
     "sourceDocumentSha256": EXPECTED_CONSTITUTION_SHA256,
+    "invariantSectionSha256": SECTION_SHA256,
     "authoritativeConstitution": "architecture/dependency_constitution.json",
     "authoritativePolicy": "architecture/dependency_allowlist.toml",
     "authoritativeRegistry": "architecture/dependencies.json",
 }
 
 NO_CLAIM_BOUNDARY = (
-    "Verifies Rust-2024-only production language closure across workspace crates, Cargo.lock, "
-    "locked-offline cargo metadata, production Rust sources, build scripts, and constitution/policy "
-    "mirrors. Explicitly records that scripts/check-policy.py and Python verification scripts remain "
-    "bootstrap artifacts slated for fss-qualify subsumption before the first operational release, "
-    "that Bash scripts under scripts/ are DSR/bootstrap orchestration only, and that pending owner "
-    "decision fss-ndxis (serde/serde_json/zmij) is reported verbatim without silent resolution."
+    "Static Rust source and dependency checks only. Skipped and injected metadata are fixture "
+    "evidence. Bash is limited to the reviewed DSR bootstrap. Python policy checks still require "
+    "fss-qualify subsumption before the first operational release. No release authority."
 )
 
 # Foreign language runtime, FFI, C/C++ build, and dynamic-loading crates forbidden in production.
@@ -208,9 +214,9 @@ EXTERN_C_FFI_RE = re.compile(r'\bextern\s+"(?:C|C-unwind|system|stdcall|cdecl|fa
 LINK_ATTR_RE = re.compile(r"#\s*\[\s*link\s*\(")
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|dlopen2|LoadLibrary[AW]?|GetProcAddress)\b")
 FOREIGN_INTERPRETER_CMD_RE = re.compile(
-    r'Command\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:python|python3|py|pip|pip3|node|nodejs|npm|npx|yarn|pnpm|bun|deno|'
+    r'\bCommand\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:[^"\n]*[/\\])?(?P<program>python(?:\d+(?:\.\d+)*)?|py|pip|pip3|node|nodejs|npm|npx|yarn|pnpm|bun|deno|'
     r'java|javac|go|gcc|g\+\+|clang|clang\+\+|cc|c\+\+|cmake|make|sh|bash|zsh|dash|powershell|pwsh|cmd|'
-    r'ffmpeg|ffprobe|onnxruntime|ruby|perl|php|lua)"'
+    r'ffmpeg|ffprobe|onnxruntime|ruby|perl|php|lua)(?:\.exe)?"', re.IGNORECASE
 )
 BUILD_SCRIPT_FOREIGN_RE = re.compile(
     r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)'
@@ -298,7 +304,7 @@ def mask_string_literals(text: str) -> str:
 
 
 def strip_cfg_test_sections(text: str) -> str:
-    """Remove `#[cfg(test)]` / `#[cfg(any(test, ...))]` items using comment/string-masked brace matching."""
+    """Remove only items that strictly require cfg(test)."""
     return foreign_model_runtime_absence.strip_cfg_test_sections(text)
 
 
@@ -353,25 +359,18 @@ def verify_constitution_and_mirrors(repo_root: Path, findings: list[dict[str, An
 
     actual_sha = hashlib.sha256(root_bytes).hexdigest()
     summary["constitutionSha256"] = actual_sha
-    root_text = root_bytes.decode("utf-8", errors="replace")
-    required_clauses = (
-        "### `DEP-INV-002` — one shipping language",
-        "All production FSS services, CLIs, model execution kernels, protocol implementations",
-        "Python, JavaScript/TypeScript, Java, Go,",
-        "C++, and shell are not production runtime dependencies.",
-        "`fss-qualify` must subsume it",
-    )
-    for clause in required_clauses:
-        if clause not in root_text:
-            _add_finding(
-                findings,
-                "ERR-DEP-INV-002-CONTRACT-CLAUSE-001",
-                "DEPENDENCY_CONSTITUTION.md",
-                f"Missing normative DEP-INV-002 clause: {clause!r}",
-                "Restore exact DEP-INV-002 text from DEPENDENCY_CONSTITUTION.md.",
-                expected="clause_present",
-                actual="clause_missing",
-            )
+    heading = b"### `DEP-INV-002`"
+    start = root_bytes.find(heading)
+    end = root_bytes.find(b"### `DEP-INV-003`", start)
+    section_sha = hashlib.sha256(root_bytes[start:end]).hexdigest()
+    summary["invariantSectionSha256"] = section_sha
+    if root_bytes.count(heading) != 1 or end < 0 or section_sha != SECTION_SHA256:
+        _add_finding(
+            findings, "ERR-DEP-INV-002-CONTRACT-CLAUSE-001", "DEPENDENCY_CONSTITUTION.md",
+            "DEP-INV-002 is missing, duplicated or changed.",
+            "Restore the exact DEP-INV-002 section including its bootstrap limits.",
+            expected=SECTION_SHA256, actual=section_sha,
+        )
 
     try:
         const_doc = json.loads(const_json_path.read_text(encoding="utf-8"))
@@ -557,19 +556,24 @@ def _load_cargo_metadata(
             return None
     if skip_cargo_metadata:
         return None
-    proc = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--all-features"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--all-features"],
+            cwd=str(repo_root), capture_output=True, text=True, check=False, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        _add_finding(
+            findings, "ERR-DEP-INV-002-METADATA-EXEC-001", "cargo metadata",
+            f"Offline cargo metadata unavailable ({type(exc).__name__}).",
+            "Restore the pinned toolchain and locked offline dependencies.",
+        )
+        return None
     if proc.returncode != 0:
         _add_finding(
             findings,
             "ERR-DEP-INV-002-METADATA-EXEC-001",
             "cargo metadata --locked --offline --all-features",
-            f"cargo metadata failed with exit {proc.returncode}: {proc.stderr.strip()[:240]}",
+            f"cargo metadata failed with exit {proc.returncode}.",
             "Ensure Cargo.lock is synchronized and offline cargo metadata succeeds.",
             expected="exit_0",
             actual=f"exit_{proc.returncode}",
@@ -586,6 +590,27 @@ def _load_cargo_metadata(
             "Inspect cargo metadata output.",
         )
         return None
+
+
+def _metadata_shape(meta: Any) -> bool:
+    def strings(items: Any) -> bool:
+        return isinstance(items, list) and all(isinstance(i, str) and i for i in items)
+
+    if not isinstance(meta, dict) or not isinstance(meta.get("resolve"), dict):
+        return False
+    packages, members = meta.get("packages"), meta.get("workspace_members")
+    nodes = meta["resolve"].get("nodes")
+    if not (isinstance(packages, list) and packages and strings(members) and members and isinstance(nodes, list)):
+        return False
+    return all(
+        isinstance(pkg, dict) and strings([pkg.get(k) for k in ("name", "version", "id")])
+        and isinstance(pkg.get("targets"), list)
+        and all(isinstance(t, dict) and strings(t.get("kind")) for t in pkg["targets"])
+        for pkg in packages
+    ) and all(
+        isinstance(node, dict) and strings([node.get("id")]) and strings(node.get("features"))
+        for node in nodes
+    )
 
 
 def verify_cargo_closure_and_crates(
@@ -606,16 +631,24 @@ def verify_cargo_closure_and_crates(
         "lockPackageCount": 0,
         "resolvedPackageCount": 0,
         "featureClosureDigest": None,
+        "targetClosureDigest": None,
         "targetKinds": [],
         "buildScriptCount": 0,
         "procMacroCrateCount": 0,
         "pendingOwnerDecisions": {},
+        "resolvedDrifts": {},
         "foreignManifestsInCrates": [],
     }
 
     allow_doc: dict[str, Any] = {}
     if allow_path.is_file():
-        allow_doc = tomllib.loads(allow_path.read_text(encoding="utf-8"))
+        try:
+            allow_doc = tomllib.loads(allow_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _add_finding(findings, "ERR-DEP-INV-002-ALLOWLIST-PARSE-001", "architecture/dependency_allowlist.toml",
+                         "Cannot read the dependency policy.", "Restore the normative policy.")
+            return summary
+        summary["resolvedDrifts"] = allow_doc.get("resolved_drifts", {})
         for dec_id, info in allow_doc.get("pending_owner_decisions", {}).items():
             summary["pendingOwnerDecisions"][dec_id] = {
                 "registryRow": info.get("registry_row"),
@@ -623,6 +656,7 @@ def verify_cargo_closure_and_crates(
                 "status": "pending_owner_decision",
             }
 
+    locked = Counter()
     if not lock_path.is_file():
         _add_finding(
             findings,
@@ -634,11 +668,21 @@ def verify_cargo_closure_and_crates(
             actual="missing",
         )
     else:
-        lock_text = lock_path.read_text(encoding="utf-8")
-        summary["cargoLockDigest"] = sha256_bytes(lock_text.encode("utf-8"))
-        lock_names = sorted(set(re.findall(r'^\s*name = "([^"]+)"', lock_text, re.M)))
-        summary["lockPackageCount"] = len(lock_names)
-        for pkg in lock_names:
+        lock_bytes = lock_path.read_bytes()
+        summary["cargoLockDigest"] = sha256_bytes(lock_bytes)
+        try:
+            packages = tomllib.loads(lock_bytes.decode("utf-8"))["package"]
+            if not isinstance(packages, list) or not packages or not all(
+                isinstance(p, dict) and all(isinstance(p.get(k), str) and p[k] for k in ("name", "version"))
+                for p in packages
+            ):
+                raise ValueError
+            locked = Counter((p["name"], p["version"]) for p in packages)
+        except (ValueError, KeyError, TypeError):
+            _add_finding(findings, "ERR-DEP-INV-002-LOCKFILE-MISSING-001", "Cargo.lock",
+                         "Missing or malformed package list.", "Restore the locked package graph.")
+        summary["lockPackageCount"] = locked.total()
+        for pkg in sorted({name for name, _ in locked}):
             if pkg in FORBIDDEN_FOREIGN_LANGUAGE_CRATES:
                 role = FORBIDDEN_FOREIGN_LANGUAGE_CRATES[pkg]
                 _add_finding(
@@ -729,7 +773,7 @@ def verify_cargo_closure_and_crates(
         for p in sorted(crates_dir.rglob("*")):
             if not p.is_file():
                 continue
-            if any(part in {"target", ".git", ".claude"} for part in p.parts):
+            if any(part in {"target", ".git", ".claude"} for part in p.relative_to(crates_dir).parts):
                 continue
             if p.name in FORBIDDEN_FOREIGN_MANIFESTS:
                 rel_p = p.relative_to(repo_root).as_posix()
@@ -750,10 +794,32 @@ def verify_cargo_closure_and_crates(
         metadata_json_path=metadata_json_path,
         skip_cargo_metadata=skip_cargo_metadata,
     )
-    if meta is not None:
+    if not summary["workspaceCrateCount"]:
+        _add_finding(findings, "ERR-DEP-INV-002-CRATE-TOML-001", "crates",
+                     "No workspace crate manifests found.", "Restore the workspace sources.")
+    if meta is None and skip_cargo_metadata and metadata_json_path is None:
+        return summary
+    if not _metadata_shape(meta):
+        _add_finding(findings, "ERR-DEP-INV-002-METADATA-PARSE-001", "cargo metadata",
+                     "Missing or malformed metadata records.", "Supply complete Cargo format 1 metadata.")
+    else:
         pkgs = meta.get("packages", [])
         resolve_nodes = meta.get("resolve", {}).get("nodes", [])
         ws_members = set(meta.get("workspace_members", []))
+        package_ids = {p["id"] for p in pkgs}
+        resolved = Counter((p["name"], p["version"]) for p in pkgs)
+        if not resolved <= locked:
+            _add_finding(findings, "ERR-DEP-INV-002-METADATA-PARSE-001", "cargo metadata",
+                         "Resolved package versions disagree with Cargo.lock.",
+                         "Rebuild locked offline metadata for this exact source tree.")
+        member_names = sorted(p["name"] for p in pkgs if p["id"] in ws_members)
+        if (len(package_ids) != len(pkgs) or len(ws_members) != len(meta["workspace_members"])
+                or not ws_members <= package_ids or member_names != sorted(summary["workspaceCrates"])
+                or len(resolve_nodes) != len(pkgs) or {node["id"] for node in resolve_nodes} != package_ids
+                or any(not p["targets"] or any(not t["kind"] for t in p["targets"]) for p in pkgs)):
+            _add_finding(findings, "ERR-DEP-INV-002-METADATA-PARSE-001", "cargo metadata",
+                         "Workspace, packages, targets and resolved nodes disagree.",
+                         "Rebuild locked offline metadata for this exact source tree.")
         summary["resolvedPackageCount"] = len(pkgs)
 
         canonical_closure: list[dict[str, Any]] = []
@@ -825,10 +891,30 @@ def verify_cargo_closure_and_crates(
                                 actual=k,
                             )
 
+        # Cargo embeds checkout and registry-cache paths in IDs and target paths.
+        # Bind the package identity and target path within that package instead.
+        identities = {
+            p["id"]: f"workspace:{p['name']}@{p['version']}" if p["id"] in ws_members else p["id"]
+            for p in pkgs
+        }
+        targets = []
+        for pkg in sorted(pkgs, key=lambda p: identities[p["id"]]):
+            records = []
+            for target in pkg["targets"]:
+                record = dict(target)
+                if "src_path" in target:
+                    try:
+                        base = Path(pkg["manifest_path"]).parent
+                        record["src_path"] = Path(target["src_path"]).relative_to(base).as_posix()
+                    except (KeyError, TypeError, ValueError):
+                        _add_finding(findings, "ERR-DEP-INV-002-METADATA-PARSE-001", "cargo metadata",
+                                     "Invalid target source path.", "Check the package source closure.")
+                records.append(record)
+            targets.append({"id": identities[pkg["id"]], "targets": records})
         feature_nodes = sorted(
             (
                 {
-                    "id": n.get("id"),
+                    "id": identities.get(n["id"], n["id"]),
                     "features": sorted(n.get("features", [])),
                 }
                 for n in resolve_nodes
@@ -836,6 +922,7 @@ def verify_cargo_closure_and_crates(
             key=lambda x: str(x.get("id", "")),
         )
         summary["targetKinds"] = sorted(target_kinds)
+        summary["targetClosureDigest"] = sha256_bytes(canonical_json_bytes(targets))
         summary["procMacroCrateCount"] = len(proc_macros)
         summary["cargoMetadataDigest"] = sha256_bytes(canonical_json_bytes(canonical_closure))
         summary["featureClosureDigest"] = sha256_bytes(canonical_json_bytes(feature_nodes))
@@ -889,9 +976,24 @@ def run_negative_controls(findings: list[dict[str, Any]]) -> dict[str, Any]:
     return {"fired": fired, "total": len(controls)}
 
 
+def _bootstrap_offset(rel: str, source: str, masked: str) -> int | None:
+    """Identify one reviewed command, never exempt an entire file or a program name."""
+    if rel != QUALIFY_BOOTSTRAP["source"]:
+        return None
+    name = "run_qualification_bootstrap"
+    if masked.count(name) != 2 or "let output = match run_qualification_bootstrap(&repo_root, args) {" not in masked:
+        return None
+    helper = re.search(r"^fn run_qualification_bootstrap\(.*?^}\n", source, re.M | re.S)
+    if not helper or sha256_bytes(helper.group().encode()) != QUALIFY_BOOTSTRAP["functionSha256"]:
+        return None
+    return source.index('Command::new("bash")', helper.start(), helper.end())
+
+
 def verify_production_source_and_controls(repo_root: Path, findings: list[dict[str, Any]]) -> dict[str, Any]:
     crates_dir = repo_root / "crates"
     rust_files_scanned = 0
+    source_hashes: dict[str, str] = {}
+    bootstrap_processes: list[dict[str, str]] = []
     static_browser_assets: list[str] = []
     inert_fixtures: list[str] = []
     unexpected_non_rust: list[str] = []
@@ -901,13 +1003,18 @@ def verify_production_source_and_controls(repo_root: Path, findings: list[dict[s
             for p in sorted(src_dir.rglob("*")):
                 if not p.is_file():
                     continue
-                if any(part in {"target", ".git", ".claude"} for part in p.parts):
-                    continue
                 rel = p.relative_to(repo_root).as_posix()
+                content = p.read_bytes()
+                source_hashes[rel] = sha256_bytes(content)
                 suffix = p.suffix.lower()
                 if suffix == ".rs":
                     rust_files_scanned += 1
-                    raw_full = p.read_text(encoding="utf-8", errors="replace")
+                    try:
+                        raw_full = content.decode("utf-8").replace("\r\n", "\n")
+                    except UnicodeDecodeError:
+                        _add_finding(findings, "ERR-DEP-INV-002-NON-RUST-SRC-001", rel,
+                                     "Rust source is not UTF-8.", "Restore valid Rust source.")
+                        continue
                     prod_only = strip_rust_comments(strip_cfg_test_sections(raw_full))
                     masked = mask_string_literals(prod_only)
                     extern_masked = foreign_model_runtime_absence.lex_rust(
@@ -956,15 +1063,20 @@ def verify_production_source_and_controls(repo_root: Path, findings: list[dict[s
                             expected="no_dynamic_loading",
                             actual="dynamic_load_present",
                         )
+                    bootstrap = _bootstrap_offset(rel, prod_only, masked)
                     for m in FOREIGN_INTERPRETER_CMD_RE.finditer(prod_only):
+                        if m.start() == bootstrap:
+                            bootstrap_processes.append(QUALIFY_BOOTSTRAP)
+                            continue
+                        program = m.group("program")
                         _add_finding(
                             findings,
                             "ERR-DEP-INV-002-SRC-FOREIGN-PROCESS-001",
                             rel,
-                            f"Production Rust source spawns foreign runtime/interpreter process: {m.group(0)}",
+                            f"Production Rust source spawns a foreign interpreter ({program}).",
                             f"Remove foreign runtime/interpreter subprocess spawn from {rel}.",
                             expected="no_foreign_runtime_subprocess",
-                            actual=m.group(0),
+                            actual=program,
                         )
                     continue
 
@@ -996,9 +1108,14 @@ def verify_production_source_and_controls(repo_root: Path, findings: list[dict[s
                         actual=rel,
                     )
 
+    if not rust_files_scanned:
+        _add_finding(findings, "ERR-DEP-INV-002-NON-RUST-SRC-001", "crates",
+                     "Missing production Rust sources.", "Restore the workspace sources.")
     controls = run_negative_controls(findings)
     return {
         "schema": CENSUS_SCHEMA,
+        "sourceDigest": sha256_bytes(canonical_json_bytes(source_hashes)),
+        "bootstrapProcesses": bootstrap_processes,
         "productionRustFilesScanned": rust_files_scanned,
         "staticBrowserUiAssets": static_browser_assets,
         "inertFixtureFiles": inert_fixtures,
@@ -1015,6 +1132,7 @@ def verify_bootstrap_orchestration_boundary(repo_root: Path, findings: list[dict
 
     summary: dict[str, Any] = {
         "qualifyShPresent": qualify_sh.is_file(),
+        "qualifyShDigest": sha256_file(qualify_sh) if qualify_sh.is_file() else None,
         "bootstrapPolicyCheckerPresent": check_policy_py.is_file(),
         "futureOwnerTracked": None,
         "bootstrapScriptsNote": (
@@ -1024,7 +1142,7 @@ def verify_bootstrap_orchestration_boundary(repo_root: Path, findings: list[dict
         ),
     }
 
-    if not qualify_sh.is_file():
+    if not qualify_sh.is_file() or qualify_sh.resolve() != qualify_sh:
         _add_finding(
             findings,
             "ERR-DEP-INV-002-QUALIFY-SH-001",
@@ -1090,6 +1208,9 @@ def verify_bootstrap_orchestration_boundary(repo_root: Path, findings: list[dict
                 "Keep registries/DEPENDENCIES.md synchronized with architecture/dependencies.json.",
             )
 
+    else:
+        _add_finding(findings, "ERR-DEP-INV-002-DEPS-MD-001", "registries/DEPENDENCIES.md",
+                     "Missing dependency registry mirror.", "Restore registries/DEPENDENCIES.md.")
     return summary
 
 
@@ -1144,67 +1265,125 @@ def publish_bundle(
     return manifest
 
 
-def verify_bundle(bundle_dir: Path) -> tuple[bool, dict[str, Any]]:
+def _check_proof(manifest: dict, payloads: dict, require_live: bool) -> list[str]:
+    report = payloads["report.json"]
+    events = payloads["events.jsonl"]
+    closure = payloads["closure_summary.json"]
+    census = payloads["language_census.json"]
+    findings = payloads["findings.json"]
+    if not all(isinstance(item, dict) for item in (report, closure, census, *events)) or not isinstance(findings, list):
+        return ["invalid proof record type"]
+    if (report.get("schema") != SCHEMA or report.get("contractBasis") != CONTRACT_BASIS
+            or report.get("verifierGeneration") != VERIFIER_GENERATION
+            or report.get("noClaimBoundary") != NO_CLAIM_BOUNDARY
+            or report.get("closureScan") != closure or report.get("languageCensus") != census
+            or report.get("findings") != findings or not events
+            or any(e.get("schema") != EVENT_SCHEMA or e.get("seq") != i for i, e in enumerate(events))):
+        return ["inconsistent report, events or supporting records"]
+    for key in ("verdict", "terminalState", "errorCode", "contractBasis", "verifierGeneration", "noClaimBoundary"):
+        if key not in report or manifest.get(key) != report[key]:
+            return [f"manifest and report disagree on {key}"]
+    if report["verdict"] != "pass":
+        if require_live:
+            return ["live qualification requires a passing report"]
+        # A verified negative bundle is evidence of a refusal, never a pass.
+        valid = {"fail": ("policy_violation", "unauthorized", "stale_generation"), "cancelled": ("cancelled",)}
+        if not any(report["verdict"] == v and report["terminalState"] in states for v, states in valid.items()):
+            return ["invalid negative outcome"]
+        return []
+    phases = ["constitution_and_mirrors", "cargo_closure_and_crates",
+              "production_source_and_controls", "bootstrap_orchestration_boundary"]
+    if (report["terminalState"] != "completed" or report["errorCode"] is not None or findings
+            or type(report.get("leasedGeneration")) is not int or report["leasedGeneration"] < 1
+            or [e.get("phase") for e in events] != phases
+            or any(e.get("status") != "ok" or e.get("detail") != {"newFindings": 0} for e in events)):
+        return ["incomplete or contradictory passing evidence"]
+    controls = census.get("negativeControls")
+    if (census.get("schema") != CENSUS_SCHEMA or controls != run_negative_controls([])
+            or type(controls.get("total")) is not int or controls["total"] <= 0
+            or controls.get("fired") != controls["total"] or census.get("unexpectedNonRustFiles") != []
+            or census.get("bootstrapProcesses") not in ([], [QUALIFY_BOOTSTRAP])
+            or closure.get("foreignManifestsInCrates") != []):
+        return ["invalid language census or negative controls"]
+    if require_live:
+        constitution = report.get("constitution")
+        boundary = report.get("bootstrapBoundary")
+        if (not isinstance(constitution, dict) or not isinstance(boundary, dict)
+                or not isinstance(constitution.get("digests"), dict)
+                or not isinstance(constitution.get("pinnedToolchainChannel"), str)
+                or not PINNED_NIGHTLY_RE.fullmatch(constitution["pinnedToolchainChannel"])
+                or constitution.get("invariantSectionSha256") != SECTION_SHA256
+                or constitution.get("productionLanguage") != "rust-2024"
+                or constitution.get("workspaceEdition") != "2024"
+                or boundary.get("qualifyShPresent") is not True
+                or boundary.get("futureOwnerTracked") != "fss-qualify"):
+            return ["missing constitution or bootstrap proof"]
+        counts = (closure.get("workspaceCrateCount"), closure.get("resolvedPackageCount"),
+                  closure.get("lockPackageCount"), census.get("productionRustFilesScanned"))
+        digests = (constitution["digests"].get("rustToolchainToml"),
+                   census.get("sourceDigest"), closure.get("cargoMetadataDigest"),
+                   closure.get("cargoLockDigest"), closure.get("featureClosureDigest"),
+                   closure.get("targetClosureDigest"), boundary.get("qualifyShDigest"))
+        if (closure.get("metadataMode") != "live_locked_offline"
+                or not all(type(n) is int and n > 0 for n in counts)
+                or not closure["workspaceCrateCount"] <= closure["resolvedPackageCount"] <= closure["lockPackageCount"]
+                or not isinstance(closure.get("workspaceCrates"), list)
+                or len(closure["workspaceCrates"]) != closure["workspaceCrateCount"]
+                or not all(isinstance(d, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in digests)):
+            return ["live qualification requires locked offline metadata and source evidence"]
+    return []
+
+
+def verify_bundle(bundle_dir: Path, *, require_live: bool = False) -> tuple[bool, dict[str, Any]]:
     errors: list[str] = []
-    manifest_path = qualification_receipt.safe_bundle_path(bundle_dir, "manifest.json")
-    if manifest_path is None or not manifest_path.is_file():
-        return False, {"schema": BUNDLE_SCHEMA, "verdict": "fail", "errors": ["manifest.json missing or unsafe path"]}
-
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return False, {"schema": BUNDLE_SCHEMA, "verdict": "fail", "errors": [f"manifest.json parse error: {exc}"]}
-
-    if manifest.get("schema") != BUNDLE_SCHEMA:
-        errors.append(f"unexpected manifest schema: {manifest.get('schema')!r}")
-
-    claimed_digest = manifest.get("manifestDigest")
-    manifest_without_digest = {k: v for k, v in manifest.items() if k != "manifestDigest"}
-    recomputed = sha256_bytes(canonical_json_bytes(manifest_without_digest))
-    if claimed_digest != recomputed:
-        errors.append(f"manifestDigest mismatch: claimed={claimed_digest} recomputed={recomputed}")
-
-    required_files = ("report.json", "events.jsonl", "language_census.json", "closure_summary.json", "findings.json")
-    artifacts = manifest.get("artifacts", {})
-    if not isinstance(artifacts, dict):
-        errors.append("manifest.artifacts must be an object")
-        artifacts = {}
-
-    for req in required_files:
-        if req not in artifacts:
-            errors.append(f"missing required artifact entry: {req}")
-
-    for key, entry in artifacts.items():
-        if not isinstance(entry, dict):
-            errors.append(f"artifact entry '{key}' must be an object")
-            continue
-        rel = entry.get("path")
-        resolved = qualification_receipt.safe_bundle_path(bundle_dir, rel)
-        if resolved is None:
-            errors.append(f"unsafe bundle path rejected: {rel!r}")
-            continue
-        if not resolved.is_file():
-            errors.append(f"missing bundle artifact file: {rel}")
-            continue
-        raw = resolved.read_bytes()
-        if len(raw) != entry.get("bytes"):
-            errors.append(f"byte length mismatch for {rel}: expected {entry.get('bytes')}, got {len(raw)}")
-        actual_sha = sha256_bytes(raw)
-        if actual_sha != entry.get("sha256"):
-            errors.append(f"sha256 mismatch for {rel}: expected {entry.get('sha256')}, got {actual_sha}")
-        text = raw.decode("utf-8", errors="replace")
-        for marker in FORBIDDEN_BUNDLE_LEAK_MARKERS:
-            if marker in text:
-                errors.append(f"forbidden secret/media leak marker '{marker}' found in {rel}")
-
-    verdict = "pass" if not errors and manifest.get("verdict") == "pass" else "fail"
-    return (not errors), {
+        data = qualification_receipt.read_bundle_bytes(bundle_dir, Path("manifest.json"))
+        manifest = json.loads(data)
+        if not isinstance(manifest, dict):
+            raise ValueError
+        if canonical_json_bytes(manifest) != data:
+            errors.append("noncanonical manifest.json")
+        claimed = manifest.pop("manifestDigest", None)
+        if claimed != sha256_bytes(canonical_json_bytes(manifest)):
+            errors.append("manifestDigest mismatch")
+        if manifest.get("schema") != BUNDLE_SCHEMA:
+            errors.append("unexpected manifest schema")
+        names = ("report.json", "events.jsonl", "language_census.json", "closure_summary.json", "findings.json")
+        artifacts = manifest.get("artifacts")
+        if not isinstance(artifacts, dict) or set(artifacts) != set(names):
+            raise ValueError
+        payloads = {}
+        for name in names:
+            entry = artifacts[name]
+            if not isinstance(entry, dict) or entry.get("path") != name:
+                errors.append(f"unsafe bundle path rejected for {name}")
+                continue
+            raw = qualification_receipt.read_bundle_bytes(bundle_dir, Path(name))
+            if len(raw) != entry.get("bytes") or sha256_bytes(raw) != entry.get("sha256"):
+                errors.append(f"byte length or sha256 mismatch for {name}")
+                continue
+            text = raw.decode("utf-8")
+            if any(marker in text for marker in FORBIDDEN_BUNDLE_LEAK_MARKERS):
+                errors.append(f"forbidden secret/media leak marker in {name}")
+            if name == "events.jsonl":
+                payloads[name] = [json.loads(line) for line in text.splitlines()]
+            else:
+                payloads[name] = json.loads(text)
+                if canonical_json_bytes(payloads[name]) != raw:
+                    errors.append(f"noncanonical JSON in {name}")
+        if not errors:
+            errors.extend(_check_proof(manifest, payloads, require_live))
+    except (OSError, ValueError, RecursionError):
+        errors.append("missing, unsafe, oversized or malformed bundle artifact")
+    if errors:
+        return False, {"schema": BUNDLE_SCHEMA, "verified": False, "verdict": "fail", "errors": errors}
+    return True, {
         "schema": BUNDLE_SCHEMA,
-        "verified": not errors,
-        "bundleVerdict": manifest.get("verdict"),
-        "verdict": verdict,
-        "manifestDigest": claimed_digest,
-        "errors": errors,
+        "verified": True,
+        "bundleVerdict": manifest["verdict"],
+        "verdict": "pass" if manifest["verdict"] == "pass" else "fail",
+        "manifestDigest": claimed,
+        "errors": [],
     }
 
 
@@ -1391,7 +1570,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_verify_bundle(args: argparse.Namespace) -> int:
-    ok, doc = verify_bundle(Path(args.bundle_dir))
+    ok, doc = verify_bundle(Path(args.bundle_dir), require_live=args.require_live)
     print(json.dumps(doc, indent=2, sort_keys=True))
     return 0 if ok else 1
 
@@ -1414,6 +1593,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     vb = sub.add_parser("verify-bundle", help="Verify a published DEP-INV-002 proof bundle offline")
     vb.add_argument("bundle_dir")
+    vb.add_argument("--require-live", action="store_true", help="Require passing locked offline qualification evidence")
     vb.set_defaults(func=cmd_verify_bundle)
     return p
 

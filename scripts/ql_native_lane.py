@@ -21,7 +21,7 @@ Honesty & fail-closed guarantees:
      `failed_cross_compile_refused` or `unavailable_native_host`.
   2. Exercises real repository release-qualification controls (`REL-INV-002`
      clean source snapshot, `REL-INV-003` exact sibling closure, `REL-INV-004`
-     pinned nightly toolchain, `REL-INV-006` partial matrix refusal,
+     pinned nightly toolchain, `REL-INV-005` native identity, `REL-INV-006` partial matrix refusal,
      `scripts/release_qualify.sh` native-host guard, and
      `offline_release_harness.py` clean-snapshot native build/package/SBOM/
      signature/smoke/receipt rehearsal).
@@ -40,7 +40,10 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import platform
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -54,12 +57,15 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import offline_release_harness  # noqa: E402
+import package_cli  # noqa: E402
 import qualification_receipt  # noqa: E402
 import rel_inv_checker  # noqa: E402
 import release_publication  # noqa: E402
 import sibling_closure  # noqa: E402
+import tree_admission_check  # noqa: E402
+from json_instance_validate import JsonInstanceValidationError, parse_strict_json  # noqa: E402
 
 RECEIPT_SCHEMA = "fss.ql_native_001_receipt.v1"
 EVENT_SCHEMA = "fss.ql_native_001_event.v1"
@@ -136,8 +142,127 @@ VALID_FAULT_MODES = frozenset(
         "toolchain_drift",
         "expired_prerequisite",
         "unsupported_tuple",
+        "broken_rust_build",
     }
 )
+
+
+def _native_command(pin: str, target: str) -> list[str]:
+    return ["rustup", "run", pin, "cargo", "build", "--locked", "--offline", "--release",
+            "--target", target, "-p", "fss-cli", "--bin", "fss",
+            "--message-format=json-render-diagnostics"]
+
+
+def _native_build_env(root: Path, identity: dict[str, Any]) -> dict[str, str]:
+    # The admission report supplies the compile-time provenance emitted by fss.
+    # Check untracked inputs separately, including on the second read after smoke.
+    report = tree_admission_check.check_tree(root, require_git_clean=True)
+    changes = subprocess.run(
+        ["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal",
+         "--ignore-submodules=none"], cwd=root, capture_output=True, timeout=30,
+    )
+    if (changes.returncode or changes.stdout or not report["clean_tree"]
+            or report["git_commit_sha"] != identity["sourceCommit"]
+            or report["git_tree_sha256"] != identity["sourceTree"]):
+        raise ValueError("native build requires a clean and unchanged Git snapshot")
+    return tree_admission_check.build_env_vars(report)
+
+
+def _verify_native_build(proof: dict[str, Any], identity: dict[str, Any], pin: str) -> None:
+    _require_fields(proof, "native build", command=_native_command(pin, identity["target"]))
+    provenance = proof.get("buildProvenance")
+    _require_fields(provenance, "binary provenance", schema="fss.build_provenance.v1",
+                    source_mode="git_checkout", binding_status="clean_git", clean_tree=True,
+                    git_commit_sha=identity["sourceCommit"], git_tree_sha256=identity["sourceTree"],
+                    toolchain_channel=pin)
+    smoke = proof.get("smoke")
+    if not isinstance(smoke, dict) or smoke.keys() != {"version", "capabilities", "doctor"}:
+        raise ValueError("incomplete native smoke checks")
+    digests = [proof.get("binarySha256"), provenance.get("manifest_root_sha256"),
+               provenance.get("admission_receipt_sha256")]
+    for name, result in smoke.items():
+        _require_fields(result, name, returncode=0)
+        if type(result.get("stdoutBytes")) is not int or result["stdoutBytes"] <= 0:
+            raise ValueError(f"empty native smoke output for {name}")
+        digests.append(result.get("stdoutSha256"))
+    if not all(isinstance(d, str) and qualification_receipt.SHA256_DIGEST_RE.fullmatch(d) for d in digests):
+        raise ValueError("invalid native artifact digest")
+
+
+def _execute_native_cargo_build_and_smoke(
+    repo_root: Path,
+    *,
+    identity: dict[str, Any],
+    pin: str,
+) -> dict[str, Any]:
+    """Builds the real native `fss` binary with `--locked --offline` and runs live
+    `fss --version`, `fss capabilities --json`, and `fss doctor` smoke checks."""
+    cmd = _native_command(pin, identity["target"])
+    admission = _native_build_env(repo_root, identity)
+    env = {**os.environ, **admission, "RCH_ENABLED": "false", "CARGO_NET_OFFLINE": "true",
+           "RUSTUP_AUTO_INSTALL": "0"}
+    env.pop("FSS_MULTICALL_ARGV0", None)
+    if env.get("FSS_QUALIFY_TARGET_DIR") and not env.get("CARGO_TARGET_DIR"):
+        env["CARGO_TARGET_DIR"] = env["FSS_QUALIFY_TARGET_DIR"]
+    build_proc = subprocess.run(
+        cmd,
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+    )
+    if build_proc.returncode != 0:
+        return {
+            "ok": False,
+            "verdict": "failed_rust_build",
+            "command": cmd,
+            "findings": [f"cargo build exited {build_proc.returncode}"],
+        }
+    # Use the producing package's executable from this completed Cargo invocation.
+    bin_path, fingerprint = package_cli.artifacts(build_proc.stdout.splitlines(), {"fss"})["fss"]
+    bin_sha = "sha256:" + package_cli.digest(bin_path)
+    smoke_outputs: dict[str, dict[str, Any]] = {}
+    provenance = None
+    findings: list[str] = []
+    for label, argv in (
+        ("version", [str(bin_path), "--version"]),
+        ("capabilities", [str(bin_path), "capabilities", "--json"]),
+        ("doctor", [str(bin_path), "doctor"]),
+    ):
+        if package_cli.fingerprint(bin_path) != fingerprint:
+            raise ValueError("native executable changed before smoke")
+        sp = subprocess.run(argv, cwd=str(repo_root), env=env, capture_output=True, check=False, timeout=30)
+        if sp.returncode != 0:
+            findings.append(f"smoke `{label}` exited {sp.returncode}")
+        if label == "capabilities":
+            cap_doc = _object(sp.stdout)
+            _require_fields(cap_doc, "capabilities", schema="fss.capabilities.v1")
+            provenance = cap_doc.get("buildProvenance")
+            _require_fields(provenance, "binary admission", manifest_root_sha256=admission["FSS_BUILD_MANIFEST_ROOT"],
+                            admission_receipt_sha256=admission["FSS_BUILD_ADMISSION_DIGEST"])
+        smoke_outputs[label] = {
+            "returncode": sp.returncode,
+            "stdoutSha256": sha256_bytes(sp.stdout),
+            "stdoutBytes": len(sp.stdout),
+        }
+    if package_cli.fingerprint(bin_path) != fingerprint or "sha256:" + package_cli.digest(bin_path) != bin_sha:
+        raise ValueError("native executable changed during smoke")
+    proof = {
+        "ok": not findings,
+        "verdict": "passed" if not findings else "failed_smoke",
+        "command": cmd,
+        "binaryPath": bin_path.as_posix(),
+        "binarySha256": bin_sha,
+        "smoke": smoke_outputs,
+        "findings": findings,
+    }
+    proof["buildProvenance"] = provenance
+    _verify_native_build(proof, identity, pin)
+    if _native_build_env(repo_root, identity) != admission:
+        raise ValueError("source admission changed during native build")
+    return proof
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -146,6 +271,22 @@ def sha256_bytes(data: bytes) -> str:
 
 def canonical_json_bytes(obj: Any) -> bytes:
     return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _basis(lane_id: str, identity: dict[str, Any], seed: int) -> str:
+    return sha256_bytes(canonical_json_bytes({"lane": lane_id, "identity": identity, "seed": seed}))
+
+
+def _exclusions(identity: dict[str, Any], built: bool) -> list[str]:
+    excluded = []
+    if not built:
+        excluded.append("live_cargo_build_and_binary_smoke_requires_execute_cargo_on_native_host")
+    if identity["executionMode"] == "harness_self_test":
+        excluded.append(f"live_native_host_execution_on_{identity['target']}_not_proven_by_harness_self_test")
+    elif not identity["liveNativeHostProven"]:
+        excluded.append("live_native_host_execution_not_verified")
+    excluded.append("offline_rehearsal_does_not_prove_native_release_packaging_or_signing")
+    return excluded
 
 
 def detect_host_triple() -> str:
@@ -371,6 +512,8 @@ def _check_direct_vs_dsr_native_equivalence(
         "dsrState": dsr_res.state,
         "directRootDigest": direct_pub.get("rootDigest"),
         "dsrRootDigest": dsr_pub.get("rootDigest"),
+        "directReceiptDigest": (direct_res.receipt or {}).get("receiptDigest"),
+        "dsrReceiptDigest": (dsr_res.receipt or {}).get("receiptDigest"),
         "siblingClosureDigest": d_det.get("siblingClosureDigest"),
         "directDsrSemanticEquivalence": not findings,
         "findings": findings,
@@ -390,6 +533,7 @@ def run_native_lane(
     expiry_hours: int = 168,
     fault_mode: str = "none",
     now_utc: dt.datetime | None = None,
+    execute_cargo: bool | None = None,
 ) -> dict[str, Any]:
     """Executes `QL-NATIVE-001` or one of the platform-specific native release lanes
     (`QL-LINUX-001`, `QL-MACOS-001`, `QL-WINDOWS-001`)."""
@@ -405,6 +549,7 @@ def run_native_lane(
     spec = NATIVE_LANE_SPECS[lane_id]
     eff_target = target or spec["defaultTarget"]
     observed_host = detect_host_triple()
+    do_cargo = execute_cargo if execute_cargo is not None else os.environ.get("FSS_NATIVE_EXECUTE_CARGO") == "1"
     effective_host = (
         simulated_host_triple
         if (execution_mode == "harness_self_test" and simulated_host_triple is not None)
@@ -450,9 +595,7 @@ def run_native_lane(
         lane_id=lane_id,
         execution_mode=execution_mode,
     )
-    contract_basis_digest = sha256_bytes(
-        canonical_json_bytes({"lane": lane_id, "identity": identity, "seed": seed})
-    )
+    contract_basis_digest = _basis(lane_id, identity, seed)
 
     # Phase 1: Normative registry/doc verification.
     norm_res = _check_normative_contract(repo_root, lane_id)
@@ -519,12 +662,21 @@ def run_native_lane(
         cleanup_state = "drained_and_finalized_no_root_published"
         findings.append("native lane cancelled at request->drain->finalize boundary; no qualifying root published")
         _emit_event("cancellation_drain", "completed", "cancelled", "cancelled", "clean cancel drain")
+    elif fault_mode == "broken_rust_build":
+        lane_state = "failed_rust_build"
+        findings.append("native cargo build failed closed; no synthetic pass receipt emitted")
+        _emit_event("native_cargo_build_smoke", "passed", "failed_rust_build", "failed", "broken Rust build refused fail-closed")
+    elif execution_mode == "live_native" and (simulated_host_triple is not None or do_cargo is not True):
+        lane_state = "failed_native_preflight"
+        findings.append(f"live {lane_id} requires --execute-cargo without a simulated host")
+        _emit_event("native_host_preflight", "live_build", "invalid_request", "failed", findings[-1])
     else:
         # Phase 3: Real repository native-qualification suites & direct-vs-DSR equivalence!
         rq_guard = _check_release_qualify_native_guard(repo_root)
         r002 = rel_inv_checker.check_rel_inv_002(repo_root, artifacts_dir / "rel_inv_002")
         r003 = rel_inv_checker.check_rel_inv_003(repo_root, artifacts_dir / "rel_inv_003")
         r004 = rel_inv_checker.check_rel_inv_004(repo_root, artifacts_dir / "rel_inv_004")
+        r005 = rel_inv_checker.check_rel_inv_005(repo_root, artifacts_dir / "rel_inv_005")
         r006 = rel_inv_checker.check_rel_inv_006(repo_root, artifacts_dir / "rel_inv_006")
         eq_res = _check_direct_vs_dsr_native_equivalence(
             repo_root,
@@ -561,6 +713,7 @@ def run_native_lane(
             ("rel_inv_002", r002),
             ("rel_inv_003", r003),
             ("rel_inv_004", r004),
+            ("rel_inv_005", r005),
             ("rel_inv_006", r006),
         ):
             rpath = Path(res_obj["receiptPath"])
@@ -581,6 +734,38 @@ def run_native_lane(
                 proofDigest=res_obj["proofDigest"],
             )
 
+        if execution_mode == "live_native":
+            rustc = r004.get("liveRustcIdentity")
+            if not isinstance(rustc, dict) or rustc.get("host") != eff_target:
+                findings.append("pinned rustc host differs from the native target")
+        if do_cargo and identity["liveNativeHostProven"] and not findings:
+            try:
+                cargo_res = _execute_native_cargo_build_and_smoke(
+                    repo_root, identity=identity, pin=r004["acceptedChannel"],
+                )
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                    JsonInstanceValidationError) as exc:
+                # Raw Cargo and process diagnostics can contain private paths or environment data.
+                cargo_res = {"ok": False, "verdict": "failed_native_build_smoke",
+                             "findings": [f"native build or smoke refused ({type(exc).__name__})"]}
+            cpath, cdoc = _write_child_proof(artifacts_dir, "native_cargo_build_smoke", cargo_res)
+            child_artifacts["native_cargo_build_smoke"] = {
+                "relativePath": cpath.relative_to(bundle_dir).as_posix(),
+                "sha256": sha256_bytes(cpath.read_bytes()),
+                "proofDigest": str(cdoc["proofDigest"]),
+                "verdict": str(cdoc["verdict"]),
+            }
+            if not cdoc["ok"]:
+                findings.append(f"native cargo build/smoke failed: {cdoc.get('findings')}")
+            _emit_event(
+                "native_cargo_build_smoke",
+                "passed",
+                str(cdoc["verdict"]),
+                "passed" if cdoc["ok"] else "failed",
+                "executed live cargo build --locked --offline + fss binary smoke",
+                proofDigest=cdoc["proofDigest"],
+            )
+
         if fault_mode == "corrupt_receipt":
             corrupt_target = bundle_dir / child_artifacts["rel_inv_002"]["relativePath"]
             corrupt_target.write_text("{corrupt-native-child-json", encoding="utf-8")
@@ -596,11 +781,17 @@ def run_native_lane(
 
     finished_ns = time.time_ns()
     ok = (not findings) and lane_state == "passed"
-    excluded = [
-        "full_cargo_release_compile_and_binary_smoke_owned_by_gate_scoped_dsr_host_run",
-    ]
-    if not identity["liveNativeHostProven"]:
-        excluded.append(f"live_native_host_execution_on_{eff_target}_not_proven_by_harness_self_test")
+    built = child_artifacts.get("native_cargo_build_smoke", {}).get("verdict") == "passed"
+    if not ok and identity["liveNativeHostProven"]:
+        identity["liveNativeHostProven"] = False
+        contract_basis_digest = _basis(lane_id, identity, seed)
+    replay = ["python3", "scripts/ql_native_lane.py", "run", "--lane-id", lane_id, "--target", eff_target,
+              "--bundle-dir", "<DIR>", "--seed", str(seed), "--host-id", host_id, "--execution-mode", execution_mode,
+              "--expiry-hours", str(expiry_hours), "--fault-mode", fault_mode]
+    if execution_mode == "harness_self_test" and simulated_host_triple is not None:
+        replay.extend(["--simulated-host-triple", simulated_host_triple])
+    if "native_cargo_build_smoke" in child_artifacts:
+        replay.append("--execute-cargo")
 
     receipt: dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
@@ -632,19 +823,16 @@ def run_native_lane(
             "eventCount": len(events),
             "childArtifactCount": len(child_artifacts),
         },
-        "excludedDimensions": excluded,
-        "replayCommand": (
-            f"python3 scripts/ql_native_lane.py run --lane-id {lane_id} --target {eff_target} "
-            f"--bundle-dir <DIR> --seed {seed} --host-id {host_id} --execution-mode {execution_mode}"
-        ),
+        "excludedDimensions": _exclusions(identity, built),
+        "replayCommand": shlex.join(replay),
         "recoveryGuidance": (
-            f"{lane_id} passed: native target qualification bundle verified root-last"
+            f"{lane_id} {execution_mode} checks passed. Verify the bundle and applicable exclusions before use."
             if ok
             else f"{lane_id} non-pass ({lane_state}): run on a native {eff_target} controlled host from a clean snapshot after resolving findings"
         ),
     }
 
-    secret_leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
         receipt["ok"] = False
         receipt["verdict"] = "failed"
@@ -659,6 +847,151 @@ def run_native_lane(
     return {**receipt, "receiptPath": str(receipt_path)}
 
 
+def _object(raw: bytes) -> dict[str, Any]:
+    doc = parse_strict_json(raw.decode("utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError("expected a JSON object")
+    return doc
+
+
+def _require_fields(doc: Any, label: str, **expected: Any) -> None:
+    if not isinstance(doc, dict):
+        raise ValueError(f"invalid {label}")
+    for key, value in expected.items():
+        if type(doc.get(key)) is not type(value) or doc.get(key) != value:
+            raise ValueError(f"{label} {key} mismatch")
+
+
+def _verify_identity(receipt: dict[str, Any], spec: dict[str, Any], require_live: bool) -> None:
+    lane, identity, seed = spec["laneId"], receipt["identity"], receipt["seed"]
+    _require_fields(receipt, "receipt", schema=RECEIPT_SCHEMA, laneId=lane, scope=spec["scope"],
+                    laneTitle=spec["laneTitle"], beadId=spec["beadId"], dsrCommand=spec["dsrCommand"],
+                    requiredEvidence=spec["evidence"], faultMode="none", cleanupState="clean_all_staged_drained",
+                    ok=True, state="passed", verdict="passed", findings=[])
+    _require_fields(receipt["normativeSource"], "normativeSource", ok=True, findings=[], laneId=lane,
+                    scope=spec["scope"], dsrCommand=spec["dsrCommand"], evidence=spec["evidence"])
+    _require_fields(identity, "identity", laneId=lane)
+    target, mode = identity["target"], identity["executionMode"]
+    if target not in spec["allowedTargets"] or identity["effectiveHostTriple"] != target:
+        raise ValueError("native target or effective host mismatch")
+    if mode not in ("live_native", "harness_self_test"):
+        raise ValueError("unknown execution mode")
+    live = mode == "live_native"
+    if (identity.get("liveNativeHostProven") is not live or (require_live and not live)
+            or (live and identity["observedHostTriple"] != target)):
+        raise ValueError("liveNativeHostProven requires live execution on the requested native host")
+    if type(seed) is not int or receipt.get("contractBasisDigest") != _basis(lane, identity, seed):
+        raise ValueError("contractBasisDigest or seed mismatch")
+    if any(not isinstance(identity.get(k), str) or not identity[k].strip()
+           for k in ("hostId", "hostPlatform", "observedHostTriple")):
+        raise ValueError("missing host identity")
+    if live and any(
+            not re.fullmatch(r"[0-9a-f]{40}", identity[k]) for k in ("sourceCommit", "sourceTree")):
+        raise ValueError("unbound native source identity")
+    for key in ("cargoLockSha256", "rustToolchainSha256", "siblingClosureDigest",
+                "localQualificationTomlSha256", "releaseQualificationJsonSha256"):
+        if not qualification_receipt.SHA256_DIGEST_RE.fullmatch(identity[key]):
+            raise ValueError(f"missing identity digest {key}")
+
+
+def _verify_rehearsals(bundle: Path, receipt: dict[str, Any], proof: dict[str, Any]) -> None:
+    for route in ("direct", "dsr"):
+        base = Path("artifacts/native_equivalence") / route
+        if (bundle / base / "ephemeral-keys/signer.key").exists():
+            raise ValueError("refusing a bundle containing rehearsal signing material")
+        raw = qualification_receipt.read_bundle_bytes(bundle, base / "offline_release_rehearsal_receipt.json")
+        child = _object(raw)
+        digest = child.pop("receiptDigest")
+        if digest != proof[route + "ReceiptDigest"] or digest != sha256_bytes(canonical_json_bytes(child)):
+            raise ValueError(f"{route} rehearsal receipt digest mismatch")
+        target = receipt["identity"]["target"]
+        _require_fields(child, route, schema=offline_release_harness.SCHEMA, ok=True, state="published_verified",
+                        releaseId=f"rel:native-{route}:{target}", targetsDeclared=[target],
+                        contractBasisDigest=receipt["contractBasisDigest"])
+        root = proof[route + "RootDigest"]
+        if not qualification_receipt.SHA256_DIGEST_RE.fullmatch(root):
+            raise ValueError("invalid publication root")
+        details = child["details"]
+        _require_fields(details, route, siblingClosureDigest=receipt["identity"]["siblingClosureDigest"])
+        _require_fields(details["publication"], route, state="published", rootDigest=root)
+        _require_fields(details["independentVerification"], route, state="verified", rootDigest=root)
+        signing = details["signingAuthority"]
+        if signing["minisignAvailable"] is True:
+            manifest = base / "release-build-manifest.json"
+            signature = base / "release-build-manifest.json.minisig"
+            _require_fields(signing, route, signState="signed", verifyState="verified",
+                            manifestSha256=sha256_bytes(qualification_receipt.read_bundle_bytes(bundle, manifest)),
+                            signatureSha256=sha256_bytes(qualification_receipt.read_bundle_bytes(bundle, signature)))
+
+
+def _verify_evidence(bundle: Path, receipt: dict[str, Any], spec: dict[str, Any]) -> None:
+    identity, children = receipt["identity"], receipt["childArtifacts"]
+    target, seed = identity["target"], receipt["seed"]
+    keys = ["release_qualify_native_guard", "direct_vs_dsr_native_equivalence",
+            "rel_inv_002", "rel_inv_003", "rel_inv_004", "rel_inv_005", "rel_inv_006"]
+    cargo = "native_cargo_build_smoke"
+    if identity["executionMode"] == "live_native":
+        keys.append(cargo)
+    if not isinstance(children, dict) or children.keys() != set(keys):
+        raise ValueError("missing or unexpected native child proof")
+    _require_fields(receipt, "receipt", excludedDimensions=_exclusions(identity, cargo in keys))
+    log = receipt["eventsLog"]
+    _require_fields(log, "eventsLog", relativePath=spec["eventsFile"], recordCount=len(keys) + 1)
+    _require_fields(receipt["cost"], "cost", eventCount=len(keys) + 1, childArtifactCount=len(keys))
+    raw = qualification_receipt.read_bundle_bytes(bundle, Path(spec["eventsFile"]))
+    if sha256_bytes(raw) != log["sha256"]:
+        raise ValueError("events log sha256 mismatch")
+    lines = raw.splitlines()
+    if len(lines) != log["recordCount"]:
+        raise ValueError("events log record count mismatch")
+    common = dict(schema=EVENT_SCHEMA, laneId=spec["laneId"], scope=spec["scope"], beadId=spec["beadId"],
+                  seed=seed, target=target, status="passed")
+    _require_fields(_object(lines[0]), "normative event", **common, seq=1, phase="normative_traceability",
+                    expected="pass", actual="pass")
+    pin = None
+    for seq, key in enumerate(keys, 2):
+        meta = children[key]
+        invariant = key.startswith("rel_inv_")
+        path = f"artifacts/{key}/{key}_proof.json" if invariant else f"artifacts/{key}.json"
+        _require_fields(meta, key, relativePath=path, verdict="passed")
+        raw = qualification_receipt.read_bundle_bytes(bundle, Path(path))
+        if sha256_bytes(raw) != meta["sha256"]:
+            raise ValueError(f"{key} sha256 mismatch")
+        proof = _object(raw)
+        digest = proof.pop("proofDigest")
+        if sha256_bytes(canonical_json_bytes(proof)) != digest or digest != meta["proofDigest"]:
+            raise ValueError(f"{key} proofDigest mismatch")
+        _require_fields(proof, key, ok=True, verdict="passed", findings=[])
+        phase = key if key == cargo else f"native_check:{key}"
+        _require_fields(_object(lines[seq - 1]), f"event {seq}", **common, seq=seq, phase=phase,
+                        expected="passed", actual="passed", proofDigest=digest)
+        if invariant:
+            scenarios = proof["scenarios"]
+            if not isinstance(scenarios, list) or not scenarios:
+                raise ValueError(f"{key} missing scenarios")
+            _require_fields(proof, key, schema=rel_inv_checker.SCHEMA, invariantId=key.upper().replace("_", "-"),
+                            scenarioCount=len(scenarios), scenariosPassed=len(scenarios),
+                            localQualificationTomlSha256=identity["localQualificationTomlSha256"])
+            for scenario in scenarios:
+                _require_fields(scenario, key, verdict="pass")
+            if key == "rel_inv_003":
+                _require_fields(proof, key, liveSiblingClosureDigest=identity["siblingClosureDigest"])
+            if key == "rel_inv_005":
+                _require_fields(proof, key, releaseQualificationJsonSha256=identity["releaseQualificationJsonSha256"])
+            if key == "rel_inv_004" and cargo in keys:
+                _require_fields(proof["liveRustcIdentity"], "rustc", host=target)
+                pin = proof["acceptedChannel"]
+        elif key == "direct_vs_dsr_native_equivalence":
+            _require_fields(proof, key, target=target, seed=seed, directDsrSemanticEquivalence=True,
+                            directState="published_verified", dsrState="published_verified",
+                            siblingClosureDigest=identity["siblingClosureDigest"])
+            _verify_rehearsals(bundle, receipt, proof)
+        elif key == cargo:
+            if not isinstance(pin, str) or not re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", pin):
+                raise ValueError("missing pinned Rust channel")
+            _verify_native_build(proof, identity, pin)
+
+
 def verify_bundle(
     bundle_dir: Path,
     *,
@@ -666,101 +999,39 @@ def verify_bundle(
     require_live_native_host: bool = False,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """Standalone bundle verifier: validates a retained native-target lane bundle
-    without trusting or reading the originating workspace."""
+    """Validate a retained bundle without consulting the originating checkout."""
     if lane_id not in NATIVE_LANE_SPECS:
-        return {"ok": False, "state": "invalid_lane_id", "findings": [f"unsupported lane_id {lane_id!r}"]}
+        return {"ok": False, "state": "invalid_lane_id", "findings": ["unsupported lane_id"]}
     spec = NATIVE_LANE_SPECS[lane_id]
+    try:
+        receipt = _object(qualification_receipt.read_bundle_bytes(bundle_dir, Path(spec["receiptFile"])))
+    except FileNotFoundError:
+        return {"ok": False, "state": "missing_receipt", "findings": ["missing native receipt"]}
+    except (OSError, ValueError, JsonInstanceValidationError, RecursionError):
+        return {"ok": False, "state": "corrupt_receipt", "findings": ["invalid native receipt"]}
+
+    digest = receipt.pop("bundleDigest", None)
     findings: list[str] = []
-    receipt_path = bundle_dir / spec["receiptFile"]
-    if not receipt_path.is_file():
-        return {"ok": False, "state": "missing_receipt", "findings": [f"missing receipt {receipt_path}"]}
     try:
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "state": "corrupt_receipt", "findings": [f"failed parsing receipt: {exc}"]}
-
-    if receipt.get("schema") != RECEIPT_SCHEMA or receipt.get("laneId") != lane_id:
-        findings.append("receipt schema or laneId mismatch")
-
-    recorded_digest = receipt.get("bundleDigest")
-    body_for_hash = {k: v for k, v in receipt.items() if k != "bundleDigest"}
-    recomputed_digest = sha256_bytes(canonical_json_bytes(body_for_hash))
-    if recorded_digest != recomputed_digest:
-        findings.append(f"bundleDigest tamper mismatch: recorded={recorded_digest} recomputed={recomputed_digest}")
-
-    leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
-    if leaks:
-        findings.append(f"secret tokens present in bundle receipt: {leaks}")
-
-    check_now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
-    try:
-        exp_raw = str(receipt.get("expiresAtUtc", ""))
-        exp_dt = dt.datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
-        if check_now > exp_dt:
-            findings.append(f"bundle receipt expired at {exp_raw} (checked at {check_now.isoformat()})")
+        if sha256_bytes(canonical_json_bytes(receipt)) != digest:
+            raise ValueError("bundleDigest mismatch")
+        if secret_leak_scan.scan_for_secret_leaks(receipt):
+            raise ValueError("secret tokens present in bundle receipt")
+        issued = dt.datetime.fromisoformat(receipt["issuedAtUtc"])
+        expires = dt.datetime.fromisoformat(receipt["expiresAtUtc"])
+        if not issued <= (now_utc or dt.datetime.now(dt.timezone.utc)) < expires:
+            raise ValueError("bundle receipt expired or not yet valid")
+        _verify_identity(receipt, spec, require_live_native_host)
+        _verify_evidence(bundle_dir, receipt, spec)
+    except (KeyError, TypeError, OSError, JsonInstanceValidationError, RecursionError, UnicodeError):
+        findings.append("missing or malformed native evidence")
     except ValueError as exc:
-        findings.append(f"invalid expiresAtUtc timestamp: {exc}")
-
-    if receipt.get("ok") is not True or receipt.get("state") != "passed" or receipt.get("verdict") != "passed":
-        findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
-
-    if require_live_native_host:
-        ident = receipt.get("identity") or {}
-        if ident.get("liveNativeHostProven") is not True:
-            findings.append("release gate requires liveNativeHostProven=true; harness_self_test receipt is non-authoritative")
-
-    ev_meta = receipt.get("eventsLog") or {}
-    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
-    if ev_path is None or not ev_path.is_file():
-        findings.append("missing or out-of-bundle events log file")
-    else:
-        raw_ev = ev_path.read_bytes()
-        if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
-            findings.append("events log sha256 mismatch")
-        lines = [ln for ln in raw_ev.decode("utf-8", errors="replace").splitlines() if ln.strip()]
-        if len(lines) != ev_meta.get("recordCount"):
-            findings.append(f"events log line count mismatch: {len(lines)} != {ev_meta.get('recordCount')}")
-        for idx, ln in enumerate(lines, 1):
-            try:
-                obj = json.loads(ln)
-                if obj.get("schema") != EVENT_SCHEMA or obj.get("seq") != idx:
-                    findings.append(f"events log line {idx} invalid schema or seq")
-            except json.JSONDecodeError:
-                findings.append(f"events log line {idx} invalid JSON")
-
-    children = receipt.get("childArtifacts") or {}
-    if receipt.get("state") == "passed":
-        for req_child in (
-            "release_qualify_native_guard",
-            "direct_vs_dsr_native_equivalence",
-            "rel_inv_002",
-            "rel_inv_003",
-            "rel_inv_004",
-            "rel_inv_006",
-        ):
-            if req_child not in children:
-                findings.append(f"missing required child artifact entry: {req_child}")
-    for key, meta in children.items():
-        cpath = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
-        if cpath is None or not cpath.is_file():
-            findings.append(f"child artifact {key} missing or escapes bundle directory")
-            continue
-        raw_c = cpath.read_bytes()
-        if sha256_bytes(raw_c) != meta.get("sha256"):
-            findings.append(f"child artifact {key} sha256 mismatch")
-        try:
-            cdoc = json.loads(raw_c.decode("utf-8"))
-            if cdoc.get("ok") is not True or cdoc.get("proofDigest") != meta.get("proofDigest"):
-                findings.append(f"child artifact {key} non-pass or proofDigest mismatch")
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            findings.append(f"child artifact {key} corrupt JSON")
-
+        findings.append(str(exc))
     return {
         "ok": not findings,
         "state": "verified" if not findings else "verification_failed",
         "laneId": lane_id,
-        "bundleDigest": recorded_digest,
+        "bundleDigest": digest,
         "findings": findings,
     }
 
@@ -780,6 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--seed", type=int, default=20260831)
     p_run.add_argument("--expiry-hours", type=int, default=168)
     p_run.add_argument("--fault-mode", choices=sorted(VALID_FAULT_MODES), default="none")
+    p_run.add_argument("--execute-cargo", action="store_true", help="Run real cargo build --locked --offline and live fss binary smoke")
 
     p_ver = sub.add_parser("verify-bundle")
     p_ver.add_argument("--lane-id", choices=sorted(NATIVE_LANE_SPECS), default=DEFAULT_LANE_ID)
@@ -800,6 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 expiry_hours=args.expiry_hours,
                 fault_mode=args.fault_mode,
+                execute_cargo=True if args.execute_cargo else None,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="ql-native-001-") as td:
@@ -814,6 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
                     seed=args.seed,
                     expiry_hours=args.expiry_hours,
                     fault_mode=args.fault_mode,
+                    execute_cargo=True if args.execute_cargo else None,
                 )
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1

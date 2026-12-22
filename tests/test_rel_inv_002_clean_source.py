@@ -21,6 +21,36 @@ import rel_inv_checker  # noqa: E402
 
 
 class TestRelInv002CleanSource(unittest.TestCase):
+    def test_pinned_source_agrees_with_qualifier_and_refuses_parent_checkout(self) -> None:
+        script = (REPO_ROOT / "scripts/qualify.sh").read_text(encoding="utf-8")
+        source = script[script.index("qualification_source() {"):script.index("unbound_source=")]
+
+        def qualify(repo: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["bash", "-c", source + 'ROOT="$PWD"; qualification_source'],
+                cwd=repo, capture_output=True, text=True, timeout=10,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            rel_inv_checker.check_rel_inv_002(REPO_ROOT, work)
+            repo = work / "synth-repo"
+            self.assertNotEqual(qualify(repo).returncode, 0)
+            # Only remove the two negative fixtures inside this private test directory.
+            (repo / "scratch_untracked.tmp").unlink()
+            (repo / "developer_secret.local").unlink()
+            clean = rel_inv_checker.evaluate_clean_source_snapshot(repo)
+            self.assertTrue(clean["ok"], clean)
+            self.assertEqual(qualify(repo).stdout.strip(),
+                             f"git:{clean['sourceCommit']} git-tree:{clean['sourceTree']}")
+            export = repo / "nested"
+            export.mkdir()
+            self.assertNotEqual(qualify(export).returncode, 0)
+            self.assertFalse(rel_inv_checker.evaluate_clean_source_snapshot(export)["ok"])
+            (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+            self.assertNotEqual(qualify(repo).returncode, 0)
+            self.assertFalse(rel_inv_checker.evaluate_clean_source_snapshot(repo)["ok"])
+
     def test_live_repo_rel_inv_002_conformance_passes_all_scenarios(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test-rel-inv-002-") as td:
             work = Path(td)

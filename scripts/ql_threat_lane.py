@@ -29,6 +29,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -42,8 +43,9 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import dsr_admission_gate  # noqa: E402
 import qualification_receipt  # noqa: E402
+import rust_qual_exec  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import sibling_closure  # noqa: E402
 
 RECEIPT_SCHEMA = "fss.ql_threat_001_receipt.v1"
@@ -318,6 +320,16 @@ def _collect_identity(repo_root: Path, host_id: str, target: str, corpus_id: str
     }
 
 
+def _execute_threat_cargo_suite(repo_root: Path) -> dict[str, Any]:
+    """Run real compiled Rust evidence-fusion tests via cargo --locked --offline."""
+    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-fusion", "--lib"]
+    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
+    if rec["status"] == "unavailable":
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
+        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
+    return {"ok": rec["status"] == "passed", **rec}
+
+
 def run_threat_lane(
     repo_root: Path,
     bundle_dir: Path,
@@ -328,6 +340,7 @@ def run_threat_lane(
     seed: int = 20260831,
     expiry_hours: int = 168,
     fault_mode: str = "none",
+    execute_cargo: bool | None = None,
     now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     if fault_mode not in VALID_FAULT_MODES:
@@ -495,7 +508,22 @@ def run_threat_lane(
         ),
     }
 
-    secret_leaks = dsr_admission_gate.scan_for_secret_leaks(receipt)
+    run_cargo = (
+        execute_cargo
+        if execute_cargo is not None
+        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
+    )
+    if run_cargo and lane_state == "passed":
+        cargo_res = _execute_threat_cargo_suite(repo_root)
+        if not cargo_res["ok"]:
+            lane_state = "failed_cargo_verification"
+            findings.append(f"compiled Rust threat suite failed (exit={cargo_res.get('exitCode')})")
+            receipt["ok"] = False
+            receipt["verdict"] = "failed"
+            receipt["state"] = lane_state
+        receipt["cargoVerification"] = cargo_res
+
+    secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
         receipt["ok"] = False
         receipt["verdict"] = "failed"
@@ -529,7 +557,7 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if recorded_digest != recomputed_digest:
         findings.append("bundleDigest tamper mismatch")
 
-    if dsr_admission_gate.scan_for_secret_leaks(receipt):
+    if secret_leak_scan.scan_for_secret_leaks(receipt):
         findings.append("secret tokens present in bundle receipt")
 
     check_now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
@@ -604,6 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--seed", type=int, default=20260831)
     p_run.add_argument("--expiry-hours", type=int, default=168)
     p_run.add_argument("--fault-mode", choices=sorted(VALID_FAULT_MODES), default="none")
+    p_run.add_argument("--execute-cargo", action="store_true")
 
     p_ver = sub.add_parser("verify-bundle")
     p_ver.add_argument("--bundle-dir", type=Path, required=True)
@@ -614,12 +643,14 @@ def main(argv: list[str] | None = None) -> int:
             res = run_threat_lane(
                 args.repo_root, args.bundle_dir, host_id=args.host_id, target=args.target,
                 corpus_id=args.corpus_id, seed=args.seed, expiry_hours=args.expiry_hours, fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="ql-threat-001-") as td:
                 res = run_threat_lane(
                     args.repo_root, Path(td), host_id=args.host_id, target=args.target,
                     corpus_id=args.corpus_id, seed=args.seed, expiry_hours=args.expiry_hours, fault_mode=args.fault_mode,
+                execute_cargo=args.execute_cargo or None,
                 )
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1

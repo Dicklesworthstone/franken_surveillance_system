@@ -32,7 +32,7 @@ def record(scenario: str) -> dict:
             "subjectDigest": digest("subject"), "receiptDigest": digest("receipt"),
             "availability": expected[3], "deliveredLevel": expected[2], "completeness": expected[4],
             "serviceTimeNs": 100 if scenario == "expired" else 20,
-            "reproduction": f"cargo run -q -p fss-cli --bin fss-hydration-rehearsal -- --scenario {scenario}",
+            "reproduction": f"fss-hydration-rehearsal --scenario {scenario}",
             "artifactDigest": digest("artifact") if expected[2] is not None else None,
             "continuationDigest": digest("cursor") if expected[5] else None,
         })
@@ -85,7 +85,9 @@ class HydrationTranscriptTests(unittest.TestCase):
         valid = encode(record("success"))
         duplicate = valid.replace(b'{"schema":', b'{"schema":"duplicate","schema":', 1)
         invalid_constant = valid.replace(b'"serviceTimeNs":20', b'"serviceTimeNs":NaN')
-        for payload in (duplicate, invalid_constant, valid + valid, valid[:20], b"[]\n", b" " * 16_385, b"\xff\n"):
+        self.assertEqual(CHECKER.validate("success", valid[:-1] + b"\r\n"), record("success"))
+        for payload in (duplicate, invalid_constant, valid + valid, valid[:20], b"[]\n", b" " * 16_385,
+                        b"\xff\n", valid[:-1], valid[:-1] + b"\x1e", valid[:-1] + b"\r"):
             with self.subTest(payload=payload[:30]), self.assertRaises(ValueError):
                 CHECKER.validate("success", payload)
 

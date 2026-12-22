@@ -15,7 +15,7 @@ Machine contract:
       * `registries/SLOS.md` (`SLO-COST-001`, `SLO-DETECT-001`, `SLO-QUALITY-001`, `SLO-RECALL-001`)
       * `rust-toolchain.toml`, `Cargo.lock`
       * Owning pure-Rust mitigation modules:
-          - `crates/fss-core/src/slo_cost_001.rs` (`SLO-COST-001` cognition cost/camera-month)
+          - `crates/fss-qual-sim/src/slo_cost_001.rs` (`SLO-COST-001` cognition cost/camera-month)
           - `crates/fss-core/src/media_pressure.rs` (witnessed load shedding & pressure ladder)
           - `crates/fss-tensor/src/pyramid_accel.rs` (`DOC-054` shared frame pyramids & tiling)
           - `crates/fss-tensor/src/mechanical_sympathy.rs` (`DOC-039` mechanical sympathy)
@@ -105,7 +105,7 @@ REQUIRED_SLOS: tuple[str, ...] = (
 
 OWNING_MITIGATION_MODULES: tuple[dict[str, Any], ...] = (
     {
-        "path": "crates/fss-core/src/slo_cost_001.rs",
+        "path": "crates/fss-qual-sim/src/slo_cost_001.rs",
         "role": "SLO-COST-001 cognition cost/camera-month & dated pricing verifier",
         "requiredSymbols": ["SLO_COST_001_ID", "CognitionHardwareRoutingManifest", "verify_gate_120_slo_cost_001"],
     },
@@ -131,7 +131,7 @@ OWNING_MITIGATION_MODULES: tuple[dict[str, Any], ...] = (
     },
 )
 
-# Explicit hardware deployment profiles matching `crates/fss-core/src/slo_cost_001.rs`
+# Explicit hardware deployment profiles matching `crates/fss-qual-sim/src/slo_cost_001.rs`
 HARDWARE_PROFILES: tuple[dict[str, Any], ...] = (
     {
         "profileId": "edge_gpu_local_only",

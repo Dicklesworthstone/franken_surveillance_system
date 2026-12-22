@@ -38,7 +38,7 @@ if [[ "$selection" == all || "$selection" == onvif-recording ]]; then
     -p fss-reference --test onvif_recording_contract --test onvif_wire_contract \
     --test onvif_onboarding_contract --test onvif_authentication_contract
   run_tests 'exact ONVIF operator plans and private credential admission' \
-    -p fss-cli --bin fss-onvif
+    -p fss-cli --bin fss legacy_bins::fss_onvif::
   run_tests 'approved ONVIF recording inventory and private replay handoff production' \
     -p fss-cli --test capture_rtsp_cli onvif::recording
   # The all selector runs these cases once in the complete replay group below.
@@ -72,24 +72,24 @@ if [[ "$selection" == all || "$selection" == replay ]]; then
     -p fss-reference --test rtsp_replay_import_contract --test rtsp_replay_import_lifecycle_contract \
     --test rtsp_retained_replay_time_contract
   run_tests 'exact whole replay import plans and source-free command-line decoding' \
-    -p fss-cli --bin fss-import-rtsp replay::
+    -p fss-cli --bin fss legacy_bins::fss_import_rtsp::replay::
   run_tests 'approved whole replay custody through real import and retained-media commands' \
     -p fss-cli --test rtsp_replay_import_cli
   run_tests 'retained recorder-time query admission without ambient input' \
-    -p fss-cli --bin fss-file replay_time::
+    -p fss-cli --bin fss legacy_bins::fss_file::replay_time::
   run_tests 'approved recorder replay through the capture CLI' \
     -p fss-cli --test capture_rtsp_cli replay::
   run_tests 'cold recorder replay inspection and historical time queries through the archive CLI' \
     -p fss-cli --test archive_replay_process
   run_tests 'codec-bound recorder replay planning' \
-    -p fss-cli --bin fss-capture-rtsp replay
+    -p fss-cli --bin fss legacy_bins::fss_capture_rtsp::
 fi
 
 if [[ "$selection" == all || "$selection" == review-expiry ]]; then
   run_tests 'canonical local review delivery receipts and malformed metadata' \
     -p fss-core --test review_delivery_record_contract
   run_tests 'private review delivery and restart recovery through the CLI' \
-    -p fss-cli --bin fss-export review::
+    -p fss-cli --bin fss legacy_bins::fss_export::review::
   run_tests 'retained review expiry, deletion obligations and retention holds' \
     -p fss-reference --test review_media_contract \
     --test deletion_effect_lifecycle_contract --test retention_cohort_contract
@@ -98,7 +98,7 @@ if [[ "$selection" == all || "$selection" == review-expiry ]]; then
   run_tests 'review expiry and scoped deletion through the CLI' \
     -p fss-cli --test review_expiry_cli_contract --test deletion_scope_cli_contract
   run_tests 'strict review expiry command admission' \
-    -p fss-cli --bin fss-event delete::review_expiry::tests
+    -p fss-cli --bin fss legacy_bins::fss_event::delete::review_expiry::tests
 fi
 
 if [[ "$selection" == all ]]; then

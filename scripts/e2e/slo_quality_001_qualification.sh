@@ -16,5 +16,5 @@ e2e_init "slo_quality_001_qualification" "fss-x4a.30.68" "$@"
 export FSS_EXPECTED_ROSTER="slo_quality_001_registry_provenance_matches_normative_files,slo_quality_001_reference_campaign_is_bit_identical_and_passes_gate_080,gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes,slo_quality_001_never_drops_nominal_breaches_from_denominator"
 e2e_step "slo_registry_validate" python3 scripts/slo_validate.py --quiet
 e2e_expect_exit "slo_registry_validate" 0
-e2e_cargo_test "fss-model-ir" "slo_quality_001_qualification_contract"
+e2e_cargo_test "fss-qual-sim" "slo_quality_001_qualification_contract"
 e2e_summary

@@ -58,7 +58,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import claim_proof_bundle_checker as cpb  # noqa: E402
-import dsr_admission_gate  # noqa: E402
+import secret_leak_scan  # noqa: E402
 import qualification_receipt  # noqa: E402
 import stable_id_audit  # noqa: E402
 
@@ -352,7 +352,7 @@ def _contains_moving_alias(value: Any) -> str | None:
 
 
 def _contains_secret_or_credential_leak(obj: Any) -> list[str]:
-    hits = list(dsr_admission_gate.scan_for_secret_leaks(obj))
+    hits = list(secret_leak_scan.scan_for_secret_leaks(obj))
     text = json.dumps(obj, sort_keys=True)
     if URI_CREDENTIAL_RE.search(text):
         hits.append("embedded_uri_credentials")

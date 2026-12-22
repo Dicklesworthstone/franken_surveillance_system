@@ -97,7 +97,12 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["invariants_count"], 116)
         self.assertEqual(summary["algorithms_count"], 36)
         self.assertEqual(summary["publication_primitives_count"], 13)
-        self.assertEqual(summary["franken_imports_count"], 47)
+        self.assertEqual(summary["franken_imports_count"], 48)
+        imports = json.loads((ROOT / "architecture/franken_imports.json").read_bytes())["imports"]
+        self.assertIn(
+            ("IMP-FTUI-COCKPIT-001", "fss-cli", "GATE-115"),
+            [(row["id"], row["owner"], row["gate"]) for row in imports],
+        )
         self.assertEqual(summary["agent_operations_count"], 14)
         self.assertEqual(summary["agent_views_count"], 8)
         self.assertEqual(summary["qualification_lanes_count"], 16)
@@ -454,22 +459,26 @@ class TestAdversarialConsistencyDefects(unittest.TestCase):
             target_json = repo / "architecture/agent_operations.json"
             data = json.loads(target_json.read_text(encoding="utf-8"))
             op_id = data["operations"][0]["id"]
+            original_status = data["operations"][0]["status"]
             data["operations"][0]["status"] = "tombstone"
             target_json.unlink()
             target_json.write_text(json.dumps(data), encoding="utf-8")
 
             target_md = repo / "registries/AGENT_OPERATIONS.md"
             lines = target_md.read_text(encoding="utf-8").splitlines()
-            new_lines = []
-            for line in lines:
-                if op_id in line:
-                    parts = line.split("|")
-                    parts[-2] = " tombstone "
-                    new_lines.append("|".join(parts))
-                else:
-                    new_lines.append(line)
+            # Operation IDs also occur in prose. Mutate only the row with this exact ID.
+            matches = 0
+            for index, line in enumerate(lines):
+                parts = line.strip().split("|")
+                if len(parts) < 4 or parts[0] or parts[-1] or parts[1].strip() != f"`{op_id}`":
+                    continue
+                self.assertEqual(parts[-2].strip(), f"`{original_status}`")
+                parts[-2] = " `tombstone` "
+                lines[index] = "|".join(parts)
+                matches += 1
+            self.assertEqual(matches, 1, f"expected one registry row for {op_id}")
             target_md.unlink()
-            target_md.write_text("\n".join(new_lines), encoding="utf-8")
+            target_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
             is_valid, findings, _ = validate_consistency(repo)
             self.assertFalse(is_valid)

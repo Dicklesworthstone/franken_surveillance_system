@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAKE_DIR = ROOT / "website/public/watch/intrusion"
 NATIVE_JSON = TAKE_DIR / "native.json"
 CAPABILITIES_JSON = ROOT / "website/public/capabilities.json"
+CATALOG_FILES = ("crates/fss-cli/src/unified/domains.rs", "architecture/graph_algorithms.json")
 
 EXPECTED_TOP_KEYS = (
     "schema",
@@ -71,13 +72,18 @@ def sha256_prefixed(data: bytes) -> str:
 def find_fss_binary() -> Path:
     candidates: list[Path] = []
     if os.environ.get("FSS_BIN"):
-        candidates.append(Path(os.environ["FSS_BIN"]))
+        pinned = Path(os.environ["FSS_BIN"]).resolve()
+        if not pinned.is_file() or not os.access(pinned, os.X_OK):
+            raise FileNotFoundError("FSS_BIN does not name an executable")
+        return pinned
     if os.environ.get("CARGO_TARGET_DIR"):
         t = Path(os.environ["CARGO_TARGET_DIR"])
         candidates.extend([t / "debug/fss", t / "release/fss"])
     candidates.extend([
-        Path("/tmp/fss-mac-target/debug/fss"),
-        Path("/tmp/fss-mac-target/release/fss"),
+        Path("/data/cargo-targets/debug/fss"),
+        Path("/data/cargo-targets/release/fss"),
+        Path("/data/cargo-targets/franken_surveillance_system/debug/fss"),
+        Path("/data/cargo-targets/franken_surveillance_system/release/fss"),
         ROOT / "target/debug/fss",
         ROOT / "target/release/fss",
     ])
@@ -254,6 +260,11 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
 
     if doc.get("schema") != "fss.website.capabilities.v1":
         errors.append(f"unexpected capabilities.json schema: {doc.get('schema')!r}")
+    for name in CATALOG_FILES:
+        source = ROOT / name
+        pins = doc.get("catalog_sources_sha256")
+        if not source.is_file() or not isinstance(pins, dict) or pins.get(name) != sha256_prefixed(source.read_bytes()):
+            errors.append(f"stale or missing capability catalog source: {name}")
 
     try:
         fss_bin = find_fss_binary()
@@ -291,33 +302,50 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
             errors.append(f"badge_summary.{field}={badge.get(field)!r} != live {expected!r}")
 
     # Verify retained proof receipt pointers and exact SHA-256 digests.
-    receipts = doc.get("proof_receipts") or {}
-    expected_receipts = ("scale_benchmark", "daemon_soak", "asupersync_lab")
-    for key in expected_receipts:
-        entry = receipts.get(key)
+    receipts = doc.get("proof_receipts")
+    if receipts is None:
+        receipts = {}
+    if not isinstance(receipts, dict):
+        errors.append("proof_receipts must be a JSON object")
+        receipts = {}
+    live_qualified = live_caps.get("qualified") or []
+    live_status = live_caps.get("status")
+    if (live_qualified or live_status != "reference_implementation_unqualified") and not receipts:
+        errors.append(
+            "non-unqualified status or non-empty qualified list requires retained proof_receipts"
+        )
+    verified_receipts = 0
+    for key, entry in sorted(receipts.items()):
         if not isinstance(entry, dict):
-            errors.append(f"missing proof_receipts.{key}")
+            errors.append(f"proof_receipts.{key} must be an object")
             continue
         rel = entry.get("path")
-        if not isinstance(rel, str):
-            errors.append(f"proof_receipts.{key} missing path")
+        if not isinstance(rel, str) or not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            errors.append(f"proof_receipts.{key} invalid repo-relative path: {rel!r}")
             continue
-        target = ROOT / rel
+        target = (ROOT / rel).resolve()
+        try:
+            target.relative_to(ROOT.resolve())
+        except ValueError:
+            errors.append(f"proof_receipts.{key} path escapes repository: {rel}")
+            continue
         if not target.is_file():
             errors.append(f"proof_receipts.{key} target missing: {rel}")
             continue
         actual_sha = sha256_prefixed(target.read_bytes())
         if entry.get("sha256") != actual_sha:
             errors.append(f"proof_receipts.{key} sha256 mismatch: {entry.get('sha256')} != {actual_sha}")
+        else:
+            verified_receipts += 1
 
     stats = {
         "fss_binary": str(fss_bin),
-        "status": live_caps.get("status"),
-        "qualified_count": len(live_caps.get("qualified") or []),
+        "status": live_status,
+        "qualified_count": len(live_qualified),
         "implemented_count": len(live_caps.get("implemented") or []),
         "partial_count": len(live_caps.get("partial") or []),
         "not_implemented_count": len(live_caps.get("not_implemented") or []),
-        "verified_proof_receipts": len([k for k in expected_receipts if k in receipts]),
+        "verified_proof_receipts": verified_receipts,
     }
     return errors, stats
 

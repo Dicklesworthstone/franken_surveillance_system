@@ -34,7 +34,7 @@ e2e_step "live_dep_inv_002_verification_and_bundle_publish" \
 e2e_expect_exit "live_dep_inv_002_verification_and_bundle_publish" 0
 
 e2e_step "offline_verify_bundle" \
-    python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify-bundle "$BUNDLE_DIR"
+    python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify-bundle "$BUNDLE_DIR" --require-live
 e2e_expect_exit "offline_verify_bundle" 0
 e2e_expect_json_field "published_bundle_verdict_pass" "$BUNDLE_DIR/manifest.json" ".verdict" '"pass"'
 
@@ -42,13 +42,18 @@ e2e_step "independent_foreign_runtime_absence_crosscheck" \
     python3 scripts/foreign_model_runtime_absence.py
 e2e_expect_exit "independent_foreign_runtime_absence_crosscheck" 0
 
-e2e_step "negative_controls_unauthorized_and_stale_generation" \
-    bash -c '
-set -euo pipefail
-python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify --authority "" --skip-cargo-metadata >/dev/null && exit 1 || true
-python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify --authority "e2e-neg" --generation 1 --expected-generation 2 --skip-cargo-metadata >/dev/null && exit 1 || true
-echo "dep_inv_002_negative_controls=ok"
-'
-e2e_expect_exit "negative_controls_unauthorized_and_stale_generation" 0
+e2e_step "unauthorized" \
+    python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify --authority "" \
+        --bundle-dir "${BUNDLE_DIR}_unauthorized" --surface cli
+e2e_expect_exit "unauthorized" 1
+e2e_expect_json_field "unauthorized_code" "${BUNDLE_DIR}_unauthorized/manifest.json" \
+    ".errorCode" '"ERR-DEP-INV-002-UNAUTHORIZED-001"'
+
+e2e_step "stale_generation" \
+    python3 scripts/dep_inv_002_one_shipping_language_verifier.py verify --authority "e2e-neg" \
+        --generation 1 --expected-generation 2 --bundle-dir "${BUNDLE_DIR}_stale" --surface cli
+e2e_expect_exit "stale_generation" 1
+e2e_expect_json_field "stale_generation_code" "${BUNDLE_DIR}_stale/manifest.json" \
+    ".errorCode" '"ERR-DEP-INV-002-STALE-GENERATION-001"'
 
 e2e_summary

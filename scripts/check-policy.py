@@ -23,6 +23,7 @@ import dependency_registry_checker
 import device_adapter_checker
 import frozen_registry_checker
 import knowledge_state_checker
+import no_zero_cargo_theater_checker
 import provenance_registry_checker
 import robot_docs_checker
 import schema_validate
@@ -543,9 +544,9 @@ DIGEST_DOMAIN_CONST_RE = re.compile(
 CFG_TEST_MODULE_RE = re.compile(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{")
 
 
-def registered_digest_domain_names(root: Path = ROOT) -> set[str]:
-    """Backticked names in the second column of the digest-domain and schema registry tables."""
-    names: set[str] = set()
+def _digest_registry_rows(root: Path) -> list[tuple[str, list[str]]]:
+    """Retain source and multiplicity until producer checks have completed."""
+    rows = []
     for relative in DIGEST_DOMAIN_REGISTRIES:
         path = root / relative
         if not path.is_file():
@@ -554,8 +555,47 @@ def registered_digest_domain_names(root: Path = ROOT) -> set[str]:
         for line in path.read_text(encoding="utf-8").splitlines():
             cells = [cell.strip() for cell in line.strip().split("|")[1:-1]]
             if len(cells) >= 2 and cells[0].startswith("`") and cells[1].startswith("`"):
-                names.add(cells[1].strip("`"))
-    return names
+                rows.append((relative, [cell.strip("`") for cell in cells]))
+    return rows
+
+
+def registered_digest_domain_names(root: Path = ROOT) -> set[str]:
+    """Backticked names in the second column of the digest-domain and schema registry tables."""
+    return {cells[1] for _, cells in _digest_registry_rows(root)}
+
+
+def _observer_window_problems(
+    rows: list[tuple[str, list[str]]], encoders: list[tuple[str, str, int]]
+) -> list[str]:
+    """Check the v1 cursor protocol against both its declarations and its Rust emitters."""
+    prefix = "fss.agent_report_catalog.observer_window."
+    sites = [(tag, path) for tag, path, _ in encoders if tag.startswith(prefix)]
+    if not sites and not any(cells[1].startswith(prefix) for _, cells in rows):
+        return []
+    problems = []
+    for module, function, suffixes in (
+        ("window", "query", ("index", "index-entry", "lifecycle")),
+        ("window_result", "WindowPlan::new", ("scope", "selection", "stream")),
+        ("window_result", "WindowPlan::finish", ("request", "decision")),
+    ):
+        owner = f"fss-reference::agent_report_catalog::{module}::{function}"
+        source = f"crates/fss-reference/src/agent_report_catalog/{module}.rs"
+        for suffix in suffixes:
+            tag = f"{prefix}{suffix}.v1"
+            stable_id = f"SCHEMA-DOMAIN-OBSERVER-WINDOW-{suffix.upper()}-001"
+            declarations = [
+                (registry, cells[:4]) for registry, cells in rows
+                if cells[0] == stable_id or cells[1] == tag
+            ]
+            expected = [stable_id, tag, owner, "derived metadata"]
+            if declarations != [("registries/DIGEST_DOMAINS.md", expected)]:
+                problems.append(
+                    f"{tag} requires one {stable_id} derived metadata declaration owned by {owner}"
+                )
+            paths = [path for name, path in sites if name == tag]
+            if paths != [source]:
+                problems.append(f"{tag} expected encoder in {source}, found {paths}")
+    return problems
 
 
 def _without_cfg_test_modules(text: str) -> str:
@@ -650,8 +690,10 @@ def digest_domain_registration_policy(
     if allowlist is None:
         allowlist = DIGEST_DOMAIN_BASELINE_ALLOWLIST | DIGEST_DOMAIN_INLINE_BASELINE_ALLOWLIST
     allowed = allowlist
-    registered = registered_digest_domain_names(root)
-    problems: list[str] = []
+    rows = _digest_registry_rows(root)
+    registered = {cells[1] for _, cells in rows}
+    encoders = inline_encoder_digest_domains(root)
+    problems = _observer_window_problems(rows, encoders)
     unregistered_in_code: set[str] = set()
     for domain, relative, line, constant in digest_domain_constants(root):
         if domain in registered:
@@ -663,7 +705,7 @@ def digest_domain_registration_policy(
                 "registries/DIGEST_DOMAINS.md or registries/SCHEMAS.md; register it with an accurate "
                 "description and bump the digest-domain count pins"
             )
-    for domain, relative, line in inline_encoder_digest_domains(root):
+    for domain, relative, line in encoders:
         if domain in registered:
             continue
         unregistered_in_code.add(domain)
@@ -1651,6 +1693,10 @@ def main() -> int:
     qualify_doctest_policy()
     diagnostic_policy()
     check_digest_domain_registration()
+
+    theater_report = no_zero_cargo_theater_checker.audit_directory(ROOT / "scripts")
+    for violation in theater_report["violations"]:
+        fail(f"zero-Cargo proof theater: {violation}")
 
     manifest_entries = 0 if args.skip_manifest else validate_manifest()
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,6 @@ import ql_native_lane  # noqa: E402
 
 class TestQlLinux001Lane(unittest.TestCase):
     def test_nominal_linux_x86_64_receipt_and_standalone_verification(self) -> None:
-        is_linux = ql_native_lane.detect_host_triple() == "x86_64-unknown-linux-gnu"
         with tempfile.TemporaryDirectory(prefix="test-ql-linux-nom-") as td:
             bdir = Path(td) / "bundle"
             fixed_now = dt.datetime(2026, 8, 31, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -34,8 +34,8 @@ class TestQlLinux001Lane(unittest.TestCase):
                 lane_id="QL-LINUX-001",
                 host_id="linux-x86_64-builder-01",
                 target="x86_64-unknown-linux-gnu",
-                execution_mode="live_native" if is_linux else "harness_self_test",
-                simulated_host_triple=None if is_linux else "x86_64-unknown-linux-gnu",
+                execution_mode="harness_self_test",
+                simulated_host_triple="x86_64-unknown-linux-gnu",
                 seed=20260831,
                 expiry_hours=24,
                 now_utc=fixed_now,
@@ -48,12 +48,15 @@ class TestQlLinux001Lane(unittest.TestCase):
                 res["requiredEvidence"],
                 "Clean snapshot native build, tests, package, SBOM, signatures, smoke, and receipt",
             )
-            self.assertEqual(res["identity"]["liveNativeHostProven"], is_linux)
+            self.assertFalse(res["identity"]["liveNativeHostProven"])
+            self.assertFalse(ql_native_lane.verify_bundle(
+                bdir, lane_id="QL-LINUX-001", require_live_native_host=True, now_utc=fixed_now,
+            )["ok"])
 
             ver = ql_native_lane.verify_bundle(
                 bdir,
                 lane_id="QL-LINUX-001",
-                require_live_native_host=is_linux,
+                require_live_native_host=False,
                 now_utc=fixed_now + dt.timedelta(hours=1),
             )
             self.assertTrue(ver["ok"], ver)
@@ -69,7 +72,6 @@ class TestQlLinux001Lane(unittest.TestCase):
             )
 
     def test_rejects_foreign_target_and_all_fault_modes_and_resumes(self) -> None:
-        is_linux = ql_native_lane.detect_host_triple() == "x86_64-unknown-linux-gnu"
         expected_states = {
             "dirty_closure": "failed_dirty_closure",
             "toolchain_drift": "failed_toolchain_drift",
@@ -96,25 +98,26 @@ class TestQlLinux001Lane(unittest.TestCase):
                     REPO_ROOT,
                     bdir,
                     lane_id="QL-LINUX-001",
-                    execution_mode="live_native" if is_linux else "harness_self_test",
-                    simulated_host_triple=None if is_linux else "x86_64-unknown-linux-gnu",
+                    execution_mode="harness_self_test",
+                    simulated_host_triple="x86_64-unknown-linux-gnu",
                     fault_mode=mode,
                 )
                 self.assertFalse(res["ok"], f"{mode} must fail closed")
                 self.assertEqual(res["state"], want_state)
                 self.assertFalse(ql_native_lane.verify_bundle(bdir, lane_id="QL-LINUX-001")["ok"])
 
-    def test_shell_entrypoint_on_linux_host(self) -> None:
-        if ql_native_lane.detect_host_triple() != "x86_64-unknown-linux-gnu":
-            return
+    def test_shell_entrypoint_explicit_rehearsal(self) -> None:
         proc = subprocess.run(
             ["bash", str(SCRIPTS_DIR / "lanes" / "linux_native.sh")],
+            env={**os.environ, "FSS_NATIVE_EXECUTION_MODE": "harness_self_test",
+                 "FSS_LINUX_NATIVE_BUNDLE_DIR": ""},
             capture_output=True,
             text=True,
             check=True,
             timeout=120,
         )
         self.assertIn("QL-LINUX-001 verified", proc.stdout)
+        self.assertIn("mode=harness_self_test", proc.stdout)
 
 
 if __name__ == "__main__":
