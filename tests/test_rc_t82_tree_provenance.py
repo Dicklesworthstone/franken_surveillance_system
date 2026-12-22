@@ -238,6 +238,79 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ERR-TREE-SYMLINK-ESCAPE"):
             package_cli.verify_no_symlink_escape(link, repo)
 
+    def test_09_untracked_non_ignored_file_refused_fail_closed(self) -> None:
+        """Copying README.md to an untracked UNLISTED.md must fail clean-tree admission."""
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        (repo / "UNLISTED.md").write_text(
+            (repo / "README.md").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        rc, report = self.run_cli(repo, "--require-git-clean")
+        self.record_jsonl("untracked_unlisted_file", report, "refused", rc)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(report["clean_tree"])
+        self.assertEqual(report["disposition"], "refused")
+        self.assertIn("ERR-TREE-UNTRACKED-FILES", report["error_ids"])
+        self.assertIn("UNLISTED.md", report["untracked_files"])
+
+    def test_10_package_cli_mid_build_tree_drift_refused_before_publication(self) -> None:
+        """If the tree mutates (tracked edit OR untracked file) between pre-check and rename, package_cli MUST fail closed with zero publication."""
+        import package_cli
+
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        pre_report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
+        self.assertTrue(pre_report["clean_tree"])
+        # Control: unchanged tree passes post-build check.
+        post_ok = package_cli.assert_unchanged_clean_tree(repo, pre_report)
+        self.assertEqual(post_ok["manifest_root_sha256"], pre_report["manifest_root_sha256"])
+        self.assertEqual(post_ok["git_tree_sha256"], pre_report["git_tree_sha256"])
+
+        # Prepare a minimal valid Cargo JSON stream for a single fake fss binary to exercise install() root-last guard.
+        bin_dir = self.tmp_dir / "fake-target"
+        bin_dir.mkdir()
+        fake_fss = bin_dir / ("fss" + package_cli.SUFFIX)
+        fake_fss.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        fake_fss.chmod(0o755)
+        cli_manifest = str((package_cli.ROOT / "crates/fss-cli/Cargo.toml").resolve())
+        cargo_messages = [
+            json.dumps({
+                "reason": "compiler-artifact",
+                "manifest_path": cli_manifest,
+                "target": {"kind": ["bin"], "name": "fss"},
+                "executable": str(fake_fss),
+            }),
+            json.dumps({"reason": "build-finished", "success": True}),
+        ]
+
+        # Simulate mid-build untracked file dropped while Cargo runs; install() must refuse BEFORE rename.
+        def mutating_stream():
+            yield cargo_messages[0]
+            (repo / "MID_BUILD_UNLISTED.md").write_text("sneaky\n", encoding="utf-8")
+            yield cargo_messages[1]
+
+        dest_untracked = self.tmp_dir / "published-untracked"
+        with self.assertRaisesRegex(ValueError, "ERR-TREE-DRIFT-DURING-BUILD"):
+            package_cli.install(
+                dest_untracked,
+                ["fss-file"],
+                mutating_stream(),
+                verify_tree=lambda: package_cli.assert_unchanged_clean_tree(repo, pre_report),
+            )
+        self.assertFalse(dest_untracked.exists(), "destination must never be published on mid-build drift")
+        (repo / "MID_BUILD_UNLISTED.md").unlink()
+
+        # Also simulate mid-build tracked file mutation.
+        (repo / "README.md").write_text("tampered mid-build\n", encoding="utf-8")
+        dest_dirty = self.tmp_dir / "published-dirty"
+        with self.assertRaisesRegex(ValueError, "ERR-TREE-DRIFT-DURING-BUILD"):
+            package_cli.install(
+                dest_dirty,
+                ["fss-file"],
+                cargo_messages,
+                verify_tree=lambda: package_cli.assert_unchanged_clean_tree(repo, pre_report),
+            )
+        self.assertFalse(dest_dirty.exists(), "destination must never be published on mid-build tracked edit")
+
 
 if __name__ == "__main__":
     unittest.main()

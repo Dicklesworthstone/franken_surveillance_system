@@ -91,7 +91,34 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def install(dest, aliases, lines, *, readers=False):
+def assert_unchanged_clean_tree(root: Path, baseline_report: dict) -> dict:
+    """Re-verify clean-tree admission immediately before publication rename (root-last TOCTOU guard)."""
+    final_report = tree_admission_check.check_tree(
+        root,
+        require_clean=True,
+        verify_manifest_contents=True,
+    )
+    if not final_report["clean_tree"]:
+        raise ValueError(
+            f"ERR-TREE-DRIFT-DURING-BUILD: tree became dirty before publication: {final_report['error_ids']}"
+        )
+    for key in ("source_kind", "git_commit_sha", "git_tree_sha256", "manifest_root_sha256", "manifest_entry_count"):
+        if final_report.get(key) != baseline_report.get(key):
+            raise ValueError(
+                f"ERR-TREE-DRIFT-DURING-BUILD: {key} changed during build/packaging "
+                f"(before={baseline_report.get(key)}, after={final_report.get(key)})"
+            )
+    before_digest = tree_admission_check.build_env_vars(baseline_report)["FSS_BUILD_ADMISSION_DIGEST"]
+    after_digest = tree_admission_check.build_env_vars(final_report)["FSS_BUILD_ADMISSION_DIGEST"]
+    if after_digest != before_digest:
+        raise ValueError(
+            f"ERR-TREE-DRIFT-DURING-BUILD: admission digest changed during build/packaging "
+            f"(before={before_digest}, after={after_digest})"
+        )
+    return final_report
+
+
+def install(dest, aliases, lines, *, readers=False, verify_tree=None):
     names = companion_names()
     if len(set(aliases)) != len(aliases) or set(aliases).difference(names):
         raise ValueError("unknown or duplicate companion")
@@ -119,13 +146,15 @@ def install(dest, aliases, lines, *, readers=False):
         for path, original in files.values():
             if fingerprint(path) != original:
                 raise ValueError(f"binary changed during packaging: {path.name}")
+        if verify_tree is not None:
+            verify_tree()
         if os.path.lexists(dest):
             raise FileExistsError(f"destination already exists: {dest}")
         stage.rename(dest)
 
 
-def build_messages(profile, aliases, readers, *, require_clean=False):
-    report = tree_admission_check.check_tree(
+def build_messages(profile, aliases, readers, *, require_clean=False, pre_report=None):
+    report = pre_report or tree_admission_check.check_tree(
         ROOT,
         require_clean=require_clean,
         verify_manifest_contents=require_clean,
@@ -165,15 +194,35 @@ def main():
                         help="refuse packaging unless atomic tree_admission_check passes clean")
     args = parser.parse_args()
     try:
+        pre_report = None
+        verify_tree = None
+        if args.require_clean:
+            pre_report = tree_admission_check.check_tree(
+                ROOT,
+                require_clean=True,
+                verify_manifest_contents=True,
+            )
+            if not pre_report["clean_tree"]:
+                raise ValueError(
+                    f"ERR-TREE-DIRTY: refusing clean packaging: {pre_report['error_ids']}"
+                )
+            verify_tree = lambda: assert_unchanged_clean_tree(ROOT, pre_report)
         if args.build:
-            install(args.dest, args.alias, build_messages(args.build, args.alias, args.readers, require_clean=args.require_clean),
-                    readers=args.readers)
+            install(
+                args.dest,
+                args.alias,
+                build_messages(
+                    args.build,
+                    args.alias,
+                    args.readers,
+                    require_clean=args.require_clean,
+                    pre_report=pre_report,
+                ),
+                readers=args.readers,
+                verify_tree=verify_tree,
+            )
         elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
-            if args.require_clean:
-                report = tree_admission_check.check_tree(ROOT, require_clean=True, verify_manifest_contents=True)
-                if not report["clean_tree"]:
-                    raise ValueError(f"ERR-TREE-DIRTY: refusing clean packaging: {report['error_ids']}")
-            install(args.dest, args.alias, sys.stdin, readers=args.readers)
+            install(args.dest, args.alias, sys.stdin, readers=args.readers, verify_tree=verify_tree)
         else:
             raise ValueError("use --build or redirect a completed Cargo JSON file, never a live pipe")
     except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as error:

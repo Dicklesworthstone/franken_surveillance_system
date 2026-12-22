@@ -222,6 +222,7 @@ def check_tree(
     git_tree_sha256: str | None = None
     staged_changes: list[str] = []
     unstaged_changes: list[str] = []
+    untracked_files: list[str] = []
     missing_indexed_paths: list[str] = []
 
     if has_git:
@@ -236,6 +237,8 @@ def check_tree(
         staged_changes = [x for x in out_staged.splitlines() if x.strip()]
         _, out_unstaged, _ = run_git(root, "diff", "--name-only")
         unstaged_changes = [x for x in out_unstaged.splitlines() if x.strip()]
+        _, out_untracked, _ = run_git(root, "ls-files", "--others", "--exclude-standard")
+        untracked_files = [x for x in out_untracked.splitlines() if x.strip()]
 
         rc_ls, out_ls, _ = run_git(root, "ls-files")
         if rc_ls == 0:
@@ -248,6 +251,11 @@ def check_tree(
                 f"dirty git working tree ({len(staged_changes)} staged, {len(unstaged_changes)} unstaged)"
             )
             error_ids.append("ERR-TREE-DIRTY")
+        if untracked_files:
+            errors.append(
+                f"{len(untracked_files)} untracked file(s) present: {', '.join(untracked_files[:10])}"
+            )
+            error_ids.append("ERR-TREE-UNTRACKED-FILES")
         if missing_indexed_paths:
             errors.append(f"{len(missing_indexed_paths)} absent git-indexed path(s)")
             error_ids.append("ERR-TREE-ABSENT-INDEXED-PATH")
@@ -312,6 +320,8 @@ def check_tree(
         "manifest_entry_count": len(entries),
         "staged_change_count": len(staged_changes),
         "unstaged_change_count": len(unstaged_changes),
+        "untracked_file_count": len(untracked_files),
+        "untracked_files": untracked_files[:50],
         "missing_indexed_paths": missing_indexed_paths[:50],
         "manifest_missing": manifest_missing[:50],
         "manifest_mismatched": manifest_mismatched[:50],
