@@ -226,8 +226,7 @@ fn mission_text(value: &str, index: usize) -> Result<String, CliError> {
 
 fn parse_open(tokens: &[ArgToken]) -> Result<SessionOpenArgs, CliError> {
     const COMMAND: &str = "session open";
-    let (filtered, compact) =
-        crate::orient_cmd::strip_wire_profile_flags(COMMAND, tokens, false)?;
+    let (filtered, compact) = crate::orient_cmd::strip_wire_profile_flags(COMMAND, tokens, false)?;
     let values = collect_options(
         COMMAND,
         &filtered,

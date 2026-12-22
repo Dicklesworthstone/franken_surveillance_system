@@ -47,9 +47,12 @@ impl Drop for Directory {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-import-rtsp",
+    ))
+    .args(args)
+    .output()?)
 }
 fn good(output: Output) -> Test<String> {
     assert!(
@@ -365,29 +368,35 @@ fn assert_import_workflow(separate_pages: bool) -> Test {
         &identity,
     ];
     let verified = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("verify")
-            .args(common)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("verify")
+        .args(common)
+        .output()?,
     )?;
     assert!(verified.contains("media_format=mp4hevc"));
     assert!(verified.contains("segment_count=8"));
     assert!(verified.contains("absence_certifiable=false"));
     let decoded = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("decode")
-            .args(common)
-            .args([
-                "--segment",
-                "0",
-                "--segment-count",
-                "8",
-                "--interpretation",
-                "ycbcr",
-                "--work-units",
-                "1000000000",
-            ])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("decode")
+        .args(common)
+        .args([
+            "--segment",
+            "0",
+            "--segment-count",
+            "8",
+            "--interpretation",
+            "ycbcr",
+            "--work-units",
+            "1000000000",
+        ])
+        .output()?,
     )?;
     assert!(!decoded.is_empty());
     assert_eq!(snapshot()?.1, committed.1);

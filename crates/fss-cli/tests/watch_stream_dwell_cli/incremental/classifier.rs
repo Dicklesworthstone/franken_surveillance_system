@@ -204,9 +204,12 @@ fn deferred_cold_steps_match_whole_classification_and_publish_and_replay_exactly
         event.into(),
     ];
     let inspection = parse(&good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
-            .args(&replay)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-replay-dwell",
+        ))
+        .args(&replay)
+        .output()?,
     )?)?;
     assert_eq!(
         string(&inspection, "detector_package_digest")?,
@@ -222,9 +225,12 @@ fn deferred_cold_steps_match_whole_classification_and_publish_and_replay_exactly
         "yes".into(),
     ]);
     let verified = parse(&good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
-            .args(&replay)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-replay-dwell",
+        ))
+        .args(&replay)
+        .output()?,
     )?)?;
     assert_eq!(string(&verified, "status")?, "native_replay_matched");
     assert_eq!(integer(&verified, "frames_replayed")?, 300);

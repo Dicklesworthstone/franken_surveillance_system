@@ -361,8 +361,13 @@ mod tests {
         );
         assert!(
             options(
-                ["--root", "/owner/deployment", "--inline-schemas", "--inline-schemas"]
-                    .map(OsString::from)
+                [
+                    "--root",
+                    "/owner/deployment",
+                    "--inline-schemas",
+                    "--inline-schemas"
+                ]
+                .map(OsString::from)
             )
             .is_err()
         );

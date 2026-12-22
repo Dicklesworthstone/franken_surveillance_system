@@ -708,7 +708,10 @@ impl RetainedFileImport {
     ) -> Result<Vec<u8>, FileIngestError> {
         self.revalidate(deployment, limits, cx)?;
         let span = self.manifest.segment_spans.get(index).ok_or(
-            FileIngestError::SegmentIndexOutOfBounds { index, count: self.manifest.segment_spans.len() },
+            FileIngestError::SegmentIndexOutOfBounds {
+                index,
+                count: self.manifest.segment_spans.len(),
+            },
         )?;
         self.admit_media_range(deployment, span.offset, span.len, cx)?;
         let bytes = assemble_segment(&self.manifest, index, limits, chunks, |d, length| {
@@ -812,7 +815,9 @@ pub(crate) fn refuse_deleted(
     deployment: &ReferenceDeployment,
     import_identity: ContentDigest,
 ) -> Result<(), FileIngestError> {
-    let Some(index) = file_deletion_index(deployment)? else { return Ok(()) };
+    let Some(index) = file_deletion_index(deployment)? else {
+        return Ok(());
+    };
     match index.import(import_identity) {
         Some(entry) => Err(FileIngestError::EvidenceDeleted {
             import_identity,
@@ -828,14 +833,16 @@ pub(crate) fn file_deletion_index(
     if !crate::deletion::has_records(deployment.ledger().batches()) {
         return Ok(None);
     }
-    crate::deletion::DeletionIndex::read(deployment).map(Some).map_err(|error| match error {
-        // Keep aggregate read admission machine-readable across the deletion guard.
-        // Missing or corrupt deletion authority still uses the existing fail-closed refusal.
-        crate::deletion::DeletionError::Spool(
-            error @ fss_object::SpoolError::ReadBudgetExceeded { .. },
-        ) => FileIngestError::Spool(error),
-        other => invalid(&format!("deletion record unreadable: {other}")),
-    })
+    crate::deletion::DeletionIndex::read(deployment)
+        .map(Some)
+        .map_err(|error| match error {
+            // Keep aggregate read admission machine-readable across the deletion guard.
+            // Missing or corrupt deletion authority still uses the existing fail-closed refusal.
+            crate::deletion::DeletionError::Spool(
+                error @ fss_object::SpoolError::ReadBudgetExceeded { .. },
+            ) => FileIngestError::Spool(error),
+            other => invalid(&format!("deletion record unreadable: {other}")),
+        })
 }
 
 /// Check every logical frame and physical chunk used by an already validated file manifest.
@@ -871,13 +878,21 @@ pub(super) fn current_file_capsule(
     span: &SegmentSpan,
 ) -> Result<ContentDigest, FileIngestError> {
     let id = ObjectId::parse(format!("object:capsule:{}", span.capsule_id.as_str()))?;
-    let revision = deployment.ledger().current().objects.get(&id)
+    let revision = deployment
+        .ledger()
+        .current()
+        .objects
+        .get(&id)
         .ok_or_else(|| invalid("retained capsule has no current authority"))?;
     if revision.family == "deletion_tombstone" {
-        return Err(FileIngestError::DeletedMediaMember { digest: span.segment_sha256 });
+        return Err(FileIngestError::DeletedMediaMember {
+            digest: span.segment_sha256,
+        });
     }
-    if revision.family != "sensor_capsule" || revision.plane != Plane::Authority
-        || revision.generation != 1 {
+    if revision.family != "sensor_capsule"
+        || revision.plane != Plane::Authority
+        || revision.generation != 1
+    {
         return Err(invalid("retained capsule authority was superseded"));
     }
     Ok(revision.payload_digest)
@@ -888,12 +903,20 @@ fn range_chunk_indices(
     offset: u64,
     len: u64,
 ) -> Result<std::ops::RangeInclusive<usize>, FileIngestError> {
-    let end = offset.checked_add(len).filter(|end| len > 0 && *end <= manifest.input_bytes)
+    let end = offset
+        .checked_add(len)
+        .filter(|end| len > 0 && *end <= manifest.input_bytes)
         .ok_or_else(|| invalid("range overflow"))?;
-    if manifest.chunk_bytes == 0 { return Err(invalid("zero chunk size")); }
-    let first = usize::try_from(offset / manifest.chunk_bytes).map_err(|_| invalid("chunk index overflow"))?;
-    let last = usize::try_from((end - 1) / manifest.chunk_bytes).map_err(|_| invalid("chunk index overflow"))?;
-    if last >= manifest.ordered_chunks.len() { return Err(invalid("chunk outside retained manifest")); }
+    if manifest.chunk_bytes == 0 {
+        return Err(invalid("zero chunk size"));
+    }
+    let first = usize::try_from(offset / manifest.chunk_bytes)
+        .map_err(|_| invalid("chunk index overflow"))?;
+    let last = usize::try_from((end - 1) / manifest.chunk_bytes)
+        .map_err(|_| invalid("chunk index overflow"))?;
+    if last >= manifest.ordered_chunks.len() {
+        return Err(invalid("chunk outside retained manifest"));
+    }
     Ok(first..=last)
 }
 

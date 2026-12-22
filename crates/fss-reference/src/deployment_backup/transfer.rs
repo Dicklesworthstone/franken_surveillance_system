@@ -260,14 +260,16 @@ pub fn create_backup(
             &io,
             SnapshotKind::Source { agent: with_agent },
         )?,
-        SourceLayout::V2 => v2_snapshot_with_agent(
-            &source_root,
-            deployment_limits,
-            limits,
-            &io,
-            SnapshotKind::Source { agent: with_agent },
-        )?
-        .0,
+        SourceLayout::V2 => {
+            v2_snapshot_with_agent(
+                &source_root,
+                deployment_limits,
+                limits,
+                &io,
+                SnapshotKind::Source { agent: with_agent },
+            )?
+            .0
+        }
     };
     if manifest.digest() != expected_manifest {
         return Err(BackupError::Changed);
@@ -341,7 +343,8 @@ pub fn create_backup(
             )?,
         )
     };
-    if source_recheck != manifest || payload_recheck.files() != manifest.files()
+    if source_recheck != manifest
+        || payload_recheck.files() != manifest.files()
         || payload_recheck.source_anchor() != manifest.source_anchor()
         || payload_recheck.ledger_root() != manifest.ledger_root()
         || payload_recheck.effects_root() != manifest.effects_root()

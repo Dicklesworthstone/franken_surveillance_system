@@ -145,29 +145,35 @@ fn publish_event(directory: &OwnedDirectory) -> TestResult<String> {
     let root = directory.root();
     let input = directory.0.join("east.mjpeg");
     fs::write(&input, scene()?)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", "sensor:east", "--stream", "stream:sensor:east"])
-        .args(["--media-format", "mjpeg", "--receive-time-ns", "1000000000"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", "sensor:east", "--stream", "stream:sensor:east"])
+    .args(["--media-format", "mjpeg", "--receive-time-ns", "1000000000"])
+    .output()?;
     success(&output);
     let import_id = String::from_utf8(output.stdout)?
         .lines()
         .find_map(|line| line.strip_prefix("import_identity=").map(str::to_owned))
         .ok_or("import identity missing")?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .arg("watch")
-            .arg("--root")
-            .arg(&root)
-            .args(["--site", SITE, "--import-id", &import_id])
-            .args(["--interpretation", "gray", "--zone", "door:64,0,32,32"])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .arg("watch")
+        .arg("--root")
+        .arg(&root)
+        .args(["--site", SITE, "--import-id", &import_id])
+        .args(["--interpretation", "gray", "--zone", "door:64,0,32,32"])
+        .args(extra)
+        .output()?)
     };
     let prepared = watch(&[])?;
     success(&prepared);

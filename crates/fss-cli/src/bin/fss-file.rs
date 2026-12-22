@@ -463,8 +463,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         let replay = localization_replay::is_command(command);
         let allowed = (common.contains(&key)
             && !((replay || command == "export-movie") && key == "--manifest-out")
-            && !(command == "localize-native" && matches!(key, "--manifest-out"
-                | "--max-source-bytes" | "--chunk-bytes" | "--max-segment-bytes")))
+            && !(command == "localize-native"
+                && matches!(
+                    key,
+                    "--manifest-out"
+                        | "--max-source-bytes"
+                        | "--chunk-bytes"
+                        | "--max-segment-bytes"
+                )))
             || (command == "import" && import.contains(&key))
             || mpeg_ts::accepts_option(command, key)
             || (!matches!(command, "import" | "import-ts") && !replay && key == "--import-id")
@@ -675,7 +681,9 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             "select-movie" => Action::Movie(movie::parse(identity, &values)?),
             "select-matroska" => Action::Matroska(matroska::parse(identity, &values)?),
             "localize" => Action::Localize(Box::new(localize::parse(identity, limits, &values)?)),
-            "localize-native" => Action::NativeLocalize(Box::new(localize::parse_native(identity, limits, &values)?)),
+            "localize-native" => {
+                Action::NativeLocalize(Box::new(localize::parse_native(identity, limits, &values)?))
+            }
             _ => Action::Media(media::parse(command, identity, limits, &values)?),
         }
     };

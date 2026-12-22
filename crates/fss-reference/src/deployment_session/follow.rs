@@ -945,7 +945,13 @@ pub fn paginate_scaled_learning_roots(
     root: &Path,
     cursor: Option<&str>,
     limit: usize,
-) -> Result<(fss_projection_store::agent_index::LearningProposalPage, bool), DeploymentSessionError> {
+) -> Result<
+    (
+        fss_projection_store::agent_index::LearningProposalPage,
+        bool,
+    ),
+    DeploymentSessionError,
+> {
     let (store, _, rebuilt) =
         fss_projection_store::agent_index::AgentStoreIndex::open_with_corrupt_index_rebuild(
             root,

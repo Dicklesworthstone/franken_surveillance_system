@@ -556,10 +556,10 @@ mod tests {
     }
 
     #[test]
-    fn rc91_plan_and_commit_schemas_biject_exhaustive_intent_registry()
-    -> Result<(), &'static str> {
-        use std::collections::BTreeSet;
+    fn rc91_plan_and_commit_schemas_biject_exhaustive_intent_registry() -> Result<(), &'static str>
+    {
         use fss_core::json_input::{Value as JsonValue, parse_mcp_reply};
+        use std::collections::BTreeSet;
 
         fn extract_oneof_intent_consts(raw_schema: &str) -> Result<BTreeSet<String>, &'static str> {
             let parsed = parse_mcp_reply(raw_schema).map_err(|_| "invalid schema")?;

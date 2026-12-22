@@ -105,10 +105,7 @@ impl BackupScopeSummary {
         supported_roots.sort();
         Self {
             supported_roots,
-            excluded_roots: vec![
-                "external_archives".to_owned(),
-                "secret_stores".to_owned(),
-            ],
+            excluded_roots: vec!["external_archives".to_owned(), "secret_stores".to_owned()],
             rebuilt_derived_roots: Vec::new(),
             external_dependencies: Vec::new(),
             key_recovery_requirements: Vec::new(),

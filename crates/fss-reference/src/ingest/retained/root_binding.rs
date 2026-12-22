@@ -30,7 +30,13 @@ pub(super) fn verify(
     cx: &ReplayCx,
 ) -> Result<(), FileIngestError> {
     verify_with_context(
-        deployment, slot, import_root, manifest_digest, completion, manifest, Some(cx),
+        deployment,
+        slot,
+        import_root,
+        manifest_digest,
+        completion,
+        manifest,
+        Some(cx),
     )
 }
 
@@ -47,10 +53,18 @@ pub(in crate::ingest) fn verify_legacy_file(
     if manifest.adapter_id != super::super::file_adapter::ADP_FILE_ROW_ID
         && manifest.adapter_id != "ADP-WYZE-V4-LAB-001"
     {
-        return Err(invalid("recording originals require a context-bound retained read"));
+        return Err(invalid(
+            "recording originals require a context-bound retained read",
+        ));
     }
     verify_with_context(
-        deployment, slot, import_root, manifest_digest, completion, manifest, None,
+        deployment,
+        slot,
+        import_root,
+        manifest_digest,
+        completion,
+        manifest,
+        None,
     )
 }
 

@@ -392,7 +392,10 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(motion)?)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .arg("import")
         .arg("--root")
@@ -420,13 +423,16 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 /// Publishes the single watch candidate of `import_id` with `fss-event watch --approve`.
@@ -1610,21 +1616,24 @@ fn bounded_wait_cli_and_mcp_wake_immediately_for_protected_gaps_and_require_resn
     let root = quiet.root();
     let (import_id, since) = quiet_wait_fixture(&quiet)?;
     let (legacy, _) = follow_ok(&root, &since, &["--view", "brief"], "AVIEW-002")?;
-    let decoded = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("decode")
-        .arg("--root")
-        .arg(&root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &import_id,
-            "--segment",
-            "5",
-            "--interpretation",
-            "gray",
-        ])
-        .output()?;
+    let decoded = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("decode")
+    .arg("--root")
+    .arg(&root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &import_id,
+        "--segment",
+        "5",
+        "--interpretation",
+        "gray",
+    ])
+    .output()?;
     success(&decoded);
     let (_, head) = orient(&root, "brief")?;
     assert_ne!(head, since);

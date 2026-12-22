@@ -422,7 +422,9 @@ impl<'a> ReadIo<'a> {
         })?;
         Ok(ContentDigest::new(
             DigestAlgorithm::Sha256,
-            hasher.finalize().map_err(|_| BackupError::Limit("file_bytes"))?,
+            hasher
+                .finalize()
+                .map_err(|_| BackupError::Limit("file_bytes"))?,
         ))
     }
 

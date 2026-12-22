@@ -1087,7 +1087,9 @@ impl std::fmt::Display for FileIngestError {
             Self::CorruptSegment { detail } => {
                 write!(f, "corrupt segment: {}", detail)
             }
-            Self::DeletedMediaMember { digest } => write!(f, "retained media member {digest} is deleted"),
+            Self::DeletedMediaMember { digest } => {
+                write!(f, "retained media member {digest} is deleted")
+            }
             Self::EvidenceDeleted {
                 import_identity,
                 plan_digest,
@@ -1138,7 +1140,9 @@ impl FileIngestError {
             Self::AviRefused { .. } => Some("ERR-INGEST-AVI-REFUSED-001"),
             Self::MatroskaRefused { .. } => Some("ERR-INGEST-MKV-REFUSED-001"),
             Self::FlvRefused { .. } => Some("ERR-INGEST-FLV-REFUSED-001"),
-            Self::EvidenceDeleted { .. } | Self::DeletedMediaMember { .. } => Some("ERR-EVIDENCE-DELETED-001"),
+            Self::EvidenceDeleted { .. } | Self::DeletedMediaMember { .. } => {
+                Some("ERR-EVIDENCE-DELETED-001")
+            }
             Self::CaptureHintAfterReceive { .. } | Self::CaptureHintLatestAfterReceive { .. } => {
                 Some("ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001")
             }
@@ -3380,10 +3384,8 @@ impl FileIngestAdapter {
         let slot = fss_publication::SlotName::parse(&format!("fi-{hex}"))
             .map_err(|_| corrupt("invalid file import slot"))?;
         deployment.check_file_media_members(&mut [root, metadata].into_iter())?;
-        let bytes = deployment.read_object_bounded(
-            metadata,
-            super::retained::MAX_RETAINED_MANIFEST_BYTES,
-        )?;
+        let bytes = deployment
+            .read_object_bounded(metadata, super::retained::MAX_RETAINED_MANIFEST_BYTES)?;
         let limits = super::retained::RetainedReadLimits {
             max_source_bytes: u64::MAX,
             max_chunk_bytes: super::retained::MAX_RETAINED_PAYLOAD_BYTES,
@@ -3395,7 +3397,9 @@ impl FileIngestAdapter {
             .get(segment_index)
             .is_none_or(|span| span.capsule_id != segment.capsule_id)
         {
-            return Err(corrupt("selected capsule is outside the committed file manifest"));
+            return Err(corrupt(
+                "selected capsule is outside the committed file manifest",
+            ));
         }
         super::retained::root_binding::verify_legacy_file(
             deployment, &slot, root, metadata, batch, &manifest,
@@ -3473,7 +3477,9 @@ impl FileIngestAdapter {
             candidate.segment_spans[segment_index].offset = segment.offset;
             candidate.segment_spans[segment_index].segment_sha256 = segment.segment_sha256;
             if &candidate != manifest {
-                return Err(corrupt("supplied manifest differs from committed file metadata"));
+                return Err(corrupt(
+                    "supplied manifest differs from committed file metadata",
+                ));
             }
         }
         let admit = |offset, len| {
@@ -3540,7 +3546,10 @@ impl FileIngestAdapter {
         if !exact {
             use crate::RetainedSource;
             let mut diagnostics = [segment.segment_sha256, computed_digest].into_iter();
-            if deployment.check_file_media_members(&mut diagnostics).is_err() {
+            if deployment
+                .check_file_media_members(&mut diagnostics)
+                .is_err()
+            {
                 return Err(corrupt("supplied media range is unavailable"));
             }
         }
@@ -3553,7 +3562,9 @@ impl FileIngestAdapter {
         }
 
         if !exact {
-            return Err(corrupt("supplied span differs from committed file metadata"));
+            return Err(corrupt(
+                "supplied span differs from committed file metadata",
+            ));
         }
         Ok(assembled)
     }

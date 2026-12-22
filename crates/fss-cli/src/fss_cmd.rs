@@ -592,12 +592,12 @@ fn parse_doctor_tokens(tokens: &[ArgToken]) -> Result<FssCommand, CliError> {
                 }
                 crate::unified::validate_canonical_id(crate::unified::CanonicalIdKind::Site, raw)
                     .map_err(|reason| CliError::MalformedValue {
-                        option: "--site".to_owned(),
-                        value: raw.to_owned(),
-                        reason,
-                        command: Some("doctor".to_owned()),
-                        index: arg.index,
-                    })?;
+                    option: "--site".to_owned(),
+                    value: raw.to_owned(),
+                    reason,
+                    command: Some("doctor".to_owned()),
+                    index: arg.index,
+                })?;
                 site = Some(raw.to_owned());
                 idx += 1;
             }
@@ -1063,7 +1063,10 @@ fn execute_fss_with_clock_and_control(
                 let exit = ExitIdentity::AGENT_REFUSED;
                 let input = crate::redact::redact_value_or_digest(expected_site);
                 let err_json = crate::json_output::object(&[
-                    ("schema", crate::json_output::string("fss.cli_diagnostic.v1")),
+                    (
+                        "schema",
+                        crate::json_output::string("fss.cli_diagnostic.v1"),
+                    ),
                     ("phase", crate::json_output::string("execution")),
                     ("binary", crate::json_output::string("fss")),
                     ("command", crate::json_output::string("doctor")),
@@ -1079,7 +1082,10 @@ fn execute_fss_with_clock_and_control(
                     ("contract_basis", crate::json_output::string("fss/1")),
                     ("effect_started", "false".to_owned()),
                     ("retryable", "false".to_owned()),
-                    ("recovery_class", crate::json_output::string("never_unchanged")),
+                    (
+                        "recovery_class",
+                        crate::json_output::string("never_unchanged"),
+                    ),
                     (
                         "correlation_id",
                         crate::json_output::string(&format!(
@@ -1131,8 +1137,7 @@ fn execute_fss_with_clock_and_control(
                         Err(_) => return (output, ExitIdentity::RUNTIME_FAILURE),
                     },
                 };
-                let req_digest =
-                    fss_core::ContentDigest::sha256(root.to_string_lossy().as_bytes());
+                let req_digest = fss_core::ContentDigest::sha256(root.to_string_lossy().as_bytes());
                 if agent {
                     return match crate::compact_envelope::doctor_agent_response(
                         &report,
@@ -2211,7 +2216,9 @@ printf commands > "$6/commands.jsonl"
             envelope: false,
             agent: false,
         }));
-        assert!(doctor_no_root.contains("\"buildProvenance\":{\"schema\":\"fss.build_provenance.v1\""));
+        assert!(
+            doctor_no_root.contains("\"buildProvenance\":{\"schema\":\"fss.build_provenance.v1\"")
+        );
         let qualified = json_string_array(&output, "qualified");
         let implemented = json_string_array(&output, "implemented");
         assert!(

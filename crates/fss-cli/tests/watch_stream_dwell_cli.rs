@@ -182,9 +182,12 @@ fn base(root: &std::path::Path, identity: ContentDigest) -> Vec<OsString> {
     ]
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(args)
+    .output()?)
 }
 fn good(output: Output) -> Test<String> {
     assert!(
@@ -307,9 +310,12 @@ fn trained_dwell_cli_publishes_and_cold_replays_without_loose_source_or_model() 
         event.into(),
     ];
     let inspected = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
-            .args(&replay_args)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-replay-dwell",
+        ))
+        .args(&replay_args)
+        .output()?,
     )?;
     assert!(inspected.contains("\"native_replayed\":false"));
     assert_eq!(field(&inspected, "detector_package_digest")?, DIGEST);
@@ -324,9 +330,12 @@ fn trained_dwell_cli_publishes_and_cold_replays_without_loose_source_or_model() 
         "yes".into(),
     ]);
     let verified = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay-dwell"))
-            .args(&replay_args)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-replay-dwell",
+        ))
+        .args(&replay_args)
+        .output()?,
     )?;
     assert!(verified.contains("\"status\":\"native_replay_matched\""));
     assert!(verified.contains("\"frames_replayed\":300"));
