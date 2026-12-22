@@ -154,6 +154,55 @@ the frozen Rust modules directly. All five have an independent expected result.
    open. M blocks it. Independently verify every returned set or abstain. This is a library
    finding, with no demonstrated effect on a running site's alerts.
 
+### Retest after the concurrent repairs
+
+All five original controls improved by `39e2b3551`. The untracked file was rejected after
+`cc9c12543`, both tier differences were reported after `f424da7ec`, the two-point loss was
+120 and M was selected after `939b8e340`, and the original packing earned 120 after
+`6b3283d9b`. I checked the new Rust modules directly with the same compiled core dependency.
+These changes resolve specific examples. Two small extensions still change the decision.
+
+* **A third possible world (RC-107/T100).** Use A, B and C with (mass, position, loss)
+  of (.98, .2, 0), (.01, 0, 40) and (.01, .7, 70). At radius .343, sending .49 of the
+  total mass from A to each of B and C costs .49 × (.2 + .5) = .343. The result has loss
+  55. No feasible redistribution can do better. At a cost of 100 per unit distance, the
+  maximum residual losses by origin are 20, 40 and 70. Adding back the cost budget gives
+  100 × .343 + .98 × 20 + .01 × 40 + .01 × 70 = 55. The helper reports 60.88 and recommends
+  a probe at a ceiling of 56, tail limit 500 and no failed hard clamp. It misses the crossing
+  between two **destinations** as seen from A. Use a per-origin upper concave hull of
+  (distance, loss), then merge the marginal gains in decreasing order, allowing a fractional
+  last step. Independently enumerate all row crossings on small supports. Require the actual
+  flow, row sums, price and matching upper bound before rounding.
+* **One more alternative (RC-108/T101).** Pad the 10-token case with distinct (10,1)
+  alternatives in the same partition. Each takes the entire allowance, so the optimum stays
+  120. With 29 fillers the selector gets 120. With 30 it gets 73. Pair seeding stops above
+  32 candidates. The revised certificate of 4,055 bp in the latter case is conservative,
+  but the stated performance target remains unmet. At the separate **256-input** ceiling,
+  submit 256 clamped probes and one permitted probe worth 73. Put it last, then first. The
+  outcomes are `AllRemainingClamped` with zero value and `Complete` with 73, both at 10,000 bp.
+  Reject unsupported sizes before selection. Within bounds require proof that the choice
+  fits, a valid upper bound and a separately reported shortfall. A correct bound does not
+  establish that the selected action was good enough.
+
+### A passing script can identify the wrong evidence
+
+RC-110/T103 own the following controls. Preserve the successfully executed assertions, then
+test selection independently before attributing them to a revision.
+
+| Runner at intake | Change just one input | Observed outcome |
+|---|---|---|
+| T43, field denial | In a minimal fixture run the four smoke and five corpus-control tests. Repeat with the first module absent. | The second log contains an import error, followed by five passes. Both receipts report pass. The shell group used only the last return code. T57 and T76 use the same pattern. |
+| T65, standing history | Pin the newer package and supply `3c6e6719027f42612f8b1cc9eebbf7e2a452ffa2`. Neither the runner nor its test exists there. | Two tests passed and the receipt named the supplied historical commit. |
+| T66, native backup | Supply `this-is-not-a-revision-42` in the Git-free export with the package pinned. Compare the suites with `--list`. | Exit 0. Two Python tests ran. The three advertised Rust targets did not run in this invocation. |
+
+At intake T43, T52, T55, T57, T65, T67 and T72–78 resolved the Git label after running in the
+invoking checkout. This is a shared code pattern across 13 scripts. The row for T65 shows an
+observed misattribution. Resolve the immutable source **before** execution. Bind the driver,
+selected fixtures, binaries and toolchain, compare expected and observed case sets per stage,
+and refuse stale output directories. Use the selected-source approach in
+[`rc_contract.py`](../scripts/e2e/rc_contract.py) as a starting point. Independent verification
+must still check what each named test observed.
+
 ### Installation and incident replay
 
 **Working on the tested Linux host.** The debug install used `c42828b49`, whose only difference
@@ -194,6 +243,74 @@ MCP. `compact_replay.rs:60–93` changes the hydration offer. It does not enforc
 profile. The independent `compact_wire_client.rs:709` records length. RC-80/T73 must distinguish
 semantic admission, serialized view size, caller input size and subsequent hydration price.
 Never shorten a gap list or suppress an obligation to make the success case fit.
+
+### Recovering the incident without the original conversation
+
+I took a local backup of that deployment using the installed debug package. At sequence 14,
+`backup plan` reported 728 files in `reference-core-local-v1`. I created the bundle, verified
+it in a new process and restored it at a fresh path. A file-by-file digest inventory of the
+source, including local bookkeeping, was unchanged. A different nonzero manifest pin failed
+with `ERR-BACKUP-PIN-001` and no destination. On the restored core site I opened a 10,000-token
+session, read Brief and published a handoff. Repeating the backup with the agent history selected
+`reference-local-with-agent-v1` and 748 files.
+
+| Read | Authority sequence | Independent check |
+|---|---|---|
+| Recorded incident | 14 | Two event manifest handles, starting `8dc5a917` and `7cde2492`. Both events are indeterminate. |
+| First restore | 15 | Same two digests. One restore fence. Fresh session supported. No alert activation or implied reconciliation. |
+| Second restore | 16 | Same two digests. `fss-backup agent-inspect` found one session, one workspace revision and two publications. Historical only, authority denied. |
+
+The handoff resumed on the issuing site. On the restored copy, resume and a fresh session open
+returned exit 5, `ERR-AGENT-SESSION-STORE-INVALID-001`, with an explicit historical-only reason.
+This is the [documented fence](deployment_backup.md). Preserve it. A useful next step for the
+successor is an independently authorized **new** workspace that can cite the historical record
+while rechecking rights, outstanding spend and uncertain effects. Do not activate copied grants.
+This trial involved separate processes on one host with the source still on disk. It tests
+neither physical host loss nor provider recovery.
+
+**The emitted next command failed.** On both local profiles and the quickstart V2 site, taking
+the literal `approve_command` from `fss backup plan --root SITE --allow-originals --json` led
+to exit 2, `ERR-CLI-MALFORMED-VALUE-001`. The formatter appended `--approve` to `plan`.
+The successful invocation was `fss backup create --root SITE --bundle NEW --allow-originals
+--approve PIN --json`, with an explicitly chosen fresh path and the independently retained
+manifest digest. The test in `unified_cli_grammar_contract.rs:663–692` checked only that the
+command contained the pin. A missing destination must be reported to the operator before
+offering an executable approval. Never invent a path or expand original-media access.
+
+### One acceptance test for the first operator handoff
+
+Keep the three recordings as the reproducible control. Then use a **separate** authorized
+two-source fixture and a recording receiver on loopback. Freeze the input identities, rights,
+fault schedule and expected ledger prefix before startup. An independent process gets the
+installed package, the agreed recovery inputs and its own grant. Withhold the producer's
+checkout, caches, original deployment, conversation and live session. Compare each run with a
+no-fault sibling and with one valid but unrelated incident. Require all of these observations.
+
+1. **Observe.** Silence one source during the event, then restore transport without the two
+   fresh samples needed for readiness. Keep the precise uncovered period and shared failures.
+   Another angle can support a detection. It cannot make the lost interval observable.
+2. **Decide.** Compare full, bounded and recovered decisions. Keep explicit abstention when
+   evidence is insufficient. Check the exact budget, one unit short, a late cancellation and
+   one revoked right. A refused read must account for work already spent. A client must be
+   able to execute each offered continuation, obtain a named invalidator or stop.
+3. **Interrupt.** On the permitted branch only, drop the acknowledgement after the receiver
+   durably accepts a request. Cut before publication, after publication but before the local
+   acknowledgement, and at the archive root. Distinguish zero sends from one accepted send
+   with unknown outcome. Never resolve ambiguity by resending.
+4. **Recover.** Reopen at the committed prefix and independently check root, event, gap,
+   outstanding obligations and restored authority. Reconcile a matching receiver record once.
+   Withhold that record and require a visible unresolved obligation and owner. Revoke access
+   and require a bounded reason for withheld evidence. A held descendant prevents a completed
+   deletion claim.
+5. **Score.** Stop on the first lost critical fact, incorrect effect count, exceeded limit,
+   cross-site substitution or unaccounted debit. Retain the shortest failing schedule. Compare
+   successes, refusals, time to the first usable answer, actual bytes, tokens, operator actions,
+   peak resident memory and remaining obligations at equal evidence and authority. A fast refusal
+   is a refusal. No single score can compensate for a wrong action.
+
+RC-55/T48 own the incident and the independent reader. RC-69/T62 own independent custody.
+RC-71/T64 consume both and separately verify each release prerequisite. Preserve the offline
+trial when owner hardware, field labels or a native host are unavailable.
 
 ### First delivery sequence
 

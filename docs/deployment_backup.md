@@ -6,7 +6,32 @@ its exact historical snapshot to a new local root. The library owner is
 The original `reference-core-local-v1` profile remains byte compatible. A populated native
 agent store selects `reference-local-with-agent-v1`, preserving sessions, workspace history,
 cases, claims, missions, handoffs, plans, episodes, findings and feedback. Restored agent
-state remains historical and read-only; copied grants and leases are never activated.
+state remains historical and read-only. Copied grants and leases are never activated.
+
+## Reviewing a plan with the unified CLI
+
+Quiesce the site. Choose a private, new bundle directory outside the source tree.
+
+```sh
+fss backup plan --root /srv/fss/site-a --allow-originals \
+  --bundle /backups/site-a-001 --json
+```
+
+Planning reads the source. It never opens, reserves or writes the proposed destination.
+Without `--bundle`, the report includes `"approve_command": null` and
+`"approval_requires": ["--bundle"]`. You can still retain the source `manifest_digest`
+and run the plan again with a destination. The same snapshot yields the same digest.
+
+Review the source, the destination and the permission to copy unredacted originals
+separately. The `approval_digest` pins the manifest alone. When you supply a destination,
+`approve_command` proposes a quoted `fss backup create` command with that path, the
+explicit `--allow-originals` grant and `--approve` set to the reviewed digest. Execute
+it only after checking those arguments. Keep the same working directory for relative
+paths. Creation rechecks the snapshot and destination and refuses a changed manifest or
+an existing bundle. Retain the reviewed digest independently for inspection and restore.
+
+The direct `fss-backup` companion below takes the destination at create time and spells
+the manifest pin `--expect`. Its read-only plan accepts no destination.
 
 ## Operator workflow
 
