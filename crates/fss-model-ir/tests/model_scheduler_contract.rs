@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! FSS-150 (`fss-x4a.14.21`): Deterministic reference, property, fault-matrix, and real-kernel
 //! E2E contract suite for `fss_model_ir::scheduler::ModelScheduler`.
 //!

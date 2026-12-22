@@ -529,7 +529,16 @@ fn malformed_dimensions_attributes_and_unsupported_profiles_refuse() {
         ),
         (
             "AveragePool",
-            [ints_attr("kernel_shape", &[1]), int_attr("ceil_mode", 1)].concat(),
+            [
+                ints_attr("kernel_shape", &[1]),
+                int_attr("ceil_mode", 1),
+                text_attr("auto_pad", "SAME_UPPER"),
+            ]
+            .concat(),
+        ),
+        (
+            "AveragePool",
+            [ints_attr("kernel_shape", &[1]), int_attr("ceil_mode", 2)].concat(),
         ),
         (
             "AveragePool",

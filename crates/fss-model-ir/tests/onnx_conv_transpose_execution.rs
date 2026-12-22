@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Static ConvTranspose executes through the unchanged production scalar and
 //! optimized kernels, then through real canonical-graph/Safetensors reload.
 //! The oracle scatters original source samples and unmodified source weights

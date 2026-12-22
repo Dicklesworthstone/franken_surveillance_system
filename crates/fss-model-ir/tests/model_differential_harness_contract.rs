@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! FSS-144 (`fss-x4a.14.15`) & FSS-145 (`fss-x4a.14.16`): Sealed laboratory operator/model
 //! differential harness and canonical 4-class oracle classification contract suite.
 //!

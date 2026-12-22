@@ -19,6 +19,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::simd::Simd;
+use std::simd::num::SimdFloat;
 
 use fss_core::{CanonicalEncoder, ContentDigest, Generation};
 use fss_tensor::DType;
@@ -730,6 +732,193 @@ pub fn quantized_matmul_f32_weight_only(
         }
     }
     Ok(out)
+}
+
+/// Safe `core::simd` (`#![forbid(unsafe_code)]`) quantized 2D MatMul `[M, K] x [K, N] -> [M, N]`
+/// wiring [`QuantizedWeightTensor`] directly into SIMD vector lanes (`RC-20`).
+///
+/// - For `SymmetricInt8PerChannel { axis: 1 }` and `SymmetricInt8PerTensor`, quantizes each
+///   activation row dynamically to symmetric `i8` and accumulates in 8-wide `Simd<i32, 8>` lanes
+///   (zero dequantized F32 weight allocation!).
+/// - For `GroupWiseInt4WeightOnly` and other schemes, unpacks weights on the fly into `Simd<f32, 8>`
+///   vector lanes without allocating a full F32 weight matrix.
+/// - Fails closed with [`QuantError::IntegrityFailed`] or [`QuantError::NonFiniteInput`] on any
+///   tampered checksum, invalid scale, or NaN/Inf activation so callers can trigger automatic
+///   `ScalarExecutor` fallback.
+pub fn quantized_matmul_simd(
+    lhs_f32: &[f32],
+    m: usize,
+    k: usize,
+    rhs_quant: &QuantizedWeightTensor,
+    n: usize,
+) -> Result<Vec<f32>, QuantError> {
+    let lhs_elems = checked_num_elements(&[m, k])?;
+    let out_elems = checked_num_elements(&[m, n])?;
+    if lhs_f32.len() != lhs_elems {
+        return Err(QuantError::InvalidShape(
+            "lhs dimensions mismatch for quantized_matmul_simd".to_owned(),
+        ));
+    }
+    if rhs_quant.shape != [k, n] {
+        return Err(QuantError::InvalidShape(format!(
+            "rhs quantized shape {:?} != expected [{k}, {n}]",
+            rhs_quant.shape
+        )));
+    }
+    validate_finite_f32("lhs", lhs_f32)?;
+    rhs_quant.verify_integrity()?;
+
+    let mut out = vec![0.0_f32; out_elems];
+    match rhs_quant.scheme {
+        QuantScheme::SymmetricInt8PerTensor | QuantScheme::SymmetricInt8PerChannel { axis: 1 } => {
+            let per_channel = matches!(
+                rhs_quant.scheme,
+                QuantScheme::SymmetricInt8PerChannel { axis: 1 }
+            );
+            let mut row_q = vec![0_i8; k];
+            for row in 0..m {
+                let lhs_row = &lhs_f32[row * k..(row + 1) * k];
+                let mut max_abs = 0.0_f32;
+                let mut j = 0usize;
+                let mut vmax = Simd::<f32, 8>::splat(0.0);
+                while j + 8 <= k {
+                    let v = Simd::<f32, 8>::from_slice(&lhs_row[j..j + 8]).abs();
+                    vmax = vmax.simd_max(v);
+                    j += 8;
+                }
+                max_abs = max_abs.max(vmax.reduce_max());
+                while j < k {
+                    max_abs = max_abs.max(lhs_row[j].abs());
+                    j += 1;
+                }
+                if max_abs == 0.0 {
+                    continue;
+                }
+                let scale_x = (max_abs / 127.0_f32).max(f32::MIN_POSITIVE);
+                let inv_scale_x = 1.0_f32 / scale_x;
+                for (dst, &val) in row_q.iter_mut().zip(lhs_row) {
+                    *dst = (val * inv_scale_x).round().clamp(-127.0, 127.0) as i8;
+                }
+
+                let mut col = 0usize;
+                while col + 8 <= n {
+                    let mut acc = Simd::<i32, 8>::splat(0);
+                    for (kk, &xq) in row_q.iter().enumerate() {
+                        if xq == 0 {
+                            continue;
+                        }
+                        let xv = Simd::<i32, 8>::splat(i32::from(xq));
+                        let base = kk * n + col;
+                        let wv = Simd::<i32, 8>::from_array([
+                            i32::from(rhs_quant.packed_bytes[base] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 1] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 2] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 3] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 4] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 5] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 6] as i8),
+                            i32::from(rhs_quant.packed_bytes[base + 7] as i8),
+                        ]);
+                        acc += xv * wv;
+                    }
+                    let arr = acc.to_array();
+                    for (lane, &acc_val) in arr.iter().enumerate() {
+                        let c = col + lane;
+                        let sw = f32::from_bits(if per_channel {
+                            rhs_quant.scales_f32_bits[c]
+                        } else {
+                            rhs_quant.scales_f32_bits[0]
+                        });
+                        let val = (acc_val as f32) * scale_x * sw;
+                        if !val.is_finite() {
+                            return Err(QuantError::NonFiniteInput {
+                                tensor: "quantized_matmul_simd_output".to_owned(),
+                                index: row * n + c,
+                            });
+                        }
+                        out[row * n + c] = val;
+                    }
+                    col += 8;
+                }
+                while col < n {
+                    let mut acc = 0_i32;
+                    for (kk, &xq) in row_q.iter().enumerate() {
+                        acc += i32::from(xq) * i32::from(rhs_quant.packed_bytes[kk * n + col] as i8);
+                    }
+                    let sw = f32::from_bits(if per_channel {
+                        rhs_quant.scales_f32_bits[col]
+                    } else {
+                        rhs_quant.scales_f32_bits[0]
+                    });
+                    let val = (acc as f32) * scale_x * sw;
+                    if !val.is_finite() {
+                        return Err(QuantError::NonFiniteInput {
+                            tensor: "quantized_matmul_simd_output".to_owned(),
+                            index: row * n + col,
+                        });
+                    }
+                    out[row * n + col] = val;
+                    col += 1;
+                }
+            }
+            Ok(out)
+        }
+        QuantScheme::GroupWiseInt4WeightOnly { group_size } => {
+            // Unpack 4-bit weights on the fly into Simd<f32, 8> lanes across columns.
+            for row in 0..m {
+                let lhs_row = &lhs_f32[row * k..(row + 1) * k];
+                let mut col = 0usize;
+                while col + 8 <= n {
+                    let mut acc = Simd::<f32, 8>::splat(0.0);
+                    for (kk, &xv_scalar) in lhs_row.iter().enumerate() {
+                        let xv = Simd::<f32, 8>::splat(xv_scalar);
+                        let base = kk * n + col;
+                        let mut w_arr = [0.0_f32; 8];
+                        for (lane, slot) in w_arr.iter_mut().enumerate() {
+                            let flat = base + lane;
+                            let byte = rhs_quant.packed_bytes[flat / 2];
+                            let (lo, hi) = unpack_i4_pair(byte);
+                            let q = if flat % 2 == 0 { lo } else { hi };
+                            let sw = f32::from_bits(rhs_quant.scales_f32_bits[flat / group_size]);
+                            *slot = f32::from(q) * sw;
+                        }
+                        acc += xv * Simd::<f32, 8>::from_array(w_arr);
+                    }
+                    let arr = acc.to_array();
+                    for lane in 0..8 {
+                        if !arr[lane].is_finite() {
+                            return Err(QuantError::NonFiniteInput {
+                                tensor: "quantized_matmul_simd_output".to_owned(),
+                                index: row * n + col + lane,
+                            });
+                        }
+                        out[row * n + col + lane] = arr[lane];
+                    }
+                    col += 8;
+                }
+                while col < n {
+                    let mut acc = 0.0_f32;
+                    for (kk, &xv) in lhs_row.iter().enumerate() {
+                        let flat = kk * n + col;
+                        let (lo, hi) = unpack_i4_pair(rhs_quant.packed_bytes[flat / 2]);
+                        let q = if flat % 2 == 0 { lo } else { hi };
+                        let sw = f32::from_bits(rhs_quant.scales_f32_bits[flat / group_size]);
+                        acc += xv * (f32::from(q) * sw);
+                    }
+                    if !acc.is_finite() {
+                        return Err(QuantError::NonFiniteInput {
+                            tensor: "quantized_matmul_simd_output".to_owned(),
+                            index: row * n + col,
+                        });
+                    }
+                    out[row * n + col] = acc;
+                    col += 1;
+                }
+            }
+            Ok(out)
+        }
+        _ => quantized_matmul_f32_weight_only(lhs_f32, m, k, rhs_quant, n, AccumulatorDType::F32),
+    }
 }
 
 /// Immutable descriptor for one quantized model generation (`SCHEMA-DOMAIN-MODEL-QUANT-GENERATION-001`).

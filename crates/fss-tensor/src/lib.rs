@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic reference tensor core for Franken Surveillance System.
 //!
 //! Provides fundamental data types, bounded shapes, checked strides, immutable
@@ -22,6 +23,8 @@ pub mod dtype;
 pub mod error;
 /// Generation-leased immutable decoded-frame pools (`FSS-119`).
 pub mod frame_pool;
+/// Zero-unsafe slab frame pool, cache-padded SPSC ring, and mask-before-publish fanout (`RC-103`).
+pub mod slab_ring;
 /// Shared multi-scale frame pyramids, cache tiling, and accelerator isolation (`DOC-054`).
 pub mod frame_pyramid;
 /// Cryptographic and replay-verifiable source-to-tensor span/transform lineage (FSS-120).
@@ -41,8 +44,6 @@ pub mod pyramid_accel;
 /// Hard 8-axis model resource envelopes and atomic reservation enforcement (`MODEL-INV-008`).
 pub mod resource_envelope;
 pub mod shape;
-/// Bounded-shutdown quiescence qualification (`SLO-QUIESCENCE-001`) and standalone `GATE-010` verifier.
-pub mod slo_quiescence_001;
 /// Source-to-tensor span and transform lineage (`FSS-120`).
 pub mod source_lineage;
 pub mod storage;

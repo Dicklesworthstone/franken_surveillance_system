@@ -1,0 +1,61 @@
+{
+  "schema": "fss.stage_envelopes.v1",
+  "sloId": "SLO-DETECT-001",
+  "sloCeilingMs": 1500.0,
+  "nominalArrival": {
+    "sigmaFrames": 2.0,
+    "rhoFps": 4.0
+  },
+  "stages": [
+    {
+      "stageId": "ingest",
+      "rateFps": 30.0,
+      "latencyMs": 15.0,
+      "skippableInSkipTwin": false
+    },
+    {
+      "stageId": "decode",
+      "rateFps": 25.0,
+      "latencyMs": 25.0,
+      "skippableInSkipTwin": false
+    },
+    {
+      "stageId": "yolox_nano_simd",
+      "modelId": "MOD-YOLOXNANO-001",
+      "rateFps": 6.0,
+      "latencyMs": 180.0,
+      "roiOnlyRateFps": 7.0,
+      "roiOnlyLatencyMs": 150.0,
+      "skippableInSkipTwin": false
+    },
+    {
+      "stageId": "squeezenet11_verifier_simd",
+      "modelId": "MOD-SQUEEZENET11-001",
+      "rateFps": 10.0,
+      "latencyMs": 120.0,
+      "roiOnlyRateFps": 20.0,
+      "roiOnlyLatencyMs": 45.0,
+      "skippableInSkipTwin": false
+    },
+    {
+      "stageId": "fusion_eprocess",
+      "rateFps": 200.0,
+      "latencyMs": 5.0,
+      "skippableInSkipTwin": false
+    },
+    {
+      "stageId": "twin_handoff",
+      "rateFps": 8.0,
+      "latencyMs": 140.0,
+      "roiOnlyRateFps": 10.0,
+      "roiOnlyLatencyMs": 110.0,
+      "skippableInSkipTwin": true
+    }
+  ],
+  "convolvedNominal": {
+    "bottleneckRateFps": 6.0,
+    "totalLatencyMs": 485.0,
+    "delayBoundMs": 818.3333333333334,
+    "backlogBoundFrames": 3.94
+  }
+}

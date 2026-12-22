@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Machine model-runtime contract verification & adversarial proof suite
 //! (`architecture/model_runtime_registry.json`):
 //! - `MODEL-OPERATOR-001` (`fss-x4a.14.23.1`, `INT-FT-001`)

@@ -1,0 +1,24 @@
+SqueezeNet 1.1 ImageNet-1k Verifier (MOD-SQUEEZENET11-001)
+Copyright (c) ONNX Model Zoo Contributors / PyTorch TorchVision / DeepScale (SqueezeNet)
+
+Upstream Source:
+  Repository: https://github.com/onnx/models
+  Path: Computer_Vision/squeezenet1_1_Opset17_torch_hub/squeezenet1_1_Opset17.onnx
+  SHA-256: fbb553444cab298bcac72cf623694e277dfe11d78662108f91ff46b6acb2cc5f
+  Distribution License: Apache License, Version 2.0 (see LICENSE)
+  Original Architecture Attribution:
+    Forrest N. Iandola, Song Han, Matthew W. Moskewicz, Khalid Ashraf,
+    William J. Dally, and Kurt Keutzer, "SqueezeNet: AlexNet-level accuracy
+    with 50x fewer parameters and <0.5MB model size" (BSD-3-Clause original).
+
+Modifications by Franken Surveillance System (Apache-2.0 §4(b)):
+  1. Converted offline from ONNX opset 17 (IR 8) into FSS canonical frozen
+     Model IR (`graph.fssir`) and canonical F32 Safetensors (`weights.safetensors`)
+     by the first-party pure-Rust `fss-model-ir` importer (`import_onnx` +
+     `export_onnx_artifacts`), with zero learned-weight changes.
+  2. Packaged into an immutable digest-pinned `FMPK` v1 archive
+     (`squeezenet11_verifier_v1.fmpk`) carrying `LICENSE`, `NOTICE`, and
+     `squeezenet11_verifier_spec.bin`.
+  3. Calibration state remains explicitly `cal:uncalibrated:none` and field
+     quality claim remains `"none"` until sealed held-out evaluation passes
+     GATE-080.

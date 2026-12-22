@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Normative model-runtime invariant contract & adversarial violation proof suite:
 //! - `MODEL-INV-002` (`fss-x4a.14.23.8`): one preprocessing program
 //! - `MODEL-INV-003` (`fss-x4a.14.23.9`): typed tensor semantics

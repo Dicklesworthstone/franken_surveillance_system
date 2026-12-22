@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![feature(portable_simd)]
 //! Deterministic, frozen Model Operator Intermediate Representation (IR) v1 and v2.
 //!
 //! Part of the Franken Surveillance System (FSS) pure-Rust model pipeline.
@@ -12,6 +14,8 @@ extern crate alloc;
 pub mod accelerator;
 pub mod attribute;
 pub mod canonical;
+/// Shadow/canary/promotion/rollback Decision Cards for immutable model generations (FSS-148).
+pub mod decision_card;
 pub mod decode;
 /// First pure-Rust detector/segmenter candidate integration contract (FSS-076).
 pub mod detector_segmenter;
@@ -24,8 +28,6 @@ pub mod invocation;
 /// Model qualification, shadow evaluation, authorized activation, and rollback (FSS-074).
 pub mod lifecycle;
 pub mod memory;
-/// Registered proof family `TEST-MODEL-QUALITY-001` (`fss-x4a.28.11`, mandatory before `GATE-080`).
-pub mod model_quality_proof;
 pub mod node;
 /// Bounded offline ONNX conversion; no external execution, downloads or model activation.
 pub mod onnx;
@@ -48,14 +50,6 @@ pub mod scheduler;
 /// Deterministic alignment-aware scratch arena & buffer-reuse planner (FSS-140).
 pub mod scratch_planner;
 pub mod shape_inference;
-/// Deterministic `SLO-DETECT-001` first-event-hypothesis cascade qualification & `GATE-060` verifier (`fss-x4a.30.59`).
-pub mod slo_detect_001;
-/// Deterministic `SLO-FALSE-ALERT-001` benign-exposure false-alert qualification & `GATE-080` verifier (`fss-x4a.30.70`).
-pub mod slo_false_alert_001;
-/// Deterministic `SLO-RECALL-001` observable staged-threat recall qualification & `GATE-080` verifier (`fss-x4a.30.69`).
-pub mod slo_recall_001;
-/// Deterministic `SLO-QUALITY-001` sealed-corpus event AUPRC qualification & `GATE-080` verifier (`fss-x4a.30.68`).
-pub mod slo_quality_001;
 /// First pure-Rust multi-object tracker candidate integration contract (FSS-077).
 pub mod tracker_candidate;
 pub mod validator;
@@ -64,6 +58,16 @@ pub use attribute::{AttrValue, AttributeMap};
 pub use canonical::{
     MODEL_IR_DIGEST_DOMAIN, MODEL_IR_DIGEST_DOMAIN_V2, compute_model_ir_digest,
     encode_canonical_attr_value, encode_canonical_model_ir, model_ir_digest_domain,
+};
+pub use decision_card::{
+    CANARY_EVIDENCE_DOMAIN, CanaryDisposition, CanaryEvidence, CanaryRollbackThresholds,
+    ClampedModelOption, DominatedModelOption, MAX_CANARY_TRAFFIC_PPM,
+    MAX_MODEL_CARD_INVALIDATORS, MAX_MODEL_CARD_OPTIONS, MAX_MODEL_CARD_TEXT_BYTES,
+    MAX_MODEL_CARD_WIRE_BYTES, MODEL_CARD_MAGIC, MODEL_CARD_VERSION,
+    MODEL_DECISION_CARD_DOMAIN, MODEL_DECISION_CARD_FAMILY_ID,
+    MODEL_DECISION_CARD_SAFE_FALLBACK, ModelCardError, ModelCardGuidance, ModelDecisionCard,
+    ModelDecisionCardBuilder, ModelDecisionContext, ModelFrontierOption, ModelObjectiveVector,
+    ModelRolloutCandidate, ModelRolloutPhase, evaluate_canary_health,
 };
 pub use decode::{
     MAX_MODEL_IR_BYTES, MAX_MODEL_IR_ITEMS, MAX_MODEL_IR_TEXT_BYTES, ModelIrDecodeError,

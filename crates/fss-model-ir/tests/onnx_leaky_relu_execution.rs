@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Exact admitted ONNX LeakyRelu through real artifact parsing and both production
 //! CPU executors. Expected bits come from the source operator branch, independent
 //! of the native graph lowering; no epsilon or reduced finite input range is used.

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! ONNX Clip-13 finite F32 semantics through real artifact parsing and both
 //! production CPU executors. A direct scalar comparison oracle checks exact bits,
 //! including signed-zero ties, independently of the native lowering. Embedded

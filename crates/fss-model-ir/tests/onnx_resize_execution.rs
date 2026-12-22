@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! ONNX Resize-13 -> native artifacts -> unchanged scalar/optimized execution.
 //! The production Safetensors parser is included unchanged with its small data-only
 //! host types below. This isolates the actual parser/kernel path from unrelated async

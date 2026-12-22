@@ -11,6 +11,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+quant-simd = []
+
 [dependencies]
 fss-core = { path = "../fss-core" }
 fss-tensor = { path = "../fss-tensor" }

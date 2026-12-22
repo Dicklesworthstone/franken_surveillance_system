@@ -43,7 +43,25 @@ use fss_core::{
 };
 
 use crate::detector_segmenter::SCORE_PPM_SCALE;
-use crate::slo_detect_001::wilson_lcb95;
+
+/// Two-sided 95% normal quantile (`z_0.975`) for Wilson lower confidence bounds.
+pub const WILSON_Z_95: f64 = 1.959_963_984_540_054;
+
+/// Deterministic Wilson 95% lower confidence bound on binomial proportion `successes / total`.
+#[must_use]
+pub fn wilson_lcb95(successes: u32, total: u32) -> f64 {
+    if total == 0 || successes > total {
+        return 0.0;
+    }
+    let n = f64::from(total);
+    let p = f64::from(successes) / n;
+    let z = WILSON_Z_95;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let radius = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
+    ((center - radius) / denom).clamp(0.0, 1.0)
+}
 
 /// Canonical digest domain for perception held-out evaluation policies (`FSS-080`).
 pub const PERCEPTION_EVAL_POLICY_DOMAIN: &str = "fss.perception_eval_policy.v1";

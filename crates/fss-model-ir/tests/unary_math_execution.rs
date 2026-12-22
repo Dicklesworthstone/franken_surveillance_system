@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Native execution contracts for Model IR v2 Sqrt/Erf, including the exact
 //! production scalar, planned scalar and optimized backends. No surrogate kernel.
 

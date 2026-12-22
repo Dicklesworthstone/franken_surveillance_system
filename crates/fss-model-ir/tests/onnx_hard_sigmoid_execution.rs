@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Exact finite-input ONNX HardSigmoid-6 semantics through real canonical
 //! artifacts, Safetensors and both production CPU executors. Expected values use
 //! source-ordered F32 multiply, then add, then scalar comparison/clamp branches;

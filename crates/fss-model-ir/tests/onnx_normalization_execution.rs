@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Decomposed LayerNorm and exact-Erf GELU retain their explicit F32 operation
 //! order through ONNX import, both production executors and canonical graph /
 //! production Safetensors reload. No foreign inference runtime is used.

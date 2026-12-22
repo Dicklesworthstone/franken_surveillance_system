@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Static ONNX Pad through real artifacts and both unchanged production executors.
 //! Expected values come from explicit output-to-input coordinates and literal
 //! examples, independently of the lowering strategy.

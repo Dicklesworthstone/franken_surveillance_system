@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Static F32 Gather and ordered ReduceMean unlock imported attention and pooled
 //! features. Both production executors and actual artifacts run unchanged.
 //! Layout/reduction oracles are independent; the composed attention oracle uses

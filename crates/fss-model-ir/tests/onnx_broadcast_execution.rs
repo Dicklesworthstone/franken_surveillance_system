@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Static ONNX Expand/Tile through real artifact parsing and both unchanged
 //! production CPU executors. Coordinate oracles use the source layout rules,
 //! independently of the lowering, with exact F32 bits through canonical reload.

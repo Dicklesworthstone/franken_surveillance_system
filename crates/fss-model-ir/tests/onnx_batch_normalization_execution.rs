@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![feature(portable_simd)]
 //! Inference BatchNormalization and InstanceNormalization through the production
 //! importer, canonical graph, Safetensors loader and both CPU executors. The detector fixture is
 //! synthetic and untrained; this target does not qualify the full package CLI.
