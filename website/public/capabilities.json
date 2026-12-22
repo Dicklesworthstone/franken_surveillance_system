@@ -123,7 +123,7 @@
   "proof_receipts": {},
   "honesty_statement": "Capabilities mirror `fss capabilities --json` verbatim. Status is `reference_implementation_unqualified` with 0 `qualified` entries until a clean passing `scripts/qualify.sh` receipt is retained on `HEAD`. Previously cited macOS `target/test-logs/...` paths are absent from this tree and are intentionally omitted rather than fabricated.",
   "catalog_sources_sha256": {
-    "crates/fss-cli/src/unified/domains.rs": "sha256:eb7859b00442e227c1adf59e87893ac29a81ec7d4fcb2c7125ea10cf997074b9",
+    "crates/fss-cli/src/unified/domains.rs": "sha256:7e9617377426788777fcda71b0d1894592b160d03e8b72de1a70b914ad7b24cc",
     "architecture/graph_algorithms.json": "sha256:50b589202906dbbc05a3d9de2ca35bf7734a6b15a47e515d6014645949ad3741"
   }
 }
