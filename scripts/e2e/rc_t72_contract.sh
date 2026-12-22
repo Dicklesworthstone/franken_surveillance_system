@@ -20,6 +20,7 @@ exec python3 -B "$ROOT/scripts/e2e/rc_runner_guard.py" \
   --out-dir "$OUT_DIR" \
   --jsonl-name "rc_t72_attempts.jsonl" \
   --log-name "rc_t72_run.log" \
+  --require-bin "FSS_BIN" \
   --pre-script "scripts/schema_validate.py" \
   --pre-script "scripts/architecture_registry_consistency.py" \
   --py-test "tests/test_rc_t72_offline_schema_bundle.py"

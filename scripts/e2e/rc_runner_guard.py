@@ -34,6 +34,14 @@ PY_RAN_RE = re.compile(r"^Ran ([1-9][0-9]*) tests? in ", re.MULTILINE)
 PY_OK_RE = re.compile(r"^OK(?:\s*\(([^)]*)\))?\s*$", re.MULTILINE)
 PY_SKIPPED_RE = re.compile(r"\bskipped=(\d+)\b")
 CARGO_OK_RE = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ignored;")
+MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\r\n]+)$")
+DELTA_REMOVE_RE = re.compile(r"^DELETE  ([^\r\n]+)$")
+
+ENV_TO_BIN_NAME = {
+    "FSS_BIN": "fss",
+    "FSS_MCP_BIN": "fss-mcp",
+    "FSS_DAEMON_BIN": "fss-daemon",
+}
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -49,14 +57,176 @@ def git_run(repo: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
     )
 
 
+def compute_committed_manifest_root(repo: Path, resolved_commit: str) -> tuple[str | None, str | None]:
+    """Compute canonical `tree_admission_check` manifest root from `<commit>:MANIFEST.sha256` (+ delta).
+
+    Returns `(manifest_root_sha256, error_message)`. When `MANIFEST.sha256` is absent in the commit
+    (e.g., minimal unit-test repos without manifests), returns `(None, None)`.
+    """
+    base_proc = git_run(repo, ["cat-file", "-p", f"{resolved_commit}:MANIFEST.sha256"])
+    if base_proc.returncode != 0:
+        return None, None
+
+    entries: dict[str, str] = {}
+    try:
+        base_text = base_proc.stdout.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        return None, f"ERR-RC-MANIFEST-CORRUPT: non-UTF8 MANIFEST.sha256 in {resolved_commit}: {exc}"
+
+    for lineno, line in enumerate(base_text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        m = MANIFEST_LINE_RE.match(line)
+        if not m:
+            return None, f"ERR-RC-MANIFEST-CORRUPT: malformed MANIFEST.sha256 line {lineno} in {resolved_commit}"
+        entries[m.group(2)] = m.group(1)
+
+    delta_proc = git_run(repo, ["cat-file", "-p", f"{resolved_commit}:MANIFEST.delta.sha256"])
+    if delta_proc.returncode == 0:
+        try:
+            delta_text = delta_proc.stdout.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            return None, f"ERR-RC-MANIFEST-CORRUPT: non-UTF8 MANIFEST.delta.sha256 in {resolved_commit}: {exc}"
+        for lineno, line in enumerate(delta_text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            m = MANIFEST_LINE_RE.match(line)
+            if m:
+                entries[m.group(2)] = m.group(1)
+                continue
+            rm = DELTA_REMOVE_RE.match(line)
+            if rm:
+                entries.pop(rm.group(1), None)
+                continue
+            return None, f"ERR-RC-MANIFEST-CORRUPT: malformed MANIFEST.delta.sha256 line {lineno} in {resolved_commit}"
+
+    canonical = "".join(f"{entries[k]}  {k}\n" for k in sorted(entries.keys()))
+    return sha256_bytes(canonical.encode("utf-8")), None
+
+
+def resolve_fallback_binary(repo: Path, env_name: str) -> Path | None:
+    """Resolve an executable using the exact fallback search order used by RC Python tests."""
+    bin_name = ENV_TO_BIN_NAME.get(env_name)
+    if not bin_name:
+        return None
+    candidates: list[Path] = []
+    target_dir = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if target_dir:
+        candidates.append(Path(target_dir) / "debug" / bin_name)
+    candidates.extend(
+        [
+            repo / "target" / "debug" / bin_name,
+            Path(f"/data/cargo-targets/debug/{bin_name}"),
+            Path(f"/tmp/fss-verify-mirror/target/debug/{bin_name}"),
+        ]
+    )
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand.resolve()
+    which = shutil.which(bin_name)
+    if which:
+        return Path(which).resolve()
+    return None
+
+
+def probe_binary_provenance(
+    env_name: str,
+    bp: Path,
+    resolved_commit: str,
+    resolved_tree: str,
+    expected_manifest_root: str | None,
+) -> tuple[dict | None, list[str]]:
+    """Probe and strictly verify a compiled executable's embedded BuildProvenance fail-closed."""
+    errs: list[str] = []
+    if env_name == "FSS_BIN":
+        probe_args = [str(bp), "doctor", "--json"]
+        allowed_rcs = {0, 1}
+    elif env_name in ("FSS_DAEMON_BIN", "FSS_MCP_BIN"):
+        probe_args = [str(bp), "--version", "--json"]
+        allowed_rcs = {0}
+    else:
+        return None, [f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: unsupported binary env {env_name}"]
+
+    try:
+        proc = subprocess.run(probe_args, capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, [f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} probe failed: {exc}"]
+
+    if proc.returncode not in allowed_rcs:
+        return None, [
+            f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} probe exited {proc.returncode} "
+            f"(stderr: {proc.stderr.strip()[:200]})"
+        ]
+    if not proc.stdout.strip():
+        return None, [f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} probe produced empty stdout"]
+
+    try:
+        doc = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return None, [f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} probe emitted invalid JSON: {exc}"]
+
+    if not isinstance(doc, dict) or not isinstance(doc.get("buildProvenance"), dict):
+        return None, [f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} output missing buildProvenance object"]
+
+    prov = doc["buildProvenance"]
+    source_mode = prov.get("source_mode")
+    binding_status = prov.get("binding_status")
+    clean_tree = prov.get("clean_tree")
+    bin_commit = prov.get("git_commit_sha")
+    bin_tree = prov.get("git_tree_sha256")
+    bin_manifest_root = prov.get("manifest_root_sha256")
+
+    if clean_tree is not True:
+        errs.append(
+            f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} is not a clean-tree build "
+            f"(binding_status={binding_status!r}, source_mode={source_mode!r}, clean_tree={clean_tree!r})"
+        )
+    elif binding_status == "clean_git" and source_mode == "git_checkout":
+        if not isinstance(bin_commit, str) or bin_commit != resolved_commit:
+            errs.append(
+                f"ERR-RC-BINARY-REF-MISMATCH: {env_name} compiled for commit "
+                f"{bin_commit!r}, contradicting claimed ref {resolved_commit}"
+            )
+        if not isinstance(bin_tree, str) or bin_tree != resolved_tree:
+            errs.append(
+                f"ERR-RC-BINARY-TREE-MISMATCH: {env_name} compiled for tree "
+                f"{bin_tree!r}, contradicting claimed tree {resolved_tree}"
+            )
+        if expected_manifest_root is not None and bin_manifest_root != expected_manifest_root:
+            errs.append(
+                f"ERR-RC-BINARY-MANIFEST-MISMATCH: {env_name} manifest_root_sha256 "
+                f"{bin_manifest_root!r} != selected revision {expected_manifest_root}"
+            )
+    elif binding_status == "clean_archive" and source_mode == "archive_snapshot":
+        if expected_manifest_root is None:
+            errs.append(
+                f"ERR-RC-BINARY-MANIFEST-MISMATCH: {env_name} declares clean_archive origin "
+                f"({bin_manifest_root!r}), but selected revision {resolved_commit} has no MANIFEST.sha256"
+            )
+        elif not isinstance(bin_manifest_root, str) or bin_manifest_root != expected_manifest_root:
+            errs.append(
+                f"ERR-RC-BINARY-MANIFEST-MISMATCH: {env_name} clean_archive manifest_root_sha256 "
+                f"{bin_manifest_root!r} != selected revision {expected_manifest_root}"
+            )
+    else:
+        errs.append(
+            f"ERR-RC-BINARY-PROVENANCE-UNVERIFIED: {env_name} reports unsupported provenance "
+            f"(binding_status={binding_status!r}, source_mode={source_mode!r})"
+        )
+
+    return prov, errs
+
+
 def verify_source_binding(
     repo: Path,
     ref: str,
     runner_rel: str,
     require_files: list[str],
     bin_env_names: list[str],
+    require_bins: list[str] | None = None,
 ) -> dict:
     errors: list[str] = []
+    required_bin_set = set(require_bins or [])
 
     if not ref or ref.startswith("-"):
         errors.append(f"ERR-RC-RUNNER-INVALID-REF: invalid or flag-like git ref: {ref!r}")
@@ -136,45 +306,61 @@ def verify_source_binding(
                 f"{resolved_commit}:{rel} ({committed_sha})"
             )
 
+    expected_manifest_root, manifest_err = compute_committed_manifest_root(repo, resolved_commit)
+    if manifest_err:
+        errors.append(manifest_err)
+
     bin_digests: dict[str, str] = {}
-    for env_name in bin_env_names:
+    bin_paths: dict[str, str] = {}
+    bin_provenance: dict[str, dict] = {}
+    ordered_bin_envs: list[str] = []
+    for name in [*bin_env_names, *(require_bins or [])]:
+        if name not in ordered_bin_envs:
+            ordered_bin_envs.append(name)
+
+    for env_name in ordered_bin_envs:
         bin_val = os.environ.get(env_name, "").strip()
-        if not bin_val:
+        bp: Path | None = None
+        if bin_val:
+            bp = Path(bin_val)
+            if not bp.is_file():
+                errors.append(f"ERR-RC-BINARY-MISSING: {env_name}={bin_val} does not exist")
+                continue
+        elif env_name in required_bin_set:
+            bp = resolve_fallback_binary(repo, env_name)
+            if bp is None:
+                errors.append(
+                    f"ERR-RC-BINARY-MISSING: required binary {env_name} is unset and absent in fallback paths"
+                )
+                continue
+        else:
             continue
-        bp = Path(bin_val)
-        if not bp.is_file():
-            errors.append(f"ERR-RC-BINARY-MISSING: {env_name}={bin_val} does not exist")
-            continue
+
+        bin_paths[env_name] = str(bp)
         bin_digests[env_name] = sha256_bytes(bp.read_bytes())
-        probe_args = None
-        if env_name == "FSS_BIN":
-            probe_args = [str(bp), "doctor", "--json"]
-        elif env_name == "FSS_DAEMON_BIN":
-            probe_args = [str(bp), "--version", "--json"]
-        if probe_args:
-            proc = subprocess.run(probe_args, capture_output=True, text=True, timeout=15, check=False)
-            if proc.stdout.strip():
-                try:
-                    doc = json.loads(proc.stdout)
-                    prov = doc.get("buildProvenance") or {}
-                    bin_commit = prov.get("git_commit_sha")
-                    if isinstance(bin_commit, str) and bin_commit and bin_commit != resolved_commit:
-                        errors.append(
-                            f"ERR-RC-BINARY-REF-MISMATCH: {env_name} compiled for commit "
-                            f"{bin_commit}, contradicting claimed ref {resolved_commit}"
-                        )
-                except json.JSONDecodeError:
-                    pass
+        prov, probe_errs = probe_binary_provenance(
+            env_name=env_name,
+            bp=bp,
+            resolved_commit=resolved_commit,
+            resolved_tree=resolved_tree,
+            expected_manifest_root=expected_manifest_root,
+        )
+        if prov is not None:
+            bin_provenance[env_name] = prov
+        errors.extend(probe_errs)
 
     return {
         "ok": len(errors) == 0,
         "ref": ref,
         "resolved_commit": resolved_commit,
         "resolved_tree": resolved_tree,
+        "expected_manifest_root": expected_manifest_root,
         "runner": Path(runner_rel).as_posix().lstrip("./"),
         "runner_sha256": file_digests.get(Path(runner_rel).as_posix().lstrip("./")),
         "file_digests": file_digests,
+        "binary_paths": bin_paths,
         "binary_digests": bin_digests,
+        "binary_provenance": bin_provenance,
         "errors": errors,
     }
 
@@ -254,6 +440,10 @@ def run_steps(
     overall_rc = 0
     error_code = ""
 
+    child_env = dict(os.environ)
+    for env_name, bin_path in binding.get("binary_paths", {}).items():
+        child_env[env_name] = bin_path
+
     for kind, label, cmd in steps:
         step_t0 = time.time_ns()
         if kind == "py_unittest" and not (repo / label).is_file():
@@ -267,6 +457,7 @@ def run_steps(
         proc = subprocess.run(
             cmd,
             cwd=repo,
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             check=False,
@@ -351,8 +542,12 @@ def run_steps(
         "unresolved_obligations": 0,
         "proof_digest": sha256_bytes(full_log),
     }
+    if binding.get("expected_manifest_root"):
+        rec["expected_manifest_root"] = binding["expected_manifest_root"]
     if binding.get("binary_digests"):
         rec["binary_digests"] = binding["binary_digests"]
+    if binding.get("binary_provenance"):
+        rec["binary_provenance"] = binding["binary_provenance"]
 
     with jsonl_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
@@ -367,6 +562,55 @@ def run_steps(
     return 0
 
 
+def write_negative_binding_receipt(
+    binding: dict,
+    bead_id: str,
+    case_name: str,
+    out_dir: Path | None,
+    jsonl_name: str,
+) -> None:
+    """Persist a bounded negative JSONL receipt on pre-execution refusal without overwriting existing runs."""
+    if not out_dir or not jsonl_name:
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_dir / jsonl_name
+    if jsonl_path.exists():
+        return
+    errors = binding.get("errors") or ["ERR-RC-RUNNER-BINDING-FAILED"]
+    first_code = str(errors[0]).split(":", 1)[0].strip()
+    rec: dict = {
+        "bead_id": bead_id,
+        "source_digest": f"git:{binding['resolved_commit']}" if binding.get("resolved_commit") else "unverified",
+        "source_tree": f"git-tree:{binding['resolved_tree']}" if binding.get("resolved_tree") else "unverified",
+        "runner": binding.get("runner", ""),
+        "runner_sha256": binding.get("runner_sha256"),
+        "anchor": binding.get("ref", ""),
+        "case": case_name,
+        "expected_status": "pass",
+        "observed_status": "fail",
+        "error_code": first_code,
+        "errors": errors,
+        "steps": [],
+        "elapsed_ms": 0,
+        "bytes": 0,
+        "cancelled": False,
+        "unresolved_obligations": 0,
+    }
+    if binding.get("expected_manifest_root"):
+        rec["expected_manifest_root"] = binding["expected_manifest_root"]
+    if binding.get("binary_digests"):
+        rec["binary_digests"] = binding["binary_digests"]
+    if binding.get("binary_provenance"):
+        rec["binary_provenance"] = binding["binary_provenance"]
+    try:
+        with jsonl_path.open("x", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except FileExistsError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, type=Path)
@@ -374,6 +618,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runner", required=True)
     parser.add_argument("--require-file", action="append", default=[])
     parser.add_argument("--bin-env", action="append", default=["FSS_BIN", "FSS_MCP_BIN", "FSS_DAEMON_BIN"])
+    parser.add_argument(
+        "--require-bin",
+        action="append",
+        default=[],
+        help="Binary env var that MUST be resolved (explicitly or via fallback) and provenance-verified",
+    )
     parser.add_argument("--run", action="store_true", help="Execute declared steps and emit JSONL receipt")
     parser.add_argument("--bead-id", default="")
     parser.add_argument("--case", default="")
@@ -396,11 +646,20 @@ def main(argv: list[str] | None = None) -> int:
         runner_rel=args.runner,
         require_files=require_files,
         bin_env_names=args.bin_env,
+        require_bins=args.require_bin,
     )
     if not binding["ok"]:
         for err in binding["errors"]:
             print(err, file=sys.stderr)
-        if not args.run:
+        if args.run:
+            write_negative_binding_receipt(
+                binding=binding,
+                bead_id=args.bead_id,
+                case_name=args.case,
+                out_dir=args.out_dir,
+                jsonl_name=args.jsonl_name,
+            )
+        else:
             print(json.dumps(binding, sort_keys=True))
         return 2
 

@@ -472,22 +472,33 @@ pub fn select_voi_probes(
     }
 
     if budget.is_zero() {
+        let zero_cost_admissible = admissible
+            .iter()
+            .filter(|p| p.cost.is_zero() && evaluate_voi(&[p]) > 0)
+            .count();
+        let sensitivity = if zero_cost_admissible > 0 {
+            format!(
+                "Policy stop (ZeroBudget): all budget dimensions are zero; refusing probing without claiming a zero optimum or bound ({zero_cost_admissible} admissible zero-cost probe(s) withheld by policy). Replenish EscrowLedger before probing."
+            )
+        } else {
+            "Policy stop (ZeroBudget): all budget dimensions are zero; refusing probing without claiming an optimum or bound. Replenish EscrowLedger before probing.".to_owned()
+        };
         return finalize_cert(
             Vec::new(),
             Vec::new(),
             input_probe_count,
             admissible_probe_count,
             0,
-            Some(0),
-            false,
-            false,
+            None,
+            true,
+            true,
             0,
             ShadowPriceTable::default(),
             ProbeCost::default(),
             clamped_probe_count,
             0,
             VoiStopReason::ZeroBudget,
-            "All resource budgets are zero; replenish EscrowLedger before probing.".to_owned(),
+            sensitivity,
         );
     }
 
@@ -880,15 +891,185 @@ type PrimalCandidate<'a> = (
     ProbeCost,
 );
 
+fn eval_dense_pair(a: &[(usize, u64)], b: &[(usize, u64)]) -> u64 {
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut total = 0u64;
+    while i < a.len() && j < b.len() {
+        match a[i].0.cmp(&b[j].0) {
+            std::cmp::Ordering::Less => {
+                total = total.saturating_add(a[i].1);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                total = total.saturating_add(b[j].1);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                total = total.saturating_add(a[i].1.max(b[j].1));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < a.len() {
+        total = total.saturating_add(a[i].1);
+        i += 1;
+    }
+    while j < b.len() {
+        total = total.saturating_add(b[j].1);
+        j += 1;
+    }
+    total
+}
+
+fn greedy_complete_from_seed<'a>(
+    seed_indices: &[usize],
+    admissible: &[&'a CandidateProbe],
+    dense_atoms: &[Vec<(usize, u64)>],
+    num_atoms: usize,
+    part_caps: &BTreeMap<&str, usize>,
+    budget: ProbeCost,
+) -> Option<PrimalCandidate<'a>> {
+    let mut selected: Vec<&'a CandidateProbe> = Vec::with_capacity(seed_indices.len() + 8);
+    let mut selected_flags = vec![false; admissible.len()];
+    let mut part_used: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut used_cost = ProbeCost::default();
+    let mut covered = vec![0u64; num_atoms];
+    let mut current_voi = 0u64;
+    let mut trace = Vec::with_capacity(seed_indices.len() + 8);
+
+    for &idx in seed_indices {
+        if selected_flags[idx] {
+            return None;
+        }
+        let p = admissible[idx];
+        let p_used = part_used.get(p.partition_id.as_str()).copied().unwrap_or(0);
+        let p_cap = part_caps.get(p.partition_id.as_str()).copied().unwrap_or(0);
+        let next_cost = used_cost.checked_add(p.cost)?;
+        if p_used >= p_cap || !next_cost.fits_within(budget) {
+            return None;
+        }
+        let mut gain = 0u64;
+        for &(atom_idx, w) in &dense_atoms[idx] {
+            if w > covered[atom_idx] {
+                gain = gain.saturating_add(w - covered[atom_idx]);
+                covered[atom_idx] = w;
+            }
+        }
+        selected.push(p);
+        selected_flags[idx] = true;
+        *part_used.entry(p.partition_id.as_str()).or_insert(0) += 1;
+        used_cost = next_cost;
+        current_voi = current_voi.saturating_add(gain);
+        trace.push(GreedyTraceStep {
+            rank: trace.len() + 1,
+            probe_id: p.probe_id.clone(),
+            partition_id: p.partition_id.clone(),
+            marginal_gain: gain,
+            cumulative_voi: current_voi,
+            cost: p.cost,
+        });
+    }
+
+    // Complete greedily over ALL admissible probes (no rank-truncation blind spot!).
+    loop {
+        let mut next_best: Option<(usize, u64, u128, u128)> = None;
+        for (idx, &cand) in admissible.iter().enumerate() {
+            if selected_flags[idx] {
+                continue;
+            }
+            let p_used = part_used
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            let p_cap = part_caps
+                .get(cand.partition_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if p_used >= p_cap
+                || !used_cost
+                    .checked_add(cand.cost)
+                    .is_some_and(|next| next.fits_within(budget))
+            {
+                continue;
+            }
+            let mut gain = 0u64;
+            for &(atom_idx, w) in &dense_atoms[idx] {
+                if w > covered[atom_idx] {
+                    gain = gain.saturating_add(w - covered[atom_idx]);
+                }
+            }
+            if gain == 0 {
+                continue;
+            }
+            let (cn, cd) = ratio_pair(gain, cand.cost, budget);
+            let better = match next_best {
+                None => true,
+                Some((prev_idx, _, pn, pd)) => {
+                    let lhs = cn.saturating_mul(pd);
+                    let rhs = pn.saturating_mul(cd);
+                    lhs > rhs || (lhs == rhs && cand.probe_id < admissible[prev_idx].probe_id)
+                }
+            };
+            if better {
+                next_best = Some((idx, gain, cn, cd));
+            }
+        }
+        let Some((chosen_idx, gain, _, _)) = next_best else {
+            break;
+        };
+        let chosen = admissible[chosen_idx];
+        let Some(next_cost) = used_cost.checked_add(chosen.cost) else {
+            break;
+        };
+        for &(atom_idx, w) in &dense_atoms[chosen_idx] {
+            if w > covered[atom_idx] {
+                covered[atom_idx] = w;
+            }
+        }
+        selected.push(chosen);
+        selected_flags[chosen_idx] = true;
+        *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
+        used_cost = next_cost;
+        current_voi = current_voi.saturating_add(gain);
+        trace.push(GreedyTraceStep {
+            rank: trace.len() + 1,
+            probe_id: chosen.probe_id.clone(),
+            partition_id: chosen.partition_id.clone(),
+            marginal_gain: gain,
+            cumulative_voi: current_voi,
+            cost: chosen.cost,
+        });
+    }
+    Some((selected, trace, current_voi, used_cost))
+}
+
 fn run_pair_seeded_greedy<'a>(
     admissible: &[&'a CandidateProbe],
     part_caps: &BTreeMap<&str, usize>,
     budget: ProbeCost,
 ) -> Option<PrimalCandidate<'a>> {
-    // Select a deterministic bounded seed pool of up to 48 individually feasible candidates:
-    // top 24 by singleton gain union top 24 by gain/cost ratio (exact tie-break by probe_id).
-    // Works uniformly across n = 2..=256 (never degrades when padded past 32 fillers!).
-    let singletons: Vec<u64> = admissible.iter().map(|p| evaluate_voi(&[p])).collect();
+    // Dense-index all distinct atoms once for O(atoms) exact pair evaluation across ALL
+    // feasible pairs up to n = MAX_VOI_PROBES (<= 32,640 pairs), eliminating any top-K tie blind spot!
+    let mut atom_ids: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut dense_atoms: Vec<Vec<(usize, u64)>> = Vec::with_capacity(admissible.len());
+    let mut singletons: Vec<u64> = Vec::with_capacity(admissible.len());
+    for p in admissible {
+        let mut entries: Vec<(usize, u64)> = Vec::with_capacity(p.information_atoms.len());
+        let mut sum = 0u64;
+        for (atom, &w) in &p.information_atoms {
+            let next_id = atom_ids.len();
+            let id = *atom_ids.entry(atom.as_str()).or_insert(next_id);
+            entries.push((id, w));
+            sum = sum.saturating_add(w);
+        }
+        entries.sort_unstable_by_key(|&(id, _)| id);
+        dense_atoms.push(entries);
+        singletons.push(sum);
+    }
+    let num_atoms = atom_ids.len();
+
     let feasible_indices: Vec<usize> = (0..admissible.len())
         .filter(|&i| {
             singletons[i] > 0
@@ -901,142 +1082,108 @@ fn run_pair_seeded_greedy<'a>(
         })
         .collect();
 
-    let mut by_gain = feasible_indices.clone();
-    by_gain.sort_by(|&a, &b| singletons[b].cmp(&singletons[a]).then_with(|| a.cmp(&b)));
-
-    let mut by_ratio = feasible_indices;
-    by_ratio.sort_by(|&a, &b| {
-        let (na, da) = ratio_pair(singletons[a], admissible[a].cost, budget);
-        let (nb, db) = ratio_pair(singletons[b], admissible[b].cost, budget);
-        let lhs = nb.saturating_mul(da);
-        let rhs = na.saturating_mul(db);
-        lhs.cmp(&rhs).then_with(|| a.cmp(&b))
-    });
-
-    let mut seed_set: BTreeSet<usize> = BTreeSet::new();
-    for idx in by_gain.into_iter().take(24) {
-        seed_set.insert(idx);
-    }
-    for idx in by_ratio.into_iter().take(24) {
-        seed_set.insert(idx);
-    }
-    let seeds: Vec<usize> = seed_set.into_iter().collect();
-
-    let mut best: Option<PrimalCandidate<'a>> = None;
-    let m = seeds.len();
-    for a in 0..m {
-        for b in (a + 1)..m {
-            let p1 = admissible[seeds[a]];
-            let p2 = admissible[seeds[b]];
-            let mut part_used: BTreeMap<&str, usize> = BTreeMap::new();
-            *part_used.entry(p1.partition_id.as_str()).or_insert(0) += 1;
-            *part_used.entry(p2.partition_id.as_str()).or_insert(0) += 1;
-            let matroid_ok = part_used
-                .iter()
-                .all(|(&part, &cnt)| cnt <= part_caps.get(part).copied().unwrap_or(0));
-            let Some(mut used_cost) = p1.cost.checked_add(p2.cost) else {
+    // 1. Evaluate EVERY feasible pair across ALL admissible probes (n <= 256 -> <= 32,640 pairs).
+    // Retain top 16 pairs by (pair_voi desc, normalized_cost asc, canonical index order asc).
+    let mut top_pairs: Vec<(u64, u128, usize, usize)> = Vec::new();
+    let m = feasible_indices.len();
+    for a_pos in 0..m {
+        let ia = feasible_indices[a_pos];
+        let p1 = admissible[ia];
+        let cap1 = part_caps
+            .get(p1.partition_id.as_str())
+            .copied()
+            .unwrap_or(0);
+        for &ib in &feasible_indices[(a_pos + 1)..m] {
+            let p2 = admissible[ib];
+            if p1.partition_id == p2.partition_id && cap1 < 2 {
+                continue;
+            }
+            let Some(pair_cost) = p1.cost.checked_add(p2.cost) else {
                 continue;
             };
-            if !matroid_ok || !used_cost.fits_within(budget) {
+            if !pair_cost.fits_within(budget) {
                 continue;
             }
-            let g1 = singletons[seeds[a]];
-            let mut selected = vec![p1, p2];
-            let mut current_voi = evaluate_voi(&selected);
-            let g2 = current_voi.saturating_sub(g1);
-            let mut selected_set: BTreeSet<&str> =
-                BTreeSet::from([p1.probe_id.as_str(), p2.probe_id.as_str()]);
-            let mut trace = vec![
-                GreedyTraceStep {
-                    rank: 1,
-                    probe_id: p1.probe_id.clone(),
-                    partition_id: p1.partition_id.clone(),
-                    marginal_gain: g1,
-                    cumulative_voi: g1,
-                    cost: p1.cost,
-                },
-                GreedyTraceStep {
-                    rank: 2,
-                    probe_id: p2.probe_id.clone(),
-                    partition_id: p2.partition_id.clone(),
-                    marginal_gain: g2,
-                    cumulative_voi: current_voi,
-                    cost: p2.cost,
-                },
-            ];
-            // Complete from the seed pool (plus any zero-cost remaining probes if budget stays tight).
-            loop {
-                let mut next_best: Option<(&'a CandidateProbe, u64, u128, u128)> = None;
-                for &idx in &seeds {
-                    let cand = admissible[idx];
-                    if selected_set.contains(cand.probe_id.as_str()) {
-                        continue;
-                    }
-                    let p_used = part_used
-                        .get(cand.partition_id.as_str())
-                        .copied()
-                        .unwrap_or(0);
-                    let p_cap = part_caps
-                        .get(cand.partition_id.as_str())
-                        .copied()
-                        .unwrap_or(0);
-                    if p_used >= p_cap
-                        || !used_cost
-                            .checked_add(cand.cost)
-                            .is_some_and(|next| next.fits_within(budget))
-                    {
-                        continue;
-                    }
-                    let mut trial = selected.clone();
-                    trial.push(cand);
-                    let gain = evaluate_voi(&trial).saturating_sub(current_voi);
-                    if gain == 0 {
-                        continue;
-                    }
-                    let (cn, cd) = ratio_pair(gain, cand.cost, budget);
-                    let better = match next_best {
-                        None => true,
-                        Some((prev, _, pn, pd)) => {
-                            let lhs = cn.saturating_mul(pd);
-                            let rhs = pn.saturating_mul(cd);
-                            lhs > rhs || (lhs == rhs && cand.probe_id < prev.probe_id)
-                        }
-                    };
-                    if better {
-                        next_best = Some((cand, gain, cn, cd));
-                    }
+            let pair_voi = eval_dense_pair(&dense_atoms[ia], &dense_atoms[ib]);
+            let pair_norm = normalized_cost_fp(pair_cost, budget);
+            let cand = (pair_voi, pair_norm, ia, ib);
+            if top_pairs.len() < 16 {
+                top_pairs.push(cand);
+                if top_pairs.len() == 16 {
+                    top_pairs.sort_by(|x, y| {
+                        y.0.cmp(&x.0)
+                            .then_with(|| x.1.cmp(&y.1))
+                            .then_with(|| x.2.cmp(&y.2))
+                            .then_with(|| x.3.cmp(&y.3))
+                    });
                 }
-                let Some((chosen, gain, _, _)) = next_best else {
-                    break;
-                };
-                let Some(next_cost) = used_cost.checked_add(chosen.cost) else {
-                    break;
-                };
-                selected.push(chosen);
-                selected_set.insert(chosen.probe_id.as_str());
-                *part_used.entry(chosen.partition_id.as_str()).or_insert(0) += 1;
-                used_cost = next_cost;
-                current_voi = current_voi.saturating_add(gain);
-                trace.push(GreedyTraceStep {
-                    rank: trace.len() + 1,
-                    probe_id: chosen.probe_id.clone(),
-                    partition_id: chosen.partition_id.clone(),
-                    marginal_gain: gain,
-                    cumulative_voi: current_voi,
-                    cost: chosen.cost,
-                });
-            }
-            if best.as_ref().is_none_or(|b| {
-                is_better_primal(
-                    (&selected, current_voi, used_cost),
-                    (&b.0, b.2, b.3),
-                    budget,
-                )
-            }) {
-                best = Some((selected, trace, current_voi, used_cost));
+            } else {
+                let worst = top_pairs[15];
+                let better = cand.0 > worst.0
+                    || (cand.0 == worst.0
+                        && (cand.1 < worst.1
+                            || (cand.1 == worst.1 && (cand.2, cand.3) < (worst.2, worst.3))));
+                if better {
+                    top_pairs[15] = cand;
+                    top_pairs.sort_by(|x, y| {
+                        y.0.cmp(&x.0)
+                            .then_with(|| x.1.cmp(&y.1))
+                            .then_with(|| x.2.cmp(&y.2))
+                            .then_with(|| x.3.cmp(&y.3))
+                    });
+                }
             }
         }
     }
+
+    let mut best: Option<PrimalCandidate<'a>> = None;
+    for &(_, _, ia, ib) in &top_pairs {
+        if let Some(candidate) = greedy_complete_from_seed(
+            &[ia, ib],
+            admissible,
+            &dense_atoms,
+            num_atoms,
+            part_caps,
+            budget,
+        ) && best.as_ref().is_none_or(|b| {
+            is_better_primal(
+                (&candidate.0, candidate.2, candidate.3),
+                (&b.0, b.2, b.3),
+                budget,
+            )
+        }) {
+            best = Some(candidate);
+        }
+    }
+
+    // 2. Also seed greedy completion from the 8 lowest-cost individually feasible probes so
+    //    multi-item small-cost optima behind high-density expensive distractors are explored.
+    let mut by_cheapest = feasible_indices;
+    by_cheapest.sort_by(|&a, &b| {
+        normalized_cost_fp(admissible[a].cost, budget)
+            .cmp(&normalized_cost_fp(admissible[b].cost, budget))
+            .then_with(|| singletons[b].cmp(&singletons[a]))
+            .then_with(|| a.cmp(&b))
+    });
+    for idx in by_cheapest.into_iter().take(8) {
+        if let Some(candidate) = greedy_complete_from_seed(
+            &[idx],
+            admissible,
+            &dense_atoms,
+            num_atoms,
+            part_caps,
+            budget,
+        ) && best.as_ref().is_none_or(|b| {
+            is_better_primal(
+                (&candidate.0, candidate.2, candidate.3),
+                (&b.0, b.2, b.3),
+                budget,
+            )
+        }) {
+            best = Some(candidate);
+        }
+    }
+
     best
 }
 
@@ -1133,6 +1280,17 @@ fn solve_lagrangian_dual(
     budget: ProbeCost,
     primal_voi: u64,
 ) -> (Option<u64>, ShadowPriceTable) {
+    // Any probe whose individual cost exceeds `budget` cannot appear in ANY feasible subset S*.
+    // Filtering individually infeasible probes is 100% sound and gives exact dual = 0 when nothing fits.
+    let feasible: Vec<&CandidateProbe> = admissible
+        .iter()
+        .copied()
+        .filter(|p| p.cost.fits_within(budget))
+        .collect();
+    if feasible.is_empty() {
+        return (Some(primal_voi), ShadowPriceTable::default());
+    }
+    let admissible = feasible.as_slice();
     let singletons: Vec<u64> = admissible.iter().map(|p| evaluate_voi(&[p])).collect();
     let mut best_dual_u64: Option<u64> = None;
     let mut best_lambda = ShadowPriceTable::default();

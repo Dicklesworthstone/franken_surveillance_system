@@ -32,6 +32,7 @@ exec python3 -B "$ROOT/scripts/e2e/rc_runner_guard.py" \
   --out-dir "$OUT_DIR" \
   --jsonl-name "rc_t66_attempts.jsonl" \
   --log-name "rc_t66_run.log" \
+  --require-bin "FSS_BIN" \
   --require-file "crates/fss-reference/tests/rc_t66_v2_backup_contract.rs" \
   --require-file "crates/fss-reference/tests/deployment_backup_contract.rs" \
   --require-file "crates/fss-cli/tests/deployment_backup_cli.rs" \

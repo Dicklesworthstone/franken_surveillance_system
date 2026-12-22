@@ -12,9 +12,11 @@ Proves fail-closed behavior against every runner theater mode:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -113,7 +115,13 @@ class TestRcRunnerGuard(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("ERR-RC-RUNNER-HISTORICAL-REF-DRIFT", proc.stderr)
             self.assertIn("ERR-RC-RUNNER-SOURCE-DRIFT", proc.stderr)
-            self.assertFalse((out_dir / "attempts.jsonl").exists())
+            # Retained negative receipt MUST exist and contain ZERO success rows or executed steps!
+            self.assertTrue((out_dir / "attempts.jsonl").is_file())
+            rows = [json.loads(ln) for ln in (out_dir / "attempts.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["observed_status"], "fail")
+            self.assertEqual(rows[0]["steps"], [])
+            self.assertFalse(any(r.get("observed_status") == "pass" for r in rows))
 
     def test_02_bogus_ref_and_git_free_export_refused(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rc-guard-bogus-") as td:
@@ -266,19 +274,31 @@ class TestRcRunnerGuard(unittest.TestCase):
             self.assertIn("ERR-RC-RUNNER-REUSED-OUTPUT", proc_reuse.stderr)
 
     def test_06_all_14_guarded_runners_reject_bogus_ref_and_rc_t66_list_is_faithful(self) -> None:
-        for rel in GUARDED_RUNNERS:
-            path = ROOT / rel
-            text = path.read_text(encoding="utf-8")
-            self.assertIn("rc_runner_guard.py", text, f"{rel} missing rc_runner_guard.py")
-            proc = subprocess.run(
-                ["bash", str(path), "this-is-not-a-revision-42"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(proc.returncode, 0, f"{rel} accepted bogus ref")
-            self.assertIn("ERR-RC-RUNNER-INVALID-REF", proc.stderr, f"{rel}: {proc.stderr}")
+        with tempfile.TemporaryDirectory(prefix="rc-guard-14-") as td:
+            for idx, rel in enumerate(GUARDED_RUNNERS):
+                path = ROOT / rel
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("rc_runner_guard.py", text, f"{rel} missing rc_runner_guard.py")
+                # Isolate output directory so negative receipts never pollute qualification-artifacts/.
+                bead_num = rel.split("rc_t", 1)[1].split("_", 1)[0]
+                out_dir = Path(td) / f"rc_t{bead_num}_{idx}"
+                env = {**os.environ, f"FSS_RC_T{bead_num}_LOG_DIR": str(out_dir)}
+                proc = subprocess.run(
+                    ["bash", str(path), "this-is-not-a-revision-42"],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"{rel} accepted bogus ref")
+                self.assertIn("ERR-RC-RUNNER-INVALID-REF", proc.stderr, f"{rel}: {proc.stderr}")
+                jsonl_files = list(out_dir.glob("*.jsonl"))
+                self.assertEqual(len(jsonl_files), 1, f"{rel} must emit a negative receipt")
+                rows = [json.loads(ln) for ln in jsonl_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["observed_status"], "fail")
+                self.assertEqual(rows[0]["error_code"], "ERR-RC-RUNNER-INVALID-REF")
 
         # Verify RC-T66 --list targets all appear as executed steps in rc_t66_contract.sh.
         list_proc = subprocess.run(
@@ -305,6 +325,194 @@ class TestRcRunnerGuard(unittest.TestCase):
                 f":{target}" in t66_text or f"/{target}.py" in t66_text,
                 f"rc_t66_contract.sh lists {target} but does not execute it",
             )
+
+    def _write_fake_bin(self, path: Path, payload: str, exit_code: int = 0) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' {json.dumps(payload)}\nexit {exit_code}\n",
+            encoding="utf-8",
+        )
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return path
+
+    def _manifest_for_file(self, rel: str, content: bytes) -> tuple[str, str]:
+        file_hex = hashlib.sha256(content).hexdigest()
+        manifest_text = f"{file_hex}  {rel}\n"
+        manifest_root = "sha256:" + hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
+        return manifest_text, manifest_root
+
+    def test_07_clean_archive_binary_manifest_root_must_match_selected_revision(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rc-guard-archive-") as td:
+            td_path = Path(td)
+            repo, _, _ = _init_temp_repo(td_path)
+
+            # Revision A with valid MANIFEST.sha256 (root A).
+            man_a, root_a = self._manifest_for_file("README.md", b"seed\n")
+            (repo / "MANIFEST.sha256").write_text(man_a, encoding="utf-8")
+            _git(repo, "add", "MANIFEST.sha256")
+            _git(repo, "commit", "-q", "-m", "manifest A")
+
+            # Revision B updates README.md + MANIFEST.sha256 (root B != root A).
+            (repo / "README.md").write_text("seed-v2\n", encoding="utf-8")
+            man_b, root_b = self._manifest_for_file("README.md", b"seed-v2\n")
+            (repo / "MANIFEST.sha256").write_text(man_b, encoding="utf-8")
+            _git(repo, "add", "README.md", "MANIFEST.sha256")
+            _git(repo, "commit", "-q", "-m", "manifest B")
+            self.assertNotEqual(root_a, root_b)
+
+            prov_a = json.dumps({
+                "schema": "fss.doctor.v1",
+                "buildProvenance": {
+                    "schema": "fss.build_provenance.v1",
+                    "source_mode": "archive_snapshot",
+                    "binding_status": "clean_archive",
+                    "clean_tree": True,
+                    "git_commit_sha": None,
+                    "git_tree_sha256": None,
+                    "manifest_root_sha256": root_a,
+                },
+            })
+            prov_b = json.dumps({
+                "schema": "fss.doctor.v1",
+                "buildProvenance": {
+                    "schema": "fss.build_provenance.v1",
+                    "source_mode": "archive_snapshot",
+                    "binding_status": "clean_archive",
+                    "clean_tree": True,
+                    "git_commit_sha": None,
+                    "git_tree_sha256": None,
+                    "manifest_root_sha256": root_b,
+                },
+            })
+            bin_a = self._write_fake_bin(td_path / "pkg_a/fss", prov_a, exit_code=1)
+            bin_b = self._write_fake_bin(td_path / "pkg_b/fss", prov_b, exit_code=1)
+
+            # Stale clean_archive binary from manifest A MUST be REFUSED at revision B!
+            out_stale = td_path / "out_stale"
+            p_stale = subprocess.run(
+                ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "DEMO_OUT_DIR": str(out_stale), "FSS_BIN": str(bin_a)},
+                check=False,
+            )
+            self.assertNotEqual(p_stale.returncode, 0)
+            self.assertIn("ERR-RC-BINARY-MANIFEST-MISMATCH", p_stale.stderr)
+            rows = [json.loads(ln) for ln in (out_stale / "attempts.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["observed_status"], "fail")
+            self.assertEqual(rows[0]["error_code"], "ERR-RC-BINARY-MANIFEST-MISMATCH")
+
+            # Matching clean_archive binary from manifest B MUST PASS at revision B!
+            out_match = td_path / "out_match"
+            p_match = subprocess.run(
+                ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "DEMO_OUT_DIR": str(out_match), "FSS_BIN": str(bin_b)},
+                check=False,
+            )
+            self.assertEqual(p_match.returncode, 0, p_match.stderr)
+            rec_ok = json.loads((out_match / "attempts.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec_ok["observed_status"], "pass")
+            self.assertEqual(rec_ok["expected_manifest_root"], root_b)
+
+    def test_08_mcp_provenance_unparsable_probe_and_fallback_path_are_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rc-guard-mcp-") as td:
+            td_path = Path(td)
+            repo, _, _ = _init_temp_repo(td_path)
+            man, root = self._manifest_for_file("README.md", b"seed\n")
+            (repo / "MANIFEST.sha256").write_text(man, encoding="utf-8")
+            runner = repo / "scripts/e2e/rc_t99_demo.sh"
+            runner.write_text(
+                runner.read_text(encoding="utf-8").replace(
+                    '--py-test "tests/test_step_one.py"',
+                    '--require-bin "FSS_BIN" --require-bin "FSS_MCP_BIN" --py-test "tests/test_step_one.py"',
+                ),
+                encoding="utf-8",
+            )
+            _git(repo, "add", "MANIFEST.sha256", "scripts/e2e/rc_t99_demo.sh")
+            _git(repo, "commit", "-q", "-m", "require FSS_BIN and FSS_MCP_BIN")
+            head = _git(repo, "rev-parse", "HEAD")
+            tree = _git(repo, "rev-parse", "HEAD^{tree}")
+
+            good_prov = {
+                "schema": "fss.build_provenance.v1",
+                "source_mode": "git_checkout",
+                "binding_status": "clean_git",
+                "clean_tree": True,
+                "git_commit_sha": head,
+                "git_tree_sha256": tree,
+                "manifest_root_sha256": root,
+            }
+            good_fss = self._write_fake_bin(
+                td_path / "good/fss",
+                json.dumps({"schema": "fss.doctor.v1", "buildProvenance": good_prov}),
+                exit_code=1,
+            )
+            good_mcp = self._write_fake_bin(
+                td_path / "good/fss-mcp",
+                json.dumps({"schema": "fss.mcp_version.v1", "buildProvenance": good_prov}),
+                exit_code=0,
+            )
+            bad_mcp_unparsable = self._write_fake_bin(td_path / "bad/fss-mcp", "not-json-at-all", exit_code=0)
+            unbound_fallback_fss = self._write_fake_bin(
+                repo / "target/debug/fss",
+                json.dumps({
+                    "schema": "fss.doctor.v1",
+                    "buildProvenance": {
+                        "schema": "fss.build_provenance.v1",
+                        "source_mode": "unbound",
+                        "binding_status": "unbound_diagnostic_only",
+                        "clean_tree": False,
+                    },
+                }),
+                exit_code=1,
+            )
+
+            base_env = {k: v for k, v in os.environ.items() if k not in ("FSS_BIN", "FSS_MCP_BIN", "FSS_DAEMON_BIN", "CARGO_TARGET_DIR")}
+
+            # (a) Unparsable FSS_MCP_BIN probe MUST fail closed (never silently validate!).
+            out_bad_mcp = td_path / "out_bad_mcp"
+            p_bad_mcp = subprocess.run(
+                ["bash", str(runner), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**base_env, "DEMO_OUT_DIR": str(out_bad_mcp), "FSS_BIN": str(good_fss), "FSS_MCP_BIN": str(bad_mcp_unparsable)},
+                check=False,
+            )
+            self.assertNotEqual(p_bad_mcp.returncode, 0)
+            self.assertIn("ERR-RC-BINARY-PROVENANCE-UNVERIFIED", p_bad_mcp.stderr)
+            rec = json.loads((out_bad_mcp / "attempts.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec["observed_status"], "fail")
+
+            # (b) Automatic path fallback (FSS_BIN unset -> resolves repo/target/debug/fss) MUST refuse unbound binary!
+            self.assertTrue(unbound_fallback_fss.is_file())
+            out_fallback = td_path / "out_fallback"
+            p_fb = subprocess.run(
+                ["bash", str(runner), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**base_env, "DEMO_OUT_DIR": str(out_fallback), "FSS_MCP_BIN": str(good_mcp)},
+                check=False,
+            )
+            self.assertNotEqual(p_fb.returncode, 0)
+            self.assertIn("ERR-RC-BINARY-PROVENANCE-UNVERIFIED", p_fb.stderr)
+
+            # (c) Both valid clean_git binaries -> PASS!
+            out_ok = td_path / "out_ok"
+            p_ok = subprocess.run(
+                ["bash", str(runner), "HEAD"],
+                capture_output=True,
+                text=True,
+                env={**base_env, "DEMO_OUT_DIR": str(out_ok), "FSS_BIN": str(good_fss), "FSS_MCP_BIN": str(good_mcp)},
+                check=False,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            rec_ok = json.loads((out_ok / "attempts.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec_ok["observed_status"], "pass")
+            self.assertIn("FSS_BIN", rec_ok["binary_provenance"])
+            self.assertIn("FSS_MCP_BIN", rec_ok["binary_provenance"])
 
 
 if __name__ == "__main__":

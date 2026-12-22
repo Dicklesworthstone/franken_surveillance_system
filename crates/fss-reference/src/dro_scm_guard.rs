@@ -100,8 +100,26 @@ pub struct DroTailCertificate {
     pub unsafe_world_ids: Vec<String>,
     /// Explicit human-readable downgrade reason (or `"robust_certified"`).
     pub reason: String,
+    /// Number of worlds supplied to the guard (`<= MAX_DRO_WORLDS` when certified).
+    pub candidate_count: usize,
+    /// Deterministic count of exact slope/dual comparisons executed during solving.
+    pub comparison_count: u64,
+    /// Peak temporary working-set bytes allocated by the DRO hull/plan solver.
+    pub peak_temp_bytes: usize,
     /// Canonical SHA-256 certificate digest binding the exact world support, plan, and dual witness.
     pub certificate_digest: ContentDigest,
+}
+
+fn collect_unsafe_worlds(worlds: &[DroWorldPoint], dro_loss_budget: u64) -> (Vec<String>, bool) {
+    let mut unsafe_world_ids: Vec<String> = worlds
+        .iter()
+        .filter(|w| w.fails_hard_safety_clamp || (w.protected && w.loss > dro_loss_budget))
+        .map(|w| w.world_id.clone())
+        .collect();
+    unsafe_world_ids.sort();
+    unsafe_world_ids.dedup();
+    let any_hard_clamp = worlds.iter().any(|w| w.fails_hard_safety_clamp);
+    (unsafe_world_ids, any_hard_clamp)
 }
 
 /// Computes exact finite-support Wasserstein-$W_1$ DRO worst-case expected loss and $\text{CVaR}_\alpha$,
@@ -115,20 +133,77 @@ pub fn evaluate_dro_cvar_guard(
     config: DroGuardConfig,
 ) -> DroTailCertificate {
     let action_id = action_id.into();
-    if worlds.is_empty()
-        || worlds.len() > MAX_DRO_WORLDS
-        || config.cvar_alpha_bps == 0
-        || config.cvar_alpha_bps >= PROB_BPS_SCALE
-    {
+    let candidate_count = worlds.len();
+
+    // Preserve hard-clamp & protected-world evidence on EVERY exit — including invalid configs!
+    let (unsafe_world_ids, any_hard_clamp) = collect_unsafe_worlds(worlds, config.dro_loss_budget);
+    let fail_closed_class = if any_hard_clamp {
+        AffordanceClass::Blocked
+    } else {
+        AffordanceClass::Probe
+    };
+
+    if worlds.is_empty() {
         return build_dro_cert(
             action_id,
             0,
-            ExactDroSolution::unresolved(),
+            ExactDroSolution::unresolved(candidate_count),
             u128::MAX,
             config,
-            AffordanceClass::Probe,
-            Vec::new(),
-            "fail_closed_invalid_world_envelope_or_bounds".to_owned(),
+            fail_closed_class,
+            unsafe_world_ids,
+            "ERR-DRO-INVALID-SUPPORT: empty world envelope".to_owned(),
+            &[],
+        );
+    }
+
+    if worlds.len() > MAX_DRO_WORLDS {
+        return build_dro_cert(
+            action_id,
+            0,
+            ExactDroSolution::unresolved(candidate_count),
+            u128::MAX,
+            config,
+            fail_closed_class,
+            unsafe_world_ids,
+            format!(
+                "ERR-DRO-SUPPORT-LIMIT: world count {} exceeds maximum {MAX_DRO_WORLDS}",
+                worlds.len()
+            ),
+            &[],
+        );
+    }
+
+    if config.ambiguity_radius_bps > PROB_BPS_SCALE {
+        return build_dro_cert(
+            action_id,
+            0,
+            ExactDroSolution::unresolved(candidate_count),
+            u128::MAX,
+            config,
+            fail_closed_class,
+            unsafe_world_ids,
+            format!(
+                "ERR-DRO-OUT-OF-DOMAIN: ambiguity_radius_bps={} exceeds maximum {PROB_BPS_SCALE}",
+                config.ambiguity_radius_bps
+            ),
+            &[],
+        );
+    }
+
+    if config.cvar_alpha_bps == 0 || config.cvar_alpha_bps >= PROB_BPS_SCALE {
+        return build_dro_cert(
+            action_id,
+            0,
+            ExactDroSolution::unresolved(candidate_count),
+            u128::MAX,
+            config,
+            fail_closed_class,
+            unsafe_world_ids,
+            format!(
+                "ERR-DRO-OUT-OF-DOMAIN: cvar_alpha_bps={} must lie in 1..{PROB_BPS_SCALE}",
+                config.cvar_alpha_bps
+            ),
             &[],
         );
     }
@@ -140,11 +215,11 @@ pub fn evaluate_dro_cvar_guard(
             return build_dro_cert(
                 action_id,
                 0,
-                ExactDroSolution::unresolved(),
+                ExactDroSolution::unresolved(candidate_count),
                 u128::MAX,
                 config,
-                AffordanceClass::Probe,
-                worlds.iter().map(|w| w.world_id.clone()).collect(),
+                fail_closed_class,
+                unsafe_world_ids,
                 format!("fail_closed_invalid_or_duplicate_world_id:{}", w.world_id),
                 &[],
             );
@@ -161,11 +236,11 @@ pub fn evaluate_dro_cvar_guard(
             return build_dro_cert(
                 action_id,
                 0,
-                ExactDroSolution::unresolved(),
+                ExactDroSolution::unresolved(candidate_count),
                 u128::MAX,
                 config,
-                AffordanceClass::Probe,
-                ordered.iter().map(|x| x.world_id.clone()).collect(),
+                fail_closed_class,
+                unsafe_world_ids,
                 "fail_closed_probability_overflow".to_owned(),
                 &ordered,
             );
@@ -176,43 +251,28 @@ pub fn evaluate_dro_cvar_guard(
         return build_dro_cert(
             action_id,
             0,
-            ExactDroSolution::unresolved(),
+            ExactDroSolution::unresolved(candidate_count),
             u128::MAX,
             config,
-            AffordanceClass::Probe,
-            ordered.iter().map(|w| w.world_id.clone()).collect(),
+            fail_closed_class,
+            unsafe_world_ids,
             format!("fail_closed_unnormalized_world_distribution:sum={prob_sum}"),
             &ordered,
         );
     }
-
-    // Hard-clamp and protected-world identification (preserved on every exit, including zero-mass worlds!).
-    let mut unsafe_world_ids: Vec<String> = ordered
-        .iter()
-        .filter(|w| w.fails_hard_safety_clamp || (w.protected && w.loss > config.dro_loss_budget))
-        .map(|w| w.world_id.clone())
-        .collect();
-    unsafe_world_ids.sort();
-    unsafe_world_ids.dedup();
-    let any_hard_clamp = ordered.iter().any(|w| w.fails_hard_safety_clamp);
 
     // 1. Nominal expected loss: sum_i p_i * L_i (checked u128, in bps * loss units).
     let Some(nominal_bps) = ordered.iter().try_fold(0u128, |acc, w| {
         let term = u128::from(w.prob_bps).checked_mul(u128::from(w.loss))?;
         acc.checked_add(term)
     }) else {
-        let cls = if any_hard_clamp {
-            AffordanceClass::Blocked
-        } else {
-            AffordanceClass::Probe
-        };
         return build_dro_cert(
             action_id,
             0,
-            ExactDroSolution::unresolved(),
+            ExactDroSolution::unresolved(candidate_count),
             u128::MAX,
             config,
-            cls,
+            fail_closed_class,
             unsafe_world_ids,
             "fail_closed_nominal_loss_overflow".to_owned(),
             &ordered,
@@ -223,18 +283,13 @@ pub fn evaluate_dro_cvar_guard(
     let dro_sol = match solve_exact_wasserstein_w1_dro(&ordered, config.ambiguity_radius_bps) {
         Ok(sol) => sol,
         Err(err_reason) => {
-            let cls = if any_hard_clamp {
-                AffordanceClass::Blocked
-            } else {
-                AffordanceClass::Probe
-            };
             return build_dro_cert(
                 action_id,
                 nominal_bps,
-                ExactDroSolution::unresolved(),
+                ExactDroSolution::unresolved(candidate_count),
                 u128::MAX,
                 config,
-                cls,
+                fail_closed_class,
                 unsafe_world_ids,
                 format!("fail_closed_dro_unresolved:{err_reason}"),
                 &ordered,
@@ -324,10 +379,13 @@ struct ExactDroSolution {
     dual_price_den: u128,
     transport_plan: Vec<DroTransportTransfer>,
     primal_dual_certified: bool,
+    candidate_count: usize,
+    comparison_count: u64,
+    peak_temp_bytes: usize,
 }
 
 impl ExactDroSolution {
-    fn unresolved() -> Self {
+    fn unresolved(candidate_count: usize) -> Self {
         Self {
             loss_num: 0,
             loss_den: 0,
@@ -337,6 +395,9 @@ impl ExactDroSolution {
             dual_price_den: 0,
             transport_plan: Vec::new(),
             primal_dual_certified: false,
+            candidate_count,
+            comparison_count: 0,
+            peak_temp_bytes: 0,
         }
     }
 }
@@ -409,12 +470,15 @@ fn solve_exact_wasserstein_w1_dro(
     let mut origin_dest: Vec<usize> = vec![0; n];
     let mut all_edges: Vec<HullEdge> = Vec::new();
     let mut max_edge_slope: Option<(u128, u128)> = None;
+    let mut comparison_count: u64 = 0;
+    let mut peak_temp_bytes: usize = n * std::mem::size_of::<usize>();
 
     for (i, wi) in ordered.iter().enumerate() {
         // Group destinations by exact distance |c_i - c_j|; keep max loss at each distance
         // (canonical tie-break by smallest world_id, already guaranteed by `ordered` order!).
         let mut by_dist: BTreeMap<u64, HullVertex> = BTreeMap::new();
         for (j, wj) in ordered.iter().enumerate() {
+            comparison_count = comparison_count.saturating_add(1);
             let d = wi.metric_coord_bps.abs_diff(wj.metric_coord_bps);
             by_dist
                 .entry(d)
@@ -448,10 +512,12 @@ fn solve_exact_wasserstein_w1_dro(
             if d == 0 {
                 continue;
             }
+            comparison_count = comparison_count.saturating_add(1);
             if cand.loss <= hull[hull.len() - 1].loss {
                 continue;
             }
             while hull.len() >= 2 {
+                comparison_count = comparison_count.saturating_add(1);
                 let a = hull[hull.len() - 2];
                 let b = hull[hull.len() - 1];
                 // Pop b if slope(a->b) <= slope(b->cand), i.e. (Lb-La)*(dc-db) <= (Lc-Lb)*(db-da).
@@ -465,6 +531,12 @@ fn solve_exact_wasserstein_w1_dro(
             }
             hull.push(cand);
         }
+
+        let cur_temp_bytes = origin_dest.len() * std::mem::size_of::<usize>()
+            + by_dist.len() * (std::mem::size_of::<u64>() + std::mem::size_of::<HullVertex>())
+            + hull.len() * std::mem::size_of::<HullVertex>()
+            + all_edges.len() * std::mem::size_of::<HullEdge>();
+        peak_temp_bytes = peak_temp_bytes.max(cur_temp_bytes);
 
         for seg in hull.windows(2) {
             let u = seg[0];
@@ -492,6 +564,7 @@ fn solve_exact_wasserstein_w1_dro(
     // Sort all hull edges descending by exact slope (delta_loss / delta_dist).
     // Equal-slope edges preserve canonical origin/destination order.
     all_edges.sort_by(|a, b| {
+        comparison_count = comparison_count.saturating_add(1);
         let lhs = u128::from(b.delta_loss) * u128::from(a.delta_dist);
         let rhs = u128::from(a.delta_loss) * u128::from(b.delta_dist);
         lhs.cmp(&rhs)
@@ -651,6 +724,7 @@ fn solve_exact_wasserstein_w1_dro(
         }
         let mut row_max: Option<i128> = None;
         for wj in ordered {
+            comparison_count = comparison_count.saturating_add(1);
             let d_bps = wi.metric_coord_bps.abs_diff(wj.metric_coord_bps);
             let lj_scaled = i128::try_from(
                 u128::from(wj.loss)
@@ -702,6 +776,10 @@ fn solve_exact_wasserstein_w1_dro(
     let loss_ceil_bps = primal_loss.0.div_ceil(primal_loss.1);
     let loss_floor_bps = primal_loss.0 / primal_loss.1;
 
+    let plan_bytes = transport_plan.len() * std::mem::size_of::<DroTransportTransfer>()
+        + all_edges.len() * std::mem::size_of::<HullEdge>();
+    peak_temp_bytes = peak_temp_bytes.max(plan_bytes);
+
     Ok(ExactDroSolution {
         loss_num: primal_loss.0,
         loss_den: primal_loss.1,
@@ -711,6 +789,9 @@ fn solve_exact_wasserstein_w1_dro(
         dual_price_den,
         transport_plan,
         primal_dual_certified: true,
+        candidate_count: n,
+        comparison_count,
+        peak_temp_bytes,
     })
 }
 
@@ -803,6 +884,9 @@ fn build_dro_cert(
         classified_as,
         unsafe_world_ids,
         reason,
+        candidate_count: dro_sol.candidate_count,
+        comparison_count: dro_sol.comparison_count,
+        peak_temp_bytes: dro_sol.peak_temp_bytes,
         certificate_digest,
     }
 }

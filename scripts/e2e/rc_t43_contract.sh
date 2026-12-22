@@ -20,5 +20,6 @@ exec python3 -B "$ROOT/scripts/e2e/rc_runner_guard.py" \
   --out-dir "$OUT_DIR" \
   --jsonl-name "rc_t43_attempts.jsonl" \
   --log-name "rc_t43_run.log" \
+  --require-bin "FSS_BIN" \
   --py-test "tests/test_rc_t14_smoke.py" \
   --py-test "tests/test_rc_t43_owner_corpus_controls.py"

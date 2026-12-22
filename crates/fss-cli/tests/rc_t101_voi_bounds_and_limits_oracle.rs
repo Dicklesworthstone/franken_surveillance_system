@@ -180,6 +180,73 @@ fn independent_exhaustive_opt(
     best
 }
 
+fn verify_sound_certificate(
+    candidates: &[CandidateProbe],
+    partitions: &[MatroidPartition],
+    budget: ProbeCost,
+    caps: &BTreeSet<String>,
+    cert: &VoiSelectionCertificate,
+    known_opt: u64,
+) -> Result<(), String> {
+    if cert.grants_effect_authority {
+        return Err("certificate_granted_effect_authority".to_owned());
+    }
+    let by_id: BTreeMap<&str, &CandidateProbe> = candidates
+        .iter()
+        .map(|p| (p.probe_id.as_str(), p))
+        .collect();
+    for id in &cert.selected_probe_ids {
+        let Some(&p) = by_id.get(id.as_str()) else {
+            return Err(format!("missing_or_unknown_candidate:{id}"));
+        };
+        if p.safety_clamped {
+            return Err(format!("selected_clamped_candidate:{id}"));
+        }
+        if !p.required_capabilities.iter().all(|c| caps.contains(c)) {
+            return Err(format!("selected_unauthorized_candidate:{id}"));
+        }
+    }
+    let recomputed = independent_eval_and_check(
+        candidates,
+        partitions,
+        budget,
+        caps,
+        &cert.selected_probe_ids,
+    );
+    if cert.primal_voi != recomputed {
+        return Err(format!(
+            "primal_voi_mismatch:claimed={},recomputed={}",
+            cert.primal_voi, recomputed
+        ));
+    }
+    if cert.primal_voi > known_opt {
+        return Err(format!(
+            "primal_exceeds_opt:primal={},opt={}",
+            cert.primal_voi, known_opt
+        ));
+    }
+    let Some(dual) = cert.dual_upper_bound else {
+        return Err("missing_dual_upper_bound".to_owned());
+    };
+    if known_opt > dual {
+        return Err(format!(
+            "unsound_dual_upper_bound:opt={},dual={}",
+            known_opt, dual
+        ));
+    }
+    if known_opt > 0 {
+        let true_ratio_bps =
+            ((u128::from(cert.primal_voi) * 10_000) / u128::from(known_opt)) as u16;
+        if cert.approx_guarantee_bps > true_ratio_bps {
+            return Err(format!(
+                "overstated_guarantee:claimed={}bp>true={}bp",
+                cert.approx_guarantee_bps, true_ratio_bps
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn assert_sound_certificate(
     candidates: &[CandidateProbe],
     partitions: &[MatroidPartition],
@@ -188,33 +255,10 @@ fn assert_sound_certificate(
     cert: &VoiSelectionCertificate,
     known_opt: u64,
 ) {
-    assert!(!cert.grants_effect_authority);
-    let recomputed = independent_eval_and_check(
-        candidates,
-        partitions,
-        budget,
-        caps,
-        &cert.selected_probe_ids,
-    );
-    assert_eq!(cert.primal_voi, recomputed);
-    assert!(cert.primal_voi <= known_opt);
-    let dual = cert.dual_upper_bound.expect("sound dual bound required");
-    assert!(
-        known_opt <= dual,
-        "unsound dual upper bound: OPT={known_opt} > dual={dual}"
-    );
-    if known_opt > 0 {
-        let true_ratio_bps =
-            ((u128::from(cert.primal_voi) * 10_000) / u128::from(known_opt)) as u16;
-        assert!(
-            u16::from(cert.approx_guarantee_bps) <= true_ratio_bps,
-            "OVERSTATED GUARANTEE: claimed {}bp > true {}bp (primal={}, opt={}, dual={})",
-            cert.approx_guarantee_bps,
-            true_ratio_bps,
-            cert.primal_voi,
-            known_opt,
-            dual
-        );
+    if let Err(err) =
+        verify_sound_certificate(candidates, partitions, budget, caps, cert, known_opt)
+    {
+        panic!("VOI certificate verification failed: {err}");
     }
 }
 
@@ -437,4 +481,174 @@ fn case_3_overflow_and_duplicate_id_guards_and_tiny_permutations() {
         assert_eq!(c.primal_voi, ref_cert.primal_voi);
         assert_eq!(c.certificate_digest, ref_cert.certificate_digest);
     }
+}
+
+#[test]
+fn case_4_top_24_tie_boundary_22_23_and_254_distractors_independent_and_shared_atoms() {
+    // Exact RC-108 / RC-T101 top-24 rank-truncation falsifier:
+    // Budget 10, one partition capacity 3, two independent (5, 60) probes, plus 22, 23, 24,
+    // and 254 (6, 73) alternatives. Any two 6s (12 > 10) or 6+5 (11 > 10) exceed budget,
+    // so unique OPT is ALWAYS 120!
+    let caps = BTreeSet::from(["cap:probe".to_owned()]);
+    let parts = vec![MatroidPartition {
+        partition_id: "p0".to_owned(),
+        max_probes: 3,
+    }];
+    let budget10 = ProbeCost {
+        tokens: 10,
+        ..ProbeCost::default()
+    };
+
+    for shared_atoms in [false, true] {
+        for distractors in [22usize, 23, 24, 100, 254] {
+            let mut probes = Vec::with_capacity(distractors + 2);
+            // Place distractors BEFORE optimal pair with lexicographically earlier IDs (`aaa_*`)
+            // so naive top-24 ranking by value OR density OR ID misses the second (5, 60) probe!
+            for i in 0..distractors {
+                let atom = if shared_atoms {
+                    "shared_distractor_atom".to_owned()
+                } else {
+                    format!("dist_atom_{i:03}")
+                };
+                probes.push(make_probe(
+                    &format!("aaa_dist_{i:03}"),
+                    "p0",
+                    6,
+                    &atom,
+                    73,
+                    false,
+                ));
+            }
+            probes.push(make_probe("zzz_opt_1", "p0", 5, "opt_atom_1", 60, false));
+            probes.push(make_probe("zzz_opt_2", "p0", 5, "opt_atom_2", 60, false));
+
+            let cert = select_voi_probes(&probes, &parts, budget10, &caps);
+            assert_sound_certificate(&probes, &parts, budget10, &caps, &cert, 120);
+            assert_eq!(
+                cert.primal_voi, 120,
+                "shared={shared_atoms}, distractors={distractors}: MUST select optimal pair (120), got {}",
+                cert.primal_voi
+            );
+            assert_eq!(
+                cert.selected_probe_ids,
+                vec!["zzz_opt_1".to_owned(), "zzz_opt_2".to_owned()]
+            );
+            assert!(
+                cert.approx_guarantee_bps >= 9_800,
+                "expected tight dual guarantee >= 9800bp, got {}",
+                cert.approx_guarantee_bps
+            );
+
+            // Reverse order + swap ID prefix -> MUST produce identical optimum 120!
+            let mut rev = probes;
+            rev.reverse();
+            let cert_rev = select_voi_probes(&rev, &parts, budget10, &caps);
+            assert_eq!(cert_rev.primal_voi, 120);
+            assert_eq!(cert_rev.selected_probe_ids, cert.selected_probe_ids);
+            assert_eq!(cert_rev.certificate_digest, cert.certificate_digest);
+        }
+    }
+}
+
+#[test]
+fn case_5_zero_budget_policy_stop_vs_numeric_impossibility_and_negative_controls() {
+    let caps = BTreeSet::from(["cap:probe".to_owned()]);
+    let parts = vec![MatroidPartition {
+        partition_id: "p0".to_owned(),
+        max_probes: 3,
+    }];
+
+    // 1. Policy stop (`ZeroBudget`) with a zero-cost eligible item worth 73 + its revoked twin:
+    //    MUST NOT fabricate `dual_upper_bound = Some(0)` or `approx_guarantee_bps = 10_000`!
+    let mut revoked_twin = make_probe("zero_revoked", "p0", 0, "atom_z2", 73, false);
+    revoked_twin.required_capabilities = BTreeSet::from(["cap:revoked".to_owned()]);
+    let zero_cost_probes = vec![
+        make_probe("zero_eligible", "p0", 0, "atom_z1", 73, false),
+        revoked_twin,
+    ];
+    let z_cert = select_voi_probes(&zero_cost_probes, &parts, ProbeCost::default(), &caps);
+    assert_eq!(z_cert.stop_reason, VoiStopReason::ZeroBudget);
+    assert!(z_cert.selected_probe_ids.is_empty());
+    assert_eq!(z_cert.primal_voi, 0);
+    assert_eq!(z_cert.admissible_probe_count, 1);
+    assert_eq!(z_cert.clamped_probe_count, 1);
+    assert_eq!(
+        z_cert.dual_upper_bound, None,
+        "ZeroBudget policy refusal must NOT claim a 0 upper bound when a zero-cost probe exists"
+    );
+    assert!(z_cert.dual_gap_unknown);
+    assert_eq!(
+        z_cert.approx_guarantee_bps, 0,
+        "ZeroBudget policy refusal must NOT fabricate a 100% guarantee"
+    );
+
+    // 2. Numeric impossibility (nonzero budget = 4, cheapest eligible probe costs 5):
+    //    Separated cleanly from policy stop -> BudgetOrMatroidSaturated, exact dual = Some(0)!
+    let too_expensive = vec![make_probe("expensive", "p0", 5, "atom_e", 60, false)];
+    let b4 = ProbeCost {
+        tokens: 4,
+        ..ProbeCost::default()
+    };
+    let imp_cert = select_voi_probes(&too_expensive, &parts, b4, &caps);
+    assert_eq!(
+        imp_cert.stop_reason,
+        VoiStopReason::BudgetOrMatroidSaturated
+    );
+    assert_eq!(imp_cert.primal_voi, 0);
+    assert_eq!(imp_cert.dual_upper_bound, Some(0));
+    assert!(!imp_cert.dual_gap_unknown);
+    assert_eq!(imp_cert.approx_guarantee_bps, 10_000);
+
+    // 3. Negative controls: prove our independent verifier rejects overstated guarantees,
+    //    unsound dual bounds, and missing candidates!
+    let base = vec![
+        make_probe("a", "p0", 6, "atom_a", 73, false),
+        make_probe("b", "p0", 5, "atom_b", 60, false),
+        make_probe("c", "p0", 5, "atom_c", 60, false),
+    ];
+    let b10 = ProbeCost {
+        tokens: 10,
+        ..ProbeCost::default()
+    };
+    let good = select_voi_probes(&base, &parts, b10, &caps);
+    assert!(verify_sound_certificate(&base, &parts, b10, &caps, &good, 120).is_ok());
+
+    // (a) Deliberately overstated guarantee on a suboptimal 73/120 solution: MUST fail!
+    let mut overstated = good.clone();
+    overstated.selected_probe_ids = vec!["a".to_owned()];
+    overstated.primal_voi = 73;
+    overstated.approx_guarantee_bps = 10_000;
+    let err_over = verify_sound_certificate(&base, &parts, b10, &caps, &overstated, 120)
+        .expect_err("overstated 10000bp guarantee on 73/120 must be rejected");
+    assert!(err_over.contains("overstated_guarantee"), "{err_over}");
+
+    // (b) Missing / unknown selected candidate ID: MUST fail!
+    let mut missing = good.clone();
+    missing.selected_probe_ids.push("ghost_probe".to_owned());
+    let err_miss = verify_sound_certificate(&base, &parts, b10, &caps, &missing, 120)
+        .expect_err("unknown selected candidate must be rejected");
+    assert!(
+        err_miss.contains("missing_or_unknown_candidate"),
+        "{err_miss}"
+    );
+
+    // (c) Unsound dual upper bound below OPT: MUST fail!
+    let mut unsound_dual = good.clone();
+    unsound_dual.dual_upper_bound = Some(119);
+    let err_dual = verify_sound_certificate(&base, &parts, b10, &caps, &unsound_dual, 120)
+        .expect_err("dual < OPT must be rejected");
+    assert!(err_dual.contains("unsound_dual_upper_bound"), "{err_dual}");
+
+    // Bounded redacted JSONL verification record.
+    let jsonl = format!(
+        "{{\"bead_id\":\"RC-T101\",\"case\":\"zero_budget_and_negative_controls\",\"zero_stop\":\"{}\",\"zero_dual_unknown\":{},\"impossibility_stop\":\"{}\",\"rejected\":[\"{}\",\"{}\",\"{}\"]}}",
+        z_cert.stop_reason.as_str(),
+        z_cert.dual_gap_unknown,
+        imp_cert.stop_reason.as_str(),
+        err_over,
+        err_miss,
+        err_dual
+    );
+    assert!(jsonl.contains("RC-T101"));
+    assert!(jsonl.contains("zero_budget_abstain"));
 }

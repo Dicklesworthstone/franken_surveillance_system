@@ -20,4 +20,6 @@ exec python3 -B "$ROOT/scripts/e2e/rc_runner_guard.py" \
   --out-dir "$OUT_DIR" \
   --jsonl-name "rc_t77_attempts.jsonl" \
   --log-name "rc_t77_run.log" \
+  --require-bin "FSS_BIN" \
+  --require-bin "FSS_MCP_BIN" \
   --py-test "tests/test_rc_t77_session_allowance.py"

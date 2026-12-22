@@ -97,6 +97,44 @@ struct Options {
     inline_schemas: bool,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum CommandAction {
+    Help,
+    Version { json: bool },
+    Serve(Options),
+}
+
+fn parse_action(args: impl IntoIterator<Item = OsString>) -> Result<CommandAction, &'static str> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if args.is_empty() {
+        return Err("--root is required");
+    }
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        let mut saw_version = false;
+        let mut saw_json = false;
+        for arg in args {
+            if arg == "--version" || arg == "-V" {
+                if saw_version {
+                    return Err("duplicate version flag");
+                }
+                saw_version = true;
+            } else if arg == "--json" {
+                if saw_json {
+                    return Err("duplicate json flag");
+                }
+                saw_json = true;
+            } else {
+                return Err("unexpected version argument");
+            }
+        }
+        return Ok(CommandAction::Version { json: saw_json });
+    }
+    match options(args)? {
+        Some(opts) => Ok(CommandAction::Serve(opts)),
+        None => Ok(CommandAction::Help),
+    }
+}
+
 fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, &'static str> {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
@@ -234,10 +272,22 @@ fn main() -> ExitCode {
         allow_visual_hydration,
         granted_capabilities,
         inline_schemas,
-    } = match options(std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => {
+    } = match parse_action(std::env::args_os().skip(1)) {
+        Ok(CommandAction::Serve(options)) => options,
+        Ok(CommandAction::Help) => {
             eprint!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(CommandAction::Version { json: true }) => {
+            let provenance = fss_core::build_provenance::BuildProvenance::current().to_json();
+            println!(
+                "{{\"schema\":\"fss.mcp_version.v1\",\"version\":\"{}\",\"buildProvenance\":{provenance}}}",
+                env!("CARGO_PKG_VERSION")
+            );
+            return ExitCode::SUCCESS;
+        }
+        Ok(CommandAction::Version { json: false }) => {
+            println!("fss-mcp {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(message) => {
@@ -298,6 +348,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_action_parses_json_and_rejects_extra_args() {
+        assert_eq!(
+            parse_action([OsString::from("--version")]),
+            Ok(CommandAction::Version { json: false })
+        );
+        assert_eq!(
+            parse_action([OsString::from("--version"), OsString::from("--json")]),
+            Ok(CommandAction::Version { json: true })
+        );
+        assert_eq!(
+            parse_action([OsString::from("--json"), OsString::from("--version")]),
+            Ok(CommandAction::Version { json: true })
+        );
+        assert!(parse_action([OsString::from("--version"), OsString::from("--root")]).is_err());
+    }
 
     #[test]
     fn owner_scope_is_explicit_and_options_are_total() {

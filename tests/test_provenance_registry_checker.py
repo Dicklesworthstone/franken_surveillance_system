@@ -412,17 +412,17 @@ class ProvenanceRegistryCheckerTests(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertIn(ERR_PROV_CORRUPT_FILE, {e.code for e in res.errors})
 
-        # 2000 deep row in json
+        # 2000 deep row in json (build iteratively so Python 3.12 json.dumps does not hit RecursionError
+        # during test fixture construction before validate_provenance_registry runs!)
         self.setUp()
         data = self._read_json()
-        deep_row = dict(data["provenanceClasses"][0])
-        curr = deep_row
-        for _ in range(2000):
-            nxt = {}
-            curr["nested"] = nxt
-            curr = nxt
-        data["provenanceClasses"][0] = deep_row
-        self._write_json(data)
+        sentinel = "__DEEP_NESTED_SENTINEL_2000__"
+        data["provenanceClasses"][0]["nested"] = sentinel
+        deep_json = '{"nested":' * 2000 + "{}" + "}" * 2000
+        raw_payload = json.dumps(data, indent=2).replace(f'"{sentinel}"', deep_json, 1)
+        (self.fake_root / "architecture/provenance_classes.json").write_text(
+            raw_payload, encoding="utf-8"
+        )
         res = validate_provenance_registry(self.fake_root)
         self.assertFalse(res.passed)
         self.assertIn(ERR_PROV_CORRUPT_FILE, {e.code for e in res.errors})
