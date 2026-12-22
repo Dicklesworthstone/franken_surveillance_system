@@ -311,6 +311,317 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
             )
         self.assertFalse(dest_dirty.exists(), "destination must never be published on mid-build tracked edit")
 
+    def test_11_git_staged_unstaged_nested_untracked_and_ignored_controls(self) -> None:
+        """Verify positive Git, ignored artifact, staged-only, unstaged-only, and nested untracked controls."""
+        repo, expected_root = build_clean_temp_repo(self.tmp_dir)
+        # Add .gitignore to the clean baseline and update MANIFEST.sha256 cleanly.
+        (repo / ".gitignore").write_text("ignored_build.log\nignored_dir/\n", encoding="utf-8")
+        entries = {
+            ".gitignore": sha256_file(repo / ".gitignore"),
+            "README.md": sha256_file(repo / "README.md"),
+            "src/lib.rs": sha256_file(repo / "src/lib.rs"),
+        }
+        (repo / "MANIFEST.sha256").write_text(
+            "".join(f"{entries[k]}  {k}\n" for k in sorted(entries)),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", ".gitignore", "MANIFEST.sha256"], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add gitignore"], cwd=str(repo), check=True)
+        before_root = tac.compute_manifest_root(entries)
+
+        # Ignored build artifacts MUST NOT dirty clean-tree admission.
+        (repo / "ignored_build.log").write_text("ignored build output\n", encoding="utf-8")
+        (repo / "ignored_dir").mkdir()
+        (repo / "ignored_dir/artifact.o").write_bytes(b"\x7fELF")
+        rc_clean, rep_clean = self.run_cli(repo, "--require-git-clean")
+        self.record_jsonl("git_ignored_artifacts_clean", rep_clean, "qualified_clean", rc_clean)
+        self.assertEqual(rc_clean, 0)
+        self.assertTrue(rep_clean["clean_tree"])
+        self.assertEqual(rep_clean["manifest_root_sha256"], before_root)
+        self.assertEqual(rep_clean["git_porcelain"], [])
+
+        # Nested ordinary untracked file MUST be refused and explicitly named.
+        (repo / "src/nested").mkdir()
+        (repo / "src/nested/unlisted.rs").write_text("pub fn rogue() {}\n", encoding="utf-8")
+        rc_nested, rep_nested = self.run_cli(repo, "--require-git-clean")
+        self.record_jsonl("git_nested_untracked", rep_nested, "refused", rc_nested)
+        self.assertNotEqual(rc_nested, 0)
+        self.assertIn("ERR-TREE-UNTRACKED-FILES", rep_nested["error_ids"])
+        self.assertIn("src/nested/unlisted.rs", rep_nested["untracked_files"])
+        self.assertTrue(any("src/nested/unlisted.rs" in line for line in rep_nested["git_porcelain"]))
+        (repo / "src/nested/unlisted.rs").unlink()
+        (repo / "src/nested").rmdir()
+
+        # Unstaged-only modification MUST be refused and named in unstaged_changes & porcelain.
+        orig_readme = (repo / "README.md").read_text(encoding="utf-8")
+        (repo / "README.md").write_text("# Unstaged Edit\n", encoding="utf-8")
+        rc_unstaged, rep_unstaged = self.run_cli(repo, "--require-git-clean")
+        self.record_jsonl("git_unstaged_only", rep_unstaged, "refused", rc_unstaged)
+        self.assertNotEqual(rc_unstaged, 0)
+        self.assertIn("ERR-TREE-DIRTY", rep_unstaged["error_ids"])
+        self.assertIn("README.md", rep_unstaged["unstaged_changes"])
+        self.assertEqual(rep_unstaged["staged_changes"], [])
+        self.assertTrue(any("README.md" in line for line in rep_unstaged["git_porcelain"]))
+
+        # Staged-only modification MUST be refused and named in staged_changes & porcelain.
+        subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+        rc_staged, rep_staged = self.run_cli(repo, "--require-git-clean")
+        self.record_jsonl("git_staged_only", rep_staged, "refused", rc_staged)
+        self.assertNotEqual(rc_staged, 0)
+        self.assertIn("ERR-TREE-DIRTY", rep_staged["error_ids"])
+        self.assertIn("README.md", rep_staged["staged_changes"])
+        self.assertEqual(rep_staged["unstaged_changes"], [])
+        self.assertTrue(any("README.md" in line for line in rep_staged["git_porcelain"]))
+
+        # Restore clean state and confirm identical manifest root.
+        subprocess.run(["git", "reset", "-q", "HEAD", "README.md"], cwd=str(repo), check=True)
+        (repo / "README.md").write_text(orig_readme, encoding="utf-8")
+        rc_after, rep_after = self.run_cli(repo, "--require-git-clean")
+        self.assertEqual(rc_after, 0)
+        self.assertEqual(rep_after["manifest_root_sha256"], before_root)
+        self.assertEqual(rep_after["git_porcelain"], [])
+
+    def test_12_archive_untracked_and_excluded_build_outputs(self) -> None:
+        """Archive snapshots (no .git) must reject root/nested unmanifested files while distinguishing excluded build dirs."""
+        repo, expected_root = build_clean_temp_repo(self.tmp_dir)
+        exported = self.tmp_dir / "exported_archive_untracked"
+        exported.mkdir()
+        archive_bytes = subprocess.check_output(["git", "archive", "HEAD"], cwd=str(repo))
+        subprocess.run(["tar", "-x", "-C", str(exported)], input=archive_bytes, check=True)
+
+        # Excluded build outputs (`target/`, `__pycache__/`, `.rch-target-demo/`) remain cleanly ignored.
+        (exported / "target/debug").mkdir(parents=True)
+        (exported / "target/debug/fss").write_bytes(b"bin")
+        (exported / "src/__pycache__").mkdir(parents=True)
+        (exported / "src/__pycache__/mod.pyc").write_bytes(b"pyc")
+        (exported / ".rch-target-demo").mkdir()
+        (exported / ".rch-target-demo/cache.bin").write_bytes(b"rch")
+        rc_ok, rep_ok = self.run_cli(exported, "--require-clean")
+        self.record_jsonl("archive_excluded_outputs_clean", rep_ok, "qualified_clean", rc_ok)
+        self.assertEqual(rc_ok, 0)
+        self.assertTrue(rep_ok["clean_tree"])
+        self.assertEqual(rep_ok["manifest_root_sha256"], expected_root)
+
+        # Ordinary root and nested unmanifested files in archive MUST be refused and named!
+        (exported / "UNLISTED_ARCHIVE.md").write_text("stray\n", encoding="utf-8")
+        (exported / "src/nested_unlisted.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+        rc_dirty, rep_dirty = self.run_cli(exported, "--require-clean")
+        self.record_jsonl("archive_untracked_refused", rep_dirty, "refused", rc_dirty)
+        self.assertNotEqual(rc_dirty, 0)
+        self.assertFalse(rep_dirty["clean_tree"])
+        self.assertIn("ERR-TREE-UNTRACKED-FILES", rep_dirty["error_ids"])
+        self.assertIn("UNLISTED_ARCHIVE.md", rep_dirty["untracked_files"])
+        self.assertIn("src/nested_unlisted.rs", rep_dirty["untracked_files"])
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "chmod 000 requires non-root POSIX")
+    def test_13_unreadable_input_refused_with_typed_diagnostic(self) -> None:
+        """Unreadable manifested inputs must fail closed with typed ERR-TREE-UNREADABLE-INPUT."""
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        target = repo / "src/lib.rs"
+        target.chmod(0o000)
+        try:
+            rc, report = self.run_cli(repo, "--require-clean")
+        finally:
+            target.chmod(0o644)
+        self.record_jsonl("unreadable_input", report, "refused", rc)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(report["clean_tree"])
+        self.assertIn("ERR-TREE-UNREADABLE-INPUT", report["error_ids"])
+        self.assertIn("src/lib.rs", report["unreadable_paths"])
+
+    @unittest.skipUnless(os.name == "posix", "requires executable POSIX probe scripts")
+    def test_14_second_process_all_three_binaries_provenance_and_jsonl(self) -> None:
+        """Install all 3 binaries via package_cli, then verify them from a separate process with redacted JSONL."""
+        import package_cli
+
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
+        env = tac.build_env_vars(report)
+        prov = {
+            "schema": "fss.build_provenance.v1",
+            "source_mode": report["source_kind"],
+            "clean_tree": True,
+            "binding_status": "clean_git",
+            "git_commit_sha": report["git_commit_sha"],
+            "git_tree_sha256": report["git_tree_sha256"],
+            "manifest_root_sha256": report["manifest_root_sha256"],
+            "admission_receipt_sha256": env["FSS_BUILD_ADMISSION_DIGEST"],
+        }
+
+        def make_probe_bin(path: Path, payload: dict) -> None:
+            encoded = json.dumps(payload, sort_keys=True)
+            path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{encoded}'\n", encoding="utf-8")
+            path.chmod(0o755)
+
+        bin_src = self.tmp_dir / "built-bins"
+        bin_src.mkdir()
+        payloads = {
+            "fss": {"schema": "fss.capabilities.v1", "buildProvenance": prov},
+            "fss-daemon": {"schema": "fss.daemon_version.v1", "buildProvenance": prov},
+            "fss-mcp": {"schema": "fss.mcp_version.v1", "buildProvenance": prov},
+        }
+        messages = []
+        for name, payload in payloads.items():
+            exe = bin_src / name
+            make_probe_bin(exe, payload)
+            owner = "fss-daemon" if name == "fss-daemon" else "fss-cli"
+            messages.append(json.dumps({
+                "reason": "compiler-artifact",
+                "manifest_path": str((package_cli.ROOT / "crates" / owner / "Cargo.toml").resolve()),
+                "target": {"kind": ["bin"], "name": name},
+                "executable": str(exe),
+            }))
+        messages.append(json.dumps({"reason": "build-finished", "success": True}))
+
+        dest = self.tmp_dir / "installed-all-three"
+        package_cli.install(
+            dest,
+            [],
+            messages,
+            verify_tree=lambda: package_cli.assert_unchanged_clean_tree(repo, report),
+        )
+
+        # Spawn an independent second Python process to reopen all 3 binaries and write redacted JSONL.
+        audit_jsonl = self.tmp_dir / "three_binary_audit.jsonl"
+        report_json = self.tmp_dir / "admission_report.json"
+        report_json.write_text(json.dumps(report), encoding="utf-8")
+        verifier_code = (
+            "import json, sys; from pathlib import Path; "
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+            "import package_cli; "
+            "rep = json.loads(Path(sys.argv[1]).read_text()); "
+            "rec = package_cli.verify_installed_binaries(Path(sys.argv[2]), rep, jsonl_path=Path(sys.argv[3])); "
+            "print(json.dumps(rec, sort_keys=True))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", verifier_code, str(report_json), str(dest), str(audit_jsonl)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = [json.loads(line) for line in audit_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "pass")
+        self.assertEqual(set(rows[0]["binary_digests"].keys()), {"fss", "fss-daemon", "fss-mcp"})
+        self.assertEqual(rows[0]["manifest_root_sha256"], report["manifest_root_sha256"])
+
+        # Now tamper ONLY fss-daemon provenance -> second process MUST refuse with ERR-BINARY-PROVENANCE-STALE!
+        stale_prov = {**prov, "manifest_root_sha256": "sha256:" + "0" * 64}
+        make_probe_bin(dest / "fss-daemon", {"schema": "fss.daemon_version.v1", "buildProvenance": stale_prov})
+        proc_bad = subprocess.run(
+            [sys.executable, "-B", "-c", verifier_code, str(report_json), str(dest), str(audit_jsonl)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc_bad.returncode, 0)
+        self.assertIn("ERR-BINARY-PROVENANCE-STALE", proc_bad.stderr)
+        rows2 = [json.loads(line) for line in audit_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(rows2), 2)
+        self.assertEqual(rows2[1]["status"], "refused")
+        self.assertEqual(rows2[1]["error_id"], "ERR-BINARY-PROVENANCE-STALE")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX executable shell stubs")
+    def test_15_package_cli_build_and_stdin_paused_mutation_controls(self) -> None:
+        """Exercise real package_cli.py --build and stdin completed-message CLI paths with mid-build mutations."""
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        # Create minimal crate manifests so package_cli --root <repo> validates owners cleanly.
+        (repo / "crates/fss-cli").mkdir(parents=True)
+        (repo / "crates/fss-daemon").mkdir(parents=True)
+        (repo / "crates/fss-cli/Cargo.toml").write_text("[package]\nname='fss-cli'\n", encoding="utf-8")
+        (repo / "crates/fss-daemon/Cargo.toml").write_text("[package]\nname='fss-daemon'\n", encoding="utf-8")
+        entries = {
+            "README.md": sha256_file(repo / "README.md"),
+            "src/lib.rs": sha256_file(repo / "src/lib.rs"),
+            "crates/fss-cli/Cargo.toml": sha256_file(repo / "crates/fss-cli/Cargo.toml"),
+            "crates/fss-daemon/Cargo.toml": sha256_file(repo / "crates/fss-daemon/Cargo.toml"),
+        }
+        (repo / "MANIFEST.sha256").write_text(
+            "".join(f"{entries[k]}  {k}\n" for k in sorted(entries)),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add fixture crate manifests"], cwd=str(repo), check=True)
+
+        fake_target = self.tmp_dir / "fake-cargo-out"
+        fake_target.mkdir()
+        msgs = []
+        for name, owner in (("fss", "fss-cli"), ("fss-daemon", "fss-daemon"), ("fss-mcp", "fss-cli")):
+            exe = fake_target / name
+            exe.write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
+            exe.chmod(0o755)
+            msgs.append(json.dumps({
+                "reason": "compiler-artifact",
+                "manifest_path": str((repo / "crates" / owner / "Cargo.toml").resolve()),
+                "target": {"kind": ["bin"], "name": name},
+                "executable": str(exe),
+            }))
+        msgs.append(json.dumps({"reason": "build-finished", "success": True}))
+        msg_file = self.tmp_dir / "cargo_messages.jsonl"
+        msg_file.write_text("\n".join(msgs) + "\n", encoding="utf-8")
+
+        # 1) Completed-message stdin installation on clean repo succeeds.
+        dest_stdin = self.tmp_dir / "install-stdin-clean"
+        with msg_file.open("r", encoding="utf-8") as stdin_fh:
+            proc_stdin = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--root", str(repo), "--require-clean", str(dest_stdin)],
+                stdin=stdin_fh,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(proc_stdin.returncode, 0, proc_stdin.stderr)
+        self.assertTrue((dest_stdin / "fss").is_file())
+        self.assertTrue((dest_stdin / "fss-daemon").is_file())
+        self.assertTrue((dest_stdin / "fss-mcp").is_file())
+
+        # 2) Fake cargo wrapper that pauses mid-build and mutates 1 untracked file -> --build --require-clean refuses!
+        fake_bin = self.tmp_dir / "fake-bin"
+        fake_bin.mkdir()
+        cargo_untracked = fake_bin / "cargo"
+        cargo_untracked.write_text(
+            "#!/bin/sh\n"
+            f"printf 'mid-build-untracked\\n' > '{repo / 'PAUSED_UNTRACKED.md'}'\n"
+            f"cat '{msg_file}'\n",
+            encoding="utf-8",
+        )
+        cargo_untracked.chmod(0o755)
+        dest_build_untracked = self.tmp_dir / "install-build-untracked"
+        env_fake = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+        proc_u = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--root", str(repo), "--build", "debug", "--require-clean", str(dest_build_untracked)],
+            env=env_fake,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc_u.returncode, 0)
+        self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", proc_u.stderr)
+        self.assertFalse(dest_build_untracked.exists())
+        (repo / "PAUSED_UNTRACKED.md").unlink()
+
+        # 3) Fake cargo wrapper that pauses mid-build and mutates 1 tracked file -> --build --require-clean refuses!
+        orig_readme = (repo / "README.md").read_text(encoding="utf-8")
+        cargo_untracked.write_text(
+            "#!/bin/sh\n"
+            f"printf '# mutated during build\\n' > '{repo / 'README.md'}'\n"
+            f"cat '{msg_file}'\n",
+            encoding="utf-8",
+        )
+        dest_build_tracked = self.tmp_dir / "install-build-tracked"
+        proc_t = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--root", str(repo), "--build", "debug", "--require-clean", str(dest_build_tracked)],
+            env=env_fake,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc_t.returncode, 0)
+        self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", proc_t.stderr)
+        self.assertFalse(dest_build_tracked.exists())
+        (repo / "README.md").write_text(orig_readme, encoding="utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()

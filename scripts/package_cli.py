@@ -56,7 +56,7 @@ def verify_no_symlink_escape(path: Path, boundary: Path) -> None:
         ) from exc
 
 
-def artifacts(lines, required):
+def artifacts(lines, required, *, root=ROOT):
     files = {}
     finished = False
     for line in lines:
@@ -74,7 +74,7 @@ def artifacts(lines, required):
             name = target.get("name")
             if name not in required or name in files:
                 raise ValueError(f"unexpected or duplicate binary {name}")
-            manifest = ROOT / "crates" / OWNERS[name] / "Cargo.toml"
+            manifest = (root / "crates" / OWNERS[name] / "Cargo.toml").resolve()
             path = Path(row["executable"])
             if (Path(row.get("manifest_path", "")).resolve() != manifest
                     or not path.is_absolute() or path.name != name + SUFFIX):
@@ -118,12 +118,13 @@ def assert_unchanged_clean_tree(root: Path, baseline_report: dict) -> dict:
     return final_report
 
 
-def install(dest, aliases, lines, *, readers=False, verify_tree=None):
-    names = companion_names()
+def install(dest, aliases, lines, *, readers=False, verify_tree=None, root=ROOT):
+    src_dir = root / "crates/fss-cli/src"
+    names = companion_names(src_dir if (src_dir / "multicall.rs").is_file() else ROOT / "crates/fss-cli/src")
     if len(set(aliases)) != len(aliases) or set(aliases).difference(names):
         raise ValueError("unknown or duplicate companion")
     required = {"fss", "fss-mcp"} if readers else {"fss"} if aliases else OWNERS.keys()
-    files = artifacts(lines, required)
+    files = artifacts(lines, required, root=root)
     if os.path.lexists(dest):
         raise FileExistsError(f"destination already exists: {dest}")
     # Copy once per binary so future Cargo builds cannot change installed bytes.
@@ -178,6 +179,89 @@ def check_reader_provenance(report, cli, mcp):
         raise ValueError("ERR-BINARY-PROVENANCE-STALE: reader identities disagree with admission")
 
 
+def check_all_binary_provenance(report, cli, daemon, mcp):
+    """Verify all three shipped binaries (`fss`, `fss-daemon`, `fss-mcp`) agree on exact provenance."""
+    check_reader_provenance(report, cli, mcp)
+    if not isinstance(daemon, dict) or daemon != cli:
+        raise ValueError("ERR-BINARY-PROVENANCE-STALE: fss-daemon provenance disagrees with fss/fss-mcp")
+
+
+def verify_installed_binaries(dest: Path, report: dict, *, jsonl_path: Path | None = None) -> dict:
+    """Reopen all three installed binaries (`fss`, `fss-daemon`, `fss-mcp`), verify their provenance
+    matches each other and `report`, and optionally append a bounded redacted JSONL record."""
+    probes = (
+        ("fss", ["capabilities", "--json"]),
+        ("fss-daemon", ["--version", "--json"]),
+        ("fss-mcp", ["--version", "--json"]),
+    )
+    binary_digests = {}
+    provenances = {}
+    commands = []
+    error_id = None
+    status = "pass"
+    try:
+        for name, argv in probes:
+            exe = dest / (name + SUFFIX)
+            fingerprint(exe)
+            binary_digests[name] = "sha256:" + digest(exe)
+            commands.append([name, *argv])
+            proc = subprocess.run(
+                [str(exe), *argv],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise ValueError(
+                    f"ERR-BINARY-PROVENANCE-STALE: {name} {' '.join(argv)} failed (rc={proc.returncode})"
+                )
+            parsed = json.loads(proc.stdout)
+            prov = parsed.get("buildProvenance") if isinstance(parsed, dict) else None
+            if not isinstance(prov, dict):
+                raise ValueError(f"ERR-BINARY-PROVENANCE-STALE: {name} omitted buildProvenance")
+            provenances[name] = prov
+        check_all_binary_provenance(report, provenances["fss"], provenances["fss-daemon"], provenances["fss-mcp"])
+    except Exception as exc:
+        status = "refused"
+        msg = str(exc)
+        error_id = "ERR-BINARY-PROVENANCE-STALE" if "PROVENANCE" in msg else "ERR-TREE-PROVENANCE-VERIFY-FAILED"
+        record = {
+            "schema": "fss.binary_provenance_audit.v1",
+            "commands": commands,
+            "source_kind": report.get("source_kind"),
+            "git_commit_sha": report.get("git_commit_sha"),
+            "git_tree_sha256": report.get("git_tree_sha256"),
+            "manifest_root_sha256": report.get("manifest_root_sha256"),
+            "admission_digest": tree_admission_check.build_env_vars(report)["FSS_BUILD_ADMISSION_DIGEST"],
+            "binary_digests": binary_digests,
+            "status": status,
+            "error_id": error_id,
+        }
+        if jsonl_path is not None:
+            with jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
+        raise
+
+    record = {
+        "schema": "fss.binary_provenance_audit.v1",
+        "commands": commands,
+        "source_kind": report.get("source_kind"),
+        "git_commit_sha": report.get("git_commit_sha"),
+        "git_tree_sha256": report.get("git_tree_sha256"),
+        "manifest_root_sha256": report.get("manifest_root_sha256"),
+        "admission_digest": tree_admission_check.build_env_vars(report)["FSS_BUILD_ADMISSION_DIGEST"],
+        "binary_digests": binary_digests,
+        "status": status,
+        "error_id": error_id,
+    }
+    if jsonl_path is not None:
+        with jsonl_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
 def run_reader_command(dest, aliases, report, command):
     """Compile the simulator under the same admission as its newly installed readers."""
     env = build_environment(report, os.environ)
@@ -211,9 +295,9 @@ def run_reader_command(dest, aliases, report, command):
     return rc if rc >= 0 else 128 - rc
 
 
-def build_messages(profile, aliases, readers, *, require_clean=False, pre_report=None):
+def build_messages(profile, aliases, readers, *, require_clean=False, pre_report=None, root=ROOT):
     report = pre_report or tree_admission_check.check_tree(
-        ROOT,
+        root,
         require_clean=require_clean,
         verify_manifest_contents=require_clean or readers,
     )
@@ -233,7 +317,7 @@ def build_messages(profile, aliases, readers, *, require_clean=False, pre_report
     if profile == "release":
         command.append("--release")
     # Exhausting the generator requires both Cargo's JSON completion and a clean exit.
-    with subprocess.Popen(command, cwd=ROOT, env=build_env, stdout=subprocess.PIPE, encoding="utf-8") as cargo:
+    with subprocess.Popen(command, cwd=root, env=build_env, stdout=subprocess.PIPE, encoding="utf-8") as cargo:
         yield from cargo.stdout
         if cargo.wait():
             raise subprocess.CalledProcessError(cargo.returncode, command)
@@ -242,6 +326,8 @@ def build_messages(profile, aliases, readers, *, require_clean=False, pre_report
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dest", type=Path, help="new directory under an existing trusted parent")
+    parser.add_argument("--root", type=Path, default=ROOT,
+                        help="source snapshot root to admit and package (defaults to repository root)")
     parser.add_argument("--build", choices=("debug", "release"),
                         help="run Cargo directly, otherwise redirect a completed local Cargo JSON file")
     parser.add_argument("--alias", action="append", default=[],
@@ -266,11 +352,12 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     try:
+        tree_root = args.root.resolve()
         pre_report = None
         verify_tree = None
         if args.require_clean or args.reader_command:
             pre_report = tree_admission_check.check_tree(
-                ROOT,
+                tree_root,
                 require_clean=args.require_clean,
                 verify_manifest_contents=True,
             )
@@ -279,7 +366,7 @@ def main():
                 raise ValueError(
                     f"ERR-TREE-DIRTY: refusing clean packaging: {pre_report['error_ids']}"
                 )
-            verify_tree = lambda: assert_unchanged_clean_tree(ROOT, pre_report)
+            verify_tree = lambda: assert_unchanged_clean_tree(tree_root, pre_report)
         if args.build:
             install(
                 args.dest,
@@ -290,14 +377,16 @@ def main():
                     args.readers,
                     require_clean=args.require_clean,
                     pre_report=pre_report,
+                    root=tree_root,
                 ),
                 readers=args.readers,
                 verify_tree=verify_tree,
+                root=tree_root,
             )
             if args.reader_command:
                 return run_reader_command(args.dest, args.alias, pre_report, args.reader_command)
         elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
-            install(args.dest, args.alias, sys.stdin, readers=args.readers, verify_tree=verify_tree)
+            install(args.dest, args.alias, sys.stdin, readers=args.readers, verify_tree=verify_tree, root=tree_root)
         else:
             raise ValueError("use --build or redirect a completed Cargo JSON file, never a live pipe")
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
