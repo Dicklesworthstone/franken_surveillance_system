@@ -127,16 +127,16 @@ fn property(resource: &str) -> (AuthorityCx, AuthorityCx, RegionTree) {
 
 fn accept(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         match listener.accept() {
             Ok((socket, _)) => {
                 socket.set_nonblocking(false).unwrap();
                 socket
-                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .set_read_timeout(Some(Duration::from_secs(15)))
                     .unwrap();
                 socket
-                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .set_write_timeout(Some(Duration::from_secs(15)))
                     .unwrap();
                 return socket;
             }

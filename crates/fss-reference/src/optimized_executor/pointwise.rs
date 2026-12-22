@@ -7,6 +7,9 @@
 //! `scalar_executor::activation_silu`; out-of-range lanes compute a discarded value and are
 //! selected away exactly where the reference branches.
 
+use std::simd::Simd;
+use std::simd::num::SimdFloat;
+
 use fss_model_ir::{GraphNode, OpCode};
 
 use crate::ExecError;
@@ -28,64 +31,71 @@ pub(super) fn silu_in_place(values: &mut [f32]) {
 
 #[inline(always)]
 fn silu_lanes(chunk: &mut [f32; SILU_LANES]) {
-    const L: usize = SILU_LANES;
-    let mut value = [0.0_f64; L];
-    let mut arg = [0.0_f64; L];
-    let mut r = [0.0_f64; L];
-    let mut scale = [0.0_f64; L];
-    for l in 0..L {
-        value[l] = f64::from(chunk[l]);
-        // activation_exp_negative(-|value|): range reduction.
-        arg[l] = -value[l].abs();
-        let k = (arg[l] * std::f64::consts::LOG2_E - 0.5) as i32;
-        r[l] = arg[l] - f64::from(k) * std::f64::consts::LN_2;
-        // Saturated k for discarded lanes stays representable: i32::MIN + 1023 does not overflow.
-        scale[l] = f64::from_bits((k.wrapping_add(1023) as u64) << 52);
-    }
-    let mut term = [1.0_f64; L];
-    let mut sum = [1.0_f64; L];
-    for n in 1_u32..=16 {
-        let divisor = f64::from(n);
-        // For n = 1, 2, 4, 8, 16 the reciprocal is an exact power of two, so `t / n` and
-        // `t * (1 / n)` are correctly rounded values of the same real number: identical bits
-        // (including subnormal results, zeros, infinities and NaN). Other n keep the division.
-        if n.is_power_of_two() {
-            let reciprocal = 1.0 / divisor;
-            for l in 0..L {
-                term[l] = term[l] * r[l] * reciprocal;
-                sum[l] += term[l];
-            }
-        } else {
-            for l in 0..L {
-                term[l] = term[l] * r[l] / divisor;
-                sum[l] += term[l];
+    // Evaluate two 4-wide `Simd<f64, 4>` vectors with the exact per-element IEEE-754 operation
+    // sequence of `scalar_executor::activation_silu` (0-ULP bit-identical).
+    for half in 0..2 {
+        let base = half * 4;
+        let v = Simd::<f64, 4>::from_array([
+            f64::from(chunk[base]),
+            f64::from(chunk[base + 1]),
+            f64::from(chunk[base + 2]),
+            f64::from(chunk[base + 3]),
+        ]);
+        let arg = -v.abs();
+        let k_f = arg * Simd::splat(std::f64::consts::LOG2_E) - Simd::splat(0.5);
+        let k_arr = k_f.to_array();
+        let k = [
+            k_arr[0] as i32,
+            k_arr[1] as i32,
+            k_arr[2] as i32,
+            k_arr[3] as i32,
+        ];
+        let k_f64 = Simd::<f64, 4>::from_array([
+            f64::from(k[0]),
+            f64::from(k[1]),
+            f64::from(k[2]),
+            f64::from(k[3]),
+        ]);
+        let r = arg - k_f64 * Simd::splat(std::f64::consts::LN_2);
+        let scale = Simd::<f64, 4>::from_array([
+            f64::from_bits((k[0].wrapping_add(1023) as u64) << 52),
+            f64::from_bits((k[1].wrapping_add(1023) as u64) << 52),
+            f64::from_bits((k[2].wrapping_add(1023) as u64) << 52),
+            f64::from_bits((k[3].wrapping_add(1023) as u64) << 52),
+        ]);
+        let mut term = Simd::<f64, 4>::splat(1.0);
+        let mut sum = Simd::<f64, 4>::splat(1.0);
+        for n in 1_u32..=16 {
+            let divisor = f64::from(n);
+            if n.is_power_of_two() {
+                let reciprocal = Simd::splat(1.0 / divisor);
+                term = term * r * reciprocal;
+                sum += term;
+            } else {
+                let d_vec = Simd::splat(divisor);
+                term = (term * r) / d_vec;
+                sum += term;
             }
         }
-    }
-    // The reference branches `v >= 0 ? v / (1 + t) : v * t / (1 + t)`. Since `v * 1.0 == v`
-    // exactly (also for zeros, infinities and NaN), both arms are `(v * m) / (1 + t)` with
-    // `m = 1` or `m = t`: a data-independent select instead of an unpredictable branch, and
-    // one vectorizable division per element.
-    let mut result = [0.0_f32; L];
-    for l in 0..L {
-        let tail = if arg[l] < -700.0 {
-            0.0
-        } else {
-            sum[l] * scale[l]
-        };
-        let v = value[l];
-        let m = if v >= 0.0 { 1.0 } else { tail };
-        result[l] = (v * m / (1.0 + tail)) as f32;
-    }
-    for l in 0..L {
-        let x = chunk[l];
-        chunk[l] = if x.is_nan() || x == f32::NEG_INFINITY {
-            f32::from_bits(0x7fc0_0000)
-        } else if x == f32::INFINITY {
-            x
-        } else {
-            result[l]
-        };
+        let scaled = (sum * scale).to_array();
+        let arg_arr = arg.to_array();
+        let v_arr = v.to_array();
+        for lane in 0..4 {
+            let x = chunk[base + lane];
+            chunk[base + lane] = if x.is_nan() || x == f32::NEG_INFINITY {
+                f32::from_bits(0x7fc0_0000)
+            } else if x == f32::INFINITY {
+                x
+            } else {
+                let tail = if arg_arr[lane] < -700.0 {
+                    0.0
+                } else {
+                    scaled[lane]
+                };
+                let m = if v_arr[lane] >= 0.0 { 1.0 } else { tail };
+                (v_arr[lane] * m / (1.0 + tail)) as f32
+            };
+        }
     }
 }
 

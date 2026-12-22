@@ -13,9 +13,13 @@ use std::time::Duration;
 
 use super::client::ClientRequest;
 use super::framed::{MAX_WIRE_CHUNK, WIRE_LIFETIME_NS};
+#[cfg(feature = "rtsp-tls")]
 use crate::net::tls13::{Tls13Stream, TlsTrustPolicy};
-use fss_core::{ContentDigest, TimestampNs};
+use fss_core::ContentDigest;
+#[cfg(feature = "rtsp-tls")]
+use fss_core::TimestampNs;
 use fss_packet::StreamKey;
+#[cfg(feature = "rtsp-tls")]
 use fss_vault::EntropySource;
 
 #[path = "tcp/ssrc.rs"]
@@ -30,7 +34,7 @@ pub enum TcpSecurityPolicy {
     /// The transport owner independently approved plaintext (`rtsp://`) for this exact route.
     OwnerApprovedPlaintext,
     /// Verified pure-Rust RFC 8446 TLS 1.3 transport (`rtsps://`, e.g. ports `7441`/`322`)
-    /// authenticated against an explicit [`TlsTrustPolicy`] (SPKI pin, custom CA, or OS roots).
+    /// authenticated against an explicit `TlsTrustPolicy` (SPKI pin, custom CA, or OS roots).
     VerifiedTls13,
 }
 
@@ -436,7 +440,7 @@ impl fmt::Debug for RtspTcpLink {
 impl RtspTcpLink {
     /// Make exactly one plaintext connection attempt, then configure a nonblocking socket.
     /// Refuses [`TcpSecurityPolicy::VerifiedTls13`] fail-closed (no silent downgrade); call
-    /// [`Self::connect_tls`] for RTSPS routes.
+    /// `Self::connect_tls` for RTSPS routes.
     pub fn connect(
         binding: TcpBinding,
         limits: TcpLimits,
@@ -520,6 +524,7 @@ impl RtspTcpLink {
     /// Fails closed if `binding.security() != TcpSecurityPolicy::VerifiedTls13`, if the server
     /// certificate fails WebPKI / custom CA / SPKI-pin verification at `now_unix_ns`, or if live
     /// authority revokes/cancels at any checkpoint.
+    #[cfg(feature = "rtsp-tls")]
     #[allow(clippy::too_many_arguments)]
     pub fn connect_tls(
         binding: TcpBinding,
@@ -622,7 +627,7 @@ impl RtspTcpLink {
         })
     }
 
-    /// Returns the verified peer leaf SPKI SHA-256 digest when connected via [`Self::connect_tls`].
+    /// Returns the verified peer leaf SPKI SHA-256 digest when connected via `Self::connect_tls`.
     #[must_use]
     pub const fn verified_peer_spki(&self) -> Option<ContentDigest> {
         self.verified_peer_spki

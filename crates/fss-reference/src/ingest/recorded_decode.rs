@@ -161,13 +161,39 @@ impl RecordedDecodeError {
             Self::H265(fss_codec_h265::DecodeError::Unsupported(_)) => {
                 "ERR-DECODE-H265-UNSUPPORTED-001"
             }
+            Self::Cancelled | Self::Codec(DecodeError::Cancelled) => "ERR-DECODE-CANCELLED-001",
+            Self::Source(source) => match source.as_ref() {
+                FileIngestError::CancellationRequested { .. } => "ERR-DECODE-CANCELLED-001",
+                FileIngestError::RetainedReadLimit
+                | FileIngestError::SpoolCapacityExceeded { .. } => "ERR-DECODE-BOUNDS-001",
+                FileIngestError::EvidenceDeleted { .. }
+                | FileIngestError::DeletedMediaMember { .. } => "ERR-EVIDENCE-DELETED-001",
+                FileIngestError::Spool(error)
+                | FileIngestError::LocalPublication(LocalPublicationError::Spool(error)) => {
+                    match error {
+                        SpoolError::DigestMismatch { .. }
+                        | SpoolError::Corrupt {
+                            kind:
+                                fss_object::CorruptionKind::ContentDigestMismatch { .. }
+                                | fss_object::CorruptionKind::NameDigestMismatch { .. },
+                            ..
+                        } => "ERR-DECODE-CUSTODY-MISMATCH-001",
+                        SpoolError::ObjectTooLarge { .. }
+                        | SpoolError::ReadBudgetExceeded { .. }
+                        | SpoolError::Corrupt {
+                            kind: fss_object::CorruptionKind::DeclaredLengthExceedsLimit { .. },
+                            ..
+                        } => "ERR-DECODE-BOUNDS-001",
+                        _ => "ERR-DECODE-SOURCE-UNAVAILABLE-001",
+                    }
+                }
+                _ => "ERR-DECODE-SOURCE-UNAVAILABLE-001",
+            },
             Self::Limit
+            | Self::Codec(DecodeError::Limit | DecodeError::BudgetExhausted)
             | Self::H264(fss_codec_h264::DecodeError::Limit)
             | Self::H265(fss_codec_h265::DecodeError::Limit) => "ERR-DECODE-BOUNDS-001",
-            Self::Source(source) if source.stable_id() == Some("ERR-EVIDENCE-DELETED-001") => {
-                "ERR-EVIDENCE-DELETED-001"
-            }
-            Self::Unavailable | Self::Source(_) => "ERR-DECODE-SOURCE-UNAVAILABLE-001",
+            Self::Unavailable => "ERR-DECODE-SOURCE-UNAVAILABLE-001",
             Self::CustodyMismatch => "ERR-DECODE-CUSTODY-MISMATCH-001",
             Self::PrivacyMask(error) => error.stable_id(),
             _ => "ERR-DECODE-001",
@@ -680,7 +706,8 @@ pub(crate) fn source_capsule(
     {
         return Err(RecordedDecodeError::InvalidReceipt);
     }
-    deployment.check_file_media_members(&mut [delta.payload_digest, span.segment_sha256].into_iter())?;
+    deployment
+        .check_file_media_members(&mut [delta.payload_digest, span.segment_sha256].into_iter())?;
     let bytes =
         deployment.read_object_bounded(delta.payload_digest, MAX_RECORDED_DECODE_RECEIPT_BYTES)?;
     if bytes.len() > MAX_RECORDED_DECODE_RECEIPT_BYTES

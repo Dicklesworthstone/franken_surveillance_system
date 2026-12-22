@@ -583,6 +583,7 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
         &narrow_refused.cause,
         RecordingError::Decode(err)
             if matches!(err.as_ref(), RecordedDecodeError::Codec(DecodeError::Limit))
+                && err.stable_id() == "ERR-DECODE-BOUNDS-001"
     ));
     assert_eq!(work.model_charged(), 0);
     assert_eq!(*f.deployment.current_anchor(), before);
@@ -606,6 +607,7 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
         &fresh_refused.cause,
         RecordingError::Decode(err)
             if matches!(err.as_ref(), RecordedDecodeError::Codec(DecodeError::Limit))
+                && err.stable_id() == "ERR-DECODE-BOUNDS-001"
     ));
     assert_eq!(work.decode.used(), fresh_work.decode.used());
     assert!(work.decode.used() > 0);

@@ -733,6 +733,33 @@ fn screen_optical_rows(
     })
 }
 
+/// Stage-1 optical quality screening operating strictly on a zero-copy [`MaskedFrameView`]
+/// (`RC-21`, `INV-017`). Unmasked pixels are structurally unreachable through this signature.
+pub fn screen_optical_quality_from_masked_view(
+    view: &crate::ingest::privacy_mask::MaskedFrameView,
+    source_generation: ContentDigest,
+    capture: CaptureInterval,
+    thresholds: OpticalThresholds,
+    checkpoint: impl FnMut() -> Result<(), HealthError>,
+) -> Result<OpticalQualityMetrics, HealthError> {
+    let meta = view.metadata();
+    let frame = HealthFrame {
+        source_generation,
+        segment: meta.frame_sequence,
+        capsule_digest: meta.source_custody_digest,
+        capture,
+        dimensions: meta.dimensions,
+        gap_before: false,
+        pixels: view.masked_luma(),
+    };
+    screen_optical_quality_masked_with_checkpoint(
+        frame,
+        thresholds,
+        &meta.masked_regions,
+        checkpoint,
+    )
+}
+
 fn fill_optical_row_mask(row_mask: &mut [bool], y: usize, rects: &[(usize, usize, usize, usize)]) {
     row_mask.fill(false);
     for &(x0, y0, x1, y1) in rects {

@@ -437,7 +437,7 @@ impl<'scope, 'task, 'policy> Supervisor<'scope, 'task, 'policy> {
         }
         let Parts {
             phase,
-            listener: _,
+            listener,
             parked,
             boundary,
             config,
@@ -453,8 +453,27 @@ impl<'scope, 'task, 'policy> Supervisor<'scope, 'task, 'policy> {
             park_stopped,
         } = self.parts;
         let Some(Phase::Reconnecting(transition)) = phase else {
-            unreachable!("phase checked above")
+            return Err(Box::new(Self {
+                parts: Parts {
+                    phase,
+                    listener,
+                    parked,
+                    boundary,
+                    config,
+                    clock,
+                    eof_seen,
+                    accepted_ready,
+                    bootstrap_ready,
+                    verification_ready,
+                    verification_blocked,
+                    reconnect_blocked,
+                    reconnect_retryable,
+                    startup_blocked,
+                    park_stopped,
+                },
+            }));
         };
+        drop(listener);
         let reconnect::Parts {
             bridge,
             tail,

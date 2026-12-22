@@ -231,6 +231,61 @@ fn budget_limits_and_wrong_interpretation_publish_nothing() -> TestResult {
 }
 
 #[test]
+fn interrupted_reads_do_not_claim_media_loss() {
+    let digest = ContentDigest::sha256(b"one recorded source");
+    let mismatch = SpoolError::DigestMismatch {
+        declared: digest,
+        computed: ContentDigest::sha256(b"different bytes"),
+    };
+    for (cause, expected) in [
+        (
+            FileIngestError::Spool(SpoolError::Missing(digest)),
+            "ERR-DECODE-SOURCE-UNAVAILABLE-001",
+        ),
+        (
+            FileIngestError::DeletedMediaMember { digest },
+            "ERR-EVIDENCE-DELETED-001",
+        ),
+        (
+            FileIngestError::LocalPublication(LocalPublicationError::Spool(mismatch)),
+            "ERR-DECODE-CUSTODY-MISMATCH-001",
+        ),
+    ] {
+        assert_eq!(RecordedDecodeError::from(cause).stable_id(), expected);
+    }
+    let interrupted = FileIngestError::CancellationRequested {
+        stage: "retained_source:read",
+    };
+    let exhausted = FileIngestError::SpoolCapacityExceeded {
+        limit: "stream_source_read_bytes",
+        required: 65,
+        available: 64,
+    };
+    for error in [
+        RecordedDecodeError::Cancelled,
+        RecordedDecodeError::Codec(DecodeError::Cancelled),
+        RecordedDecodeError::from(interrupted),
+    ] {
+        assert_eq!(error.stable_id(), "ERR-DECODE-CANCELLED-001");
+    }
+    for error in [
+        RecordedDecodeError::from(FileIngestError::RetainedReadLimit),
+        RecordedDecodeError::from(exhausted),
+        RecordedDecodeError::Codec(DecodeError::BudgetExhausted),
+    ] {
+        assert_eq!(error.stable_id(), "ERR-DECODE-BOUNDS-001");
+    }
+    assert_eq!(
+        RecordedDecodeError::Unavailable.stable_id(),
+        "ERR-DECODE-SOURCE-UNAVAILABLE-001"
+    );
+    assert_eq!(
+        RecordedDecodeError::CustodyMismatch.stable_id(),
+        "ERR-DECODE-CUSTODY-MISMATCH-001"
+    );
+}
+
+#[test]
 fn owner_cancelled_codec_exposes_no_pixels_or_authority() -> TestResult {
     let (_directory, cx, mut deployment, request) = fixture("codec-cancel")?;
     let before = deployment.current_anchor().clone();

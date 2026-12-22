@@ -326,12 +326,13 @@ pub fn inspect_rtp_continuity(
     use fss_core::{DeviceId, SourceId};
 
     let (retained, nals) = inspect_with_nals(root, 1, recovery_policy, cx, deployment)
-        .map_err(RtpContinuityError::Custody)?;
+        .map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
     let RtpRecoveryState::Complete { anchor } = retained.state() else {
         return Err(RtpContinuityError::IncompleteImport);
     };
     let hex = root_hex(root);
-    let slot = root_slot(root).map_err(RtpContinuityError::Custody)?;
+    let slot =
+        root_slot(root).map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
     let scope = RtpContinuityScope {
         source_id: SourceId::parse(format!("src:recording:{hex}"))?,
         device_id: DeviceId::parse(format!("device:recording:{hex}"))?,
@@ -374,8 +375,8 @@ pub fn inspect_existing_rtp_continuity(
     continuity_policy: RtpContinuityPolicy,
     cx: &ReplayCx,
 ) -> std::result::Result<(RecoveredRtpImport, RtpContinuityReport), RtpContinuityError> {
-    let deployment =
-        existing_inspection_deployment(site_lineage, cx).map_err(RtpContinuityError::Custody)?;
+    let deployment = existing_inspection_deployment(site_lineage, cx)
+        .map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
     inspect_rtp_continuity(root, recovery_policy, continuity_policy, cx, &deployment)
 }
 

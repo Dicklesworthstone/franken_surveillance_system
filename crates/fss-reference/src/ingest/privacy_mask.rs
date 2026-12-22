@@ -21,6 +21,7 @@
 //! retained (an explicit marker, never a silent default). Enforcement on decoded planes lives in
 //! [`enforce`]; coverage honesty over masked zones in [`coverage`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use fss_core::{
@@ -43,6 +44,10 @@ pub const MAX_MASK_DIMENSION: u32 = 4_096;
 pub const MASK_FILL_LUMA: u8 = 16;
 /// Chroma value written into every Cb/Cr sample that covers a masked luma sample (neutral).
 pub const MASK_FILL_CHROMA: u8 = 128;
+/// 10-bit luma value written into every masked Main10 luma sample (`16 << 2`, video black).
+pub const MASK_FILL_LUMA_10BIT: u16 = 64;
+/// 10-bit chroma value written into every masked Main10 Cb/Cr sample (`128 << 2`, neutral).
+pub const MASK_FILL_CHROMA_10BIT: u16 = 512;
 /// RGB value written into every masked pixel of an RGB decode or conversion.
 pub const MASK_FILL_RGB: [u8; 3] = [16, 16, 16];
 
@@ -58,8 +63,14 @@ pub const MASK_LINEAGE_DOMAIN: &str = "fss.privacy_mask_lineage.v1";
 const POLICY_MAGIC: &[u8] = b"FSSPMK01";
 const POLICY_VERSION: u32 = 1;
 
-/// Enforcement of a binding on decoded luma, chroma and RGB planes.
+/// Enforcement of a binding on decoded luma, chroma and RGB planes, plus the zero-copy
+/// privacy-dominant [`Arc<MaskedFrameView>`](enforce::MaskedFrameView) spine (`RC-21`).
 pub mod enforce;
+
+pub use enforce::{
+    ColorimetrySpec, MaskEpochGuard, MaskedFrameMetadata, MaskedFramePushOutcome, MaskedFrameRing,
+    MaskedFrameView, SealedRawFrame,
+};
 
 /// Coverage honesty over masked zones.
 pub mod coverage;
@@ -105,6 +116,17 @@ pub enum PrivacyMaskError {
     /// The request would serve pixels not masked by the sensor's current policy: raw retained
     /// source export, or a decode retained under no or another mask policy.
     UnmaskedAccessRefused,
+    /// The sensor's active privacy-mask policy failed to load or had corrupt geometry; fail closed
+    /// with zero frames emitted downstream (`RC-21` / `INV-017`).
+    MaskPolicyUnavailable,
+    /// A `MaskedFrameView` carries a superseded `mask_epoch` or mismatched binding after a policy
+    /// update (`RC-21`).
+    StaleMaskEpoch {
+        /// Currently active monotonic `mask_epoch`.
+        expected: u64,
+        /// Superseded `mask_epoch` carried by the frame view.
+        observed: u64,
+    },
     /// A retained policy record or plane does not match its authority.
     InvalidRecord,
     /// Shared contract validation failed.
@@ -126,6 +148,8 @@ impl PrivacyMaskError {
             Self::StaleApproval(_) => "ERR-PRIVACY-MASK-APPROVAL-STALE-001",
             Self::ResolutionMismatch { .. } => "ERR-PRIVACY-MASK-RESOLUTION-001",
             Self::UnmaskedAccessRefused => "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001",
+            Self::MaskPolicyUnavailable => "ERR-PRIVACY-MASK-UNAVAILABLE",
+            Self::StaleMaskEpoch { .. } => "ERR-PRIVACY-MASK-001",
             Self::InvalidRecord
             | Self::Contract(_)
             | Self::Reference(_)
@@ -153,6 +177,15 @@ impl fmt::Display for PrivacyMaskError {
             Self::UnmaskedAccessRefused => f.write_str(
                 "unmasked access refused: the sensor has a retained privacy mask policy and this \
                  request would serve pixels not masked by it (no override capability exists)",
+            ),
+            Self::MaskPolicyUnavailable => f.write_str(
+                "ERR-PRIVACY-MASK-UNAVAILABLE (ERR-PRIVACY-MASK-001): active privacy mask policy \
+                 is unavailable or corrupt; failing closed with zero unmasked frames emitted",
+            ),
+            Self::StaleMaskEpoch { expected, observed } => write!(
+                f,
+                "stale privacy mask epoch: expected {expected}, observed {observed}; rejecting \
+                 superseded frame view fail-closed"
             ),
             Self::InvalidRecord => f.write_str("retained privacy mask record mismatch"),
             Self::Contract(error) => write!(f, "privacy mask contract: {error}"),
@@ -258,6 +291,12 @@ impl PrivacyMaskPolicy {
     #[must_use]
     pub fn regions(&self) -> &[RedactedRegion] {
         &self.regions
+    }
+
+    /// Decoded pixels covered by this policy on its declared grid, counting overlaps once.
+    #[must_use]
+    pub fn masked_pixels(&self) -> u32 {
+        impact::MaskImpact::between(None, self).proposed_masked
     }
 
     /// Exact canonical record bytes (the retained payload).
@@ -485,12 +524,25 @@ impl MaskBinding {
     }
 }
 
+const MASK_OBJECT_PREFIX: &str = "object:privacy-mask:";
+
 /// Ledger object of a sensor's mask policy.
 pub fn mask_object_id(sensor: &SensorId) -> Result<ObjectId, ContractError> {
     ObjectId::parse(format!(
-        "object:privacy-mask:{}",
+        "{MASK_OBJECT_PREFIX}{}",
         hex(ContentDigest::sha256(sensor.as_str().as_bytes()))
     ))
+}
+
+fn check_generation(delta: &EvidenceDelta, prior: Option<u64>) -> Result<(), PrivacyMaskError> {
+    if delta.family != FAMILY_PRIVACY_MASK_POLICY
+        || delta.plane != Plane::Authority
+        || delta.prior_generation != prior
+        || Some(delta.new_generation) != prior.unwrap_or(0).checked_add(1)
+    {
+        return Err(PrivacyMaskError::InvalidRecord);
+    }
+    Ok(())
 }
 
 /// Every retained generation of `sensor`'s mask object: (generation, payload, prior generation).
@@ -515,19 +567,9 @@ fn retained_generations_from_batches(
         .flat_map(|batch| &batch.deltas)
         .filter(|delta| delta.object_id == object)
     {
-        let next = prior
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(PrivacyMaskError::InvalidRecord)?;
-        if delta.family != FAMILY_PRIVACY_MASK_POLICY
-            || delta.plane != Plane::Authority
-            || delta.prior_generation != prior
-            || delta.new_generation != next
-        {
-            return Err(PrivacyMaskError::InvalidRecord);
-        }
-        generations.push((next, delta.payload_digest, prior));
-        prior = Some(next);
+        check_generation(delta, prior)?;
+        generations.push((delta.new_generation, delta.payload_digest, prior));
+        prior = Some(delta.new_generation);
     }
     Ok(generations)
 }
@@ -553,14 +595,21 @@ fn read_policy(
     generation: u64,
     digest: ContentDigest,
 ) -> Result<RetainedMaskPolicy, PrivacyMaskError> {
-    let bytes = deployment
+    let bytes = read_policy_bytes(deployment, digest)?;
+    decode_retained_policy(&bytes, sensor, generation, digest)
+}
+
+fn read_policy_bytes(
+    deployment: &dyn RetainedSource,
+    digest: ContentDigest,
+) -> Result<Vec<u8>, PrivacyMaskError> {
+    deployment
         .read_object_bounded(digest, MAX_MASK_POLICY_BYTES)
         .map_err(|error| match error {
             super::FileIngestError::CancellationRequested { .. } => PrivacyMaskError::Cancelled,
             super::FileIngestError::Spool(error) => PrivacyMaskError::Spool(error),
             _ => PrivacyMaskError::InvalidRecord,
-        })?;
-    decode_retained_policy(&bytes, sensor, generation, digest)
+        })
 }
 
 fn decode_retained_policy(
@@ -578,6 +627,66 @@ fn decode_retained_policy(
         digest,
         generation,
     })
+}
+
+// Keep one head per reserved object in the bounded ledger. A malformed row in either
+// the reserved namespace or the policy family cannot disappear during discovery.
+fn mask_heads<'a>(
+    batches: &'a [EvidenceDeltaBatch],
+    selected: Option<&ObjectId>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<BTreeMap<&'a ObjectId, &'a EvidenceDelta>, PrivacyMaskError> {
+    let mut heads = BTreeMap::new();
+    for delta in batches.iter().flat_map(|batch| &batch.deltas) {
+        if cancelled() {
+            return Err(PrivacyMaskError::Cancelled);
+        }
+        let key = &delta.object_id;
+        if selected.is_some_and(|object| object != key) {
+            continue;
+        }
+        if !key.as_str().starts_with(MASK_OBJECT_PREFIX) {
+            if delta.family == FAMILY_PRIVACY_MASK_POLICY {
+                return Err(PrivacyMaskError::InvalidRecord);
+            }
+            continue;
+        }
+        let prior = heads.insert(key, delta).map(|head| head.new_generation);
+        check_generation(delta, prior)?;
+    }
+    Ok(heads)
+}
+
+/// Enumerate declared policies for an authorized selection. Check the complete selected
+/// history before fetching any payload. Only current generations are opened, including for
+/// sensors without observations. Callers must refuse the whole result on any item error
+/// and revalidate the retained owner before disclosure.
+pub fn current_mask_policies<'a>(
+    deployment: &'a dyn RetainedSource,
+    sensor: Option<&SensorId>,
+    cancelled: &'a dyn Fn() -> bool,
+) -> Result<
+    impl ExactSizeIterator<Item = Result<RetainedMaskPolicy, PrivacyMaskError>> + 'a,
+    PrivacyMaskError,
+> {
+    let selected = sensor.map(mask_object_id).transpose()?;
+    let heads = mask_heads(deployment.ledger().batches(), selected.as_ref(), cancelled)?;
+    Ok(heads.into_iter().map(move |(object, head)| {
+        if cancelled() {
+            return Err(PrivacyMaskError::Cancelled);
+        }
+        let digest = head.payload_digest;
+        let bytes = read_policy_bytes(deployment, digest)?;
+        let policy = PrivacyMaskPolicy::from_bytes(&bytes, digest)?;
+        if mask_object_id(policy.sensor_id())? != *object {
+            return Err(PrivacyMaskError::InvalidRecord);
+        }
+        Ok(RetainedMaskPolicy {
+            policy,
+            digest,
+            generation: head.new_generation,
+        })
+    }))
 }
 
 /// The sensor's current binding: its newest retained policy generation, or the explicit

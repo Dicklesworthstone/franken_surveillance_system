@@ -272,6 +272,7 @@ fn cancelled_decode_empty_poll_and_final_release_never_return_watch_evidence() -
         let Err(WatchError::Decode(error)) = result else {
             return Err(format!("cancellation not propagated at {stage}").into());
         };
+        assert_eq!(error.stable_id(), "ERR-DECODE-CANCELLED-001");
         if stage == "recorded_watch:jpeg_decode" {
             assert!(matches!(
                 *error,

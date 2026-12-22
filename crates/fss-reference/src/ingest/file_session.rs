@@ -780,6 +780,7 @@ fn error_code(error: &FileIngestError) -> &'static str {
         FileIngestError::EvidenceDeleted { .. } | FileIngestError::DeletedMediaMember { .. } => {
             "evidence_deleted"
         }
+        FileIngestError::RetainedReadLimit => "retained_read_limit",
         FileIngestError::CancellationRequested { .. } => "cancellation_requested",
         FileIngestError::Acquisition(_) => "acquisition_refused",
         FileIngestError::Io(_) => "io_error",

@@ -190,9 +190,10 @@ impl Plan {
         }
         let framing_offset = ingress.framing.offset;
         let framing = ingress.framing.into_bytes();
-        if !framing.is_empty() {
-            let record = SourceRecord::unframed(framing_offset, framing, UnframedOrigin::Framer)
-                .unwrap_or_else(|_| unreachable!("source ranges validated"));
+        if !framing.is_empty()
+            && let Ok(record) =
+                SourceRecord::unframed(framing_offset, framing, UnframedOrigin::Framer)
+        {
             items.push(Item {
                 record,
                 disposition: SourceDisposition::Unframed,
@@ -202,9 +203,10 @@ impl Plan {
             let offset = buffered.source.offset() + buffered.appended as u64;
             let mut bytes = buffered.source.into_bytes();
             bytes.drain(..buffered.appended);
-            if !bytes.is_empty() {
-                let record = SourceRecord::unframed(offset, bytes, UnframedOrigin::BufferedSuffix)
-                    .unwrap_or_else(|_| unreachable!("source ranges validated"));
+            if !bytes.is_empty()
+                && let Ok(record) =
+                    SourceRecord::unframed(offset, bytes, UnframedOrigin::BufferedSuffix)
+            {
                 items.push(Item {
                     record,
                     disposition: SourceDisposition::Unframed,
@@ -214,9 +216,10 @@ impl Plan {
         if let Some(source) = ingress.source.pending {
             let offset = source.offset();
             let bytes = source.into_bytes();
-            if !bytes.is_empty() {
-                let record = SourceRecord::unframed(offset, bytes, UnframedOrigin::SocketPending)
-                    .unwrap_or_else(|_| unreachable!("source ranges validated"));
+            if !bytes.is_empty()
+                && let Ok(record) =
+                    SourceRecord::unframed(offset, bytes, UnframedOrigin::SocketPending)
+            {
                 items.push(Item {
                     record,
                     disposition: SourceDisposition::Unframed,
@@ -604,10 +607,22 @@ impl Driver {
                                         | source_worker::OfferRefusal::Invalid(input)
                                         | source_worker::OfferRefusal::Fenced(input) => input,
                                     };
-                                    let source_worker::Input::Batch { batch, .. } = input else {
-                                        unreachable!("the driver only offered a batch")
-                                    };
-                                    self.parts.plan.restore_batch(batch);
+                                    match input {
+                                        source_worker::Input::Batch { batch, .. } => {
+                                            self.parts.plan.restore_batch(batch);
+                                        }
+                                        source_worker::Input::Original {
+                                            record,
+                                            disposition,
+                                            ..
+                                        } => {
+                                            self.parts.plan.items.push(Item {
+                                                record,
+                                                disposition,
+                                            });
+                                        }
+                                        source_worker::Input::Recovered(_) => {}
+                                    }
                                     return DriverStep::OfferRefused;
                                 }
                             }
@@ -642,19 +657,23 @@ impl Driver {
                             | source_worker::OfferRefusal::Invalid(input)
                             | source_worker::OfferRefusal::Fenced(input) => input,
                         };
-                        let source_worker::Input::Original {
-                            record,
-                            disposition,
-                            ..
-                        } = input
-                        else {
-                            unreachable!("the driver only offers original source")
-                        };
-                        // The item was just popped, so the reserved capacity still exists.
-                        self.parts.plan.items.push(Item {
-                            record,
-                            disposition,
-                        });
+                        match input {
+                            source_worker::Input::Original {
+                                record,
+                                disposition,
+                                ..
+                            } => {
+                                // The item was just popped, so the reserved capacity still exists.
+                                self.parts.plan.items.push(Item {
+                                    record,
+                                    disposition,
+                                });
+                            }
+                            source_worker::Input::Batch { batch, .. } => {
+                                self.parts.plan.restore_batch(batch);
+                            }
+                            source_worker::Input::Recovered(_) => {}
+                        }
                         DriverStep::OfferRefused
                     }
                 }

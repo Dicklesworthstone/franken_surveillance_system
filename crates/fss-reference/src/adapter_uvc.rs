@@ -18,9 +18,10 @@
 //!   `UvcEnumerationOutcome::ZeroDevicesObserved` with `absence_certifiable = false`.
 //! - **Candidate-only boundary:** Enumeration grants ZERO streaming, capture, or effect authority.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use fss_core::effect::EffectAuthority;
@@ -248,6 +249,57 @@ pub struct UvcDeviceRecord {
     pub descriptor_digest: Option<ContentDigest>,
     /// Always `false`: enumeration NEVER grants live capture authority.
     pub grants_capture_authority: bool,
+    // Deterministic projection of exactly the VS bytes bound by descriptor_digest.
+    // Keep this private so callers cannot substitute a different wire mapping.
+    descriptors: Option<DescriptorModes>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DescriptorModes {
+    digest: ContentDigest,
+    indices: BTreeMap<UvcModeTuple, (u8, u8)>,
+    truncated: bool,
+}
+
+impl UvcDeviceRecord {
+    /// Construct a candidate from one isolated VideoStreaming interface, or an
+    /// identity-only observation if the descriptors were unavailable.
+    pub fn from_vs_descriptors(
+        hardware: UvcHardwareIdentity,
+        audio_state: UvcAudioInterfaceState,
+        vs: Option<&[u8]>,
+    ) -> Result<Self, UvcEnumerationError> {
+        let descriptors = vs.map(parse_descriptor_modes).transpose()?;
+        Ok(Self {
+            hardware,
+            supported_modes: descriptors
+                .as_ref()
+                .map_or_else(Vec::new, |d| d.indices.keys().copied().collect()),
+            audio_state,
+            audio_capture_enabled: false,
+            descriptor_digest: descriptors.as_ref().map(|d| d.digest),
+            grants_capture_authority: false,
+            descriptors,
+        })
+    }
+
+    pub(crate) fn matches_descriptors(&self) -> bool {
+        match &self.descriptors {
+            Some(d) => {
+                self.descriptor_digest == Some(d.digest)
+                    && self.supported_modes.iter().eq(d.indices.keys())
+            }
+            None => self.descriptor_digest.is_none() && self.supported_modes.is_empty(),
+        }
+    }
+
+    pub(crate) fn probe_indices(&self, mode: &UvcModeTuple) -> Option<(u8, u8)> {
+        self.descriptors.as_ref()?.indices.get(mode).copied()
+    }
+
+    fn modes_truncated(&self) -> bool {
+        self.descriptors.as_ref().is_some_and(|d| d.truncated)
+    }
 }
 
 /// Non-collapsed terminal outcome of a UVC device enumeration sweep.
@@ -315,10 +367,13 @@ impl UvcEnumerationReceipt {
         if !self.audio_off_verified
             || self.absence_certifiable
             || self.grants_effect_authority
-            || self
-                .devices
-                .iter()
-                .any(|d| d.audio_capture_enabled || d.grants_capture_authority)
+            || self.devices.iter().any(|d| {
+                d.audio_capture_enabled
+                    || d.grants_capture_authority
+                    || !d.matches_descriptors()
+                    || (d.modes_truncated()
+                        && self.outcome != UvcEnumerationOutcome::BudgetBoundedPartial)
+            })
         {
             return Err(UvcEnumerationError::ReceiptTampered);
         }
@@ -385,113 +440,162 @@ impl std::error::Error for UvcEnumerationError {}
 ///
 /// Rejects truncated, zero-length, oversized (`> 64 KiB`), or out-of-bounds descriptors fail-closed.
 pub fn parse_uvc_vs_descriptors(bytes: &[u8]) -> Result<Vec<UvcModeTuple>, UvcEnumerationError> {
-    if bytes.len() > MAX_UVC_DESCRIPTOR_BYTES {
-        return Err(UvcEnumerationError::MalformedDescriptor(
-            "descriptor exceeds 64 KiB ceiling",
+    Ok(parse_descriptor_modes(bytes)?.indices.into_keys().collect())
+}
+
+use UvcEnumerationError::MalformedDescriptor;
+
+fn take_descriptor<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], UvcEnumerationError> {
+    let len = usize::from(bytes.first().copied().unwrap_or(0));
+    if len < 2 || len > bytes.len() {
+        return Err(MalformedDescriptor("invalid USB descriptor length"));
+    }
+    let (desc, rest) = bytes.split_at(len);
+    *bytes = rest;
+    Ok(desc)
+}
+
+struct VsFormat {
+    index: u8,
+    pixel: Option<UvcPixelFormat>,
+    frame_type: u8,
+    remaining: u8,
+    frame_ids: BTreeSet<u8>,
+}
+
+fn parse_descriptor_modes(mut bytes: &[u8]) -> Result<DescriptorModes, UvcEnumerationError> {
+    if bytes.is_empty() || bytes.len() > MAX_UVC_DESCRIPTOR_BYTES {
+        return Err(MalformedDescriptor(
+            "empty or oversized VS descriptor stream",
         ));
     }
-    let mut offset = 0_usize;
-    let mut active_format: Option<UvcPixelFormat> = None;
-    let mut modes = BTreeSet::new();
-
-    while offset < bytes.len() {
-        let len = usize::from(bytes[offset]);
-        if len < 3 || offset + len > bytes.len() {
-            return Err(UvcEnumerationError::MalformedDescriptor(
-                "truncated or zero-length USB descriptor",
+    let mut modes = DescriptorModes {
+        digest: ContentDigest::sha256(bytes),
+        indices: BTreeMap::new(),
+        truncated: false,
+    };
+    let mut format_ids = BTreeSet::new();
+    let mut active: Option<VsFormat> = None;
+    while !bytes.is_empty() {
+        let desc = take_descriptor(&mut bytes)?;
+        if matches!(desc[1], 1 | 2 | 4) {
+            return Err(MalformedDescriptor(
+                "expected a single isolated VS descriptor stream",
             ));
         }
-        let desc = &bytes[offset..offset + len];
-        offset += len;
-
-        let desc_type = desc[1];
-        if desc_type != 0x24 {
-            // Non-CS_INTERFACE descriptor (e.g. standard Interface/Endpoint) -> skip safely.
+        if desc[1] != 0x24 {
             continue;
         }
-        let subtype = desc[2];
-        match subtype {
-            0x04 => {
-                // VS_FORMAT_UNCOMPRESSED: bLength >= 27, guidFormat at bytes 5..21.
-                if len < 27 {
-                    return Err(UvcEnumerationError::MalformedDescriptor(
-                        "VS_FORMAT_UNCOMPRESSED shorter than 27 bytes",
-                    ));
-                }
+        let &subtype = desc
+            .get(2)
+            .ok_or(MalformedDescriptor("missing VS subtype"))?;
+        if matches!(subtype, 0x05 | 0x07) {
+            let Some(fmt) = active.as_mut() else {
+                return Err(MalformedDescriptor("VS frame without matching format"));
+            };
+            if desc.len() < 26
+                || fmt.frame_type != subtype
+                || fmt.remaining == 0
+                || desc[3] == 0
+                || !fmt.frame_ids.insert(desc[3])
+            {
+                return Err(MalformedDescriptor(
+                    "invalid or duplicate VS frame descriptor",
+                ));
+            }
+            fmt.remaining -= 1;
+            if let Some(pixel) = fmt.pixel {
+                parse_frame(&mut modes, pixel, fmt.index, desc)?;
+            }
+            continue;
+        }
+        if active.take().is_some_and(|fmt| fmt.remaining != 0) {
+            return Err(MalformedDescriptor("incomplete VS frame list"));
+        }
+        let pixel = match subtype {
+            0x04 if desc.len() >= 27 => {
                 let guid = &desc[5..21];
-                active_format = if guid == UVC_GUID_YUY2 {
+                if guid == UVC_GUID_YUY2 {
                     Some(UvcPixelFormat::Yuyv422)
                 } else if guid == UVC_GUID_NV12 {
                     Some(UvcPixelFormat::Nv12)
                 } else {
-                    None // Unknown uncompressed GUID -> never guessed!
-                };
-            }
-            0x06 => {
-                // VS_FORMAT_MJPEG: bLength >= 11.
-                if len < 11 {
-                    return Err(UvcEnumerationError::MalformedDescriptor(
-                        "VS_FORMAT_MJPEG shorter than 11 bytes",
-                    ));
+                    None
                 }
-                active_format = Some(UvcPixelFormat::Mjpeg);
             }
-            0x05 | 0x07 => {
-                // VS_FRAME_UNCOMPRESSED (0x05) or VS_FRAME_MJPEG (0x07):
-                // bLength >= 26; wWidth @ 5..7, wHeight @ 7..9, dwDefaultFrameInterval @ 21..25,
-                // bFrameIntervalType @ 25.
-                if len < 26 {
-                    return Err(UvcEnumerationError::MalformedDescriptor(
-                        "VS_FRAME descriptor shorter than 26 bytes",
-                    ));
-                }
-                let Some(fmt) = active_format else {
-                    continue;
-                };
-                let width = u16::from_le_bytes([desc[5], desc[6]]);
-                let height = u16::from_le_bytes([desc[7], desc[8]]);
-                let default_interval = u32::from_le_bytes([desc[21], desc[22], desc[23], desc[24]]);
-                let interval_type = desc[25];
+            0x06 if desc.len() >= 11 => Some(UvcPixelFormat::Mjpeg),
+            0x04 | 0x06 => return Err(MalformedDescriptor("short VS format descriptor")),
+            0x02 => return Err(MalformedDescriptor("VS output is not a capture interface")),
+            _ => continue,
+        };
+        if desc[3] == 0 || desc[4] == 0 || !format_ids.insert(desc[3]) {
+            return Err(MalformedDescriptor(
+                "invalid or duplicate VS format descriptor",
+            ));
+        }
+        active = Some(VsFormat {
+            index: desc[3],
+            pixel,
+            frame_type: subtype + 1,
+            remaining: desc[4],
+            frame_ids: BTreeSet::new(),
+        });
+    }
+    if active.is_some_and(|fmt| fmt.remaining != 0) {
+        return Err(MalformedDescriptor("truncated VS frame list"));
+    }
+    Ok(modes)
+}
 
-                let mut intervals = Vec::new();
-                if interval_type == 0 {
-                    // Continuous interval range -> record default interval deterministically.
-                    intervals.push(default_interval);
-                } else {
-                    let count = usize::from(interval_type);
-                    let needed = 26_usize.saturating_add(count.saturating_mul(4));
-                    if len < needed {
-                        return Err(UvcEnumerationError::MalformedDescriptor(
-                            "VS_FRAME discrete interval array truncated",
-                        ));
-                    }
-                    for i in 0..count {
-                        let base = 26 + i * 4;
-                        intervals.push(u32::from_le_bytes([
-                            desc[base],
-                            desc[base + 1],
-                            desc[base + 2],
-                            desc[base + 3],
-                        ]));
-                    }
-                }
-                for iv in intervals {
-                    let tuple = UvcModeTuple {
-                        format: fmt,
-                        width,
-                        height,
-                        frame_interval_100ns: iv,
-                    };
-                    tuple.validate()?;
-                    if modes.len() < MAX_MODES_PER_DEVICE {
-                        modes.insert(tuple);
-                    }
-                }
-            }
-            _ => {}
+fn parse_frame(
+    modes: &mut DescriptorModes,
+    format: UvcPixelFormat,
+    format_index: u8,
+    desc: &[u8],
+) -> Result<(), UvcEnumerationError> {
+    let count = usize::from(desc[25]);
+    let interval = |i| u32::from_le_bytes([desc[i], desc[i + 1], desc[i + 2], desc[i + 3]]);
+    let default = interval(21);
+    let intervals = if count == 0 {
+        // A continuous range is represented conservatively by its advertised default.
+        if desc.len() != 38 {
+            return Err(MalformedDescriptor("invalid continuous VS interval range"));
+        }
+        let (min, max, step) = (interval(26), interval(30), interval(34));
+        if min == 0
+            || !(min..=max).contains(&default)
+            || (step != 0 && !(default - min).is_multiple_of(step))
+        {
+            return Err(MalformedDescriptor(
+                "invalid continuous VS default interval",
+            ));
+        }
+        &desc[21..25]
+    } else {
+        if desc.len() != 26 + 4 * count {
+            return Err(MalformedDescriptor("invalid discrete VS interval array"));
+        }
+        &desc[26..]
+    };
+    for &[a, b, c, d] in intervals.as_chunks::<4>().0 {
+        let tuple = UvcModeTuple {
+            format,
+            width: u16::from_le_bytes([desc[5], desc[6]]),
+            height: u16::from_le_bytes([desc[7], desc[8]]),
+            frame_interval_100ns: u32::from_le_bytes([a, b, c, d]),
+        };
+        tuple.validate()?;
+        // Repeated rates and equivalent frames keep the first advertised wire pair.
+        if modes.indices.len() == MAX_MODES_PER_DEVICE {
+            modes.truncated |= !modes.indices.contains_key(&tuple);
+        } else {
+            modes
+                .indices
+                .entry(tuple)
+                .or_insert((format_index, desc[3]));
         }
     }
-    Ok(modes.into_iter().collect())
+    Ok(())
 }
 
 /// Pure-Rust capability-gated read-only enumerator over a Linux `/sys/class/video4linux` root
@@ -607,42 +711,26 @@ pub fn enumerate_sysfs_video4linux(
             .filter(|s| !s.is_empty())
             .map(|s| ContentDigest::sha256(s.as_bytes()));
 
-        // Detect any sibling USB Audio Class (`01`) interface while keeping audio STRICTLY disabled!
-        let audio_state = inspect_sibling_audio_state(&usb_dir);
-
-        // Parse optional UVC VS descriptors (`uvc_vs_descriptors.bin` or `descriptors`).
-        let (supported_modes, descriptor_digest) =
-            if let Ok(raw) = fs::read(iface_dir.join("uvc_vs_descriptors.bin")) {
-                match parse_uvc_vs_descriptors(&raw) {
-                    Ok(m) => (m, Some(ContentDigest::sha256(&raw))),
-                    Err(_) => {
-                        malformed_skipped += 1;
-                        continue;
-                    }
-                }
-            } else {
-                (Vec::new(), None)
-            };
-
-        devices.push(UvcDeviceRecord {
-            hardware: UvcHardwareIdentity {
-                usb_vid,
-                usb_pid,
-                bcd_device,
-                bus_number,
-                device_address,
-                video_node: node_name,
-                sysfs_name: truncate_label(sysfs_name),
-                manufacturer,
-                product,
-                serial_hash,
-            },
-            supported_modes,
-            audio_state,
-            audio_capture_enabled: false,
-            descriptor_digest,
-            grants_capture_authority: false,
-        });
+        let hardware = UvcHardwareIdentity {
+            usb_vid,
+            usb_pid,
+            bcd_device,
+            bus_number,
+            device_address,
+            video_node: node_name,
+            sysfs_name: truncate_label(sysfs_name),
+            manufacturer,
+            product,
+            serial_hash,
+        };
+        match read_candidate(&usb_dir, &iface_dir, hardware) {
+            Ok(device) => {
+                budget_hit |= device.modes_truncated();
+                devices.push(device);
+            }
+            Err(UvcEnumerationError::MalformedDescriptor(_)) => malformed_skipped += 1,
+            Err(error) => return Err(error),
+        }
     }
 
     devices.sort_by(|a, b| a.hardware.cmp(&b.hardware));
@@ -665,6 +753,139 @@ pub fn enumerate_sysfs_video4linux(
         malformed_skipped,
         devices,
     ))
+}
+
+fn read_blob(path: &Path) -> Result<Option<Vec<u8>>, UvcEnumerationError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(UvcEnumerationError::SysfsIo(e.to_string())),
+    };
+    let mut raw = Vec::new();
+    file.take(MAX_UVC_DESCRIPTOR_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| UvcEnumerationError::SysfsIo(e.to_string()))?;
+    if raw.len() > MAX_UVC_DESCRIPTOR_BYTES {
+        return Err(MalformedDescriptor("USB descriptors exceed 64 KiB"));
+    }
+    Ok(Some(raw))
+}
+
+fn read_candidate(
+    usb: &Path,
+    iface: &Path,
+    hardware: UvcHardwareIdentity,
+) -> Result<UvcDeviceRecord, UvcEnumerationError> {
+    let mut audio = inspect_sibling_audio_state(usb);
+    if let Some(raw) = read_blob(&usb.join("descriptors"))? {
+        let configuration = read_dec_u16(&usb.join("bConfigurationValue"))
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| *n != 0)
+            .ok_or(MalformedDescriptor("unknown active USB configuration"))?;
+        let number = read_hex_u16(&iface.join("bInterfaceNumber"))
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or(MalformedDescriptor("unknown USB video interface"))?;
+        let config = active_configuration(&raw, &hardware, configuration)?;
+        let (vs, has_audio) = capture_stream(config, number)?;
+        if has_audio {
+            audio = UvcAudioInterfaceState::AudioPresentUnclaimed;
+        }
+        return UvcDeviceRecord::from_vs_descriptors(hardware, audio, Some(vs));
+    }
+    // Isolated VS fixtures are only eligible when the native file is absent.
+    let vs = read_blob(&iface.join("uvc_vs_descriptors.bin"))?;
+    UvcDeviceRecord::from_vs_descriptors(hardware, audio, vs.as_deref())
+}
+
+// The Linux USB sysfs ABI concatenates descriptors. Walk bLength boundaries
+// even when a device advertises an incorrect wTotalLength.
+fn take_until<'a>(raw: &mut &'a [u8], kind: u8) -> Result<&'a [u8], UvcEnumerationError> {
+    let start = *raw;
+    while !raw.is_empty() && raw.get(1) != Some(&kind) {
+        take_descriptor(raw)?;
+    }
+    Ok(&start[..start.len() - raw.len()])
+}
+
+fn active_configuration<'a>(
+    mut raw: &'a [u8],
+    hardware: &UvcHardwareIdentity,
+    value: u8,
+) -> Result<&'a [u8], UvcEnumerationError> {
+    let device = take_descriptor(&mut raw)?;
+    if device.len() != 18
+        || device[1] != 1
+        || device[8..10] != hardware.usb_vid.to_le_bytes()
+        || device[10..12] != hardware.usb_pid.to_le_bytes()
+        || device[12..14] != hardware.bcd_device.to_le_bytes()
+    {
+        return Err(MalformedDescriptor("USB device identity mismatch"));
+    }
+    let mut selected = None;
+    for _ in 0..device[17] {
+        let cfg = take_descriptor(&mut raw)?;
+        if cfg.len() < 9 || cfg[1] != 2 {
+            return Err(MalformedDescriptor("invalid USB configuration"));
+        }
+        let body = take_until(&mut raw, 2)?;
+        if cfg[5] == value && selected.replace(body).is_some() {
+            return Err(MalformedDescriptor("ambiguous active USB configuration"));
+        }
+    }
+    if !raw.is_empty() {
+        return Err(MalformedDescriptor("unexpected USB configuration"));
+    }
+    selected.ok_or(MalformedDescriptor("missing active USB configuration"))
+}
+
+// Linux may attach a video node to the VideoControl interface. Its VC_HEADER
+// collection must identify one stream. Never pool modes across interfaces.
+fn capture_stream(mut config: &[u8], number: u8) -> Result<(&[u8], bool), UvcEnumerationError> {
+    let mut streams = BTreeMap::new();
+    let mut selected = None;
+    let mut has_audio = false;
+    let mut seen = BTreeSet::new();
+    take_until(&mut config, 4)?;
+    while !config.is_empty() {
+        let iface = take_descriptor(&mut config)?;
+        if iface.len() < 9 {
+            return Err(MalformedDescriptor("short USB interface"));
+        }
+        let body = take_until(&mut config, 4)?;
+        if iface[3] != 0 {
+            continue; // bandwidth alternate setting
+        }
+        let id = iface[2];
+        if !seen.insert(id) {
+            return Err(MalformedDescriptor("duplicate USB interface"));
+        }
+        has_audio |= iface[5] == 1;
+        if iface[5] != 0x0e {
+            continue;
+        }
+        if iface[6] == 2 {
+            streams.insert(id, body);
+            if id == number {
+                selected = Some(id);
+            }
+        } else if iface[6] == 1 && id == number {
+            let mut control = body;
+            while !control.is_empty() {
+                let d = take_descriptor(&mut control)?;
+                if d[1] == 0x24 && d.get(2) == Some(&1) {
+                    if d.len() != 13 || d[11] != 1 || selected.replace(d[12]).is_some() {
+                        return Err(MalformedDescriptor("ambiguous VC stream collection"));
+                    }
+                }
+            }
+        }
+    }
+    let stream = selected
+        .and_then(|id| streams.get(&id).copied())
+        .ok_or(MalformedDescriptor(
+            "missing linked VideoStreaming interface",
+        ))?;
+    Ok((stream, has_audio))
 }
 
 fn inspect_sibling_audio_state(usb_dir: &Path) -> UvcAudioInterfaceState {

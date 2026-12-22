@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Sans-IO Tuya LAN protocol core (55AA / 6699 framing, AES-128-ECB/GCM,
 //! 3.4/3.5 session negotiation) for owner-authorized devices, plus the
 //! deterministic homebase simulator of INTEROPERABILITY_LAB §5.

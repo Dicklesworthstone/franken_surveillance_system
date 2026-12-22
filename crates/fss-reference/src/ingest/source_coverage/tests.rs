@@ -2742,6 +2742,62 @@ fn overlapping_prior_liveness_cannot_be_hidden_by_a_new_coverage_basis() -> Test
     Ok(())
 }
 
+/// Both views must explain the same certified rejection from the committed deployment.
+#[test]
+fn fss_223_explanation_reaches_every_committed_absence_dependency() -> TestResult {
+    use crate::agent_orient::explain_event;
+
+    let mut quiet = Quiet::run("explain-coverage", everything, true)?;
+    quiet.deployment = None;
+    let limits = OrientLimits::default();
+    let snapshot = read_deployment(&quiet.root, &limits)?;
+    let event = snapshot.event(&quiet.event_id).ok_or("missing rejection")?;
+    let absence = snapshot
+        .retained_absences
+        .get(quiet.event_id.as_str())
+        .ok_or("missing retained certification")?;
+    let analysis = absence.analysis.as_ref().ok_or("no frame analysis")?;
+    assert!(!analysis.results.is_empty());
+    let mut expected = BTreeSet::from([
+        event.revision_digest,
+        event.event_root,
+        quiet.record.digest(),
+        quiet.record.witness.witness_digest(),
+        absence.witness_object,
+    ]);
+    expected.extend(analysis.results.values().copied());
+    expected.extend(event.event.evidence.iter().map(|edge| edge.digest));
+    expected.extend(event.event.model_receipts.iter().copied());
+    let explain = |view| -> Result<_, Box<dyn Error>> {
+        let orientation = orient_deployment(
+            &snapshot,
+            &OrientRequest {
+                view,
+                principal: PrincipalId::parse("principal:source-coverage")?,
+                budget_tokens: None,
+            },
+            &limits,
+        )?;
+        explain_event(&snapshot, &orientation, &quiet.event_id)?
+            .ok_or_else(|| "event missing".into())
+    };
+    let brief = explain(AgentView::Brief)?;
+    let detailed = explain(AgentView::EpistemicMap)?;
+    assert_eq!(brief.receipt, detailed.receipt);
+    assert_eq!(
+        brief.receipt.evidence_subgraph(),
+        expected.into_iter().collect::<Vec<_>>()
+    );
+    assert!(
+        !brief
+            .would_change
+            .iter()
+            .any(|line| line.contains("before absence could be certified"))
+    );
+    quiet.cleanup();
+    Ok(())
+}
+
 /// The metadata-only reader cannot infer an object role from a model_receipts digest: a
 /// self-consistent event can name a retained raw frame there. Ordinary orientation keeps its
 /// existing analysis-based absence behavior, while metadata queries must remain conservative.

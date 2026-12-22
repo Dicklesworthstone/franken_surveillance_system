@@ -916,6 +916,8 @@ pub enum FileIngestError {
         /// Exact payload or logical media digest whose custody was denied.
         digest: ContentDigest,
     },
+    /// The read owner observed an aggregate byte or object limit.
+    RetainedReadLimit,
     /// Cooperative cancellation was signaled at the named stage.
     CancellationRequested {
         /// Pipeline stage where cancellation was requested.
@@ -1094,6 +1096,9 @@ impl std::fmt::Display for FileIngestError {
                 "import {import_identity} was deleted under deletion plan {plan_digest}; its \
                  evidence is deleted and the identity is never reused"
             ),
+            Self::RetainedReadLimit => {
+                f.write_str("retained read allowance exhausted, no coverage established")
+            }
             Self::CancellationRequested { stage } => {
                 write!(f, "cancellation requested at stage {}", stage)
             }
@@ -1119,11 +1124,14 @@ impl std::fmt::Display for FileIngestError {
 impl std::error::Error for FileIngestError {}
 
 impl FileIngestError {
-    /// Registered stable identity (registries/ERRORS.md) of media-format and capture-hint
-    /// time-truth refusals; other import failures carry no registered identity yet.
+    /// Registered stable identity for typed refusals, when available.
     #[must_use]
     pub fn stable_id(&self) -> Option<&'static str> {
         match self {
+            Self::RetainedReadLimit => Some("ERR-BUDGET-EXHAUSTED-001"),
+            Self::CancellationRequested { stage } if *stage == crate::retained_source::STAGE => {
+                Some("ERR-DECODE-CANCELLED-001")
+            }
             Self::AmbiguousAnnexBCodec { .. } => Some("ERR-INGEST-FORMAT-AMBIGUOUS-001"),
             Self::FormatConflict { .. } => Some("ERR-INGEST-FORMAT-CONFLICT-001"),
             Self::Mp4Refused { .. } => Some("ERR-INGEST-MP4-REFUSED-001"),
@@ -1716,6 +1724,25 @@ mod open_flags {
     pub const O_NOFOLLOW: i32 = 0x0000_0100;
 }
 
+/// Configure existing-file reads without granting any I/O authority. Callers still
+/// check the ordinary file's identity against the descriptor they actually open.
+pub(crate) fn existing_read_options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(open_flags::O_NONBLOCK | open_flags::O_NOFOLLOW);
+    }
+    options
+}
+
 /// Opens the operator-named source `path` for a bounded read, under the explicit I/O authority of
 /// `cx`, as the very file `admitted` (its earlier `symlink_metadata`) described.
 ///
@@ -1765,22 +1792,7 @@ pub fn open_admitted_source(
         });
     }
     let now_symlink = || fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(any(
-        all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ),
-        target_os = "macos"
-    ))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Per-platform header bits (see `open_flags`). No foreign runtime or unsafe syscall
-        // wrapper is added.
-        options.custom_flags(open_flags::O_NONBLOCK | open_flags::O_NOFOLLOW);
-    }
-    let file = match options.open(path) {
+    let file = match existing_read_options().open(path) {
         Ok(file) => file,
         Err(_) if now_symlink() => {
             return Err(FileIngestError::SymlinkNotAllowed {

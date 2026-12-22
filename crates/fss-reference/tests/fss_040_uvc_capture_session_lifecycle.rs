@@ -6,11 +6,14 @@
 
 use std::time::Instant;
 
+#[path = "support/uvc.rs"]
+mod uvc;
+
 use fss_core::effect::EffectAuthority;
 use fss_core::{CaptureInterval, ContentDigest, ProvenanceClass, ResourcePressure, TimestampNs};
 use fss_reference::adapter_uvc::{
     ADP_UVC_MAX_BANDWIDTH_BYTES_PER_SEC, UvcAudioInterfaceState, UvcDeviceRecord,
-    UvcHardwareIdentity, UvcModeTuple, UvcPixelFormat,
+    UvcHardwareIdentity, UvcPixelFormat,
 };
 use fss_reference::adapter_uvc_mode::{
     CAP_UVC_NEGOTIATE, UvcControlRevision, UvcModeNegotiationReceipt, UvcModePolicy,
@@ -27,8 +30,8 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 }
 
 fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNegotiationReceipt {
-    let dev = UvcDeviceRecord {
-        hardware: UvcHardwareIdentity {
+    let dev = UvcDeviceRecord::from_vs_descriptors(
+        UvcHardwareIdentity {
             usb_vid: 0x2e1a,
             usb_pid: 0x4c01,
             bcd_device: 0x0104,
@@ -40,17 +43,10 @@ fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNe
             product: Some("Insta360 Link".to_owned()),
             serial_hash: Some(ContentDigest::sha256(serial_tag)),
         },
-        supported_modes: vec![UvcModeTuple {
-            format: UvcPixelFormat::Mjpeg,
-            width: 1920,
-            height: 1080,
-            frame_interval_100ns: 333_333,
-        }],
-        audio_state: UvcAudioInterfaceState::AudioPresentUnclaimed,
-        audio_capture_enabled: false,
-        descriptor_digest: Some(ContentDigest::sha256(b"desc-uvc-040")),
-        grants_capture_authority: false,
-    };
+        UvcAudioInterfaceState::AudioPresentUnclaimed,
+        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])),
+    )
+    .unwrap();
     let pol = UvcModePolicy {
         policy_generation: 5,
         control_revision: UvcControlRevision::Uvc15,

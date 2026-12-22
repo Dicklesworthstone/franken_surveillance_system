@@ -195,6 +195,8 @@ pub enum ManagedRecordingOwner<'scope, 'task, IO> {
     Recording(video_session::ManagedSession<'scope, 'task, IO>),
     /// Session attachment refused after bootstrap; every part is returned.
     Refused(video_session::Parts<'scope, 'task, IO>),
+    /// Phase transition was interrupted before completing replacement.
+    TransitionInterrupted,
 }
 
 /// One complete bootstrap, transition, or managed-recording outcome.
@@ -218,7 +220,7 @@ pub enum ManagedRecordingStep {
 /// This does not create storage, authenticate cameras, or establish continuity.
 #[must_use = "abort and drain or recover the retained owner"]
 pub struct ManagedRecording<'scope, 'task, IO> {
-    owner: Option<ManagedRecordingOwner<'scope, 'task, IO>>,
+    owner: ManagedRecordingOwner<'scope, 'task, IO>,
     ready: bool,
     halted: bool,
 }
@@ -227,7 +229,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
     /// Retain an existing bootstrap without starting any work.
     pub fn new(bootstrap: Bootstrap<'scope, 'task, IO>) -> Self {
         Self {
-            owner: Some(ManagedRecordingOwner::Bootstrap(bootstrap)),
+            owner: ManagedRecordingOwner::Bootstrap(bootstrap),
             ready: false,
             halted: false,
         }
@@ -237,7 +239,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
     /// capacity, retry, or rollover state. Its owner remains caller-supplied.
     pub fn from_managed(recording: video_session::ManagedSession<'scope, 'task, IO>) -> Self {
         Self {
-            owner: Some(ManagedRecordingOwner::Recording(recording)),
+            owner: ManagedRecordingOwner::Recording(recording),
             ready: false,
             halted: false,
         }
@@ -257,20 +259,36 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         (Self, super::av_rollover_generation::BootstrapWorker),
     > {
         if self.halted
-            || !matches!(self.owner, Some(ManagedRecordingOwner::Recording(_)))
+            || !matches!(self.owner, ManagedRecordingOwner::Recording(_))
             || self.control().is_none()
         {
             return Err((self, bootstrap));
         }
-        let Some(ManagedRecordingOwner::Recording(managed)) = self.owner.take() else {
-            unreachable!("recording owner checked above")
+        let Self {
+            owner,
+            ready,
+            halted,
+        } = self;
+        let ManagedRecordingOwner::Recording(managed) = owner else {
+            return Err((
+                Self {
+                    owner,
+                    ready,
+                    halted,
+                },
+                bootstrap,
+            ));
         };
         match super::video_retained_provision::RetainedSession::with_bootstrap(managed, bootstrap) {
             Ok(retained) => Ok(retained),
-            Err((managed, bootstrap)) => {
-                self.owner = Some(ManagedRecordingOwner::Recording(managed));
-                Err((self, bootstrap))
-            }
+            Err((managed, bootstrap)) => Err((
+                Self {
+                    owner: ManagedRecordingOwner::Recording(managed),
+                    ready,
+                    halted,
+                },
+                bootstrap,
+            )),
         }
     }
 
@@ -279,10 +297,12 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         if self.halted {
             return None;
         }
-        match self.owner.as_mut()? {
+        match &mut self.owner {
             ManagedRecordingOwner::Bootstrap(bootstrap) => bootstrap.control(),
             ManagedRecordingOwner::Recording(recording) => recording.control(),
-            ManagedRecordingOwner::Refused(_) => None,
+            ManagedRecordingOwner::Refused(_) | ManagedRecordingOwner::TransitionInterrupted => {
+                None
+            }
         }
     }
 
@@ -296,8 +316,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         if self.halted {
             return Err(supplies);
         }
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Recording(recording)) => recording.provide(supplies),
+        match &mut self.owner {
+            ManagedRecordingOwner::Recording(recording) => recording.provide(supplies),
             _ => Err(supplies),
         }
     }
@@ -307,9 +327,9 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         if self.halted {
             return false;
         }
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Bootstrap(bootstrap)) => bootstrap.authorize_source_retry(),
-            Some(ManagedRecordingOwner::Recording(recording)) => recording.authorize_source_retry(),
+        match &mut self.owner {
+            ManagedRecordingOwner::Bootstrap(bootstrap) => bootstrap.authorize_source_retry(),
+            ManagedRecordingOwner::Recording(recording) => recording.authorize_source_retry(),
             _ => false,
         }
     }
@@ -319,8 +339,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         if self.halted {
             return false;
         }
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Recording(recording)) => recording.authorize_video_retry(),
+        match &mut self.owner {
+            ManagedRecordingOwner::Recording(recording) => recording.authorize_video_retry(),
             _ => false,
         }
     }
@@ -330,10 +350,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
         if self.halted {
             return false;
         }
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Recording(recording)) => {
-                recording.authorize_rollover_retry()
-            }
+        match &mut self.owner {
+            ManagedRecordingOwner::Recording(recording) => recording.authorize_rollover_retry(),
             _ => false,
         }
     }
@@ -342,9 +360,9 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
     /// The returned owner still has to be drained and reconciled by the caller.
     pub fn abort(&mut self) {
         self.halted = true;
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Bootstrap(bootstrap)) => bootstrap.abort(),
-            Some(ManagedRecordingOwner::Recording(recording)) => recording.abort(),
+        match &mut self.owner {
+            ManagedRecordingOwner::Bootstrap(bootstrap) => bootstrap.abort(),
+            ManagedRecordingOwner::Recording(recording) => recording.abort(),
             _ => (),
         }
     }
@@ -370,8 +388,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
             if wait.is_zero() || wait > Duration::from_secs(30) {
                 return ManagedRecordingStep::Bootstrap(Step::Configuration);
             }
-            let matches = match self.owner.as_ref() {
-                Some(ManagedRecordingOwner::Bootstrap(bootstrap)) => {
+            let matches = match &self.owner {
+                ManagedRecordingOwner::Bootstrap(bootstrap) => {
                     owner.clock.matches(owner.task, owner.cx)
                         && owner.clock.matches(task, cx)
                         && clock.matches(task, cx)
@@ -388,8 +406,11 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
                 return ManagedRecordingStep::Bootstrap(Step::Halted);
             }
             self.ready = false;
-            let bootstrap = match self.owner.take() {
-                Some(ManagedRecordingOwner::Bootstrap(bootstrap)) => bootstrap,
+            let bootstrap = match std::mem::replace(
+                &mut self.owner,
+                ManagedRecordingOwner::TransitionInterrupted,
+            ) {
+                ManagedRecordingOwner::Bootstrap(bootstrap) => bootstrap,
                 other => {
                     self.owner = other;
                     self.halted = true;
@@ -398,32 +419,32 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
             };
             return match bootstrap.into_session() {
                 Ok(session) => {
-                    self.owner = Some(ManagedRecordingOwner::Recording(
+                    self.owner = ManagedRecordingOwner::Recording(
                         video_session::ManagedSession::new(session),
-                    ));
+                    );
                     ManagedRecordingStep::RecordingStarted
                 }
                 Err(HandoffRefusal::NotReady(bootstrap)) => {
-                    self.owner = Some(ManagedRecordingOwner::Bootstrap(bootstrap));
+                    self.owner = ManagedRecordingOwner::Bootstrap(bootstrap);
                     self.halted = true;
                     ManagedRecordingStep::TransitionRefused
                 }
                 Err(HandoffRefusal::Attach(parts)) => {
-                    self.owner = Some(ManagedRecordingOwner::Refused(parts));
+                    self.owner = ManagedRecordingOwner::Refused(parts);
                     self.halted = true;
                     ManagedRecordingStep::TransitionRefused
                 }
             };
         }
-        match self.owner.as_mut() {
-            Some(ManagedRecordingOwner::Bootstrap(bootstrap)) => {
+        match &mut self.owner {
+            ManagedRecordingOwner::Bootstrap(bootstrap) => {
                 let step = bootstrap
                     .step(owner, operation, wait, task, cx, clock, source_archive)
                     .await;
                 self.ready = matches!(step, Step::Ready);
                 ManagedRecordingStep::Bootstrap(step)
             }
-            Some(ManagedRecordingOwner::Recording(recording)) => ManagedRecordingStep::Recording(
+            ManagedRecordingOwner::Recording(recording) => ManagedRecordingStep::Recording(
                 recording
                     .step(
                         owner,
@@ -442,11 +463,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
     }
 
     /// Return the exact current owner, including any unfinished worker state.
-    pub fn into_owner(mut self) -> ManagedRecordingOwner<'scope, 'task, IO> {
-        let Some(owner) = self.owner.take() else {
-            unreachable!("owner retained between public calls");
-        };
-        owner
+    pub fn into_owner(self) -> ManagedRecordingOwner<'scope, 'task, IO> {
+        self.owner
     }
 }
 
@@ -543,14 +561,30 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Bootstrap<'scope, 'task,
         let Parts {
             supervisor,
             source,
-            video: Some(video),
+            resources,
+            video,
             key,
             camera_claim,
-            ..
-        } = self.parts
-        else {
-            unreachable!("readiness checked above")
+            policy,
+            source_armed,
+            halted,
+        } = self.parts;
+        let Some(video) = video else {
+            return Err(HandoffRefusal::NotReady(Self {
+                parts: Parts {
+                    supervisor,
+                    source,
+                    resources,
+                    video: None,
+                    key,
+                    camera_claim,
+                    policy,
+                    source_armed,
+                    halted,
+                },
+            }));
         };
+        drop((resources, policy, source_armed, halted));
         video_session::Session::attach(supervisor, video, source, key, camera_claim)
             .map_err(HandoffRefusal::Attach)
     }

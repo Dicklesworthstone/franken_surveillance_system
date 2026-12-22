@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Sans-IO TUTK/IOTC NEW-protocol (magic `0xCC51`) core for owner-authorized
 //! Wyze-class cameras.
 //!

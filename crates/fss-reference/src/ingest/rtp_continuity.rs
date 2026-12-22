@@ -227,7 +227,7 @@ pub struct RtpContinuityScope {
 #[derive(Debug)]
 pub enum RtpContinuityError {
     /// Cold inspection refused the source or exceeded its independent read budget.
-    Custody(RtpImportError),
+    Custody(Box<RtpImportError>),
     /// Source objects exist but capsule or terminal ledger batches are missing.
     IncompleteImport,
     /// The policy or scope is invalid.

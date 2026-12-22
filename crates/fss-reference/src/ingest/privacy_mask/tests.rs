@@ -335,6 +335,61 @@ fn declaration_is_approval_gated_idempotent_and_stale_approvals_are_refused() ->
 }
 
 #[test]
+fn inventory_reads_only_current_generations_and_obeys_selection_and_cancellation() -> TestResult {
+    let (_directory, cx, mut deployment, _) = deployment("inventory")?;
+    let first = policy([16, 16], &[[0, 0, 16, 16]])?;
+    let second = policy([16, 16], &[[0, 0, 6, 8], [2, 4, 8, 6], [3, 5, 1, 1]])?;
+    let other = PrivacyMaskPolicy::new(
+        SensorId::parse("sensor:other")?,
+        [4096, 4096],
+        &[[0, 0, 4096, 4096]],
+    )?;
+    for policy in [&first, &other, &second] {
+        let approval = preview_mask(&deployment, policy)?.approval;
+        declare_mask(&mut deployment, policy, approval, &cx)?;
+    }
+    let all =
+        current_mask_policies(&deployment, None, &|| false)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(all.len(), 2);
+    for retained in &all {
+        let sensor = retained.policy.sensor_id();
+        assert_eq!(
+            current_mask(&deployment, sensor)?,
+            MaskBinding::Policy(Box::new(retained.clone()))
+        );
+        let selected = current_mask_policies(&deployment, Some(sensor), &|| false)?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(selected.as_slice(), std::slice::from_ref(retained));
+    }
+    assert!(all.iter().any(|r| r.policy == second && r.generation == 2));
+    assert!(all.iter().any(|r| r.policy == other && r.generation == 1));
+    assert_eq!(other.masked_pixels(), 4096 * 4096);
+    let mut pixels = 0;
+    for x in 0..16 {
+        for y in 0..16 {
+            if (x < 6 && y < 8) || ((2..10).contains(&x) && (4..10).contains(&y)) {
+                pixels += 1;
+            }
+        }
+    }
+    assert_eq!(second.masked_pixels(), pixels);
+    let stopped = std::cell::Cell::new(false);
+    let cancelled = || stopped.get();
+    let mut reading = current_mask_policies(&deployment, None, &cancelled)?;
+    assert!(matches!(reading.next(), Some(Ok(_))));
+    stopped.set(true);
+    assert!(matches!(
+        reading.next(),
+        Some(Err(PrivacyMaskError::Cancelled))
+    ));
+    assert!(matches!(
+        current_mask_policies(&deployment, None, &cancelled),
+        Err(PrivacyMaskError::Cancelled)
+    ));
+    Ok(())
+}
+
+#[test]
 fn raw_media_admission_checks_the_reserved_mask_objects_ordered_authority_history() -> TestResult {
     let (_directory, cx, mut deployment, _) = deployment("admission")?;
     let sensor = sensor()?;
@@ -363,6 +418,10 @@ fn raw_media_admission_checks_the_reserved_mask_objects_ordered_authority_histor
         let mut malformed = history[..1].to_vec();
         malformed[0].deltas[0].plane = plane;
         assert!(matches!(
+            mask_heads(&malformed, None, &|| false),
+            Err(PrivacyMaskError::InvalidRecord)
+        ));
+        assert!(matches!(
             retained_generations_from_batches(&malformed, &sensor),
             Err(PrivacyMaskError::InvalidRecord)
         ));
@@ -370,11 +429,25 @@ fn raw_media_admission_checks_the_reserved_mask_objects_ordered_authority_histor
     let mut malformed = history[..1].to_vec();
     malformed[0].deltas[0].family = "sensor_capsule".to_owned();
     assert!(matches!(
+        mask_heads(&malformed, None, &|| false),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
+    assert!(matches!(
         refuse_unmasked_history(&malformed, &sensor),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
+    let mut foreign = history.clone();
+    foreign[0].deltas[0].object_id = ObjectId::parse("object:foreign")?;
+    assert!(matches!(
+        mask_heads(&foreign, None, &|| false),
         Err(PrivacyMaskError::InvalidRecord)
     ));
     let mut reversed = history;
     reversed.reverse();
+    assert!(matches!(
+        mask_heads(&reversed, None, &|| false),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
     assert!(matches!(
         retained_generations_from_batches(&reversed, &sensor),
         Err(PrivacyMaskError::InvalidRecord)

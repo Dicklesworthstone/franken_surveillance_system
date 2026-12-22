@@ -38,6 +38,8 @@ pub enum Phase<'scope, 'task, IO> {
     Recording(Box<Guard<'scope, 'task, IO>>),
     /// Transition refused with its original owners retained for reconciliation.
     TransitionRefused(Box<source_coordinator::TransitionRefusal<'scope, 'task, IO>>),
+    /// Phase transition was interrupted before replacement completed.
+    TransitionInterrupted,
 }
 
 /// A complete step remains owned by the session's caller.
@@ -86,7 +88,7 @@ pub enum SliceStop {
 #[must_use = "drain or recover both the coordinator and phase owners"]
 pub struct Session<'scope, 'task, IO> {
     coordinator: Coordinator,
-    phase: Option<Phase<'scope, 'task, IO>>,
+    phase: Phase<'scope, 'task, IO>,
 }
 
 /// A session cannot renew audio before or after its recording phase.
@@ -174,6 +176,11 @@ pub enum Stop<'scope, 'task, IO> {
         coordinator: Coordinator,
         /// Original transition owners and reason.
         refusal: Box<source_coordinator::TransitionRefusal<'scope, 'task, IO>>,
+    },
+    /// Phase transition was interrupted before completion.
+    TransitionInterrupted {
+        /// The separate-source owner, which still requires retirement.
+        coordinator: Coordinator,
     },
 }
 
@@ -446,7 +453,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
     ) -> Self {
         Self {
             coordinator,
-            phase: Some(Phase::Bootstrap { driver, resources }),
+            phase: Phase::Bootstrap { driver, resources },
         }
     }
 
@@ -455,24 +462,21 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
     pub fn from_recording(coordinator: Coordinator, guard: Box<Guard<'scope, 'task, IO>>) -> Self {
         Self {
             coordinator,
-            phase: Some(Phase::Recording(guard)),
+            phase: Phase::Recording(guard),
         }
     }
 
     pub(super) fn from_parts(coordinator: Coordinator, phase: Phase<'scope, 'task, IO>) -> Self {
-        Self {
-            coordinator,
-            phase: Some(phase),
-        }
+        Self { coordinator, phase }
     }
 
     /// Borrow only control operations while keeping all media and archive owners here.
     /// No control is available after a refused transition; recover the refusal instead.
     pub fn control(&mut self) -> Option<Control<'_, 'scope, 'task, IO>> {
-        let supervisor = match self.phase.as_mut()? {
+        let supervisor = match &mut self.phase {
             Phase::Bootstrap { driver, .. } => driver.control_supervisor(),
             Phase::Recording(guard) => guard.control_supervisor(),
-            Phase::TransitionRefused(_) => return None,
+            Phase::TransitionRefused(_) | Phase::TransitionInterrupted => return None,
         };
         Some(Control { supervisor })
     }
@@ -495,8 +499,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
 
     /// Authorize one retry of a definitely pending A/V archive attempt.
     pub fn authorize_av_retry(&mut self) -> bool {
-        match self.phase.as_mut() {
-            Some(Phase::Recording(guard)) => guard.authorize_retry(),
+        match &mut self.phase {
+            Phase::Recording(guard) => guard.authorize_retry(),
             _ => false,
         }
     }
@@ -511,7 +515,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         if self.coordinator.source_status() != source_worker::Status::Idle {
             return None;
         }
-        match self.phase.as_mut()? {
+        match &mut self.phase {
             Phase::Recording(guard) => {
                 if guard.control_supervisor().matches_clock(owner_clock)
                     && guard.control_supervisor().matches_clock(clock)
@@ -532,7 +536,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         operation: &OperationId,
         wait: Duration,
     ) -> Option<supervisor::Step> {
-        match self.phase.as_mut()? {
+        match &mut self.phase {
             Phase::Recording(guard) => Some(guard.service_control(owner, operation, wait).await),
             _ => None,
         }
@@ -544,8 +548,8 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         &mut self,
         additional_frames: u64,
     ) -> Result<u64, AudioAllowanceError> {
-        match self.phase.as_mut() {
-            Some(Phase::Recording(guard)) => guard
+        match &mut self.phase {
+            Phase::Recording(guard) => guard
                 .extend_audio_limit(additional_frames)
                 .map_err(AudioAllowanceError::Worker),
             _ => Err(AudioAllowanceError::NotRecording),
@@ -574,7 +578,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
             && clock.matches(task, cx);
         if context_valid
             && self.coordinator.source_status() == source_worker::Status::Idle
-            && let Some(Phase::Recording(guard)) = self.phase.as_mut()
+            && let Phase::Recording(guard) = &mut self.phase
             && guard.control_supervisor().matches_clock(&owner.clock)
             && guard.control_supervisor().matches_clock(&clock)
         {
@@ -650,10 +654,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         av_archive: ArchiveAdmission<'_>,
         source_archive: ArchiveAdmission<'_>,
     ) -> Step {
-        let Some(phase) = self.phase.as_mut() else {
-            return Step::TransitionRefused;
-        };
-        match phase {
+        match &mut self.phase {
             Phase::Bootstrap { driver, .. } => {
                 let outcome = Box::pin(self.coordinator.bootstrap_step(
                     driver,
@@ -702,7 +703,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
                     other => Step::Recording(other),
                 }
             }
-            Phase::TransitionRefused(_) => Step::TransitionRefused,
+            Phase::TransitionRefused(_) | Phase::TransitionInterrupted => Step::TransitionRefused,
         }
     }
 
@@ -767,8 +768,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
 
     #[inline(never)]
     fn transition(&mut self) -> Step {
-        let Some(Phase::Bootstrap { driver, resources }) = self.phase.take() else {
-            unreachable!("transition is called only from bootstrap")
+        let prev = std::mem::replace(&mut self.phase, Phase::TransitionInterrupted);
+        let Phase::Bootstrap { driver, resources } = prev else {
+            self.phase = prev;
+            return Step::TransitionRefused;
         };
         let result = self
             .coordinator
@@ -778,11 +781,11 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         match result {
             Ok(started) => {
                 let origin = started.origin;
-                self.phase = Some(Phase::Recording(Box::new(started.guard)));
+                self.phase = Phase::Recording(Box::new(started.guard));
                 Step::RecordingStarted(origin)
             }
             Err(refusal) => {
-                self.phase = Some(Phase::TransitionRefused(Box::new(refusal)));
+                self.phase = Phase::TransitionRefused(Box::new(refusal));
                 Step::TransitionRefused
             }
         }
@@ -790,10 +793,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
 
     /// Recover the exact current phase and separate-source owner.
     pub fn into_parts(self) -> (Coordinator, Phase<'scope, 'task, IO>) {
-        let Some(phase) = self.phase else {
-            unreachable!("session phase is always present");
-        };
-        (self.coordinator, phase)
+        (self.coordinator, self.phase)
     }
 
     /// Stop new session work without requiring the caller to know its phase.
@@ -813,6 +813,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
                 coordinator,
                 refusal,
             },
+            Phase::TransitionInterrupted => Stop::TransitionInterrupted { coordinator },
         }
     }
 
@@ -820,14 +821,13 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
     /// Bootstrap and refused transitions are returned unchanged for recovery.
     #[allow(clippy::result_large_err)]
     pub fn request_shutdown(self) -> Result<source_coordinator::Shutdown<'scope, 'task, IO>, Self> {
-        if !matches!(self.phase, Some(Phase::Recording(_))) {
-            return Err(self);
+        let Self { coordinator, phase } = self;
+        match phase {
+            Phase::Recording(guard) => {
+                Ok(source_coordinator::Shutdown::request(coordinator, guard))
+            }
+            phase => Err(Self { coordinator, phase }),
         }
-        let (coordinator, phase) = self.into_parts();
-        let Phase::Recording(guard) = phase else {
-            unreachable!("phase was checked")
-        };
-        Ok(source_coordinator::Shutdown::request(coordinator, guard))
     }
 
     /// Stop bootstrap admission and request cancellation of its source worker.
@@ -836,17 +836,16 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
     pub fn request_bootstrap_shutdown(
         self,
     ) -> Result<source_coordinator::BootstrapShutdown<'scope, 'task, IO>, Self> {
-        if !matches!(self.phase, Some(Phase::Bootstrap { .. })) {
-            return Err(self);
+        let Self { coordinator, phase } = self;
+        match phase {
+            Phase::Bootstrap { driver, resources } => {
+                Ok(source_coordinator::BootstrapShutdown::request(
+                    coordinator,
+                    driver,
+                    resources,
+                ))
+            }
+            phase => Err(Self { coordinator, phase }),
         }
-        let (coordinator, phase) = self.into_parts();
-        let Phase::Bootstrap { driver, resources } = phase else {
-            unreachable!("phase was checked")
-        };
-        Ok(source_coordinator::BootstrapShutdown::request(
-            coordinator,
-            driver,
-            resources,
-        ))
     }
 }

@@ -38,6 +38,43 @@ use fss_core::{
 };
 use fss_core::{CaptureInterval, Completeness};
 
+/// Honest video capability status reported for Tuya/AOSU cameras whose OEM `iotbing` video lane
+/// is unverified (`RC-08`): never fakes video continuity or silently claims video support.
+pub const TUYA_VIDEO_CAPABILITY_STATUS: &str = "unsupported_oem_iotbing";
+
+/// Explicit discovery/capability advertisement for a Tuya LAN adapter target.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TuyaAdapterDiscoveryStatus {
+    /// Target device identifier or address label (never carries `local_key`).
+    pub device_label: String,
+    /// Protocol version label (`"3.4"` or `"3.5"`).
+    pub protocol_version: String,
+    /// Whether LAN DPS telemetry events (`VendorDerived`) are supported.
+    pub dps_events_supported: bool,
+    /// Always `false` until the OEM video lane is independently verified.
+    pub video_stream_supported: bool,
+    /// Canonical honest video capability status (`"unsupported_oem_iotbing"`).
+    pub video_capability_status: &'static str,
+}
+
+impl TuyaAdapterDiscoveryStatus {
+    /// Constructs an honest Tuya discovery capability record with video explicitly refused as
+    /// `unsupported_oem_iotbing`.
+    #[must_use]
+    pub fn lan_dps_only(
+        device_label: impl Into<String>,
+        protocol_version: impl Into<String>,
+    ) -> Self {
+        Self {
+            device_label: device_label.into(),
+            protocol_version: protocol_version.into(),
+            dps_events_supported: true,
+            video_stream_supported: false,
+            video_capability_status: TUYA_VIDEO_CAPABILITY_STATUS,
+        }
+    }
+}
+
 /// Provenance class carried by every payload this module emits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VendorProvenance {

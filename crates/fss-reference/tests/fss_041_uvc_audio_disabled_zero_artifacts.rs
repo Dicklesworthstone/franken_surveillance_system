@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+#[path = "support/uvc.rs"]
+mod uvc;
+
 use fss_core::effect::EffectAuthority;
 use fss_core::{CaptureInterval, ContentDigest, ProvenanceClass, ResourcePressure, TimestampNs};
 use fss_reference::adapter_uvc::{
     ADP_UVC_MAX_BANDWIDTH_BYTES_PER_SEC, CAP_UVC_ENUMERATE, UvcAudioInterfaceState,
-    UvcDeviceRecord, UvcHardwareIdentity, UvcModeTuple, UvcPixelFormat,
-    enumerate_sysfs_video4linux,
+    UvcDeviceRecord, UvcHardwareIdentity, UvcPixelFormat, enumerate_sysfs_video4linux,
 };
 use fss_reference::adapter_uvc_mode::{
     CAP_UVC_NEGOTIATE, UvcControlRevision, UvcModeNegotiationError, UvcModeNegotiationReceipt,
@@ -73,6 +75,11 @@ fn build_synthetic_composite_uvc_uac_sysfs(root: &Path) -> PathBuf {
     )
     .unwrap();
     fs::write(v0_iface.join("bInterfaceClass"), "0e\n").unwrap();
+    fs::write(
+        v0_iface.join("uvc_vs_descriptors.bin"),
+        uvc::descriptors(&[(1920, 1080, &[333_333])], &[]),
+    )
+    .unwrap();
     // Sibling USB Audio Class interface (01) physically present -> MUST stay unclaimed!
     fs::write(audio_iface.join("bInterfaceClass"), "01\n").unwrap();
 
@@ -217,19 +224,14 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
     .expect("enumerate synthetic composite UVC+UAC sysfs");
     enum_receipt.verify().expect("verify enumeration receipt");
     assert_eq!(enum_receipt.devices.len(), 1);
-    let mut dev = enum_receipt.devices[0].clone();
+    let dev = enum_receipt.devices[0].clone();
     assert_eq!(
         dev.audio_state,
         UvcAudioInterfaceState::AudioPresentUnclaimed
     );
     assert!(!dev.audio_capture_enabled);
     assert!(!dev.grants_capture_authority);
-    dev.supported_modes = vec![UvcModeTuple {
-        format: UvcPixelFormat::Mjpeg,
-        width: 1920,
-        height: 1080,
-        frame_interval_100ns: 333_333,
-    }];
+    assert_eq!(dev.supported_modes.len(), 1);
 
     // 2. FSS-039 Negotiate under INV-008 audio-off lock
     let pol = default_audio_off_policy();
@@ -336,8 +338,8 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
     let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(9)).unwrap();
     let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(9)).unwrap();
 
-    let clean_dev = UvcDeviceRecord {
-        hardware: UvcHardwareIdentity {
+    let clean_dev = UvcDeviceRecord::from_vs_descriptors(
+        UvcHardwareIdentity {
             usb_vid: 0x2e1a,
             usb_pid: 0x4c01,
             bcd_device: 0x0104,
@@ -349,17 +351,10 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
             product: Some("Insta360 Link".to_owned()),
             serial_hash: Some(ContentDigest::sha256(b"serial-041")),
         },
-        supported_modes: vec![UvcModeTuple {
-            format: UvcPixelFormat::Mjpeg,
-            width: 1920,
-            height: 1080,
-            frame_interval_100ns: 333_333,
-        }],
-        audio_state: UvcAudioInterfaceState::AudioPresentUnclaimed,
-        audio_capture_enabled: false,
-        descriptor_digest: Some(ContentDigest::sha256(b"desc-041")),
-        grants_capture_authority: false,
-    };
+        UvcAudioInterfaceState::AudioPresentUnclaimed,
+        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])),
+    )
+    .unwrap();
 
     // 1. Policy attempting require_audio_off = false MUST be refused fail-closed (INV-008)!
     let mut bad_pol = default_audio_off_policy();

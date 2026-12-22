@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 //! Retained H.264/H.265 4:2:0 pictures (luma plus Cb/Cr) to tightly packed RGB.
 //!
-//! The admitted H.264 and H.265 profiles are 8-bit 4:2:0 and the codecs do not expose the SPS
-//! VUI colour description, so the matrix is a declared choice, not an inference: ITU-R BT.601,
-//! limited ("video") range, which is also what an unspecified `matrix_coefficients` means for
-//! standard-definition content and what FFmpeg's default `yuv420p -> rgb24` conversion applies.
+//! The admitted H.264 and H.265 profiles are 8-bit 4:2:0. Live paths query SPS VUI colour
+//! description via [`VideoColorMatrix::from_vui`] (supporting BT.601 and BT.709 in both limited
+//! and full range), while the default offline decode transform remains declared ITU-R BT.601
+//! limited ("video") range when VUI colourimetry is absent or unspecified.
 //! Arithmetic follows the MJPEG colour path (`fss_codec_mjpeg::color`) exactly: fixed Q16
 //! coefficients, half-up rounding, saturation to 0..=255, and nearest-cell chroma replication
 //! (pixel `(x, y)` uses chroma sample `(x / 2, y / 2)`). Only the matrix differs: JPEG/JFIF is
@@ -64,6 +64,56 @@ impl VideoColorMatrix {
     #[must_use]
     pub const fn transform_identity(&self) -> &'static str {
         self.transform_label()
+    }
+
+    /// Selects the standard matrix from SPS VUI colourimetry (`video_full_range_flag`,
+    /// `matrix_coefficients` per ITU-T H.264/H.265 Table E-5) with dimension-based fallback
+    /// when VUI is absent or unspecified (`2`):
+    /// - `matrix == Some(1)` -> ITU-R BT.709 (full or limited per `full_range`)
+    /// - `matrix == Some(5 | 6)` -> ITU-R BT.601 (full or limited per `full_range`)
+    /// - otherwise -> BT.709 for HD/4K (`>= 1280x720`), BT.601 for SD (full/limited per `full_range`)
+    #[must_use]
+    pub const fn from_vui(
+        full_range: Option<bool>,
+        matrix_coefficients: Option<u8>,
+        dimensions: [u32; 2],
+    ) -> Self {
+        let is_full = matches!(full_range, Some(true));
+        match matrix_coefficients {
+            Some(1) => {
+                if is_full {
+                    Self::Bt709Full
+                } else {
+                    Self::Bt709Limited
+                }
+            }
+            Some(5 | 6) => {
+                if is_full {
+                    Self::Bt601Full
+                } else {
+                    Self::Bt601Limited
+                }
+            }
+            _ => match (Self::for_dimensions_limited(dimensions), is_full) {
+                (Self::Bt709Limited | Self::Bt709Full, true) => Self::Bt709Full,
+                (Self::Bt709Limited | Self::Bt709Full, false) => Self::Bt709Limited,
+                (Self::Bt601Limited | Self::Bt601Full, true) => Self::Bt601Full,
+                (Self::Bt601Limited | Self::Bt601Full, false) => Self::Bt601Limited,
+            },
+        }
+    }
+
+    /// Maps this matrix directly onto [`crate::ingest::privacy_mask::ColorimetrySpec`] for
+    /// zero-copy `Arc<MaskedFrameView>` sealing (`RC-21`).
+    #[must_use]
+    pub const fn to_colorimetry_spec(self) -> crate::ingest::privacy_mask::ColorimetrySpec {
+        use crate::ingest::privacy_mask::ColorimetrySpec;
+        match self {
+            Self::Bt601Limited => ColorimetrySpec::Bt601Limited,
+            Self::Bt601Full => ColorimetrySpec::Bt601Full,
+            Self::Bt709Limited => ColorimetrySpec::Bt709Limited,
+            Self::Bt709Full => ColorimetrySpec::Bt709Full,
+        }
     }
 
     /// Selects the standard matrix by declared frame dimensions in an orientation-invariant way

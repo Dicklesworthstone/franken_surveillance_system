@@ -652,16 +652,12 @@ impl<'fleet, 'report: 'fleet, 'scope: 'fleet, 'task: 'fleet, 'policy: 'fleet>
                 });
             }
         }
-        if self.accept.is_none() {
-            self.accept = Some(Box::pin(self.fleet.accept_one(
-                self.listener,
-                self.max_poll,
-                self.wait,
-            )));
-        }
-        let Some(accept) = self.accept.as_mut() else {
-            unreachable!("accept installed")
-        };
+        let accept = self.accept.get_or_insert_with(|| {
+            Box::pin(
+                self.fleet
+                    .accept_one(self.listener, self.max_poll, self.wait),
+            )
+        });
         match accept.as_mut().poll(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {

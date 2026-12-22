@@ -246,7 +246,7 @@ impl TranscriptHash {
             CipherSuite::Aes128GcmSha256 | CipherSuite::ChaCha20Poly1305Sha256 => {
                 Self::Sha256(Sha256Hasher::new())
             }
-            CipherSuite::Aes256GcmSha384 => Self::Sha384(Box::new(Sha384Hasher::new())),
+            CipherSuite::Aes256GcmSha384 => Self::Sha384(Box::default()),
         }
     }
 
@@ -307,6 +307,34 @@ impl Tls13Error {
         match self {
             Self::Certificate(_) => Some(ERR_NOTIFY_TLS_CERT_001),
             _ => None,
+        }
+    }
+
+    /// Returns a stable diagnostic error code distinguishing certificate verification failures,
+    /// SPKI pin mismatches, and TLS 1.2 / protocol downgrade refusals (`RC-19`).
+    #[must_use]
+    pub fn stable_error_code(&self) -> &'static str {
+        match self {
+            Self::Certificate(err) => {
+                if err.detail.contains("pinned digest") || err.detail.contains("SPKI") {
+                    crate::net::tls13::ERR_TLS_PIN_MISMATCH
+                } else {
+                    crate::net::tls13::ERR_TLS_CERT_VERIFY
+                }
+            }
+            Self::Protocol(msg)
+                if msg.contains("downgrade") || msg.contains("non-TLS 1.3") =>
+            {
+                crate::net::tls13::ERR_TLS_DOWNGRADE_REFUSED
+            }
+            Self::PeerAlert {
+                description: 70, ..
+            } => crate::net::tls13::ERR_TLS_DOWNGRADE_REFUSED,
+            Self::Io(_) => "ERR-TLS-IO-001",
+            Self::Protocol(_)
+            | Self::PeerAlert { .. }
+            | Self::EntropyFailed
+            | Self::BudgetExceeded(_) => "ERR-TLS-PROTOCOL-001",
         }
     }
 
@@ -508,6 +536,7 @@ pub struct Tls13Stream<S: Read + Write> {
     consecutive_post_hs: usize,
     consecutive_empty_app: usize,
     key_updates_received: usize,
+    key_updates_sent: usize,
 }
 
 impl<S: Read + Write> Tls13Stream<S> {
@@ -727,6 +756,7 @@ impl<S: Read + Write> Tls13Stream<S> {
             consecutive_post_hs: 0,
             consecutive_empty_app: 0,
             key_updates_received: 0,
+            key_updates_sent: 0,
         })
     }
 
@@ -740,9 +770,8 @@ impl<S: Read + Write> Tls13Stream<S> {
         Self::accept_server_inner(stream, cert_chain_der, leaf_signing_key, entropy, None)
     }
 
-    /// Performs a loopback TLS 1.3 server handshake advertising an optional ALPN protocol (test-only helper).
-    #[cfg(test)]
-    pub(crate) fn accept_server_with_alpn(
+    /// Performs a loopback TLS 1.3 server handshake advertising an optional ALPN protocol.
+    pub fn accept_server_with_alpn(
         stream: S,
         cert_chain_der: &[Vec<u8>],
         leaf_signing_key: &Ed25519SigningKey,
@@ -880,7 +909,54 @@ impl<S: Read + Write> Tls13Stream<S> {
             consecutive_post_hs: 0,
             consecutive_empty_app: 0,
             key_updates_received: 0,
+            key_updates_sent: 0,
         })
+    }
+
+    /// Number of RFC 8446 `KeyUpdate` rotations received from the peer.
+    #[must_use]
+    pub const fn key_updates_received(&self) -> usize {
+        self.key_updates_received
+    }
+
+    /// Number of RFC 8446 `KeyUpdate` rotations sent by this endpoint.
+    #[must_use]
+    pub const fn key_updates_sent(&self) -> usize {
+        self.key_updates_sent
+    }
+
+    /// Initiates an RFC 8446 §4.6.3 post-handshake `KeyUpdate`, staging the encrypted `KeyUpdate`
+    /// record under the current send cipher, rotating the local send traffic secret and AEAD keys,
+    /// and attempting a non-fatal flush (works on both blocking `std::io` and nonblocking async
+    /// transports).
+    pub fn initiate_key_update(&mut self, request_peer_update: bool) -> Result<(), Tls13Error> {
+        if self.fatal || self.write_fatal {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 connection poisoned by prior fatal error".to_owned(),
+            ));
+        }
+        if self.write_closed {
+            return Err(Tls13Error::Protocol(
+                "TLS 1.3 write side closed after close_notify".to_owned(),
+            ));
+        }
+        if self.key_updates_sent >= MAX_KEY_UPDATES_PER_CONNECTION {
+            return Err(Tls13Error::BudgetExceeded(
+                "outbound KeyUpdate count exceeds MAX_KEY_UPDATES_PER_CONNECTION",
+            ));
+        }
+        let req_byte = u8::from(request_peer_update);
+        let msg = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, req_byte];
+        self.queue_encrypted_record(CONTENT_HANDSHAKE, &msg)?;
+        let next_send = next_traffic_secret(self.cipher_suite, &self.send_app_secret)?;
+        self.send_cipher = TrafficCipher::from_secret(self.cipher_suite, &next_send)?;
+        self.send_app_secret = next_send;
+        self.key_updates_sent = self.key_updates_sent.saturating_add(1);
+        match self.flush_pending_writes() {
+            Ok(_) => Ok(()),
+            Err(Tls13Error::Io(ref err)) if is_retryable_io(err) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Returns the verified peer certificate details for client connections.
@@ -1689,9 +1765,7 @@ fn tls13_error_to_io(err: Tls13Error) -> io::Error {
         Tls13Error::BudgetExceeded(detail) => {
             io::Error::new(io::ErrorKind::InvalidData, detail)
         }
-        Tls13Error::EntropyFailed => {
-            io::Error::new(io::ErrorKind::Other, "TLS 1.3 entropy source failed")
-        }
+        Tls13Error::EntropyFailed => io::Error::other("TLS 1.3 entropy source failed"),
         Tls13Error::Protocol(detail) => io::Error::new(io::ErrorKind::InvalidData, detail),
     }
 }

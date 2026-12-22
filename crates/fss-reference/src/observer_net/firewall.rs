@@ -49,7 +49,8 @@ use fss_core::{
 use zeroize::Zeroizing;
 
 use crate::ingest::privacy_mask::{
-    MASK_FILL_RGB, MAX_MASK_DIMENSION, MAX_MASK_REGIONS, MaskBinding, PrivacyMaskError,
+    MASK_FILL_RGB, MAX_MASK_DIMENSION, MAX_MASK_REGIONS, MaskBinding, MaskEpochGuard,
+    MaskedFrameView, PrivacyMaskError,
 };
 
 use super::{
@@ -687,6 +688,49 @@ impl RedactedEgressFrame {
 pub struct EgressMediaGate;
 
 impl EgressMediaGate {
+    /// Executes the deterministic ON-LAN pre-egress redaction pipeline strictly from a sealed
+    /// zero-copy [`MaskedFrameView`] validated against the live per-sensor atomic
+    /// [`MaskEpochGuard`] (`RC-21`, `INV-017`).
+    ///
+    /// Fails closed with [`ObserverTransportError::MaskEpochStale`] when `view.mask_epoch()` was
+    /// superseded by a live privacy-mask update.
+    pub fn prepare_from_masked_view(
+        view: &MaskedFrameView,
+        guard: &MaskEpochGuard,
+        coverage: EgressCoverageGate,
+        mask_binding: &MaskBinding,
+        policy: &EgressFirewallPolicy,
+    ) -> Result<RedactedEgressFrame, ObserverTransportError> {
+        view.validate_against_guard(guard).map_err(|err| match err {
+            PrivacyMaskError::StaleMaskEpoch { expected, observed } => {
+                ObserverTransportError::MaskEpochStale { expected, observed }
+            }
+            other => ObserverTransportError::EgressDenied {
+                zone_error_id: None,
+                detail: format!("{}: {other}", other.stable_id()),
+            },
+        })?;
+        if view.mask_binding_digest() != mask_binding.digest() {
+            return Err(ObserverTransportError::EgressDenied {
+                zone_error_id: None,
+                detail: "ERR-PRIVACY-MASK-001: MaskedFrameView binding digest disagrees with active MaskBinding"
+                    .to_owned(),
+            });
+        }
+        let meta = view.metadata();
+        Self::prepare(
+            meta.sensor_id.clone(),
+            view.masked_rgb(),
+            meta.dimensions[0],
+            meta.dimensions[1],
+            meta.source_custody_digest,
+            coverage,
+            mask_binding,
+            view.mask_epoch(),
+            policy,
+        )
+    }
+
     /// Executes the deterministic ON-LAN pre-egress redaction pipeline over tightly packed RGB
     /// source pixels and returns an unforgeable [`RedactedEgressFrame`].
     ///
@@ -1491,8 +1535,11 @@ pub fn clamp_observer_spatial_outputs(
                         continue;
                     }
                     let num = w * HEATMAP_RENORM_TARGET_U16_SUM;
-                    let base = (num / sum_unmasked).min(u128::from(u16::MAX)) as u16;
-                    let rem = num % sum_unmasked;
+                    let base = num
+                        .checked_div(sum_unmasked)
+                        .unwrap_or(0)
+                        .min(u128::from(u16::MAX)) as u16;
+                    let rem = num.checked_rem(sum_unmasked).unwrap_or(0);
                     cells[idx] = base;
                     assigned += u128::from(base);
                     if base < u16::MAX {
@@ -1726,7 +1773,7 @@ fn encode_clean_jpeg(
 ) -> Result<Zeroizing<Vec<u8>>, ObserverTransportError> {
     let gray_buf: Option<Zeroizing<Vec<u8>>> = if policy.grayscale_only {
         let mut luma = Zeroizing::new(Vec::with_capacity((width as usize) * (height as usize)));
-        for px in egress_rgb.chunks_exact(3) {
+        for px in egress_rgb.as_chunks::<3>().0 {
             // Classic BT.601 integer luminance: [16, 16, 16] maps to exact 16.
             let y =
                 (u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29 + 128) >> 8;
@@ -1793,7 +1840,7 @@ fn fill_rgb_rect(rgb: &mut [u8], stride_w: u32, rect: PixelRect, color: [u8; 3])
     for row in y0..y0 + rh {
         let start = (row * w + x0) * 3;
         let end = start + rw * 3;
-        for px in rgb[start..end].chunks_exact_mut(3) {
+        for px in rgb[start..end].as_chunks_mut::<3>().0 {
             px[0] = color[0];
             px[1] = color[1];
             px[2] = color[2];

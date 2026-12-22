@@ -88,6 +88,8 @@ pub mod recorded_watch;
 pub mod recording_pipeline;
 /// Restart-safe recovery and verified reads of completed file imports.
 pub mod retained;
+/// Fast Stage 2 active-ROI motion cropping directly on zero-copy `Arc<MaskedFrameView>` (`RC-20`, `RC-21`).
+pub mod roi_crop;
 /// Recorded RTP continuity driven through the core acquisition session (fss-2h5zq.29).
 pub mod rtp_continuity;
 /// Bounded recorded-RTP framing and source-preserving ingest.

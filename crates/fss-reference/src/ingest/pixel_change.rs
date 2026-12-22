@@ -66,7 +66,7 @@ pub enum PixelChangeReset {
     SourceGap,
     /// Coded image dimensions changed.
     DimensionsChanged,
-    /// Decoder identity or source component interpretation changed.
+    /// Decoder identity, source component interpretation or privacy mask binding changed.
     InterpretationChanged,
 }
 impl PixelChangeReset {
@@ -218,6 +218,7 @@ struct Basis {
     dimensions: [u32; 2],
     decoder: [u8; 32],
     interpretation: ComponentInterpretation,
+    mask_binding: ContentDigest,
 }
 impl Basis {
     fn of(frame: &RecordedFrame) -> Self {
@@ -233,6 +234,7 @@ impl Basis {
             dimensions: receipt.dimensions(),
             decoder: receipt.codec().decoder,
             interpretation: receipt.codec().interpretation,
+            mask_binding: receipt.mask_binding(),
         }
     }
 }
@@ -260,7 +262,10 @@ fn resets(previous: Option<&Basis>, current: &Basis) -> BTreeSet<PixelChangeRese
     if previous.dimensions != current.dimensions {
         result.insert(PixelChangeReset::DimensionsChanged);
     }
-    if previous.decoder != current.decoder || previous.interpretation != current.interpretation {
+    if previous.decoder != current.decoder
+        || previous.interpretation != current.interpretation
+        || previous.mask_binding != current.mask_binding
+    {
         result.insert(PixelChangeReset::InterpretationChanged);
     }
     result
@@ -759,6 +764,7 @@ mod tests {
             dimensions: [3, 2],
             decoder: [1; 32],
             interpretation: ComponentInterpretation::Grayscale,
+            mask_binding: ContentDigest::sha256(b"mask"),
         }
     }
     #[test]

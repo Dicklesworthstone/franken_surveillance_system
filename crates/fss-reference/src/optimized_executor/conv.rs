@@ -13,6 +13,7 @@
 //! non-finite values follow the same arithmetic.
 
 use std::ops::Range;
+use std::simd::Simd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -313,7 +314,7 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
         conv: &'a PreparedConv,
         input: ConvInput<'a>,
         out: &mut [f32],
-        scratch: &mut Vec<f32>,
+        scratch: &mut [f32],
         threads: usize,
         cx: &ScalarExecCx,
     ) -> Result<(usize, usize), ExecError> {
@@ -1152,24 +1153,20 @@ impl PreparedConv {
 /// reduction (an `MR x NR = 4 x 8` tile is eight 4-lane registers).
 #[inline(always)]
 fn tile(acc: &mut [[f32; NR]; MR], a: &[f32], b: &[f32]) {
-    let [mut c0, mut c1, mut c2, mut c3] = *acc;
+    let mut c0 = Simd::<f32, NR>::from_array(acc[0]);
+    let mut c1 = Simd::<f32, NR>::from_array(acc[1]);
+    let mut c2 = Simd::<f32, NR>::from_array(acc[2]);
+    let mut c3 = Simd::<f32, NR>::from_array(acc[3]);
     let (a, _) = a.as_chunks::<MR>();
     let (b, _) = b.as_chunks::<NR>();
-    for (&[a0, a1, a2, a3], b) in a.iter().zip(b) {
-        axpy(&mut c0, b, a0);
-        axpy(&mut c1, b, a1);
-        axpy(&mut c2, b, a2);
-        axpy(&mut c3, b, a3);
+    for (&[a0, a1, a2, a3], b_row) in a.iter().zip(b) {
+        let bv = Simd::<f32, NR>::from_array(*b_row);
+        c0 += bv * Simd::splat(a0);
+        c1 += bv * Simd::splat(a1);
+        c2 += bv * Simd::splat(a2);
+        c3 += bv * Simd::splat(a3);
     }
-    *acc = [c0, c1, c2, c3];
-}
-
-/// `acc[j] += b[j] * a`: independent lanes, one product then one sum each.
-#[inline(always)]
-fn axpy(acc: &mut [f32; NR], b: &[f32; NR], a: f32) {
-    for (s, bj) in acc.iter_mut().zip(b) {
-        *s += *bj * a;
-    }
+    *acc = [c0.to_array(), c1.to_array(), c2.to_array(), c3.to_array()];
 }
 
 #[cfg(test)]

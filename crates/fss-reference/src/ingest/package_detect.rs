@@ -19,11 +19,11 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use fss_codec_mjpeg::color::{DecodedRgb, RgbDecodeLimits, RgbDecodeReceipt, decode_rgb};
-use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget};
+use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeError};
 use fss_core::{ContentDigest, DigestAlgorithm, SensorCapsule};
 
 use super::package_event::{PackageDetectionRecord, PackageEventError};
-use super::privacy_mask::{MaskBinding, current_mask};
+use super::privacy_mask::{MaskBinding, PrivacyMaskError, current_mask};
 use super::recorded_decode::h264::{DecoderLimits, RecordedH264Range, RecordedH264Request};
 use super::recorded_decode::h265::{
     DecoderLimits as H265DecoderLimits, RecordedH265Range, RecordedH265Request,
@@ -31,12 +31,13 @@ use super::recorded_decode::h265::{
 use super::recorded_decode::video_rgb::{VIDEO_RGB_COLOR, video_rgb_receipt};
 use super::recorded_decode::{RecordedDecodeError, source_capsule};
 use super::rgb_detections::{
-    RgbDetectionBudget, RgbDetectionContract, RgbDetectionReport, project_rgb_detections,
+    RgbDetectionBudget, RgbDetectionContract, RgbDetectionError, RgbDetectionReport,
+    project_rgb_detections,
 };
-use super::rgb_inference::{RgbInference, RgbRunLimits, RgbSourceBinding};
+use super::rgb_inference::{RgbInference, RgbInferenceError, RgbRunLimits, RgbSourceBinding};
 use super::rgb_package::RgbDetectorPackage;
-use super::{RetainedFileImport, RetainedReadLimits};
-use crate::{ExecBudget, ReplayCx, RetainedSource, ScalarExecCx};
+use super::{FileIngestError, RetainedFileImport, RetainedReadLimits};
+use crate::{ExecBudget, ExecError, ReplayCx, RetainedSource, ScalarExecCx};
 
 /// Motion-independent, budgeted detector bursts with no tracking across sampling gaps.
 pub mod sentinel;
@@ -240,6 +241,67 @@ fn frame_error<E: Error + 'static>(segment: usize) -> impl FnOnce(E) -> PackageD
     }
 }
 
+fn ingest_error(segment: usize) -> impl FnOnce(FileIngestError) -> PackageDetectError {
+    move |e| match e {
+        FileIngestError::CancellationRequested { .. } => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
+fn privacy_mask_error(segment: usize) -> impl FnOnce(PrivacyMaskError) -> PackageDetectError {
+    move |e| match e {
+        PrivacyMaskError::Cancelled => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
+fn decode_error(segment: usize) -> impl FnOnce(DecodeError) -> PackageDetectError {
+    move |e| match e {
+        DecodeError::Cancelled => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
+fn recorded_decode_error(segment: usize) -> impl FnOnce(RecordedDecodeError) -> PackageDetectError {
+    move |e| match e {
+        RecordedDecodeError::Cancelled => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
+fn inference_error(segment: usize) -> impl FnOnce(RgbInferenceError) -> PackageDetectError {
+    move |e| match e {
+        RgbInferenceError::Execution(ExecError::CancellationRequested { .. })
+        | RgbInferenceError::Decode(DecodeError::Cancelled) => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
+fn detection_error(segment: usize) -> impl FnOnce(RgbDetectionError) -> PackageDetectError {
+    move |e| match e {
+        RgbDetectionError::Cancelled => PackageDetectError::Cancelled,
+        other => PackageDetectError::Frame {
+            segment,
+            source: Box::new(other),
+        },
+    }
+}
+
 fn nonzero_u64(digest: ContentDigest) -> u64 {
     let b = digest.bytes();
     u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]).max(1)
@@ -420,7 +482,7 @@ impl FrameRun<'_> {
                 VIDEO_RGB_COLOR,
             ),
         };
-        let inference = inference.map_err(frame_error(d.segment))?;
+        let inference = inference.map_err(inference_error(d.segment))?;
         let detections = project_rgb_detections(
             &inference,
             self.contract,
@@ -428,7 +490,7 @@ impl FrameRun<'_> {
             &mut self.budget,
             self.scalar,
         )
-        .map_err(frame_error(d.segment))?;
+        .map_err(detection_error(d.segment))?;
         Ok(PackageDetectFrame {
             segment: d.segment,
             capsule: d.capsule,
@@ -533,7 +595,7 @@ fn run_selected_detection<T>(
     let first = request.first_segment;
     validate_source_owner(deployment, cx, first)?;
     let retained = RetainedFileImport::open(deployment, request.import_identity, limits.read, cx)
-        .map_err(frame_error(first))?;
+        .map_err(ingest_error(first))?;
     let end = first + request.segment_count;
     if end > retained.manifest().segment_spans.len() {
         return Err(PackageDetectError::InvalidRequest);
@@ -541,8 +603,9 @@ fn run_selected_detection<T>(
     let media_format = retained.manifest().format.clone();
     let import_root = retained.import_root();
     let (first_capsule, _) =
-        source_capsule(deployment, &retained, first).map_err(frame_error(first))?;
-    let privacy = current_mask(deployment, &first_capsule.sensor_id).map_err(frame_error(first))?;
+        source_capsule(deployment, &retained, first).map_err(recorded_decode_error(first))?;
+    let privacy =
+        current_mask(deployment, &first_capsule.sensor_id).map_err(privacy_mask_error(first))?;
     let mut run = FrameRun {
         package,
         contract,
@@ -564,11 +627,11 @@ fn run_selected_detection<T>(
                 if !admission.admit(segment)? {
                     continue;
                 }
-                let (capsule, capsule_digest) =
-                    source_capsule(deployment, &retained, segment).map_err(frame_error(segment))?;
+                let (capsule, capsule_digest) = source_capsule(deployment, &retained, segment)
+                    .map_err(recorded_decode_error(segment))?;
                 let bytes = retained
                     .read_segment_cached(deployment, segment, limits.read, cx, &mut chunks)
-                    .map_err(frame_error(segment))?;
+                    .map_err(ingest_error(segment))?;
                 let image = decode_rgb(
                     &bytes,
                     capsule.source_digest.bytes(),
@@ -576,7 +639,7 @@ fn run_selected_detection<T>(
                     limits.jpeg,
                     &mut budget,
                 )
-                .map_err(frame_error(segment))?;
+                .map_err(decode_error(segment))?;
                 if capsule.sensor_id != first_capsule.sensor_id {
                     return Err(PackageDetectError::InvalidRequest);
                 }
@@ -606,10 +669,10 @@ fn run_selected_detection<T>(
                 },
                 cx,
             )
-            .map_err(frame_error(first))?;
+            .map_err(recorded_decode_error(first))?;
             while let Some(frame) = range
                 .next_frame(deployment, cx)
-                .map_err(frame_error(first))?
+                .map_err(recorded_decode_error(first))?
             {
                 let r = frame.receipt();
                 let segment = usize::try_from(r.segment_index())
@@ -646,10 +709,10 @@ fn run_selected_detection<T>(
                 },
                 cx,
             )
-            .map_err(frame_error(first))?;
+            .map_err(recorded_decode_error(first))?;
             while let Some(frame) = range
                 .next_frame(deployment, cx)
-                .map_err(frame_error(first))?
+                .map_err(recorded_decode_error(first))?
             {
                 let r = frame.receipt();
                 let segment = usize::try_from(r.segment_index())

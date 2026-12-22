@@ -20,6 +20,11 @@ path = "tests/doctor_deployment_contract.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["quant-simd", "rtsp-tls"]
+quant-simd = []
+rtsp-tls = []
+
 [dependencies]
 asupersync = { version = "=0.7.0", default-features = false }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -41,6 +46,7 @@ fss-projection-store = { path = "../fss-projection-store" }
 fss-provision = { path = "../fss-provision" }
 fss-publication = { path = "../fss-publication" }
 fss-runtime = { path = "../fss-runtime" }
+fss-search = { path = "../fss-search" }
 fss-tensor = { path = "../fss-tensor" }
 fss-tutk = { path = "../fss-tutk" }
 fss-tuya = { path = "../fss-tuya" }

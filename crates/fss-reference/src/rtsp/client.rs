@@ -1265,16 +1265,42 @@ fn description(
         }
     }
     let aggregate = match sdp.session_control.as_deref() {
-        Some("*") => base,
+        Some("*") => base.clone(),
         Some(control) => resolve(config, &base, control)?,
         None => {
             if companions.is_empty() {
                 track.clone()
             } else {
-                base
+                base.clone()
             }
         }
     };
+    // SETUP identifies a track by URI, not by its SDP ordinal. A second
+    // section naming the same destination makes even a video-only request
+    // ambiguous. PLAY and subsequent session commands must not target an
+    // unselected track either. Compare the exact resolved request targets.
+    let mut seen_companions = std::collections::BTreeSet::new();
+    for (index, other) in sdp.media.iter().enumerate() {
+        if index == config.media_index {
+            continue;
+        }
+        let Some(control) = other.control.as_deref() else {
+            continue;
+        };
+        // An unused, out-of-scope control can never be a request target.
+        // Opted-in companions were required to resolve successfully above.
+        let Ok(uri) = resolve(config, &base, control) else {
+            continue;
+        };
+        if uri == track || uri == aggregate {
+            return Err(ClientError::Description);
+        }
+        if let Some(companion) = companions.iter().find(|c| c.track_uri == uri)
+            && !seen_companions.insert(&companion.track_uri)
+        {
+            return Err(ClientError::Description);
+        }
+    }
     Ok((media, track, aggregate, companions))
 }
 
@@ -1670,6 +1696,78 @@ mod inband_and_companion_tests {
         assert!(!media.has_parameter_sets());
         assert_eq!(media.parameter_set_origin(), None);
         assert_eq!(media.packetization_mode(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_cannot_share_a_setup_or_claim_the_play_target() -> Result<(), ClientError> {
+        let repeated_audio =
+            format!("{WYZE_SDP}m=audio 0 RTP/AVP 8\r\na=control:rtsp://camera/live/track2\r\n");
+        for (sdp, companions) in [
+            (WYZE_SDP.replace("track2", "track1"), false),
+            (WYZE_SDP.replace("track2", "/live/track1"), true),
+            (
+                WYZE_SDP.replace("track2", "rtsp://camera/live/track1"),
+                false,
+            ),
+            (WYZE_SDP.replace("control:*", "control:track2"), false),
+            (WYZE_SDP.replace("track2", "/live/"), false),
+            (repeated_audio, true),
+        ] {
+            let response = format!(
+                "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Base: rtsp://camera/live/\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+                sdp.len()
+            );
+            let mut session = RtspClientSession::new(config())?;
+            session.set_allow_inband_parameter_sets(true)?;
+            session.set_setup_companion_tracks(companions)?;
+            let _ = session.request(ClientCommand::Describe, 1)?;
+            assert_eq!(
+                feed_response(&mut session, response.as_bytes(), 2),
+                Err(ClientError::Description)
+            );
+            assert_eq!(session.state(), ClientState::Failed);
+            assert!(session.media().is_none());
+            assert!(session.companion_channels().is_empty());
+            assert!(session.request(ClientCommand::Setup, 3).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn video_only_never_sets_up_distinct_or_unused_audio() -> Result<(), ClientError> {
+        for sdp in [
+            WYZE_SDP.to_owned(),
+            WYZE_SDP.replace("track2", "track1?channel=audio"),
+            WYZE_SDP.replace("track2", "rtsp://other/track1"),
+            WYZE_SDP.replace("a=control:track2\r\n", ""),
+        ] {
+            let response = format!(
+                "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+                sdp.len()
+            );
+            let mut session = RtspClientSession::new(config())?;
+            session.set_allow_inband_parameter_sets(true)?;
+            let _ = session.request(ClientCommand::Describe, 1)?;
+            feed_response(&mut session, response.as_bytes(), 2)?;
+            assert!(session.companion_channels().is_empty());
+            let setup = session.request(ClientCommand::Setup, 3)?;
+            assert!(
+                setup
+                    .bytes()
+                    .starts_with(b"SETUP rtsp://camera/track1 RTSP/1.0\r\n")
+            );
+            let ready = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: fixture\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n";
+            assert_eq!(
+                feed_response(&mut session, ready, 4)?,
+                ClientProgress::Accepted(ClientState::Ready)
+            );
+            let play = session.request(ClientCommand::Play, 5)?;
+            assert!(
+                play.bytes()
+                    .starts_with(b"PLAY rtsp://camera/stream1 RTSP/1.0\r\n")
+            );
+        }
         Ok(())
     }
 

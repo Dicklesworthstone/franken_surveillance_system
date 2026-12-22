@@ -161,25 +161,21 @@ impl Collector {
     /// Return the bounded inputs for validation, or the entire incomplete owner.
     #[allow(clippy::result_large_err)]
     pub fn into_inputs(self) -> Result<av_owned_sink::BootstrapInputs, Incomplete> {
-        if !self.ready() {
-            return Err(Incomplete(self));
+        match self {
+            Self {
+                video: Some(video_configuration),
+                audio: Some(audio),
+                first_segment: Some(first_segment),
+                retention,
+                policy,
+            } => Ok(av_owned_sink::BootstrapInputs {
+                video_configuration,
+                audio,
+                first_segment,
+                retention,
+                policy,
+            }),
+            incomplete => Err(Incomplete(incomplete)),
         }
-        let Self {
-            video: Some(video_configuration),
-            audio: Some(audio),
-            first_segment: Some(first_segment),
-            retention,
-            policy,
-        } = self
-        else {
-            unreachable!("readiness checked above")
-        };
-        Ok(av_owned_sink::BootstrapInputs {
-            video_configuration,
-            audio,
-            first_segment,
-            retention,
-            policy,
-        })
     }
 }

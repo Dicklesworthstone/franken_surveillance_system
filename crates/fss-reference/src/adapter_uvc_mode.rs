@@ -697,6 +697,7 @@ impl UvcModeNegotiationReceipt {
 /// Result of Phase 1 (`stage_uvc_mode_probe`): either a staged probe ready for device I/O,
 /// or a terminal receipt (`NoCompatibleMode` or `Cancelled`).
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum UvcProbeStageResult {
     /// Compatible mode selected and UVC `VS_PROBE_CONTROL` payload staged.
     Staged {
@@ -820,20 +821,17 @@ pub fn stage_uvc_mode_probe(
         return Ok(UvcProbeStageResult::Terminal(receipt));
     }
 
-    type AdmittedUvcMode = (usize, u64, u32, UvcModeTuple, u32, u64, u8, u8);
+    if !device.matches_descriptors() || device.grants_capture_authority {
+        return Err(UvcModeNegotiationError::InvalidDeviceRecord(
+            "candidate has inconsistent descriptor evidence or claims capture authority",
+        ));
+    }
+    type AdmittedUvcMode = (usize, u64, u32, UvcModeTuple, u32, u64);
     let mut rejections = Vec::new();
     let mut admitted: Vec<AdmittedUvcMode> = Vec::new();
     let target_pixels = u64::from(policy.target_width) * u64::from(policy.target_height);
 
-    // Assign deterministic 1-based UVC format/frame indices matching sorted descriptor order.
-    let mut format_indices: Vec<UvcPixelFormat> = Vec::new();
-    for mode in &device.supported_modes {
-        if !format_indices.contains(&mode.format) {
-            format_indices.push(mode.format);
-        }
-    }
-
-    for (idx, mode) in device.supported_modes.iter().copied().enumerate() {
+    for mode in device.supported_modes.iter().copied() {
         if mode.validate().is_err() {
             push_rejection(&mut rejections, mode, ModeRejectionReason::InvalidTuple);
             continue;
@@ -887,11 +885,6 @@ pub fn stage_uvc_mode_probe(
 
         let pixels = u64::from(mode.width) * u64::from(mode.height);
         let pixel_distance = pixels.abs_diff(target_pixels);
-        let format_index = format_indices
-            .iter()
-            .position(|f| *f == mode.format)
-            .map_or(1_u8, |p| u8::try_from(p + 1).unwrap_or(u8::MAX));
-        let frame_index = u8::try_from(idx + 1).unwrap_or(u8::MAX);
         admitted.push((
             fmt_rank,
             pixel_distance,
@@ -899,16 +892,12 @@ pub fn stage_uvc_mode_probe(
             mode,
             frame_bytes,
             bps,
-            format_index,
-            frame_index,
         ));
     }
 
     admitted.sort_by_key(|a| (a.0, a.1, a.2, a.3));
 
-    let Some((_, _, _, selected_mode, frame_bytes, est_bps, format_index, frame_index)) =
-        admitted.into_iter().next()
-    else {
+    let Some((_, _, _, selected_mode, frame_bytes, est_bps)) = admitted.into_iter().next() else {
         let receipt = seal_mode_receipt(
             policy_digest,
             policy.policy_generation,
@@ -929,6 +918,10 @@ pub fn stage_uvc_mode_probe(
         return Ok(UvcProbeStageResult::Terminal(receipt));
     };
 
+    // Wire IDs belong to the advertised frame. Every rate for that frame shares them.
+    let (format_index, frame_index) = device.probe_indices(&selected_mode).ok_or(
+        UvcModeNegotiationError::InvalidDeviceRecord("selected mode has no descriptor indices"),
+    )?;
     // Pin bmHint bit 0 (dwFrameInterval kept fixed by default).
     let staged_probe = UvcProbeCommitControl {
         revision: policy.control_revision,

@@ -5,6 +5,9 @@
 
 use std::time::Instant;
 
+#[path = "support/uvc.rs"]
+mod uvc;
+
 use fss_core::effect::EffectAuthority;
 use fss_core::{ContentDigest, ResourcePressure, TimestampNs};
 use fss_reference::adapter_uvc::{
@@ -25,8 +28,8 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 }
 
 fn insta360_like_device() -> UvcDeviceRecord {
-    UvcDeviceRecord {
-        hardware: UvcHardwareIdentity {
+    UvcDeviceRecord::from_vs_descriptors(
+        UvcHardwareIdentity {
             usb_vid: 0x2e1a,
             usb_pid: 0x4c01,
             bcd_device: 0x0104,
@@ -38,55 +41,17 @@ fn insta360_like_device() -> UvcDeviceRecord {
             product: Some("Insta360 Link".to_owned()),
             serial_hash: Some(ContentDigest::sha256(b"fixture-insta360-serial-001")),
         },
-        supported_modes: vec![
-            // Uncompressed 4K@30fps YUYV422 = 497 MB/s -> MUST be rejected by 32 MiB/s ceiling!
-            UvcModeTuple {
-                format: UvcPixelFormat::Yuyv422,
-                width: 3840,
-                height: 2160,
-                frame_interval_100ns: 333_333,
-            },
-            // Uncompressed 1080p@30fps YUYV422 = 124 MB/s -> MUST be rejected by 32 MiB/s ceiling!
-            UvcModeTuple {
-                format: UvcPixelFormat::Yuyv422,
-                width: 1920,
-                height: 1080,
-                frame_interval_100ns: 333_333,
-            },
-            // MJPEG 1080p@60fps -> ~62.2 MB/s conservative -> rejected by 32 MiB/s ceiling!
-            UvcModeTuple {
-                format: UvcPixelFormat::Mjpeg,
-                width: 1920,
-                height: 1080,
-                frame_interval_100ns: 166_666,
-            },
-            // MJPEG 1080p@30fps -> ~31.1 MB/s conservative -> ADMITTED & matches 1080p target!
-            UvcModeTuple {
-                format: UvcPixelFormat::Mjpeg,
-                width: 1920,
-                height: 1080,
-                frame_interval_100ns: 333_333,
-            },
-            // MJPEG 720p@30fps -> ~13.8 MB/s conservative -> admitted lower priority than 1080p target
-            UvcModeTuple {
-                format: UvcPixelFormat::Mjpeg,
-                width: 1280,
-                height: 720,
-                frame_interval_100ns: 333_333,
-            },
-            // YUYV422 640x480@30fps -> ~18.4 MB/s -> admitted, lower format rank than MJPEG
-            UvcModeTuple {
-                format: UvcPixelFormat::Yuyv422,
-                width: 640,
-                height: 480,
-                frame_interval_100ns: 333_333,
-            },
-        ],
-        audio_state: UvcAudioInterfaceState::AudioPresentUnclaimed,
-        audio_capture_enabled: false,
-        descriptor_digest: Some(ContentDigest::sha256(b"fixture-uvc15-desc")),
-        grants_capture_authority: false,
-    }
+        UvcAudioInterfaceState::AudioPresentUnclaimed,
+        Some(&uvc::descriptors(
+            &[(1920, 1080, &[166_666, 333_333]), (1280, 720, &[333_333])],
+            &[
+                (3840, 2160, &[333_333]),
+                (1920, 1080, &[333_333]),
+                (640, 480, &[333_333]),
+            ],
+        )),
+    )
+    .unwrap()
 }
 
 fn default_policy() -> UvcModePolicy {
@@ -112,6 +77,36 @@ fn default_policy() -> UvcModePolicy {
 
 fn auth() -> EffectAuthority {
     EffectAuthority::new("svc:uvc-negotiator", CAP_UVC_NEGOTIATE, Some(3)).unwrap()
+}
+
+#[test]
+fn staging_refuses_detached_mode_or_descriptor_evidence() {
+    let device = insta360_like_device();
+    let mut detached = device.clone();
+    detached.descriptor_digest = None;
+    let mut swapped = device.clone();
+    swapped.supported_modes.swap(0, 1);
+    let mut changed = device.clone();
+    changed.supported_modes[0].frame_interval_100ns += 1;
+    let mut invented =
+        UvcDeviceRecord::from_vs_descriptors(device.hardware.clone(), device.audio_state, None)
+            .unwrap();
+    invented.supported_modes = device.supported_modes;
+    for dev in [detached, swapped, changed, invented] {
+        assert!(matches!(
+            stage_uvc_mode_probe(
+                &dev,
+                &default_policy(),
+                3,
+                11,
+                &auth(),
+                TimestampNs(1),
+                ResourcePressure::Nominal,
+                false
+            ),
+            Err(UvcModeNegotiationError::InvalidDeviceRecord(_))
+        ));
+    }
 }
 
 #[test]

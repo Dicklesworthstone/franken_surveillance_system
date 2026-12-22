@@ -323,7 +323,7 @@ impl<const N: usize> MontMod<N> {
         self.mont_mul(x, &self.r2)
     }
 
-    fn from_mont(&self, x: &[u64; N]) -> [u64; N] {
+    fn unmont(&self, x: &[u64; N]) -> [u64; N] {
         let mut one = [0_u64; N];
         one[0] = 1;
         self.mont_mul(x, &one)
@@ -580,8 +580,8 @@ fn verify_ecdsa<const N: usize>(
     let z = scalar.reduce_once(be_bytes_to_limbs(&digest[..take])?);
 
     let w_mont = scalar.inv(&scalar.to_mont(&s));
-    let u1 = scalar.from_mont(&scalar.mont_mul(&scalar.to_mont(&z), &w_mont));
-    let u2 = scalar.from_mont(&scalar.mont_mul(&scalar.to_mont(&r), &w_mont));
+    let u1 = scalar.unmont(&scalar.mont_mul(&scalar.to_mont(&z), &w_mont));
+    let u2 = scalar.unmont(&scalar.mont_mul(&scalar.to_mont(&r), &w_mont));
 
     // Shamir's trick: compute R = u1 * G + u2 * Q simultaneously.
     let g_pt = JacPoint::from_affine_raw(field, gx, gy);
@@ -610,7 +610,7 @@ fn verify_ecdsa<const N: usize>(
 
     let z_inv = field.inv(&acc.z);
     let z_inv2 = field.square(&z_inv);
-    let x_affine = field.from_mont(&field.mont_mul(&acc.x, &z_inv2));
+    let x_affine = field.unmont(&field.mont_mul(&acc.x, &z_inv2));
     // Both P-256 and P-384 satisfy n < p < 2*n, so a single conditional subtraction reduces mod n.
     let v = scalar.reduce_once(x_affine);
 

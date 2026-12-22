@@ -332,8 +332,12 @@ impl Managed {
         {
             return Err(self);
         }
-        let Some(Owner::Recording(driver)) = self.parts.owner.take() else {
-            unreachable!("recording owner was checked above")
+        let Some(owner) = self.parts.owner.take() else {
+            return Err(self);
+        };
+        let Owner::Recording(driver) = owner else {
+            self.parts.owner = Some(owner);
+            return Err(self);
         };
         match (*driver).into_parts() {
             Ok(recording) => {

@@ -106,6 +106,21 @@ impl AutomaticAvcConnection {
     pub fn state(&self) -> ClientState {
         self.connection.state()
     }
+    /// Visible size from the selected SDP SPS/PPS pair, before the next poll
+    /// prepares SETUP. Only explicit in-band acquisition may defer this check.
+    /// Signaling alone cannot establish the dimensions of later pictures.
+    pub fn described_dimensions(&self) -> Result<Option<[u32; 2]>, LiveAvcError> {
+        if self.state() != ClientState::Described {
+            return Err(LiveAvcError::Configuration);
+        }
+        self.connection
+            .active
+            .as_ref()
+            .ok_or(LiveAvcError::Closed)?
+            .protocol
+            .described_dimensions()
+            .map_err(LiveAvcError::Protocol)
+    }
     /// Whether the next poll will attempt a credential-borrowing preparation.
     /// A deferred command drains native input before borrowing credentials again.
     pub fn needs_credentials(&self) -> bool {

@@ -33,7 +33,7 @@ use fss_pack::{
     PACK_KIND_METADATA, PACK_KIND_OBJECT_MANIFEST, PACK_KIND_RAW_PAYLOAD, ReadonlyCatalogSnapshot,
     RootStatus, VirtualRootRecord,
 };
-use fss_projection_store::FAMILY_FOOTAGE_IMPORT;
+use fss_projection_store::{CoverageStatus, CoverageWitnessPayload, FAMILY_FOOTAGE_IMPORT};
 
 use super::{FileIngestError, ImmutableRetainedSource, RetainedSource, corrupt, read_error};
 use crate::ingest::privacy_mask::MaskBinding;
@@ -91,6 +91,27 @@ pub fn coverage_object_id(
     fss_core::ObjectId::parse(format!("obj:coverage:exact:{}", &digest["sha256:".len()..]))
 }
 
+/// Earlier health writers reported zero remaining conflicts on the release
+/// advisory, even though its entire interval was still withheld. Only extend
+/// the immediately preceding hold on this exact coverage object. A clean stop,
+/// a masked sample or a later point recovery alone is not a health finding.
+#[must_use]
+pub fn extends_health_hold(
+    prior: &CoverageWitnessPayload,
+    current: &CoverageWitnessPayload,
+    witnessed: bool,
+) -> bool {
+    witnessed
+        && current.health_conflicts == 0
+        && current.status == CoverageStatus::NotObservable
+        && current.active_gaps > 0
+        && prior.health_conflicts > 0
+        && prior.status == CoverageStatus::NotObservable
+        && prior.sensor_id == current.sensor_id
+        && prior.zone_id == current.zone_id
+        && current.window.contains(prior.window)
+}
+
 /// Validates a native GOP name against its exact sensor and generation and returns
 /// its nonzero canonical decimal ordinal. Historical truncated names remain readable;
 /// their metadata, source identity and dependency closure still require verification.
@@ -135,12 +156,12 @@ impl ImmutableRetainedSource<'_> {
             self.admit()
         } else {
             // The final closure pass follows the last arbitrary caller callback.
-            self.cx
-                .checkpoint(super::STAGE)
-                .map_err(|_| super::cancelled_error())?;
+            if self.context_cancelled() {
+                return Err(super::budget_failure(&self.budget));
+            }
             self.budget
                 .ensure_valid()
-                .map_err(|_| corrupt("native retained read allowance is no longer usable"))
+                .map_err(|_| super::budget_failure(&self.budget))
         }
     }
 
@@ -162,15 +183,19 @@ impl ImmutableRetainedSource<'_> {
             let maximum = self
                 .budget
                 .allowance(MAX_NATIVE_CATALOG_BYTES)
-                .map_err(|_| corrupt("native catalog read allowance exhausted"))?;
+                .map_err(|_| super::budget_failure(&self.budget))?;
             let path = roots.join(name);
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(err) if !required && err.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(_) => return Err(corrupt("native catalog or deletion history is unavailable")),
             };
-            if !metadata.file_type().is_file() || metadata.len() > maximum as u64 {
+            if !metadata.file_type().is_file() || metadata.len() > MAX_NATIVE_CATALOG_BYTES as u64 {
                 return Err(corrupt("native catalog is not a bounded regular file"));
+            }
+            if metadata.len() > maximum as u64 {
+                self.budget.exhaust();
+                return Err(FileIngestError::RetainedReadLimit);
             }
             self.native_admit(caller_probe)?;
             let mut bytes = Vec::new();
@@ -180,7 +205,7 @@ impl ImmutableRetainedSource<'_> {
             self.native_admit(caller_probe)?;
             self.budget
                 .charge(bytes.len())
-                .map_err(|_| corrupt("native catalog read allowance exhausted"))?;
+                .map_err(|_| super::budget_failure(&self.budget))?;
             if bytes.len() > maximum || bytes.len() as u64 != metadata.len() {
                 return Err(corrupt("native catalog changed during bounded read"));
             }
@@ -284,7 +309,7 @@ impl ImmutableRetainedSource<'_> {
             if caller_probe {
                 self.admission_cancelled()
             } else {
-                self.cx.checkpoint(super::STAGE).is_err()
+                self.context_cancelled()
             }
         };
         let (actual_kind, bytes) = self
@@ -295,7 +320,7 @@ impl ImmutableRetainedSource<'_> {
                 &self.budget,
                 &cancelled,
             )
-            .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
+            .map_err(|error| read_error(&self.budget, error))?;
         if actual_kind != kind
             && !(legacy_metadata
                 && kind == PACK_KIND_METADATA

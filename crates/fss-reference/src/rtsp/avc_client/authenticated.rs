@@ -180,6 +180,26 @@ impl DigestAvcClient {
     pub fn state(&self) -> ClientState {
         self.inner.state()
     }
+
+    // Validate the SDP pair with the receiver's own syntax limits before a
+    // caller commits to SETUP. Keep parameter bytes within the protocol owner.
+    pub(in crate::rtsp) fn described_dimensions(&self) -> Result<Option<[u32; 2]>, DigestAvcError> {
+        let session = &self.inner.session;
+        let missing = DigestAvcError::Client(AvcClientError::Session(ClientError::Description));
+        let Some(media) = session.media() else {
+            return Err(missing);
+        };
+        if !media.has_parameter_sets() && session.allow_inband_parameter_sets() {
+            return Ok(None);
+        }
+        let (sps, pps) = media.parameter_sets();
+        let limits = self.inner.limits.syntax;
+        let syntax = |err| DigestAvcError::Client(AvcClientError::Syntax(err));
+        let sps = parse_sps(sps, limits).map_err(syntax)?;
+        parse_pps(pps, &sps, limits).map_err(syntax)?;
+        let (width, height) = sps.display_dimensions();
+        Ok(Some([width, height]))
+    }
     /// Opt in before DESCRIBE to acquire H.264 SPS/PPS in-band from RTP when SDP omits
     /// `sprop-parameter-sets`. Default is strict SDP (`false`).
     pub fn set_allow_inband_parameter_sets(&mut self, enabled: bool) -> Result<(), DigestAvcError> {

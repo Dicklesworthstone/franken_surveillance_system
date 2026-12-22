@@ -48,6 +48,8 @@ pub enum TransportMode {
     RtspsInterleavedTls,
     /// RTSP over local LAN TCP with interleaved `$` RTP/RTCP framing (RFC 2326 §10.12).
     RtspInterleavedTcp,
+    /// RTSP with RTP-over-UDP media and paired RTCP SR/RR control port (RFC 3550).
+    RtspRtpUdp,
     /// Lower-bitrate RTSP substream on the same authorized peer and codec family.
     RtspSubstreamTcp,
     /// Bounded local HTTP MJPEG stream fallback.
@@ -63,6 +65,7 @@ impl TransportMode {
         match self {
             Self::RtspsInterleavedTls => "transport.rtsps_interleaved_tls",
             Self::RtspInterleavedTcp => "transport.rtsp_interleaved_tcp",
+            Self::RtspRtpUdp => "transport.rtsp_rtp_udp",
             Self::RtspSubstreamTcp => "transport.rtsp_substream_tcp",
             Self::HttpMjpegPoll => "transport.http_mjpeg_poll",
             Self::OnvifSnapshotPoll => "transport.onvif_snapshot_poll",
@@ -78,6 +81,7 @@ impl TransportMode {
             Self::RtspSubstreamTcp => 3,
             Self::HttpMjpegPoll => 4,
             Self::OnvifSnapshotPoll => 5,
+            Self::RtspRtpUdp => 6,
         }
     }
 

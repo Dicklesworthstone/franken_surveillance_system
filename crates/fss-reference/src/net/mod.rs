@@ -124,6 +124,23 @@ pub mod tls13 {
             self.inner.negotiated_alpn()
         }
 
+        /// Initiates an RFC 8446 post-handshake `KeyUpdate` and rotates outbound traffic keys.
+        pub fn initiate_key_update(&mut self, request_peer_update: bool) -> Result<(), Tls13Error> {
+            self.inner.initiate_key_update(request_peer_update)
+        }
+
+        /// Number of RFC 8446 `KeyUpdate` rotations sent by this endpoint.
+        #[must_use]
+        pub const fn key_updates_sent(&self) -> usize {
+            self.inner.key_updates_sent()
+        }
+
+        /// Number of RFC 8446 `KeyUpdate` rotations received from the peer.
+        #[must_use]
+        pub const fn key_updates_received(&self) -> usize {
+            self.inner.key_updates_received()
+        }
+
         /// Borrows the inner [`Tls13Stream`].
         #[must_use]
         pub const fn inner(&self) -> &Tls13Stream<S> {

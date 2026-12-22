@@ -11,7 +11,8 @@ use fss_reference::ingest::activity::{
 use fss_reference::ingest::analysis::{AnalysisBudget, AnalysisLimits};
 use fss_reference::ingest::detections::{BoxEncoding, CoordinateSpace, DetectionSpec};
 use fss_reference::ingest::inference::RecordedModel;
-use fss_reference::ingest::pixel_change::PixelChangeConfig;
+use fss_reference::ingest::pixel_change::{PixelChangeConfig, PixelChangeReset};
+use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
 use fss_reference::ingest::recorded_decode::{
     ComponentInterpretation, DecodeBudget, RecordedDecodeRequest, RecordedFrame,
 };
@@ -25,6 +26,7 @@ use fss_reference::ingest::tracking::TrackingConfig;
 use fss_reference::ingest::{FileIngestAdapter, FileIngestRequest};
 use fss_reference::{ReferenceDeployment, ReplayCx, ScalarExecCx};
 use std::{
+    collections::BTreeSet,
     error::Error,
     fs,
     path::{Path, PathBuf},
@@ -177,6 +179,61 @@ fn source(request: &RecordingRequest, index: usize) -> RecordedDecodeRequest {
         read_limits: request.limits.read_limits,
         decode_limits: request.limits.decode_limits,
     }
+}
+
+#[test]
+fn changed_mask_resets_comparison_and_only_same_binding_frames_spend_work() -> TestResult {
+    let mut f = fixture("mask", 3)?;
+    let mut sampler = ActivitySampler::new(policy(3), 64)?;
+    let mut budget = DecodeBudget::new(1_000_000);
+    let mut frame = |f: &mut Fixture, index| {
+        RecordedFrame::decode_and_publish(
+            &mut f.deployment,
+            &source(&f.request, index),
+            &mut budget,
+            &f.cx,
+        )
+    };
+    let original = frame(&mut f, 0)?;
+    let first = sampler.push(&original, None, &f.cx)?;
+
+    // The source is three copies of one JPEG. Only the privacy transform changes.
+    let mask =
+        PrivacyMaskPolicy::new(SensorId::parse("sensor:sampling")?, [8, 8], &[[0, 0, 4, 4]])?;
+    let approval = preview_mask(&f.deployment, &mask)?.approval;
+    declare_mask(&mut f.deployment, &mask, approval, &f.cx)?;
+    let masked = frame(&mut f, 1)?;
+    assert_ne!(
+        original.receipt().mask_binding(),
+        masked.receipt().mask_binding()
+    );
+    let reset = sampler.push(&masked, None, &f.cx)?;
+    assert_eq!(
+        reset.reasons(),
+        &BTreeSet::from([SamplingReason::ComparisonReset])
+    );
+    assert_eq!(reset.predecessor(), Some(first.digest()));
+    let observation = reset.measurement().ok_or("missing reset")?;
+    assert_eq!(
+        observation.reset_reasons,
+        BTreeSet::from([PixelChangeReset::InterpretationChanged])
+    );
+    assert_eq!(observation.predecessor_root, None);
+    assert_eq!(observation.statistics, None);
+    assert_eq!(sampler.push(&masked, None, &f.cx)?, reset);
+    assert_eq!(sampler.comparisons_used(), 0);
+
+    let next = frame(&mut f, 2)?;
+    let quiet = sampler.push(&next, None, &f.cx)?;
+    assert!(!quiet.selected());
+    let measured = quiet.measurement().ok_or("missing comparison")?;
+    assert_eq!(measured.predecessor_root, Some(masked.publication_root()));
+    assert_eq!(
+        measured.statistics.as_ref().map(|s| s.changed_pixels),
+        Some(0)
+    );
+    assert_eq!(sampler.comparisons_used(), 64);
+    Ok(())
 }
 
 #[test]
