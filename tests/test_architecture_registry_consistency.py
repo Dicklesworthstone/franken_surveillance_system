@@ -107,8 +107,9 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["agent_views_count"], 8)
         self.assertEqual(summary["qualification_lanes_count"], 16)
         self.assertEqual(summary["costs_count"], 41)
-        # 233 interchange/CLI schemas and 15 native format registrations.
-        self.assertEqual(summary["schemas_count"], 248)
+        # 236 interchange/CLI schemas (including RC-80/81/82) and 16 native/provenance
+        # registrations (including RC-89 SCHEMA-BUILD-PROVENANCE-001).
+        self.assertEqual(summary["schemas_count"], 252)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
         for kind in ("plan", "preview"):
             name = f"site_probe_{kind}.v1"

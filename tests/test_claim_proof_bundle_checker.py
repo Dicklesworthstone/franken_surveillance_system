@@ -1743,7 +1743,11 @@ class TestAtomicReceiptWritingAndCorruptReceiptNaming(unittest.TestCase):
         script_text = (ROOT / "scripts/release_qualify.sh").read_text(encoding="utf-8")
         self.assertNotIn("Path(sys.argv[1]).write_text(", script_text)
         self.assertNotIn("tempfile.mkstemp", script_text, "release_qualify.sh must not carry its own atomic writer copy")
-        self.assertIn("from qualification_receipt import write_json_atomic", script_text)
+        self.assertRegex(
+            script_text,
+            r"from qualification_receipt import [^\n]*\bwrite_json_atomic\b",
+        )
+        self.assertIn("write_json_atomic(", script_text)
         self.assertNotRegex(script_text, r'>\s*"\$RECEIPT_DIR/', "receipt outputs must not be written in place with '>'")
         for name in ("cargo-metadata.json", "smoke-help.txt", "capabilities.json", "repository-manifest-audit.txt"):
             self.assertIn(f'capture --output "$RECEIPT_DIR/{name}"', script_text.replace("--merge-stderr ", ""), name)

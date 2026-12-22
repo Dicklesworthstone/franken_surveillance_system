@@ -742,10 +742,18 @@ PY
     ((rc != 0)) || rc=1
   elif [[ "$entry_source" == "$unbound_source" ]]; then
     printf 'no clean Git source binding. Diagnostic results only.\n' >&2
-    if [[ -n "$native_lane_id" || "$LANE" == release-preflight ]]; then
-      final_status="failed"
-      ((rc != 0)) || rc=1
-    fi
+    case "${LANE:-}" in
+      native|linux-native|macos-native|windows-native|release|release-preflight)
+        final_status="failed"
+        ((rc != 0)) || rc=1
+        ;;
+      *)
+        if [[ -n "${native_lane_id:-}" ]]; then
+          final_status="failed"
+          ((rc != 0)) || rc=1
+        fi
+        ;;
+    esac
   fi
   if ((WRITE_RECEIPT)); then
     local receipt_path="$RECEIPT_DIR/qualification-receipt.json" receipt_status writer_rc
