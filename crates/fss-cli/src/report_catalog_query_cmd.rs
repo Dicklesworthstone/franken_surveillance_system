@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Canonical CLI/MCP discovery of retained detector, zone and model-run metadata handles.
+//! Canonical CLI/MCP discovery of retained detector, zone, model-run and observer metadata.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use fss_reference::agent_query::CAPABILITY_QUERY;
 use fss_reference::agent_report_catalog::{
     DEFAULT_REPORT_CATALOG_ENTRIES, DeploymentReportCatalogQuery, ReportCatalogError,
     ReportCatalogFamily, ReportCatalogFilter, ReportCatalogLimits, ReportCatalogRequest,
-    query_report_catalog,
+    query_observer_catalog_window, query_report_catalog,
 };
 use fss_reference::ingest::package_detect::PACKAGE_DETECTION_REPORT_SCHEMA;
 
@@ -43,6 +43,8 @@ pub struct ReportCatalogQueryArgs {
     pub request: ReportCatalogRequest,
     /// One aggregate metadata allowance through final revalidation.
     pub limits: ReportCatalogLimits,
+    /// Explicit observer-only traversal that bounds materialized rows instead of history size.
+    pub observer_history_windowed: bool,
 }
 
 fn malformed(option: &str, reason: &str, index: usize) -> CliError {
@@ -72,7 +74,7 @@ fn number<T: std::str::FromStr + ToString>(
         })
 }
 
-/// Closed report-discovery grammar. Filters do not bypass the complete-index bounds.
+/// Closed report-discovery grammar. Filters never bypass verification of lifecycle invalidators.
 pub fn parse_report_catalog_query_args(
     tokens: &[ArgToken],
 ) -> Result<ReportCatalogQueryArgs, CliError> {
@@ -84,6 +86,7 @@ pub fn parse_report_catalog_query_args(
             "--root",
             "--principal",
             "--family",
+            "--observer-history",
             "--from-ns",
             "--through-ns",
             "--max-entries",
@@ -110,12 +113,27 @@ pub fn parse_report_catalog_query_args(
             ReportCatalogFamily::parse(text).map_err(|_| {
                 malformed(
                     "--family",
-                    "expected package_detection_record, package_zone_report or model_invocation_receipt",
+                    "expected package_detection_record, package_zone_report, model_invocation_receipt or observer_event",
                     *index,
                 )
             })
         })
         .transpose()?;
+    let observer_history_windowed = match take(&values, "--observer-history") {
+        None => false,
+        Some((_, value, _))
+            if value == "windowed" && family == Some(ReportCatalogFamily::ObserverEvent) =>
+        {
+            true
+        }
+        Some((_, _, index)) => {
+            return Err(malformed(
+                "--observer-history",
+                "expected windowed with explicit family observer_event",
+                *index,
+            ));
+        }
+    };
     let from_ns = take(&values, "--from-ns")
         .map(|(_, text, index)| number::<i128>(text, "--from-ns", *index))
         .transpose()?;
@@ -167,6 +185,13 @@ pub fn parse_report_catalog_query_args(
     limits
         .validate()
         .map_err(|_| malformed("query", "report metadata allowance outside bounds", 0))?;
+    if observer_history_windowed && max_entries as usize > limits.max_reports {
+        return Err(malformed(
+            "--max-query-results",
+            "windowed observer row allowance must cover max-entries",
+            0,
+        ));
+    }
     let root = required_root("query", &values)?;
     if !root.is_absolute()
         || root.components().any(|part| {
@@ -186,6 +211,7 @@ pub fn parse_report_catalog_query_args(
         root,
         request,
         limits,
+        observer_history_windowed,
     })
 }
 
@@ -236,11 +262,14 @@ fn response(
         let report_schema = match row.family {
             ReportCatalogFamily::PackageDetectionRecord => PACKAGE_DETECTION_REPORT_SCHEMA,
             ReportCatalogFamily::PackageZoneReport
-            | ReportCatalogFamily::ModelInvocationReceipt => row.schema.as_str(),
+            | ReportCatalogFamily::ModelInvocationReceipt
+            | ReportCatalogFamily::ObserverEvent => row.schema.as_str(),
         };
         metadata.insert(row.report_digest, report_schema.to_owned());
         metadata.insert(row.record_digest, row.schema.clone());
-        metadata.insert(row.provenance_root, "fss.object_manifest.v1".to_owned());
+        if row.family != ReportCatalogFamily::ObserverEvent {
+            metadata.insert(row.provenance_root, "fss.object_manifest.v1".to_owned());
+        }
     }
     let handles: Vec<_> = metadata
         .into_iter()
@@ -394,6 +423,9 @@ pub(crate) fn execute_report_catalog_query_with_control(
             encoder.u64(args.limits.read.max_read_bytes as u64);
             encoder.u64(args.limits.read.max_read_objects as u64);
             encoder.u64(args.limits.max_reports as u64);
+            if args.observer_history_windowed {
+                encoder.text("observer-history:windowed");
+            }
         },
     );
     let authority = match OperationId::parse("operation:report-catalog-query")
@@ -422,11 +454,16 @@ pub(crate) fn execute_report_catalog_query_with_control(
         Err(_) => return diagnostic(args, ReportCatalogError::Unauthorized),
     };
     let started = Instant::now();
-    let result = query_report_catalog(&args.root, &args.request, args.limits, &cx, &|| {
+    let cancelled = || {
         authority.cancellation_reason.is_some()
             || control.is_cancelled()
             || started.elapsed() >= READ_DEADLINE
-    });
+    };
+    let result = if args.observer_history_windowed {
+        query_observer_catalog_window(&args.root, &args.request, args.limits, &cx, &cancelled)
+    } else {
+        query_report_catalog(&args.root, &args.request, args.limits, &cx, &cancelled)
+    };
     cx.drain_and_finalize();
     let query = match result {
         Ok(query) => query,
@@ -463,7 +500,7 @@ pub(crate) fn execute_report_catalog_query_with_control(
             refusal(
                 args,
                 &query,
-                "Complete report-catalog response exceeded 256 KiB or the cooperative deadline, or the request was cancelled. No result prefix was delivered; reduce --max-entries or the complete-index allowance.",
+                "Complete report-catalog response exceeded 256 KiB or the cooperative deadline, or the request was cancelled. No result prefix was delivered; reduce --max-entries or the admitted metadata work.",
             ),
             ExitIdentity::AGENT_REFUSED,
             "query",

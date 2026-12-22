@@ -51,12 +51,19 @@ pub(super) fn selects_investigate_transition(transition: &str) -> bool {
 }
 
 /// Returns `true` when `(name, args.intent)` selects a typed operational `plan`/`commit` intent.
+/// Delegates directly to the single-source [`PlanIntentId`] / [`CommitIntentId`] registry in
+/// `control.rs` (`RC-91` compile-time bijection).
 pub(super) fn selects_control_intent(name: &str, args: &BTreeMap<String, Value>) -> bool {
-    matches!(name, "plan" | "commit")
-        && matches!(
-            args.get("intent").and_then(Value::text),
-            Some("privacy-mask" | "evidence-hold" | "retention-policy" | "camera-supervision")
-        )
+    let Some(raw) = args.get("intent").and_then(Value::text) else {
+        return false;
+    };
+    match name {
+        "plan" => super::super::control::PlanIntentId::parse(raw)
+            .is_some_and(super::super::control::PlanIntentId::is_operational),
+        "commit" => super::super::control::CommitIntentId::parse(raw)
+            .is_some_and(super::super::control::CommitIntentId::is_operational),
+        _ => false,
+    }
 }
 
 /// Translates an MCP `query` tool call for operational targets into an admitted [`FssCommand`].

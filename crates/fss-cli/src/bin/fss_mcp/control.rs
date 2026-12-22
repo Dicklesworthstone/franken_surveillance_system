@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
 use fss_cli::effect_cmd::EffectCommand;
+pub(super) use fss_cli::query_cmd::ops_targets::intents::{CommitIntentId, PlanIntentId};
 use fss_cli::{FssCommand, parse_fss_args};
 use fss_reference::alert_reconcile::MAX_RECONCILE_STATEMENT_BYTES;
 
@@ -13,9 +14,9 @@ use super::json::Value;
 
 type Refusal = (i32, &'static str);
 
-pub(super) const PLAN_TOOL: &str = r#"{"name":"plan","description":"AOP-007: publish a witnessed native alert ControlPlan in the fixed deployment. intent=alert without approve publishes cognition only; the exact returned plan approval durably prepares that same alert and still sends nothing. intent=close records the native immutable execution episode or withdraws a never-prepared plan; unresolved effects cannot be silently closed. Plans and recommendations grant no effect authority. intent=mission-bind explicitly enrolls one owned plan-outcome objective and session admission-clock deadline; intent=mission-assess records proof-derived lifecycle under an exact retained mission revision. These intents write cognition only and do not establish physical-event truth. intent=camera-supervision previews a bounded daemon command and returns approvalDigest plus idempotencyKey; retain both for commit and retries. For reload_manifest, a live daemon previews its configured candidate and returns activeManifestDigest and candidateManifestDigest; approval binds both exact generations.","inputSchema":{"type":"object","oneOf":[{"type":"object","properties":{"intent":{"const":"alert"},"session":{"type":"string","minLength":1,"maxLength":128},"event_id":{"type":"string","minLength":1,"maxLength":128},"relay":{"type":"string","minLength":1,"maxLength":128,"description":"Exact literal IP:PORT; no DNS or URL."},"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Literal absolute webhook path."},"plaintext_approval":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71},"disclosure_profile":{"type":"string","enum":["references-v1","event-metadata-v1"],"description":"Default references-v1 preserves opaque references only. event-metadata-v1 discloses declared event/zone/uncertainty metadata and requires separate metadata_approval."},"metadata_approval":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"description":"Nonzero owner metadata-disclosure approval; required only for event-metadata-v1 and rejected otherwise.","not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"deadline_ms":{"type":"integer","minimum":1,"maximum":60000},"case":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","session","event_id","relay","path","plaintext_approval","deadline_ms"],"additionalProperties":false,"allOf":[{"if":{"properties":{"disclosure_profile":{"const":"event-metadata-v1"}},"required":["disclosure_profile"]},"then":{"required":["metadata_approval"]},"else":{"not":{"required":["metadata_approval"]}}}]},{"type":"object","properties":{"intent":{"const":"close"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128}},"required":["intent","session","plan"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"mission-bind"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128},"decision_deadline_ns":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}],"description":"Exact signed 128-bit Unix nanoseconds for live admission; use a decimal string when a client cannot preserve integer precision."}},"required":["intent","session","plan","decision_deadline_ns"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"mission-assess"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128},"expected_mission":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","session","plan","expected_mission"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"camera-supervision"},"session":{"type":"string","minLength":1,"maxLength":128},"op":{"type":"string","enum":["start_camera","stop_camera","snapshot_camera","reload_manifest","probe_detect","trigger_scrub"]},"camera_id":{"type":"string","minLength":1,"maxLength":128},"site_id":{"type":"string","minLength":1,"maxLength":128},"idempotency_key":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact stable request key. Preserve for retries; use a distinct key for a distinct intended control."}},"required":["intent","op"],"additionalProperties":false,"allOf":[{"if":{"properties":{"op":{"enum":["start_camera","stop_camera","snapshot_camera"]}},"required":["op"]},"then":{"required":["camera_id"]}},{"if":{"properties":{"op":{"enum":["reload_manifest","trigger_scrub"]}},"required":["op"]},"then":{"not":{"required":["camera_id"]}}}]}]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}"#;
+pub(super) const PLAN_TOOL: &str = r#"{"name":"plan","description":"AOP-007: publish a witnessed native ControlPlan in the fixed deployment. intent=alert without approve publishes cognition only; the exact returned plan approval durably prepares that same alert and still sends nothing. intent=close records the native immutable execution episode or withdraws a never-prepared plan; unresolved effects cannot be silently closed. Plans and recommendations grant no effect authority. intent=mission-bind explicitly enrolls one owned plan-outcome objective and session admission-clock deadline; intent=mission-assess records proof-derived lifecycle under an exact retained mission revision. These intents write cognition only and do not establish physical-event truth. intent=camera-supervision, intent=privacy-mask, intent=evidence-hold, and intent=retention-policy preview bounded operational mutations and return exact approvalDigest values for commit.","inputSchema":{"type":"object","oneOf":[{"type":"object","properties":{"intent":{"const":"alert"},"session":{"type":"string","minLength":1,"maxLength":128},"event_id":{"type":"string","minLength":1,"maxLength":128},"relay":{"type":"string","minLength":1,"maxLength":128,"description":"Exact literal IP:PORT; no DNS or URL."},"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Literal absolute webhook path."},"plaintext_approval":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71},"disclosure_profile":{"type":"string","enum":["references-v1","event-metadata-v1"],"description":"Default references-v1 preserves opaque references only. event-metadata-v1 discloses declared event/zone/uncertainty metadata and requires separate metadata_approval."},"metadata_approval":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"description":"Nonzero owner metadata-disclosure approval; required only for event-metadata-v1 and rejected otherwise.","not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"deadline_ms":{"type":"integer","minimum":1,"maximum":60000},"case":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","session","event_id","relay","path","plaintext_approval","deadline_ms"],"additionalProperties":false,"allOf":[{"if":{"properties":{"disclosure_profile":{"const":"event-metadata-v1"}},"required":["disclosure_profile"]},"then":{"required":["metadata_approval"]},"else":{"not":{"required":["metadata_approval"]}}}]},{"type":"object","properties":{"intent":{"const":"close"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128}},"required":["intent","session","plan"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"mission-bind"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128},"decision_deadline_ns":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}],"description":"Exact signed 128-bit Unix nanoseconds for live admission; use a decimal string when a client cannot preserve integer precision."}},"required":["intent","session","plan","decision_deadline_ns"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"mission-assess"},"session":{"type":"string","minLength":1,"maxLength":128},"plan":{"type":"string","minLength":1,"maxLength":128},"expected_mission":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","session","plan","expected_mission"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"camera-supervision"},"session":{"type":"string","minLength":1,"maxLength":128},"op":{"type":"string","enum":["start_camera","stop_camera","snapshot_camera","reload_manifest","probe_detect","trigger_scrub"]},"camera_id":{"type":"string","minLength":1,"maxLength":128},"site_id":{"type":"string","minLength":1,"maxLength":128},"idempotency_key":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact stable request key. Preserve for retries; use a distinct key for a distinct intended control."}},"required":["intent","op"],"additionalProperties":false,"allOf":[{"if":{"properties":{"op":{"enum":["start_camera","stop_camera","snapshot_camera"]}},"required":["op"]},"then":{"required":["camera_id"]}},{"if":{"properties":{"op":{"enum":["reload_manifest","trigger_scrub"]}},"required":["op"]},"then":{"not":{"required":["camera_id"]}}}]},{"type":"object","properties":{"intent":{"const":"privacy-mask"},"session":{"type":"string","minLength":1,"maxLength":128},"sensor":{"type":"string","minLength":1,"maxLength":128},"resolution":{"type":"array","minItems":2,"maxItems":2,"items":{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]}},"rectangles":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":4,"maxItems":4,"prefixItems":[{"oneOf":[{"type":"integer","minimum":0,"maximum":4294967295},{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}]},{"oneOf":[{"type":"integer","minimum":0,"maximum":4294967295},{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}]},{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]},{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]}],"items":false}}},"required":["intent","sensor","resolution","rectangles"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"evidence-hold"},"session":{"type":"string","minLength":1,"maxLength":128},"action":{"type":"string","enum":["place","release","retain","expire"]},"hold_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+$"},"import_id":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"reason":{"type":"string","minLength":1,"maxLength":512},"until_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_earliest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_latest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]}},"required":["intent","hold_id","import_id","reason"],"dependentRequired":{"attested_earliest_ns":["attested_latest_ns"],"attested_latest_ns":["attested_earliest_ns"]},"allOf":[{"if":{"properties":{"action":{"const":"retain"}},"required":["action"]},"then":{"required":["until_ns"]}},{"if":{"properties":{"action":{"const":"expire"}},"required":["action"]},"then":{"required":["until_ns","attested_earliest_ns","attested_latest_ns"]}}],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"retention-policy"},"session":{"type":"string","minLength":1,"maxLength":128},"sensor":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"},"retain_for_ns":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}]},"max_retained_source_bytes":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}]},"expected_policy":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"attested_earliest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_latest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"reason":{"type":"string","minLength":1,"maxLength":512}},"required":["intent","sensor","retain_for_ns","attested_earliest_ns","attested_latest_ns","reason"],"additionalProperties":false}]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}"#;
 
-pub(super) const COMMIT_TOOL: &str = r#"{"name":"commit","description":"AOP-008: dispatch or reconcile through the existing durable native alert owner. intent=dispatch requires a retained plan and its exact prepared dispatch approval; it revalidates before durably committing and makes at most one bounded relay attempt. An already-dispatched operation is never resent. Relay acceptance is not human delivery. intent=reconcile previews or records an exactly approved owner attestation with explicit operator_asserted provenance and no network I/O. After response loss inspect with wait and reconcile indeterminacy; never invent an approval or blindly resend. intent=camera-supervision durably admits a bounded daemon command using the exact preview approval and idempotency_key. An exact retry returns retained progress without another dispatch; neither receipt proves semantic completion. For reload_manifest, preserve the original approval and key on retries. The daemon resolves retained requests before checking current configuration; fresh admission and execution refuse candidate or active-generation drift.","inputSchema":{"type":"object","oneOf":[{"type":"object","properties":{"intent":{"const":"dispatch"},"plan":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","plan","approve"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"reconcile"},"operation_id":{"type":"string","minLength":1,"maxLength":128},"outcome":{"type":"string","enum":["delivered","not_delivered"]},"evidence":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71},"statement":{"type":"string","minLength":1,"maxLength":1024,"description":"Literal owner attestation, at most 1024 UTF-8 bytes; never a file path to read."},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","operation_id","outcome","evidence","statement"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"camera-supervision"},"session":{"type":"string","minLength":1,"maxLength":128},"op":{"type":"string","enum":["start_camera","stop_camera","snapshot_camera","reload_manifest","probe_detect","trigger_scrub"]},"camera_id":{"type":"string","minLength":1,"maxLength":128},"site_id":{"type":"string","minLength":1,"maxLength":128},"idempotency_key":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact stable request key. Preserve for retries; use a distinct key for a distinct intended control."},"approval_digest":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["intent","op","idempotency_key"],"additionalProperties":false,"allOf":[{"if":{"properties":{"op":{"enum":["start_camera","stop_camera","snapshot_camera"]}},"required":["op"]},"then":{"required":["camera_id"]}},{"if":{"properties":{"op":{"enum":["reload_manifest","trigger_scrub"]}},"required":["op"]},"then":{"not":{"required":["camera_id"]}}}],"oneOf":[{"required":["approval_digest"],"not":{"required":["approve"]}},{"required":["approve"],"not":{"required":["approval_digest"]}}]}]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}}"#;
+pub(super) const COMMIT_TOOL: &str = r#"{"name":"commit","description":"AOP-008: dispatch, reconcile, or commit an exact approved operational intent through its durable native owner. intent=dispatch requires a retained plan and its exact prepared dispatch approval; it revalidates before durably committing and makes at most one bounded relay attempt. An already-dispatched operation is never resent. Relay acceptance is not human delivery. intent=reconcile previews or records an exactly approved owner attestation with explicit operator_asserted provenance and no network I/O. After response loss inspect with wait and reconcile indeterminacy; never invent an approval or blindly resend. intent=camera-supervision, intent=privacy-mask, intent=evidence-hold, and intent=retention-policy durably commit exact preview-bound operational approvals.","inputSchema":{"type":"object","oneOf":[{"type":"object","properties":{"intent":{"const":"dispatch"},"plan":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","plan","approve"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"reconcile"},"operation_id":{"type":"string","minLength":1,"maxLength":128},"outcome":{"type":"string","enum":["delivered","not_delivered"]},"evidence":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71},"statement":{"type":"string","minLength":1,"maxLength":1024,"description":"Literal owner attestation, at most 1024 UTF-8 bytes; never a file path to read."},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["intent","operation_id","outcome","evidence","statement"],"additionalProperties":false},{"type":"object","properties":{"intent":{"const":"camera-supervision"},"session":{"type":"string","minLength":1,"maxLength":128},"op":{"type":"string","enum":["start_camera","stop_camera","snapshot_camera","reload_manifest","probe_detect","trigger_scrub"]},"camera_id":{"type":"string","minLength":1,"maxLength":128},"site_id":{"type":"string","minLength":1,"maxLength":128},"idempotency_key":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"description":"Exact stable request key. Preserve for retries; use a distinct key for a distinct intended control."},"approval_digest":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["intent","op","idempotency_key"],"additionalProperties":false,"allOf":[{"if":{"properties":{"op":{"enum":["start_camera","stop_camera","snapshot_camera"]}},"required":["op"]},"then":{"required":["camera_id"]}},{"if":{"properties":{"op":{"enum":["reload_manifest","trigger_scrub"]}},"required":["op"]},"then":{"not":{"required":["camera_id"]}}}],"oneOf":[{"required":["approval_digest"],"not":{"required":["approve"]}},{"required":["approve"],"not":{"required":["approval_digest"]}}]},{"type":"object","properties":{"intent":{"const":"privacy-mask"},"session":{"type":"string","minLength":1,"maxLength":128},"sensor":{"type":"string","minLength":1,"maxLength":128},"resolution":{"type":"array","minItems":2,"maxItems":2,"items":{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]}},"rectangles":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":4,"maxItems":4,"prefixItems":[{"oneOf":[{"type":"integer","minimum":0,"maximum":4294967295},{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}]},{"oneOf":[{"type":"integer","minimum":0,"maximum":4294967295},{"type":"string","pattern":"^(0|[1-9][0-9]*)$"}]},{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]},{"oneOf":[{"type":"integer","minimum":1,"maximum":4294967295},{"type":"string","pattern":"^[1-9][0-9]*$"}]}],"items":false}},"approval_digest":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["intent","sensor","resolution","rectangles"],"additionalProperties":false,"oneOf":[{"required":["approval_digest"],"not":{"required":["approve"]}},{"required":["approve"],"not":{"required":["approval_digest"]}}]},{"type":"object","properties":{"intent":{"const":"evidence-hold"},"session":{"type":"string","minLength":1,"maxLength":128},"action":{"type":"string","enum":["place","release","retain","expire"]},"hold_id":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+$"},"import_id":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"reason":{"type":"string","minLength":1,"maxLength":512},"until_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_earliest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_latest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"approval_digest":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["intent","hold_id","import_id","reason"],"dependentRequired":{"attested_earliest_ns":["attested_latest_ns"],"attested_latest_ns":["attested_earliest_ns"]},"allOf":[{"if":{"properties":{"action":{"const":"retain"}},"required":["action"]},"then":{"required":["until_ns"]}},{"if":{"properties":{"action":{"const":"expire"}},"required":["action"]},"then":{"required":["until_ns","attested_earliest_ns","attested_latest_ns"]}}],"additionalProperties":false,"oneOf":[{"required":["approval_digest"],"not":{"required":["approve"]}},{"required":["approve"],"not":{"required":["approval_digest"]}}]},{"type":"object","properties":{"intent":{"const":"retention-policy"},"session":{"type":"string","minLength":1,"maxLength":128},"sensor":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"},"retain_for_ns":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}]},"max_retained_source_bytes":{"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[1-9][0-9]*$"}]},"expected_policy":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"attested_earliest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"attested_latest_ns":{"oneOf":[{"type":"integer"},{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}]},"reason":{"type":"string","minLength":1,"maxLength":512},"approval_digest":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71,"not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}},"required":["intent","sensor","retain_for_ns","attested_earliest_ns","attested_latest_ns","reason"],"additionalProperties":false,"oneOf":[{"required":["approval_digest"],"not":{"required":["approve"]}},{"required":["approve"],"not":{"required":["approval_digest"]}}]}]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}}"#;
 
 pub(super) const CANCEL_TOOL: &str = r#"{"name":"cancel","description":"AOP-010: preview then exactly approve cancellation of one still-prepared native alert or revocation of one owned session. Choose exactly one of operation_id or session. Session revocation drains the existing session lock, retains a durable tombstone and original approval, clears aliases and prevents future session use. Plans, pending deliveries, claims and external obligations remain retained; live claims can be explicitly reclaimed by an admitted same-mission session. It never cancels a dispatched effect or proves delivery. Exact completed retries recover the original receipt. No network I/O or implicit retry.","inputSchema":{"type":"object","oneOf":[{"type":"object","properties":{"operation_id":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["operation_id"],"additionalProperties":false},{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":128},"approve":{"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$","minLength":71,"maxLength":71}},"required":["session"],"additionalProperties":false}]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}}"#;
 
@@ -113,8 +114,8 @@ pub(super) fn command(
         format!("--principal={principal}").into(),
     ];
     match name {
-        "plan" => match text(args, "intent", 32)? {
-            "alert" => {
+        "plan" => match PlanIntentId::parse(text(args, "intent", 32)?) {
+            Some(PlanIntentId::Alert) => {
                 only(
                     args,
                     &[
@@ -155,18 +156,18 @@ pub(super) fn command(
                 }
                 optional_approval(&mut argv, args)?;
             }
-            "close" => {
+            Some(PlanIntentId::Close) => {
                 only(args, &["intent", "session", "plan"])?;
                 put(&mut argv, args, "session", "--session", 128)?;
                 put(&mut argv, args, "plan", "--close", 128)?;
             }
-            "mission-bind" => {
+            Some(PlanIntentId::MissionBind) => {
                 only(args, &["intent", "session", "plan", "decision_deadline_ns"])?;
                 put(&mut argv, args, "session", "--session", 128)?;
                 put(&mut argv, args, "plan", "--mission-bind", 128)?;
                 argv.push(format!("--mission-deadline-ns={}", mission_deadline(args)?).into());
             }
-            "mission-assess" => {
+            Some(PlanIntentId::MissionAssess) => {
                 only(args, &["intent", "session", "plan", "expected_mission"])?;
                 put(&mut argv, args, "session", "--session", 128)?;
                 put(&mut argv, args, "plan", "--mission-assess", 128)?;
@@ -178,15 +179,21 @@ pub(super) fn command(
                     71,
                 )?;
             }
-            _ => return Err((-32602, "Unsupported plan intent")),
+            Some(
+                PlanIntentId::CameraSupervision
+                | PlanIntentId::PrivacyMask
+                | PlanIntentId::EvidenceHold
+                | PlanIntentId::RetentionPolicy,
+            ) => return Err((-32602, "Operational plan intent must route via ops")),
+            None => return Err((-32602, "Unsupported plan intent")),
         },
-        "commit" => match text(args, "intent", 32)? {
-            "dispatch" => {
+        "commit" => match CommitIntentId::parse(text(args, "intent", 32)?) {
+            Some(CommitIntentId::Dispatch) => {
                 only(args, &["intent", "plan", "approve"])?;
                 put(&mut argv, args, "plan", "--plan", 128)?;
                 put(&mut argv, args, "approve", "--approve", 71)?;
             }
-            "reconcile" => {
+            Some(CommitIntentId::Reconcile) => {
                 only(
                     args,
                     &[
@@ -214,7 +221,13 @@ pub(super) fn command(
                 )?;
                 optional_approval(&mut argv, args)?;
             }
-            _ => return Err((-32602, "Unsupported commit intent")),
+            Some(
+                CommitIntentId::CameraSupervision
+                | CommitIntentId::PrivacyMask
+                | CommitIntentId::EvidenceHold
+                | CommitIntentId::RetentionPolicy,
+            ) => return Err((-32602, "Operational commit intent must route via ops")),
+            None => return Err((-32602, "Unsupported commit intent")),
         },
         "cancel" => {
             if args.contains_key("session") {
@@ -539,6 +552,76 @@ mod tests {
         assert!(COMMIT_TOOL.contains("\"openWorldHint\":true"));
         assert!(COMMIT_TOOL.contains("\"idempotentHint\":false"));
         assert!(CANCEL_TOOL.contains("still-prepared"));
+        Ok(())
+    }
+
+    #[test]
+    fn rc91_plan_and_commit_schemas_biject_exhaustive_intent_registry()
+    -> Result<(), &'static str> {
+        use std::collections::BTreeSet;
+        use fss_core::json_input::{Value as JsonValue, parse_mcp_reply};
+
+        fn extract_oneof_intent_consts(raw_schema: &str) -> Result<BTreeSet<String>, &'static str> {
+            let parsed = parse_mcp_reply(raw_schema).map_err(|_| "invalid schema")?;
+            let one_of = parsed
+                .object()
+                .and_then(|o| o.get("inputSchema"))
+                .and_then(JsonValue::object)
+                .and_then(|o| o.get("oneOf"))
+                .and_then(JsonValue::array)
+                .ok_or("missing inputSchema.oneOf")?;
+            let mut out = BTreeSet::new();
+            for branch in one_of {
+                let intent = branch
+                    .object()
+                    .and_then(|o| o.get("properties"))
+                    .and_then(JsonValue::object)
+                    .and_then(|o| o.get("intent"))
+                    .and_then(JsonValue::object)
+                    .and_then(|o| o.get("const"))
+                    .and_then(JsonValue::text)
+                    .ok_or("missing branch intent.const")?;
+                assert!(
+                    out.insert(intent.to_owned()),
+                    "duplicate intent branch in schema: {intent}"
+                );
+            }
+            Ok(out)
+        }
+
+        let plan_enum: BTreeSet<String> = PlanIntentId::ALL
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        let plan_schema = extract_oneof_intent_consts(PLAN_TOOL)?;
+        assert_eq!(
+            plan_schema, plan_enum,
+            "RC-91 sheaf H1 violation: PLAN_TOOL branches must biject PlanIntentId::ALL"
+        );
+        for id in PlanIntentId::ALL {
+            assert_eq!(PlanIntentId::parse(id.as_str()), Some(*id));
+        }
+
+        let commit_enum: BTreeSet<String> = CommitIntentId::ALL
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        let commit_schema = extract_oneof_intent_consts(COMMIT_TOOL)?;
+        assert_eq!(
+            commit_schema, commit_enum,
+            "RC-91 sheaf H1 violation: COMMIT_TOOL branches must biject CommitIntentId::ALL"
+        );
+        for id in CommitIntentId::ALL {
+            assert_eq!(CommitIntentId::parse(id.as_str()), Some(*id));
+        }
+
+        // Unsupported intents (RC-86/87/88) must stay fail-closed and unadvertised until implemented.
+        for unsupported in ["export", "ptz", "delete", "shell"] {
+            assert_eq!(PlanIntentId::parse(unsupported), None);
+            assert_eq!(CommitIntentId::parse(unsupported), None);
+            assert!(!plan_schema.contains(unsupported));
+            assert!(!commit_schema.contains(unsupported));
+        }
         Ok(())
     }
 }

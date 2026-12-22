@@ -337,6 +337,27 @@ fn format_vault_manager_error(policy: VaultBackendPolicy, err: SecretError) -> V
     }
 }
 
+fn preflight_os_keychain_policy(policy: VaultBackendPolicy) -> Result<(), VaultOpError> {
+    if policy != VaultBackendPolicy::OsKeychain {
+        return Ok(());
+    }
+    let live_probe = probe_host_os_vault(Duration::from_millis(DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS));
+    match live_probe.status {
+        OsBackendProbeStatus::Available => Ok(()),
+        OsBackendProbeStatus::Locked => Err(format_vault_manager_error(
+            policy,
+            SecretError::VaultLocked,
+        )),
+        _ => Err(format_vault_manager_error(
+            policy,
+            SecretError::BackendUnavailable {
+                backend: live_probe.platform_os_backend,
+                detail: live_probe.detail,
+            },
+        )),
+    }
+}
+
 pub(crate) fn open_managed_vault(
     vault_dir: &Path,
     policy: VaultBackendPolicy,
@@ -368,6 +389,9 @@ fn exec_init(args: &[ArgToken]) -> (String, ExitIdentity) {
         Err(e) => return e,
     };
     let policy = effective_backend_policy(&opts);
+    if let Err(err) = preflight_os_keychain_policy(policy) {
+        return err.into_json();
+    }
     let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
@@ -420,6 +444,9 @@ fn exec_set(args: &[ArgToken]) -> (String, ExitIdentity) {
         Err(e) => return e,
     };
     let policy = effective_backend_policy(&opts);
+    if let Err(err) = preflight_os_keychain_policy(policy) {
+        return err.into_json();
+    }
     let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
@@ -491,6 +518,7 @@ fn store_or_rotate_secret_with_policy(
     op_id: &str,
 ) -> Result<(SecretHandle, bool), VaultOpError> {
     reject_symlinked_vault_dir(vault_dir)?;
+    preflight_os_keychain_policy(policy)?;
     let cap = if rotate {
         CAP_SECRET_ROTATE_001
     } else {
@@ -556,6 +584,7 @@ fn revoke_secret_with_policy(
     caps: &[&str],
 ) -> Result<SecretHandle, VaultOpError> {
     reject_symlinked_vault_dir(vault_dir)?;
+    preflight_os_keychain_policy(policy)?;
     let cx = build_secret_cx_checked(principal, op_id, caps, scope)?;
     let _lock = acquire_vault_write_lock(vault_dir, false)?;
     let vault_path = vault_dir.join(VAULT_FILENAME);
@@ -709,6 +738,9 @@ fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
         Err(e) => return e,
     };
     let policy = effective_backend_policy(&opts);
+    if let Err(err) = preflight_os_keychain_policy(policy) {
+        return err.into_json();
+    }
     let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,
@@ -764,6 +796,9 @@ fn exec_revoke(args: &[ArgToken]) -> (String, ExitIdentity) {
         Err(e) => return e,
     };
     let policy = effective_backend_policy(&opts);
+    if let Err(err) = preflight_os_keychain_policy(policy) {
+        return err.into_json();
+    }
     let passphrase = match read_optional_passphrase_for_policy(&opts, policy) {
         Ok(p) => p,
         Err(e) => return e,

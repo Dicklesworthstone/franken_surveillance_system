@@ -179,6 +179,7 @@ pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, Cli
             "--minimum-iou-ppm",
             "--verify-tracks-source",
             "--family",
+            "--observer-history",
             "--session",
             "--revision-digest",
             "--descriptor-digest",

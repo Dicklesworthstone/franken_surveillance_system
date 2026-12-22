@@ -630,7 +630,35 @@ fn execute_companion(
         Ok(call) => call,
         Err(err) => return malformed_json(&err.to_string()),
     };
-    let Some(bin_path) = resolve_sibling_binary(translated.binary) else {
+    let (bin_path, use_multicall_arg0) = if let Some(sibling) =
+        resolve_sibling_binary(translated.binary)
+    {
+        (sibling, false)
+    } else if crate::multicall::is_legacy_multicall_bin(translated.binary) {
+        if let Some(fss_bin) = resolve_sibling_binary("fss")
+            .or_else(|| std::env::current_exe().ok())
+        {
+            (fss_bin, true)
+        } else {
+            return (
+                crate::json_output::object(&[
+                    ("schema", crate::json_output::string("fss.cli_error.v1")),
+                    (
+                        "error_id",
+                        crate::json_output::string(crate::error::ERR_CLI_RUNTIME_FAILURE),
+                    ),
+                    (
+                        "message",
+                        crate::json_output::string(&format!(
+                            "companion binary `{}` not found beside `fss` executable",
+                            translated.binary
+                        )),
+                    ),
+                ]),
+                ExitIdentity::RUNTIME_FAILURE,
+            );
+        }
+    } else {
         return (
             crate::json_output::object(&[
                 ("schema", crate::json_output::string("fss.cli_error.v1")),
@@ -650,7 +678,7 @@ fn execute_companion(
         );
     };
 
-    match run_companion_process(&bin_path, &translated, verb.normalizes_preview) {
+    match run_companion_process(&bin_path, use_multicall_arg0, &translated, verb.normalizes_preview) {
         Ok(result) => result,
         Err(err) => (
             crate::json_output::object(&[
@@ -668,10 +696,23 @@ fn execute_companion(
 
 fn run_companion_process(
     bin_path: &Path,
+    use_multicall_arg0: bool,
     translated: &TranslatedCompanionCall,
     normalize_preview: bool,
 ) -> Result<(String, ExitIdentity), String> {
-    let output = Command::new(bin_path)
+    let mut cmd = Command::new(bin_path);
+    if use_multicall_arg0 {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.arg0(translated.binary);
+        }
+        #[cfg(not(unix))]
+        {
+            cmd.env("FSS_MULTICALL_ARGV0", translated.binary);
+        }
+    }
+    let output = cmd
         .args(&translated.args)
         .output()
         .map_err(|err| format!("failed to launch `{}`: {err}", translated.binary))?;

@@ -310,14 +310,24 @@ pub fn parse_plan_args(tokens: &[ArgToken]) -> Result<PlanArgs, CliError> {
     })?;
     let (_, intent, index) = required(COMMAND, &values, "--intent", "alert")?;
     if intent != "alert" {
-        return Err(malformed(
-            COMMAND,
-            "--intent",
-            intent,
-            "the only implemented intent family is alert (one webhook for one corroborated \
-             event over an owner-approved relay)",
-            *index,
-        ));
+        let supported: Vec<&str> = crate::query_cmd::ops_targets::intents::PlanIntentId::ALL
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        let reason = if crate::query_cmd::ops_targets::intents::UNIMPLEMENTED_INTENT_SLOTS
+            .contains(&intent.as_str())
+        {
+            format!(
+                "intent `{intent}` is reserved but not yet implemented (implemented plan intents: {})",
+                supported.join(", ")
+            )
+        } else {
+            format!(
+                "unsupported plan intent `{intent}` (implemented plan intents: {})",
+                supported.join(", ")
+            )
+        };
+        return Err(malformed(COMMAND, "--intent", intent, &reason, *index));
     }
     let (_, raw, index) = required(COMMAND, &values, "--event-id", "an event identity")?;
     let event_id = EventId::parse(raw.clone())
@@ -394,6 +404,7 @@ pub fn parse_commit_args(tokens: &[ArgToken]) -> Result<EffectCommand, CliError>
         tokens,
         &[
             "--root",
+            "--intent",
             "--plan",
             "--principal",
             "--approve",
@@ -404,7 +415,41 @@ pub fn parse_commit_args(tokens: &[ArgToken]) -> Result<EffectCommand, CliError>
         ],
     )?;
     let root = required_root(COMMAND, &values)?;
+    let explicit_intent = take(&values, "--intent");
+    if let Some((_, raw_intent, index)) = explicit_intent
+        && !matches!(raw_intent.as_str(), "dispatch" | "reconcile")
+    {
+        let supported: Vec<&str> = crate::query_cmd::ops_targets::intents::CommitIntentId::ALL
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        let reason = if crate::query_cmd::ops_targets::intents::UNIMPLEMENTED_INTENT_SLOTS
+            .contains(&raw_intent.as_str())
+        {
+            format!(
+                "intent `{raw_intent}` is reserved but not yet implemented (implemented commit intents: {})",
+                supported.join(", ")
+            )
+        } else {
+            format!(
+                "unsupported commit intent `{raw_intent}` (implemented commit intents: {})",
+                supported.join(", ")
+            )
+        };
+        return Err(malformed(COMMAND, "--intent", raw_intent, &reason, *index));
+    }
     if let Some((_, raw, index)) = take(&values, "--reconcile") {
+        if let Some((_, raw_intent, intent_idx)) = explicit_intent
+            && raw_intent != "reconcile"
+        {
+            return Err(malformed(
+                COMMAND,
+                "--intent",
+                raw_intent,
+                "--reconcile requires --intent reconcile (or omit --intent)",
+                *intent_idx,
+            ));
+        }
         if let Some((name, _, index)) = take(&values, "--plan") {
             return Err(CliError::UnknownOption {
                 option: name.clone(),
@@ -458,6 +503,17 @@ pub fn parse_commit_args(tokens: &[ArgToken]) -> Result<EffectCommand, CliError>
             },
             approve: digest_option(COMMAND, &values, "--approve")?,
         }));
+    }
+    if let Some((_, raw_intent, intent_idx)) = explicit_intent
+        && raw_intent != "dispatch"
+    {
+        return Err(malformed(
+            COMMAND,
+            "--intent",
+            raw_intent,
+            "--intent reconcile requires --reconcile <delivered|not_delivered>",
+            *intent_idx,
+        ));
     }
     for option in ["--operation", "--evidence", "--statement"] {
         if let Some((name, _, index)) = take(&values, option) {
@@ -2194,9 +2250,15 @@ fn wait_answer(args: &WaitArgs, control: &crate::RequestControl<'_>) -> Result<A
         if control.is_cancelled() {
             break;
         }
-        std::thread::sleep(
+        if fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
             Duration::from_millis(25).min(deadline - started.elapsed().min(deadline)),
-        );
+            Duration::from_millis(25),
+            || control.is_cancelled(),
+        )
+        .is_err()
+        {
+            break;
+        }
         if control.is_cancelled() {
             break;
         }

@@ -343,7 +343,12 @@ fn delivery_response(
         );
     }
     let request_digest = super::request_digest(args, &capsule.anchor);
-    let mut parts = super::follow_response_parts(&delivery.follow, request_digest)?;
+    let mut parts = super::follow_response_parts(
+        &delivery.follow,
+        request_digest,
+        Some(delivery.session_ledger),
+        wait.map(|progress| super::wait::cost(args, progress)),
+    )?;
     let receipt = delivery.delivery_receipt.to_text();
     let continuation = format!("{ACK_CONTINUATION_PREFIX}{receipt}");
     parts.payload_json = super::meaningful_delta_json(
@@ -381,7 +386,6 @@ fn delivery_response(
             delivery.horizon_anchor.as_str(), delivery.horizon_reached,
         ),
         "Only exact deployment-ledger or effect-journal prefix transitions are replayed. Mixed-journal interleaving and changing agent case, plan, finding or workspace history require explicit resnapshot; this adapter cannot claim their complete subscription history.".to_owned(),
-        "Budget counters cover the returned native comparison. Session-journal verification/publication, history revalidation and an acknowledged prior page's reconstruction are additional bounded work and are not claimed to be zero-cost. The command admits at most two native comparisons; it does not renew an evidence clock, lease or grant.".to_owned(),
     ]);
     parts.boundary = session_cmd::agent_plane_boundary(
         format!(
@@ -393,21 +397,13 @@ fn delivery_response(
         Vec::new(),
     );
     if let Some(progress) = wait {
-        parts.budgets_json = wait_budget(args, progress);
-        parts.degradation.retain(|line| {
-            !line.starts_with("Budget counters cover the returned native comparison.")
-        });
         parts.degradation.extend(wait_accounting(args, progress));
+    } else {
+        parts.degradation.push(
+            "The view estimate covers the returned comparison. Journal verification, publication, history revalidation and any prior page reconstruction are additional bounded work. At most two comparisons are admitted. Delivery does not renew an evidence clock, lease or grant.".to_owned(),
+        );
     }
     build_response(parts)
-}
-
-fn wait_budget(args: &FollowArgs, progress: &FollowWaitProgress) -> String {
-    let mut requested = progress.requested;
-    let mut consumed = progress.consumed;
-    requested.latency_ms = args.wait_ms.unwrap_or(0);
-    consumed.latency_ms = progress.elapsed_ms;
-    crate::agent_json::budget_summary(&requested, &consumed)
 }
 
 fn wait_accounting(args: &FollowArgs, progress: &FollowWaitProgress) -> Vec<String> {
@@ -425,7 +421,7 @@ fn wait_accounting(args: &FollowArgs, progress: &FollowWaitProgress) -> Vec<Stri
             progress.source_requested_bytes, progress.source_reserved_bytes,
             fss_reference::agent_follow::wait::MAX_FOLLOW_WAIT_SOURCE_ENVELOPE_BYTES,
         ),
-        "Budgets include every completed native comparison (including ACK reconstruction), the extra source-audit snapshot and returned source-custody counters. Session-journal replay, publication and history-only revalidation are bounded additional work that is not fully metered or claimed free. Source envelope charges are allowances, not exact consumed bytes. An admitted read can finish after the deadline.".to_owned(),
+        "The wait estimate covers every completed comparison including ACK reconstruction, the extra source-audit snapshot and returned source-custody counters. Session-journal replay, publication and history-only revalidation are additional bounded work outside that estimate. Source envelope charges are allowances. An admitted read can finish after the deadline.".to_owned(),
     ]
 }
 
@@ -520,7 +516,12 @@ fn classify(error: &FollowSessionError) -> FailureClass {
             class.error = Some(match reason {
                 super::AnchorRefusal::Foreign => super::ERR_AGENT_FOLLOW_ANCHOR_FOREIGN,
                 super::AnchorRefusal::Ahead => super::ERR_AGENT_FOLLOW_ANCHOR_AHEAD,
-                super::AnchorRefusal::Unknown => super::ERR_AGENT_FOLLOW_ANCHOR_UNKNOWN,
+                super::AnchorRefusal::Unknown => {
+                    // This includes a changed standing file at an otherwise identical
+                    // ledger position. Never acknowledge a page across that boundary.
+                    class.resnapshot = true;
+                    super::ERR_AGENT_FOLLOW_ANCHOR_UNKNOWN
+                }
             });
         }
         FollowSessionError::Replay(ReplayError::Follow(FollowError::Orient(
@@ -613,7 +614,7 @@ fn failure_response_with_wait(
         idempotency_key: args.subscription.as_ref().and_then(|s| s.acknowledge.map(session_cmd::idempotency_key)),
     };
     if let Some((progress, last)) = wait {
-        parts.budgets_json = wait_budget(args, progress);
+        parts.budgets_json = super::wait::budget(args, progress);
         parts
             .degradation
             .retain(|line| !line.starts_with("Completed failed-call I/O"));

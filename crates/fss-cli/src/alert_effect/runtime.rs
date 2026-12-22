@@ -128,7 +128,11 @@ impl DispatchClock for NativeClock {
         u64::try_from(self.0.elapsed().as_nanos()).ok()
     }
     fn wait_one_ms(&self) {
-        std::thread::sleep(Duration::from_millis(1));
+        let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            || false,
+        );
     }
 }
 

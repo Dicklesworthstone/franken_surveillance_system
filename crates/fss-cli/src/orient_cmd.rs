@@ -52,9 +52,11 @@ use fss_reference::agent_orient::{OrientLimits, read_deployment};
 pub use args::{
     DEFAULT_PRINCIPAL, ERR_AGENT_CONTEXT_INCOMPLETE, ERR_AGENT_EVENT_NOT_FOUND, ExplainArgs,
     ExplainTarget, ORIENT_VIEWS, OrientArgs, parse_explain_args, parse_orient_args,
+    parse_orient_args_with_default_compact,
 };
 pub(crate) use args::{
-    collect_options, collect_options_with_repeatable, principal, required_root, take,
+    collect_options, collect_options_with_repeatable, optional_site, principal, required_root,
+    strip_wire_profile_flags, take,
 };
 pub(crate) use capsule_json::{CapsuleOverrides, contexts, situation_capsule_payload};
 pub(crate) use cognitive::{CognitiveParts, CognitivePayload, cognitive_payload};

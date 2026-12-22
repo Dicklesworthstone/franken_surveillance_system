@@ -209,6 +209,51 @@ fn explanation_response(
     })
 }
 
+/// Withhold the entire lineage, including proof and expansion pointers. A privacy
+/// refusal must never double as a negative lookup or suggest raising a token limit.
+fn restricted_event_response(
+    orientation: &DeploymentOrientation,
+    request_digest: ContentDigest,
+    view: AgentView,
+    token_limit: u64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let capsule = orientation.capsule();
+    let mut requested = orientation.requested;
+    requested.tokens = token_limit;
+    build_response(ResponseParts {
+        operation: "explain",
+        request_digest,
+        principal: capsule.principal_id.clone(),
+        session_id: Some(capsule.session_id.as_str().to_owned()),
+        mission_id: Some(capsule.mission_id.as_str().to_owned()),
+        anchor: capsule.anchor.clone(),
+        view,
+        capability: CAPABILITY_EXPLAIN,
+        outcome: ResponseOutcome::Refused,
+        error_id: Some(crate::session_cmd::ERR_AUTH_DENIED),
+        payload_schema: AgentCognitiveEnvelope::SCHEMA,
+        payload_json: "null".to_owned(),
+        epistemic_state: KnowledgeState::Redacted,
+        completeness: Completeness::Partial,
+        warnings: vec!["Current disclosure rules withhold the explanation. Retry only after authorization and privacy have been revalidated.".to_owned()],
+        contradictions: Vec::new(),
+        degradation: vec!["Only the prerequisite orientation and deployment reads are metered.".to_owned()],
+        budgets_json: agent_json::budget_summary(&requested, &orientation.consumed),
+        proof_pointers: vec![capsule.anchor.state_root.to_text()],
+        affordances: Vec::new(),
+        affordance_objects: Vec::new(),
+        decision_fingerprint: request_digest,
+        compression_receipt_id: None,
+        continuation: None,
+        recovery_class: "never_unchanged",
+        safe_retry: ResponseSafeRetry::No,
+        boundary: read_only_boundary("No event detail was disclosed or changed.".to_owned()),
+        created_at_ns: capsule.created_at.0,
+        workspace_revision: None,
+        idempotency_key: None,
+    })
+}
+
 fn unknown_event_response(
     snapshot: &DeploymentSnapshot,
     orientation: &DeploymentOrientation,
@@ -529,7 +574,11 @@ pub(crate) fn execute_explain_with_control(
                     &args.root,
                 );
             }
-            Err(error @ (OrientError::UnsupportedView(_) | OrientError::Contract(_))) => {
+            Err(
+                error @ (OrientError::UnsupportedView(_)
+                | OrientError::Contract(_)
+                | OrientError::EventDetailRestricted),
+            ) => {
                 return internal_failure_with_detail("explain", &args.root, &error.to_string());
             }
         };
@@ -706,6 +755,12 @@ pub(crate) fn execute_explain_with_control(
                     }
                 }
             }
+            Err(OrientError::EventDetailRestricted) => rendered(
+                restricted_event_response(&orientation, request_digest, args.view, token_limit),
+                ExitIdentity::AGENT_REFUSED,
+                "explain",
+                &args.root,
+            ),
             Ok(None) => rendered(
                 unknown_event_response(
                     &snapshot,
@@ -763,4 +818,49 @@ pub(super) fn cancelled_explanation_at(
         anchor,
         observed_at_ns,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::custody_review::fixture;
+
+    #[test]
+    fn fss_223_restricted_explanation_discloses_no_event_or_source_handles() -> fixture::TestResult
+    {
+        let f = fixture::Fixture::with_extra("restricted-explanation", 0)?;
+        let limits = OrientLimits::default();
+        let snapshot = fss_reference::agent_orient::read_deployment(&f.root, &limits)?;
+        let orientation = orient_deployment(
+            &snapshot,
+            &OrientRequest {
+                view: AgentView::Brief,
+                principal: fss_core::PrincipalId::parse(crate::orient_cmd::DEFAULT_PRINCIPAL)?,
+                budget_tokens: None,
+            },
+            &limits,
+        )?;
+        let wire = restricted_event_response(
+            &orientation,
+            ContentDigest::sha256(b"restricted explanation"),
+            AgentView::Forensic,
+            u64::from(AgentView::Forensic.maximum_tokens()),
+        )?;
+        let response = crate::json_input::parse(&wire)?;
+        let object = response.object().ok_or("missing response")?;
+        assert_eq!(
+            object.get("errorId").and_then(|v| v.text()),
+            Some(crate::session_cmd::ERR_AUTH_DENIED)
+        );
+        assert_eq!(
+            object.get("epistemicState").and_then(|v| v.text()),
+            Some("redacted")
+        );
+        assert!(!wire.contains(f.event.event_id.as_str()));
+        assert!(!wire.contains("fss://event/"));
+        for digest in [f.event_root, f.event.revision_digest(), f.source, f.counter] {
+            assert!(!wire.contains(&digest.to_text()));
+        }
+        Ok(())
+    }
 }

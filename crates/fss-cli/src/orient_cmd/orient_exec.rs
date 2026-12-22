@@ -19,12 +19,14 @@ use super::diagnostics::{
 use super::history;
 use super::response::{ResponseParts, build_response};
 use crate::agent_json;
+use crate::compact_replay::{Refusal, Replay};
 use crate::error::ExitIdentity;
 
 fn orient_response(
     orientation: &DeploymentOrientation,
     session: Option<&fss_reference::deployment_session::orient::OrientedSession>,
-) -> Result<String, Box<dyn std::error::Error>> {
+    args: &OrientArgs,
+) -> Result<(String, ExitIdentity), Box<dyn std::error::Error>> {
     let capsule = orientation.capsule();
     let publication = &orientation.publication;
     let mut proof_pointers: Vec<String> = orientation
@@ -135,7 +137,19 @@ fn orient_response(
             )),
         )
     };
-    build_response(ResponseParts {
+    let full_payload_digest = ContentDigest::sha256(payload_json.as_bytes());
+    let extra_warnings = warnings.clone();
+    let budgets_json = if session.is_some() {
+        agent_json::session_budget_summary(
+            orientation.session_ledger,
+            orientation.requested,
+            orientation.consumed,
+            &mut degradation,
+        )?
+    } else {
+        agent_json::budget_summary(&orientation.requested, &orientation.consumed)
+    };
+    let full_json = build_response(ResponseParts {
         operation: "session.orient",
         request_digest: session.map_or(orientation.request_digest, |read| read.request_digest),
         principal: capsule.principal_id.clone(),
@@ -153,7 +167,7 @@ fn orient_response(
         warnings,
         contradictions: orientation.contradictions.clone(),
         degradation,
-        budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
+        budgets_json,
         proof_pointers,
         affordances: capsule.frame.next.clone(),
         affordance_objects,
@@ -166,7 +180,99 @@ fn orient_response(
         created_at_ns: capsule.created_at.0,
         workspace_revision: session.map(|read| read.revision.capsule().revision),
         idempotency_key: None,
-    })
+    })?;
+    if args.compact || args.replay.is_some() {
+        let compact = crate::compact_envelope::render_compact_orientation(
+            &crate::compact_envelope::CompactOrientInput {
+                operation_id: "AOP-003",
+                principal: &capsule.principal_id,
+                session_id: session.map(|r| r.session.session_id.as_str()),
+                workspace_revision: session.map(|r| r.revision.capsule().revision),
+                orientation,
+                full_envelope: &full_json,
+                budget_tokens: args.budget_tokens,
+                full_payload_digest,
+                basis_mode: crate::compact_envelope::BasisEmissionMode::DigestOnlyWithHydration,
+                extra_warnings: &extra_warnings,
+            },
+        )?;
+        if let Some(replay) = &args.replay {
+            // Compare both views of this one admission. Never re-read after verification.
+            if let Err(reason) = replay.check(&compact, &full_json) {
+                return Ok(replay_refusal(
+                    args,
+                    replay,
+                    &capsule.anchor,
+                    capsule.created_at.0,
+                    reason,
+                    Some(orientation),
+                ));
+            }
+        } else {
+            return Ok((compact, ExitIdentity::SUCCESS));
+        }
+    }
+    Ok((full_json, ExitIdentity::SUCCESS))
+}
+
+fn replay_refusal(
+    args: &OrientArgs,
+    replay: &Replay,
+    anchor: &fss_core::LedgerAnchor,
+    created_at_ns: i128,
+    reason: Refusal,
+    compiled: Option<&DeploymentOrientation>,
+) -> (String, ExitIdentity) {
+    let operation = crate::session_cmd::Operation {
+        command: "orient",
+        name: "session.orient",
+        capability: CAPABILITY_SITUATION_READ,
+        payload_schema: "fss.situation_capsule.v1",
+        view: args.view,
+        root: args.root.clone(),
+        principal: args.principal.clone(),
+        request: format!(
+            "compact:v2:{}:{}",
+            replay.document.to_text(),
+            replay.maximum
+        )
+        .into_bytes(),
+    };
+    let refusal = match reason {
+        Refusal::Budget => crate::session_cmd::Refusal {
+            error_id: ERR_AGENT_CONTEXT_INCOMPLETE,
+            reason: "The full answer exceeds the supplied hydration byte limit.".to_owned(),
+            guidance: "Review the fullBytes quote before authorizing a larger output.",
+            recovery_class: "never_unchanged",
+            safe_retry: ResponseSafeRetry::No,
+        },
+        Refusal::Resnapshot => crate::session_cmd::Refusal {
+            error_id: crate::session_cmd::ERR_AGENT_SESSION_STALE,
+            reason: "This projection cannot be reproduced exactly under the current binding."
+                .to_owned(),
+            guidance: "Obtain a fresh orientation with the original view and principal. For an existing session use its ID and allow clock admission explicitly.",
+            recovery_class: "rebase_required",
+            safe_retry: ResponseSafeRetry::YesAfterRefresh,
+        },
+    };
+    let budgets = compiled.map_or((&BudgetVector::ZERO, &BudgetVector::ZERO), |orientation| {
+        (&orientation.requested, &orientation.consumed)
+    });
+    rendered(
+        crate::session_cmd::refusal_response_with_budget(
+            &operation,
+            anchor,
+            created_at_ns,
+            refusal,
+            Some(read_only_boundary(
+                "Withheld the requested full answer.".to_owned(),
+            )),
+            budgets,
+        ),
+        ExitIdentity::AGENT_REFUSED,
+        "orient",
+        &args.root,
+    )
 }
 
 pub(crate) fn budget_refusal(
@@ -243,7 +349,9 @@ pub(crate) fn execute_orient_with_control(
     clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
-    if let Some(session_id) = &args.session {
+    if args.replay.is_none()
+        && let Some(session_id) = &args.session
+    {
         return execute_session_orient(args, session_id, clock);
     }
     if control.is_cancelled() {
@@ -255,6 +363,39 @@ pub(crate) fn execute_orient_with_control(
             Ok(snapshot) => snapshot,
             Err(refusal) => return refusal,
         };
+    if let Err(reason) = crate::compact_envelope::verify_site_filter(
+        args.site.as_deref(),
+        &snapshot.anchor.site_lineage,
+    ) {
+        let operation = crate::session_cmd::Operation {
+            command: "orient",
+            name: "session.orient",
+            capability: CAPABILITY_SITUATION_READ,
+            payload_schema: "fss.situation_capsule.v1",
+            view: args.view,
+            root: args.root.clone(),
+            principal: args.principal.clone(),
+            request: snapshot.anchor.site_lineage.as_bytes().to_vec(),
+        };
+        return rendered(
+            crate::session_cmd::refusal_response(
+                &operation,
+                &snapshot.anchor,
+                snapshot.latest_evidence_time.0,
+                crate::session_cmd::Refusal {
+                    error_id: crate::session_cmd::ERR_OP_PRECONDITION_FAILED,
+                    reason,
+                    guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
+                    recovery_class: "never_unchanged",
+                    safe_retry: ResponseSafeRetry::No,
+                },
+                None,
+            ),
+            ExitIdentity::AGENT_REFUSED,
+            "orient",
+            &args.root,
+        );
+    }
     let request = OrientRequest {
         view: args.view,
         principal: args.principal.clone(),
@@ -278,6 +419,18 @@ pub(crate) fn execute_orient_with_control(
     };
     if control.is_cancelled() {
         return cancelled();
+    }
+    if let Some(replay) = &args.replay
+        && let Some(reason) = replay.refusal
+    {
+        return replay_refusal(
+            args,
+            replay,
+            &snapshot.anchor,
+            snapshot.latest_evidence_time.0,
+            reason,
+            None,
+        );
     }
     let trauma_result =
         fss_reference::deployment_session::trauma_guard::derive_trauma_guard_warnings(
@@ -343,12 +496,9 @@ pub(crate) fn execute_orient_with_control(
         return cancelled();
     }
     let response = match orientation {
-        Ok(orientation) => rendered(
-            orient_response(&orientation, None),
-            ExitIdentity::SUCCESS,
-            "orient",
-            &args.root,
-        ),
+        Ok(orientation) => orient_response(&orientation, None, args).unwrap_or_else(|error| {
+            internal_failure_with_detail("orient", &args.root, &error.to_string())
+        }),
         Err(error @ OrientError::ContextBudgetExceeded { budget_tokens, .. }) => rendered(
             budget_refusal(
                 &snapshot,
@@ -376,9 +526,11 @@ pub(crate) fn execute_orient_with_control(
             "orient",
             &args.root,
         ),
-        Err(error @ (OrientError::UnsupportedView(_) | OrientError::Contract(_))) => {
-            internal_failure_with_detail("orient", &args.root, &error.to_string())
-        }
+        Err(
+            error @ (OrientError::UnsupportedView(_)
+            | OrientError::Contract(_)
+            | OrientError::EventDetailRestricted),
+        ) => internal_failure_with_detail("orient", &args.root, &error.to_string()),
     };
     if control.is_cancelled() {
         return cancelled();
@@ -392,6 +544,29 @@ pub(crate) fn execute_orient_with_control(
 fn session_orient_wire_refusal(
     read: &fss_reference::deployment_session::orient::OrientedSession,
 ) -> Option<String> {
+    // schemas/situation_capsule.v1.json: activeInvestigations <= 256, activeHypotheses <= 512,
+    // activePlans <= 128. Refuse fail-closed rather than silently truncating mission state.
+    if read.orientation.active_investigations.len() > 256 {
+        return Some(format!(
+            "The complete session orientation requires {} active investigations; the registered \
+             situation capsule admits at most 256. Investigations cannot be silently omitted.",
+            read.orientation.active_investigations.len(),
+        ));
+    }
+    if read.orientation.active_hypotheses.len() > 512 {
+        return Some(format!(
+            "The complete session orientation requires {} active hypotheses; the registered \
+             situation capsule admits at most 512. Hypotheses cannot be silently omitted.",
+            read.orientation.active_hypotheses.len(),
+        ));
+    }
+    if read.orientation.active_plans.len() > 128 {
+        return Some(format!(
+            "The complete session orientation requires {} active plans; the registered situation \
+             capsule admits at most 128. Active plans cannot be silently omitted.",
+            read.orientation.active_plans.len(),
+        ));
+    }
     // schemas/situation_capsule.v1.json: epistemicDebt.maxItems = 1024.
     let assumptions = &read.revision.capsule().assumptions;
     let additional_debt = if read.anchor_moved {
@@ -479,7 +654,9 @@ fn execute_session_orient(
     session_id: &SessionId,
     clock: crate::session_time::Clock<'_>,
 ) -> (String, ExitIdentity) {
-    use fss_reference::deployment_session::orient::{OrientSessionRequest, orient_session};
+    use fss_reference::deployment_session::orient::{
+        OrientSessionRequest, orient_session_observed,
+    };
 
     let request = OrientSessionRequest {
         session_id: session_id.clone(),
@@ -488,7 +665,12 @@ fn execute_session_orient(
         budget_tokens: args.budget_tokens,
     };
     let operation = session_orient_operation(args, session_id);
-    match orient_session(crate::session_time::context(&args.root, clock), &request) {
+    let mut observed = None;
+    match orient_session_observed(
+        crate::session_time::context(&args.root, clock),
+        &request,
+        |anchor, at| observed = Some((anchor.clone(), at)),
+    ) {
         Ok(read) => {
             if let Some(reason) = session_orient_wire_refusal(&read) {
                 return crate::session_cmd::refuse_typed_with_boundary(
@@ -514,13 +696,41 @@ fn execute_session_orient(
                     }),
                 );
             }
-            rendered(
-                orient_response(&read.orientation, Some(&read)),
-                ExitIdentity::SUCCESS,
-                "orient",
-                &args.root,
-            )
+            if let Err(reason) = crate::compact_envelope::verify_site_filter(
+                args.site.as_deref(),
+                &read.orientation.capsule().anchor.site_lineage,
+            ) {
+                return crate::session_cmd::refuse_typed_with_boundary(
+                    &operation,
+                    crate::session_cmd::Refusal {
+                        error_id: crate::session_cmd::ERR_OP_PRECONDITION_FAILED,
+                        reason,
+                        guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
+                        recovery_class: "never_unchanged",
+                        safe_retry: ResponseSafeRetry::No,
+                    },
+                    ExitIdentity::AGENT_REFUSED,
+                    None,
+                );
+            }
+            orient_response(&read.orientation, Some(&read), args).unwrap_or_else(|error| {
+                internal_failure_with_detail("orient", &args.root, &error.to_string())
+            })
         }
-        Err(error) => crate::session_cmd::refuse(&operation, error),
+        Err(error) => {
+            let Some(position) = observed else {
+                return crate::session_cmd::refuse(&operation, error);
+            };
+            match crate::session_cmd::classify(error) {
+                Ok(refusal) => crate::session_cmd::refuse_observed_view(
+                    &operation,
+                    &position,
+                    args.budget_tokens,
+                    refusal,
+                    clock.is_some(),
+                ),
+                Err(error) => crate::session_cmd::refuse(&operation, error),
+            }
+        }
     }
 }

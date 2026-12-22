@@ -98,6 +98,11 @@ pub struct SessionOpenArgs {
     pub view: AgentView,
     /// Cumulative session token budget (default: the view's registered maximum).
     pub budget_tokens: u64,
+    /// Optional canonical site lineage filter (`--site <site-id>`), verified fail-closed.
+    pub site: Option<String>,
+    /// Emit compact wire projection (`<= 4,096 B`) carrying the full 7-digest `contractBasis`
+    /// once plus `contractBasisDigest`, `SemanticCompressionReceipt`, and hydration handles.
+    pub compact: bool,
 }
 
 /// Options for `session handoff`.
@@ -221,9 +226,11 @@ fn mission_text(value: &str, index: usize) -> Result<String, CliError> {
 
 fn parse_open(tokens: &[ArgToken]) -> Result<SessionOpenArgs, CliError> {
     const COMMAND: &str = "session open";
+    let (filtered, compact) =
+        crate::orient_cmd::strip_wire_profile_flags(COMMAND, tokens, false)?;
     let values = collect_options(
         COMMAND,
-        tokens,
+        &filtered,
         &[
             "--root",
             "--mission",
@@ -232,9 +239,11 @@ fn parse_open(tokens: &[ArgToken]) -> Result<SessionOpenArgs, CliError> {
             "--principal",
             "--view",
             "--budget-tokens",
+            "--site",
         ],
     )?;
     let root = required_root(COMMAND, &values)?;
+    let site = crate::orient_cmd::optional_site(COMMAND, &values)?;
     // Reject conflicting sources before the legacy file-aware option can perform I/O.
     // Transports use --mission-text so arbitrary mission prose always remains literal data.
     let mission = if let Some((_, raw, index)) = take(&values, "--mission-text") {
@@ -308,6 +317,8 @@ fn parse_open(tokens: &[ArgToken]) -> Result<SessionOpenArgs, CliError> {
         principal: principal(COMMAND, &values)?,
         view,
         budget_tokens,
+        site,
+        compact,
     })
 }
 
@@ -431,7 +442,10 @@ pub(crate) fn agent_plane_boundary(
 // session open
 // ---------------------------------------------------------------------------------------------
 
-fn open_response(opened: &OpenedSession) -> Result<String, Box<dyn std::error::Error>> {
+fn open_response(
+    opened: &OpenedSession,
+    compact: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
     let orientation = &opened.orientation;
     let capsule = orientation.capsule();
     let publication = &orientation.publication;
@@ -464,7 +478,21 @@ fn open_response(opened: &OpenedSession) -> Result<String, Box<dyn std::error::E
          live commands, committed evidence time for explicit replay. This session expires at {} ns.",
         opened.session.expires_at_ns
     ));
-    build_response(ResponseParts {
+    let payload_json = situation_capsule_payload(
+        orientation,
+        &CapsuleOverrides {
+            symbol_table_generation: opened.session.symbol_table_generation,
+            ..CapsuleOverrides::default()
+        },
+    )?;
+    let full_payload_digest = ContentDigest::sha256(payload_json.as_bytes());
+    let budgets_json = agent_json::session_budget_summary(
+        orientation.session_ledger,
+        orientation.requested,
+        orientation.consumed,
+        &mut degradation,
+    )?;
+    let full_json = build_response(ResponseParts {
         operation: "session.open",
         request_digest: opened.request_digest,
         principal: opened.session.principal_id.clone(),
@@ -476,19 +504,13 @@ fn open_response(opened: &OpenedSession) -> Result<String, Box<dyn std::error::E
         outcome: ResponseOutcome::Ok,
         error_id: None,
         payload_schema: SITUATION_PAYLOAD_SCHEMA,
-        payload_json: situation_capsule_payload(
-            orientation,
-            &CapsuleOverrides {
-                symbol_table_generation: opened.session.symbol_table_generation,
-                ..CapsuleOverrides::default()
-            },
-        )?,
+        payload_json,
         epistemic_state: orientation.epistemic_state,
         completeness: capsule.completeness,
         warnings: orientation.warnings.clone(),
         contradictions: orientation.contradictions.clone(),
         degradation,
-        budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
+        budgets_json,
         proof_pointers,
         affordances: capsule.frame.next.clone(),
         affordance_objects,
@@ -511,7 +533,24 @@ fn open_response(opened: &OpenedSession) -> Result<String, Box<dyn std::error::E
         created_at_ns: capsule.created_at.0,
         workspace_revision: Some(opened.revision.capsule().revision),
         idempotency_key: Some(idempotency_key(opened.request_digest)),
-    })
+    })?;
+    if compact {
+        return crate::compact_envelope::render_compact_orientation(
+            &crate::compact_envelope::CompactOrientInput {
+                operation_id: "AOP-001",
+                principal: &opened.session.principal_id,
+                session_id: Some(opened.session.session_id.as_str()),
+                workspace_revision: Some(opened.revision.capsule().revision),
+                orientation,
+                full_envelope: &full_json,
+                budget_tokens: None,
+                full_payload_digest,
+                basis_mode: crate::compact_envelope::BasisEmissionMode::FullOnceWithDigest,
+                extra_warnings: &[],
+            },
+        );
+    }
+    Ok(full_json)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -811,6 +850,12 @@ fn handoff_response(
                 .to_owned(),
         );
     }
+    let budgets_json = agent_json::session_budget_summary(
+        orientation.session_ledger,
+        orientation.requested,
+        orientation.consumed,
+        &mut degradation,
+    )?;
     build_response(ResponseParts {
         operation: "handoff",
         request_digest,
@@ -835,7 +880,7 @@ fn handoff_response(
         warnings: orientation.warnings.clone(),
         contradictions: orientation.contradictions.clone(),
         degradation,
-        budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
+        budgets_json,
         proof_pointers,
         affordances: record.recommended_affordances.clone(),
         affordance_objects,
@@ -948,6 +993,24 @@ fn resume_response(resumed: &ResumedSession) -> Result<String, Box<dyn std::erro
         ));
     }
     let mut degradation = result.degradation.clone();
+    let (requested, consumed) = resumed
+        .basis
+        .comparison_budget(result)
+        .map_err(|_| RenderError("resume comparison budget overflows"))?;
+    if resumed.basis.session_ledger != result.session_ledger {
+        return Err(RenderError("resume projections disagree on session credit").into());
+    }
+    let budgets_json = agent_json::session_budget_summary(
+        result.session_ledger,
+        requested,
+        consumed,
+        &mut degradation,
+    )?;
+    degradation.push(format!(
+        "Resume compares two contexts. The basis used {} of {} tokens and the current view used {} of {}. Both views share one session grant.",
+        resumed.basis.consumed.tokens, resumed.basis.requested.tokens,
+        result.consumed.tokens, result.requested.tokens
+    ));
     if resumed.handoff_situation_changed {
         degradation.push(
             "Historical agent state is not reconstructed from the handoff fingerprint. The \
@@ -1025,14 +1088,7 @@ fn resume_response(resumed: &ResumedSession) -> Result<String, Box<dyn std::erro
         warnings,
         contradictions: result.contradictions.clone(),
         degradation,
-        budgets_json: agent_json::budget_summary(
-            &result.requested,
-            &resumed
-                .basis
-                .consumed
-                .checked_add(&result.consumed)
-                .map_err(|_| RenderError("consumed budget overflows"))?,
-        ),
+        budgets_json,
         proof_pointers,
         affordances: capsule.frame.next.clone(),
         affordance_objects,
@@ -1095,6 +1151,22 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             guidance: "Open a session with `fss session open`, or resume a published handoff \
                        with `fss session resume`.",
             recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
+        DeploymentSessionError::SessionGrantExhausted => Refusal {
+            error_id: ERR_BUDGET_EXHAUSTED,
+            reason: error.to_string(),
+            guidance: "Stop metered work and request an authorized grant. Refreshing, reopening \
+                       or resuming a handoff cannot restore spent tokens.",
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
+        DeploymentSessionError::SessionViewOverBudget => Refusal {
+            error_id: ERR_BUDGET_EXHAUSTED,
+            reason: error.to_string(),
+            guidance: "Choose a smaller view allowance or omit the token limit to use the \
+                       view's default capped at the available balance. Mandatory context must still fit.",
+            recovery_class: "never_unchanged",
             safe_retry: ResponseSafeRetry::No,
         },
         DeploymentSessionError::SessionStale(_) => Refusal {
@@ -1436,6 +1508,49 @@ fn claim_refusal(
     }
 }
 
+/// A bound read already captured this position. Reopening the deployment here could
+/// attribute the refusal to a later head, or replace it with an unrelated I/O failure.
+pub(crate) fn refuse_observed_view(
+    operation: &Operation,
+    (anchor, observed_at): &(LedgerAnchor, fss_core::TimestampNs),
+    tokens: Option<u64>,
+    refusal: Refusal,
+    runtime_time: bool,
+) -> (String, ExitIdentity) {
+    let mut requested = BudgetVector::ZERO;
+    // A refused default has no admitted allowance. An explicit limit is still the
+    // caller's request, even when the current grant cannot accommodate it.
+    requested.tokens = tokens.unwrap_or(0);
+    let mut preserved_truth =
+        vec!["The request did not rebase the workspace or change grants.".into()];
+    if runtime_time {
+        preserved_truth.push(
+            "The runtime handles clock and expiry admission separately. Any recorded watermark remains in force."
+                .into(),
+        );
+    }
+    let boundary = fss_core::ExecutionBoundary {
+        completed: vec!["Observed the deployment position and refused the requested view.".into()],
+        not_started: vec!["View delivery, token debit and effect execution.".into()],
+        possibly_occurred: Vec::new(),
+        preserved_truth,
+        invalidated: Vec::new(),
+    };
+    rendered(
+        refusal_response_with_budget(
+            operation,
+            anchor,
+            observed_at.0,
+            refusal,
+            Some(boundary),
+            (&requested, &BudgetVector::ZERO),
+        ),
+        ExitIdentity::AGENT_REFUSED,
+        operation.command,
+        &operation.root,
+    )
+}
+
 /// Render a typed refusal, optionally preserving a caller's known or possible durable progress.
 pub(crate) fn refusal_response(
     operation: &Operation,
@@ -1444,11 +1559,42 @@ pub(crate) fn refusal_response(
     refusal: Refusal,
     boundary: Option<fss_core::ExecutionBoundary>,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    refusal_response_with_budget(
+        operation,
+        anchor,
+        created_at_ns,
+        refusal,
+        boundary,
+        (&BudgetVector::ZERO, &BudgetVector::ZERO),
+    )
+}
+
+pub(crate) fn refusal_response_with_budget(
+    operation: &Operation,
+    anchor: &LedgerAnchor,
+    created_at_ns: i128,
+    refusal: Refusal,
+    boundary: Option<fss_core::ExecutionBoundary>,
+    (requested, consumed): (&BudgetVector, &BudgetVector),
+) -> Result<String, Box<dyn std::error::Error>> {
     let request_digest = crate::orient_cmd::request_identity(operation.name, |encoder| {
         encoder.bytes(&operation.request);
         operation.principal.encode_canonical(encoder);
         anchor.encode_canonical(encoder);
     });
+    let decision_fingerprint = if refusal.error_id == ERR_BUDGET_EXHAUSTED
+        && matches!(operation.name, "session.orient" | "explain")
+    {
+        // An intervening debit can change recovery without changing the deployment
+        // anchor or caller's request. Keep the request identity stable across both.
+        crate::orient_cmd::request_identity("fss.cli.view_budget_refusal.v1", |encoder| {
+            encoder.digest(request_digest);
+            encoder.text(refusal.error_id);
+            encoder.text(refusal.recovery_class);
+        })
+    } else {
+        request_digest
+    };
     let parts = ResponseParts {
         operation: operation.name,
         request_digest,
@@ -1467,11 +1613,11 @@ pub(crate) fn refusal_response(
         warnings: Vec::new(),
         contradictions: Vec::new(),
         degradation: vec![refusal.reason, refusal.guidance.to_owned()],
-        budgets_json: agent_json::budget_summary(&BudgetVector::ZERO, &BudgetVector::ZERO),
+        budgets_json: agent_json::budget_summary(requested, consumed),
         proof_pointers: vec![anchor.state_root.to_text()],
         affordances: Vec::new(),
         affordance_objects: Vec::new(),
-        decision_fingerprint: request_digest,
+        decision_fingerprint,
         compression_receipt_id: None,
         continuation: None,
         recovery_class: refusal.recovery_class,
@@ -1647,9 +1793,46 @@ fn execute_open(
         view: args.view,
         token_budget: args.budget_tokens,
     };
+    if let Some(expected_site) = &args.site
+        && let Ok(snapshot) =
+            crate::orient_cmd::read_orientation_snapshot(&args.root, &OrientLimits::default())
+        && let Err(reason) = crate::compact_envelope::verify_site_filter(
+            Some(expected_site.as_str()),
+            &snapshot.anchor.site_lineage,
+        )
+    {
+        let operation = Operation {
+            command: "session",
+            name: "session.open",
+            capability: CAPABILITY_SESSION_OPEN,
+            payload_schema: SITUATION_PAYLOAD_SCHEMA,
+            view: args.view,
+            root: args.root.clone(),
+            principal: args.principal.clone(),
+            request: [args.mission.as_bytes(), b"\0", args.objective.as_bytes()].concat(),
+        };
+        return rendered(
+            refusal_response(
+                &operation,
+                &snapshot.anchor,
+                snapshot.latest_evidence_time.0,
+                Refusal {
+                    error_id: ERR_OP_PRECONDITION_FAILED,
+                    reason,
+                    guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
+                    recovery_class: "never_unchanged",
+                    safe_retry: ResponseSafeRetry::No,
+                },
+                None,
+            ),
+            ExitIdentity::AGENT_REFUSED,
+            "session",
+            &args.root,
+        );
+    }
     match open_session(crate::session_time::context(&args.root, clock), &request) {
         Ok(opened) => rendered(
-            open_response(&opened),
+            open_response(&opened, args.compact),
             ExitIdentity::SUCCESS,
             "session",
             &args.root,

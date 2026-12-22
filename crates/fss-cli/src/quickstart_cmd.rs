@@ -284,12 +284,12 @@ fn parse_dimensions_arg(raw: &str) -> Result<[u32; 2], &'static str> {
     let w = ws
         .parse::<u32>()
         .ok()
-        .filter(|&v| v >= 1 && v <= MAX_CAMERA_DIMENSION && v.to_string() == ws)
+        .filter(|&v| (1..=MAX_CAMERA_DIMENSION).contains(&v) && v.to_string() == ws)
         .ok_or("--dimensions width must be a canonical integer in 1..=4096")?;
     let h = hs
         .parse::<u32>()
         .ok()
-        .filter(|&v| v >= 1 && v <= MAX_CAMERA_DIMENSION && v.to_string() == hs)
+        .filter(|&v| (1..=MAX_CAMERA_DIMENSION).contains(&v) && v.to_string() == hs)
         .ok_or("--dimensions height must be a canonical integer in 1..=4096")?;
     Ok([w, h])
 }
@@ -1062,10 +1062,12 @@ fn read_mode_0600_secret_file(
     ))
 }
 
+type DetectedModelArtifact = (PathBuf, ContentDigest, u64);
+
 fn detect_default_model_in(
     base_dir: &Path,
     json: bool,
-) -> Result<Option<(PathBuf, ContentDigest, u64)>, (String, ExitIdentity)> {
+) -> Result<Option<DetectedModelArtifact>, (String, ExitIdentity)> {
     for rel in DEFAULT_MODEL_CANDIDATES {
         let candidate = if base_dir.as_os_str().is_empty() {
             PathBuf::from(rel)

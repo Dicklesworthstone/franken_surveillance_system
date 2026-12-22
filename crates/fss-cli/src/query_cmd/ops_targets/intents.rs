@@ -9,14 +9,16 @@
 //! Semantic plane: `"authority"` (every mutation requires preview -> exact approval digest ->
 //! capability-checked durable commit with deterministic idempotency keys).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fss_core::json_input::Value as JsonValue;
 use fss_core::{
     AgentView, BudgetVector, CanonicalEncode, CanonicalEncoder, CaptureInterval, Completeness,
-    ContentDigest, ContextAuthority, ExecutionBoundary, KnowledgeState, LedgerAnchor, OperationId,
-    PrincipalId, ResponseSafeRetry, RootAuthoritySpec, SensorId, SessionId, TimestampNs,
+    ContentDigest, ContextAuthority, DigestAlgorithm, ExecutionBoundary, KnowledgeState,
+    LedgerAnchor, OperationId, PrincipalId, ResponseSafeRetry, RootAuthoritySpec, SensorId,
+    SessionId, TimestampNs,
 };
 use fss_daemon::control::{
     DAEMON_STOP_TARGET, DaemonRuntimeDescriptor, control_op_approval_digest,
@@ -69,6 +71,188 @@ pub const INTENT_RETENTION_POLICY_DOMAIN: &str = "fss.ops_targets.intent_retenti
 pub const INTENT_CAMERA_SUPERVISION_DOMAIN: &str = "fss.ops_targets.intent_camera_supervision.v1";
 /// Canonical digest domain for a proposed control request at an exact owner/anchor scope.
 pub const CAMERA_CONTROL_REQUEST_DOMAIN: &str = "fss.ops_targets.camera_control_request.v1";
+
+/// Future intent families explicitly reserved but unimplemented until `RC-86`, `RC-87`, and
+/// `RC-88` land. Both CLI and MCP MUST reject these fail-closed.
+pub const UNIMPLEMENTED_INTENT_SLOTS: &[&str] = &["export", "ptz", "delete"];
+
+/// Single-source exhaustive registry of all implemented `AOP-007 plan` intent families (`RC-91`).
+///
+/// Both `fss` CLI (`fss_cmd.rs` / `cli_intents.rs` / `effect_cmd.rs`) and `fss-mcp`
+/// (`control.rs` / `ops.rs` / `server.rs` full & compact `tools/list`) derive their admitted
+/// intent set from this single enum so CLI, MCP dispatch, and MCP JSON schemas cannot diverge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum PlanIntentId {
+    /// Alert webhook control plan (`effect_cmd::parse_plan_args`).
+    Alert,
+    /// Record immutable execution episode of a terminal plan (`episode_cmd::parse_close_args`).
+    Close,
+    /// Enroll a proof-backed plan-outcome mission contract (`mission_cmd::parse_mission_args`).
+    MissionBind,
+    /// Assess an enrolled mission contract (`mission_cmd::parse_mission_args`).
+    MissionAssess,
+    /// Bounded local daemon camera supervision command (`OpsIntentKind::CameraSupervision`).
+    CameraSupervision,
+    /// Durable per-sensor privacy mask declaration (`OpsIntentKind::PrivacyMask`).
+    PrivacyMask,
+    /// Durable legal evidence hold action (`OpsIntentKind::EvidenceHold`).
+    EvidenceHold,
+    /// Durable per-sensor retention policy adoption/update (`OpsIntentKind::RetentionPolicy`).
+    RetentionPolicy,
+}
+
+impl PlanIntentId {
+    /// Canonical ordered slice of every implemented `AOP-007 plan` intent.
+    pub const ALL: &'static [Self] = &[
+        Self::Alert,
+        Self::Close,
+        Self::MissionBind,
+        Self::MissionAssess,
+        Self::CameraSupervision,
+        Self::PrivacyMask,
+        Self::EvidenceHold,
+        Self::RetentionPolicy,
+    ];
+
+    /// Wire name shared verbatim by CLI `--intent`, MCP `plan` dispatch, and MCP JSON schemas.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::Close => "close",
+            Self::MissionBind => "mission-bind",
+            Self::MissionAssess => "mission-assess",
+            Self::CameraSupervision => "camera-supervision",
+            Self::PrivacyMask => "privacy-mask",
+            Self::EvidenceHold => "evidence-hold",
+            Self::RetentionPolicy => "retention-policy",
+        }
+    }
+
+    /// Parses an exact wire name into a registered `PlanIntentId`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "alert" => Some(Self::Alert),
+            "close" => Some(Self::Close),
+            "mission-bind" => Some(Self::MissionBind),
+            "mission-assess" => Some(Self::MissionAssess),
+            "camera-supervision" => Some(Self::CameraSupervision),
+            "privacy-mask" => Some(Self::PrivacyMask),
+            "evidence-hold" => Some(Self::EvidenceHold),
+            "retention-policy" => Some(Self::RetentionPolicy),
+            _ => None,
+        }
+    }
+
+    /// True when this intent is routed through `ops_targets::intents` (`OpsDispatch::PlanIntent`).
+    #[must_use]
+    pub const fn is_operational(self) -> bool {
+        matches!(
+            self,
+            Self::CameraSupervision
+                | Self::PrivacyMask
+                | Self::EvidenceHold
+                | Self::RetentionPolicy
+        )
+    }
+
+    /// Capability registry rows required to preview/prepare this plan intent.
+    #[must_use]
+    pub const fn required_prepare_capabilities(self) -> &'static [&'static str] {
+        match self {
+            Self::Alert
+            | Self::Close
+            | Self::MissionBind
+            | Self::MissionAssess
+            | Self::PrivacyMask => &[CAP_AGENT_PLAN_PREPARE],
+            Self::EvidenceHold | Self::RetentionPolicy => {
+                &[CAP_AGENT_PLAN_PREPARE, CAP_RETENTION_PREPARE]
+            }
+            Self::CameraSupervision => &[CAP_AGENT_PLAN_PREPARE, CAP_OBSERVE_STATUS],
+        }
+    }
+}
+
+/// Single-source exhaustive registry of all implemented `AOP-008 commit` intent families (`RC-91`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum CommitIntentId {
+    /// Dispatch a previously published alert plan (`effect_cmd::CommitArgs`).
+    Dispatch,
+    /// Record an owner-attested reconciliation for an indeterminate alert (`effect_cmd::ReconcileArgs`).
+    Reconcile,
+    /// Execute an approved bounded daemon camera supervision command.
+    CameraSupervision,
+    /// Commit an approved durable per-sensor privacy mask policy.
+    PrivacyMask,
+    /// Commit an approved durable legal evidence hold action.
+    EvidenceHold,
+    /// Commit an approved durable per-sensor retention policy change.
+    RetentionPolicy,
+}
+
+impl CommitIntentId {
+    /// Canonical ordered slice of every implemented `AOP-008 commit` intent.
+    pub const ALL: &'static [Self] = &[
+        Self::Dispatch,
+        Self::Reconcile,
+        Self::CameraSupervision,
+        Self::PrivacyMask,
+        Self::EvidenceHold,
+        Self::RetentionPolicy,
+    ];
+
+    /// Wire name shared verbatim by CLI `--intent`, MCP `commit` dispatch, and MCP JSON schemas.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dispatch => "dispatch",
+            Self::Reconcile => "reconcile",
+            Self::CameraSupervision => "camera-supervision",
+            Self::PrivacyMask => "privacy-mask",
+            Self::EvidenceHold => "evidence-hold",
+            Self::RetentionPolicy => "retention-policy",
+        }
+    }
+
+    /// Parses an exact wire name into a registered `CommitIntentId`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "dispatch" => Some(Self::Dispatch),
+            "reconcile" => Some(Self::Reconcile),
+            "camera-supervision" => Some(Self::CameraSupervision),
+            "privacy-mask" => Some(Self::PrivacyMask),
+            "evidence-hold" => Some(Self::EvidenceHold),
+            "retention-policy" => Some(Self::RetentionPolicy),
+            _ => None,
+        }
+    }
+
+    /// True when this intent is routed through `ops_targets::intents` (`OpsDispatch::CommitIntent`).
+    #[must_use]
+    pub const fn is_operational(self) -> bool {
+        matches!(
+            self,
+            Self::CameraSupervision
+                | Self::PrivacyMask
+                | Self::EvidenceHold
+                | Self::RetentionPolicy
+        )
+    }
+
+    /// Capability registry rows required to execute/commit this intent.
+    #[must_use]
+    pub const fn required_commit_capabilities(self) -> &'static [&'static str] {
+        match self {
+            Self::Dispatch | Self::Reconcile | Self::PrivacyMask => &[CAP_AGENT_PLAN_COMMIT],
+            Self::EvidenceHold | Self::RetentionPolicy => {
+                &[CAP_AGENT_PLAN_COMMIT, CAP_RETENTION_COMMIT]
+            }
+            Self::CameraSupervision => &[CAP_AGENT_PLAN_COMMIT, CAP_OBSERVE_STATUS],
+        }
+    }
+}
 
 /// Closed set of operational intent variants admitted by `plan` and `commit`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,6 +327,253 @@ pub struct OpsIntentRequest {
     pub approval_digest: Option<ContentDigest>,
     /// Explicit launcher/CLI capability grants.
     pub granted_capabilities: BTreeSet<String>,
+}
+
+/// Canonical domain label disclosed by operational `plan`/`commit` intent envelopes.
+pub const OPS_INTENT_DISCLOSED_DOMAINS: &[&str] = &["operational-intent-preview-and-commit-receipts"];
+
+/// Strictly decodes an operational `plan` or `commit` intent payload from a parsed JSON object
+/// (`fss_core::json_input::Value`). Shared by `envelope_dispatch.rs` so universal `fss/1`
+/// envelopes accept the exact same 4 operational intents and bounds as CLI and `fss-mcp` (`RC-91`).
+pub fn parse_ops_intent_json(
+    args: &BTreeMap<String, JsonValue>,
+    is_commit: bool,
+) -> Result<(OpsIntentKind, Option<ContentDigest>), &'static str> {
+    let allow_only = |allowed: &[&str]| -> Result<(), &'static str> {
+        if args.keys().all(|k| allowed.contains(&k.as_str())) {
+            Ok(())
+        } else {
+            Err("unexpected operational intent argument or authority override")
+        }
+    };
+    let clean_text = |key: &str, max: usize| -> Result<Option<String>, &'static str> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(v) => v
+                .text()
+                .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+                .map(|s| Some(s.to_owned()))
+                .ok_or("invalid bounded text argument"),
+        }
+    };
+    let req_text = |key: &str, max: usize| -> Result<String, &'static str> {
+        clean_text(key, max)?.ok_or("missing required bounded text argument")
+    };
+    let parse_sha256 = |val: &JsonValue| -> Result<ContentDigest, &'static str> {
+        let raw = val.text().ok_or("expected sha256 digest string")?;
+        let digest = ContentDigest::parse(raw).map_err(|_| "invalid sha256 digest")?;
+        if digest.algorithm() != DigestAlgorithm::Sha256 || digest.bytes() == [0u8; 32] {
+            return Err("digest must be canonical nonzero sha256");
+        }
+        Ok(digest)
+    };
+    let parse_u64 = |val: &JsonValue, min: u64, max: u64| -> Result<u64, &'static str> {
+        let raw = match val {
+            JsonValue::Number(s) | JsonValue::Text(s) => s.as_str(),
+            _ => return Err("expected canonical nonnegative integer"),
+        };
+        raw.parse::<u64>()
+            .ok()
+            .filter(|n| (min..=max).contains(n) && n.to_string() == raw)
+            .ok_or("integer outside admitted bounds or non-canonical spelling")
+    };
+    let parse_i128 = |val: &JsonValue| -> Result<i128, &'static str> {
+        let raw = match val {
+            JsonValue::Number(s) | JsonValue::Text(s) => s.as_str(),
+            _ => return Err("expected canonical signed 128-bit integer"),
+        };
+        raw.parse::<i128>()
+            .ok()
+            .filter(|n| n.to_string() == raw)
+            .ok_or("invalid canonical decimal i128")
+    };
+
+    if !is_commit && (args.contains_key("approval_digest") || args.contains_key("approve")) {
+        return Err("plan preview does not accept approval_digest or approve");
+    }
+    if args.contains_key("approval_digest") && args.contains_key("approve") {
+        return Err("supply approval_digest or approve, not both");
+    }
+    let approval_digest = if is_commit {
+        args.get("approval_digest")
+            .or_else(|| args.get("approve"))
+            .map(parse_sha256)
+            .transpose()?
+    } else {
+        None
+    };
+
+    let intent_name = args
+        .get("intent")
+        .and_then(JsonValue::text)
+        .ok_or("expected operational intent")?;
+    let intent = match intent_name {
+        "privacy-mask" => {
+            let mut allowed = vec!["intent", "session", "sensor", "resolution", "rectangles"];
+            if is_commit {
+                allowed.extend(["approval_digest", "approve"]);
+            }
+            allow_only(&allowed)?;
+            let sensor = SensorId::parse(req_text("sensor", 128)?)
+                .map_err(|_| "invalid sensor identifier")?;
+            let resolution = match args.get("resolution").and_then(JsonValue::array) {
+                Some(pair) if pair.len() == 2 => [
+                    parse_u64(&pair[0], 1, u64::from(u32::MAX))? as u32,
+                    parse_u64(&pair[1], 1, u64::from(u32::MAX))? as u32,
+                ],
+                _ => return Err("resolution must be [width, height] positive integers"),
+            };
+            let rectangles = match args.get("rectangles").and_then(JsonValue::array) {
+                Some(items) if (1..=32).contains(&items.len()) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let q = item.array().ok_or("each rectangle must be [x,y,w,h]")?;
+                        if q.len() != 4 {
+                            return Err("each rectangle must have 4 integers");
+                        }
+                        out.push([
+                            parse_u64(&q[0], 0, u64::from(u32::MAX))? as u32,
+                            parse_u64(&q[1], 0, u64::from(u32::MAX))? as u32,
+                            parse_u64(&q[2], 1, u64::from(u32::MAX))? as u32,
+                            parse_u64(&q[3], 1, u64::from(u32::MAX))? as u32,
+                        ]);
+                    }
+                    out
+                }
+                _ => return Err("rectangles must be 1..=32 [x,y,w,h] arrays"),
+            };
+            OpsIntentKind::PrivacyMask {
+                sensor,
+                resolution,
+                rectangles,
+            }
+        }
+        "evidence-hold" => {
+            let mut allowed = vec![
+                "intent",
+                "session",
+                "action",
+                "hold_id",
+                "import_id",
+                "reason",
+                "until_ns",
+                "attested_earliest_ns",
+                "attested_latest_ns",
+            ];
+            if is_commit {
+                allowed.extend(["approval_digest", "approve"]);
+            }
+            allow_only(&allowed)?;
+            let attested_now_ns = match (
+                args.get("attested_earliest_ns"),
+                args.get("attested_latest_ns"),
+            ) {
+                (None, None) => None,
+                (Some(a), Some(b)) => Some((parse_i128(a)?, parse_i128(b)?)),
+                _ => return Err("supply both attested_earliest_ns and attested_latest_ns"),
+            };
+            OpsIntentKind::EvidenceHold {
+                action: clean_text("action", 32)?.unwrap_or_else(|| "place".to_owned()),
+                hold_id: req_text("hold_id", 128)?,
+                import_id: parse_sha256(
+                    args.get("import_id")
+                        .ok_or("evidence-hold requires import_id")?,
+                )?,
+                reason: req_text("reason", 512)?,
+                until_ns: args.get("until_ns").map(parse_i128).transpose()?,
+                attested_now_ns,
+            }
+        }
+        "retention-policy" => {
+            let mut allowed = vec![
+                "intent",
+                "session",
+                "sensor",
+                "enabled",
+                "retain_for_ns",
+                "max_retained_source_bytes",
+                "expected_policy",
+                "attested_earliest_ns",
+                "attested_latest_ns",
+                "reason",
+            ];
+            if is_commit {
+                allowed.extend(["approval_digest", "approve"]);
+            }
+            allow_only(&allowed)?;
+            let sensor = SensorId::parse(req_text("sensor", 128)?)
+                .map_err(|_| "invalid sensor identifier")?;
+            let enabled = match args.get("enabled") {
+                None => true,
+                Some(v) => v.boolean().ok_or("enabled must be boolean")?,
+            };
+            let retain_for_ns = parse_u64(
+                args.get("retain_for_ns")
+                    .ok_or("retention-policy requires retain_for_ns")?,
+                1,
+                u64::MAX,
+            )?;
+            let max_retained_source_bytes = args
+                .get("max_retained_source_bytes")
+                .map(|v| parse_u64(v, 1, u64::MAX))
+                .transpose()?;
+            let expected_policy = args
+                .get("expected_policy")
+                .map(parse_sha256)
+                .transpose()?;
+            let earliest = parse_i128(
+                args.get("attested_earliest_ns")
+                    .ok_or("retention-policy requires attested_earliest_ns")?,
+            )?;
+            let latest = parse_i128(
+                args.get("attested_latest_ns")
+                    .ok_or("retention-policy requires attested_latest_ns")?,
+            )?;
+            OpsIntentKind::RetentionPolicy {
+                sensor,
+                enabled,
+                retain_for_ns,
+                max_retained_source_bytes,
+                expected_policy,
+                attested_now_ns: (earliest, latest),
+                reason: req_text("reason", 512)?,
+            }
+        }
+        "camera-supervision" => {
+            let mut allowed = vec![
+                "intent",
+                "session",
+                "op",
+                "camera_id",
+                "site_id",
+                "idempotency_key",
+            ];
+            if is_commit {
+                allowed.extend(["approval_digest", "approve"]);
+            }
+            allow_only(&allowed)?;
+            let op = match req_text("op", 64)?.as_str() {
+                "start_camera" => BoundedControlOp::StartCamera,
+                "stop_camera" => BoundedControlOp::StopCamera,
+                "snapshot_camera" => BoundedControlOp::SnapshotCamera,
+                "reload_manifest" => BoundedControlOp::ReloadManifest,
+                "probe_detect" => BoundedControlOp::ProbeDetect,
+                "trigger_scrub" => BoundedControlOp::TriggerScrub,
+                _ => return Err("unsupported bounded camera-supervision op"),
+            };
+            OpsIntentKind::CameraSupervision {
+                op,
+                camera_id: clean_text("camera_id", 128)?,
+                site_id: clean_text("site_id", 128)?,
+                idempotency_key: args
+                    .get("idempotency_key")
+                    .map(parse_sha256)
+                    .transpose()?,
+            }
+        }
+        _ => return Err("unsupported operational intent"),
+    };
+    Ok((intent, approval_digest))
 }
 
 struct IntentCtx<'a> {
@@ -346,25 +777,35 @@ fn run_intent<'a>(
     })
 }
 
-fn required_caps_for(intent: &OpsIntentKind, is_commit: bool) -> Vec<&'static str> {
-    let base = if is_commit {
-        CAP_AGENT_PLAN_COMMIT
-    } else {
-        CAP_AGENT_PLAN_PREPARE
-    };
-    match intent {
-        OpsIntentKind::PrivacyMask { .. } => vec![base],
-        OpsIntentKind::EvidenceHold { .. } | OpsIntentKind::RetentionPolicy { .. } => {
-            vec![
-                base,
-                if is_commit {
-                    CAP_RETENTION_COMMIT
-                } else {
-                    CAP_RETENTION_PREPARE
-                },
-            ]
+impl OpsIntentKind {
+    /// Returns the canonical `PlanIntentId` corresponding to this operational intent variant.
+    #[must_use]
+    pub const fn plan_intent_id(&self) -> PlanIntentId {
+        match self {
+            Self::PrivacyMask { .. } => PlanIntentId::PrivacyMask,
+            Self::EvidenceHold { .. } => PlanIntentId::EvidenceHold,
+            Self::RetentionPolicy { .. } => PlanIntentId::RetentionPolicy,
+            Self::CameraSupervision { .. } => PlanIntentId::CameraSupervision,
         }
-        OpsIntentKind::CameraSupervision { .. } => vec![base, CAP_OBSERVE_STATUS],
+    }
+
+    /// Returns the canonical `CommitIntentId` corresponding to this operational intent variant.
+    #[must_use]
+    pub const fn commit_intent_id(&self) -> CommitIntentId {
+        match self {
+            Self::PrivacyMask { .. } => CommitIntentId::PrivacyMask,
+            Self::EvidenceHold { .. } => CommitIntentId::EvidenceHold,
+            Self::RetentionPolicy { .. } => CommitIntentId::RetentionPolicy,
+            Self::CameraSupervision { .. } => CommitIntentId::CameraSupervision,
+        }
+    }
+}
+
+fn required_caps_for(intent: &OpsIntentKind, is_commit: bool) -> Vec<&'static str> {
+    if is_commit {
+        intent.commit_intent_id().required_commit_capabilities().to_vec()
+    } else {
+        intent.plan_intent_id().required_prepare_capabilities().to_vec()
     }
 }
 

@@ -6,7 +6,7 @@
 //! are durable agent-plane writes; H2/H3 are strictly read-only capability-gated projections.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fss_core::{AgentView, ContentDigest, DigestAlgorithm, EventId, HydrationLevel, SessionId};
@@ -35,8 +35,8 @@ mod wire;
 pub struct EventHydrationQueryArgs {
     /// Existing deployment root; read-only for H2/H3, session-store-only write for H0/H1.
     pub root: PathBuf,
-    /// Native H0/H1 admission input shared by the CLI and MCP adapter.
-    pub request: EvidenceHydrationRequest,
+    /// Native H0/H1 admission input shared by the CLI and MCP adapter (`None` for extended H2/H3).
+    pub request: Option<EvidenceHydrationRequest>,
     /// Extended capability-gated H2 or H3 hydration request when `--level H2|H3` is selected.
     pub extended: Option<ExtendedHydrationRequest>,
     /// Explicit operator-granted H2 over one exact native event and current anchor.
@@ -325,7 +325,7 @@ pub fn parse_event_hydration_query_args(
     })?;
     Ok(EventHydrationQueryArgs {
         root,
-        request,
+        request: Some(request),
         extended: None,
         native_event_h2: false,
     })
@@ -524,41 +524,9 @@ fn parse_extended_args(
         })
     };
 
-    // Placeholder H0/H1 struct (never executed when `extended` is `Some`).
-    let dummy_session = match session_id {
-        Some(id) => id,
-        None => SessionId::parse("session:extended-placeholder")
-            .map_err(|_| malformed("--session", "invalid placeholder session", 0))?,
-    };
-    let dummy_event = EventId::parse("event:extended-placeholder")
-        .map_err(|_| malformed("--event-id", "invalid placeholder event", 0))?;
-    let dummy_anchor = match expected_anchor {
-        Some(anchor) => anchor,
-        None => AnchorToken::parse(
-            "anchor:0000000000000000:0:none:0000000000000000000000000000000000000000000000000000000000000000",
-        )
-        .ok_or_else(|| malformed("--anchor", "invalid placeholder anchor", 0))?,
-    };
-    let request = EvidenceHydrationRequest {
-        session_id: dummy_session,
-        principal: principal_id,
-        generation: session_generation.unwrap_or(0),
-        event_id: dummy_event,
-        expected_revision: ContentDigest::sha256(b"extended-placeholder"),
-        expected_anchor: dummy_anchor,
-        expected_descriptor,
-        level: if level_str == "H2" {
-            HydrationLevel::H2
-        } else {
-            HydrationLevel::H3
-        },
-        budget_tokens: budget_tokens.unwrap_or(EVENT_HYDRATION_H1_TOKENS),
-        continuation: None,
-    };
-
     Ok(EventHydrationQueryArgs {
         root,
-        request,
+        request: None,
         extended: Some(extended),
         native_event_h2,
     })
@@ -573,21 +541,28 @@ fn view(level: HydrationLevel) -> AgentView {
 }
 
 fn failure(
-    args: &EventHydrationQueryArgs,
+    root: &Path,
+    request: &EvidenceHydrationRequest,
     failure: EvidenceHydrationFailure,
 ) -> (String, ExitIdentity) {
     if let Some(charge) = failure.committed {
-        return render::charged_refusal(args, &charge, failure.error.code());
+        return render::charged_refusal(root, request, &charge, failure.error.code());
     }
     if let Some(observed) = failure.observed {
-        return render::uncommitted_refusal(args, &observed, failure.error.code());
+        return render::uncommitted_refusal(root, request, &observed, &failure.error);
     }
+    let error_id = failure.error.code();
+    let recovery = (error_id == crate::session_cmd::ERR_AGENT_SESSION_STORE_INVALID).then_some(
+        "Preserve the session journal and root pin. Verify the committed history and prior charges before retrying.",
+    );
     (
-        crate::orient_cmd::execution_diagnostic(
+        crate::orient_cmd::execution_diagnostic_with_detail(
             "query",
-            &args.root,
-            failure.error.code(),
+            root,
+            error_id,
             ExitIdentity::AGENT_REFUSED,
+            None,
+            recovery,
         ),
         ExitIdentity::AGENT_REFUSED,
     )
@@ -628,23 +603,36 @@ pub(crate) fn execute_event_hydration_query_with_control(
     if let Some(extended) = &args.extended {
         return crate::query_cmd::hydration::execute_extended(extended, control);
     }
+    let Some(request) = &args.request else {
+        return (
+            crate::orient_cmd::execution_diagnostic(
+                "query",
+                &args.root,
+                crate::error::ERR_CLI_MALFORMED_VALUE,
+                ExitIdentity::AGENT_REFUSED,
+            ),
+            ExitIdentity::AGENT_REFUSED,
+        );
+    };
     let started = Instant::now();
     let cancelled = || control.is_cancelled() || started.elapsed() >= Duration::from_secs(60);
     let answer = match hydrate_event_evidence(
         crate::session_time::context(&args.root, clock),
-        &args.request,
+        request,
         &cancelled,
     ) {
         Ok(answer) => answer,
-        Err(error) => return failure(args, error),
+        Err(error) => return failure(&args.root, request, error),
     };
-    match render::response(args, &answer) {
+    match render::response(request, &answer) {
         Ok(output) if output.len() <= MAX_QUERY_OUTPUT_BYTES && !cancelled() => {
             (output, ExitIdentity::SUCCESS)
         }
         _ => render::charged_refusal(
-            args,
+            &args.root,
+            request,
             &EvidenceHydrationCharge {
+                session_ledger: answer.session_ledger,
                 journal_root: answer.journal_root,
                 anchor: answer.descriptor.anchor.clone(),
                 observed_at: answer.response.receipt.issued_at,

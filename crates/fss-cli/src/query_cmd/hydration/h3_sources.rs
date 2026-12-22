@@ -62,7 +62,9 @@ pub(super) fn prepare_sources<'owner, 'authority>(
         return file_event_sources(owner, event_id, *revision_digest, request, cx, cancelled);
     }
     let HydrationTarget::Import { import_id } = request.target else {
-        unreachable!("event targets are resolved above")
+        return Err(HydrationError::InvalidRequest(
+            "event target was not resolved before import hydration".into(),
+        ));
     };
     if !is_valid_sha256(import_id) {
         return Err(HydrationError::InvalidRequest("import_id must be a canonical nonzero SHA-256 digest".into()));

@@ -14,6 +14,7 @@ pub(super) fn arguments(
         ![
             "target",
             "family",
+            "observer_history",
             "from_ns",
             "through_ns",
             "max_entries",
@@ -40,14 +41,25 @@ pub(super) fn arguments(
             .filter(|value| {
                 matches!(
                     *value,
-                    "package_detection_record" | "package_zone_report" | "model_invocation_receipt"
+                    "package_detection_record" | "package_zone_report" | "model_invocation_receipt" | "observer_event"
                 )
             })
             .ok_or((
                 -32602,
-                "Expected an existing package detection, package-zone or model-invocation report family",
+                "Expected package detection, package-zone, model-invocation or observer-event report family",
             ))?;
         argv.push(format!("--family={family}").into());
+    }
+    if let Some(value) = fields.get("observer_history") {
+        if value.text() != Some("windowed")
+            || fields.get("family").and_then(Value::text) != Some("observer_event")
+        {
+            return Err((
+                -32602,
+                "Windowed observer history requires explicit observer_event family",
+            ));
+        }
+        argv.push("--observer-history=windowed".into());
     }
     for (field, flag) in [("from_ns", "from-ns"), ("through_ns", "through-ns")] {
         if let Some(value) = fields.get(field) {
@@ -109,9 +121,17 @@ pub(super) fn arguments(
         ("max_query_results", "max-query-results", 4096_u64),
     ] {
         if let Some(value) = fields.get(field) {
-            let text = value.text().filter(|value| {
-                value.parse::<u64>().is_ok_and(|number| (1..=maximum).contains(&number) && number.to_string() == *value)
-            }).ok_or((-32602, "Report read and complete-index limits require bounded canonical decimal strings"))?;
+            let text = value
+                .text()
+                .filter(|value| {
+                    value.parse::<u64>().is_ok_and(|number| {
+                        (1..=maximum).contains(&number) && number.to_string() == *value
+                    })
+                })
+                .ok_or((
+                    -32602,
+                    "Report read and row limits require bounded canonical decimal strings",
+                ))?;
             argv.push(format!("--{flag}={text}").into());
         }
     }
@@ -141,6 +161,7 @@ mod tests {
             "package_detection_record",
             "package_zone_report",
             "model_invocation_receipt",
+            "observer_event",
         ] {
             let fields = BTreeMap::from([
                 ("target".into(), Value::Text("reports".into())),
@@ -157,6 +178,53 @@ mod tests {
             );
             assert_eq!(args.root, std::path::PathBuf::from("/operator/fixed"));
             assert_eq!(args.request.principal.as_str(), "principal:catalog-reader");
+            assert!(!args.observer_history_windowed);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn windowed_history_is_explicit_observer_only_and_keeps_launcher_scope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fields = || {
+            BTreeMap::from([
+                ("target".into(), Value::Text("reports".into())),
+                ("family".into(), Value::Text("observer_event".into())),
+                ("observer_history".into(), Value::Text("windowed".into())),
+                ("max_entries".into(), Value::Number("1".into())),
+                ("max_query_results".into(), Value::Text("1".into())),
+            ])
+        };
+        let parsed =
+            fss_cli::parse_fss_args(arguments(&fields(), base()).map_err(|(_, reason)| reason)?)?;
+        let fss_cli::FssCommand::ReportCatalogQuery(args) = parsed else {
+            return Err("report catalog command".into());
+        };
+        assert!(args.observer_history_windowed);
+        assert_eq!(args.root, std::path::PathBuf::from("/operator/fixed"));
+        assert_eq!(args.request.principal.as_str(), "principal:catalog-reader");
+        assert_eq!(args.limits.max_reports, 1);
+        for family in [
+            None,
+            Some("package_detection_record"),
+            Some("model_invocation_receipt"),
+        ] {
+            let mut invalid = fields();
+            if let Some(family) = family {
+                invalid.insert("family".into(), Value::Text(family.into()));
+            } else {
+                invalid.remove("family");
+            }
+            assert!(arguments(&invalid, base()).is_err());
+        }
+        for mode in [
+            Value::Text("complete".into()),
+            Value::Text("Windowed".into()),
+            Value::Boolean(true),
+        ] {
+            let mut invalid = fields();
+            invalid.insert("observer_history".into(), mode);
+            assert!(arguments(&invalid, base()).is_err());
         }
         Ok(())
     }

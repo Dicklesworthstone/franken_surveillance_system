@@ -71,12 +71,19 @@ pub struct StatusArgs {
     pub root: Option<PathBuf>,
     /// Ledger and effect-journal byte bound (`--max-journal-bytes`); `None` is the reader default.
     pub max_journal_bytes: Option<usize>,
+    /// Optional canonical site lineage filter (`--site <site-id>`), verified fail-closed.
+    pub site: Option<String>,
 }
 
-/// Parses `status --json [--root <dir>] [--max-journal-bytes <n>]`, each at most once.
+/// Parses `status --json [--root <dir>] [--max-journal-bytes <n>] [--site <site-id>]`, each at most once.
 pub fn parse_status_args(tokens: &[ArgToken]) -> Result<StatusArgs, CliError> {
-    let values = collect_options("status", tokens, &["--root", "--max-journal-bytes"])?;
+    let values = collect_options(
+        "status",
+        tokens,
+        &["--root", "--max-journal-bytes", "--site"],
+    )?;
     let root = take(&values, "--root").map(|(_, value, _)| PathBuf::from(value));
+    let site = crate::orient_cmd::optional_site("status", &values)?;
     let max_journal_bytes = match take(&values, "--max-journal-bytes") {
         None => None,
         Some((_, value, index)) => {
@@ -107,6 +114,7 @@ pub fn parse_status_args(tokens: &[ArgToken]) -> Result<StatusArgs, CliError> {
     Ok(StatusArgs {
         root,
         max_journal_bytes,
+        site,
     })
 }
 
@@ -166,6 +174,45 @@ pub fn execute_status_with(
     }
     match inspect_deployment_status_with(io, root, &limits, checkpoint) {
         Ok(status) => {
+            if let Err(reason) = crate::compact_envelope::verify_site_filter(
+                args.site.as_deref(),
+                &status.snapshot.anchor.site_lineage,
+            ) {
+                let exit = ExitIdentity::AGENT_REFUSED;
+                let input = redact_value_or_digest(args.site.as_deref().unwrap_or(""));
+                let err_json = object(&[
+                    ("schema", string("fss.cli_diagnostic.v1")),
+                    ("phase", string("execution")),
+                    ("binary", string("fss")),
+                    ("command", string("status")),
+                    ("argument_index", "null".to_owned()),
+                    ("redacted_input", string(&input)),
+                    (
+                        "error_id",
+                        string(crate::session_cmd::ERR_OP_PRECONDITION_FAILED),
+                    ),
+                    ("exit_id", string(exit.identifier)),
+                    ("exit_code", exit.code.to_string()),
+                    ("reason", string(&reason)),
+                    ("contract_basis", string("fss/1")),
+                    ("effect_started", "false".to_owned()),
+                    ("partial_totals", "false".to_owned()),
+                    ("retryable", "false".to_owned()),
+                    ("recovery_class", string("never_unchanged")),
+                    (
+                        "correlation_id",
+                        string(&format!(
+                            "corr-fss-{}",
+                            crate::session_cmd::ERR_OP_PRECONDITION_FAILED
+                        )),
+                    ),
+                    (
+                        "proof_handle",
+                        string("fss://proof/cli/status-site-refusal"),
+                    ),
+                ]);
+                return (err_json, exit);
+            }
             let rendered = render_status(&status, &limits, max_output_bytes);
             if let Err(error) = checkpoint() {
                 return refusal(root, error);
@@ -406,7 +453,7 @@ pub fn render_status(
         .iter()
         .map(|sample| {
             let record = &sample.record;
-            object(&[
+            let mut fields = vec![
                 ("sensor_id", string(record.sensor_id.as_str())),
                 ("zone_id", string(&sample.zone_label())),
                 ("commit_sequence", sample.committed_sequence.to_string()),
@@ -417,7 +464,22 @@ pub fn render_status(
                 ("active_gaps", record.active_gaps.to_string()),
                 ("health_conflicts", record.health_conflicts.to_string()),
                 ("current_activity", string("unknown")),
-            ])
+            ];
+            if let Some(loss) = sample.last_health_exclusion {
+                let mut excluded = vec![
+                    ("commit_sequence", loss.committed_sequence.to_string()),
+                    ("payload_digest", string(&loss.payload_digest.to_text())),
+                    ("earliest_ns", string(&loss.window.earliest.0.to_string())),
+                    ("latest_ns", string(&loss.window.latest.0.to_string())),
+                    ("affected_revisions", loss.record_count.to_string()),
+                    ("cause", string("unknown")),
+                ];
+                if let Some(hold) = loss.prior_hold {
+                    excluded.push(("prior_hold_digest", string(&hold.to_text())));
+                }
+                fields.push(("last_health_exclusion", object(&excluded)));
+            }
+            object(&fields)
         })
         .collect();
 
@@ -511,6 +573,28 @@ pub fn render_status(
         .collect();
 
     let possibly_stale = status.possibly_stale();
+    let mut writer = vec![
+        (
+            "state_before",
+            string(writer_state_name(&status.writer_before)),
+        ),
+        (
+            "state_after",
+            string(writer_state_name(&status.writer_after)),
+        ),
+        ("possibly_stale", possibly_stale.to_string()),
+        ("basis", string("lock_table_observation_no_lock_taken")),
+    ];
+    // The two observations can fail for different reasons. Project only the
+    // closed reason codes, never a lock path, raw table entry or PID hint.
+    for (field, state) in [
+        ("reason_before", &status.writer_before),
+        ("reason_after", &status.writer_after),
+    ] {
+        if let fss_publication::WriterState::Unknown { reason } = state {
+            writer.push((field, string(&reason.to_string())));
+        }
+    }
     let mut degradations = vec![degraded("not_release_qualified", None, None)];
     let file_streams = sources
         .streams
@@ -737,21 +821,7 @@ pub fn render_status(
                 ),
             ]),
         ),
-        (
-            "writer",
-            object(&[
-                (
-                    "state_before",
-                    string(writer_state_name(&status.writer_before)),
-                ),
-                (
-                    "state_after",
-                    string(writer_state_name(&status.writer_after)),
-                ),
-                ("possibly_stale", possibly_stale.to_string()),
-                ("basis", string("lock_table_observation_no_lock_taken")),
-            ]),
-        ),
+        ("writer", object(&writer)),
         ("doctor_verdict", string(snapshot.doctor_verdict.as_str())),
         ("sensors", array(&sensor_rows)),
         ("coverage_witness_sources", array(&coverage_rows)),
@@ -896,6 +966,7 @@ mod tests {
             StatusArgs {
                 root: Some(PathBuf::from("/d")),
                 max_journal_bytes: Some(4096),
+                site: None,
             }
         );
         assert_eq!(

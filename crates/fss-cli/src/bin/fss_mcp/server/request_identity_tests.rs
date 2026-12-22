@@ -298,7 +298,8 @@ fn native_preparation_retains_fixed_scope_literal_mission_and_closed_command_cla
     assert!(admit(FssCommand::Capabilities).is_err());
     assert!(matches!(
         admit(FssCommand::Doctor(fss_cli::DoctorArgs {
-            root: Some(PathBuf::from(ROOT))
+            root: Some(PathBuf::from(ROOT)),
+            ..fss_cli::DoctorArgs::default()
         })),
         Ok(FssCommand::Doctor(_))
     ));

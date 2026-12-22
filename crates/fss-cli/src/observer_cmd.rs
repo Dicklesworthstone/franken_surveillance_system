@@ -1997,6 +1997,16 @@ fn execute_observer_probe(
         );
     }
 
+    let probe_terms_digest = {
+        let mut enc = fss_core::CanonicalEncoder::new();
+        enc.text(preset.driver_id);
+        enc.text(preset.license_id);
+        enc.text(model_family);
+        enc.text(preset.backbone_family);
+        enc.text(preset.training_lineage);
+        enc.text(endpoint.canonical_scope());
+        ContentDigest::sha256(&enc.finish())
+    };
     let lineage_template = ObserverLineage {
         tier: preset.tier,
         provider_id: opts.provider.clone(),
@@ -2009,7 +2019,7 @@ fn execute_observer_probe(
         license_id: preset.license_id.to_owned(),
         license_approved: false,
         commercial_use_allowed: false,
-        terms_digest: ContentDigest::sha256(b"fss-observer-probe-terms-placeholder-v1"),
+        terms_digest: probe_terms_digest,
         unpinned_lab_alias: opts.allow_unpinned_lab_alias,
     };
 
@@ -3415,6 +3425,7 @@ fn inspect_manifest_permissions(root: &Path) -> ManifestPermissionsReport {
 }
 
 #[cfg(unix)]
+#[allow(clippy::result_large_err)]
 fn load_offline_observer_site_config(
     root: &Path,
 ) -> Result<Option<ObserverSiteConfig>, DaemonError> {

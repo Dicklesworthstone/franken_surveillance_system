@@ -39,7 +39,7 @@ use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use fss_runtime::cancellation::{CancelOutcome, CancellationLifecycle, DrainStep};
 use fss_runtime::obligation::{ObligationTerminal, new_obligation, tree_report};
 
-use crate::crosswalk::lookup_by_mcp_tool_name;
+use crate::crosswalk::{REGISTERED_OPERATION_CROSSWALK, lookup_by_mcp_tool_name};
 
 /// Registered digest domain for closed MCP request-region receipts
 /// (`SCHEMA-DOMAIN-MCP-REQUEST-REGION-001`).
@@ -1012,6 +1012,396 @@ impl McpRequestRegionManager {
             token.cancel();
         }
         count
+    }
+}
+
+/// Transport surface over which the single registered semantic operation registry
+/// (`AOP-001`..`AOP-014`) may be projected (`IMP-FMCP-COGNITIVE-001`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum CognitiveTransportKind {
+    /// Direct in-process Rust API oracle.
+    DirectRustApi,
+    /// Local CLI process surface (`fss ...`).
+    LocalCli,
+    /// Qualified local nonblocking stdio MCP transport (`fss-mcp`).
+    McpStdioLocal,
+    /// Loopback streamable HTTP MCP transport (requires explicit qualification).
+    McpStreamableHttpLoopback,
+    /// Remote authenticated MCP transport (unqualified until TLS+mTLS & cancellation proof).
+    McpRemoteAuthenticated,
+}
+
+impl CognitiveTransportKind {
+    /// Canonical stable string identifier for this transport kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectRustApi => "direct_rust_api",
+            Self::LocalCli => "local_cli",
+            Self::McpStdioLocal => "mcp_stdio_local",
+            Self::McpStreamableHttpLoopback => "mcp_streamable_http_loopback",
+            Self::McpRemoteAuthenticated => "mcp_remote_authenticated",
+        }
+    }
+}
+
+/// Explicit capability and qualification envelope declared by one transport surface.
+///
+/// Unqualified transports never claim CLI equivalence: verbs that depend on absent
+/// guarantees are strictly omitted or projected with explicit [`NarrowerGuarantee`] tags.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransportQualificationProfile {
+    /// Transport identity being projected.
+    pub transport: CognitiveTransportKind,
+    /// Whether the transport channel itself has retained authentication/isolation qualification.
+    pub qualified_authenticated_channel: bool,
+    /// Whether in-flight cooperative cancellation and bounded drain are enforced live.
+    pub supports_live_cancellation: bool,
+    /// Whether bounded follow/delta streaming is qualified without silent coalescing.
+    pub supports_follow_stream: bool,
+    /// Whether stateful session/investigation/effect/handoff verbs are qualified on this transport.
+    pub supports_stateful_effect_verbs: bool,
+    /// Non-truncating maximum output byte ceiling (`0` refuses all verbs fail-closed).
+    pub max_output_bytes: usize,
+}
+
+impl TransportQualificationProfile {
+    /// Fully qualified direct Rust API oracle profile.
+    #[must_use]
+    pub const fn direct_rust_api() -> Self {
+        Self {
+            transport: CognitiveTransportKind::DirectRustApi,
+            qualified_authenticated_channel: true,
+            supports_live_cancellation: true,
+            supports_follow_stream: true,
+            supports_stateful_effect_verbs: true,
+            max_output_bytes: MAX_MCP_TOOL_OUTPUT_BYTES,
+        }
+    }
+
+    /// Fully qualified local CLI oracle profile.
+    #[must_use]
+    pub const fn local_cli() -> Self {
+        Self {
+            transport: CognitiveTransportKind::LocalCli,
+            qualified_authenticated_channel: true,
+            supports_live_cancellation: true,
+            supports_follow_stream: true,
+            supports_stateful_effect_verbs: true,
+            max_output_bytes: MAX_MCP_TOOL_OUTPUT_BYTES,
+        }
+    }
+
+    /// Fully qualified local nonblocking stdio MCP transport (`fss-mcp`).
+    #[must_use]
+    pub const fn mcp_stdio_local() -> Self {
+        Self {
+            transport: CognitiveTransportKind::McpStdioLocal,
+            qualified_authenticated_channel: true,
+            supports_live_cancellation: true,
+            supports_follow_stream: true,
+            supports_stateful_effect_verbs: true,
+            max_output_bytes: MAX_MCP_TOOL_OUTPUT_BYTES,
+        }
+    }
+
+    /// Narrower loopback HTTP profile lacking live cooperative cancellation and follow streaming:
+    /// stateful/effect/follow verbs are strictly omitted; read-only verbs declare narrower guarantees.
+    #[must_use]
+    pub const fn mcp_streamable_http_loopback_narrow(max_output_bytes: usize) -> Self {
+        Self {
+            transport: CognitiveTransportKind::McpStreamableHttpLoopback,
+            qualified_authenticated_channel: true,
+            supports_live_cancellation: false,
+            supports_follow_stream: false,
+            supports_stateful_effect_verbs: false,
+            max_output_bytes,
+        }
+    }
+
+    /// Unqualified remote MCP transport: omits every verb rather than claiming equivalence.
+    #[must_use]
+    pub const fn mcp_remote_unqualified() -> Self {
+        Self {
+            transport: CognitiveTransportKind::McpRemoteAuthenticated,
+            qualified_authenticated_channel: false,
+            supports_live_cancellation: false,
+            supports_follow_stream: false,
+            supports_stateful_effect_verbs: false,
+            max_output_bytes: 0,
+        }
+    }
+}
+
+/// Specific guarantee narrowed relative to the full CLI / stdio MCP contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum NarrowerGuarantee {
+    /// Transport cannot deliver live cooperative in-flight cancellation notices.
+    NoLiveCooperativeCancellation,
+    /// Transport cannot deliver continuous server-pushed follow deltas.
+    NoServerPushedFollowStream,
+    /// Transport enforces a smaller non-truncating output ceiling than [`MAX_MCP_TOOL_OUTPUT_BYTES`].
+    ReducedOutputCeiling,
+}
+
+impl NarrowerGuarantee {
+    /// Canonical stable string identifier for this narrowed guarantee.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoLiveCooperativeCancellation => "no_live_cooperative_cancellation",
+            Self::NoServerPushedFollowStream => "no_server_pushed_follow_stream",
+            Self::ReducedOutputCeiling => "reduced_output_ceiling",
+        }
+    }
+}
+
+/// Disposition of one canonical `AOP-*` verb under a specific transport qualification profile.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TransportVerbDisposition {
+    /// Verb is projected with full semantic equivalence to the CLI/Rust oracle.
+    AdmittedFull,
+    /// Read-only verb is projected with explicitly declared narrower guarantees; never claims equivalence.
+    AdmittedNarrower {
+        /// Sorted non-empty set of guarantees narrower than full CLI/stdio equivalence.
+        narrower_guarantees: Vec<NarrowerGuarantee>,
+    },
+    /// Verb is omitted by this transport rather than claiming false equivalence.
+    Omitted {
+        /// Explicit machine-readable reason for omission.
+        reason: String,
+        /// Stable registered error identity surfaced if a caller invokes the omitted verb.
+        error_id: &'static str,
+    },
+}
+
+/// Projected entry for one canonical `AOP-*` operation on one transport.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransportVerbProjection {
+    /// Canonical operation identifier (`AOP-001`..`AOP-014`).
+    pub operation_id: &'static str,
+    /// Canonical semantic operation name (immutable across transports).
+    pub operation_name: &'static str,
+    /// Canonical CLI command from [`REGISTERED_OPERATION_CROSSWALK`].
+    pub cli_command: &'static str,
+    /// Canonical MCP tool name from [`REGISTERED_OPERATION_CROSSWALK`].
+    pub mcp_tool_name: &'static str,
+    /// Primary stable error identity from [`REGISTERED_OPERATION_CROSSWALK`].
+    pub primary_error_id: &'static str,
+    /// Transport-specific admission, narrowing, or omission disposition.
+    pub disposition: TransportVerbDisposition,
+    /// True only when full semantic equivalence with the CLI/Rust oracle is qualified.
+    pub equivalence_claimed: bool,
+    /// Always `false`: transport projection never grants ambient or effect authority.
+    pub grants_effect_authority: bool,
+}
+
+/// Deterministic projection of the entire single semantic operation registry onto one transport.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransportRegistryProjection {
+    /// Target transport kind.
+    pub transport: CognitiveTransportKind,
+    /// Exact profile used to compute this projection.
+    pub profile: TransportQualificationProfile,
+    /// Per-verb projections in canonical `AOP-001`..`AOP-014` order.
+    pub entries: Vec<TransportVerbProjection>,
+    /// Number of verbs admitted with full CLI/Rust equivalence.
+    pub admitted_full_count: usize,
+    /// Number of verbs admitted with explicit narrower guarantees.
+    pub admitted_narrower_count: usize,
+    /// Number of verbs strictly omitted because the transport is unqualified for them.
+    pub omitted_count: usize,
+    /// True only when every single registered verb is `AdmittedFull` with zero narrowing/omission.
+    pub full_cli_equivalence_claimed: bool,
+    /// Always `false`: transport projection never grants ambient or effect authority.
+    pub grants_effect_authority: bool,
+    /// Deterministic canonical SHA-256 digest of the projection.
+    pub projection_digest: ContentDigest,
+}
+
+impl TransportRegistryProjection {
+    /// Canonical MCP tool names exposed by this transport (omitted verbs strictly excluded).
+    #[must_use]
+    pub fn admitted_mcp_tool_names(&self) -> Vec<&'static str> {
+        self.entries
+            .iter()
+            .filter(|e| !matches!(e.disposition, TransportVerbDisposition::Omitted { .. }))
+            .map(|e| e.mcp_tool_name)
+            .collect()
+    }
+
+    /// Canonical operation IDs omitted by this transport.
+    #[must_use]
+    pub fn omitted_operation_ids(&self) -> Vec<&'static str> {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.disposition, TransportVerbDisposition::Omitted { .. }))
+            .map(|e| e.operation_id)
+            .collect()
+    }
+
+    /// Resolves an MCP tool name only if it is admitted on this transport (never admits unknown or omitted verbs).
+    #[must_use]
+    pub fn lookup_admitted_tool(&self, tool_name: &str) -> Option<&TransportVerbProjection> {
+        self.entries.iter().find(|e| {
+            e.mcp_tool_name == tool_name
+                && !matches!(e.disposition, TransportVerbDisposition::Omitted { .. })
+        })
+    }
+}
+
+const fn is_follow_operation(operation_id: &str) -> bool {
+    matches!(operation_id.as_bytes(), b"AOP-004")
+}
+
+const fn is_stateful_or_effect_operation(operation_id: &str) -> bool {
+    matches!(
+        operation_id.as_bytes(),
+        b"AOP-001"
+            | b"AOP-002"
+            | b"AOP-006"
+            | b"AOP-007"
+            | b"AOP-008"
+            | b"AOP-009"
+            | b"AOP-010"
+            | b"AOP-012"
+            | b"AOP-013"
+    )
+}
+
+/// Projects the single canonical semantic operation registry ([`REGISTERED_OPERATION_CROSSWALK`])
+/// onto a transport using its explicit [`TransportQualificationProfile`] (`IMP-FMCP-COGNITIVE-001`).
+///
+/// Enforces:
+/// - Single registry identity: transports cannot invent, rename, or widen semantic verbs.
+/// - Fail-closed omission: unqualified channels, zero output ceilings, or missing live-cancellation /
+///   stateful-effect / follow qualifications omit affected verbs (`ERR-AGENT-PROTOCOL-001`).
+/// - Honest narrowing: read-only verbs projected without full guarantees explicitly declare every
+///   [`NarrowerGuarantee`] and set `equivalence_claimed = false`.
+/// - Zero transport-granted effect authority (`grants_effect_authority = false`).
+#[must_use]
+pub fn project_registry_for_transport(
+    profile: TransportQualificationProfile,
+) -> TransportRegistryProjection {
+    let mut entries = Vec::with_capacity(REGISTERED_OPERATION_CROSSWALK.len());
+    let mut admitted_full_count = 0_usize;
+    let mut admitted_narrower_count = 0_usize;
+    let mut omitted_count = 0_usize;
+
+    for row in REGISTERED_OPERATION_CROSSWALK {
+        let is_follow = is_follow_operation(row.operation_id);
+        let is_stateful = is_stateful_or_effect_operation(row.operation_id);
+
+        let disposition = if !profile.qualified_authenticated_channel || profile.max_output_bytes == 0
+        {
+            TransportVerbDisposition::Omitted {
+                reason: "unqualified_transport_channel_or_output_ceiling".to_owned(),
+                error_id: "ERR-AGENT-PROTOCOL-001",
+            }
+        } else if is_follow && (!profile.supports_follow_stream || !profile.supports_live_cancellation)
+        {
+            TransportVerbDisposition::Omitted {
+                reason: "transport_lacks_qualified_follow_or_live_cancellation".to_owned(),
+                error_id: "ERR-AGENT-PROTOCOL-001",
+            }
+        } else if is_stateful
+            && (!profile.supports_stateful_effect_verbs || !profile.supports_live_cancellation)
+        {
+            TransportVerbDisposition::Omitted {
+                reason: "transport_lacks_stateful_effect_or_live_cancellation_qualification"
+                    .to_owned(),
+                error_id: "ERR-AGENT-PROTOCOL-001",
+            }
+        } else {
+            let mut narrower = Vec::new();
+            if !profile.supports_live_cancellation {
+                narrower.push(NarrowerGuarantee::NoLiveCooperativeCancellation);
+            }
+            if is_follow && !profile.supports_follow_stream {
+                narrower.push(NarrowerGuarantee::NoServerPushedFollowStream);
+            }
+            if profile.max_output_bytes < MAX_MCP_TOOL_OUTPUT_BYTES {
+                narrower.push(NarrowerGuarantee::ReducedOutputCeiling);
+            }
+            if narrower.is_empty() {
+                TransportVerbDisposition::AdmittedFull
+            } else {
+                TransportVerbDisposition::AdmittedNarrower {
+                    narrower_guarantees: narrower,
+                }
+            }
+        };
+
+        let equivalence_claimed = matches!(disposition, TransportVerbDisposition::AdmittedFull);
+        match &disposition {
+            TransportVerbDisposition::AdmittedFull => admitted_full_count += 1,
+            TransportVerbDisposition::AdmittedNarrower { .. } => admitted_narrower_count += 1,
+            TransportVerbDisposition::Omitted { .. } => omitted_count += 1,
+        }
+
+        entries.push(TransportVerbProjection {
+            operation_id: row.operation_id,
+            operation_name: row.operation_name,
+            cli_command: row.cli_command,
+            mcp_tool_name: row.mcp_tool_name,
+            primary_error_id: row.primary_error_id,
+            disposition,
+            equivalence_claimed,
+            grants_effect_authority: false,
+        });
+    }
+
+    let full_cli_equivalence_claimed = admitted_full_count == REGISTERED_OPERATION_CROSSWALK.len()
+        && admitted_narrower_count == 0
+        && omitted_count == 0;
+
+    let mut enc = CanonicalEncoder::new();
+    enc.text("imp-fmcp-cognitive-001:transport-projection");
+    enc.text(profile.transport.as_str());
+    enc.bool(profile.qualified_authenticated_channel);
+    enc.bool(profile.supports_live_cancellation);
+    enc.bool(profile.supports_follow_stream);
+    enc.bool(profile.supports_stateful_effect_verbs);
+    enc.u64(profile.max_output_bytes as u64);
+    enc.u64(entries.len() as u64);
+    for entry in &entries {
+        enc.text(entry.operation_id);
+        enc.text(entry.operation_name);
+        enc.text(entry.mcp_tool_name);
+        enc.bool(entry.equivalence_claimed);
+        enc.bool(entry.grants_effect_authority);
+        match &entry.disposition {
+            TransportVerbDisposition::AdmittedFull => {
+                enc.text("admitted_full");
+            }
+            TransportVerbDisposition::AdmittedNarrower {
+                narrower_guarantees,
+            } => {
+                enc.text("admitted_narrower");
+                enc.u64(narrower_guarantees.len() as u64);
+                for g in narrower_guarantees {
+                    enc.text(g.as_str());
+                }
+            }
+            TransportVerbDisposition::Omitted { reason, error_id } => {
+                enc.text("omitted");
+                enc.text(reason);
+                enc.text(error_id);
+            }
+        }
+    }
+    let projection_digest = ContentDigest::sha256(&enc.finish());
+
+    TransportRegistryProjection {
+        transport: profile.transport,
+        profile,
+        entries,
+        admitted_full_count,
+        admitted_narrower_count,
+        omitted_count,
+        full_cli_equivalence_claimed,
+        grants_effect_authority: false,
+        projection_digest,
     }
 }
 

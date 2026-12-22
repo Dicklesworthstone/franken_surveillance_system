@@ -15,7 +15,7 @@ mod validation;
 
 use crate::json_input::parse;
 use fss_core::ContentDigest;
-use fss_geometry::{WorkBudget, temporal_alignment::scan_clock_offsets};
+use fss_geometry::{GeometryError, WorkBudget, temporal_alignment::scan_clock_offsets};
 
 /// Maximum exact input document, before parsing or cloning bounded session definitions.
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
@@ -56,6 +56,33 @@ fn analyze(bytes: &[u8], expected: ContentDigest, work_limit: u64) -> Result<(St
     analyze_with_probe(bytes, expected, work_limit, &|| false)
 }
 
+// Follow the bounded chain of validation, drift, alignment and fit errors. Re-polling
+// the owner here could lose a cancellation or misclassify an unrelated refusal.
+fn geometry_cause(mut error: &(dyn std::error::Error + 'static)) -> Option<GeometryError> {
+    for _ in 0..8 {
+        if let Some(&cause) = error.downcast_ref::<GeometryError>() {
+            return Some(cause);
+        }
+        error = error.source()?;
+    }
+    None
+}
+
+fn scan_failure(error: impl std::error::Error + 'static) -> Failure {
+    if geometry_cause(&error) == Some(GeometryError::Cancelled) {
+        failure(
+            "cancelled",
+            "clock analysis cancelled before a complete report",
+        )
+    } else {
+        failure("scan", error.to_string())
+    }
+}
+
+fn checkpoint(work: &mut WorkBudget<'_>) -> Result<()> {
+    work.charge(0).map_err(scan_failure)
+}
+
 /// Validates digest-pinned clock-alignment input bytes and executes bounded replay with a
 /// cooperative cancellation probe, returning the canonical JSON report and support status.
 pub fn analyze_with_probe(
@@ -64,6 +91,8 @@ pub fn analyze_with_probe(
     work_limit: u64,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(String, bool)> {
+    let mut budget = WorkBudget::with_cancellation_probe(work_limit, cancelled);
+    checkpoint(&mut budget)?;
     if bytes.len() > MAX_INPUT_BYTES || ContentDigest::sha256(bytes) != expected {
         return Err(failure(
             "input",
@@ -78,14 +107,13 @@ pub fn analyze_with_probe(
         .and_then(|fields| fields.get("schema"))
         .and_then(|value| value.text())
     {
-        Some(drift::SCHEMA) => return drift::analyze(&value, expected, work_limit, bytes.len()),
+        Some(drift::SCHEMA) => return drift::analyze(&value, expected, &mut budget, bytes.len()),
         Some(validation::SCHEMA) => {
-            return validation::analyze(&value, expected, work_limit, bytes.len(), cancelled);
+            return validation::analyze(&value, expected, &mut budget, bytes.len());
         }
         _ => {}
     }
     let query = input::query(&value)?;
-    let mut budget = WorkBudget::new(work_limit);
     let scan = scan_clock_offsets(
         query.pair,
         &query.training,
@@ -94,15 +122,19 @@ pub fn analyze_with_probe(
         query.options,
         &mut budget,
     )
-    .map_err(|e| failure("scan", e.to_string()))?;
+    .map_err(scan_failure)?;
     let supported = scan
         .trials
         .iter()
         .any(|trial| trial.consistent_for_all_capture_times());
-    let report = report::render(&query, &scan, expected, work_limit, bytes.len());
-    if report.len() >= MAX_REPORT_BYTES {
-        return Err(failure("limit", "complete report exceeds output bound"));
-    }
+    let report = report::render(
+        &query,
+        &scan,
+        expected,
+        work_limit,
+        bytes.len(),
+        &mut budget,
+    )?;
     Ok((report, supported))
 }
 
@@ -129,7 +161,7 @@ impl ClockValidationQuery {
         expected: ContentDigest,
         work: &mut WorkBudget<'_>,
     ) -> Result<Self> {
-        validation::checkpoint(work)?;
+        checkpoint(work)?;
         if bytes.is_empty() || bytes.len() > MAX_INPUT_BYTES {
             return Err(failure(
                 "input",
@@ -149,7 +181,7 @@ impl ClockValidationQuery {
         )
         .map_err(|_| failure("input", "clock query is malformed or exceeds JSON bounds"))?;
         let query = validation::query(&value)?;
-        validation::checkpoint(work)?;
+        checkpoint(work)?;
         Ok(Self {
             query,
             digest: expected,

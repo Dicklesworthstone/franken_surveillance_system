@@ -130,16 +130,15 @@ impl Accumulator {
         bindings: &Bindings,
         raw: &RawInputs,
     ) -> Result<(FusionOutcome, EProcessStepOutcome), SupervisorError> {
-        let Self::Unique {
-            process,
-            raw_seen,
-            steps,
-        } = self
-        else {
-            let Self::Legacy(process) = self else {
-                unreachable!()
-            };
-            return process.observe_step(query).map_err(SupervisorError::Fusion);
+        let (process, raw_seen, steps) = match self {
+            Self::Legacy(process) => {
+                return process.observe_step(query).map_err(SupervisorError::Fusion);
+            }
+            Self::Unique {
+                process,
+                raw_seen,
+                steps,
+            } => (process, raw_seen, steps),
         };
         if query.evidence.len() > MAX_EVIDENCE || raw.len() > MAX_EVIDENCE {
             return Err(SupervisorError::UniqueSource(

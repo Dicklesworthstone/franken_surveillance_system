@@ -116,12 +116,16 @@ fn frame_coverage(orientation: &DeploymentOrientation) -> String {
              and remain bound in retained coverage_witness ledger records."
         ));
     }
+    let absence_certified = complete
+        && fss_reference::agent_orient::world_absence::all_absences_certified(
+            &orientation.certified_absences,
+        );
     agent_json::object(&[
         ("status", agent_json::string(status)),
         ("domains", agent_json::strings(domains)),
         ("witnessIds", agent_json::strings(witness_ids)),
         ("gaps", agent_json::strings(bounded_gaps(gaps))),
-        ("absenceClaimsCertified", complete.to_string()),
+        ("absenceClaimsCertified", absence_certified.to_string()),
     ])
 }
 
@@ -182,6 +186,10 @@ fn situation_frame(orientation: &DeploymentOrientation) -> Result<String, Render
     let frame_digest = frame
         .frame_digest()
         .map_err(|_| RenderError("frame digest"))?;
+    let selected_workspace = (orientation.active_investigations.len() == 1)
+        .then(|| orientation.active_investigations[0].as_str());
+    let active_plan =
+        (orientation.active_plans.len() == 1).then(|| orientation.active_plans[0].as_str());
     Ok(agent_json::object(&[
         ("schema", agent_json::string("fss.agent_situation_frame.v1")),
         ("frameId", agent_json::string(&frame.frame_id)),
@@ -197,6 +205,7 @@ fn situation_frame(orientation: &DeploymentOrientation) -> Result<String, Render
                 &agent_json::WorldSelection {
                     candidate_world_count: orientation.candidate_world_count,
                     stop_reason: world_stop,
+                    certified_absences: &orientation.certified_absences,
                 },
             ),
         ),
@@ -218,8 +227,11 @@ fn situation_frame(orientation: &DeploymentOrientation) -> Result<String, Render
             "evidenceHandles",
             agent_json::strings(&frame.evidence_handles),
         ),
-        ("selectedHypothesisWorkspaceId", "null".to_owned()),
-        ("activePlanId", "null".to_owned()),
+        (
+            "selectedHypothesisWorkspaceId",
+            agent_json::optional_string(selected_workspace),
+        ),
+        ("activePlanId", agent_json::optional_string(active_plan)),
         (
             "selectionWitness",
             agent_json::object(&[
@@ -384,7 +396,10 @@ pub(crate) fn situation_capsule_payload(
             "activeInvestigations",
             agent_json::strings(&orientation.active_investigations),
         ),
-        ("activeHypotheses", "[]".to_owned()),
+        (
+            "activeHypotheses",
+            agent_json::strings(&orientation.active_hypotheses),
+        ),
         (
             "activePlans",
             agent_json::strings(&orientation.active_plans),

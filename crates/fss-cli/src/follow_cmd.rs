@@ -396,12 +396,14 @@ fn follow_response(
     follow: &DeploymentFollow,
     request_digest: ContentDigest,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    build_response(follow_response_parts(follow, request_digest)?)
+    build_response(follow_response_parts(follow, request_digest, None, None)?)
 }
 
 fn follow_response_parts(
     follow: &DeploymentFollow,
     request_digest: ContentDigest,
+    ledger: Option<fss_core::agent_response::SessionTokenLedger>,
+    wait_cost: Option<(BudgetVector, BudgetVector)>,
 ) -> Result<ResponseParts, Box<dyn std::error::Error>> {
     let result = &follow.result;
     let capsule = result.capsule();
@@ -481,11 +483,22 @@ fn follow_response_parts(
         &affordance_context,
     )
     .ok_or(RenderError("next affordance objects"))?;
-    let consumed = follow
-        .basis
-        .consumed
-        .checked_add(&result.consumed)
-        .map_err(|_| RenderError("consumed budget overflows"))?;
+    let (requested, consumed) = match wait_cost {
+        Some(accumulated) => accumulated,
+        None => follow
+            .basis
+            .comparison_budget(result)
+            .map_err(|_| RenderError("follow comparison budget overflows"))?,
+    };
+    let budgets_json = match ledger {
+        Some(account) => agent_json::session_budget_summary(
+            Some(account),
+            requested,
+            consumed,
+            &mut degradation,
+        )?,
+        None => agent_json::budget_summary(&requested, &consumed),
+    };
     let continuation = follow
         .page
         .next_cursor
@@ -509,7 +522,7 @@ fn follow_response_parts(
         warnings,
         contradictions: result.contradictions.clone(),
         degradation,
-        budgets_json: agent_json::budget_summary(&result.requested, &consumed),
+        budgets_json,
         proof_pointers,
         affordances: capsule.frame.next.clone(),
         affordance_objects,
@@ -713,7 +726,17 @@ pub(crate) fn execute_follow_with_request_control(
         )) => Refusal {
             error_id: ERR_AGENT_CONTEXT_INCOMPLETE,
             reason: error.to_string(),
-            guidance: "Critical context is never truncated; follow with --view brief.",
+            guidance: match error {
+                OrientError::ContextBudgetExceeded { .. } if args.view == AgentView::Pulse => {
+                    "Required context exceeds Pulse. Restart at the same anchor with --view brief and no continuation."
+                }
+                OrientError::TooManyEvents { .. } => {
+                    "The deployment exceeds the event limit. Changing the view cannot reduce the required event set. Request operator review."
+                }
+                _ => {
+                    "Required context exceeds Brief. Stop this follow and request a fresh, broader orientation before continuing."
+                }
+            },
             recovery_class: "never_unchanged",
             safe_retry: ResponseSafeRetry::No,
         },

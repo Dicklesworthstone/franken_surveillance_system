@@ -310,6 +310,40 @@ pub fn budget_summary(requested: &BudgetVector, consumed: &BudgetVector) -> Stri
     ])
 }
 
+/// Successful session reads use the journal for token counters. Other dimensions
+/// still describe this call. The closed v1 schema has no separate holds field in
+/// its budget summary, so never report reserved credit as spent or available.
+pub(crate) fn session_budget_summary(
+    ledger: Option<fss_core::agent_response::SessionTokenLedger>,
+    requested: BudgetVector,
+    consumed: BudgetVector,
+    degradation: &mut Vec<String>,
+) -> Result<String, crate::orient_cmd::RenderError> {
+    let ledger = ledger.ok_or(crate::orient_cmd::RenderError("session token ledger"))?;
+    degradation.push(format!(
+        "Token counters report the journal grant, cumulative spend and available balance. \
+         Context reconstruction used {} of {} tokens for this call without charging the grant. \
+         Other counters measure work for this call.",
+        consumed.tokens, requested.tokens
+    ));
+    ledger_summary(ledger, requested, consumed)
+}
+
+pub(crate) fn ledger_summary(
+    ledger: fss_core::agent_response::SessionTokenLedger,
+    mut requested: BudgetVector,
+    mut consumed: BudgetVector,
+) -> Result<String, crate::orient_cmd::RenderError> {
+    if ledger.reserved() != 0 {
+        return Err(crate::orient_cmd::RenderError(
+            "v1 cannot report token holds",
+        ));
+    }
+    requested.tokens = ledger.granted();
+    consumed.tokens = ledger.settled();
+    Ok(budget_summary(&requested, &consumed))
+}
+
 /// The privacy projection an answer is served under (`purpose`, policy generation, domains).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PrivacyProjection {
@@ -665,6 +699,8 @@ pub struct WorldSelection<'a> {
     pub candidate_world_count: usize,
     /// Why selection stopped.
     pub stop_reason: &'a str,
+    /// Canonical `FSS-244` certified-absence objects derived at this anchor (`RC-74`).
+    pub certified_absences: &'a [fss_reference::certified_absence::CertifiedAbsenceObject],
 }
 
 /// `WorldEnvelope` as `fss.agent_world_envelope.v1`.
@@ -758,6 +794,11 @@ pub fn world_envelope(
         .iter()
         .filter(|world| world.protected)
         .count();
+    let certified_absences: Vec<String> = selection
+        .certified_absences
+        .iter()
+        .map(fss_reference::certified_absence::CertifiedAbsenceObject::to_world_envelope_json)
+        .collect();
     object(&[
         ("schema", string("fss.agent_world_envelope.v1")),
         ("envelopeId", string(&value.envelope_id)),
@@ -768,7 +809,7 @@ pub fn world_envelope(
             "certifiedCoreClaimIds",
             set(&value.certified_core_claim_ids),
         ),
-        ("certifiedAbsences", "[]".to_owned()),
+        ("certifiedAbsences", array(&certified_absences)),
         ("materialAlternativeWorlds", array(&alternatives)),
         ("adversarialResiduals", array(&residuals)),
         ("commonInvariants", set(&value.common_invariants)),
@@ -857,11 +898,39 @@ pub struct AffordanceContext<'a> {
 #[must_use]
 pub fn affordance(value: &ActionAffordance, context: &AffordanceContext<'_>) -> Option<String> {
     let operation = AgentOperation::from_name(&value.operation).ok()?;
+    // A frontier recommendation can select a different registered view from
+    // the operation's bare invocation. Render the same view we priced.
+    let output_view = match operation {
+        AgentOperation::SessionFollow
+            if value.affordance_id == fss_reference::agent_orient::AFFORDANCE_FOLLOW =>
+        {
+            fss_reference::agent_follow::ORIENTATION_FOLLOW_VIEW.id()
+        }
+        _ => operation.default_view(),
+    };
     let effect = effect_class(operation.mode());
     let executable = !matches!(
         value.class,
         AffordanceClass::Blocked | AffordanceClass::Unavailable
     );
+    // A branch is a prerequisite, never evidence that the observation already holds.
+    // Only a conditional listing may expose its predicate. Capability-clamped listings
+    // can retain internal predicate text even when no branch is offered to this caller.
+    let preconditions = if value.class == AffordanceClass::Conditional {
+        let predicate = value.branch_predicate.as_deref()?;
+        if !value.supported_worlds.is_disjoint(&value.unsafe_worlds) {
+            return None;
+        }
+        let id = fss_core::BranchCondition::scoped_id(predicate, &value.supported_worlds).ok()?;
+        array(&[object(&[
+            ("statementId", string(&id)),
+            ("text", string(predicate)),
+            ("epistemicState", string(KnowledgeState::Unknown.as_str())),
+            ("basis", set(&value.supported_worlds)),
+        ])])
+    } else {
+        "[]".to_owned()
+    };
     let zero_value = object(&[
         ("decisionLossReduction", "0".to_owned()),
         ("informationGain", "0".to_owned()),
@@ -881,8 +950,8 @@ pub fn affordance(value: &ActionAffordance, context: &AffordanceContext<'_>) -> 
         ("targets", strings([value.target.as_str()])),
         ("requiredCapabilities", set(&value.required_capabilities)),
         ("inputSchema", string(operation.request_payload_schema())),
-        ("outputView", string(operation.default_view())),
-        ("preconditions", "[]".to_owned()),
+        ("outputView", string(output_view)),
+        ("preconditions", preconditions),
         ("invalidators", strings(context.invalidators)),
         ("expiresAtNs", context.expires_at_ns.max(0).to_string()),
         (
@@ -1807,6 +1876,7 @@ mod tests {
             &WorldSelection {
                 candidate_world_count: 5,
                 stop_reason: "protected_residuals_preserved",
+                certified_absences: &[],
             },
         );
         let parsed = fss_core::json_input::parse(&rendered)?;
@@ -1908,6 +1978,7 @@ mod tests {
             &WorldSelection {
                 candidate_world_count: 1,
                 stop_reason: "complete",
+                certified_absences: &[],
             },
         );
         let parsed2 = fss_core::json_input::parse(&rendered2)?;

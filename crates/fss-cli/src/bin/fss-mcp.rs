@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Owner-launched MCP stdio transport for native FSS reads and agent-session continuity.
 //! Unix requests run under owned Asupersync cancellation/drain; other platforms remain synchronous.
 //! This reference adapter is not a production network service.

@@ -114,16 +114,16 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
     TopLevelHelpSpec {
         command: "plan",
         subverb: None,
-        usage: "fss plan --json --root <deployment-dir> --session <id> (--intent alert ... [--approve <sha256>] | --close <plan-id> | --mission-contract ...) [--help]",
-        summary: "AOP-007 plan: publish witnessed ControlPlans, prepare approved effects, or close terminal episodes",
-        details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --session <id>           Owning session identifier\n  --intent <kind>          alert (or operational intent)\n  --approve <sha256>       Exact plan approval digest (omit to preview only)\n  --close <plan-id>        Record immutable ExecutionEpisode for a terminal plan\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
+        usage: "fss plan --json --root <deployment-dir> [--session <id>] (--intent alert|privacy-mask|evidence-hold|retention-policy|camera-supervision ... | --close <plan-id> | --mission-contract ...) [--help]",
+        summary: "AOP-007 plan: publish witnessed ControlPlans, preview operational intents, prepare approved effects, or close terminal episodes",
+        details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --session <id>           Owning session identifier (required for alert/close/mission)\n  --intent <kind>          alert, privacy-mask, evidence-hold, retention-policy, or camera-supervision\n  --capability <cap>       Explicit capability grant for operational intents (repeatable)\n  --approve <sha256>       Exact plan approval digest (alert prepare only; omit to preview)\n  --close <plan-id>        Record immutable ExecutionEpisode for a terminal plan\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
     },
     TopLevelHelpSpec {
         command: "commit",
         subverb: None,
-        usage: "fss commit --json --root <deployment-dir> (--plan <plan-id> --approve <sha256> | --reconcile delivered|not_delivered --operation <id> --evidence <sha256> --statement <text> [--approve <sha256>]) [--help]",
-        summary: "AOP-008 commit: revalidate and commit an approved effect plan or owner-attested reconciliation",
-        details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --plan <plan-id>         Prepared plan identifier to commit\n  --approve <sha256>       Exact dispatch or reconciliation approval digest\n  --reconcile <outcome>    delivered or not_delivered (owner-attested reconciliation)\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
+        usage: "fss commit --json --root <deployment-dir> (--plan <plan-id> --approve <sha256> | --reconcile delivered|not_delivered --operation <id> --evidence <sha256> --statement <text> [--approve <sha256>] | --intent privacy-mask|evidence-hold|retention-policy|camera-supervision --approve <sha256> ...) [--help]",
+        summary: "AOP-008 commit: revalidate and commit an approved effect plan, reconciliation, or operational intent",
+        details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --plan <plan-id>         Prepared alert plan identifier to commit\n  --intent <kind>          dispatch, reconcile, privacy-mask, evidence-hold, retention-policy, or camera-supervision\n  --capability <cap>       Explicit capability grant for operational intents (repeatable)\n  --approve <sha256>       Exact dispatch, reconciliation, or operational approval digest\n  --reconcile <outcome>    delivered or not_delivered (owner-attested reconciliation)\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
     },
     TopLevelHelpSpec {
         command: "wait",
@@ -187,6 +187,20 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
         usage: "fss negative-evidence <init|list|verify|append> [--path <file>] [--json] [--help]",
         summary: "Manage the append-only negative evidence ledger",
         details: "OPTIONS:\n  --path <file>            Path to the negative evidence ledger file\n  --json                   Emit machine-readable JSON output\n  --help, -h               Print this help and exit 0",
+    },
+    TopLevelHelpSpec {
+        command: "config",
+        subverb: None,
+        usage: "fss config explain <path> [--root <dir>] [--manifest <file>] [--user-config <file>] [--set <key=value>]... [--principal <id>] [--expected-generation <sha256>] [--json] [--help]",
+        summary: "Read-only Plan §26.7 configuration precedence and redacted validation inspection (RC-28)",
+        details: "SUBCOMMANDS:\n  explain  Report winning source class, precedence, generation digest, defaults, and safe remediation\n\nPRECEDENCE (highest to lowest):\n  1. cli_override        (--root, --set <key=value>)\n  2. deployment_config   (--manifest <file> or <root>/site.json)\n  3. user_config         (--user-config <file>)\n  4. env_override        (admitted FSS_* secret handles / limited overrides)\n  5. builtin_default     (safe startup defaults)\n\nOPTIONS:\n  --help, -h               Print this help and exit 0",
+    },
+    TopLevelHelpSpec {
+        command: "config",
+        subverb: Some("explain"),
+        usage: "fss config explain <path> [--root <dir>] [--manifest <file>] [--user-config <file>] [--set <key=value>]... [--principal <id>] [--expected-generation <sha256>] [--json] [--help]",
+        summary: "Explain winning effective configuration source without disclosing private values or mutating the site",
+        details: "PATHS & ALIASES:\n  site                                  All 12 site settings\n  site.deployment_root                  (alias: deployment_root; redacted)\n  site.ring_cap_bytes                   (alias: storage.ring_cap_bytes)\n  site.soft_watermark_pct               (alias: storage.soft_watermark_pct)\n  site.hard_watermark_pct               (alias: storage.hard_watermark_pct)\n  site.pack_target_bytes                (alias: storage.pack_target_bytes)\n  site.scrub_budget_bytes_per_tick      (alias: storage.scrub_budget_bytes_per_tick)\n  site.retain_hot_ns                    (alias: retention.retain_hot_ns)\n  site.ipc_socket_override              (alias: egress.ipc_socket_override; redacted)\n  site.detector_package_path            (alias: models.detector_package_path; redacted)\n  site.detector_package_digest          (alias: models.detector_package_digest)\n  site.detector_min_score_ppm           (alias: observability.detector_min_score_ppm)\n  site.vault_secret_handle              (alias: secrets.vault_handle; redacted)\n\nEXAMPLES:\n  fss config explain site --root /var/lib/fss --json\n  fss config explain retention.retain_hot_ns --manifest site.json --set retention.retain_hot_ns=3600000000000 --json\n\nOPTIONS:\n  --root <dir>                          Existing deployment root (never initialized or mutated)\n  --manifest <file>                     Deployment site.json path\n  --user-config <file>                  Bounded regular UTF-8 user configuration JSON\n  --set <key=value>                     Repeatable typed CLI override (duplicates/alias conflicts fail closed)\n  --principal <id>                      Authorized owner/operator principal (default principal:owner)\n  --expected-generation <sha256:...>    Fail closed if resolved effective generation differs\n  --json                                Machine-readable redacted JSON output\n  --help, -h                            Print this help and exit 0",
     },
 ];
 
@@ -375,7 +389,7 @@ pub fn detect_subcommand_help(tokens: &[ArgToken]) -> Option<String> {
     }
     if matches!(
         first,
-        "session" | "site" | "negative-evidence" | "neg" | "negative"
+        "session" | "site" | "config" | "negative-evidence" | "neg" | "negative"
     ) {
         if tokens.len() == 2 && matches!(tokens[1].as_str(), "--help" | "-h") {
             return render_top_level_help(first, None);

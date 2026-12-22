@@ -76,6 +76,7 @@ fn refuse(
     session: &SessionId,
     root: ContentDigest,
     error: DeploymentSessionError,
+    observed: Option<&(fss_core::LedgerAnchor, TimestampNs)>,
     runtime_time: bool,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
@@ -103,6 +104,15 @@ fn refuse(
             Err(_) => return super::internal_failure("explain", &args.root),
         },
     };
+    if let Some(position) = observed {
+        return crate::session_cmd::refuse_observed_view(
+            &operation,
+            position,
+            args.budget_tokens,
+            refusal,
+            runtime_time,
+        );
+    }
     let cancelled = || control.is_cancelled();
     let snapshot = fss_reference::agent_orient::read_deployment_cancellable(
         &args.root,
@@ -122,10 +132,7 @@ fn refuse(
             &snapshot.anchor,
             snapshot.latest_evidence_time.0,
             refusal,
-            Some(boundary(
-                "Selected learning inspection was refused without publishing private detail.",
-                runtime_time,
-            )),
+            None,
         ),
         ExitIdentity::AGENT_REFUSED,
         "explain",
@@ -150,8 +157,10 @@ fn context_refusal(
     root: ContentDigest,
     read: &LearningInspection,
 ) -> (String, ExitIdentity) {
+    let mut requested = BudgetVector::ZERO;
+    requested.tokens = read.effective_budget_tokens;
     super::rendered(
-        crate::session_cmd::refusal_response(
+        crate::session_cmd::refusal_response_with_budget(
             &operation(args, session, root),
             &read.current_anchor,
             read.observed_at_ns,
@@ -171,6 +180,7 @@ fn context_refusal(
                 "Verified selected metadata; the complete response was withheld at its bound.",
                 read.runtime_time,
             )),
+            (&requested, &BudgetVector::ZERO),
         ),
         ExitIdentity::AGENT_REFUSED,
         "explain",
@@ -843,6 +853,7 @@ pub(super) fn execute(
                 session,
                 publication_root,
                 error,
+                observed.borrow().as_ref(),
                 clock.is_some(),
                 control,
             );

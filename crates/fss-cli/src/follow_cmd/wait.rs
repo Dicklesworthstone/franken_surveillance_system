@@ -65,17 +65,12 @@ pub(super) fn park_cancellable(
     duration: Duration,
     control: &crate::RequestControl<'_>,
 ) -> Result<(), FollowWaitDenial> {
-    let started = Instant::now();
-    loop {
-        if control.is_cancelled() {
-            return Err(FollowWaitDenial::Cancelled);
-        }
-        let remaining = duration.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Ok(());
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(25)));
-    }
+    fss_runtime::asupersync_ops::CxTimerBoundary::sleep_bounded_sync(
+        duration,
+        Duration::from_millis(25),
+        || control.is_cancelled(),
+    )
+    .map_err(|_| FollowWaitDenial::Cancelled)
 }
 
 fn binding(args: &FollowArgs) -> Result<FollowWaitBinding, ()> {
@@ -175,11 +170,19 @@ pub(super) fn execute_with_control(
     }
 }
 
-fn budget(args: &FollowArgs, progress: &FollowWaitProgress) -> String {
+pub(super) fn cost(
+    args: &FollowArgs,
+    progress: &FollowWaitProgress,
+) -> (BudgetVector, BudgetVector) {
     let mut requested = progress.requested;
     let mut consumed = progress.consumed;
     requested.latency_ms = args.wait_ms.unwrap_or(0);
     consumed.latency_ms = progress.elapsed_ms;
+    (requested, consumed)
+}
+
+pub(super) fn budget(args: &FollowArgs, progress: &FollowWaitProgress) -> String {
+    let (requested, consumed) = cost(args, progress);
     agent_json::budget_summary(&requested, &consumed)
 }
 
@@ -205,13 +208,16 @@ fn result_response(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let digest = request_digest(args, &result.observed_head.anchor);
     if result.wake == FollowWaitWake::Ready {
-        let mut parts = follow_response_parts(&result.last_follow, digest)?;
-        parts.budgets_json = budget(args, &result.progress);
-        for note in &mut parts.degradation {
-            if note.starts_with("Latency and CPU time are not metered by this reference path;") {
-                *note = "Native snapshot/projection stage latency and CPU are not metered. This wait adapter additionally reports measured monotonic elapsed wall time in consumed.latencyMs.".to_owned();
-            }
-        }
+        let mut parts = follow_response_parts(
+            &result.last_follow,
+            digest,
+            None,
+            Some(cost(args, &result.progress)),
+        )?;
+        parts.degradation.push(
+            "The wait adapter reports monotonic elapsed wall time in consumed.latencyMs."
+                .to_owned(),
+        );
         parts.degradation.extend(accounting(args, &result.progress));
         return build_response(parts);
     }

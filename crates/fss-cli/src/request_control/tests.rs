@@ -275,6 +275,8 @@ fn session_time_cancellation_preserves_native_cancelled_outcome_without_rollback
         principal: PrincipalId::parse("principal:request-control")?,
         view: fss_core::AgentView::Brief,
         budget_tokens: 4096,
+        site: None,
+        compact: false,
     }));
     let (body, exit) = execute_live_fss_with_control(command, &RequestControl::new(&probe))
         .ok_or("a started session lost its native cancellation")?;

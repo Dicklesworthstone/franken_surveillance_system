@@ -32,6 +32,13 @@ pub struct OrientArgs {
     pub principal: PrincipalId,
     /// Explicit context-token budget (1..=view maximum).
     pub budget_tokens: Option<u64>,
+    /// Optional canonical site lineage filter (`--site <site-id>`), verified fail-closed.
+    pub site: Option<String>,
+    /// Emit compact wire projection (`<= 4,096 B` brief/orient, `<= 1,536 B` pulse) with
+    /// `contractBasisDigest` only and priced hydration handles (`RC-10`).
+    pub compact: bool,
+    /// Exact read-only replay. No caller-provided projection text survives admission.
+    pub(crate) replay: Option<crate::compact_replay::Replay>,
 }
 
 /// One exact target for the existing explanation operation.
@@ -243,20 +250,154 @@ pub(crate) fn principal(
     }
 }
 
+/// Extracts optional `--compact` / `--full` wire-profile flags before standard option collection.
+pub(crate) fn strip_wire_profile_flags(
+    command: &str,
+    tokens: &[ArgToken],
+    default_compact: bool,
+) -> Result<(Vec<ArgToken>, bool), CliError> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut seen_compact = false;
+    let mut seen_full = false;
+    for (pos, tok) in tokens.iter().enumerate() {
+        if pos == 0 {
+            out.push(tok.clone());
+            continue;
+        }
+        match tok.as_str() {
+            "--compact" => {
+                if seen_compact {
+                    return Err(CliError::DuplicateOption {
+                        option: "--compact".to_owned(),
+                        command: Some(command.to_owned()),
+                        index: tok.index,
+                    });
+                }
+                seen_compact = true;
+            }
+            "--full" => {
+                if seen_full {
+                    return Err(CliError::DuplicateOption {
+                        option: "--full".to_owned(),
+                        command: Some(command.to_owned()),
+                        index: tok.index,
+                    });
+                }
+                seen_full = true;
+            }
+            _ => out.push(tok.clone()),
+        }
+    }
+    if seen_compact && seen_full {
+        return Err(CliError::MalformedValue {
+            option: "--compact".to_owned(),
+            value: "--full".to_owned(),
+            reason: "choose at most one of `--compact` or `--full`".to_owned(),
+            command: Some(command.to_owned()),
+            index: 1,
+        });
+    }
+    let compact = if seen_compact {
+        true
+    } else if seen_full {
+        false
+    } else {
+        default_compact || std::env::var_os("FSS_COMPACT_ENVELOPE").is_some_and(|v| v == "1")
+    };
+    Ok((out, compact))
+}
+
+/// Validates an optional `--site <site-id>` flag uniformly across top-level commands.
+pub(crate) fn optional_site(
+    command: &str,
+    values: &[(String, String, usize)],
+) -> Result<Option<String>, CliError> {
+    match take(values, "--site") {
+        None => Ok(None),
+        Some((_, raw, index)) => {
+            crate::unified::validate_canonical_id(crate::unified::CanonicalIdKind::Site, raw)
+                .map_err(|reason| CliError::MalformedValue {
+                    option: "--site".to_owned(),
+                    value: raw.clone(),
+                    reason,
+                    command: Some(command.to_owned()),
+                    index: *index,
+                })?;
+            Ok(Some(raw.clone()))
+        }
+    }
+}
+
 /// Parses a read-only deployment orientation, optionally bound to an existing `--session`.
 pub fn parse_orient_args(tokens: &[ArgToken]) -> Result<OrientArgs, CliError> {
+    parse_orient_args_with_default_compact("orient", tokens, false)
+}
+
+/// Parses an orientation invocation with configurable default wire compactness
+/// (`false` for legacy `fss orient`, `true` for `fss session orient`).
+pub fn parse_orient_args_with_default_compact(
+    command: &str,
+    tokens: &[ArgToken],
+    default_compact: bool,
+) -> Result<OrientArgs, CliError> {
+    let (filtered, compact) = strip_wire_profile_flags(command, tokens, default_compact)?;
     let values = collect_options(
-        "orient",
-        tokens,
+        command,
+        &filtered,
         &[
             "--root",
             "--session",
             "--view",
             "--principal",
             "--budget-tokens",
+            "--site",
+            "--hydrate-compact",
+            "--max-hydration-bytes",
         ],
     )?;
-    let root = required_root("orient", &values)?;
+    let root = required_root(command, &values)?;
+    let document = take(&values, "--hydrate-compact");
+    let limit = take(&values, "--max-hydration-bytes");
+    if document.is_some() || limit.is_some() {
+        let invalid = |reason: &str| CliError::MalformedValue {
+            option: "--hydrate-compact".to_owned(),
+            value: "[compact projection]".to_owned(),
+            reason: reason.to_owned(),
+            command: Some(command.to_owned()),
+            index: document.or(limit).map_or(0, |(_, _, i)| *i),
+        };
+        if !root.is_absolute() || take(&values, "--principal").is_none() {
+            return Err(invalid(
+                "replay requires an absolute --root and the original --principal",
+            ));
+        }
+        if ["--session", "--view", "--budget-tokens"]
+            .iter()
+            .any(|key| take(&values, key).is_some())
+            || tokens.iter().any(|token| token.as_str() == "--compact")
+        {
+            return Err(invalid(
+                "replay takes its original view and context allowance from the compact response",
+            ));
+        }
+        let maximum = limit
+            .and_then(|(_, value, _)| value.parse::<usize>().ok())
+            .filter(|n| (1..=fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES).contains(n))
+            .ok_or_else(|| invalid("supply --max-hydration-bytes in 1..=4194304"))?;
+        let replay = document
+            .and_then(|(_, value, _)| crate::compact_replay::Replay::parse(value, maximum))
+            .ok_or_else(|| invalid("supply one complete compact orientation JSON object"))?;
+        return Ok(OrientArgs {
+            root,
+            session: None,
+            principal: principal(command, &values)?,
+            site: optional_site(command, &values)?,
+            view: replay.view,
+            budget_tokens: replay.tokens,
+            compact: false,
+            replay: Some(replay),
+        });
+    }
     let view = match take(&values, "--view") {
         None => AgentView::Brief,
         Some((_, value, index)) => {
@@ -265,7 +406,7 @@ pub fn parse_orient_args(tokens: &[ArgToken]) -> Result<OrientArgs, CliError> {
                     option: "--view".to_owned(),
                     value: value.clone(),
                     reason: "view must be one of pulse, brief, epistemic_map".to_owned(),
-                    command: Some("orient".to_owned()),
+                    command: Some(command.to_owned()),
                     index: *index,
                 });
             }
@@ -273,7 +414,7 @@ pub fn parse_orient_args(tokens: &[ArgToken]) -> Result<OrientArgs, CliError> {
                 option: "--view".to_owned(),
                 value: value.clone(),
                 reason: "view is not registered".to_owned(),
-                command: Some("orient".to_owned()),
+                command: Some(command.to_owned()),
                 index: *index,
             })?
         }
@@ -292,7 +433,7 @@ pub fn parse_orient_args(tokens: &[ArgToken]) -> Result<OrientArgs, CliError> {
                             "budget must be an integer in 1..={maximum} (the {} view maximum)",
                             view.name()
                         ),
-                        command: Some("orient".to_owned()),
+                        command: Some(command.to_owned()),
                         index: *index,
                     });
                 }
@@ -305,17 +446,21 @@ pub fn parse_orient_args(tokens: &[ArgToken]) -> Result<OrientArgs, CliError> {
                 option: "--session".to_owned(),
                 value: value.clone(),
                 reason: "session must be a registered identifier of 1..128 characters".to_owned(),
-                command: Some("orient".to_owned()),
+                command: Some(command.to_owned()),
                 index: *index,
             })
         })
         .transpose()?;
+    let site = optional_site(command, &values)?;
     Ok(OrientArgs {
         root,
         session,
         view,
-        principal: principal("orient", &values)?,
+        principal: principal(command, &values)?,
         budget_tokens,
+        site,
+        compact,
+        replay: None,
     })
 }
 

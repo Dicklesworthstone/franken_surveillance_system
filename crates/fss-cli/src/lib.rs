@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable, clippy::disallowed_methods))]
 //! Agent-friendly CLI library for Franken Surveillance System.
 //!
 //! Provides total OS-native argument parsing, deterministic rejection of trailing
@@ -19,6 +20,8 @@ pub mod alert_effect;
 pub mod archive_cmd;
 /// Manual drone-assisted calibration North Star `NS-5` proof publisher and standalone verifier (`fss-x4a.5.58.5`).
 pub mod calibration_cmd;
+/// Mechanically witness-derived `fss capabilities --json` surface (`RC-98`, `RC-T91`, Alien A1).
+pub mod capabilities_witness;
 /// Pure planning through the same source used by the native RTSP capture command.
 pub mod capture_plan;
 /// Work claims (FSS-226): the work-claiming intent family of `fss investigate` (AOP-006).
@@ -81,6 +84,8 @@ pub mod localizations_query_cmd;
 pub mod mcp_region;
 /// Non-destructive `fss migrate` v1-to-v2 deployment upgrader command.
 pub mod migrate_cmd;
+/// Multicall `argv[0]` dispatch registry and deterministic symlink shims for consolidated `fss`.
+pub mod multicall;
 /// Explicit, proof-backed plan-outcome mission contracts under AOP-007.
 pub mod mission_cmd;
 /// Explicitly owned bounded local-daemon synchronization for native source clocks.
@@ -120,6 +125,21 @@ pub mod report_catalog_query_cmd;
 pub mod request_control;
 /// Import explicitly bound camera poses from an authored property scene.
 pub mod scene_rig;
+/// Read-only `fss config explain <path>` surface for Plan §26.7 5-layer precedence (`RC-28`).
+pub mod config_cmd;
+/// Compact agent wire envelopes (`<= 4 KB`, `pulse <= 1.5 KB`) and `AgentResponseEnvelope` doctor wrapper (`RC-10`).
+pub mod compact_envelope;
+mod compact_replay;
+/// Independent cold-consumer discriminator and validator for full vs compact agent wire envelopes (`RC-80`, `RC-T73`).
+pub mod compact_wire_client;
+/// Interactive Elm/MVU virtual-terminal operator cockpit and loopback auth-gated masked MJPEG preview (`RC-11`).
+pub mod dashboard_cockpit;
+/// One-command offline self-verifying court/insurance evidence bundles (`fss export-evidence`, `RC-11`).
+pub mod export_evidence_cmd;
+/// Single-parsed-AST deterministic Markdown -> HTML5 + PDF 1.4 renderer (`IMP-FMD-PUBLISH-001`, `RC-11`).
+pub mod markdown_report;
+/// Capability-pre-filtered hybrid search (`fss search`) and decay-aware operational memory (`fss memory`, `RC-11`).
+pub mod search_memory_cmd;
 /// Read-only service specification validation, hardened unit rendering, and `SVLC` v1 checkpoint inspection (`DOC-019`).
 pub mod service_cmd;
 /// Exact owner-approved session authority revocation through AOP-010.
@@ -149,8 +169,6 @@ pub mod supervisor;
 pub mod token;
 /// Canonical source-verified detector track reads shared by CLI and MCP.
 pub mod tracks_query_cmd;
-/// Direct Rust API, CLI binary, and MCP stdio transcript-equivalence harness (FSS-235).
-pub mod transcript_equivalence;
 #[doc(hidden)]
 pub mod unifi_discover;
 /// Pure native UniFi selection, private argument composition and outer approval.
@@ -231,13 +249,6 @@ pub use status_cmd::{
     execute_status_with, parse_status_args,
 };
 pub use token::{ArgToken, MAX_ARG_TOKEN_BYTES, is_option_shaped, tokenize_os_args};
-pub use transcript_equivalence::{
-    AffordanceClassification, EquivalenceError, EquivalenceMismatch, MAX_IGNORED_KEYS,
-    MAX_SURFACE_OUTPUT_BYTES, MAX_TOKEN_SUBSTITUTIONS, MAX_TRANSCRIPT_STEPS, NormalizationPolicy,
-    PROTECTED_SEMANTIC_KEYS, SemanticProjection, StepEquivalenceRow, SurfaceKind, TokenNormalizer,
-    TranscriptEquivalenceReport, build_report, compare_step, execute_rust_api_argv,
-    project_surface_response, render_canonical_json_normalized,
-};
 pub use unified::{
     CanonicalIdKind, DomainSpec, FlagSpec, FlagTranslationMode, LintFinding, LintReport,
     TOP_LEVEL_HELP_SPECS, TopLevelHelpSpec, TranslatedCompanionCall, UNIFIED_DOMAINS,

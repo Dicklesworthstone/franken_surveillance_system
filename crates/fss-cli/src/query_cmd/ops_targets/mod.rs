@@ -35,6 +35,8 @@ use crate::query_cmd::MAX_QUERY_OUTPUT_BYTES;
 
 /// Live camera telemetry (`fss-ipc`) with automatic read-only MVCC fallback.
 pub mod cameras;
+/// CLI argument routing and parsing for operational `plan` and `commit` intent families.
+pub mod cli_intents;
 /// Read-only `fss-fusion` milliban LLR evaluation and sensor/domain counterfactual ablations.
 pub mod fusion;
 /// Certified Graph Atlas execution returning verified `GraphAlgorithmWitness` envelopes.

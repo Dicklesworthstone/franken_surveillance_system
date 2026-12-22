@@ -4,21 +4,26 @@
 //!
 //! Semantic plane: `"cognition"` (strictly read-only inspection; grants no mutation authority).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fss_core::{
     AgentView, CanonicalEncode, CanonicalEncoder, CaptureInterval, Completeness, ContentDigest,
     ExecutionBoundary, KnowledgeState, PrincipalId, ResponseSafeRetry, SensorId, SessionId,
     TimestampNs,
 };
-use fss_reference::agent_orient::{OrientLimits, read_deployment_cancellable};
+use fss_reference::ReplayCx;
+use fss_reference::agent_follow::snapshot_anchor_token;
+use fss_reference::agent_orient::{
+    DeploymentHistory, MetadataReadBudget, OrientLimits, read_deployment_cancellable,
+};
 use fss_reference::deletion::holds::{HoldRecord, HoldState};
 use fss_reference::deletion::inspection::{inspect_holds, inspect_policies, inspection_limits};
 use fss_reference::deletion::retention::policy::RetentionPolicyRecord;
-use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskPolicy, current_mask};
-use fss_reference::reference_deployment::FAMILY_PRIVACY_MASK_POLICY;
-use fss_reference::retained_source::RetainedSource;
+use fss_reference::ingest::FileIngestError;
+use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError, current_mask_policies};
+use fss_reference::retained_source::ImmutableRetainedSource;
 
 use super::{
     CAP_AGENT_QUERY, CAP_RETENTION_PREPARE, OpsEnvelopeParams, OpsError, build_readonly_context,
@@ -28,12 +33,14 @@ use super::{
 use crate::agent_json::evidence_anchor;
 use crate::error::ExitIdentity;
 use crate::json_output::{array, object, string};
+use crate::query_cmd::MAX_QUERY_OUTPUT_BYTES;
 
 /// Registered payload schema for `query --target holds`.
 pub const HOLDS_PAYLOAD_SCHEMA: &str = "fss.agent_ops_holds.v1";
 
 /// Operational metadata domains disclosed by this target.
-pub(crate) const HOLDS_DISCLOSED_DOMAINS: &[&str] = &["retained-evidence-holds", "retained-retention-policies"];
+pub(crate) const HOLDS_DISCLOSED_DOMAINS: &[&str] =
+    &["retained-evidence-holds", "retained-retention-policies"];
 /// Canonical digest domain for `query --target holds`.
 pub const HOLDS_DIGEST_DOMAIN: &str = "fss.ops_targets.holds.v1";
 /// Registered payload schema for `query --target privacy-masks`.
@@ -99,7 +106,23 @@ pub(crate) fn execute_privacy_masks(
     req: &PrivacyMasksQueryRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run_privacy_masks(req, cancelled) {
+    // A transport can signal cancellation just once. Never call it again during
+    // failure classification or after the owner's final authority observation.
+    let stopped = AtomicBool::new(false);
+    let probe = || {
+        if stopped.load(Ordering::Relaxed) || cancelled() {
+            stopped.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    };
+    let result = run_privacy_masks(req, &probe);
+    let result = if stopped.load(Ordering::Relaxed) {
+        Err(OpsError::Cancelled)
+    } else {
+        result
+    };
+    match result {
         Ok(params) => render_ok_envelope(&req.root, params),
         Err(err) => render_refusal_envelope(
             &req.root,
@@ -274,50 +297,151 @@ fn run_privacy_masks<'a>(
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        req.session_id.as_ref(),
-        &req.granted_capabilities,
-    )?;
     require_capabilities(
-        &effective,
+        &req.granted_capabilities,
         &[CAP_AGENT_QUERY],
         "query --target privacy-masks",
     )?;
     ensure_deployment_root(&req.root)?;
-    let snapshot = read_deployment_cancellable(&req.root, &OrientLimits::default(), cancelled)
-        .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
-    let (_, cx) = build_readonly_context(&req.root, &snapshot.site_lineage, &req.principal, &[])?;
-    let source = open_readonly_source(&req.root, &cx, cancelled)?;
+    // Establish the context's site without a doctor pass over unrelated media.
+    let basis = DeploymentHistory::read_metadata_cancellable(
+        &req.root,
+        &OrientLimits::default(),
+        &MetadataReadBudget::default(),
+        cancelled,
+    )
+    .map_err(|_| mask_read_refusal(false))?;
+    let (_, cx) = build_readonly_context(&req.root, basis.site_lineage(), &req.principal, &[])?;
+    let result = inspect_privacy_masks(req, &basis, &cx, cancelled);
+    cx.drain_and_finalize();
+    result
+}
 
-    let mut sensors: BTreeSet<SensorId> = BTreeSet::new();
-    if let Some(sensor) = &req.sensor {
-        sensors.insert(sensor.clone());
+fn mask_read_refusal(cancelled: bool) -> OpsError {
+    if cancelled {
+        OpsError::Cancelled
     } else {
-        for cov in &snapshot.coverage {
-            if let Ok(sid) = SensorId::parse(cov.record.sensor_id.clone()) {
-                sensors.insert(sid);
-            }
-        }
-        for live in &snapshot.sensor_liveness {
-            sensors.insert(live.record.enrollment().sensor().clone());
-        }
-        // Also discover every sensor that has a committed privacy_mask_policy delta.
-        for batch in source.ledger().batches() {
-            for delta in &batch.deltas {
-                if delta.family == FAMILY_PRIVACY_MASK_POLICY
-                    && let Ok(bytes) = source.read_object_bounded(
-                        delta.payload_digest,
-                        fss_reference::ingest::privacy_mask::MAX_MASK_POLICY_BYTES,
-                    )
-                    && let Ok(policy) = PrivacyMaskPolicy::from_bytes(&bytes, delta.payload_digest)
-                {
-                    sensors.insert(policy.sensor_id().clone());
-                }
-            }
+        OpsError::OperationFailed(
+            "privacy mask inventory could not be verified at one authority head".into(),
+        )
+    }
+}
+
+fn mask_inventory_too_large() -> OpsError {
+    OpsError::BoundsExceeded("privacy mask inventory exceeds the output budget".into())
+}
+
+fn collect_mask_bindings(
+    source: &ImmutableRetainedSource<'_>,
+    selected: Option<&SensorId>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<BTreeMap<SensorId, MaskBinding>, OpsError> {
+    let snapshot = source.snapshot();
+    let policy_error = |err| mask_read_refusal(matches!(err, PrivacyMaskError::Cancelled));
+    let policies = current_mask_policies(source, selected, cancelled).map_err(policy_error)?;
+    // Even the binding digest alone requires 64 hex digits in every row.
+    const ROW_LIMIT: usize = MAX_QUERY_OUTPUT_BYTES / 64;
+    if policies.len() > ROW_LIMIT {
+        return Err(mask_inventory_too_large());
+    }
+    let mut sensors = BTreeMap::new();
+    for policy in policies {
+        let retained = policy.map_err(policy_error)?;
+        let sensor = retained.policy.sensor_id().clone();
+        if selected.is_some_and(|selected| *selected != sensor)
+            || sensors
+                .insert(sensor, MaskBinding::Policy(Box::new(retained)))
+                .is_some()
+        {
+            return Err(mask_read_refusal(false));
         }
     }
+    let observed = snapshot
+        .coverage
+        .iter()
+        .map(|c| c.record.sensor_id.as_str())
+        .chain(
+            snapshot
+                .native_coverage
+                .iter()
+                .map(|c| c.record.sensor_id.as_str()),
+        )
+        .chain(
+            snapshot
+                .sensor_liveness
+                .iter()
+                .map(|l| l.record.enrollment().sensor().as_str()),
+        );
+    for name in observed {
+        if cancelled() {
+            return Err(OpsError::Cancelled);
+        }
+        if selected.is_some_and(|selected| selected.as_str() != name) {
+            continue;
+        }
+        let sensor = SensorId::parse(name.to_owned()).map_err(|_| mask_read_refusal(false))?;
+        sensors.entry(sensor).or_insert(MaskBinding::NoPolicy);
+        if sensors.len() > ROW_LIMIT {
+            return Err(mask_inventory_too_large());
+        }
+    }
+    if selected.is_some() && sensors.is_empty() {
+        return Err(OpsError::OperationFailed(
+            "no verified privacy mask inventory entry for this selection".into(),
+        ));
+    }
+    Ok(sensors)
+}
+
+fn inspect_privacy_masks<'a>(
+    req: &'a PrivacyMasksQueryRequest,
+    basis: &DeploymentHistory,
+    cx: &ReplayCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<OpsEnvelopeParams<'a>, OpsError> {
+    let source = open_readonly_source(&req.root, cx, cancelled)
+        .map_err(|err| mask_read_refusal(matches!(err, OpsError::Cancelled)))?;
+    let snapshot = source.snapshot();
+    let roots = basis
+        .roots_at(basis.head())
+        .ok_or_else(|| mask_read_refusal(false))?;
+    if basis.site_lineage() != snapshot.site_lineage
+        || basis.head() != snapshot.position
+        || source.history().roots_at(snapshot.position).as_ref() != Some(&roots)
+    {
+        return Err(mask_read_refusal(false));
+    }
+    // A session cannot add to the launcher grants. Pin its owner, expiry, workspace
+    // and journal through final disclosure, including when the journal is missing.
+    let session_refusal = || {
+        OpsError::CapabilityDenied(
+            "privacy query requires an unchanged, verified session owned by this principal".into(),
+        )
+    };
+    let observe = || {
+        req.session_id
+            .as_ref()
+            .map(|id| {
+                let observed = source
+                    .observe_session_metadata(&req.principal, id)
+                    .map_err(|_| session_refusal())?;
+                if observed.anchor_moved
+                    || observed.session.current_anchor != snapshot.anchor
+                    || observed.orientation.anchor_token != snapshot_anchor_token(snapshot)
+                {
+                    return Err(session_refusal());
+                }
+                Ok((
+                    observed.session,
+                    observed.workspace_revision,
+                    observed.journal_root,
+                    observed.pinned_root,
+                ))
+            })
+            .transpose()
+    };
+    let session = observe()?;
+    let sensors = collect_mask_bindings(&source, req.sensor.as_ref(), cancelled)?;
 
     let mut rows = Vec::with_capacity(sensors.len());
     let mut fp_enc = CanonicalEncoder::new();
@@ -326,17 +450,32 @@ fn run_privacy_masks<'a>(
     fp_enc.u64(sensors.len() as u64);
     let mut proof_pointers = vec![snapshot.anchor.state_root.to_text()];
 
-    for sensor in &sensors {
-        let binding = current_mask(&source, sensor)
-            .map_err(|err| OpsError::OperationFailed(format!("privacy mask read failed: {err}")))?;
+    let mut remaining = MAX_QUERY_OUTPUT_BYTES;
+    for (sensor, binding) in &sensors {
+        if cancelled() {
+            return Err(OpsError::Cancelled);
+        }
         fp_enc.text(sensor.as_str());
         fp_enc.digest(binding.digest());
         if let Some(digest) = binding.policy_digest() {
             proof_pointers.push(digest.to_text());
         }
-        rows.push(render_mask_entry(sensor, &binding));
+        let row = render_mask_entry(sensor, binding);
+        remaining = remaining
+            .checked_sub(row.len())
+            .ok_or_else(mask_inventory_too_large)?;
+        rows.push(row);
     }
-    cx.drain_and_finalize();
+
+    source
+        .revalidate_snapshot_metadata()
+        .and_then(|()| source.revalidate())
+        .map_err(|err| {
+            mask_read_refusal(matches!(err, FileIngestError::CancellationRequested { .. }))
+        })?;
+    if observe()? != session {
+        return Err(session_refusal());
+    }
 
     let fingerprint = ContentDigest::sha256(&fp_enc.finish());
     let payload_json = object(&[
@@ -362,7 +501,7 @@ fn run_privacy_masks<'a>(
         epistemic_state: KnowledgeState::Known,
         completeness: Completeness::Bounded,
         warnings: vec![
-            "Sensors with no_policy_declared carry an explicit marker; unmasked access to masked sensors is permanently refused.".to_owned(),
+            "Masked pixels are not observable. A zone touching a mask cannot support absence. Pixels outside a mask and sensors without a declared policy have no coverage guarantee.".to_owned(),
         ],
         proof_pointers,
         decision_fingerprint: fingerprint,
@@ -442,8 +581,35 @@ fn render_policy_record(record: &RetentionPolicyRecord) -> String {
 }
 
 fn render_mask_entry(sensor: &SensorId, binding: &MaskBinding) -> String {
+    let impact = match binding.policy() {
+        Some(policy) => {
+            let [width, height] = policy.resolution();
+            let frame = width * height;
+            let masked = policy.masked_pixels();
+            object(&[
+                ("framePixels", frame.to_string()),
+                ("maskedPixels", masked.to_string()),
+                ("outsideMaskPixels", (frame - masked).to_string()),
+                (
+                    "maskedZoneState",
+                    string(KnowledgeState::NotObservable.as_str()),
+                ),
+                (
+                    "outsideMaskCoverage",
+                    string(KnowledgeState::Unknown.as_str()),
+                ),
+                ("absenceAuthorized", "false".to_owned()),
+            ])
+        }
+        None => object(&[
+            ("coverageState", string(KnowledgeState::Unknown.as_str())),
+            ("reason", string(binding.label())),
+            ("absenceAuthorized", "false".to_owned()),
+        ]),
+    };
     object(&[
         ("sensorId", string(sensor.as_str())),
         ("mask", binding.to_json()),
+        ("coverageImpact", impact),
     ])
 }

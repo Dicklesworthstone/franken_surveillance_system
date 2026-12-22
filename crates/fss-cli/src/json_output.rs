@@ -65,6 +65,52 @@ pub fn object(fields: &[(&str, String)]) -> String {
     out
 }
 
+/// Renders a parsed bounded JSON [`fss_core::json_input::Value`] into deterministic canonical
+/// UTF-8 JSON with lexicographically sorted object keys.
+#[must_use]
+pub fn render_canonical_json_value(value: &fss_core::json_input::Value) -> String {
+    let mut out = String::new();
+    write_canonical_json_value(value, &mut out);
+    out
+}
+
+fn write_canonical_json_value(value: &fss_core::json_input::Value, out: &mut String) {
+    use fss_core::json_input::Value;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(n),
+        Value::Text(s) => {
+            out.push('"');
+            out.push_str(&escape_json_str(s));
+            out.push('"');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json_value(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (idx, (key, val)) in map.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(&escape_json_str(key));
+                out.push_str("\":");
+                write_canonical_json_value(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
