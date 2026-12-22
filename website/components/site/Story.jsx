@@ -341,7 +341,7 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="It says what it [cannot see]."
           when={when(story.unseen?.t ?? b.a_leaves_drive, story.unseen?.moment ?? "The person leaves the drive")}
           standing={[
-            ["runs", "Nine orthogonal knowledge states, CoverageWitness intervals bound to authenticated movie presentation times, conservative screen for frozen/dark/washed-out cameras, and all 27 certified graph algorithms (including single-point-of-failure sensor cuts and temporal reachability)."],
+            ["runs", "Nine orthogonal knowledge states, CoverageWitness intervals bound to authenticated movie presentation times, conservative screen for frozen/dark/washed-out cameras, and graph queries for single points of failure and temporal reachability."],
             ["planned", "Live physical coverage maps drawn across the property twin with full occlusion geometry and FrankenNetworkX differential qualification."],
           ]}
           words={
@@ -463,7 +463,7 @@ export default function Story({ summary, story, native, architecture, status }) 
           title="A briefing with a [token budget]."
           when={when(story.corroborated.t + 1.8, "The agent asks for the situation")}
           standing={[
-            ["runs", "All 14 registered fss/1 operations and 10 query targets across the fss CLI and local stdio MCP server (fss-mcp), in 8 token-budgeted views with SemanticCompressionReceipts and root-last HandoffCapsules."],
+            ["runs", "CLI and local stdio MCP queries, bounded views with compression receipts, and root-last handoffs. Doctor supports a read-only agent projection on request."],
             ["planned", "Remote, authenticated MCP transport and live operator TUI."],
           ]}
           words={

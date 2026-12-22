@@ -45,7 +45,7 @@ function GridStage({ grid, sceneObjects, showSceneAnchors, isCrop }) {
           alt={
             isCrop
               ? `Nearest-neighbor magnified crop of ${grid.label} grid`
-              : `Juniper Court frame on ${grid.label} input grid`
+              : `court frame on ${grid.label} input grid`
           }
           className={styles.pixelImg}
           loading="lazy"
@@ -187,7 +187,7 @@ export default function ResolutionGrid({ replay }) {
           <div className="section__words">
             <p className="prose">
               Downsampling a camera feed trades bandwidth for small-object visibility. Here the exact
-              same synthetic Juniper Court frame (<code>garden-24.png</code>, 896 x 504) is
+              same synthetic court frame (<code>garden-24.png</code>, 896 x 504) is
               resampled onto three progressively coarser 16:9 grids (192 x 108, 48 x 27, and 32 x
               18) and scored by the pinned pure-Rust <code>MOD-YOLOXNANO-001</code> package.
             </p>

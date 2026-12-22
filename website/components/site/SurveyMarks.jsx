@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { sectionIndex } from "./chapters";
 import { Badge, Figure, Lit } from "./ui";
 import {
@@ -177,6 +177,24 @@ function MetricTwinMap({
   onSelectMark,
 }) {
   const { twinView, cameras, marks } = replay;
+  // SVG images lack native lazy loading. Keep the interactive geometry available
+  // immediately and request the photographic backdrop only near the viewport.
+  const map = useRef(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNear(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "320px 0px" });
+    observer.observe(map.current);
+    return () => observer.disconnect();
+  }, []);
   const bounds = framing === "full" ? twinView.fullBounds : twinView.focusBounds;
   const vb = useMemo(() => computeTwinViewBox(twinView, bounds), [twinView, bounds]);
 
@@ -232,7 +250,7 @@ function MetricTwinMap({
   }
 
   return (
-    <div className={styles.twinWrap}>
+    <div ref={map} className={styles.twinWrap}>
       <svg
         className={styles.twinSvg}
         viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
@@ -264,14 +282,16 @@ function MetricTwinMap({
           </marker>
         </defs>
 
-        <image
-          href={twinView.image}
-          x="0"
-          y="0"
-          width={twinView.width}
-          height={twinView.height}
-          preserveAspectRatio="none"
-        />
+        {near && (
+          <image
+            href={twinView.image}
+            x="0"
+            y="0"
+            width={twinView.width}
+            height={twinView.height}
+            preserveAspectRatio="none"
+          />
+        )}
 
         {/* Subtle dark scrim for high-contrast vector legibility over lit ground */}
         <rect
@@ -620,7 +640,7 @@ export default function SurveyMarks({ replay }) {
             <p className="prose">
               A camera pose is only trustworthy against surveyed ground control. Here the native{" "}
               <code>fss-event calibrate</code> solver produces two immutable <code>FSSCAL01</code>{" "}
-              generations over the same Juniper House twin and landmark atlas: an aligned baseline
+              generations over the same property model and landmark atlas. Compare an aligned baseline
               (gen 1) and a deliberately perturbed mount bump on the entry walk camera (gen 2,{" "}
               <code>+{replay.perturbation.yawDeg.toFixed(1)}°</code> yaw,{" "}
               <code>+{replay.perturbation.pitchDeg.toFixed(1)}°</code> pitch droop).
@@ -642,7 +662,7 @@ export default function SurveyMarks({ replay }) {
             eyebrow="Native fss-event calibrate · FSSTWIN1 + FSATLAS1 · two retained FSSCAL01 generations"
             title="Project four ground survey marks from two views onto the metric twin."
             badge={<Badge kind="measured">Native FSSCAL01 generations</Badge>}
-            note="Owner correspondence inputs on the staged Juniper House twin. Synthetic correspondence accuracy does not prove real-camera calibration."
+            note="Owner correspondence inputs on the staged property model. Synthetic correspondence accuracy does not prove real-camera calibration."
           >
             <div className={styles.controlBar}>
               <div className={styles.controlGroup} role="group" aria-label="Select ground survey mark">

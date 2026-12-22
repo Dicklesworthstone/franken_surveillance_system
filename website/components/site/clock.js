@@ -8,12 +8,18 @@ export function createClock(duration, fps) {
   let last = 0;
   let raf = 0;
   const listeners = new Set();
-  const emit = () => listeners.forEach((fn) => fn());
+  // Keep both the sampled clock and media synchronization bounded after a hidden tab resumes.
+  const position = (tick) => Math.min(duration, time + Math.min(Math.max(0, tick - last), 1000) / 1000);
+  const emit = () => {
+    // Decoders advance while a paint is queued. Sample once on delivery so
+    // an expensive listener cannot give later cameras a different target.
+    const target = playing ? position(performance.now()) : time;
+    listeners.forEach((fn) => fn(target));
+  };
   const step = (now) => {
     // A queued frame can carry a timestamp earlier than the click that started playback.
-    // A hidden tab can jump forward, so limit the catch-up on the first frame back.
     const tick = Math.max(last, now);
-    time += Math.min((tick - last) / 1000, 1);
+    time = position(tick);
     last = tick;
     if (time >= duration) {
       time = duration;

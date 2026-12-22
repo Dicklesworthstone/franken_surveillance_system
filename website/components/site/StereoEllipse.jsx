@@ -455,7 +455,7 @@ export default function StereoEllipse({ replay }) {
             as="div"
             className={styles.exhibit}
             eyebrow="Native 3×3 pixel-noise covariance · RH_Z_UP → Three.js RH_Y_UP"
-            title="Anisotropic 3D error ellipsoid on the Juniper Court bounce pass."
+            title="Anisotropic 3D error ellipsoid on the court bounce pass."
             badge={<Badge kind="measured">Native fss-scene-fuse covariance</Badge>}
             note="Right-handed orthogonal basis transform (det = +1) preserves native eigenvalues identically."
           >

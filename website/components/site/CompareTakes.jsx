@@ -113,6 +113,7 @@ function TakePlate({
           ) : (
             <>
               <img
+                loading="lazy"
                 src={segInfo.filmStillUrl}
                 alt={`${take.title} garden camera at ${segInfo.seconds.toFixed(2)} seconds`}
                 className={s.media}
@@ -122,6 +123,7 @@ function TakePlate({
           )
         ) : (
           <img
+            loading="lazy"
             src={imgSrc}
             alt={`${take.title} garden camera at ${segInfo.seconds.toFixed(2)} seconds`}
             className={`${s.media} ${mediaMode === "native" ? s.mediaPixel : ""}`}

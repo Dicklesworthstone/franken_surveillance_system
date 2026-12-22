@@ -1,3 +1,4 @@
+import { graphStatus } from "../../lib/capability-counts.mjs";
 import { Mark, REPO } from "./TopBar";
 import { Badge, Figure, Section } from "./ui";
 
@@ -12,10 +13,10 @@ const COLUMNS = [
       "Model-free foreground watch, Kalman/Hungarian tracking, and two-camera corroboration",
       "Frozen Model IR and a CPU executor 16x faster than the scalar reference and bit-identical to it, shipping YOLOX-Nano COCO-80",
       "Integer milliban evidence fusion with Wilson intervals, split conformal prediction and common-cause ablation",
-      "All 27 registered graph algorithms certified against in-tree brute-force oracles",
+      graphStatus,
       "Crash-safe append journal, root-last StagingSpool, owner privacy masks, graph-complete deletion closure, evidence holds and fenced local backup",
       "One owner alert per corroborated event through an approved loopback HTTP webhook, never resent on lost ACK",
-      "All 14 fss/1 agent operations and 10 query targets via CLI and local stdio MCP server (fss-mcp)",
+      "CLI and local stdio MCP server with read-only doctor diagnostics and an optional agent envelope",
     ],
   ],
   [
@@ -59,8 +60,8 @@ export default function Status({ measured, films }) {
       title="What [runs today]."
       words={
         <p className="prose">
-          Franken Surveillance is an unqualified reference implementation: 22 safe Rust crates and 48 binaries, unsafe code
-          forbidden in all of them, tested on generated fixtures, offline oracles and lab loopback rigs (plus one owner-LAN
+          Franken Surveillance is an unqualified Rust reference implementation. Tests use generated fixtures, offline
+          oracles and lab loopback rigs (plus one owner-LAN
           Wyze Cam v4 capture proof). It has not been qualified for release, and no detection accuracy has been measured on
           real camera footage.
         </p>

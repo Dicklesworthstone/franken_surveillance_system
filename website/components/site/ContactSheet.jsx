@@ -140,16 +140,16 @@ export default function ContactSheet({ replay }) {
           <Figure
             as="div"
             className={s.sheetFrame}
-            eyebrow={`Juniper House contact sheet · ${active.caseTitle} (${active.localTime})`}
+            eyebrow={`Staged property contact sheet · ${active.caseTitle} (${active.localTime})`}
             title={`Site plan & 3 cameras at +${active.seconds.toFixed(2)} s (native seg ${active.nativeSegment} / film frame ${active.filmFrame})`}
             badge={<Badge kind="measured">Verified contact sheet</Badge>}
-            note={`Sheet digest ${replay.digest} · site ${replay.site} · native ${replay.nativeFps} fps / film ${replay.filmFps} fps`}
+            note={`Sheet digest ${replay.digest} · staged site · native ${replay.nativeFps} fps / film ${replay.filmFps} fps`}
           >
             <div className={s.sheetPaper} data-contact-sheet-paper="true" data-selected-moment={active.id}>
               <header className={s.sheetHeader}>
                 <div>
                   <p className={s.sheetTitle}>
-                    Juniper House Property Contact Sheet · {active.caseTitle}
+                    Property Contact Sheet · {active.caseTitle}
                   </p>
                   <p className={s.sheetMeta}>
                     Time <strong>+{active.seconds.toFixed(2)} s</strong> ({active.localTime}) ·
@@ -174,7 +174,7 @@ export default function ContactSheet({ replay }) {
                     viewBox="0 0 480 420"
                     className={s.planSvg}
                     role="img"
-                    aria-label={`Juniper House architectural site plan at +${active.seconds.toFixed(2)} seconds showing Porch, Garden, and Driveway cameras`}
+                    aria-label={`Staged property architectural site plan at +${active.seconds.toFixed(2)} seconds showing Porch, Garden, and Driveway cameras`}
                   >
                     <rect x="0" y="0" width="480" height="420" className={s.svgBg} rx="6" />
                     <rect {...lotR} className={s.svgLot} />
@@ -282,6 +282,7 @@ export default function ContactSheet({ replay }) {
 
                         <div className={s.thumbBox}>
                           <img
+                            loading="lazy"
                             src={imgSrc}
                             alt={`${cam.label} camera frame ${cam.filmFrame} (native segment ${cam.nativeSegment}) for ${active.caseTitle}`}
                             className={`${s.thumbImg} ${thumbMode === "native" ? s.thumbPixel : ""}`}

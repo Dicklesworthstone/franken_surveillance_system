@@ -20,7 +20,11 @@ const REASONS = {
   "ERR-OP-PRECONDITION-FAILED-001": "the plan cannot close before its outcome is reconciled",
   "ERR-WATCH-LIMIT-001": "the watch reached its work limit",
   "ERR-CLI-RUNTIME-FAILURE-001": "the command stopped with a runtime failure",
-  "ERR-DECODE-SOURCE-UNAVAILABLE-001": "the stored film could not be read back in time",
+  "ERR-DECODE-SOURCE-UNAVAILABLE-001": "the requested recording or its stored source could not be recovered",
+  "ERR-DECODE-BOUNDS-001": "the read or decode reached its work limit",
+  "ERR-BUDGET-EXHAUSTED-001": "the requested work exceeded its allowance",
+  "ERR-DECODE-CANCELLED-001": "the recording inspection was cancelled",
+  "ERR-RETAINED-READ-DEADLINE-001": "the recording inspection reached its deadline",
 };
 const BANDS = [
   ["over_20_percent", "More than 20%"],

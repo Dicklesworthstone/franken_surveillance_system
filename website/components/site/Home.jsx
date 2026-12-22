@@ -1,3 +1,4 @@
+import { counts } from "../../lib/capability-counts.mjs";
 import { ArrowDown } from "lucide-react";
 import { loadTake } from "../../lib/watch/load";
 import ArchitectureDeck from "./ArchitectureDeck";
@@ -145,7 +146,7 @@ export default function Home() {
               <dt className="micro">Unsafe code</dt>
               <dd>
                 <b>Forbidden</b>
-                <span>In all 22 of the project's own crates. No FFmpeg, OpenCV, Python or ONNX Runtime in production.</span>
+                <span>In every FSS workspace crate. No FFmpeg, OpenCV, Python or ONNX Runtime in production.</span>
               </dd>
             </div>
             <div>
@@ -253,7 +254,7 @@ export default function Home() {
           summary={summary}
           story={story}
           native={native}
-          architecture={<ArchitectureDeck />}
+          architecture={<ArchitectureDeck counts={counts} />}
           status={<Status measured={native && <MeasuredSummary native={native} />} films={films} />}
         />
         <Finale last={story.markers.at(-1)} />

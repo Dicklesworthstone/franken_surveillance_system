@@ -80,7 +80,7 @@ export default function EvidenceRead({ replay }) {
           <div className="section__words">
             <p className="prose">
               Every compact briefing names what it held back and what it costs to open. Pick one of three native reads
-              from the Juniper House porch delivery event under a tight or sufficient budget, and compare what the
+              from the staged porch delivery event under a tight or sufficient budget, and compare what the
               runtime charges to verify custody against the bytes it hands back.
             </p>
           </div>

@@ -12,6 +12,12 @@ export async function checkSurveyMarks(browser, url) {
   await page.goto("/#survey-marks", { waitUntil: "domcontentloaded" });
   const section = page.locator("#survey-marks");
   await section.waitFor();
+  const map = section.locator('svg[aria-label^="Metric twin ground plane"]');
+  await map.scrollIntoViewIfNeeded();
+  await map.locator("image").waitFor({ state: "attached" });
+  await page.waitForFunction(() =>
+    performance.getEntriesByType("resource").some((entry) => entry.name.endsWith("/twin/front_lit.jpg")),
+  );
 
   // Default state: M1 selected, Compare both mode, Focus on marks view, 4 fixture points rendered.
   assert.equal(await section.getAttribute("data-mark-id"), "walk-inner");

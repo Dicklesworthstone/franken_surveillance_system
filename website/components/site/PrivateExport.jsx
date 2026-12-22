@@ -65,6 +65,7 @@ export default function PrivateExport({ replay }) {
             <div className={styles.compareStage} data-split={split}>
               <div className={styles.wipeFrame}>
                 <img
+                  loading="lazy"
                   src={base + replay.masked.jpgFile}
                   alt="Masked porch evidence export with owner privacy rectangle redacted"
                   width={replay.width}
@@ -76,6 +77,7 @@ export default function PrivateExport({ replay }) {
                   style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
                 >
                   <img
+                    loading="lazy"
                     src={base + replay.original.jpgFile}
                     alt="Original synthetic porch frame before privacy mask policy"
                     width={replay.width}

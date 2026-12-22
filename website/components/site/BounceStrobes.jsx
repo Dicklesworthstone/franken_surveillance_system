@@ -120,7 +120,7 @@ export default function BounceStrobes({ replay }) {
                   src={BASE + (plateMode === "chrono" ? replay.assets.chronophotograph : replay.assets.staticFloorPlate)}
                   alt={
                     plateMode === "chrono"
-                      ? "Chronophotograph combining six articulated exposures of the Juniper Court bounce pass on one locked camera"
+                      ? "Chronophotograph combining six articulated exposures of the court bounce pass on one locked camera"
                       : "Clean static courtyard floor plate rendered once with players and ball removed"
                   }
                   width={plateW}

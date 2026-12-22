@@ -72,7 +72,7 @@ export default function NightDigest({ replay }) {
           </div>
           <div className="section__words">
             <p className="prose">
-              All three Juniper House night encounters land in one unified ledger ending at morning anchor{" "}
+              All three staged night encounters land in one unified ledger ending at morning anchor{" "}
               {replay.morningAnchor.sequence}. Read the morning digest with three verified source stills in{" "}
               {fmtBytes(replay.reviewBytes.digestWithStillsBytes)} instead of downloading{" "}
               {fmtBytes(replay.reviewBytes.rawThreeEncountersVideoBytes)} of recordings, open any statement at its exact
@@ -209,6 +209,7 @@ export default function NightDigest({ replay }) {
                   {active.hasGap ? (
                     <>
                       <img
+                        loading="lazy"
                         src={active.stillUrl}
                         alt={active.stillCaption}
                         width={640}
@@ -273,6 +274,7 @@ export default function NightDigest({ replay }) {
                   ) : (
                     <>
                       <img
+                        loading="lazy"
                         src={active.stillUrl}
                         alt={active.stillCaption}
                         width={640}

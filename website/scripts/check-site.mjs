@@ -258,6 +258,10 @@ try {
     ),
   ]);
   const scene = await (await page.request.get(absolute("/watch/intrusion/scene.json"))).json();
+  const inventory = await page.request.get(absolute("/capabilities.json"));
+  assert.equal(inventory.status(), 200);
+  assert.match(inventory.headers()["content-type"] ?? "", /^application\/json\b/);
+  assert.deepEqual(await inventory.body(), await readFile(join(take, "../../capabilities.json")));
   for (const url of [...media, ...scene.cameras.map((c) => c.video), "/opengraph-image.jpg", "/twitter-image.jpg", "/watch/intrusion/CREDITS.txt"]) {
     const status = (await page.request.get(absolute(url))).status();
     assert.equal(status, 200, url);

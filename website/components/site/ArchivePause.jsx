@@ -376,7 +376,7 @@ export default function ArchivePause({ replay }) {
           <div className="section__words">
             <p className="prose">
               A crash halfway through writing a recording must never corrupt what was already saved
-              or expose half a clip as real evidence. Here a disposable Juniper House archive first
+              or expose half a clip as real evidence. Here a disposable test archive first
               commits Root 1 (Gate and Driveway frames), then stops right after staging the very
               first child object of Root 2 (Porch and Entry frames).
             </p>
@@ -587,7 +587,7 @@ export default function ArchivePause({ replay }) {
               <summary>Inspect native doctor, verify, query, import, and crash-matrix receipts</summary>
               <p>
                 Every receipt below is the verbatim JSON output produced against the disposable
-                Juniper House archive and checked against its SHA-256 digest during static export.
+                test archive and checked against its SHA-256 digest during static export.
               </p>
               <ul>
                 <li>

@@ -20,7 +20,13 @@ export async function checkContactSheet(browser, origin) {
   assert.equal(camCount, 3, "expected exactly 3 fixed camera cards on contact sheet");
 
   // Verify initial moment (delivery-porch: seg 31 / film frame 93) thumbnails load cleanly.
-  const initialImgs = await sec.locator("[data-contact-camera] img").evaluateAll((imgs) =>
+  const thumbnails = sec.locator("[data-contact-camera] img");
+  await thumbnails.first().scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const images = [...document.querySelectorAll("#contact-sheet [data-contact-camera] img")];
+    return images.length === 3 && images.every((image) => image.complete);
+  });
+  const initialImgs = await thumbnails.evaluateAll((imgs) =>
     imgs.map((im) => ({
       src: im.getAttribute("src"),
       complete: im.complete,

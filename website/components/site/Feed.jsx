@@ -104,7 +104,7 @@ const Feed = memo(function Feed({
   // at a seek destination and the console clock keeps moving if the browser stalls this film.
   const lastPicture = useRef(null);
   const displayedRef = useRef(null);
-  const catchupRef = useRef({ active: false, settledAt: 0 });
+  const catchupRef = useRef({ started: null, retryAt: 0 });
   const [displayed, setDisplayed] = useState(null);
   const commitDisplayed = (next) => {
     displayedRef.current = next;
@@ -153,51 +153,78 @@ const Feed = memo(function Feed({
     callback = v.requestVideoFrameCallback(present);
     return () => v.cancelVideoFrameCallback(callback);
   }, [source, summary.fps, summary.frames]);
-  const finishSeek = (event) => {
-    const v = event.currentTarget;
-    if (catchupRef.current.active) {
-      catchupRef.current.active = false;
-      catchupRef.current.settledAt = performance.now();
+  const finishSeek = useEffectEvent((v) => {
+    if (v.seeking || v.error || v.currentSrc !== source) return;
+    const catchup = catchupRef.current;
+    if (catchup.started !== null) {
+      const now = performance.now();
+      // A multi-second seek followed by another seek at the next paint can
+      // starve playback. Allow up to one decoder round trip to present frames.
+      catchup.retryAt = now + Math.max(140, Math.min(2000, now - catchup.started));
+      catchup.started = null;
     }
     // The presentation callback may have run during this seek. Reuse only a picture
     // observed at its destination. Otherwise wait for the compositor's next callback.
     const sample = lastPicture.current;
     const target = Math.floor(v.currentTime * summary.fps + 0.0001);
-    if (!v.seeking && !v.error && v.currentSrc === source && sample?.source === source && sample.frame === target) commitDisplayed(sample);
-  };
+    if (sample?.source === source && sample.frame === target && displayedRef.current !== sample) {
+      flushSync(() => {
+        commitDisplayed(sample);
+        reportPicture(sample.frame);
+      });
+    }
+  });
   useEffect(() => {
     reportPicture(picture);
   }, [camera, picture, setPresentation]);
   useEffect(() => {
     const v = video.current;
-    const sync = () => {
+    const sync = (target) => {
       if (!v || v.readyState < 1) return;
-      const t = Math.min(clock.time(), (v.duration || clock.duration) - 0.05);
+      const t = Math.min(target, (v.duration || clock.duration) - 0.05);
       if (clock.playing()) {
         if (v.paused) v.play().catch(() => {});
         // Let the decoder finish its current seek and present the settled frame
         // briefly before issuing another catch-up seek, avoiding seek storms when
         // a single camera stalls while keeping playing cameras tightly synchronized.
-        const cooled = performance.now() - catchupRef.current.settledAt >= 140;
-        if (!v.seeking && Math.abs(v.currentTime - t) > 0.15 && cooled) {
+        const catchup = catchupRef.current;
+        if (v.seeking) return;
+        // The decoder can settle a paint before the queued seeked event.
+        if (catchup.started !== null) {
+          finishSeek(v);
+          return;
+        }
+        // Align a frozen camera once on play. Repeated clock seeks would
+        // manufacture motion on a film whose playback rate is zero.
+        if (v.playbackRate === 0 && catchup.retryAt > 0) return;
+        // A browser may sample currentTime anywhere between the start of
+        // this paint and delivery. Only correct drift outside that interval.
+        const behind = v.currentTime < Math.min(clock.time(), t) - 0.15;
+        const ahead = v.currentTime > t + 0.15;
+        const now = performance.now();
+        if ((behind || ahead) && now >= catchup.retryAt) {
           v.currentTime = t;
-          catchupRef.current.active = v.seeking;
+          if (v.seeking) catchup.started = now;
         }
       } else {
-        catchupRef.current.active = false;
-        catchupRef.current.settledAt = 0;
+        catchupRef.current.started = null;
+        catchupRef.current.retryAt = 0;
         if (!v.paused) v.pause();
         if (Math.abs(v.currentTime - t) > 0.03) v.currentTime = t;
       }
     };
-    catchupRef.current = { active: false, settledAt: 0 };
-    sync();
-    v?.addEventListener("loadeddata", sync);
+    catchupRef.current = { started: null, retryAt: 0 };
+    const align = () => sync(clock.time());
+    align();
+    const settled = () => finishSeek(v);
+    v?.addEventListener("seeked", settled);
+    v?.addEventListener("loadeddata", align);
     const stop = clock.subscribe(sync);
     return () => {
       stop();
-      v?.removeEventListener("loadeddata", sync);
-      catchupRef.current = { active: false, settledAt: 0 };
+      v?.removeEventListener("seeked", settled);
+      v?.removeEventListener("loadeddata", align);
+      catchupRef.current = { started: null, retryAt: 0 };
     };
   }, [clock, source]);
 
@@ -214,15 +241,16 @@ const Feed = memo(function Feed({
           <video
             key={source ?? "waiting"}
             ref={video}
-            onSeeked={finishSeek}
-            onSeeking={() => commitDisplayed(null)}
+            onSeeking={(event) => {
+              if (event.currentTarget.seeking) commitDisplayed(null);
+            }}
             onEmptied={() => {
               lastPicture.current = null;
-              catchupRef.current = { active: false, settledAt: 0 };
+              catchupRef.current = { started: null, retryAt: 0 };
               commitDisplayed(null);
             }}
             onError={() => {
-              catchupRef.current = { active: false, settledAt: 0 };
+              catchupRef.current = { started: null, retryAt: 0 };
               if (source) setDecodeFailure(source);
             }}
             src={source ?? undefined}

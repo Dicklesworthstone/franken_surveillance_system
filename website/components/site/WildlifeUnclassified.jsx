@@ -289,6 +289,7 @@ export default function WildlifeUnclassified({ replay }) {
               ) : (
                 <>
                   <img
+                    loading="lazy"
                     src={stillUrl}
                     alt={`Garden camera imported JPEG plate at segment ${nearestStillSeg}`}
                     className={s.mediaImg}
@@ -298,6 +299,7 @@ export default function WildlifeUnclassified({ replay }) {
               )
             ) : (
               <img
+                loading="lazy"
                 src={stillUrl}
                 alt={`Garden camera imported JPEG plate at segment ${nearestStillSeg}`}
                 className={s.mediaImg}

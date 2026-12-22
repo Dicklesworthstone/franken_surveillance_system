@@ -2,11 +2,11 @@
 import { useRef, useState } from "react";
 import { Badge, Figure, Section } from "./ui";
 
-const SUBSTRATE_STATS = [
-  ["22", "Safe Rust crates", "unsafe_code forbidden across every crate, binary and test"],
-  ["48", "Compiled binaries", "capture, decode, infer, scene-fuse, graph, MCP and doctor"],
-  ["4", "Direct external crates", "asupersync, chacha20poly1305, zeroize, nix; no FFmpeg, OpenCV, Python, ONNX Runtime or Tokio anywhere in the build"],
-  ["27", "Certified graph algorithms", "canonical tie-breaks, fail-closed work bounds and complexity witnesses"],
+const substrateStats = ({ domains, verbs, native, delegated, hybrid, implemented, registered }) => [
+  [String(domains), "CLI domains", "groups of commands in the unified fss help catalog"],
+  [String(verbs), "CLI verbs", "includes commands that require a companion executable"],
+  [String(native), "In-process verbs", `${delegated} more delegate to companions and ${hybrid} can use either route`],
+  [`${implemented} / ${registered}`, "Graph algorithms implemented", "registry status only, pending release qualification"],
   ["14 / 8", "Agent ops and views", "shared fss/1 contract across CLI and local stdio MCP"],
   ["0 ULP", "CPU kernel parity", "YOLOX-Nano executor 16x faster than the scalar reference and bit-identical to it (4.85 MB peak activations)"],
 ];
@@ -40,12 +40,12 @@ const PLANES = [
     id: "cognition",
     code: "PLANE 03",
     name: "Cognition",
-    role: "Models, 3D geometry, calibrated fusion and certified graphs",
-    owns: "Frozen Model IR (v1/v2) + offline ONNX importer, a scalar CPU executor and an optimized one 16x faster and bit-identical to it, YOLOX-Nano COCO-80 package, HOG/Kalman/Hungarian tracking, Schur-complement bundle adjustment, Brown-Conrady/fisheye rectification, FSATLAS1 localization, integer milliban fusion with Wilson/conformal/e-process math, and all 27 registered graph algorithms.",
+    role: "Models, 3D geometry, calibrated fusion and graph analysis",
+    owns: "Frozen Model IR (v1/v2) + offline ONNX importer, a scalar CPU executor and an optimized one 16x faster and bit-identical to it, YOLOX-Nano COCO-80 package, HOG/Kalman/Hungarian tracking, Schur-complement bundle adjustment, Brown-Conrady/fisheye rectification, FSATLAS1 localization, integer milliban fusion with Wilson/conformal/e-process math, and graph projections for coverage and failure analysis.",
     forbids: "Cognition is strictly derived and rebuildable. No detector score, tracker output, graph cut or VLM summary can alter canonical custody or grant effect authority.",
     crates: ["fss-tensor", "fss-model-ir", "fss-geometry", "fss-twin", "fss-fusion", "fss-graph-algorithms"],
     binaries: ["fss-infer", "fss-event", "fss-fuse", "fss-scene-fuse", "fss-evaluate", "fss-cover", "fss-clock-align"],
-    proof: "YOLOX-Nano conforms to ONNX Runtime 1.30.0 (max error 3e-5, 0 ULP scalar-vs-optimized); all 27 graph algorithms pass brute-force oracle checks; real-footage accuracy remains unmeasured.",
+    proof: "YOLOX-Nano conforms to ONNX Runtime 1.30.0 (max error 3e-5, 0 ULP scalar-vs-optimized). Real-footage accuracy remains unmeasured.",
     standing: "built",
   },
   {
@@ -69,7 +69,7 @@ const PLANES = [
     forbids: "Not a fourth truth plane. Cannot strengthen a knowledge state, erase a failure domain, drop a protected warning to fit a token budget, or bypass effect authority.",
     crates: ["fss-core", "fss-reference", "fss-cli"],
     binaries: ["fss", "fss-mcp", "fss-hydration-rehearsal"],
-    proof: "All 14 registered fss/1 operations and 10 query targets run identically across the CLI and local stdio MCP server; remote authenticated MCP is planned.",
+    proof: "CLI and local stdio MCP share the diagnostic implementation. Authenticated remote MCP is planned.",
     standing: "runs",
   },
 ];
@@ -139,7 +139,7 @@ const AGAINST = [
   ["vlm", "VLM on frames"],
 ];
 
-export default function ArchitectureDeck() {
+export default function ArchitectureDeck({ counts }) {
   const [activeId, setActiveId] = useState("packet");
   const [against, setAgainst] = useState("nvr");
   const tabRefs = useRef([]);
@@ -171,7 +171,7 @@ export default function ArchitectureDeck() {
       }
     >
         <dl className="substrate reveal" aria-label="Verified workspace measurements">
-          {SUBSTRATE_STATS.map(([value, label, note]) => (
+          {substrateStats(counts).map(([value, label, note]) => (
             <div key={label} className="substrate__item">
               <dt className="substrate__val num">{value}</dt>
               <dd>

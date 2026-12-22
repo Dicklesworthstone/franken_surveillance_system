@@ -162,6 +162,7 @@ export default function ShutterBlur({ replay }) {
               {compareMode === "split" ? (
                 <>
                   <img
+                    loading="lazy"
                     src={right.plateUrl}
                     alt={`Courtyard bounce pass rendered with ${right.label} shutter window`}
                     className={s.plateImg}
@@ -171,6 +172,7 @@ export default function ShutterBlur({ replay }) {
                     style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
                   >
                     <img
+                      loading="lazy"
                       src={left.plateUrl}
                       alt={`Courtyard bounce pass rendered with ${left.label} shutter window`}
                       className={s.plateImg}
@@ -193,6 +195,7 @@ export default function ShutterBlur({ replay }) {
               ) : (
                 <>
                   <img
+                    loading="lazy"
                     src={active.plateUrl}
                     alt={`Courtyard bounce pass rendered with ${active.label} shutter window`}
                     className={s.plateImg}

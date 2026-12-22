@@ -180,6 +180,7 @@ export default function InferenceBudget({ replay }) {
                 </div>
                 <div className={styles.imgWrap}>
                   <img
+                    loading="lazy"
                     src={base + frame1.jpgFile}
                     alt={`Porch frame segment ${frame1.segment} with native YOLOX-Nano box`}
                     width={replay.width}
@@ -240,6 +241,7 @@ export default function InferenceBudget({ replay }) {
                 </div>
                 <div className={styles.imgWrap}>
                   <img
+                    loading="lazy"
                     src={base + frame2.jpgFile}
                     alt={`Porch frame segment ${frame2.segment} newly evaluated under budget 2`}
                     width={replay.width}

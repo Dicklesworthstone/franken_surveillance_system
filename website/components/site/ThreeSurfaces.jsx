@@ -399,6 +399,7 @@ export default function ThreeSurfaces({ replay }) {
                         ) : (
                           <>
                             <img
+                              loading="lazy"
                               src={cd.imageUrl}
                               alt={`${surf.name} (e=${surf.rebound}) at ${activeCue.label} (${activeCue.time.toFixed(3)} s)`}
                               className={s.media}
@@ -408,6 +409,7 @@ export default function ThreeSurfaces({ replay }) {
                         )
                       ) : (
                         <img
+                          loading="lazy"
                           src={cd.imageUrl}
                           alt={`${surf.name} (e=${surf.rebound}) at ${activeCue.label} (${activeCue.time.toFixed(3)} s)`}
                           className={s.media}
@@ -443,6 +445,7 @@ export default function ThreeSurfaces({ replay }) {
                   </div>
                   <div className={s.refImgBox}>
                     <img
+                      loading="lazy"
                       src={surf.referenceUrl}
                       alt={`Reference plate for ${surf.name} (e=${surf.rebound.toFixed(2)}) at catch plane`}
                       className={s.media}
