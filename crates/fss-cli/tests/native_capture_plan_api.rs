@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use fss_cli::capture_plan::{prepare_jpeg, prepare_rtsp};
-use fss_core::ContentDigest;
+use fss_core::{ContentDigest, json_input};
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -51,7 +51,10 @@ fn args(codec: &str) -> Vec<OsString> {
 fn binary() -> Test<PathBuf> {
     std::env::var_os("FSS_CAPTURE_RTSP_BIN")
         .map(PathBuf::from)
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")))
+        .or_else(|| {
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp"))
+        })
         .ok_or_else(|| "native capture binary is required for plan equivalence".into())
 }
 
@@ -203,6 +206,47 @@ fn jpeg_plans_match_real_cli_for_defaults_limits_and_unread_digest_credentials()
 }
 
 #[test]
+fn jpeg_planning_distinguishes_pinned_zero_from_an_unresolved_sender() -> Test {
+    let mut approvals = std::collections::BTreeSet::new();
+    for sender in ["0", "7", "4294967295", "auto"] {
+        let mut args = jpeg_args();
+        replace(&mut args, "--ssrc", sender)?;
+        let shared = prepare_jpeg(&args)?;
+        let output = Command::new(binary()?).arg("jpeg").args(&args).output()?;
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout, format!("{}\n", shared.preview).as_bytes());
+        let preview = json_input::parse(&shared.preview)?;
+        let plan = preview.object().ok_or("missing JPEG plan")?;
+        let approval = plan["approval"].text().ok_or("missing approval")?;
+        assert_eq!(approval, shared.approval.to_text());
+        assert!(
+            approvals.insert(shared.approval),
+            "same approval for {sender}"
+        );
+        if sender == "auto" {
+            assert_eq!(plan["ssrc"], json_input::Value::Null);
+            assert_eq!(plan["scope"], json_input::Value::Null);
+            assert_eq!(
+                plan["ssrc_selection"].text(),
+                Some("learn_once_from_setup_or_selected_rtp")
+            );
+            assert_eq!(
+                plan["ssrc_state"].text(),
+                Some("unknown_until_session_observation")
+            );
+        } else {
+            assert_eq!(plan["ssrc"].integer(), Some(sender.parse()?));
+            ContentDigest::parse(plan["scope"].text().ok_or("missing pinned scope")?)?;
+            assert_eq!(plan["ssrc_selection"].text(), Some("pinned"));
+            assert_eq!(plan["ssrc_state"].text(), Some("owner_pinned"));
+        }
+    }
+    assert!(!PathBuf::from("/fss-plan-only-nonexistent").exists());
+    Ok(())
+}
+
+#[test]
 fn jpeg_planning_refuses_execution_replay_foreign_flags_and_native_bound_violations() -> Test {
     let base = jpeg_args();
     let approval = prepare_jpeg(&base)?.approval;
@@ -226,9 +270,15 @@ fn jpeg_planning_refuses_execution_replay_foreign_flags_and_native_bound_violati
     let mut replay = vec!["replay".into()];
     replay.extend(base.iter().cloned());
     assert!(prepare_jpeg(&replay).is_err());
+    let mut missing = base.clone();
+    let pos = missing.iter().position(|v| v == "--ssrc").ok_or("SSRC")?;
+    missing.drain(pos..pos + 2);
+    assert!(prepare_jpeg(&missing).is_err());
     for (key, value) in [
-        ("--ssrc", "0"),
-        ("--ssrc", "auto"),
+        ("--ssrc", ""),
+        ("--ssrc", "-1"),
+        ("--ssrc", "4294967296"),
+        ("--ssrc", "AUTO"),
         ("--stop-after-pictures", "257"),
         ("--authority", "PRIVATE_PASSWORD@camera.test"),
     ] {
