@@ -1070,6 +1070,7 @@ fn run_h265(
     let mut range = RecordedH265Range::open_with_budget(deployment, request, budget, cx)?;
     let mut decoder_identity =
         fss_reference::ingest::recorded_decode::h265::h265_decoder_identity();
+    let mut saw_main10 = false;
     privacy_lines(out, range.mask().policy_digest(), range.mask().digest())?;
     writeln!(
         out,
@@ -1123,6 +1124,32 @@ fn run_h265(
             decoder_identity = receipt.decoder_identity();
             writeln!(out, "frame_decoder_identity={}", receipt.decoder_identity())?;
         }
+        if frame.bit_depth() == 10 {
+            saw_main10 = true;
+            let transfer_label = match frame.color_provenance().transfer_kind {
+                fss_reference::ingest::recorded_decode::h265::HdrTransferKind::SdrBt709 => {
+                    "sdr_bt709"
+                }
+                fss_reference::ingest::recorded_decode::h265::HdrTransferKind::SdrBt601 => {
+                    "sdr_bt601"
+                }
+                fss_reference::ingest::recorded_decode::h265::HdrTransferKind::HdrPqSt2084 => {
+                    "hdr_pq_st2084"
+                }
+                fss_reference::ingest::recorded_decode::h265::HdrTransferKind::HdrHlg => "hdr_hlg",
+                fss_reference::ingest::recorded_decode::h265::HdrTransferKind::Other(_) => {
+                    "unspecified"
+                }
+            };
+            writeln!(
+                out,
+                "frame_bit_depth={}\nframe_color_transfer={transfer_label}",
+                frame.bit_depth()
+            )?;
+            if let Some(i420_10le) = frame.i420_10le_sha256() {
+                writeln!(out, "frame_i420_10le_sha256={i420_10le}")?;
+            }
+        }
         writeln!(
             out,
             "frame_luma_sha256={}\nframe_i420_sha256={}\nframe_receipt_digest={}",
@@ -1147,9 +1174,14 @@ fn run_h265(
         selection_receipt.as_ref(),
         out,
     )?;
+    let pixel_format = if saw_main10 {
+        "h265_yuv420p10_luma"
+    } else {
+        "h265_yuv420p_luma"
+    };
     writeln!(
         out,
-        "pixel_format=h265_yuv420p_luma\ndecoder_identity={}",
+        "pixel_format={pixel_format}\ndecoder_identity={}",
         decoder_identity
     )?;
     writeln!(

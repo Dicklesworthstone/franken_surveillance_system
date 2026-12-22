@@ -91,8 +91,12 @@ fn bind_loopback() -> Test<(TcpListener, SocketAddr)> {
 
 fn run_bin(kind: &str, args: &[OsString]) -> Test<Output> {
     let bin = match kind {
-        "capture" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp"),
-        "import" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"),
+        "capture" => {
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-rtsp")
+        }
+        "import" => {
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp")
+        }
         "file" => fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"),
         other => return Err(format!("unknown binary {other}").into()),
     };
@@ -589,11 +593,28 @@ fn serve_wyze(listener: TcpListener, scenario: Scenario) -> Test<ServerTranscrip
     }
     let _ = peer.write_all(&media);
 
-    // Wait cleanly for TEARDOWN or client disconnect.
+    // Wait cleanly for TEARDOWN or client disconnect. If the client closed its socket early
+    // (for example after exhausting the pre-sync parameter-set budget while tail RTP packets
+    // remain unread in its receive buffer), Linux can report ConnectionReset/BrokenPipe here.
     for _ in 0..8 {
-        let Some((method, _, cseq, _)) = read_rtsp_request(&mut peer)? else {
-            return Ok(transcript);
+        let request = match read_rtsp_request(&mut peer) {
+            Ok(Some(req)) => req,
+            Ok(None) => return Ok(transcript),
+            Err(err)
+                if err.downcast_ref::<io::Error>().is_some_and(|io_err| {
+                    matches!(
+                        io_err.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionAborted
+                    )
+                }) =>
+            {
+                return Ok(transcript);
+            }
+            Err(err) => return Err(err),
         };
+        let (method, _, cseq, _) = request;
         transcript.methods.push(method.clone());
         if method == "TEARDOWN" {
             let _ = write_response_raw(&mut peer, cseq, b"Session: wyze-v4\r\n", b"");

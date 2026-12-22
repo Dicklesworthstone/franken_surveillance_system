@@ -30,6 +30,8 @@
 
 use std::collections::VecDeque;
 
+use fss_codec_h265::color_provenance::picture_color_provenance;
+pub use fss_codec_h265::color_provenance::{HdrTransferKind, Main10ColorProvenance};
 pub use fss_codec_h265::{DecodeError as H265DecodeError, DecoderLimits, UnsupportedFeature};
 use fss_codec_h265::{Decoder, Picture, annex_b_nal_units};
 use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, SensorCapsule, SensorId};
@@ -60,6 +62,8 @@ pub const H265_TILES_DECODER_LABEL: &str =
     "fss-codec-h265:main-420-8bit:scalar-reference:output-order:rasl-skip-at-range-start:tiles:v2";
 /// Added in-band source reconstruction generation, including current tile support.
 pub const H265_INBAND_DECODER_LABEL: &str = "fss-codec-h265:main-420-8bit:scalar-reference:output-order:rasl-skip-at-range-start:tiles:mp4-inband-bootstrap:v3";
+/// Additive Main10 (10-bit 4:2:0) generation (`RC-98`). 8-bit Main inputs retain v1/v2/v3 identities.
+pub const H265_MAIN10_DECODER_LABEL: &str = "fss-codec-h265:main10-420-10bit:scalar-reference:output-order:rasl-skip-at-range-start:tiles:mp4-inband-bootstrap:v4";
 /// Canonical frame-receipt domain.
 pub const H265_FRAME_RECEIPT_DOMAIN: &str = "fss.recorded_h265_frame_receipt.v2";
 /// Boundary before each retained access unit is read and decoded.
@@ -81,6 +85,12 @@ pub fn h265_tiles_decoder_identity() -> ContentDigest {
 #[must_use]
 pub fn h265_inband_decoder_identity() -> ContentDigest {
     ContentDigest::sha256(H265_INBAND_DECODER_LABEL.as_bytes())
+}
+
+/// Identity of the H.265 Main10 (10-bit 4:2:0) admission generation (`RC-98`).
+#[must_use]
+pub fn h265_main10_decoder_identity() -> ContentDigest {
+    ContentDigest::sha256(H265_MAIN10_DECODER_LABEL.as_bytes())
 }
 
 /// Explicit retained source range, interpretation, and independent read/decode bounds.
@@ -274,6 +284,9 @@ pub struct RecordedH265Frame {
     luma: Vec<u8>,
     cb: Vec<u8>,
     cr: Vec<u8>,
+    bit_depth: u8,
+    color_provenance: Main10ColorProvenance,
+    planes_10bit: Option<[Vec<u16>; 3]>,
     mask: MaskBinding,
 }
 
@@ -285,6 +298,9 @@ impl PartialEq for RecordedH265Frame {
             && self.luma == other.luma
             && self.cb == other.cb
             && self.cr == other.cr
+            && self.bit_depth == other.bit_depth
+            && self.color_provenance == other.color_provenance
+            && self.planes_10bit == other.planes_10bit
             && self.mask == other.mask
     }
 }
@@ -380,10 +396,70 @@ impl RecordedH265Frame {
     pub fn mask(&self) -> &MaskBinding {
         &self.mask
     }
+    /// Native decoded sample bit depth (`8` for Main, `10` for Main10 4:2:0).
+    #[must_use]
+    pub const fn bit_depth(&self) -> u8 {
+        self.bit_depth
+    }
+    /// Exact bit-depth and SPS VUI HDR/SDR colourimetry provenance for this frame (`RC-98`).
+    #[must_use]
+    pub const fn color_provenance(&self) -> Main10ColorProvenance {
+        self.color_provenance
+    }
+    /// Native masked 10-bit luma plane (`0..=1023`) when [`Self::bit_depth`] is `10`.
+    #[must_use]
+    pub fn luma_10bit(&self) -> Option<&[u16]> {
+        self.planes_10bit
+            .as_ref()
+            .map(|planes| planes[0].as_slice())
+    }
+    /// Native masked 10-bit Cb plane (`0..=1023`) when [`Self::bit_depth`] is `10`.
+    #[must_use]
+    pub fn cb_10bit(&self) -> Option<&[u16]> {
+        self.planes_10bit
+            .as_ref()
+            .map(|planes| planes[1].as_slice())
+    }
+    /// Native masked 10-bit Cr plane (`0..=1023`) when [`Self::bit_depth`] is `10`.
+    #[must_use]
+    pub fn cr_10bit(&self) -> Option<&[u16]> {
+        self.planes_10bit
+            .as_ref()
+            .map(|planes| planes[2].as_slice())
+    }
+    /// SHA-256 of packed planar `yuv420p10le` (`Y`, `Cb`, `Cr`, masked) when `bit_depth == 10`.
+    #[must_use]
+    pub fn i420_10le_sha256(&self) -> Option<ContentDigest> {
+        let [y, cb, cr] = self.planes_10bit.as_ref()?;
+        let mut hasher = fss_core::Sha256Hasher::new();
+        for plane in [y, cb, cr] {
+            for &sample in plane {
+                hasher.update(&sample.to_le_bytes());
+            }
+        }
+        let digest = match hasher.finalize() {
+            Ok(bytes) => ContentDigest::new(fss_core::DigestAlgorithm::Sha256, bytes),
+            Err(_) => {
+                let mut raw = Vec::with_capacity((y.len() + cb.len() + cr.len()) * 2);
+                for plane in [y, cb, cr] {
+                    for &sample in plane {
+                        raw.extend_from_slice(&sample.to_le_bytes());
+                    }
+                }
+                ContentDigest::sha256(&raw)
+            }
+        };
+        Some(digest)
+    }
     /// Packed RGB through the declared BT.601 limited-range transform
     /// ([`super::video_rgb::VIDEO_RGB_TRANSFORM`]), over the masked planes; masked pixels are
-    /// then set to the fixed RGB fill.
+    /// then set to the fixed RGB fill. Refuses silent HDR PQ/HLG truncation into SDR RGB (`RC-98`).
     pub fn to_rgb(&self) -> Result<Vec<u8>, RecordedDecodeError> {
+        if self.bit_depth == 10 && self.color_provenance.transfer_kind.is_hdr() {
+            return Err(RecordedDecodeError::H265(H265DecodeError::Unsupported(
+                UnsupportedFeature::Profile,
+            )));
+        }
         let dimensions = [self.unsealed.width, self.unsealed.height];
         let mut rgb = super::video_rgb::i420_to_rgb(&self.luma, &self.cb, &self.cr, dimensions)?;
         self.mask.apply_rgb(&mut rgb, dimensions)?;
@@ -640,7 +716,7 @@ impl<const LEGACY: bool> ProfiledRecordedH265Range<LEGACY> {
         let mut decoder = if LEGACY {
             Decoder::new_v1(limits)?
         } else {
-            Decoder::new(limits)?
+            Decoder::new_main10(limits)?
         };
         let mut inband = None;
         if let Some(entry) = inband_entry {
@@ -919,11 +995,33 @@ impl<const LEGACY: bool> ProfiledRecordedH265Range<LEGACY> {
         let span = &self.retained.manifest().segment_spans[index];
         // Mask every plane before any digest is taken or any consumer sees the pixels.
         let dimensions = [picture.width(), picture.height()];
+        let bit_depth = picture.bit_depth();
+        let color_provenance = picture_color_provenance(&picture);
         let mut luma = picture.luma().to_vec();
         let mut cb = picture.cb().to_vec();
         let mut cr = picture.cr().to_vec();
         self.mask.apply_luma(&mut luma, dimensions)?;
         self.mask.apply_chroma420(&mut cb, &mut cr, dimensions)?;
+        let planes_10bit = if bit_depth == 10 {
+            let mut luma10 = picture
+                .luma_10bit()
+                .ok_or(RecordedDecodeError::InvalidReceipt)?
+                .to_vec();
+            let mut cb10 = picture
+                .cb_10bit()
+                .ok_or(RecordedDecodeError::InvalidReceipt)?
+                .to_vec();
+            let mut cr10 = picture
+                .cr_10bit()
+                .ok_or(RecordedDecodeError::InvalidReceipt)?
+                .to_vec();
+            self.mask.apply_luma_10bit(&mut luma10, dimensions)?;
+            self.mask
+                .apply_chroma420_10bit(&mut cb10, &mut cr10, dimensions)?;
+            Some([luma10, cb10, cr10])
+        } else {
+            None
+        };
         // Plane digests are sealed lazily from these exact planes (see `RecordedH265Frame`).
         let placeholder = ContentDigest::sha256(&[]);
         let unsealed = RecordedH265FrameReceipt {
@@ -944,7 +1042,9 @@ impl<const LEGACY: bool> ProfiledRecordedH265Range<LEGACY> {
             i420_sha256: placeholder,
             cb_sha256: placeholder,
             cr_sha256: placeholder,
-            decoder: if self.inband.is_some() {
+            decoder: if bit_depth == 10 || self.decoder.used_main10_generation() {
+                h265_main10_decoder_identity()
+            } else if self.inband.is_some() {
                 h265_inband_decoder_identity()
             } else if picture.uses_tiles() {
                 h265_tiles_decoder_identity()
@@ -963,6 +1063,9 @@ impl<const LEGACY: bool> ProfiledRecordedH265Range<LEGACY> {
             luma,
             cb,
             cr,
+            bit_depth,
+            color_provenance,
+            planes_10bit,
             mask: self.mask.clone(),
         })
     }

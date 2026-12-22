@@ -46,6 +46,7 @@ const WATCH: (&[u8], &str) = (
 );
 const MAIN10: &[u8] =
     include_bytes!("../../../../../fss-codec-h265/tests/fixtures/decode/unsupported_main10.h265");
+const MAIN10_ORACLE_FIXTURE: (&[u8], &str) = codec_fixture!("main10_ipb_sao_deblock");
 const YUV422: &[u8] =
     include_bytes!("../../../../../fss-codec-h265/tests/fixtures/decode/unsupported_422.h265");
 const REXT_INTRA: &[u8] = include_bytes!(
@@ -394,8 +395,10 @@ fn ranges_starting_at_non_irap_pictures_are_refused() -> TestResult {
 }
 
 #[test]
-fn main10_422_and_range_extension_streams_are_typed_refusals() -> TestResult {
-    for (name, stream) in [("main10", MAIN10), ("yuv422", YUV422), ("rext", REXT_INTRA)] {
+fn main10_decodes_with_provenance_while_422_rext_and_legacy_v1_remain_typed_refusals() -> TestResult
+{
+    // 4:2:2 and Range Extensions MUST stay fail-closed typed refusals.
+    for (name, stream) in [("yuv422", YUV422), ("rext", REXT_INTRA)] {
         let imported = import(name, stream)?;
         assert_eq!(imported.format, "hevc");
         match whole_range(&imported) {
@@ -408,6 +411,45 @@ fn main10_422_and_range_extension_streams_are_typed_refusals() -> TestResult {
             }
             other => return Err(format!("{name}: expected unsupported, got {other:?}").into()),
         }
+    }
+    // Legacy RecordedH265RangeV1 preserves old-reader Main10 refusal for fixed v1 recipes.
+    let legacy_main10 = import("main10-legacy", MAIN10)?;
+    assert_eq!(legacy_main10.format, "hevc");
+    let v1_result = RecordedH265RangeV1::open(
+        &legacy_main10.deployment,
+        request(legacy_main10.identity, 0, legacy_main10.segments),
+        &legacy_main10.cx,
+    )
+    .and_then(|mut range| {
+        let mut frames = Vec::new();
+        while let Some(frame) = range.next_frame(&legacy_main10.deployment, &legacy_main10.cx)? {
+            frames.push(frame);
+        }
+        Ok(frames)
+    });
+    assert!(matches!(
+        v1_result,
+        Err(RecordedDecodeError::H265(H265DecodeError::Unsupported(_)))
+    ));
+
+    // Current RecordedH265Range decodes 10-bit 4:2:0 Main10 bit-exact against the FFmpeg oracle
+    // and preserves explicit 10-bit provenance + distinct Main10 decoder generation identity.
+    let imported = import("main10-oracle", MAIN10_ORACLE_FIXTURE.0)?;
+    assert_eq!(imported.format, "hevc");
+    let frames = whole_range(&imported)?;
+    let expected_digests = oracle(MAIN10_ORACLE_FIXTURE.1);
+    assert_eq!(frames.len(), expected_digests.len());
+    for (frame, expected) in frames.iter().zip(expected_digests.iter()) {
+        assert_eq!(frame.bit_depth(), 10);
+        assert_eq!(frame.color_provenance().bit_depth, 10);
+        assert_eq!(
+            frame.receipt().decoder_identity(),
+            h265_main10_decoder_identity()
+        );
+        let got_10le = frame
+            .i420_10le_sha256()
+            .ok_or("missing 10-bit I420 digest")?;
+        assert_eq!(got_10le.to_text(), *expected);
     }
     Ok(())
 }

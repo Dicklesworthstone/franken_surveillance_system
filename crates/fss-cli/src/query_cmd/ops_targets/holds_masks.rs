@@ -467,12 +467,16 @@ fn inspect_privacy_masks<'a>(
         rows.push(row);
     }
 
-    source
-        .revalidate_snapshot_metadata()
-        .and_then(|()| source.revalidate())
-        .map_err(|err| {
-            mask_read_refusal(matches!(err, FileIngestError::CancellationRequested { .. }))
-        })?;
+    let revalidated = match source.revalidate_snapshot_metadata() {
+        Ok(()) => source.revalidate(),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = revalidated {
+        return Err(mask_read_refusal(matches!(
+            err,
+            FileIngestError::CancellationRequested { .. }
+        )));
+    }
     if observe()? != session {
         return Err(session_refusal());
     }

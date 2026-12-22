@@ -720,14 +720,13 @@ class TestDifferentialOracle(unittest.TestCase):
             # Both must agree this schema is valid Draft 2020-12
             validator_cls.check_schema(doc)
 
-        # Test invalid schemas: both must flag them
-        invalid_cases = [
+        # Test invalid meta-schema structural cases: both check_schema() and schema_validate.audit() must flag them
+        invalid_meta_cases = [
             {"$schema": DIALECT_2020_12, "type": "not_a_type"},
             {"$schema": DIALECT_2020_12, "items": [{"type": "string"}]},  # tuple in items
             {"$schema": DIALECT_2020_12, "multipleOf": -1},
-            {"$schema": DIALECT_2020_12, "pattern": "["},
         ]
-        for inv in invalid_cases:
+        for inv in invalid_meta_cases:
             with self.assertRaises(Exception):
                 validator_cls.check_schema(inv)
 
@@ -736,6 +735,18 @@ class TestDifferentialOracle(unittest.TestCase):
                 (p / "inv.json").write_text(json.dumps(inv), encoding="utf-8")
                 report = schema_validate.audit(schemas_dir=p)
                 self.assertEqual(report["status"], "failed")
+
+        # Draft 2020-12 treats `"format": "regex"` on `pattern` as an annotation in check_schema(),
+        # so jsonschema rejects invalid regex patterns when compiling/validating; schema_validate.audit()
+        # rejects them eagerly at schema audit time.
+        invalid_regex_schema = {"$schema": DIALECT_2020_12, "pattern": "["}
+        with self.assertRaises(Exception):
+            validator_cls(invalid_regex_schema).validate("x")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            p = Path(temp_dir)
+            (p / "inv_regex.json").write_text(json.dumps(invalid_regex_schema), encoding="utf-8")
+            report = schema_validate.audit(schemas_dir=p)
+            self.assertEqual(report["status"], "failed")
 
 
 class TestSubprocessCleanEnvironment(unittest.TestCase):

@@ -123,7 +123,7 @@ const COMPACT_ORIENT_ALLOWED_KEYS: &[&str] = &[
 ];
 
 /// Wire-client validation policy controlling legacy compact fallback and expected bindings.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WireClientPolicy {
     /// Expected principal ID (`None` skips principal pin).
     pub expected_principal: Option<String>,
@@ -132,16 +132,6 @@ pub struct WireClientPolicy {
     /// Explicit opt-in compatibility fallback for legacy pre-RC-80 compact bytes that carried
     /// `schema: "fss.agent_response_envelope.v1"` + `wireProfile`. Default is `false` (strict)!
     pub allow_legacy_v1_compact_fallback: bool,
-}
-
-impl Default for WireClientPolicy {
-    fn default() -> Self {
-        Self {
-            expected_principal: None,
-            expected_basis_digest: None,
-            allow_legacy_v1_compact_fallback: false,
-        }
-    }
 }
 
 /// Separate cost accounting for view tokens, compact wire bytes, and subsequent hydration reads.
@@ -344,19 +334,13 @@ fn req_digest(obj: &JsonObject, key: &'static str) -> Result<ContentDigest, Comp
     ContentDigest::parse(text).map_err(|_| CompactWireError::MissingOrInvalidField(key))
 }
 
-fn req_obj<'a>(
-    obj: &'a JsonObject,
-    key: &'static str,
-) -> Result<&'a JsonObject, CompactWireError> {
+fn req_obj<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a JsonObject, CompactWireError> {
     obj.get(key)
         .and_then(Value::object)
         .ok_or(CompactWireError::MissingOrInvalidField(key))
 }
 
-fn req_str_array(
-    obj: &JsonObject,
-    key: &'static str,
-) -> Result<Vec<String>, CompactWireError> {
+fn req_str_array(obj: &JsonObject, key: &'static str) -> Result<Vec<String>, CompactWireError> {
     let arr = obj
         .get(key)
         .and_then(Value::array)
@@ -424,9 +408,9 @@ pub fn classify_and_validate_agent_reply(
 ) -> Result<ParsedAgentWireReply, CompactWireError> {
     let trimmed = raw_json.trim_end_matches(['\r', '\n']);
     let parsed = parse(trimmed).map_err(|e| CompactWireError::MalformedJson(e.to_string()))?;
-    let obj = parsed
-        .object()
-        .ok_or_else(|| CompactWireError::MalformedJson("top-level value must be JSON object".to_owned()))?;
+    let obj = parsed.object().ok_or_else(|| {
+        CompactWireError::MalformedJson("top-level value must be JSON object".to_owned())
+    })?;
 
     let schema = req_str(obj, "schema")?;
     let has_wire_profile = has_key(obj, "wireProfile");
@@ -689,14 +673,15 @@ fn parse_compact_reply(
         )
     };
 
-    let full_response_digest = if is_pulse || (legacy_fallback && !has_key(obj, "fullResponseDigest")) {
-        match &hydration {
-            CompactHydrationState::PricedOffer { answer_digest, .. } => *answer_digest,
-            CompactHydrationState::ResnapshotRequired { .. } => payload_digest,
-        }
-    } else {
-        req_digest(obj, "fullResponseDigest")?
-    };
+    let full_response_digest =
+        if is_pulse || (legacy_fallback && !has_key(obj, "fullResponseDigest")) {
+            match &hydration {
+                CompactHydrationState::PricedOffer { answer_digest, .. } => *answer_digest,
+                CompactHydrationState::ResnapshotRequired { .. } => payload_digest,
+            }
+        } else {
+            req_digest(obj, "fullResponseDigest")?
+        };
 
     // Cross-check hydration offer against compressionReceipt & fullResponseDigest!
     let (quoted_hydration_bytes, quoted_hydration_tokens) = match &hydration {

@@ -28,8 +28,8 @@ use fss_codec_h265::color_provenance::{
 use fss_codec_h265::{
     ColorDescription, DecodeError, Decoder, DecoderLimits, UnsupportedFeature, VideoSignal,
 };
-use fss_core::build_provenance::{BuildProvenance, BuildProvenanceInputs};
 use fss_core::ContentDigest;
+use fss_core::build_provenance::{BuildProvenance, BuildProvenanceInputs};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -91,8 +91,10 @@ fn case_1_main10_420_end_to_end_decode_matches_lab_oracle_and_preserves_provenan
     let logger = JsonlLogger::open()?;
     let start = Instant::now();
 
-    let stream = include_bytes!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.h265");
-    let oracle_text = include_str!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.sha256");
+    let stream =
+        include_bytes!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.h265");
+    let oracle_text =
+        include_str!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.sha256");
 
     let mut decoder = Decoder::new_main10(DecoderLimits::default())?;
     let mut pictures = decoder.decode_annex_b(stream)?;
@@ -130,7 +132,10 @@ fn case_1_main10_420_end_to_end_decode_matches_lab_oracle_and_preserves_provenan
         // SDR Main10 picture converts cleanly with provenance preserved.
         let (rgb, conv_prov) =
             convert_picture_for_sdr_detector(pic, ToneMapContract::NoneRefuseHdrToSdr)?;
-        assert_eq!(rgb.len(), (pic.width() as usize) * (pic.height() as usize) * 3);
+        assert_eq!(
+            rgb.len(),
+            (pic.width() as usize) * (pic.height() as usize) * 3
+        );
         assert_eq!(conv_prov.bit_depth, 10);
     }
 
@@ -153,10 +158,14 @@ fn case_2_rext_422_and_range_extension_fail_closed_zero_corrupted_frames() -> Te
     let start = Instant::now();
 
     let s422 = include_bytes!("../../fss-codec-h265/tests/fixtures/decode/unsupported_422.h265");
-    let srext =
-        include_bytes!("../../fss-codec-h265/tests/fixtures/decode/unsupported_rext_main_intra.h265");
+    let srext = include_bytes!(
+        "../../fss-codec-h265/tests/fixtures/decode/unsupported_rext_main_intra.h265"
+    );
 
-    for (label, bytes) in [("422_chroma", s422.as_slice()), ("rext_main_intra", srext.as_slice())] {
+    for (label, bytes) in [
+        ("422_chroma", s422.as_slice()),
+        ("rext_main_intra", srext.as_slice()),
+    ] {
         let mut dec = Decoder::new_main10(DecoderLimits::default())?;
         let res = dec.decode_annex_b(bytes);
         assert!(
@@ -250,8 +259,12 @@ fn case_3_forged_or_stale_qualification_receipt_cannot_promote_capabilities() ->
         receipt_sha256: format!("sha256:{}", "b".repeat(64)),
         attested_capabilities: vec!["h265_main10_420_decode:vui_hdr_provenance_guarded".to_owned()],
     };
-    let entries = fss_cli::capabilities_witness::capability_witness_table(15, 70, 36, 32, 2, 36, 36);
-    assert!(evaluate_qualified_capabilities(&dirty_prov, &entries, Some(&matching_tree_receipt)).is_empty());
+    let entries =
+        fss_cli::capabilities_witness::capability_witness_table(15, 70, 36, 32, 2, 36, 36);
+    assert!(
+        evaluate_qualified_capabilities(&dirty_prov, &entries, Some(&matching_tree_receipt))
+            .is_empty()
+    );
 
     let cap_sha = ContentDigest::sha256(json_stale.as_bytes()).to_string();
     logger.log(
@@ -375,12 +388,21 @@ fn case_5_hdr_pq_and_hlg_silent_truncation_refused_fail_closed() -> TestResult {
     // 3. Explicit matching PQ/HLG tone-mapping succeeds with exact applied_tone_map provenance.
     let (pq_rgb, pq_out_prov) =
         convert_picture_for_sdr_detector(&pq_pic, ToneMapContract::ExplicitPqToSdr)?;
-    assert_eq!(pq_rgb.len(), (base_pic.width() as usize) * (base_pic.height() as usize) * 3);
-    assert_eq!(pq_out_prov.applied_tone_map, Some(ToneMapContract::ExplicitPqToSdr));
+    assert_eq!(
+        pq_rgb.len(),
+        (base_pic.width() as usize) * (base_pic.height() as usize) * 3
+    );
+    assert_eq!(
+        pq_out_prov.applied_tone_map,
+        Some(ToneMapContract::ExplicitPqToSdr)
+    );
     let (hlg_rgb, hlg_out_prov) =
         convert_picture_for_sdr_detector(&hlg_pic, ToneMapContract::ExplicitHlgToSdr)?;
     assert_eq!(hlg_rgb.len(), pq_rgb.len());
-    assert_eq!(hlg_out_prov.applied_tone_map, Some(ToneMapContract::ExplicitHlgToSdr));
+    assert_eq!(
+        hlg_out_prov.applied_tone_map,
+        Some(ToneMapContract::ExplicitHlgToSdr)
+    );
 
     logger.log(
         "case_5_hdr_pq_hlg_provenance",
@@ -424,6 +446,152 @@ fn case_6_capabilities_json_is_byte_identical_and_canonically_sorted() -> TestRe
         &cap_sha,
         0,
         "byte_identical",
+        start.elapsed().as_micros(),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn case_7_fss_file_cli_decodes_main10_end_to_end_and_refuses_rext() -> TestResult {
+    use std::process::Command;
+
+    let logger = JsonlLogger::open()?;
+    let start = Instant::now();
+
+    let base_dir = env::temp_dir().join(format!(
+        "fss-rc-t91-fss-file-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir_all(&base_dir)?;
+    let fss_file_bin = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file");
+
+    let run_import_decode = |label: &str,
+                             bytes: &[u8],
+                             segment_count: usize|
+     -> Result<
+        (std::process::Output, std::process::Output),
+        Box<dyn std::error::Error>,
+    > {
+        let work = base_dir.join(label);
+        let root = work.join("deployment");
+        fs::create_dir_all(&work)?;
+        let input = work.join("sample.h265");
+        fs::write(&input, bytes)?;
+        let import_out = Command::new(&fss_file_bin)
+            .args(["import", "--root"])
+            .arg(&root)
+            .args([
+                "--site",
+                "site:rc-t91",
+                "--sensor",
+                "sensor:main10",
+                "--stream",
+                "stream:main10",
+                "--receive-time-ns",
+                "1000000000",
+                "--input",
+            ])
+            .arg(&input)
+            .output()?;
+        fs::remove_file(&input)?;
+        if !import_out.status.success() {
+            return Err(format!(
+                "{label} import failed: {}",
+                String::from_utf8_lossy(&import_out.stderr)
+            )
+            .into());
+        }
+        let stdout = String::from_utf8(import_out.stdout.clone())?;
+        let import_id = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("import_identity="))
+            .ok_or("missing import_identity")?;
+        let count_str = segment_count.to_string();
+        let decode_out = Command::new(&fss_file_bin)
+            .args(["decode", "--root"])
+            .arg(&root)
+            .args([
+                "--site",
+                "site:rc-t91",
+                "--import-id",
+                import_id,
+                "--segment",
+                "0",
+                "--segment-count",
+                &count_str,
+                "--interpretation",
+                "ycbcr",
+            ])
+            .output()?;
+        Ok((import_out, decode_out))
+    };
+
+    // 1. Positive end-to-end Main10 4:2:0 decode through real `fss-file` binary.
+    let main10_stream =
+        include_bytes!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.h265");
+    let main10_oracle =
+        include_str!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.sha256");
+    let expected_digests: Vec<String> = main10_oracle
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split_whitespace().nth(2))
+        .map(|hex| format!("sha256:{hex}"))
+        .collect();
+    let (_imp, dec) = run_import_decode("main10-cli", main10_stream, expected_digests.len())?;
+    assert!(
+        dec.status.success(),
+        "fss-file decode Main10 failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&dec.stdout),
+        String::from_utf8_lossy(&dec.stderr)
+    );
+    let dec_stdout = String::from_utf8(dec.stdout)?;
+    let observed_10le: Vec<String> = dec_stdout
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("frame_i420_10le_sha256=")
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(observed_10le, expected_digests);
+    let observed_bit_depths: Vec<&str> = dec_stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("frame_bit_depth="))
+        .collect();
+    assert_eq!(observed_bit_depths.len(), expected_digests.len());
+    assert!(observed_bit_depths.iter().all(|depth| *depth == "10"));
+    assert!(dec_stdout.contains("pixel_format=h265_yuv420p10_luma"));
+    let expected_decoder =
+        fss_reference::ingest::recorded_decode::h265::h265_main10_decoder_identity().to_text();
+    assert!(dec_stdout.contains(&format!("decoder_identity={expected_decoder}")));
+
+    // 2. Negative fail-closed RExt (4:2:2 / Main Intra) through real `fss-file` binary.
+    let s422 = include_bytes!("../../fss-codec-h265/tests/fixtures/decode/unsupported_422.h265");
+    let srext = include_bytes!(
+        "../../fss-codec-h265/tests/fixtures/decode/unsupported_rext_main_intra.h265"
+    );
+    for (label, bytes) in [
+        ("rext-422-cli", s422.as_slice()),
+        ("rext-intra-cli", srext.as_slice()),
+    ] {
+        let (_imp, dec_neg) = run_import_decode(label, bytes, 1)?;
+        assert!(!dec_neg.status.success(), "{label} must fail closed");
+        let stderr = String::from_utf8_lossy(&dec_neg.stderr);
+        assert!(
+            stderr.contains("refusal_id=ERR-DECODE-H265-UNSUPPORTED-001"),
+            "{label} expected ERR-DECODE-H265-UNSUPPORTED-001, got stderr={stderr}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base_dir);
+    logger.log(
+        "case_7_fss_file_cli_main10_e2e",
+        "main10_420_cli",
+        10,
+        observed_10le.first().map_or("none", String::as_str),
+        "n/a",
+        0,
+        "pass",
         start.elapsed().as_micros(),
     )?;
     Ok(())
