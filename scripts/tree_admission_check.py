@@ -18,65 +18,26 @@ import hashlib
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
-MANIFEST_LINE = re.compile(r"^([0-9a-f]{64})  ([^\r\n]+)$")
-DELTA_REMOVE_LINE = re.compile(r"^DELETE  ([^\r\n]+)$")
-MANIFEST_FILES = {"MANIFEST.sha256", "MANIFEST.delta.sha256"}
+if __package__:
+    from . import manifest_audit
+else:
+    import manifest_audit
+
+compute_manifest_root = manifest_audit.compute_manifest_root
 ROOT_JUNK_PREFIXES = ("storage.sqlite3",)
 ROOT_JUNK_SUFFIXES = (".sqlite3", ".sqlite3-wal", ".sqlite3-shm", ".db", ".db-wal", ".db-shm", ".tmp")
-EXCLUDED_WALK_DIRS = {
-    ".git",
-    ".ee",
-    ".beads",
-    ".claude",
-    ".ntm",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".agent_mail.db",
-    "target",
-    "dist",
-    "secrets",
-    "credentials",
-    "captures",
-    "archive-spool",
-    "model-cache",
-    "qualification-artifacts",
-    "node_modules",
-    ".next",
-}
-EXCLUDED_ARCHIVE_PREFIXES = {
-    Path("device-fixtures/private"),
-    Path("qualification-artifacts"),
-    Path("website/node_modules"),
-    Path("website/.next"),
-    Path("website/out"),
-    Path("website/.wrangler"),
-    Path("website/.ruff_cache"),
-    Path("website/art/estate/assets"),
-    Path("website/art/estate/build"),
-}
 
 
-def is_excluded_archive_path(relative: Path) -> bool:
-    """Match scripts/manifest_audit.py + explicitly excluded local build outputs (e.g. .rch-target-*)."""
-    if not relative.parts:
-        return False
-    if relative.as_posix() in MANIFEST_FILES:
-        return True
-    if relative.name == ".DS_Store" or "__pycache__" in relative.parts or relative.suffix in {".pyc", ".pyo"}:
-        return True
-    top = relative.parts[0]
-    if top in EXCLUDED_WALK_DIRS or top.startswith(".rch-target-"):
-        return True
-    if len(relative.parts) >= 2 and top == "website" and relative.parts[1].startswith(".next"):
-        return True
-    return any(relative == prefix or prefix in relative.parents for prefix in EXCLUDED_ARCHIVE_PREFIXES)
+def is_excluded_archive_directory(relative: Path) -> bool:
+    """Archive-only RCH outputs are not inputs. Tracked paths still require coverage."""
+    return (not manifest_audit.within_source_tree(relative)
+            or bool(relative.parts and relative.parts[0].startswith(".rch-target-")))
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -98,11 +59,13 @@ def run_git(root: Path, *args: str) -> tuple[int, str, str]:
             cwd=str(root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
     except FileNotFoundError:
         return 127, "", "git executable not found on PATH"
+    except (OSError, UnicodeDecodeError) as exc:
+        return 1, "", f"Git input could not be read: {exc}"
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -150,13 +113,14 @@ def scan_symlink_escapes(root: Path) -> tuple[list[str], list[str]]:
                 try:
                     target = full_d.resolve(strict=False)
                     target.relative_to(resolved_root)
-                except ValueError:
+                except (OSError, ValueError, RuntimeError):
                     escapes.append(full_d.relative_to(root).as_posix())
+                else:
+                    if not is_excluded_archive_directory(full_d.relative_to(root)):
+                        unreadable.append(full_d.relative_to(root).as_posix())
                 continue
             rel_child = Path(d) if rel_dir == Path(".") else rel_dir / d
-            if (d in EXCLUDED_WALK_DIRS or d.startswith(".rch-target-")) and rel_dir == Path("."):
-                continue
-            if d in {"node_modules", ".next", "__pycache__"} or is_excluded_archive_path(rel_child):
+            if is_excluded_archive_directory(rel_child):
                 continue
             pruned.append(d)
         dirnames[:] = pruned
@@ -167,8 +131,11 @@ def scan_symlink_escapes(root: Path) -> tuple[list[str], list[str]]:
                 try:
                     target = full_f.resolve(strict=False)
                     target.relative_to(resolved_root)
-                except ValueError:
+                except (OSError, ValueError, RuntimeError):
                     escapes.append(full_f.relative_to(root).as_posix())
+                else:
+                    if manifest_audit.is_source_path(full_f.relative_to(root)):
+                        unreadable.append(full_f.relative_to(root).as_posix())
     return sorted(set(escapes)), sorted(set(unreadable))
 
 
@@ -196,7 +163,7 @@ def scan_archive_untracked(root: Path, entries: dict[str, str]) -> tuple[list[st
             if full_d.is_symlink():
                 continue
             rel_child = Path(d) if rel_dir == Path(".") else rel_dir / d
-            if is_excluded_archive_path(rel_child):
+            if is_excluded_archive_directory(rel_child):
                 continue
             pruned.append(d)
         dirnames[:] = pruned
@@ -204,7 +171,7 @@ def scan_archive_untracked(root: Path, entries: dict[str, str]) -> tuple[list[st
         for f in sorted(filenames):
             full_f = cur / f
             rel_file = Path(f) if rel_dir == Path(".") else rel_dir / f
-            if is_excluded_archive_path(rel_file):
+            if not manifest_audit.is_source_path(rel_file):
                 continue
             if rel_dir == Path(".") and is_root_junk(f):
                 continue
@@ -220,63 +187,33 @@ def parse_manifest(root: Path) -> tuple[dict[str, str], list[str], list[str], li
     errors: list[str] = []
     error_ids: list[str] = []
     unreadable: list[str] = []
-    entries: dict[str, str] = {}
-    base_path = root / "MANIFEST.sha256"
-    delta_path = root / "MANIFEST.delta.sha256"
-
-    if not base_path.is_file():
-        errors.append("missing MANIFEST.sha256")
-        error_ids.append("ERR-MANIFEST-MISSING")
-        return entries, errors, error_ids, unreadable
-
-    try:
-        raw_base = base_path.read_text(encoding="utf-8", errors="strict")
-    except (OSError, UnicodeDecodeError) as exc:
-        errors.append(f"unreadable MANIFEST.sha256: {exc}")
-        error_ids.append("ERR-TREE-UNREADABLE-INPUT")
-        unreadable.append("MANIFEST.sha256")
-        return entries, errors, error_ids, unreadable
-
-    for lineno, line in enumerate(raw_base.splitlines(), start=1):
-        if not line.strip():
-            continue
-        m = MANIFEST_LINE.match(line)
-        if not m:
-            errors.append(f"malformed MANIFEST.sha256 line {lineno}")
-            error_ids.append("ERR-MANIFEST-CORRUPT")
-            return entries, errors, error_ids, unreadable
-        digest, rel = m.group(1), m.group(2)
-        entries[rel] = digest
-
-    if delta_path.is_file():
+    layers: list[dict[str, str]] = []
+    for name, corrupt in zip(manifest_audit.LAYER_NAMES,
+                             ("ERR-MANIFEST-CORRUPT", "ERR-MANIFEST-DELTA-CORRUPT"), strict=True):
         try:
-            raw_delta = delta_path.read_text(encoding="utf-8", errors="strict")
+            raw = manifest_audit.read_manifest_layer(root / name)
+        except FileNotFoundError:
+            errors.append(f"missing {name}")
+            error_ids.append("ERR-MANIFEST-MISSING")
+        except manifest_audit.ManifestError as exc:
+            errors.extend(exc.findings)
+            error_ids.append(corrupt)
         except (OSError, UnicodeDecodeError) as exc:
-            errors.append(f"unreadable MANIFEST.delta.sha256: {exc}")
+            errors.append(f"unreadable {name}: {exc}")
             error_ids.append("ERR-TREE-UNREADABLE-INPUT")
-            unreadable.append("MANIFEST.delta.sha256")
-            return entries, errors, error_ids, unreadable
-        for lineno, line in enumerate(raw_delta.splitlines(), start=1):
-            if not line.strip():
-                continue
-            m = MANIFEST_LINE.match(line)
-            if m:
-                entries[m.group(2)] = m.group(1)
-                continue
-            rm = DELTA_REMOVE_LINE.match(line)
-            if rm:
-                entries.pop(rm.group(1), None)
-                continue
-            errors.append(f"malformed or truncated MANIFEST.delta.sha256 line {lineno}: {line!r}")
-            error_ids.append("ERR-MANIFEST-DELTA-CORRUPT")
-            return entries, errors, error_ids, unreadable
-
+            unreadable.append(name)
+        else:
+            findings: list[str] = []
+            layers.append(manifest_audit.parse_manifest_text(name, raw, findings))
+            if findings:
+                errors.extend(findings)
+                error_ids.append(corrupt)
+    if errors:
+        return {}, errors, error_ids, unreadable
+    entries = manifest_audit.merge_layers(layers[0], layers[1], errors)
+    if errors:
+        error_ids.append("ERR-MANIFEST-DELTA-CORRUPT" if entries else "ERR-MANIFEST-CORRUPT")
     return entries, errors, error_ids, unreadable
-
-
-def compute_manifest_root(entries: dict[str, str]) -> str:
-    canonical = "".join(f"{entries[k]}  {k}\n" for k in sorted(entries.keys()))
-    return "sha256:" + sha256_bytes(canonical.encode("utf-8"))
 
 
 def verify_manifest_entries(
@@ -338,6 +275,7 @@ def check_tree(
     unstaged_changes: list[str] = []
     untracked_files: list[str] = []
     missing_indexed_paths: list[str] = []
+    indexed_paths: set[str] | None = None
     git_porcelain: list[str] = []
 
     if has_git:
@@ -387,11 +325,10 @@ def check_tree(
             git_failed = True
             errors.append(f"git status --porcelain failed (rc={rc_porcelain}): {err_porcelain.strip()}")
 
-        rc_ls, out_ls, err_ls = run_git(root, "ls-files")
+        rc_ls, out_ls, err_ls = run_git(root, "ls-files", "-z")
         if rc_ls == 0:
-            for rel in out_ls.splitlines():
-                if rel and not (root / rel).exists():
-                    missing_indexed_paths.append(rel)
+            indexed_paths = set(out_ls.split("\0")) - {""}
+            missing_indexed_paths = sorted(rel for rel in indexed_paths if not (root / rel).exists())
         else:
             git_failed = True
             errors.append(f"git ls-files failed (rc={rc_ls}): {err_ls.strip()}")
@@ -440,9 +377,26 @@ def check_tree(
     unreadable_paths.extend(man_unreadable)
 
     manifest_root_sha256 = compute_manifest_root(entries) if entries and not man_errors else None
+    if not verify_manifest_contents:
+        errors.append("source contents unverified under --skip-content-hash")
+        error_ids.append("ERR-MANIFEST-CONTENT-UNVERIFIED")
     manifest_missing: list[str] = []
     manifest_mismatched: list[str] = []
     if entries and not man_errors:
+        if indexed_paths is not None:
+            absent_layers = sorted(set(manifest_audit.LAYER_NAMES) - indexed_paths)
+            if absent_layers:
+                errors.append("manifest layer(s) absent from index: " + ", ".join(absent_layers))
+                error_ids.append("ERR-MANIFEST-MISSING")
+            uncovered = sorted(rel for rel in indexed_paths - entries.keys()
+                               if manifest_audit.is_source_path(Path(rel)))
+            if uncovered:
+                errors.append(f"{len(uncovered)} indexed source(s) absent from manifest: {', '.join(uncovered[:10])}")
+                error_ids.append("ERR-MANIFEST-UNCOVERED-SOURCE")
+            unindexed = sorted(entries.keys() - indexed_paths)
+            if unindexed:
+                errors.append(f"{len(unindexed)} manifest source(s) absent from index: {', '.join(unindexed[:10])}")
+                error_ids.append("ERR-MANIFEST-MISSING-FILE")
         manifest_missing, manifest_mismatched, entry_unreadable = verify_manifest_entries(
             root, entries, verify_contents=verify_manifest_contents
         )
@@ -583,7 +537,8 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--require-clean", action="store_true")
     parser.add_argument("--require-git-clean", action="store_true")
-    parser.add_argument("--skip-content-hash", action="store_true")
+    parser.add_argument("--skip-content-hash", action="store_true",
+                        help="Inspect structure only. Cannot produce a clean build identity.")
     parser.add_argument("--binary-manifest-root", type=str, default=None)
     parser.add_argument("--emit-repro-dir", type=Path, default=None)
     parser.add_argument("--emit-env", action="store_true")

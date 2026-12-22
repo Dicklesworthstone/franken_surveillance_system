@@ -158,6 +158,16 @@ run probe "$@"
         self.assertIn("run semantic-plane-doctests python3 - docs/enforcement/", source)
         self.assertIn('run capacity-preflight python3 "$ROOT/scripts/capacity_check.py"', source)
 
+    def test_rust_compiler_binding_uses_a_recorded_content_check(self) -> None:
+        source = QUALIFY_SH.read_text(encoding="utf-8")
+        lane = source.split("rust_lane() {", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("--skip-content-hash", source)
+        self.assertIn('run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py"', lane)
+        self.assertIn('--require-clean --emit-env', lane)
+        self.assertIn('done < "$RECEIPT_DIR/rust-source-binding.log"', lane)
+        self.assertLess(lane.index("run rust-source-binding"), lane.index("run metadata"))
+        self.assertIn("unset FSS_BUILD_GIT_COMMIT FSS_BUILD_GIT_TREE", lane)
+
     def test_shell_syntax_qualify_and_wired_lanes(self) -> None:
         scripts = [str(QUALIFY_SH), *(str(REPO_ROOT / rel) for _, rel, _, _ in WIRED_LANES)]
         scripts.extend(str(REPO_ROOT / "scripts" / "lanes" / f"{lane}.sh") for lane in ("agent", "threat", "privacy", "media", "model", "geometry", "archive"))

@@ -35,7 +35,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import manifest_audit
 import tree_admission_check as tac
+from e2e import rc_runner_guard
 
 
 def sha256_file(path: Path) -> str:
@@ -79,11 +81,13 @@ def build_clean_temp_repo(base: Path) -> tuple[Path, str]:
     }
     manifest_text = "".join(f"{entries[k]}  {k}\n" for k in sorted(entries))
     (repo / "MANIFEST.sha256").write_text(manifest_text, encoding="utf-8")
+    (repo / "MANIFEST.delta.sha256").write_bytes(b"")
 
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.email", "ci@fss.local"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.name", "FSS CI"], cwd=str(repo), check=True)
-    subprocess.run(["git", "add", "README.md", "src/lib.rs", "MANIFEST.sha256"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "README.md", "src/lib.rs", "MANIFEST.sha256", "MANIFEST.delta.sha256"],
+                   cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-q", "-m", "clean baseline"], cwd=str(repo), check=True)
     return repo, tac.compute_manifest_root(entries)
 
@@ -749,6 +753,180 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
         self.assertFalse(dest.exists())
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", run.stderr)
+
+
+    def test_18_identical_git_and_archive_inputs_have_two_stable_roots(self) -> None:
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        names = ["README.md", "src/lib.rs", "src/échantillon 1.txt"]
+        (repo / names[-1]).write_bytes(b"added\n")
+        rows = [f"{sha256_file(repo / name)}  {name}\n" for name in names]
+        expected_binary = "sha256:" + hashlib.sha256("".join(rows).encode()).hexdigest()
+        expected_audit = "sha256:" + hashlib.sha256(b"".join(
+            hashlib.sha256((repo / name).read_bytes()).digest() + b"\0" + name.encode() + b"\n"
+            for name in names
+        )).hexdigest()
+        self.assertNotEqual(expected_binary, expected_audit)
+        for label, base, delta in [
+            ("flat", "".join(reversed(rows)), ""),
+            ("layered", "0" * 64 + "  README.md\n" + rows[1], rows[2] + rows[0]),
+        ]:
+            with self.subTest(label=label):
+                (repo / "MANIFEST.sha256").write_text(base, encoding="utf-8")
+                (repo / "MANIFEST.delta.sha256").write_text(delta, encoding="utf-8")
+                subprocess.run(["git", "add", names[-1], "MANIFEST.sha256", "MANIFEST.delta.sha256"],
+                               cwd=repo, timeout=15, check=True)
+                subprocess.run(["git", "commit", "-q", "-m", label], cwd=repo, timeout=15, check=True)
+                commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=15).strip()
+                self.assertEqual(rc_runner_guard.compute_committed_manifest_root(repo, commit),
+                                 (expected_binary, None))
+                snapshot = self.tmp_dir / label
+                snapshot.mkdir()
+                archive = subprocess.check_output(["git", "archive", commit], cwd=repo, timeout=15)
+                subprocess.run(["tar", "-x", "-C", str(snapshot)], input=archive, timeout=15, check=True)
+                for tree in (repo, snapshot):
+                    rc, report = self.run_cli(tree, "--require-clean")
+                    self.assertEqual(rc, 0, report["errors"])
+                    self.assertEqual(report["git_commit_sha"], commit if tree == repo else None)
+                    self.assertEqual(report["manifest_root_sha256"], expected_binary)
+                    old_root = manifest_audit.ROOT
+                    manifest_audit.ROOT = tree
+                    try:
+                        audit = manifest_audit.audit(tree / "MANIFEST.sha256", tree / "MANIFEST.delta.sha256")
+                    finally:
+                        manifest_audit.ROOT = old_root
+                    self.assertEqual(audit["effectiveRoot"], expected_audit)
+                    self.assertEqual(audit["changedEntries"], int(label == "layered"))
+                    self.assertEqual(audit["addedEntries"], int(label == "layered"))
+
+    def test_19_invalid_layers_never_admit_a_clean_package_or_bound_revision(self) -> None:
+        row = hashlib.sha256(b"one\n").hexdigest().encode() + b"  a.txt\n"
+        stale = b"0" * 64 + b"  a.txt\n"
+        for case, base, delta, error in [
+            ("no-base", None, row, "ERR-MANIFEST-MISSING"),
+            ("no-delta", row, None, "ERR-MANIFEST-MISSING"),
+            ("empty", b"\n", b"", "ERR-MANIFEST-CORRUPT"),
+            ("duplicate-base", row + row, b"", "ERR-MANIFEST-CORRUPT"),
+            ("duplicate-delta", stale, row + row, "ERR-MANIFEST-DELTA-CORRUPT"),
+            ("redundant", row, row, "ERR-MANIFEST-DELTA-CORRUPT"),
+            ("delete", row, b"DELETE  absent\n", "ERR-MANIFEST-DELTA-CORRUPT"),
+            ("alias", row, row.replace(b"a.txt", b"./a.txt"), "ERR-MANIFEST-DELTA-CORRUPT"),
+            ("utf8", row, b"\xff", "ERR-TREE-UNREADABLE-INPUT"),
+            ("extra-source", row, b"", "ERR-TREE-UNTRACKED-FILES"),
+            ("missing-source", row, row.replace(b"a.txt", b"gone"), "ERR-MANIFEST-MISSING-FILE"),
+            ("excluded-source", row, row.replace(b"a.txt", b"target/gen"), "ERR-MANIFEST-DELTA-CORRUPT"),
+            ("stale", stale, b"", "ERR-MANIFEST-HASH-MISMATCH"),
+        ]:
+            with self.subTest(case=case):
+                repo = self.tmp_dir / case
+                repo.mkdir()
+                (repo / "a.txt").write_bytes(b"one\n")
+                tracked = ["a.txt"]
+                if case == "extra-source":
+                    (repo / "b.txt").write_bytes(b"two\n")
+                    tracked.append("b.txt")
+                if case == "excluded-source":
+                    (repo / "target").mkdir()
+                    (repo / "target/gen").write_bytes(b"one\n")
+                    tracked.append("target/gen")
+                for path, layer in (("MANIFEST.sha256", base), ("MANIFEST.delta.sha256", delta)):
+                    if layer is not None:
+                        (repo / path).write_bytes(layer)
+                        tracked.append(path)
+                before = {name: (repo / name).read_bytes() for name in tracked}
+                old_root = manifest_audit.ROOT
+                manifest_audit.ROOT = repo
+                try:
+                    with self.assertRaises(manifest_audit.ManifestError):
+                        manifest_audit.audit(repo / "MANIFEST.sha256", repo / "MANIFEST.delta.sha256")
+                finally:
+                    manifest_audit.ROOT = old_root
+                snapshot = tac.check_tree(repo, require_clean=True)
+                self.assertIn(error, snapshot["error_ids"], snapshot)
+                self.assertEqual(snapshot["disposition"], "refused")
+                subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, timeout=15, check=True)
+                subprocess.run(["git", "add", "-f", "--", *tracked], cwd=repo, timeout=15, check=True)
+                subprocess.run(["git", "-c", "user.email=tests@fss.local", "-c", "user.name=FSS",
+                                "commit", "-q", "-m", case], cwd=repo, timeout=15, check=True)
+                report = tac.check_tree(repo, require_git_clean=True)
+                git_error = "ERR-MANIFEST-UNCOVERED-SOURCE" if case == "extra-source" else error
+                self.assertIn(git_error, report["error_ids"], report)
+                self.assertEqual(report["disposition"], "refused")
+                self.assertFalse(report["git_porcelain"])
+                root, reason = rc_runner_guard.compute_committed_manifest_root(repo, report["git_commit_sha"])
+                self.assertIsNone(root)
+                self.assertIn("ERR-RC-MANIFEST-CORRUPT", reason or "")
+                dest = self.tmp_dir / f"unpublished-{case}"
+                run = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--require-clean",
+                     "--root", str(repo), "--alias", "fss-file", str(dest)],
+                    input="", capture_output=True, text=True, timeout=30, check=False,
+                )
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(git_error, run.stderr)
+                self.assertFalse(dest.exists())
+                self.assertEqual(before, {name: (repo / name).read_bytes() for name in tracked})
+
+    @unittest.skipUnless(os.name == "posix", "uses a POSIX executable identity probe")
+    def test_20_redundant_delta_after_private_copy_is_never_published(self) -> None:
+        # The late change leaves both the bytes of every source and its nominal
+        # digest unchanged. Only re-reading the two layers can see the defect.
+        repo, root = build_clean_temp_repo(self.tmp_dir)
+        archive = self.tmp_dir / "snapshot"
+        archive.mkdir()
+        packed = subprocess.check_output(["git", "archive", "HEAD"], cwd=repo, timeout=15)
+        subprocess.run(["tar", "-x", "-C", str(archive)], input=packed, timeout=15, check=True)
+        report = tac.check_tree(archive, require_clean=True)
+        self.assertTrue(report["clean_tree"])
+        self.assertEqual(report["manifest_root_sha256"], root)
+        payload = json.dumps(probe_payloads(report)["fss"])
+        exe = self.tmp_dir / "fss"
+        exe.write_text(
+            '#!/bin/sh\nhead -n 1 "$LAYER_BASE" >> "$LAYER_DELTA" || exit 10\n'
+            f"printf '%s\\n' '{payload}'\n", encoding="utf-8",
+        )
+        exe.chmod(0o755)
+        message = {
+            "reason": "compiler-artifact",
+            "manifest_path": str(archive / "crates/fss-cli/Cargo.toml"),
+            "target": {"kind": ["bin"], "name": "fss"},
+            "executable": str(exe),
+        }
+        dest = self.tmp_dir / "unpublished"
+        base = archive / "MANIFEST.sha256"
+        delta = archive / "MANIFEST.delta.sha256"
+        messages = self.tmp_dir / "completed.jsonl"
+        messages.write_text(json.dumps(message) + '\n{"reason":"build-finished","success":true}\n',
+                            encoding="utf-8")
+        with messages.open("rb") as stream:
+            run = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--root", str(archive),
+                 "--require-clean", "--alias", "fss-file", str(dest)],
+                env=dict(os.environ, LAYER_BASE=str(base), LAYER_DELTA=str(delta)), stdin=stream,
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+        self.assertEqual(delta.read_bytes(), base.read_bytes().splitlines(keepends=True)[0], run.stderr)
+        self.assertFalse(dest.exists())
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", run.stderr)
+        self.assertIn("ERR-MANIFEST-DELTA-CORRUPT", run.stderr)
+
+    def test_21_skipped_content_verification_cannot_mint_build_authority(self) -> None:
+        repo, expected = build_clean_temp_repo(self.tmp_dir)
+        for options, status, disposition in [
+            ([], 0, "diagnostic_only"),
+            (["--require-clean"], 1, "refused"),
+            (["--require-git-clean", "--binary-manifest-root", expected], 1, "refused"),
+        ]:
+            with self.subTest(options=options):
+                rc, report = self.run_cli(repo, "--skip-content-hash", *options)
+                self.assertEqual(rc, status)
+                self.assertEqual(report["disposition"], disposition)
+                self.assertIn("ERR-MANIFEST-CONTENT-UNVERIFIED", report["error_ids"])
+                self.assertFalse(report["clean_tree"])
+                self.assertEqual(tac.build_env_vars(report)["FSS_BUILD_CLEAN_TREE"], "false")
+        valid = tac.check_tree(repo, require_git_clean=True)
+        self.assertTrue(valid["clean_tree"])
+        self.assertEqual(valid["manifest_root_sha256"], expected)
 
 
 if __name__ == "__main__":

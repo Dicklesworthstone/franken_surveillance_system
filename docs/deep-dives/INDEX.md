@@ -28,6 +28,7 @@ Per-project companion admission records tracking mechanism-level assimilation st
 |---|---|---|
 | Adjacent projects | [`ADJACENT_FRANKEN_PROJECTS_ADMISSION.md`](ADJACENT_FRANKEN_PROJECTS_ADMISSION.md) | `fss-x4a.27.48` (`DEEP-ADJACENT-001`) |
 | Doodlestein Self-Releaser | [`DOODLESTEIN_SELF_RELEASER_ADMISSION.md`](DOODLESTEIN_SELF_RELEASER_ADMISSION.md) | `fss-x4a.27.50` (`DEEP-DSR-001`) |
+| Eidetic Engine CLI | [`EIDETIC_ENGINE_CLI_ADMISSION.md`](EIDETIC_ENGINE_CLI_ADMISSION.md) | `fss-x4a.27.30` (`IMP-EE-CURATION-001`) |
 | FrankenFS | [`FRANKENFS_ADMISSION.md`](FRANKENFS_ADMISSION.md) | `fss-x4a.27.51` |
 | FrankenSQLite | [`FRANKENSQLITE_ADMISSION.md`](FRANKENSQLITE_ADMISSION.md) | `fss-x4a.27.52` |
 | FrankenTorch | [`FRANKENTORCH_ADMISSION.md`](FRANKENTORCH_ADMISSION.md) | `fss-x4a.27.53` |

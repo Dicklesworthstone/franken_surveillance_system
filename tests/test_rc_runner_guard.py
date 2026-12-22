@@ -58,7 +58,7 @@ def _init_temp_repo(td: Path) -> tuple[Path, str, str]:
     """Create a 2-commit temp repo where commit1 predates the runner and commit2 adds a 2-step runner."""
     repo = td / "repo"
     repo.mkdir()
-    _git(repo, "init", "-q")
+    _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("seed\n", encoding="utf-8")
@@ -69,6 +69,7 @@ def _init_temp_repo(td: Path) -> tuple[Path, str, str]:
     (repo / "scripts/e2e").mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)
     shutil.copy2(GUARD, repo / "scripts/e2e/rc_runner_guard.py")
+    shutil.copy2(ROOT / "scripts/manifest_audit.py", repo / "scripts/manifest_audit.py")
     (repo / "tests/test_step_one.py").write_text(
         "import unittest\nclass T1(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n",
         encoding="utf-8",
@@ -93,7 +94,7 @@ def _init_temp_repo(td: Path) -> tuple[Path, str, str]:
     )
     runner.chmod(0o755)
     _git(repo, "add", "scripts/e2e/rc_runner_guard.py", "scripts/e2e/rc_t99_demo.sh",
-         "tests/test_step_one.py", "tests/test_step_two.py")
+         "scripts/manifest_audit.py", "tests/test_step_one.py", "tests/test_step_two.py")
     _git(repo, "commit", "-q", "-m", "add guarded 2-step runner")
     head_commit = _git(repo, "rev-parse", "HEAD")
     return repo, old_commit, head_commit
@@ -385,9 +386,12 @@ class TestRcRunnerGuard(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         return path
 
-    def _manifest_for_file(self, rel: str, content: bytes) -> tuple[str, str]:
-        file_hex = hashlib.sha256(content).hexdigest()
-        manifest_text = f"{file_hex}  {rel}\n"
+    def _manifest_for_repo(self, repo: Path) -> tuple[str, str]:
+        paths = set(_git(repo, "ls-files", "-z").split("\0")) - {"", "MANIFEST.sha256", "MANIFEST.delta.sha256"}
+        manifest_text = "".join(
+            f"{hashlib.sha256((repo / path).read_bytes()).hexdigest()}  {path}\n"
+            for path in sorted(paths)
+        )
         manifest_root = "sha256:" + hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
         return manifest_text, manifest_root
 
@@ -397,14 +401,15 @@ class TestRcRunnerGuard(unittest.TestCase):
             repo, _, _ = _init_temp_repo(td_path)
 
             # Revision A with valid MANIFEST.sha256 (root A).
-            man_a, root_a = self._manifest_for_file("README.md", b"seed\n")
+            man_a, root_a = self._manifest_for_repo(repo)
             (repo / "MANIFEST.sha256").write_text(man_a, encoding="utf-8")
-            _git(repo, "add", "MANIFEST.sha256")
+            (repo / "MANIFEST.delta.sha256").write_bytes(b"")
+            _git(repo, "add", "MANIFEST.sha256", "MANIFEST.delta.sha256")
             _git(repo, "commit", "-q", "-m", "manifest A")
 
             # Revision B updates README.md + MANIFEST.sha256 (root B != root A).
             (repo / "README.md").write_text("seed-v2\n", encoding="utf-8")
-            man_b, root_b = self._manifest_for_file("README.md", b"seed-v2\n")
+            man_b, root_b = self._manifest_for_repo(repo)
             (repo / "MANIFEST.sha256").write_text(man_b, encoding="utf-8")
             _git(repo, "add", "README.md", "MANIFEST.sha256")
             _git(repo, "commit", "-q", "-m", "manifest B")
@@ -471,8 +476,6 @@ class TestRcRunnerGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="rc-guard-mcp-") as td:
             td_path = Path(td)
             repo, _, _ = _init_temp_repo(td_path)
-            man, root = self._manifest_for_file("README.md", b"seed\n")
-            (repo / "MANIFEST.sha256").write_text(man, encoding="utf-8")
             runner = repo / "scripts/e2e/rc_t99_demo.sh"
             runner.write_text(
                 runner.read_text(encoding="utf-8").replace(
@@ -481,7 +484,10 @@ class TestRcRunnerGuard(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _git(repo, "add", "MANIFEST.sha256", "scripts/e2e/rc_t99_demo.sh")
+            man, root = self._manifest_for_repo(repo)
+            (repo / "MANIFEST.sha256").write_text(man, encoding="utf-8")
+            (repo / "MANIFEST.delta.sha256").write_bytes(b"")
+            _git(repo, "add", "MANIFEST.sha256", "MANIFEST.delta.sha256", "scripts/e2e/rc_t99_demo.sh")
             _git(repo, "commit", "-q", "-m", "require FSS_BIN and FSS_MCP_BIN")
             head = _git(repo, "rev-parse", "HEAD")
             tree = _git(repo, "rev-parse", "HEAD^{tree}")
@@ -563,6 +569,61 @@ class TestRcRunnerGuard(unittest.TestCase):
             self.assertEqual(rec_ok["observed_status"], "pass")
             self.assertIn("FSS_BIN", rec_ok["binary_provenance"])
             self.assertIn("FSS_MCP_BIN", rec_ok["binary_provenance"])
+
+
+    def test_09_invalid_or_missing_manifest_prevents_first_bound_stage(self) -> None:
+        for kind in ("unbound", "duplicate", "stale", "wrong-type", "dirty-parser"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix="rc-guard-layers-") as td:
+                directory = Path(td)
+                repo, _, head = _init_temp_repo(directory)
+                code = "ERR-RC-MANIFEST-CORRUPT"
+                manifest, root = self._manifest_for_repo(repo)
+                if kind == "unbound":
+                    code = "ERR-RC-BINARY-MANIFEST-MISMATCH"
+                else:
+                    delta = repo / "MANIFEST.delta.sha256"
+                    if kind == "duplicate":
+                        manifest += manifest.splitlines(keepends=True)[0]
+                    if kind == "stale":
+                        (repo / "README.md").write_bytes(b"changed since inventory\n")
+                    (repo / "MANIFEST.sha256").write_text(manifest, encoding="utf-8")
+                    if kind == "wrong-type":
+                        delta.symlink_to("MANIFEST.sha256")
+                    else:
+                        delta.write_bytes(b"")
+                    _git(repo, "add", "README.md", "MANIFEST.sha256", "MANIFEST.delta.sha256")
+                    _git(repo, "commit", "-q", "-m", kind)
+                    head = _git(repo, "rev-parse", "HEAD")
+                    if kind == "dirty-parser":
+                        code = "ERR-RC-RUNNER-SOURCE-DRIFT"
+                        with (repo / "scripts/manifest_audit.py").open("ab") as stream:
+                            stream.write(b"\n# local change\n")
+                # Even a matching Git identity must have a valid committed manifest.
+                binary = self._write_fake_bin(directory / "bin/fss", json.dumps({
+                    "schema": "fss.doctor.v1",
+                    "buildProvenance": {
+                        "schema": "fss.build_provenance.v1",
+                        "source_mode": "git_checkout", "binding_status": "clean_git", "clean_tree": True,
+                        "git_commit_sha": head, "git_tree_sha256": _git(repo, "rev-parse", "HEAD^{tree}"),
+                        "manifest_root_sha256": root,
+                    },
+                }))
+                out = directory / "out"
+                result = subprocess.run(
+                    ["bash", str(repo / "scripts/e2e/rc_t99_demo.sh"), head],
+                    capture_output=True, text=True, timeout=15, check=False,
+                    env=dict(os.environ, DEMO_OUT_DIR=str(out), FSS_BIN=str(binary),
+                             FSS_DAEMON_BIN="", FSS_MCP_BIN=""),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(code, result.stderr)
+                try:
+                    receipt = json.loads((out / "attempts.jsonl").read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    self.fail(f"{kind} did not write one valid refusal receipt: {exc}")
+                self.assertEqual(receipt["error_code"], code)
+                self.assertEqual(receipt["steps"], [])
+                self.assertNotIn("binary_provenance", receipt)
 
 
 if __name__ == "__main__":

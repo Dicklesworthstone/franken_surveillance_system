@@ -38,6 +38,32 @@ Qualification begins from a clean immutable source snapshot at an exact commit/t
 files, ignored local artifacts, mutable generated files, and developer checkout state cannot enter
 the release.
 
+`ADR-0013` sets the source inventory. Both checksum layers must be regular UTF-8 files.
+An empty delta is valid. A delta can add a source or replace its digest. Duplicate names
+within a layer, unchanged replacements, removal records, path aliases, symlinks in source
+inputs, and omitted or stale sources fail admission. Git admission checks tracked paths,
+including the two layers, separately from nonignored untracked files. Archive admission
+walks the extracted files, allowing local `.rch-target-*` build directories. Keep build
+outputs outside the source when qualifying. The release audit still checks the on-disk
+source set independently and root hygiene can refuse a transient database.
+
+Two existing digest formats describe the same effective set. Sort by source path and
+encode paths as UTF-8. For `fss.repository_manifest_audit.v1`, hash the concatenation
+of the 32 digest bytes, NUL, path and LF for every row. For `fss.build_provenance.v1`,
+hash the lowercase hexadecimal digest, two spaces, path and LF for every row. The
+admission receipt also covers source mode, cleanliness and any Git binding. Never
+substitute one field for another or infer a Git commit from a matching archive.
+
+`--skip-content-hash` is for diagnostics. The Rust lane reads the complete source
+before Cargo, records `rust-source-binding.log` and clears inherited revision fields.
+A bound RC driver checks the committed files through a streaming Git blob reader.
+A successful listing without either layer permits a fixture with no binary claim.
+A missing layer, failed read or mismatched blob prevents bound execution. Clean
+installation checks the private program copies and rechecks the selected source
+before publication. These checks assume trusted local builds, stable inputs and
+a private build directory. They cannot freeze concurrent writers or replace native
+release evidence.
+
 ### `REL-INV-003` — exact sibling closure
 
 Every Asupersync/Franken path dependency is copied into the release snapshot from an exact clean

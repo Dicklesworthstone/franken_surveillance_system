@@ -23,6 +23,42 @@ def sha(path: Path) -> str:
 
 
 class TestManifestAudit(unittest.TestCase):
+    def test_only_canonical_source_names_can_appear_in_either_layer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            for name in ("MANIFEST.sha256", "MANIFEST.delta.sha256"):
+                path = Path(temporary) / name
+                for relative in ("./a", "x//a", "x/./a", "x/../a", "a/", "/a", "C:/a",
+                                 "x\\a", ".", "a\0b", "MANIFEST.sha256", "MANIFEST.delta.sha256",
+                                 "target/cache", "website/.next/output"):
+                    with self.subTest(layer=name, relative=relative):
+                        path.write_text(f"{'0' * 64}  {relative}\n", encoding="utf-8")
+                        with self.assertRaisesRegex(module.ManifestError, name):
+                            module.parse_manifest(path)
+
+    def test_unreadable_and_empty_inputs_are_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = root / "MANIFEST.sha256"
+            delta = root / "MANIFEST.delta.sha256"
+            old_root = module.ROOT
+            module.ROOT = root
+            try:
+                delta.write_bytes(b"")
+                base.write_bytes(b"\xff\n")
+                with self.assertRaisesRegex(module.ManifestError, "unreadable.*MANIFEST.sha256"):
+                    module.audit(base, delta)
+                base.write_bytes(b"\n")
+                with self.assertRaisesRegex(module.ManifestError, "empty.*manifest"):
+                    module.audit(base, delta)
+                (root / "source.txt").write_bytes(b"source\n")
+                base.write_text(f"{sha(root / 'source.txt')}  source.txt\n", encoding="utf-8")
+                alias = root / "alias"
+                alias.symlink_to(delta)
+                with self.assertRaisesRegex(module.ManifestError, "regular.*alias"):
+                    module.audit(base, alias)
+            finally:
+                module.ROOT = old_root
+
     def test_website_inclusion_rules(self) -> None:
         for generated in ("node_modules", ".next", "out", ".wrangler"):
             self.assertFalse(module.included(ROOT / "website" / generated / "cache.bin"))

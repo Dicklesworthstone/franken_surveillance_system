@@ -269,6 +269,7 @@ POST_BASELINE_ROOT_MD: dict[str, tuple[str, str]] = {
     "HANDOFF-CAMERA-LIBERATION.md": ("operational_contract", "fss-flash-safety-net-8th46"),
     "OMP_REVIEW.md": ("research_or_admission_source", "DOC-040"),
     "RUST_TOOLCHAIN_COMPONENT_LINKS.md": ("operational_contract", "DEP-INV-002"),
+    "UPGRADE_LOG.md": ("historical_changelog", "DOC-061"),
     "WIZARD_IDEAS_COD.md": ("research_or_admission_source", "DOC-040"),
 }
 
@@ -454,6 +455,15 @@ def _classify_path(rel: str, mirror_targets: set[str]) -> dict[str, str]:
             "owner": "UNOWNED",
             "qualificationLane": "UNMAPPED",
             "readinessClaimCeiling": "forbidden",
+        }
+    if rel == "standalone/fss-graph-integer/README.md":
+        # This crate is outside the FSS workspace. Its usage notes carry no
+        # qualification claim for the separate registered graph implementation.
+        return {
+            "authorityClass": "fixture_or_readme",
+            "owner": "FSS-009",
+            "qualificationLane": "QL-POLICY-001",
+            "readinessClaimCeiling": "explanatory_non_authoritative",
         }
     if rel == "docs/RESEARCH_LEDGER.md" or rel == "docs/SOURCE_CENSUS.md":
         return {
@@ -1021,19 +1031,21 @@ def validate_repository_manifest(
     # 7. Layered integrity manifest (`MANIFEST.sha256` + `MANIFEST.delta.sha256`) cross-check
     base_manifest_path = repo_root / "MANIFEST.sha256"
     delta_manifest_path = repo_root / "MANIFEST.delta.sha256"
-    manifest_parse_findings: list[str] = []
-    base_rows = manifest_audit.parse_manifest_rows(base_manifest_path, manifest_parse_findings)
-    delta_rows = manifest_audit.parse_manifest_rows(delta_manifest_path, manifest_parse_findings)
-    for m_finding in manifest_parse_findings:
-        add_finding(
-            ERR_MALFORMED,
-            "error",
-            "MANIFEST.sha256",
-            f"layered integrity manifest parse defect: {m_finding}",
-            REQUIREMENT_ID,
-            "repair MANIFEST.sha256 / MANIFEST.delta.sha256 syntax and duplicate rows",
-        )
-    effective_manifest = {**base_rows, **delta_rows}
+    base_errors: list[str] = []
+    delta_errors: list[str] = []
+    base_rows = manifest_audit.parse_manifest_rows(base_manifest_path, base_errors)
+    delta_rows = manifest_audit.parse_manifest_rows(delta_manifest_path, delta_errors)
+    effective_manifest = manifest_audit.merge_layers(base_rows, delta_rows, delta_errors)
+    for layer, defects in ((base_manifest_path, base_errors), (delta_manifest_path, delta_errors)):
+        for defect in defects:
+            add_finding(
+                ERR_MALFORMED,
+                "error",
+                layer.name,
+                f"layered integrity manifest parse defect: {defect}",
+                REQUIREMENT_ID,
+                "repair the named manifest layer and verify the effective inventory against ADR-0013",
+            )
 
     layered_digest_drifts: list[dict[str, str]] = []
     for rel_norm in sorted(normative_digests):

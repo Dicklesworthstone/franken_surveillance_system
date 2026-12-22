@@ -404,7 +404,7 @@ policy_lane() {
   run slo-cost-consistency-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_slo_operation_cost_consistency.py
   run architecture-registry-consistency-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_architecture_registry_consistency.py
   run manifest-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_manifest_audit.py
-  run tree-admission-check python3 scripts/tree_admission_check.py --root "$ROOT" --skip-content-hash --emit-repro-dir "$RECEIPT_DIR/repro-pack" --json
+  run tree-admission-check python3 scripts/tree_admission_check.py --root "$ROOT" --emit-repro-dir "$RECEIPT_DIR/repro-pack" --json
   run tree-provenance-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_rc_t82_tree_provenance.py
   run sheaf-h1-audit python3 scripts/sheaf_audit.py --root "$ROOT" --report "$RECEIPT_DIR/sheaf_obstructions.json" --json
   run sheaf-h1-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_rc_t92_sheaf_and_interference.py
@@ -623,11 +623,26 @@ docs_lane() {
 }
 
 rust_lane() {
-  local toolchain
+  local toolchain k v
   toolchain="$(pinned_toolchain)"
+  # Record and drain the complete admission before exporting any build identity.
+  # A Git-free snapshot must never inherit a caller's revision or tree.
+  unset FSS_BUILD_GIT_COMMIT FSS_BUILD_GIT_TREE FSS_BUILD_SOURCE_MODE
+  unset FSS_BUILD_MANIFEST_ROOT FSS_BUILD_CLEAN_TREE FSS_BUILD_ADMISSION_DIGEST
+  run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --require-clean --emit-env
   while IFS='=' read -r k v; do
-    [[ -n "$k" ]] && export "$k=$v"
-  done < <(python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --skip-content-hash --emit-env)
+    case "$k" in
+      FSS_BUILD_GIT_COMMIT|FSS_BUILD_GIT_TREE|FSS_BUILD_SOURCE_MODE|FSS_BUILD_MANIFEST_ROOT|FSS_BUILD_CLEAN_TREE|FSS_BUILD_ADMISSION_DIGEST)
+        export "$k=$v" ;;
+      *) printf 'unexpected output in Rust source binding\n' >&2; return 1 ;;
+    esac
+  done < "$RECEIPT_DIR/rust-source-binding.log"
+  [[ "${FSS_BUILD_CLEAN_TREE:-}" == true && -n "${FSS_BUILD_MANIFEST_ROOT:-}" && -n "${FSS_BUILD_ADMISSION_DIGEST:-}" ]] || return 1
+  case "${FSS_BUILD_SOURCE_MODE:-}" in
+    git_checkout) [[ -n "${FSS_BUILD_GIT_COMMIT:-}" && -n "${FSS_BUILD_GIT_TREE:-}" ]] || return 1 ;;
+    archive_snapshot) [[ -z "${FSS_BUILD_GIT_COMMIT:-}" && -z "${FSS_BUILD_GIT_TREE:-}" ]] || return 1 ;;
+    *) return 1 ;;
+  esac
   local -a target_flag=(--target-dir "$QUALIFY_TARGET_DIR")
   run rustup-present bash -c 'command -v rustup >/dev/null 2>&1'
   run rustc-version rustup run "$toolchain" rustc -Vv

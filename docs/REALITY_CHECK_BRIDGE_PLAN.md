@@ -1142,6 +1142,51 @@ The controlled substitutions use small executable fixtures. Test real programs
 separately with RC-89/T82. These checks presume trusted local inputs. A self-report
 alone cannot prove the build environment, independent native custody or reliability.
 
+**A real Cargo check exposed the difference.** I used a clean archive of tree
+`a6747f275` and the completed output of `cargo build --locked --offline -p fss-cli
+-p fss-daemon --bins --message-format=json-render-diagnostics`. The earlier
+installer published the three programs. Its installed test passed, including the
+46 companion names and 216 schemas. All three programs reported
+`unbound_diagnostic_only` to an independent process. With the same source,
+executables and Cargo output, the revised installer returned
+`ERR-BINARY-PROVENANCE-STALE` in nine seconds and left no destination.
+Use a provenance-aware build for the positive control. A working help command
+cannot establish which source produced it.
+
+### Do all three readers admit the same source?
+
+[ADR-0013](adr/ADR-0013-layered-repository-integrity-manifest.md) gives the
+[release audit](../scripts/manifest_audit.py) authority over the source set.
+At `96385df4f`, the [standalone check](../scripts/tree_admission_check.py)
+agreed with it on two valid archives and refused an unlisted source. It admitted
+seven more archives the audit refused. One repeated a path in the base, one in
+the delta, one repeated an unchanged base entry in the delta, one declared an
+unsupported removal, one had no rows, one lacked the delta and one used a
+second spelling for a path. Both original valid representations were equivalent.
+These small archives used the committed auditor and one text file.
+
+The [RC runner](../scripts/e2e/rc_runner_guard.py) independently accepted a
+stale digest for a committed source. A Git checkout with a correctly listed
+non-ASCII name could also be refused because the checker read a quoted path.
+A structural inspection with `--skip-content-hash` returned a clean disposition
+even with `--require-clean`. The Rust lane used that shortcut for build identity.
+
+RC-132/T125 share the row rules and merge policy. Each reader still checks its
+own inputs. For Git, compare NUL-delimited names with the index and inspect
+the actual blobs for the requested revision. For an archive, enumerate the
+mounted source and withhold Git identity. For release, verify the whole
+inventory and the separately encoded
+[qualification root](../LOCAL_QUALIFICATION_AND_RELEASE.md#rel-inv-002--clean-source-identity).
+On `c990d400a` the selected-commit read took 4.715 seconds for 9,959 sources.
+The archive and Git reader agreed on binary root `sha256:b2c9b7a782ac…`.
+The audit returned `sha256:6cbc88396239…`. Comparing those two strings for equality
+would reject the right inputs. The [paired tests](../tests/test_rc_t82_tree_provenance.py)
+compute both formats independently, including the changed and added rows.
+A redundant delta introduced during the private identity probe blocked
+publication even though every source digest stayed the same. Structural
+inspection is diagnostic only. Check the separately logged full Rust binding
+before relying on a compiler result.
+
 ### What the crash tests can and cannot prove
 
 **One failure remains material after 600 successful cuts.** In the `b97cb7055` Linux

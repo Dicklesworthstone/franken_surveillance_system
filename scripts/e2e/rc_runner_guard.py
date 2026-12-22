@@ -29,13 +29,14 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import manifest_audit  # noqa: E402
+
 
 PY_RAN_RE = re.compile(r"^Ran ([1-9][0-9]*) tests? in ", re.MULTILINE)
 PY_OK_RE = re.compile(r"^OK(?:\s*\(([^)]*)\))?\s*$", re.MULTILINE)
 PY_SKIPPED_RE = re.compile(r"\bskipped=(\d+)\b")
 CARGO_OK_RE = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ignored;")
-MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\r\n]+)$")
-DELTA_REMOVE_RE = re.compile(r"^DELETE  ([^\r\n]+)$")
 
 ENV_TO_BIN_NAME = {
     "FSS_BIN": "fss",
@@ -57,51 +58,78 @@ def git_run(repo: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
     )
 
 
+def verify_committed_blobs(repo: Path, objects: dict[str, bytes], entries: dict[str, str]) -> None:
+    """Read exact blob IDs in one Git process, with at most one request outstanding."""
+    with subprocess.Popen(
+        ["git", "-C", str(repo), "--no-replace-objects", "cat-file", "--batch"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        for path, expected in sorted(entries.items()):
+            oid = objects[path]
+            proc.stdin.write(oid + b"\n")
+            proc.stdin.flush()
+            header = proc.stdout.readline(160).split()
+            if len(header) != 3 or header[:2] != [oid, b"blob"] or not header[2].isdigit():
+                raise ValueError(f"unreadable committed blob: {path}")
+            remaining = int(header[2])
+            digest = hashlib.sha256()
+            while remaining:
+                chunk = proc.stdout.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    raise ValueError(f"truncated committed blob: {path}")
+                digest.update(chunk)
+                remaining -= len(chunk)
+            if proc.stdout.read(1) != b"\n" or digest.hexdigest() != expected:
+                raise ValueError(f"committed digest mismatch: {path}")
+        proc.stdin.close()
+        if proc.stdout.read(1) or proc.wait() != 0:
+            raise ValueError("Git failed to finish committed source verification")
+
+
 def compute_committed_manifest_root(repo: Path, resolved_commit: str) -> tuple[str | None, str | None]:
-    """Compute canonical `tree_admission_check` manifest root from `<commit>:MANIFEST.sha256` (+ delta).
-
-    Returns `(manifest_root_sha256, error_message)`. When `MANIFEST.sha256` is absent in the commit
-    (e.g., minimal unit-test repos without manifests), returns `(None, None)`.
-    """
-    base_proc = git_run(repo, ["cat-file", "-p", f"{resolved_commit}:MANIFEST.sha256"])
-    if base_proc.returncode != 0:
-        return None, None
-
-    entries: dict[str, str] = {}
+    """Only a successful listing with neither layer permits a manifest-free fixture."""
     try:
-        base_text = base_proc.stdout.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as exc:
-        return None, f"ERR-RC-MANIFEST-CORRUPT: non-UTF8 MANIFEST.sha256 in {resolved_commit}: {exc}"
-
-    for lineno, line in enumerate(base_text.splitlines(), start=1):
-        if not line.strip():
-            continue
-        m = MANIFEST_LINE_RE.match(line)
-        if not m:
-            return None, f"ERR-RC-MANIFEST-CORRUPT: malformed MANIFEST.sha256 line {lineno} in {resolved_commit}"
-        entries[m.group(2)] = m.group(1)
-
-    delta_proc = git_run(repo, ["cat-file", "-p", f"{resolved_commit}:MANIFEST.delta.sha256"])
-    if delta_proc.returncode == 0:
-        try:
-            delta_text = delta_proc.stdout.decode("utf-8", errors="strict")
-        except UnicodeDecodeError as exc:
-            return None, f"ERR-RC-MANIFEST-CORRUPT: non-UTF8 MANIFEST.delta.sha256 in {resolved_commit}: {exc}"
-        for lineno, line in enumerate(delta_text.splitlines(), start=1):
-            if not line.strip():
+        listing = git_run(repo, ["ls-tree", "-r", "-z", "--full-tree", resolved_commit])
+        if listing.returncode or not listing.stdout.endswith(b"\0"):
+            raise ValueError("could not enumerate the selected tree")
+        objects: dict[str, bytes] = {}
+        for record in listing.stdout[:-1].split(b"\0"):
+            meta, raw_path = record.split(b"\t", 1)
+            mode, kind, oid = meta.split()
+            path = raw_path.decode("utf-8")
+            if path not in manifest_audit.LAYER_NAMES and not manifest_audit.is_source_path(Path(path)):
                 continue
-            m = MANIFEST_LINE_RE.match(line)
-            if m:
-                entries[m.group(2)] = m.group(1)
-                continue
-            rm = DELTA_REMOVE_RE.match(line)
-            if rm:
-                entries.pop(rm.group(1), None)
-                continue
-            return None, f"ERR-RC-MANIFEST-CORRUPT: malformed MANIFEST.delta.sha256 line {lineno} in {resolved_commit}"
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                raise ValueError(f"not a regular file: {path}")
+            objects[path] = oid
+        if objects.keys().isdisjoint(manifest_audit.LAYER_NAMES):
+            return None, None
 
-    canonical = "".join(f"{entries[k]}  {k}\n" for k in sorted(entries.keys()))
-    return sha256_bytes(canonical.encode("utf-8")), None
+        layers: list[dict[str, str]] = []
+        findings: list[str] = []
+        for name in manifest_audit.LAYER_NAMES:
+            if name not in objects:
+                raise ValueError(f"missing layer: {name}")
+            layer = git_run(repo, ["cat-file", "blob", objects.pop(name).decode("ascii")])
+            if layer.returncode:
+                raise ValueError(f"unreadable layer: {name}")
+            try:
+                raw = layer.stdout.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"non-UTF8 layer: {name}") from exc
+            layers.append(manifest_audit.parse_manifest_text(name, raw, findings))
+        entries = manifest_audit.merge_layers(layers[0], layers[1], findings)
+        if findings:
+            raise manifest_audit.ManifestError(findings)
+        if entries.keys() != objects.keys():
+            missing = sorted(objects.keys() - entries.keys())[:10]
+            stale = sorted(entries.keys() - objects.keys())[:10]
+            raise ValueError(f"committed source coverage mismatch, missing={missing!r}, stale={stale!r}")
+        verify_committed_blobs(repo, objects, entries)
+        return manifest_audit.compute_manifest_root(entries), None
+    except (OSError, ValueError) as exc:
+        return None, f"ERR-RC-MANIFEST-CORRUPT: {resolved_commit}: {exc}"
 
 
 def resolve_fallback_binary(repo: Path, env_name: str) -> Path | None:
@@ -192,7 +220,7 @@ def probe_binary_provenance(
                 f"ERR-RC-BINARY-TREE-MISMATCH: {env_name} compiled for tree "
                 f"{bin_tree!r}, contradicting claimed tree {resolved_tree}"
             )
-        if expected_manifest_root is not None and bin_manifest_root != expected_manifest_root:
+        if expected_manifest_root is None or bin_manifest_root != expected_manifest_root:
             errs.append(
                 f"ERR-RC-BINARY-MANIFEST-MISMATCH: {env_name} manifest_root_sha256 "
                 f"{bin_manifest_root!r} != selected revision {expected_manifest_root}"
@@ -277,7 +305,7 @@ def verify_source_binding(
 
     all_files: list[str] = []
     seen: set[str] = set()
-    for rel in ["scripts/e2e/rc_runner_guard.py", runner_rel, *require_files]:
+    for rel in ["scripts/e2e/rc_runner_guard.py", "scripts/manifest_audit.py", runner_rel, *require_files]:
         norm = Path(rel).as_posix().lstrip("./")
         if norm not in seen:
             seen.add(norm)
@@ -306,9 +334,15 @@ def verify_source_binding(
                 f"{resolved_commit}:{rel} ({committed_sha})"
             )
 
-    expected_manifest_root, manifest_err = compute_committed_manifest_root(repo, resolved_commit)
-    if manifest_err:
-        errors.append(manifest_err)
+    expected_manifest_root = None
+    if not errors:
+        expected_manifest_root, manifest_err = compute_committed_manifest_root(repo, resolved_commit)
+        if manifest_err:
+            errors.append(manifest_err)
+        elif expected_manifest_root is None and (
+            required_bin_set or any(os.environ.get(name, "").strip() for name in bin_env_names)
+        ):
+            errors.append("ERR-RC-BINARY-MANIFEST-MISMATCH: no committed layers for a bound binary")
 
     bin_digests: dict[str, str] = {}
     bin_paths: dict[str, str] = {}
@@ -318,7 +352,7 @@ def verify_source_binding(
         if name not in ordered_bin_envs:
             ordered_bin_envs.append(name)
 
-    for env_name in ordered_bin_envs:
+    for env_name in ordered_bin_envs if not errors else []:
         bin_val = os.environ.get(env_name, "").strip()
         bp: Path | None = None
         if bin_val:

@@ -55,6 +55,42 @@ def _build_clean_snapshot_fixture(dst: Path) -> Path:
 
 
 class TestRegRepositoryManifest001(unittest.TestCase):
+    def test_documentation_owners_do_not_grant_release_or_directory_authority(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fx = _build_clean_snapshot_fixture(Path(td) / "repo")
+            expected = {
+                "UPGRADE_LOG.md": ("historical_changelog", "DOC-061"),
+                "standalone/fss-graph-integer/README.md": ("fixture_or_readme", "FSS-009"),
+            }
+            for path in expected:
+                target = fx / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / path, target)
+            other = "standalone/fss-graph-integer/UNREVIEWED.md"
+            (fx / other).write_text("# separate note\n", encoding="utf-8")
+            result = rmv.validate_repository_manifest(fx, integrity_mode="strict", corpus_source="walk")
+            rows = {row["path"]: row for row in result["corpus_index"]["files"]}
+            for path, assigned in expected.items():
+                row = rows[path]
+                self.assertEqual((row["authorityClass"], row["owner"]), assigned)
+                self.assertEqual(row["readinessClaimCeiling"], "explanatory_non_authoritative")
+                self.assertFalse(row["inNormativeManifest"])
+            self.assertEqual([f["path"] for f in result["findings"] if f["code"] == rmv.ERR_UNOWNED_MD],
+                             [other])
+
+    def test_redundant_row_is_a_layer_error_in_both_integrity_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fx = _build_clean_snapshot_fixture(Path(td) / "repo")
+            row = (fx / "MANIFEST.sha256").read_bytes().splitlines(keepends=True)[0]
+            (fx / "MANIFEST.delta.sha256").write_bytes(row)
+            for mode in ("presence-with-drift-report", "strict"):
+                with self.subTest(mode=mode):
+                    result = rmv.validate_repository_manifest(fx, integrity_mode=mode, corpus_source="walk")
+                    self.assertEqual(result["summary"]["status"], "fail")
+                    self.assertTrue(any(f["code"] == rmv.ERR_MALFORMED
+                                        and f["path"] == "MANIFEST.delta.sha256"
+                                        and "redundant unchanged" in f["message"] for f in result["findings"]))
+
     def test_live_repo_presence_and_honest_strict_drift(self) -> None:
         res = rmv.validate_repository_manifest(
             ROOT,
