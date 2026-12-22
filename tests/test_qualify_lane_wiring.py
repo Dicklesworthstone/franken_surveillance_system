@@ -115,6 +115,49 @@ run probe "$@"
                 self.assertEqual(record["status"], "failed" if expected else "passed")
                 self.assertEqual(record["outputDigest"], "sha256:" + hashlib.sha256(log).hexdigest())
 
+    def test_closed_capacity_step_records_the_real_program_and_selected_path(self) -> None:
+        # Run the actual qualifier from another directory. Zero is a typed
+        # input failure, independent of the host's free space or sbh install.
+        for use_flag in (False, True):
+            with self.subTest(use_flag=use_flag), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                selected = root / "selected target"
+                rejected = root / "inherited output"
+                arg = os.path.relpath(selected, REPO_ROOT)
+                receipt = root / "receipt"
+                env = {
+                    **os.environ,
+                    "FSS_CAPACITY_NEED_BYTES": "0",
+                    "FSS_CAPACITY_PATH": str(rejected),
+                    "FSS_QUALIFY_TARGET_DIR": str(rejected) if use_flag else arg,
+                    "CARGO_TARGET_DIR": str(rejected),
+                    "CARGO_BUILD_TARGET_DIR": str(rejected),
+                    "CARGO_BUILD_BUILD_DIR": str(rejected),
+                }
+                process = subprocess.run(
+                    ["bash", str(QUALIFY_SH), "docs", "--receipt-dir", str(receipt),
+                     *(["--target-dir", arg] if use_flag else [])],
+                    cwd=root, env=env, capture_output=True, text=True, timeout=60,
+                )
+                self.assertNotEqual(process.returncode, 0)
+                self.assertFalse(rejected.exists())
+                records = [json.loads(line) for line in (receipt / "commands.jsonl").read_text().splitlines()]
+                self.assertEqual([row["id"] for row in records], ["netseal", "capacity-preflight"])
+                row = records[-1]
+                self.assertEqual(row["status"], "failed")
+                self.assertEqual(row["argv"], [
+                    "python3", str(REPO_ROOT / "scripts" / "capacity_check.py"),
+                    "--qualification", "0", str(selected),
+                ])
+                log = (receipt / "capacity-preflight.log").read_bytes()
+                self.assertEqual(json.loads(log)["state"], "error")
+                self.assertEqual(row["outputDigest"], "sha256:" + hashlib.sha256(log).hexdigest())
+
+    def test_sealed_steps_are_programs(self) -> None:
+        source = QUALIFY_SH.read_text(encoding="utf-8")
+        self.assertIn("run semantic-plane-doctests python3 - docs/enforcement/", source)
+        self.assertIn('run capacity-preflight python3 "$ROOT/scripts/capacity_check.py"', source)
+
     def test_shell_syntax_qualify_and_wired_lanes(self) -> None:
         scripts = [str(QUALIFY_SH), *(str(REPO_ROOT / rel) for _, rel, _, _ in WIRED_LANES)]
         scripts.extend(str(REPO_ROOT / "scripts" / "lanes" / f"{lane}.sh") for lane in ("agent", "threat", "privacy", "media", "model", "geometry", "archive"))

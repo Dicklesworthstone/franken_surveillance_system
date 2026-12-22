@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from agent_hydration_profile_checker import basis_fixture  # noqa: E402
 from package_cli import (  # noqa: E402
-    build_environment, check_reader_provenance, companion_names, fingerprint, install, parse_args,
+    build_environment, check_provenance, companion_names, fingerprint, install, parse_args,
 )
 from verify_agent_reply import Catalog, Reader, Rejected, strict_json  # noqa: E402
 
@@ -122,17 +122,20 @@ class CliPackaging(unittest.TestCase):
                       git_tree_sha256=report["git_tree_sha256"],
                       manifest_root_sha256=report["manifest_root_sha256"],
                       binding_status="dirty_diagnostic_only", admission_receipt_sha256=admission)
-        check_reader_provenance(report, reader, reader)
+        check_provenance(report, {"fss": reader, "fss-mcp": reader})
+        for invalid in ({}, {"fss-mcp": reader}, {"fss": reader, "fss-daemon": reader}):
+            with self.assertRaisesRegex(ValueError, "PROVENANCE"):
+                check_provenance(report, invalid)
         for key in reader:
             changed = {**reader, key: "foreign"}
             with self.subTest(field=key), self.assertRaisesRegex(ValueError, "PROVENANCE"):
-                check_reader_provenance(report, reader, changed)
+                check_provenance(report, {"fss": reader, "fss-mcp": changed})
         for changed in (dict(reader, admission_receipt_sha256="sha256:" + "1" * 64),
                         dict(reader, git_tree_sha256="7" * 40), dict(reader, clean_tree=0),
                         dict(reader, clean_tree=True), dict(reader, manifest_root_sha256=None),
                         dict(reader, binding_status="clean_git"), None, {}):
             with self.assertRaisesRegex(ValueError, "PROVENANCE"):
-                check_reader_provenance(report, changed, changed)
+                check_provenance(report, {"fss": changed, "fss-mcp": changed})
 
     def test_refuse_unknown_or_duplicate_alias(self):
         for args in (["../escape"], ["fss-mcp"], ["fss-file"] * 2):

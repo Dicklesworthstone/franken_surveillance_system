@@ -409,6 +409,97 @@ fn differential_1000_randomized_batches_match_oracle_and_naive_merkle() -> TestR
     Ok(())
 }
 
+#[test]
+fn lock_free_replay_charges_every_epoch_before_reading_and_honors_cancellation() -> TestResult {
+    use std::cell::Cell;
+
+    use fss_ledger::{
+        EPOCH_HEADER_LEN, EpochLedgerInspection, ReceiptProofBudget, ReceiptProofResource,
+        ReceiptProofUsage, epoch_file_path, inspect_epochs_readonly,
+    };
+
+    let dir = fresh_dir(&format!("replay-budget-{}", std::process::id()))?;
+    let config = EpochLedgerConfig {
+        max_batches_per_epoch: 1,
+        checkpoint_stride: 0,
+        ..EpochLedgerConfig::default()
+    };
+    let mut writer = MerkleEpochLedger::open(&dir, SITE, config, IncompleteTailPolicy::Reject)?;
+    for n in 1..=2 {
+        let delta = make_delta(
+            &n.to_string(),
+            ObjectId::parse(format!("object:bounded-{n}"))?,
+            None,
+            1,
+            "sensor_capsule",
+            Plane::Authority,
+        )?;
+        let batch = writer.prepare_batch(BatchId::parse(format!("batch:{n}"))?, vec![delta], [])?;
+        writer.append_batch(batch)?;
+    }
+    let epoch = |id| epoch_file_path(&dir.join("epochs"), id);
+    let before = [fs::read(epoch(0))?, fs::read(epoch(1))?];
+    let total = (before[0].len() + before[1].len()) as u64;
+    let exact = ReceiptProofBudget {
+        max_epochs: 2,
+        max_records: 2,
+        max_bytes: total,
+    };
+    let bytes = Cell::new(0);
+    let reads = Cell::new(0);
+    let charge = |work: ReceiptProofUsage| {
+        bytes.set(bytes.get() + work.bytes_read);
+        reads.set(reads.get() + work.epochs_scanned);
+        Ok(())
+    };
+    let read = |budget| EpochLedgerInspection::read_bounded(&dir, SITE, budget, &charge);
+    let inspected = read(exact)?;
+    assert_eq!(inspected, inspect_epochs_readonly(&dir, SITE)?);
+    assert_eq!(&inspected.head_anchor, writer.head_anchor());
+    assert_eq!(inspected.history_root, writer.history_root());
+    assert_eq!(bytes.get(), total);
+    assert_eq!(reads.get(), 2);
+    let mut bytes_short = exact;
+    bytes_short.max_bytes -= 1;
+    let mut records_short = exact;
+    records_short.max_records -= 1;
+    let mut epochs_short = exact;
+    epochs_short.max_epochs -= 1;
+    for (budget, expected) in [
+        (bytes_short, ReceiptProofResource::Bytes),
+        (records_short, ReceiptProofResource::Records),
+        (epochs_short, ReceiptProofResource::Epochs),
+    ] {
+        bytes.set(0);
+        reads.set(0);
+        assert!(matches!(
+            read(budget),
+            Err(EpochLedgerError::ReceiptProofLimitExceeded { resource, .. }) if resource == expected
+        ));
+        assert!(reads.get() <= budget.max_epochs);
+        assert!(bytes.get() <= budget.max_bytes);
+        if expected == ReceiptProofResource::Bytes {
+            assert_eq!(bytes.get(), (before[0].len() + EPOCH_HEADER_LEN) as u64);
+        }
+    }
+    bytes.set(0);
+    reads.set(0);
+    let cancelled = |work| {
+        if bytes.get() >= EPOCH_HEADER_LEN as u64 {
+            return Err(std::io::Error::other("test cancellation"));
+        }
+        charge(work)
+    };
+    assert!(matches!(
+        EpochLedgerInspection::read_bounded(&dir, SITE, exact, &cancelled),
+        Err(EpochLedgerError::Io(_))
+    ));
+    assert_eq!(bytes.get(), EPOCH_HEADER_LEN as u64);
+    assert_eq!(reads.get(), 1);
+    assert_eq!([fs::read(epoch(0))?, fs::read(epoch(1))?], before);
+    Ok(())
+}
+
 fn run_scale_benchmark(
     label: &str,
     total_live_objects: usize,

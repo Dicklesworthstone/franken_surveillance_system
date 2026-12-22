@@ -187,6 +187,13 @@ See [`DEVICE_ADAPTER_MATRIX.md`](DEVICE_ADAPTER_MATRIX.md) and
 
 ## Site onboarding and capture planning
 
+Use `fss --help` for the command index and `fss <domain> <verb> --help` for
+the action and its approvals. Migration takes flags directly (`fss migrate --help`).
+`--json` selects output. Some commands write immediately, including `fss media import`
+and `fss infer package-detect --retain yes`. Supply `--site` when creating a root.
+`fss backup plan` reads the source and needs `--bundle` to propose a creation command.
+For `fss event alert`, preparing an intent and dispatching it require separate approvals.
+
 For an authorized RTSP camera, supply its decoded width and height when creating the site.
 For example, a 160×128 lab stream on loopback can use the following commands.
 
@@ -236,6 +243,13 @@ notification history intact if this occurs.
 current observation while the daemon runs, use `fss site status --root ./lab-site
 --camera sensor:front --json`. An empty retained inventory says nothing about
 activity during a gap.
+
+With the [installed commands](#install-the-command-line-tools-locally), run
+`fss-dashboard --live --root "$PWD/lab-site" --site site:lab --allow-local-metadata yes --tui`
+to inspect the local [delivery inventory](docs/dashboard.md#check-a-pending-delivery).
+A delivery can change state without a ledger commit. Compare the standing journal
+digest and check for pending operations even when the sequence is unchanged.
+An unknown total can include a known pending delivery. Check receipts before any retry.
 
 For a daemon recording, `native_coverage` shows the latest retained transport
 sample per sensor and zone at the read anchor. Use its commit sequence, interval
@@ -820,7 +834,9 @@ The repository pins the latest nightly that has passed a promotion gauntlet. Rel
 against an ambient moving `nightly`. GitHub workflow YAML calls repository scripts and can be
 executed locally by DSR/compatible tooling; GitHub-hosted runners are not required.
 
-See [`LOCAL_QUALIFICATION_AND_RELEASE.md`](LOCAL_QUALIFICATION_AND_RELEASE.md).
+Use [the qualification entrypoints](LOCAL_QUALIFICATION_AND_RELEASE.md#2-repository-qualification-entrypoints)
+to choose a build directory with enough free space. Check both Cargo output
+directories against the capacity receipt before interpreting a build result.
 
 ## Repository map
 
@@ -884,6 +900,15 @@ and links each companion to the installed `fss`. It ignores old executables in t
 build directory and refuses an existing destination. Use a fresh prefix for each
 upgrade. Run `export PATH="$previous_path"` in the same shell to roll back.
 The installation does not start the daemon or grant device access.
+
+For a clean source check, add `--require-clean` to the installation command.
+Use only trusted local Cargo inputs. The installer runs the selected programs'
+identity queries in a private staging directory, checks them against the source
+admission and checks the source again before publishing the directory. These
+checks also apply to a completed Cargo message file. A plain Cargo build without
+the admitted identity cannot establish a clean package. An exported tree can
+establish its manifest identity only. Release qualification still requires the
+controlled native builds.
 
 ### Verify agent replies offline
 

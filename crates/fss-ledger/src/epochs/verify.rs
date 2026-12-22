@@ -10,7 +10,11 @@ use crate::batch_codec::decode_batch;
 use crate::durable::CommittedBatchPosition;
 use crate::merkle::{RadixMerkleTrie, merkle_genesis_anchor};
 
-use super::segment::{EPOCH_HEADER_LEN, EpochRecord, list_epoch_ids, scan_epoch_from};
+use super::receipt::{ReceiptProofBudget, ReceiptProofMeter, ReceiptProofUsage};
+use super::segment::{
+    EPOCH_HEADER_LEN, EpochRecord, list_epoch_ids, list_epoch_ids_with, scan_epoch_from,
+    scan_epoch_from_inner,
+};
 use super::validate::validate_and_apply_batch;
 use super::{
     EpochCorruptionKind, EpochLedgerError, EpochVerificationReport, genesis_history_root_v2,
@@ -43,13 +47,49 @@ pub fn inspect_epochs_readonly(
     ledger_dir: &Path,
     site_lineage: &str,
 ) -> Result<EpochLedgerInspection, EpochLedgerError> {
+    inspect_epochs(ledger_dir, site_lineage, None)
+}
+
+impl EpochLedgerInspection {
+    /// Replay under one grant across all epochs, including headers and incomplete tails.
+    /// `max_epochs` also bounds directory entries examined. `admit` receives incremental
+    /// charges before access, and a zero charge at cancellation points. A refusal stops
+    /// replay without refunding earlier charges or returning a partial inspection.
+    pub fn read_bounded(
+        ledger_dir: &Path,
+        site_lineage: &str,
+        budget: ReceiptProofBudget,
+        admit: &dyn Fn(ReceiptProofUsage) -> std::io::Result<()>,
+    ) -> Result<Self, EpochLedgerError> {
+        let mut meter = ReceiptProofMeter::with_admission(budget, admit);
+        inspect_epochs(ledger_dir, site_lineage, Some(&mut meter))
+    }
+}
+
+fn inspect_epochs(
+    ledger_dir: &Path,
+    site_lineage: &str,
+    mut meter: Option<&mut ReceiptProofMeter<'_>>,
+) -> Result<EpochLedgerInspection, EpochLedgerError> {
     let epochs_dir = ledger_dir.join("epochs");
+    if let Some(meter) = meter.as_deref() {
+        for dir in [ledger_dir, &epochs_dir] {
+            meter.check()?;
+            if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+                return Err(EpochLedgerError::LiveStateDivergence(
+                    "bounded replay requires real ledger directories",
+                ));
+            }
+        }
+    }
     if !epochs_dir.is_dir() {
         return Err(EpochLedgerError::MissingEpoch {
             expected_epoch_id: 0,
         });
     }
-    let epoch_ids = list_epoch_ids(&epochs_dir)?;
+    let epoch_ids = list_epoch_ids_with(&epochs_dir, |index| {
+        meter.as_deref().map_or(Ok(()), |m| m.admit_entry(index))
+    })?;
     if epoch_ids.first().copied() != Some(0) {
         return Err(EpochLedgerError::MissingEpoch {
             expected_epoch_id: 0,
@@ -82,12 +122,16 @@ pub fn inspect_epochs_readonly(
             .commit_sequence
             .checked_add(1)
             .ok_or(EpochLedgerError::SequenceExhausted)?;
-        let report = scan_epoch_from(
+        if let Some(meter) = meter.as_deref_mut() {
+            meter.charge_epoch()?;
+        }
+        let report = scan_epoch_from_inner(
             &epochs_dir,
             epoch_id,
             EPOCH_HEADER_LEN as u64,
             expected_first_seq,
             state.history_root,
+            meter.as_deref_mut(),
         )?;
         if let Some(tail_offset) = report.incomplete_tail {
             if epoch_id != last_epoch_id {
@@ -99,6 +143,9 @@ pub fn inspect_epochs_readonly(
             incomplete_tail = true;
         }
         for record in &report.records {
+            if let Some(meter) = meter.as_deref() {
+                meter.check()?;
+            }
             let batch =
                 decode_batch(&record.payload).map_err(|_| EpochLedgerError::CorruptEpoch {
                     epoch_id,
@@ -147,7 +194,13 @@ pub fn inspect_epochs_readonly(
         }
     }
 
+    if let Some(meter) = meter.as_deref() {
+        meter.check()?;
+    }
     state.trie.verify_all_digests()?;
+    if let Some(meter) = meter {
+        meter.check()?;
+    }
     Ok(EpochLedgerInspection {
         genesis_anchor,
         head_anchor: state.head_anchor,

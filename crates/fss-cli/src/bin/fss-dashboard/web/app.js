@@ -59,11 +59,12 @@ function renderFilters() {
 }
 function renderMetrics() {
   const c = data.counts;
+  const incomplete = observed => `${observed} observed. Delivery history is incomplete. Check the journals before retrying.`;
   const cards = [
     ['Retained events', c.events, 'Latest committed revisions', '≋', false],
     ['Completed imports', c.imports, 'References, not current availability', '◫', false],
-    ['Open obligations', c.openObligations, c.openObligations ? 'Terminal proof still outstanding' : 'No retained open obligations', '⌁', c.openObligations > 0],
-    ['Unresolved effects', c.indeterminateOperations, c.indeterminateOperations ? 'Outcome remains indeterminate' : 'No retained indeterminate effects', '◌', c.indeterminateOperations > 0],
+    ['Open obligations', c.openObligations, c.openObligations === 'unknown' ? incomplete(c.observedOpenObligations) : c.openObligations ? 'Terminal proof still outstanding' : 'No retained open obligations', '⌁', c.openObligations !== 0],
+    ['Unresolved effects', c.indeterminateOperations, c.indeterminateOperations === 'unknown' ? incomplete(c.observedIndeterminateOperations) : c.indeterminateOperations ? 'Outcome remains indeterminate' : 'No retained indeterminate effects', '◌', c.indeterminateOperations !== 0],
   ];
   $('metrics').replaceChildren(...cards.map(([name, count, foot, symbol, warn]) => {
     const card = el('article', 'metric'), top = el('div', 'metric-top');
@@ -230,6 +231,10 @@ function renderOperations() {
   const grid = el('div', 'ops-grid');
   const [integrity, facts] = opsPanel('Snapshot integrity', 'What the native reader observed');
   facts.append(stateRow('Read-only doctor verdict', data.integrity.doctor), stateRow('Authority ledger tail', data.integrity.ledgerTailUncommitted ? 'Uncommitted tail' : 'No uncommitted tail', data.integrity.ledgerTailUncommitted), stateRow('Effect journal tail', data.integrity.effectTailUncommitted ? 'Uncommitted tail' : 'No uncommitted tail', data.integrity.effectTailUncommitted), stateRow('Effect journal present', data.integrity.effectJournalPresent ? 'Yes' : 'No'), stateRow('Files read', data.integrity.filesRead), stateRow('Bytes read', data.integrity.bytesRead), el('p', 'ops-note', 'Metadata readback is not a source-availability certificate. Journals are read at retained positions; no cross-journal ordering is inferred.'));
+  if (!data.demo) {
+    facts.append(stateRow('Standing journal', data.integrity.standingCoverage, data.integrity.standingCoverage !== 'verified'));
+    if (data.integrity.standingDigest) facts.append(stateRow('Standing digest', data.integrity.standingDigest));
+  }
   grid.append(integrity);
   const [ops, states] = opsPanel('Effects & obligations', 'Transport acceptance is not terminal proof');
   states.append(el('h3', '', 'Operation states'));

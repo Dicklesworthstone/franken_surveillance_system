@@ -5,6 +5,9 @@
 
 use std::path::Path;
 
+use fss_core::ContentDigest;
+use fss_reference::agent_orient::StandingCoverage;
+
 /// Schema identifier for live operator cockpit frames.
 pub const LIVE_FRAME_SCHEMA: &str = "fss.dashboard_live_frame.v1";
 
@@ -156,16 +159,37 @@ pub struct LiveEventRow {
 /// Pane 4: active obligations, unresolved indeterminate effects, and legal/operator holds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveObligationsHolds {
-    /// Number of non-terminal obligations (`Pending` or `Indeterminate`).
+    /// Standing delivery coverage for these counts, independent of the ledger head.
+    pub standing_coverage: StandingCoverage,
+    /// Effect prefix commitment, including verified standing records.
+    pub effect_journal_digest: ContentDigest,
+    /// Canonical metadata attempts, including absent files, excluding the MVCC projection.
+    pub metadata_read_attempts: u64,
+    /// Cumulative bytes debited to the metadata grant, including repeat reads.
+    pub metadata_bytes_debited: u64,
+    /// Additional directory probes and payload reads for the display projection.
+    pub projection_read_attempts: u64,
+    /// Additional pack headers, metadata, snapshot and WAL bytes on the same grant.
+    pub projection_bytes_debited: u64,
+    /// Observed non-terminal obligations. A total only with verified coverage.
     pub open_obligations: usize,
-    /// Number of unresolved indeterminate external effects.
+    /// Observed operations with an indeterminate external effect.
     pub indeterminate_effects: usize,
     /// Number of active evidence retention holds blocking deletion/eviction.
-    pub active_holds: usize,
+    pub active_holds: Option<usize>,
     /// Number of active per-sensor privacy mask policy generations.
-    pub privacy_masks: usize,
+    pub privacy_masks: Option<usize>,
     /// Read-only summaries of open obligations or indeterminate operations.
     pub notes: Vec<String>,
+}
+
+/// Keep the scope and evidence handle paired across retained and live views.
+pub(super) fn standing_fields(coverage: StandingCoverage) -> (&'static str, Option<String>) {
+    match coverage {
+        StandingCoverage::Verified(digest) => ("verified", Some(digest.to_text())),
+        StandingCoverage::Unavailable => ("missing", None),
+        StandingCoverage::Separate => ("separate", None),
+    }
 }
 
 /// Pane 5: storage ring capacity, sealed packfile counts, resource pressure, and scrubber status.
@@ -221,14 +245,18 @@ pub struct LiveDeltaEntry {
 /// One explicit preview -> `approval_digest` -> approve workflow hint for Pane 6.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperatorWorkflowHint {
-    /// Action category (`acknowledge`, `hold`, `alert`).
+    /// Action category (`review`, `hold`, `alert`).
     pub action: String,
     /// Always `true`: cockpit never executes direct mutations.
     pub requires_approval_digest: bool,
-    /// Step 1 preview command template.
-    pub preview_command: String,
-    /// Step 2 exact approval command template.
-    pub approve_command: String,
+    /// Required inputs and safety conditions, never a grant of authority.
+    pub prerequisites: String,
+    /// Replace only entire placeholder arguments. Never execute a shell string.
+    pub preview_argv: Vec<String>,
+    /// When present, this is a separate approved preparation before dispatch.
+    pub prepare_argv: Option<Vec<String>>,
+    /// A fresh approval of the exact reviewed operation is required.
+    pub approve_argv: Vec<String>,
 }
 
 /// Pane 6: rolling delta stream activity log and read-only preview->approve workflow hints.
@@ -286,40 +314,112 @@ pub fn format_mb(bytes: u64) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
+/// Keep path bytes intact or demand a fresh path, without lossy substitution.
+pub(super) fn operator_root(root: &Path) -> &str {
+    root.to_str()
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(char::is_control))
+        .unwrap_or("<DEPLOYMENT_ROOT>")
+}
+
+/// Display only. The argument arrays remain authoritative.
+pub(super) fn command_text(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| fss_cli::unified::normalize::quote_cli_arg(word))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Builds explicit preview -> `approval_digest` -> approve operator workflow hints.
 #[must_use]
 pub fn build_operator_workflows(root: &Path, site: &str) -> Vec<OperatorWorkflowHint> {
-    let root_str = root.to_string_lossy();
+    let root = operator_root(root);
+    let site = if site.is_empty() || site.starts_with('-') || site.chars().any(char::is_control) {
+        "<SITE_ID>"
+    } else {
+        site
+    };
+    let words = |args: &[&str]| args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let approve = |args: &[String], digest: &str| {
+        let mut result = args.to_vec();
+        result.extend(words(&["--approve", digest]));
+        result
+    };
+    let review = words(&[
+        "fss-review",
+        "<REVIEW_ACTION>",
+        "--root",
+        root,
+        "--site",
+        site,
+        "--event-id",
+        "<EVENT_ID>",
+        "--expected-revision",
+        "<REVISION_DIGEST>",
+        "--reason",
+        "<REASON>",
+    ]);
+    let hold = words(&[
+        "fss-hold",
+        "place",
+        "--root",
+        root,
+        "--site",
+        site,
+        "--hold-id",
+        "<HOLD_ID>",
+        "--import-id",
+        "<IMPORT_IDENTITY>",
+        "--reason",
+        "<REASON>",
+    ]);
+    let alert = words(&[
+        "fss",
+        "plan",
+        "--json",
+        "--root",
+        root,
+        "--session",
+        "<SESSION_ID>",
+        "--intent",
+        "alert",
+        "--event-id",
+        "<EVENT_ID>",
+        "--relay",
+        "<IP:PORT>",
+        "--path",
+        "/fss/alert",
+        "--plaintext-approval",
+        "<PLAINTEXT_APPROVAL>",
+        "--deadline-ms",
+        "5000",
+    ]);
     vec![
         OperatorWorkflowHint {
-            action: "acknowledge".to_owned(),
+            action: "review".to_owned(),
             requires_approval_digest: true,
-            preview_command: format!(
-                "fss-review prepare --root {root_str} --site {site} --event-id <EVENT_ID> --disposition acknowledged"
-            ),
-            approve_command: format!(
-                "fss-review commit --root {root_str} --site {site} --event-id <EVENT_ID> --approve <APPROVAL_DIGEST>"
-            ),
+            prerequisites: "Acknowledgement is unavailable. For a separate review, use fss-review show to check the current revision. Choose investigate, resolve or reject only if that transition is intended and allowed. Give a non-sensitive reason and review the proposed successor.".to_owned(),
+            approve_argv: approve(&review, "<APPROVAL_DIGEST>"),
+            preview_argv: review,
+            prepare_argv: None,
         },
         OperatorWorkflowHint {
             action: "hold".to_owned(),
             requires_approval_digest: true,
-            preview_command: format!(
-                "fss-hold place --root {root_str} --site {site} --scope <SCOPE> --target <TARGET_DIGEST>"
-            ),
-            approve_command: format!(
-                "fss-hold place --root {root_str} --site {site} --scope <SCOPE> --target <TARGET_DIGEST> --approve <APPROVAL_DIGEST>"
-            ),
+            prerequisites: "Use import_identity from the original fss-file import receipt. The manifest root in the dashboard cannot identify a hold target. Supply an unused hold ID and a non-sensitive reason. Check the proposed retention change. Preview again if the authority changes.".to_owned(),
+            approve_argv: approve(&hold, "<APPROVAL_DIGEST>"),
+            preview_argv: hold,
+            prepare_argv: None,
         },
         OperatorWorkflowHint {
             action: "alert".to_owned(),
             requires_approval_digest: true,
-            preview_command: format!(
-                "fss plan --json --root {root_str} --session <SESSION_ID> --intent alert --event-id <EVENT_ID> --relay <HOST:PORT> --path /fss/alert --plaintext-approval <SHA256> --deadline-ms 5000"
-            ),
-            approve_command: format!(
-                "fss commit --json --root {root_str} --plan <PLAN_ID> --approve <APPROVAL_DIGEST>"
-            ),
+            prerequisites: "Requires an owning session, eligible event, exact relay and owner approval for plaintext. Check unresolved deliveries first. Plan approval prepares the operation. Dispatch can send a notification and requires its own fresh approval.".to_owned(),
+            prepare_argv: Some(approve(&alert, "<PLAN_APPROVAL>")),
+            preview_argv: alert,
+            approve_argv: words(&[
+                "fss", "commit", "--json", "--root", root, "--plan", "<PLAN_ID>",
+                "--approve", "<DISPATCH_APPROVAL>",
+            ]),
         },
     ]
 }

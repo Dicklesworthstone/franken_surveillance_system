@@ -130,26 +130,68 @@ pub struct VerifiedCanonicalBatch {
     pub proof: VerifiedBatchReceipt,
 }
 
-pub(super) struct ReceiptProofMeter {
+pub(super) struct ReceiptProofMeter<'a> {
     budget: ReceiptProofBudget,
     pub(super) usage: ReceiptProofUsage,
+    admission: Option<&'a dyn Fn(ReceiptProofUsage) -> std::io::Result<()>>,
 }
 
-impl ReceiptProofMeter {
+impl<'a> ReceiptProofMeter<'a> {
     fn new(budget: ReceiptProofBudget) -> Self {
         Self {
             budget,
             usage: ReceiptProofUsage::default(),
+            admission: None,
         }
     }
 
-    fn charge_epoch(&mut self) -> Result<(), EpochLedgerError> {
+    pub(super) fn with_admission(
+        budget: ReceiptProofBudget,
+        admission: &'a dyn Fn(ReceiptProofUsage) -> std::io::Result<()>,
+    ) -> Self {
+        Self {
+            admission: Some(admission),
+            ..Self::new(budget)
+        }
+    }
+
+    fn admit(&self, work: ReceiptProofUsage) -> Result<(), EpochLedgerError> {
+        if let Some(admission) = self.admission {
+            admission(work)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<(), EpochLedgerError> {
+        self.admit(ReceiptProofUsage::default())
+    }
+
+    pub(super) fn admit_entry(&self, index: u64) -> Result<(), EpochLedgerError> {
+        self.check()?;
+        // Bound the directory listing before collecting and sorting file names.
+        // The file itself is charged only when the scanner is about to open it.
+        if index >= self.budget.max_epochs {
+            return Err(EpochLedgerError::ReceiptProofLimitExceeded {
+                resource: ReceiptProofResource::Epochs,
+                used: index,
+                requested: 1,
+                maximum: self.budget.max_epochs,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn charge_epoch(&mut self) -> Result<(), EpochLedgerError> {
         charge(
             &mut self.usage.epochs_scanned,
             1,
             self.budget.max_epochs,
             ReceiptProofResource::Epochs,
-        )
+        )?;
+        self.admit(ReceiptProofUsage {
+            epochs_scanned: 1,
+            ..ReceiptProofUsage::default()
+        })
     }
 
     pub(super) fn charge_records(&mut self, count: u64) -> Result<(), EpochLedgerError> {
@@ -158,7 +200,11 @@ impl ReceiptProofMeter {
             count,
             self.budget.max_records,
             ReceiptProofResource::Records,
-        )
+        )?;
+        self.admit(ReceiptProofUsage {
+            records_verified: count,
+            ..ReceiptProofUsage::default()
+        })
     }
 
     pub(super) fn charge_bytes(&mut self, count: u64) -> Result<(), EpochLedgerError> {
@@ -167,7 +213,11 @@ impl ReceiptProofMeter {
             count,
             self.budget.max_bytes,
             ReceiptProofResource::Bytes,
-        )
+        )?;
+        self.admit(ReceiptProofUsage {
+            bytes_read: count,
+            ..ReceiptProofUsage::default()
+        })
     }
 }
 
@@ -193,7 +243,7 @@ fn charge(
 fn read_locator_header(
     epochs_dir: &Path,
     epoch_id: u64,
-    meter: &mut ReceiptProofMeter,
+    meter: &mut ReceiptProofMeter<'_>,
 ) -> Result<EpochHeader, EpochLedgerError> {
     meter.charge_epoch()?;
     meter.charge_bytes(EPOCH_HEADER_LEN as u64)?;

@@ -25,6 +25,10 @@ use super::{Lease, Options};
 
 const MAX_RECENT_DELTAS: usize = 64;
 
+/// A failed refresh replaces the previous frame for both HTTP and SSE readers.
+pub(super) const LIVE_UNAVAILABLE: &str =
+    r#"{"read_only":true,"state":"unavailable","reason":"resnapshot_required"}"#;
+
 /// Only these fixed diagnostics can cross the CLI boundary. I/O errors may
 /// include private paths, server-supplied text or other deployment details.
 #[derive(Debug)]
@@ -83,6 +87,7 @@ fn decode_delta_summary(
 /// `SubscribeDeltas` notifications, and returns the assembled [`LiveCockpitFrame`].
 pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCockpitFrame> {
     lease.check()?;
+    let cancelled = || lease.check().is_err();
     let root = options
         .root
         .as_ref()
@@ -115,7 +120,9 @@ pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCo
                 0,
                 0,
                 None,
-            );
+                &cancelled,
+            )
+            .map_err(|_| io::Error::other(LiveReadFailure::ProjectionUnavailable));
         }
         (
             _,
@@ -123,7 +130,18 @@ pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCo
                 fallback_reason, ..
             }),
         ) => {
-            return assemble_live_frame(root, site, None, Some(fallback_reason), &[], 0, 0, None);
+            return assemble_live_frame(
+                root,
+                site,
+                None,
+                Some(fallback_reason),
+                &[],
+                0,
+                0,
+                None,
+                &cancelled,
+            )
+            .map_err(|_| io::Error::other(LiveReadFailure::ProjectionUnavailable));
         }
         (_, Err(err)) => {
             return Err(io::Error::other(format!(
@@ -217,6 +235,7 @@ pub fn collect_live_frame(options: &Options, lease: &Lease) -> io::Result<LiveCo
         deltas_received,
         max_latency_ms,
         last_latency_ms,
+        &cancelled,
     )
     .map_err(|_| io::Error::other(LiveReadFailure::ProjectionUnavailable))
 }
@@ -248,11 +267,20 @@ impl LiveCockpitHub {
         })
     }
 
-    /// Publishes an updated JSON frame and wakes all waiting SSE subscribers immediately.
-    pub fn publish(&self, next_json: String) {
-        if let Ok(mut guard) = self.state.lock()
-            && guard.latest_json != next_json
-        {
+    fn refresh(&self, result: io::Result<LiveCockpitFrame>) {
+        self.publish(match result {
+            Ok(frame) => render_live_frame_json(&frame),
+            Err(_) => LIVE_UNAVAILABLE.to_owned(),
+        });
+    }
+
+    /// Publishes a replacement or explicit unavailability to every reader.
+    fn publish(&self, next_json: String) {
+        let Ok(mut guard) = self.state.lock() else {
+            self.signal_shutdown();
+            return;
+        };
+        if guard.latest_json != next_json {
             guard.generation = guard.generation.saturating_add(1);
             guard.latest_json = next_json;
             self.notify.notify_all();
@@ -264,15 +292,20 @@ impl LiveCockpitHub {
     pub fn snapshot(&self) -> (u64, String) {
         match self.state.lock() {
             Ok(guard) => (guard.generation, guard.latest_json.clone()),
-            Err(_) => (0, "{}".to_owned()),
+            Err(_) => self.invalid_snapshot(),
         }
+    }
+
+    fn invalid_snapshot(&self) -> (u64, String) {
+        self.signal_shutdown();
+        (0, LIVE_UNAVAILABLE.to_owned())
     }
 
     /// Blocks cooperatively up to `timeout` until `generation > last_seen` or shutdown triggers.
     #[must_use]
     pub fn wait_next(&self, last_seen: u64, timeout: Duration) -> Option<(u64, String)> {
         let Ok(mut guard) = self.state.lock() else {
-            return None;
+            return Some(self.invalid_snapshot());
         };
         if guard.generation > last_seen {
             return Some((guard.generation, guard.latest_json.clone()));
@@ -281,7 +314,7 @@ impl LiveCockpitHub {
             return None;
         }
         let Ok((updated, _)) = self.notify.wait_timeout(guard, timeout) else {
-            return None;
+            return Some(self.invalid_snapshot());
         };
         guard = updated;
         if guard.generation > last_seen {
@@ -304,20 +337,42 @@ impl LiveCockpitHub {
     }
 }
 
+#[cfg(all(test, panic = "unwind"))]
+#[test]
+fn interrupted_live_publication_retires_the_previous_snapshot() {
+    let hub = LiveCockpitHub::new("prior".to_owned());
+    assert_eq!(hub.snapshot().0, 1);
+    let interrupted = std::panic::catch_unwind(|| {
+        if let Ok(_guard) = hub.state.lock() {
+            std::panic::resume_unwind(Box::new(()));
+        }
+    });
+    assert!(interrupted.is_err());
+    let unavailable = (0, LIVE_UNAVAILABLE.to_owned());
+    assert_eq!(hub.wait_next(1, Duration::ZERO), Some(unavailable.clone()));
+    assert!(hub.is_shutdown());
+    assert_eq!(hub.snapshot(), unavailable);
+}
+
 /// Runs the cooperative `SubscribeDeltas` watcher loop inside a scoped worker thread until
 /// `hub.is_shutdown()` or `lease.check()` expires.
 pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpitHub) {
+    let cancelled = || hub.is_shutdown() || lease.check().is_err();
     let Some(root) = options.root.as_deref() else {
+        hub.publish(LIVE_UNAVAILABLE.to_owned());
         return;
     };
     let Some(site) = options.site.as_deref() else {
+        hub.publish(LIVE_UNAVAILABLE.to_owned());
         return;
     };
     let Ok(principal) = live_principal() else {
+        hub.publish(LIVE_UNAVAILABLE.to_owned());
         return;
     };
     let basis = reference_contract_basis();
     let Ok(runtime) = asupersync::runtime::RuntimeBuilder::current_thread().build() else {
+        hub.publish(LIVE_UNAVAILABLE.to_owned());
         return;
     };
 
@@ -338,7 +393,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
             (Ok((desc, st)), Ok(DeploymentChannel::LiveDaemon(ipc))) => (desc, st, ipc),
             (Err(err), _) => {
                 let rows: Vec<_> = recent.iter().cloned().collect();
-                if let Ok(frame) = assemble_live_frame(
+                hub.refresh(assemble_live_frame(
                     root,
                     site,
                     None,
@@ -347,9 +402,8 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                     deltas_received,
                     max_latency_ms,
                     last_latency_ms,
-                ) {
-                    hub.publish(render_live_frame_json(&frame));
-                }
+                    &cancelled,
+                ));
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
@@ -363,7 +417,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                 }),
             ) => {
                 let rows: Vec<_> = recent.iter().cloned().collect();
-                if let Ok(frame) = assemble_live_frame(
+                hub.refresh(assemble_live_frame(
                     root,
                     site,
                     None,
@@ -372,9 +426,8 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                     deltas_received,
                     max_latency_ms,
                     last_latency_ms,
-                ) {
-                    hub.publish(render_live_frame_json(&frame));
-                }
+                    &cancelled,
+                ));
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
@@ -382,6 +435,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                 continue;
             }
             (_, Err(_)) => {
+                hub.publish(LIVE_UNAVAILABLE.to_owned());
                 if hub.is_shutdown() || lease.check().is_err() {
                     break;
                 }
@@ -392,7 +446,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
 
         let mut cursor = status.head_commit_sequence;
         let init_rows: Vec<_> = recent.iter().cloned().collect();
-        if let Ok(frame) = assemble_live_frame(
+        hub.refresh(assemble_live_frame(
             root,
             site,
             Some((&descriptor, &status)),
@@ -401,15 +455,13 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
             deltas_received,
             max_latency_ms,
             last_latency_ms,
-        ) {
-            hub.publish(render_live_frame_json(&frame));
-        }
+            &cancelled,
+        ));
 
         while !hub.is_shutdown() && lease.check().is_ok() {
             let req_id = client.next_request_id();
             let wait_started = Instant::now();
             let mut reconnect = false;
-            let mut saw_event = false;
             match client.subscribe_deltas(req_id, cursor, 64) {
                 Ok(sub) => {
                     for item in sub {
@@ -420,7 +472,6 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                                 summary_canonical,
                                 ..
                             }) => {
-                                saw_event = true;
                                 let elapsed_ms = u64::try_from(wait_started.elapsed().as_millis())
                                     .unwrap_or(u64::MAX);
                                 let (delta_class, priority, summary) =
@@ -443,7 +494,7 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                                 // Render each arrival promptly while the bounded stream stays
                                 // attached. Refresh status on this client only after StreamEnd.
                                 let rows: Vec<_> = recent.iter().cloned().collect();
-                                if let Ok(frame) = assemble_live_frame(
+                                hub.refresh(assemble_live_frame(
                                     root,
                                     site,
                                     Some((&descriptor, &status)),
@@ -452,9 +503,8 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                                     deltas_received,
                                     max_latency_ms,
                                     last_latency_ms,
-                                ) {
-                                    hub.publish(render_live_frame_json(&frame));
-                                }
+                                    &cancelled,
+                                ));
                             }
                             Ok(DeltaSubscriptionItem::End { reason, .. }) => {
                                 if matches!(
@@ -477,28 +527,28 @@ pub fn run_delta_watcher_loop(options: &Options, lease: &Lease, hub: &LiveCockpi
                 Err(_) => reconnect = true,
             }
             if reconnect {
+                hub.publish(LIVE_UNAVAILABLE.to_owned());
                 break;
             }
-            if let Some(refreshed) = query_status_on_client(&mut client) {
-                // Status can be ahead of unconsumed summaries. Only received events advance
-                // the exclusive follow cursor.
-                status = refreshed;
-            }
-            if saw_event {
-                let rows: Vec<_> = recent.iter().cloned().collect();
-                if let Ok(frame) = assemble_live_frame(
-                    root,
-                    site,
-                    Some((&descriptor, &status)),
-                    None,
-                    &rows,
-                    deltas_received,
-                    max_latency_ms,
-                    last_latency_ms,
-                ) {
-                    hub.publish(render_live_frame_json(&frame));
-                }
-            }
+            let Some(refreshed) = query_status_on_client(&mut client) else {
+                hub.publish(LIVE_UNAVAILABLE.to_owned());
+                break;
+            };
+            // A standing receipt can change with no new ledger commit. Check it
+            // at each bounded StreamEnd. Only events advance the follow cursor.
+            status = refreshed;
+            let rows: Vec<_> = recent.iter().cloned().collect();
+            hub.refresh(assemble_live_frame(
+                root,
+                site,
+                Some((&descriptor, &status)),
+                None,
+                &rows,
+                deltas_received,
+                max_latency_ms,
+                last_latency_ms,
+                &cancelled,
+            ));
         }
     }
 }

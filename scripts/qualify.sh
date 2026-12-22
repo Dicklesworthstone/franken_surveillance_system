@@ -44,6 +44,7 @@ SCRUB_DENY_PREFIXES=("CARGO_UNSTABLE_" "RUSTDOC_")
 SCRUB_DENY_EXACT=(
   RUSTUP_TOOLCHAIN RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
   RUSTC_BOOTSTRAP RUST_MIN_STACK CARGO CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR
+  CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR
   FSS_MULTICALL_ARGV0
 )
 SCRUB_FLAGS=()
@@ -115,6 +116,9 @@ Self-Releaser executes it from clean, exact source/sibling snapshots on controll
 Only a clean Git root receives a commit and tree identity. A change to this binding fails the run.
 Unbound local diagnostics carry unknown identities and cannot qualify a release.
 Workflow YAML is a portable supplementary job graph and contains no unique release authority.
+--target-dir selects the capacity probe and both Cargo output directories. Relative paths
+start at the repository root. The defaults in order are FSS_QUALIFY_TARGET_DIR,
+FSS_CAPACITY_PATH and the workspace target directory. Inherited Cargo paths are scrubbed.
 --recording-lifecycle runs supplemental locked, offline recorder, review, and event contracts.
 
 Implemented now: policy, docs, rust, full, release-preflight, release, plus claim/reusable lanes
@@ -211,7 +215,6 @@ run() {
   printf ' %q' "$@" >&2
   printf '\n' >&2
   # Both writers append. A late stdout open must never truncate earlier stderr.
-  # Keep shell steps in this shell so their exports reach subsequent steps.
   local out_fd err_fd out_pid err_pid rc out_rc err_rc
   : > "$log"
   exec {out_fd}> >(tee -a "$log")
@@ -220,13 +223,11 @@ run() {
   err_pid=$!
   set +e
   if declare -f "$1" > /dev/null 2>&1; then
-    # Shell function: inherits the script's environment (exports at the top
-    # provide the seals). No env(1) scrub needed — the function's own
-    # external-command invocations go through run() and get scrubbed there.
-    # Capture output to the step log exactly like command steps: the digest
-    # reader requires the log to exist for every step kind.
+    # The local log-capture tests also exercise shell functions. A namespace
+    # step must always name an executable. Never run an unsealed fallback.
     if [[ "$SEAL_MODE" == "namespace" ]]; then
-      unshare -n "$@"
+      printf 'sealed step %s requires an executable\n' "$id" >&2
+      false
     else
       "$@"
     fi
@@ -273,7 +274,7 @@ PY
 }
 
 semantic_plane_doctest_map() {
-  python3 - docs/enforcement/three_semantic_planes_contract.md <<'PY'
+  run semantic-plane-doctests python3 - docs/enforcement/three_semantic_planes_contract.md <<'PY'
 """Verifies the ADR-0001 contract doc maps every invariant to a real fss doctest or test."""
 import pathlib
 import re
@@ -422,7 +423,7 @@ policy_lane() {
   run dependency-closure-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_dependency_closure_scanner.py
   run semantic-plane-checker python3 scripts/semantic_plane_checker.py
   run semantic-plane-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_semantic_plane_checker.py
-  run semantic-plane-doctests semantic_plane_doctest_map
+  semantic_plane_doctest_map
   run asupersync-concurrency-guard python3 scripts/asupersync_concurrency_guard.py
   run asupersync-concurrency-guard-selftest python3 scripts/asupersync_concurrency_guard.py --self-test
   run standards-first-adapter-checker python3 scripts/standards_first_adapter_checker.py
@@ -607,6 +608,9 @@ policy_lane() {
     tests/test_claim_proof_bundle_checker.py tests/test_unsafe_prohibition_checker.py \
     tests/test_dependency_closure_scanner.py tests/test_semantic_plane_checker.py \
     tests/test_standards_first_adapter_checker.py tests/test_robot_docs.py tests/test_json_instance_validate.py
+  if [[ "$LANE" != policy ]]; then
+    run cargo-directories python3 "$ROOT/scripts/capacity_check.py" --verify-cargo "$QUALIFY_TARGET_DIR"
+  fi
 }
 
 docs_lane() {
@@ -624,11 +628,7 @@ rust_lane() {
   while IFS='=' read -r k v; do
     [[ -n "$k" ]] && export "$k=$v"
   done < <(python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --skip-content-hash --emit-env)
-  local -a target_flag=()
-  if [[ -n "$QUALIFY_TARGET_DIR" ]]; then
-    mkdir -p "$QUALIFY_TARGET_DIR"
-    target_flag=(--target-dir "$QUALIFY_TARGET_DIR")
-  fi
+  local -a target_flag=(--target-dir "$QUALIFY_TARGET_DIR")
   run rustup-present bash -c 'command -v rustup >/dev/null 2>&1'
   run rustc-version rustup run "$toolchain" rustc -Vv
   run cargo-version rustup run "$toolchain" cargo --offline -V
@@ -787,25 +787,22 @@ trap finalize EXIT
 # (pressure) or error fails the lane closed with reclaim guidance.
 capacity_preflight() {
   local need="${FSS_CAPACITY_NEED_BYTES:-10737418240}"
-  local check_path="${QUALIFY_TARGET_DIR:-${FSS_CAPACITY_PATH:-}}"
-  local out rc
-  if [[ -n "$check_path" ]]; then
-    mkdir -p "$check_path"
-    export FSS_CAPACITY_PATH="$check_path"
-    export FSS_QUALIFY_TARGET_DIR="$check_path"
-    out="$(python3 "$ROOT/scripts/capacity_check.py" "$need" "$check_path")" && rc=0 || rc=$?
-  else
-    out="$(python3 "$ROOT/scripts/capacity_check.py" "$need")" && rc=0 || rc=$?
-  fi
-  printf '%s\n' "$out"
-  case "$rc" in
-    0|2) return 0 ;;
-    *) printf 'capacity preflight refused: %s\n' "$out" >&2; return 1 ;;
-  esac
+  local selected="${QUALIFY_TARGET_DIR:-${FSS_CAPACITY_PATH:-target}}"
+  [[ "$selected" == /* ]] || selected="$ROOT/$selected"
+  mkdir -p -- "$selected"
+  # A trailing sentinel keeps command substitution from trimming path bytes.
+  QUALIFY_TARGET_DIR="$(cd -P -- "$selected" && printf '%s.' "$PWD")"
+  QUALIFY_TARGET_DIR="${QUALIFY_TARGET_DIR%.}"
+  export FSS_CAPACITY_PATH="$QUALIFY_TARGET_DIR"
+  export FSS_QUALIFY_TARGET_DIR="$QUALIFY_TARGET_DIR"
+  run capacity-preflight python3 "$ROOT/scripts/capacity_check.py" --qualification "$need" "$QUALIFY_TARGET_DIR"
+  # env applies these assignments after removing the caller's Cargo overrides.
+  # Nested lanes, metadata and cargo-fmt must share the checked directory.
+  SCRUB_FLAGS+=("CARGO_TARGET_DIR=$QUALIFY_TARGET_DIR" "CARGO_BUILD_BUILD_DIR=$QUALIFY_TARGET_DIR")
 }
 
 run netseal python3 "$ROOT/scripts/netseal_selftest.py"
-run capacity-preflight capacity_preflight
+capacity_preflight
 
 run_sub_lane() {
   local sub="$1"

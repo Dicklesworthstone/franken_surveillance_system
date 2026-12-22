@@ -18,6 +18,26 @@ export function parseExactJson(text) {
 function demand(ok, message) { if (!ok) throw new Error(message); }
 function boundedText(value, max = 512) { return typeof value === 'string' && value.length <= max; }
 function count(value) { return Number.isSafeInteger(value) && value >= 0; }
+function checkDeliveryInventory(scope, digest, primaryComplete, totals) {
+  demand(['verified', 'missing', 'separate'].includes(scope), 'Missing standing history scope.');
+  const verified = scope === 'verified';
+  demand(verified ? typeof digest === 'string' && DIGEST.test(digest) : digest === null, 'Invalid standing history identity.');
+  for (const [total, observed] of totals) {
+    demand(count(observed) && total === (verified && primaryComplete ? observed : 'unknown'), 'Unwitnessed inventory total.');
+  }
+}
+export function checkLiveInventory(inventory) {
+  // Live readers refuse a torn primary prefix before publishing a frame.
+  const { standing_coverage, standing_digest, effect_journal_digest } = inventory;
+  demand(typeof effect_journal_digest === 'string' && DIGEST.test(effect_journal_digest), 'Missing effect history identity.');
+  checkDeliveryInventory(standing_coverage, standing_digest, true, [
+    [inventory.open_obligations, inventory.observed_open_obligations],
+    [inventory.indeterminate_effects, inventory.observed_indeterminate_effects],
+  ]);
+  for (const name of ['metadata_read_attempts', 'metadata_bytes_debited', 'projection_read_attempts', 'projection_bytes_debited']) {
+    demand(count(inventory[name]), 'Missing live read accounting.');
+  }
+}
 export function nanos(value) {
   demand((typeof value === 'string' && /^-?(0|[1-9]\d{0,38})$/.test(value)) || Number.isSafeInteger(value), 'Invalid exact timestamp.');
   const n = BigInt(value);
@@ -30,11 +50,21 @@ export function normalizeSnapshot(raw) {
   demand(typeof raw.sequence === 'string' && /^\d{1,20}$/.test(raw.sequence), 'Invalid snapshot sequence.');
   demand(Array.isArray(raw.events) && raw.events.length <= 256, 'Event inventory exceeds view bounds.');
   demand(Array.isArray(raw.imports) && raw.imports.length <= 4096 && raw.imports.every(v => typeof v === 'string' && DIGEST.test(v)), 'Invalid import inventory.');
-  demand(raw.counts && Object.values(raw.counts).every(count), 'Invalid counters.');
-  for (const key of ['events', 'imports', 'openObligations', 'indeterminateOperations', 'coverageRecords', 'sourceCoverageRecords', 'deletions']) demand(count(raw.counts[key]), 'Missing counter.');
+  const totals = ['openObligations', 'indeterminateOperations'];
+  demand(raw.counts && Object.entries(raw.counts).every(([key, value]) => totals.includes(key) || count(value)), 'Invalid counters.');
+  for (const key of ['events', 'imports', 'coverageRecords', 'sourceCoverageRecords', 'deletions']) demand(count(raw.counts[key]), 'Missing counter.');
   demand(raw.counts.events === raw.events.length && raw.counts.imports === raw.imports.length, 'Incomplete inventory; refusing partial snapshot.');
   demand(raw.integrity && boundedText(raw.integrity.doctor), 'Missing integrity state.');
   for (const key of ['ledgerTailUncommitted', 'effectTailUncommitted', 'effectJournalPresent']) demand(typeof raw.integrity[key] === 'boolean', 'Missing journal status.');
+  if (raw.demo) {
+    demand(totals.every(key => count(raw.counts[key])), 'Missing demonstration counter.');
+  } else {
+    const { standingCoverage, standingDigest, ledgerTailUncommitted, effectTailUncommitted, effectJournalPresent } = raw.integrity;
+    checkDeliveryInventory(standingCoverage, standingDigest, effectJournalPresent && !ledgerTailUncommitted && !effectTailUncommitted, [
+      [raw.counts.openObligations, raw.counts.observedOpenObligations],
+      [raw.counts.indeterminateOperations, raw.counts.observedIndeterminateOperations],
+    ]);
+  }
   for (const key of ['filesRead', 'bytesRead']) demand(typeof raw.integrity[key] === 'string' && /^\d{1,20}$/.test(raw.integrity[key]), 'Missing read accounting.');
   demand(boundedText(raw.scope, 2048) && typeof raw.anchorJson === 'string', 'Missing projection scope.');
   parseExactJson(raw.anchorJson);

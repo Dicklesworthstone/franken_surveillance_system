@@ -167,11 +167,19 @@ pub fn epoch_file_path(epochs_dir: &Path, epoch_id: u64) -> PathBuf {
 
 /// Lists all epoch IDs present in `epochs_dir`, sorted ascending, verifying contiguity from `0`.
 pub(crate) fn list_epoch_ids(epochs_dir: &Path) -> Result<Vec<u64>, EpochLedgerError> {
+    list_epoch_ids_with(epochs_dir, |_| Ok(()))
+}
+
+pub(super) fn list_epoch_ids_with(
+    epochs_dir: &Path,
+    mut admit: impl FnMut(u64) -> Result<(), EpochLedgerError>,
+) -> Result<Vec<u64>, EpochLedgerError> {
     if !epochs_dir.exists() {
         return Ok(Vec::new());
     }
     let mut ids = Vec::new();
-    for entry in fs::read_dir(epochs_dir)? {
+    for (index, entry) in fs::read_dir(epochs_dir)?.enumerate() {
+        admit(index as u64)?;
         let entry = entry?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
@@ -303,7 +311,7 @@ pub(super) fn scan_epoch_from_budgeted(
     start_offset: u64,
     start_commit_seq: u64,
     start_history_root: ContentDigest,
-    meter: &mut ReceiptProofMeter,
+    meter: &mut ReceiptProofMeter<'_>,
 ) -> Result<EpochScanReport, EpochLedgerError> {
     scan_epoch_from_inner(
         epochs_dir,
@@ -315,15 +323,24 @@ pub(super) fn scan_epoch_from_budgeted(
     )
 }
 
-fn scan_epoch_from_inner(
+pub(super) fn scan_epoch_from_inner(
     epochs_dir: &Path,
     expected_epoch_id: u64,
     start_offset: u64,
     start_commit_seq: u64,
     start_history_root: ContentDigest,
-    mut meter: Option<&mut ReceiptProofMeter>,
+    mut meter: Option<&mut ReceiptProofMeter<'_>>,
 ) -> Result<EpochScanReport, EpochLedgerError> {
     let path = epoch_file_path(epochs_dir, expected_epoch_id);
+    if let Some(meter) = meter.as_deref() {
+        meter.check()?;
+        if !fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Err(EpochLedgerError::LiveStateDivergence(
+                "bounded replay requires a regular epoch file",
+            ));
+        }
+        meter.check()?;
+    }
     let mut file = File::open(&path)?;
     let file_len = file.metadata()?.len();
     if file_len < EPOCH_HEADER_LEN as u64 {
@@ -420,7 +437,7 @@ fn parse_tail_records(
     start_offset: u64,
     start_commit_seq: u64,
     start_history_root: ContentDigest,
-    mut meter: Option<&mut ReceiptProofMeter>,
+    mut meter: Option<&mut ReceiptProofMeter<'_>>,
 ) -> Result<EpochScanReport, EpochLedgerError> {
     let mut cursor = 0_usize;
     let mut expected_seq = start_commit_seq;

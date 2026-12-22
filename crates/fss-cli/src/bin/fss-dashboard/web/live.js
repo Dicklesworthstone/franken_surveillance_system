@@ -1,4 +1,4 @@
-import { parseExactJson } from './model.js';
+import { checkLiveInventory, parseExactJson } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -26,8 +26,10 @@ function renderFrame(f) {
       typeof f.daemon_live !== 'boolean' || typeof f.site !== 'string') {
     throw new Error('Unsupported cockpit frame.');
   }
+  checkLiveInventory(f.obligations_and_holds);
   $('live-dot').className = `dot ${f.daemon_live ? 'live' : ''}`;
-  $('site-label').textContent = `${f.site} · ${f.daemon_live ? 'LIVE IPC' : 'OFFLINE MVCC'}`;
+  const mode = f.daemon_live ? 'LIVE IPC' : f.connection_mode === 'offline_v1_readonly' ? 'OFFLINE V1' : 'OFFLINE MVCC';
+  $('site-label').textContent = `${f.site} · ${mode}`;
   $('mode-badge').textContent = f.read_only ? 'READ-ONLY' : 'MUTABLE';
   $('anchor-badge').textContent = `seq ${f.situation.anchor_commit_sequence}`;
   $('latency-badge').textContent = `deltas ${f.deltas_received} · max ${f.max_delta_latency_ms}ms`;
@@ -88,10 +90,20 @@ function renderFrame(f) {
 
   // Pane 4: Obligations, Effects & Holds
   const ob = f.obligations_and_holds;
+  const coverage = ob.standing_coverage;
+  const count = (total, observed) => coverage === 'verified' ? total : `unknown (observed ${observed})`;
   const obNodes = [
-    el('div', 'row-card mono', `open_obligations=${ob.open_obligations} · indeterminate_effects=${ob.indeterminate_effects} · active_holds=${ob.active_holds} · privacy_masks=${ob.privacy_masks}`),
+    el('div', 'row-card mono', `standing_coverage=${coverage} · open_obligations=${count(ob.open_obligations, ob.observed_open_obligations)} · indeterminate_effects=${count(ob.indeterminate_effects, ob.observed_indeterminate_effects)} · active_holds=${ob.active_holds ?? 'unknown'} · privacy_masks=${ob.privacy_masks ?? 'unknown'}`),
     ...ob.notes.map((n) => el('div', 'row-card', n)),
   ];
+  if (ob.effect_journal_digest) obNodes.push(el('code', '', `Effects ${ob.effect_journal_digest}`));
+  if (ob.standing_digest) obNodes.push(el('code', '', `Standing ${ob.standing_digest}`));
+  if (ob.metadata_bytes_debited != null && ob.metadata_read_attempts != null) {
+    obNodes.push(el('div', 'row-card', `Metadata inventory used ${ob.metadata_bytes_debited} bytes in ${ob.metadata_read_attempts} read attempts.`));
+  }
+  if (ob.projection_bytes_debited != null && ob.projection_read_attempts != null) {
+    obNodes.push(el('div', 'row-card', `Display projection used ${ob.projection_bytes_debited} more bytes in ${ob.projection_read_attempts} read attempts.`));
+  }
   $('obligations-body').replaceChildren(...obNodes);
 
   // Pane 5: Storage Ring & Compaction
@@ -109,7 +121,10 @@ function renderFrame(f) {
   }
   for (const w of f.agent_log.operator_workflows) {
     const card = el('div', 'row-card');
-    card.append(el('span', 'tag warn', `${w.action} (approval_digest)`), el('code', '', w.preview_command));
+    card.append(el('span', 'tag warn', `${w.action} template · fresh approval required`), el('p', '', w.prerequisites));
+    card.append(el('code', '', `Preview  ${w.preview_command}`));
+    if (w.prepare_command) card.append(el('code', '', `Prepare  ${w.prepare_command}`));
+    card.append(el('code', '', `Approve  ${w.approve_command}`));
     logNodes.push(card);
   }
   $('agent-body').replaceChildren(...(logNodes.length ? logNodes : [el('p', '', 'No deltas yet.')]));
@@ -142,7 +157,12 @@ function connect() {
   current.addEventListener('live_frame', (event) => {
     if (current !== stream) return;
     try {
-      renderFrame(parseExactJson(event.data));
+      const frame = parseExactJson(event.data);
+      if (frame?.read_only === true && frame.state === 'unavailable' && frame.reason === 'resnapshot_required') {
+        clearFrame('Live evidence unavailable · waiting for a fresh snapshot');
+        return;
+      }
+      renderFrame(frame);
       $('retry-live').hidden = true;
     } catch {
       stop();

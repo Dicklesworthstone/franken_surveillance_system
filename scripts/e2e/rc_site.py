@@ -33,6 +33,27 @@ def commissioning_binaries(bins):
     return result
 
 
+def verify_commissioning_results(transcript, required):
+    """Only libtest result rows can witness the named T22 receiver checks."""
+    header, marker, _ = transcript.partition("\nsuccesses:\n")
+    require(marker, "missing captured commissioning output")
+    starts = list(re.finditer(r"(?m)^running (\d+) tests?$", header))
+    require(len(starts) == 1, "ambiguous commissioning run")
+    rows = header[starts[0].end():].strip().splitlines()
+    matches = [re.fullmatch(r"test ([\w:]+) \.\.\. ok", row) for row in rows]
+    passed = [m[1] for m in matches if m]
+    require(len(passed) == len(rows) == int(starts[0][1])
+            and len(set(passed)) == len(passed), "inconsistent commissioning results")
+    require(required and len(required) == len(passed) and set(required) == set(passed),
+            "unexpected commissioning test inventory")
+    totals = re.findall(
+        r"(?m)^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        r"(?:; finished in [0-9]+(?:\.[0-9]+)?s)?$", transcript,
+    )
+    require(transcript.count("test result:") == 1 and totals == [str(len(passed))],
+            "inconsistent commissioning count")
+
+
 class OrientationRefusal(RuntimeError):
     """Safe to forward through the loopback test without argv, paths or private output."""
 

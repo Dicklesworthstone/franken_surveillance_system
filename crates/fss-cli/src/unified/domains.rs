@@ -119,7 +119,8 @@ pub struct VerbSpec {
     pub usage: &'static str,
     /// Execution backend.
     pub backend: UnifiedBackend,
-    /// True when the verb can request or commit an authority/custody mutation (approval-gated).
+    /// True when at least one mode can mutate authority, custody or local output.
+    /// A direct write does not imply support for an approval preview.
     pub mutating: bool,
     /// True when preview JSON responses are normalized to guarantee top-level `approval_digest`
     /// and `approve_command`.
@@ -192,7 +193,7 @@ const F_ARCHIVE: FlagSpec = flag(
 const F_SITE: FlagSpec = flag(
     "--site",
     Some("<site-id>"),
-    "Site lineage identifier (auto-resolved from --root when omitted)",
+    "Site lineage (can be inferred from an existing deployment)",
     false,
 );
 const F_APPROVE: FlagSpec = flag(
@@ -445,10 +446,20 @@ const CAMERA_VERBS: &[VerbSpec] = &[
             false,
         ),
         mutating: true,
-        normalizes_preview: true,
+        normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
-        flags: &[F_ROOT, F_APPROVE, F_JSON, F_HELP],
+        flags: &[
+            F_ROOT,
+            flag(
+                "--owner-authorized",
+                None,
+                "Confirm authorization for the device, media and transport",
+                true,
+            ),
+            F_JSON,
+            F_HELP,
+        ],
     },
     VerbSpec {
         domain: "camera",
@@ -511,7 +522,12 @@ const MEDIA_VERBS: &[VerbSpec] = &[
         accepts_archive: false,
         flags: &[
             F_ROOT,
-            F_SITE,
+            flag(
+                "--site",
+                Some("<site-id>"),
+                "Required for a new root. Can be inferred from an existing deployment.",
+                false,
+            ),
             flag(
                 "--input",
                 Some("<file>"),
@@ -599,7 +615,7 @@ const INFER_VERBS: &[VerbSpec] = &[
         domain: "infer",
         verb: "activity",
         summary: "Run the pinned scalar activity model over two retained frames",
-        usage: "fss infer activity --root <deployment-dir> [--site <site-id>] --import-id <sha256> --reference-segment <n> --segment <n> [--json] [--help]",
+        usage: "fss infer activity --root <deployment-dir> [--site <site-id>] --import-id <sha256> --reference-segment <n> --segment <n> --sensor <id> --stream <id> --job <id> --interpretation gray|ycbcr --package-digest <sha256> --policy-generation <n> --threshold-bits <hex8> --execution-macs <n> --execution-bytes <n> [--json] [--help]",
         backend: comp(
             "fss-infer",
             &["activity"],
@@ -616,24 +632,41 @@ const INFER_VERBS: &[VerbSpec] = &[
         domain: "infer",
         verb: "package-detect",
         summary: "Run a digest-pinned verified RGB detector package over retained frames",
-        usage: "fss infer package-detect --root <deployment-dir> [--site <site-id>] --import-id <sha256> --first-segment <n> --frames <n> --package <file> --package-digest <sha256> --interpretation gray|ycbcr [--json] [--help]",
+        usage: "fss infer package-detect --root <deployment-dir> [--site <site-id>] --import-id <sha256> --first-segment <n> --frames <n> --package <file> --package-digest <sha256> --interpretation gray|ycbcr [--retain yes] [--report-out <file>] [--json] [--help]",
         backend: comp(
             "fss-infer",
             &["package-detect"],
             FlagTranslationMode::Standard,
             false,
         ),
-        mutating: false,
+        mutating: true,
         normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
-        flags: FLAGS_ROOT_SITE_JSON,
+        flags: &[
+            F_ROOT,
+            F_SITE,
+            flag(
+                "--retain",
+                Some("yes"),
+                "Retain this report on the site",
+                false,
+            ),
+            flag(
+                "--report-out",
+                Some("<file>"),
+                "Write a local report",
+                false,
+            ),
+            F_JSON,
+            F_HELP,
+        ],
     },
     VerbSpec {
         domain: "infer",
         verb: "profile",
         summary: "Execute bounded recording-to-report scalar model analysis with MAC/tensor budgets",
-        usage: "fss infer profile --root <deployment-dir> [--site <site-id>] --import-id <sha256> --first-segment <n> --frames <n> --model-digest <sha256> [--json] [--help]",
+        usage: "fss infer profile --root <deployment-dir> [--site <site-id>] --import-id <sha256> --first-segment <n> --frames <n> --interpretation gray|ycbcr --model-digest <sha256> [--model <file>] --output-port <name> --labels <ordered-names> --box-format xyxy|cxcywh --coordinates pixels|normalized --report-out <file> [--json] [--help]",
         backend: comp(
             "fss-infer",
             &["analyze"],
@@ -727,7 +760,7 @@ const EVENT_VERBS: &[VerbSpec] = &[
         domain: "event",
         verb: "alert",
         summary: "Preview, prepare, or dispatch an approved single webhook alert",
-        usage: "fss event alert --root <deployment-dir> [--site <site-id>] --event-id <id> --relay <ip:port> --path </path> --plaintext-approval <sha256> --deadline-ms <n> [--approve <sha256>] [--json] [--help]",
+        usage: "fss event alert --root <deployment-dir> [--site <site-id>] --event-id <id> --relay <ip:port> --path </path> --plaintext-approval <sha256> --deadline-ms <n> [--approve <sha256> [--dispatch <sha256>]] [--json] [--help]",
         backend: comp(
             "fss-event",
             &["alert"],
@@ -738,7 +771,30 @@ const EVENT_VERBS: &[VerbSpec] = &[
         normalizes_preview: true,
         accepts_root: true,
         accepts_archive: false,
-        flags: FLAGS_ROOT_SITE_APPROVE,
+        flags: &[
+            F_ROOT,
+            F_SITE,
+            flag(
+                "--plaintext-approval",
+                Some("<sha256>"),
+                "Explicit approval for this plaintext relay",
+                true,
+            ),
+            flag(
+                "--approve",
+                Some("<sha256>"),
+                "Prepare the reviewed plan",
+                false,
+            ),
+            flag(
+                "--dispatch",
+                Some("<sha256>"),
+                "Dispatch the prepared operation with its separate digest",
+                false,
+            ),
+            F_JSON,
+            F_HELP,
+        ],
     },
     VerbSpec {
         domain: "event",
@@ -1168,6 +1224,7 @@ const MIGRATE_VERBS: &[VerbSpec] = &[VerbSpec {
             "Fresh non-existent destination directory for v2",
             true,
         ),
+        flag("--progress-jsonl", None, "Report progress on stderr", false),
         F_JSON,
         F_HELP,
     ],

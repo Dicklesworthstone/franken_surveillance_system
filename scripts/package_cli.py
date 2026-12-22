@@ -132,6 +132,7 @@ def install(dest, aliases, lines, *, readers=False, verify_tree=None, root=ROOT)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".fss-") as temp:
         stage = Path(temp) / "bin"
         stage.mkdir()
+        copied = {}
         for path, original in files.values():
             if fingerprint(path) != original:
                 raise ValueError(f"binary changed since Cargo reported it: {path.name}")
@@ -141,6 +142,7 @@ def install(dest, aliases, lines, *, readers=False, verify_tree=None, root=ROOT)
             copy.chmod(0o755)
             if before != digest(copy):
                 raise ValueError(f"binary changed during packaging: {path.name}")
+            copied[path.name] = before
             print(f"{before}  {path.name}", file=sys.stderr)
         for name in aliases if readers else aliases or names:
             os.link(stage / ("fss" + SUFFIX), stage / (name + SUFFIX))
@@ -148,6 +150,13 @@ def install(dest, aliases, lines, *, readers=False, verify_tree=None, root=ROOT)
             if fingerprint(path) != original:
                 raise ValueError(f"binary changed during packaging: {path.name}")
         if verify_tree is not None:
+            # The source can be current while a completed Cargo message still
+            # names a binary from another admission. Probe the private copies.
+            admission = verify_tree()
+            audit = verify_installed_binaries(stage, admission, required=required)
+            for name, checked in audit["binary_digests"].items():
+                if checked != "sha256:" + copied[name + SUFFIX]:
+                    raise ValueError(f"ERR-BINARY-PROVENANCE-STALE: staged {name} changed")
             verify_tree()
         if os.path.lexists(dest):
             raise FileExistsError(f"destination already exists: {dest}")
@@ -161,8 +170,8 @@ def build_environment(report, inherited):
     return env
 
 
-def check_reader_provenance(report, cli, mcp):
-    """Two matching old programs can still disagree with the current simulator."""
+def check_provenance(report, programs):
+    """Even matching programs can all disagree with the current admission."""
     env = tree_admission_check.build_env_vars(report)
     clean = report["clean_tree"]
     binding = "clean_git" if report["source_kind"] == "git_checkout" else "clean_archive"
@@ -172,78 +181,30 @@ def check_reader_provenance(report, cli, mcp):
                     git_tree_sha256=report.get("git_tree_sha256"),
                     manifest_root_sha256=report.get("manifest_root_sha256"),
                     admission_receipt_sha256=env["FSS_BUILD_ADMISSION_DIGEST"])
-    if (not isinstance(cli, dict) or not isinstance(mcp, dict) or cli != mcp
-            or not expected["manifest_root_sha256"] or cli.get("clean_tree") is not clean
-            or mcp.get("clean_tree") is not clean
-            or any(key not in cli or cli[key] != value for key, value in expected.items())):
-        raise ValueError("ERR-BINARY-PROVENANCE-STALE: reader identities disagree with admission")
+    if set(programs) not in ({"fss"}, {"fss", "fss-mcp"}, set(OWNERS)) or not expected["manifest_root_sha256"]:
+        raise ValueError("ERR-BINARY-PROVENANCE-STALE: missing program or source identity")
+    for name, identity in programs.items():
+        if (not isinstance(identity, dict) or identity != programs["fss"]
+                or identity.get("clean_tree") is not clean
+                or any(key not in identity or identity[key] != value for key, value in expected.items())):
+            raise ValueError(f"ERR-BINARY-PROVENANCE-STALE: {name} disagrees with admission")
 
 
-def check_all_binary_provenance(report, cli, daemon, mcp):
-    """Verify all three shipped binaries (`fss`, `fss-daemon`, `fss-mcp`) agree on exact provenance."""
-    check_reader_provenance(report, cli, mcp)
-    if not isinstance(daemon, dict) or daemon != cli:
-        raise ValueError("ERR-BINARY-PROVENANCE-STALE: fss-daemon provenance disagrees with fss/fss-mcp")
-
-
-def verify_installed_binaries(dest: Path, report: dict, *, jsonl_path: Path | None = None) -> dict:
-    """Reopen all three installed binaries (`fss`, `fss-daemon`, `fss-mcp`), verify their provenance
-    matches each other and `report`, and optionally append a bounded redacted JSONL record."""
-    probes = (
-        ("fss", ["capabilities", "--json"]),
-        ("fss-daemon", ["--version", "--json"]),
-        ("fss-mcp", ["--version", "--json"]),
-    )
+def verify_installed_binaries(dest: Path, report: dict, *, required=None, jsonl_path: Path | None = None) -> dict:
+    """Probe the requested local owners. Never infer the required set from files present."""
+    probes = {
+        "fss": ("capabilities", "fss.capabilities.v1"),
+        "fss-daemon": ("--version", "fss.daemon_version.v1"),
+        "fss-mcp": ("--version", "fss.mcp_version.v1"),
+    }
+    names = set(OWNERS if required is None else required)
+    if names.difference(probes):
+        raise ValueError("ERR-BINARY-PROVENANCE-STALE: invalid program selection")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FSS_BUILD_")}
+    env.pop("FSS_MULTICALL_ARGV0", None)
     binary_digests = {}
     provenances = {}
     commands = []
-    error_id = None
-    status = "pass"
-    try:
-        for name, argv in probes:
-            exe = dest / (name + SUFFIX)
-            fingerprint(exe)
-            binary_digests[name] = "sha256:" + digest(exe)
-            commands.append([name, *argv])
-            proc = subprocess.run(
-                [str(exe), *argv],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise ValueError(
-                    f"ERR-BINARY-PROVENANCE-STALE: {name} {' '.join(argv)} failed (rc={proc.returncode})"
-                )
-            parsed = json.loads(proc.stdout)
-            prov = parsed.get("buildProvenance") if isinstance(parsed, dict) else None
-            if not isinstance(prov, dict):
-                raise ValueError(f"ERR-BINARY-PROVENANCE-STALE: {name} omitted buildProvenance")
-            provenances[name] = prov
-        check_all_binary_provenance(report, provenances["fss"], provenances["fss-daemon"], provenances["fss-mcp"])
-    except Exception as exc:
-        status = "refused"
-        msg = str(exc)
-        error_id = "ERR-BINARY-PROVENANCE-STALE" if "PROVENANCE" in msg else "ERR-TREE-PROVENANCE-VERIFY-FAILED"
-        record = {
-            "schema": "fss.binary_provenance_audit.v1",
-            "commands": commands,
-            "source_kind": report.get("source_kind"),
-            "git_commit_sha": report.get("git_commit_sha"),
-            "git_tree_sha256": report.get("git_tree_sha256"),
-            "manifest_root_sha256": report.get("manifest_root_sha256"),
-            "admission_digest": tree_admission_check.build_env_vars(report)["FSS_BUILD_ADMISSION_DIGEST"],
-            "binary_digests": binary_digests,
-            "status": status,
-            "error_id": error_id,
-        }
-        if jsonl_path is not None:
-            with jsonl_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, sort_keys=True) + "\n")
-        raise
-
     record = {
         "schema": "fss.binary_provenance_audit.v1",
         "commands": commands,
@@ -253,16 +214,40 @@ def verify_installed_binaries(dest: Path, report: dict, *, jsonl_path: Path | No
         "manifest_root_sha256": report.get("manifest_root_sha256"),
         "admission_digest": tree_admission_check.build_env_vars(report)["FSS_BUILD_ADMISSION_DIGEST"],
         "binary_digests": binary_digests,
-        "status": status,
-        "error_id": error_id,
+        "status": "refused",
+        "error_id": "ERR-BINARY-PROVENANCE-STALE",
     }
-    if jsonl_path is not None:
-        with jsonl_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
+    stamps = {}
+    try:
+        for name, (option, schema) in probes.items():
+            if name not in names:
+                continue
+            exe = dest.absolute() / (name + SUFFIX)
+            stamps[exe] = fingerprint(exe)
+            binary_digests[name] = "sha256:" + digest(exe)
+            commands.append([name, option, "--json"])
+            response = subprocess.run(
+                [exe, option, "--json"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=30, check=True,
+            )
+            parsed = json.loads(response.stdout)
+            if not isinstance(parsed, dict) or parsed.get("schema") != schema:
+                raise ValueError(f"ERR-BINARY-PROVENANCE-STALE: wrong response from {name}")
+            provenances[name] = parsed.get("buildProvenance")
+        check_provenance(report, provenances)
+        if any(fingerprint(path) != stamp for path, stamp in stamps.items()):
+            raise ValueError("ERR-BINARY-PROVENANCE-STALE: executable changed during verification")
+        record.update(status="pass", error_id=None)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError) as exc:
+        raise ValueError("ERR-BINARY-PROVENANCE-STALE: binary identity probe failed") from exc
+    finally:
+        if jsonl_path is not None:
+            with jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
     return record
 
 
-def run_reader_command(dest, aliases, report, command):
+def run_reader_command(dest, aliases, report, command, root):
     """Compile the simulator under the same admission as its newly installed readers."""
     env = build_environment(report, os.environ)
     env.pop("FSS_MULTICALL_ARGV0", None)
@@ -272,24 +257,17 @@ def run_reader_command(dest, aliases, report, command):
     installed = {path: fingerprint(path) for path in programs.values()}
 
     def verify():
-        current = tree_admission_check.check_tree(ROOT, verify_manifest_contents=True)
+        current = tree_admission_check.check_tree(root, verify_manifest_contents=True)
         if tree_admission_check.build_env_vars(current) != tree_admission_check.build_env_vars(report):
             raise ValueError("ERR-TREE-DRIFT-DURING-BUILD: reader inputs changed")
         if any(fingerprint(path) != stamp for path, stamp in installed.items()):
             raise ValueError("ERR-BINARY-PROVENANCE-STALE: reader changed during comparison")
 
-    def provenance(name, option):
-        result = subprocess.run([programs[name], option, "--json"], env=env, check=True,
-                                stdout=subprocess.PIPE, timeout=30)
-        data = json.loads(result.stdout)
-        return data.get("buildProvenance") if isinstance(data, dict) else None
-
     verify()
-    check_reader_provenance(report, provenance("fss", "capabilities"),
-                            provenance("fss-mcp", "--version"))
+    verify_installed_binaries(dest, report, required={"fss", "fss-mcp"})
     print(f"reader admission {env['FSS_BUILD_ADMISSION_DIGEST']} ({report['disposition']})",
           file=sys.stderr, flush=True)
-    rc = subprocess.run(command, env=env).returncode
+    rc = subprocess.run(command, env=env, cwd=root).returncode
     if rc == 0:
         verify()
     return rc if rc >= 0 else 128 - rc
@@ -335,7 +313,7 @@ def parse_args(argv):
     parser.add_argument("--readers", action="store_true",
                         help="install fss and fss-mcp with any explicitly selected companions")
     parser.add_argument("--require-clean", action="store_true",
-                        help="refuse packaging unless atomic tree_admission_check passes clean")
+                        help="check the tree and run identity queries on trusted local binaries before publication")
     parser.add_argument("--reader-command", action="store_true",
                         help="run a local comparison after --build --readers with the same admission")
     # The child's Cargo and test-harness arguments include their own -- separator.
@@ -384,7 +362,7 @@ def main():
                 root=tree_root,
             )
             if args.reader_command:
-                return run_reader_command(args.dest, args.alias, pre_report, args.reader_command)
+                return run_reader_command(args.dest, args.alias, pre_report, args.reader_command, tree_root)
         elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
             install(args.dest, args.alias, sys.stdin, readers=args.readers, verify_tree=verify_tree, root=tree_root)
         else:

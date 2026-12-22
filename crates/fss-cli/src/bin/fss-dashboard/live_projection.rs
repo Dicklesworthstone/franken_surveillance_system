@@ -16,12 +16,13 @@ use fss_projection_store::{
     ProjectedCoverageState, ProjectedEventSummary, ProjectionSnapshot, ScrubVerdict,
     SensorLivenessStatus,
 };
+use fss_reference::agent_orient::{DeploymentSnapshot, MetadataReadBudget, StandingCoverage};
 
 use super::live_model::{
     LIVE_FRAME_SCHEMA, LiveAffordanceItem, LiveAgentActivityLog, LiveAttentionItem,
     LiveCameraHealth, LiveCockpitFrame, LiveDaemonInfo, LiveDeltaEntry, LiveEventRow,
     LiveObligationsHolds, LiveSituationFrontier, LiveStorageRingTelemetry,
-    PrivacyMaskedEventHandle, build_operator_workflows, format_mb, parse_delta_kv,
+    PrivacyMaskedEventHandle, build_operator_workflows, format_mb, operator_root, parse_delta_kv,
 };
 use super::live_readonly_store::{PackDiskScan, ReadonlyStoreState, load_readonly_store};
 
@@ -233,7 +234,7 @@ fn build_events_from_mvcc(
     recent_deltas: &[LiveDeltaEntry],
 ) -> Vec<LiveEventRow> {
     let page = snapshot.query_events(&EventQueryFilter::default(), MAX_FRAME_EVENTS);
-    let root_str = root.to_string_lossy();
+    let root_str = fss_cli::unified::normalize::quote_cli_arg(operator_root(root));
     let mut rows: Vec<LiveEventRow> = page
         .entries
         .iter()
@@ -283,8 +284,8 @@ fn build_events_from_mvcc(
                     privacy_masks_active: privacy_masks,
                     raw_media_exposed: false,
                     inspect_command: format!(
-                        "fss query --target evidence-hydration --json --root {root_str} --session <SESSION> --generation 1 --event-id {} --revision-digest {rev_digest} --anchor <ANCHOR> --level H0",
-                        ev.event_id.as_str()
+                        "fss query --target evidence-hydration --json --root {root_str} --session '<SESSION>' --generation '<GENERATION>' --event-id {} --revision-digest {rev_digest} --anchor '<ANCHOR>' --level H0",
+                        fss_cli::unified::normalize::quote_cli_arg(ev.event_id.as_str())
                     ),
                 },
             }
@@ -381,13 +382,11 @@ fn build_situation_and_storage(
     events: &[LiveEventRow],
     daemon_live: bool,
 ) -> (LiveSituationFrontier, LiveStorageRingTelemetry) {
-    let head_seq = live_status.map_or(orient.anchor.commit_sequence, |s| s.head_commit_sequence);
-    let authority_root = live_status
-        .map(|s| s.state_root.to_text())
-        .unwrap_or_else(|| orient.anchor.authority_root.to_text());
-    let history_root = live_status
-        .map(|s| s.history_root.to_text())
-        .unwrap_or_else(|| orient.anchor.history_root.to_text());
+    // Live telemetry can precede or follow this projection during a stream.
+    // Keep the committed situation and the effect inventory on one prefix.
+    let head_seq = orient.anchor.commit_sequence;
+    let authority_root = orient.anchor.authority_root.to_text();
+    let history_root = orient.anchor.history_root.to_text();
 
     let ring: Option<&RingWatermarkStatus> = live_status.and_then(|s| s.ring.as_ref());
     let ring_used = ring.map_or(packs.on_disk_pack_bytes, |r| r.used_bytes);
@@ -562,13 +561,68 @@ fn build_situation_and_storage(
     )
 }
 
+fn build_obligations(
+    deployment: &DeploymentSnapshot,
+    projection: Option<&OrientSummary>,
+    budget: &MetadataReadBudget,
+    (projection_bytes_debited, projection_read_attempts): (u64, u64),
+) -> LiveObligationsHolds {
+    let open_obligations = deployment.open_obligations().len();
+    let indeterminate_effects = deployment.indeterminate_operations().len();
+    let mut notes = Vec::new();
+    match deployment.standing_coverage {
+        StandingCoverage::Verified(_) => {}
+        StandingCoverage::Unavailable => notes.push(
+            "Standing journal missing. The observed counts exclude unknown deliveries.".to_owned(),
+        ),
+        StandingCoverage::Separate => notes.push(
+            "Standing deliveries are outside this inventory. Review them separately.".to_owned(),
+        ),
+    }
+    if open_obligations > 0 {
+        notes.push(format!(
+            "{open_obligations} open obligation(s). Check delivery receipts and reconcile before retrying. Acceptance alone does not prove delivery. While uncertain, do not resend."
+        ));
+    }
+    if indeterminate_effects > 0 {
+        notes.push(format!(
+            "{indeterminate_effects} indeterminate effect(s) awaiting reconciliation."
+        ));
+    }
+    if let Some(orient) = projection {
+        if orient.active_holds > 0 {
+            notes.push(format!(
+                "{} active hold(s) pinning closures against compaction.",
+                orient.active_holds
+            ));
+        }
+    } else {
+        notes.push("Hold and privacy mask counts are unavailable in this projection.".to_owned());
+    }
+    let (total_bytes, total_attempts) = budget.consumed();
+    LiveObligationsHolds {
+        standing_coverage: deployment.standing_coverage,
+        effect_journal_digest: deployment.effect_journal_digest,
+        metadata_read_attempts: total_attempts - projection_read_attempts,
+        metadata_bytes_debited: total_bytes - projection_bytes_debited,
+        projection_read_attempts,
+        projection_bytes_debited,
+        open_obligations,
+        indeterminate_effects,
+        active_holds: projection.map(|o| o.active_holds),
+        privacy_masks: projection.map(|o| o.privacy_masks),
+        notes,
+    }
+}
+
 fn assemble_frame_from_v1(
     root: &Path,
     site: &str,
-    v1: &fss_reference::agent_orient::DeploymentSnapshot,
+    v1: &DeploymentSnapshot,
     fallback_reason: Option<String>,
+    budget: &MetadataReadBudget,
 ) -> LiveCockpitFrame {
-    let root_str = root.to_string_lossy();
+    let root_str = fss_cli::unified::normalize::quote_cli_arg(operator_root(root));
     let events: Vec<LiveEventRow> = v1
         .events
         .iter()
@@ -607,14 +661,13 @@ fn assemble_frame_from_v1(
                     raw_media_exposed: false,
                     inspect_command: format!(
                         "fss explain --json --root {root_str} --event-id {} --view decision_diff",
-                        ev.event_id.as_str()
+                        fss_cli::unified::normalize::quote_cli_arg(ev.event_id.as_str())
                     ),
                 },
             }
         })
         .collect();
-    let open_obligations = v1.open_obligations().len();
-    let indeterminate_effects = v1.indeterminate_operations().len();
+    let obligations = build_obligations(v1, None, budget, (0, 0));
     LiveCockpitFrame {
         schema: LIVE_FRAME_SCHEMA,
         site: site.to_owned(),
@@ -632,7 +685,7 @@ fn assemble_frame_from_v1(
             authority_root: v1.anchor.state_root.to_text(),
             history_root: v1.ledger_root.to_text(),
             state_digest: "v1_reference_readonly".to_owned(),
-            epistemic_state: if indeterminate_effects > 0 {
+            epistemic_state: if obligations.indeterminate_effects > 0 {
                 "indeterminate"
             } else {
                 "unknown"
@@ -656,13 +709,7 @@ fn assemble_frame_from_v1(
             }],
         },
         events,
-        obligations_and_holds: LiveObligationsHolds {
-            open_obligations,
-            indeterminate_effects,
-            active_holds: 0,
-            privacy_masks: 0,
-            notes: vec![format!("doctor_verdict={:?}", v1.doctor_verdict)],
-        },
+        obligations_and_holds: obligations,
         storage_ring: LiveStorageRingTelemetry {
             pack_count: 0,
             sealed_pack_count: 0,
@@ -699,16 +746,26 @@ pub fn assemble_live_frame(
     deltas_received: u64,
     max_delta_latency_ms: u64,
     last_delta_latency_ms: Option<u64>,
+    cancelled: &dyn Fn() -> bool,
 ) -> io::Result<LiveCockpitFrame> {
-    match load_readonly_store(root, site)? {
-        ReadonlyStoreState::V1 { snapshot } => Ok(assemble_frame_from_v1(
-            root,
-            site,
-            &snapshot,
-            fallback_reason,
-        )),
-        ReadonlyStoreState::Mvcc { snapshot, packs } => {
-            let orient = snapshot.orient_summary();
+    let budget = MetadataReadBudget::default();
+    let frame = match load_readonly_store(root, site, &budget, cancelled)? {
+        ReadonlyStoreState::V1 { snapshot } => {
+            assemble_frame_from_v1(root, site, &snapshot, fallback_reason, &budget)
+        }
+        ReadonlyStoreState::Mvcc {
+            snapshot,
+            packs,
+            deployment,
+            projection_cost,
+        } => {
+            let mut orient = snapshot.orient_summary();
+            // Canonical replay deduplicates identical duties and rejects conflicts.
+            // MVCC counters alone cannot see changes in the standing journal.
+            let obligations =
+                build_obligations(&deployment, Some(&orient), &budget, projection_cost);
+            orient.open_obligations = obligations.open_obligations;
+            orient.indeterminate_effects = obligations.indeterminate_effects;
             let live_status = live.map(|(_, s)| s);
             let daemon_live = live.is_some();
             let daemon_info = live.map(|(desc, status)| LiveDaemonInfo {
@@ -755,26 +812,17 @@ pub fn assemble_live_frame(
                     }
                 }
             }
-            let mut notes = Vec::new();
             if orient.open_obligations > 0 {
-                notes.push(format!(
-                    "{} open obligation(s) awaiting terminal proof.",
-                    orient.open_obligations
-                ));
+                situation.attention_frontier.push(LiveAttentionItem {
+                    priority: "high".to_owned(),
+                    category: "open_obligation".to_owned(),
+                    summary: format!(
+                        "{} open obligation(s) await proof.",
+                        orient.open_obligations
+                    ),
+                });
             }
-            if orient.indeterminate_effects > 0 {
-                notes.push(format!(
-                    "{} indeterminate effect(s) awaiting reconciliation.",
-                    orient.indeterminate_effects
-                ));
-            }
-            if orient.active_holds > 0 {
-                notes.push(format!(
-                    "{} active hold(s) pinning closures against compaction.",
-                    orient.active_holds
-                ));
-            }
-            Ok(LiveCockpitFrame {
+            LiveCockpitFrame {
                 schema: LIVE_FRAME_SCHEMA,
                 site: site.to_owned(),
                 read_only: true,
@@ -793,22 +841,20 @@ pub fn assemble_live_frame(
                 cameras,
                 situation,
                 events,
-                obligations_and_holds: LiveObligationsHolds {
-                    open_obligations: orient.open_obligations,
-                    indeterminate_effects: orient.indeterminate_effects,
-                    active_holds: orient.active_holds,
-                    privacy_masks: orient.privacy_masks,
-                    notes,
-                },
+                obligations_and_holds: obligations,
                 storage_ring,
                 agent_log: LiveAgentActivityLog {
                     read_only: true,
                     recent_deltas: log_deltas,
                     operator_workflows: build_operator_workflows(root, site),
                 },
-            })
+            }
         }
+    };
+    if cancelled() {
+        return Err(io::Error::other("live read cancelled"));
     }
+    Ok(frame)
 }
 
 #[cfg(test)]

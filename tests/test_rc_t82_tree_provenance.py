@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Zero-mock adversarial proof suite for `RC-89` / `RC-T82` (isolated temp copies, NO git worktrees).
+"""Tree and publication contracts for `RC-89` / `RC-T82` in isolated temporary copies.
+
+Git and archive operations use real files. Executable fixtures let us change one identity
+at a time or pause a simulated build. Actual shipped binaries need an independent replay.
 
 Scenarios verified:
 1. Clean baseline pass (isolated git checkout + `git archive` export): `clean_tree == True`,
@@ -37,6 +40,30 @@ import tree_admission_check as tac
 
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def probe_payloads(report: dict) -> dict[str, dict]:
+    prov = {
+        "schema": "fss.build_provenance.v1",
+        "source_mode": report["source_kind"],
+        "clean_tree": True,
+        "binding_status": "clean_git" if report["source_kind"] == "git_checkout" else "clean_archive",
+        "git_commit_sha": report["git_commit_sha"],
+        "git_tree_sha256": report["git_tree_sha256"],
+        "manifest_root_sha256": report["manifest_root_sha256"],
+        "admission_receipt_sha256": tac.build_env_vars(report)["FSS_BUILD_ADMISSION_DIGEST"],
+    }
+    return {
+        "fss": {"schema": "fss.capabilities.v1", "buildProvenance": prov},
+        "fss-daemon": {"schema": "fss.daemon_version.v1", "buildProvenance": prov},
+        "fss-mcp": {"schema": "fss.mcp_version.v1", "buildProvenance": prov},
+    }
+
+
+def make_probe_bin(path: Path, payload: dict) -> None:
+    encoded = json.dumps(payload, sort_keys=True)
+    path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{encoded}'\n", encoding="utf-8")
+    path.chmod(0o755)
 
 
 def build_clean_temp_repo(base: Path) -> tuple[Path, str]:
@@ -436,30 +463,11 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
 
         repo, _ = build_clean_temp_repo(self.tmp_dir)
         report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
-        env = tac.build_env_vars(report)
-        prov = {
-            "schema": "fss.build_provenance.v1",
-            "source_mode": report["source_kind"],
-            "clean_tree": True,
-            "binding_status": "clean_git",
-            "git_commit_sha": report["git_commit_sha"],
-            "git_tree_sha256": report["git_tree_sha256"],
-            "manifest_root_sha256": report["manifest_root_sha256"],
-            "admission_receipt_sha256": env["FSS_BUILD_ADMISSION_DIGEST"],
-        }
-
-        def make_probe_bin(path: Path, payload: dict) -> None:
-            encoded = json.dumps(payload, sort_keys=True)
-            path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{encoded}'\n", encoding="utf-8")
-            path.chmod(0o755)
+        payloads = probe_payloads(report)
+        prov = payloads["fss"]["buildProvenance"]
 
         bin_src = self.tmp_dir / "built-bins"
         bin_src.mkdir()
-        payloads = {
-            "fss": {"schema": "fss.capabilities.v1", "buildProvenance": prov},
-            "fss-daemon": {"schema": "fss.daemon_version.v1", "buildProvenance": prov},
-            "fss-mcp": {"schema": "fss.mcp_version.v1", "buildProvenance": prov},
-        }
         messages = []
         for name, payload in payloads.items():
             exe = bin_src / name
@@ -546,11 +554,13 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
 
         fake_target = self.tmp_dir / "fake-cargo-out"
         fake_target.mkdir()
+        report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
+        self.assertTrue(report["clean_tree"])
+        payloads = probe_payloads(report)
         msgs = []
         for name, owner in (("fss", "fss-cli"), ("fss-daemon", "fss-daemon"), ("fss-mcp", "fss-cli")):
             exe = fake_target / name
-            exe.write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
-            exe.chmod(0o755)
+            make_probe_bin(exe, payloads[name])
             msgs.append(json.dumps({
                 "reason": "compiler-artifact",
                 "manifest_path": str((repo / "crates" / owner / "Cargo.toml").resolve()),
@@ -621,6 +631,124 @@ class RcT82TreeProvenanceTests(unittest.TestCase):
         self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", proc_t.stderr)
         self.assertFalse(dest_build_tracked.exists())
         (repo / "README.md").write_text(orig_readme, encoding="utf-8")
+
+    @unittest.skipUnless(os.name == "posix", "requires executable POSIX probe fixtures")
+    def test_16_strict_publication_requires_the_actual_selected_binaries(self) -> None:
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
+        self.assertTrue(report["clean_tree"])
+        payloads = probe_payloads(report)
+        expected = payloads["fss"]["buildProvenance"]
+        stale = dict(expected, admission_receipt_sha256="sha256:" + "0" * 64)
+        # A clean tree and a successful Cargo stream are identical on both arms.
+        # The disconfirming fact must come from the actual staged executable.
+        variants = [
+            ([], list(payloads), "fss-daemon"),
+            (["--readers"], ["fss", "fss-mcp"], "fss-mcp"),
+            (["--alias", "fss-file"], ["fss"], "fss"),
+        ]
+        for flags, selected, probe in variants:
+            for arm in ("match", "stale", "all-stale", "wrong-schema", "omitted"):
+                if len(selected) == 1 and arm == "all-stale":
+                    continue
+                with self.subTest(probe=probe, arm=arm):
+                    source = self.tmp_dir / f"programs-{probe}-{arm}"
+                    source.mkdir()
+                    messages = []
+                    for name in selected:
+                        payload = payloads[name].copy()
+                        if arm == "all-stale" or (arm == "stale" and name == probe):
+                            payload["buildProvenance"] = stale
+                        if name == probe and arm == "wrong-schema":
+                            payload["schema"] = "fss.other_command.v1"
+                        if name == probe and arm == "omitted":
+                            payload.pop("buildProvenance")
+                        exe = source / name
+                        make_probe_bin(exe, payload)
+                        owner = "fss-daemon" if name == "fss-daemon" else "fss-cli"
+                        messages.append(json.dumps({
+                            "reason": "compiler-artifact",
+                            "manifest_path": str(repo / "crates" / owner / "Cargo.toml"),
+                            "target": {"kind": ["bin"], "name": name},
+                            "executable": str(exe),
+                        }))
+                    messages.append(json.dumps({"reason": "build-finished", "success": True}))
+                    stream = source / "messages.jsonl"
+                    stream.write_text("\n".join(messages) + "\n", encoding="utf-8")
+                    cargo = source / "cargo"
+                    cargo.write_text('#!/bin/sh\ncat "$TEST_CARGO_OUTPUT"\n', encoding="utf-8")
+                    cargo.chmod(0o755)
+                    env = dict(os.environ, PATH=f"{source}:{os.environ['PATH']}", TEST_CARGO_OUTPUT=str(stream))
+                    for mode in ("stdin", "build"):
+                        with self.subTest(mode=mode):
+                            dest = self.tmp_dir / f"installed-{probe}-{arm}-{mode}"
+                            args = [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"),
+                                    "--root", str(repo), "--require-clean", *flags, str(dest)]
+                            if mode == "build":
+                                args.extend(["--build", "debug"])
+                            with stream.open("rb") as fh:
+                                run = subprocess.run(args, env=env, stdin=fh, capture_output=True,
+                                                     text=True, timeout=30, check=False)
+                            if arm == "match":
+                                self.assertEqual(run.returncode, 0, run.stderr)
+                                for name in selected:
+                                    self.assertEqual(sha256_file(dest / name), sha256_file(source / name))
+                            else:
+                                self.assertFalse(dest.exists(), "unverified package became visible")
+                                self.assertEqual(run.returncode, 1, run.stderr)
+                                self.assertIn("ERR-BINARY-PROVENANCE-STALE", run.stderr)
+
+                    if arm == "match" and probe == "fss-mcp":
+                        # A real process must run against this selected root. Checking
+                        # the script's own repository would reject this admitted pair.
+                        dest = self.tmp_dir / "compared-readers"
+                        compared = subprocess.run(
+                            [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"),
+                             "--root", str(repo), "--require-clean", "--readers", str(dest),
+                             "--build", "debug", "--reader-command", sys.executable, "-B", "-c",
+                             "import os; print(os.getcwd()); print(os.environ['FSS_BUILD_ADMISSION_DIGEST'])"],
+                            env=env, capture_output=True, text=True, timeout=60, check=False,
+                        )
+                        self.assertEqual(compared.returncode, 0, compared.stderr)
+                        self.assertEqual(compared.stdout.splitlines(),
+                                         [str(repo.resolve()), expected["admission_receipt_sha256"]])
+
+    @unittest.skipUnless(os.name == "posix", "requires executable POSIX probe fixtures")
+    def test_17_tree_change_during_the_last_identity_read_blocks_publication(self) -> None:
+        repo, _ = build_clean_temp_repo(self.tmp_dir)
+        report = tac.check_tree(repo, require_clean=True, verify_manifest_contents=True)
+        self.assertTrue(report["clean_tree"])
+        # The probe returns the correct identity. Only the final source read
+        # can detect the new file and prevent publication of a clean package.
+        exe = self.tmp_dir / "fss"
+        payload = json.dumps(probe_payloads(report)["fss"])
+        exe.write_text(
+            '#!/bin/sh\nprintf "probe\\n" > "$TEST_PROBE_OBSERVATION"\n'
+            f"printf '%s\\n' '{payload}'\n", encoding="utf-8",
+        )
+        exe.chmod(0o755)
+        messages = self.tmp_dir / "observed.jsonl"
+        artifact = {
+            "reason": "compiler-artifact",
+            "manifest_path": str(repo / "crates/fss-cli/Cargo.toml"),
+            "target": {"kind": ["bin"], "name": "fss"},
+            "executable": str(exe),
+        }
+        messages.write_text(json.dumps(artifact) + '\n{"reason":"build-finished","success":true}\n',
+                            encoding="utf-8")
+        observation = repo / "probe-observed.txt"
+        dest = self.tmp_dir / "unpublished"
+        with messages.open("rb") as fh:
+            run = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/package_cli.py"), "--require-clean",
+                 "--root", str(repo), "--alias", "fss-file", str(dest)],
+                env=dict(os.environ, TEST_PROBE_OBSERVATION=str(observation)), stdin=fh,
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+        self.assertEqual(observation.read_text(encoding="utf-8"), "probe\n")
+        self.assertFalse(dest.exists())
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("ERR-TREE-DRIFT-DURING-BUILD", run.stderr)
 
 
 if __name__ == "__main__":

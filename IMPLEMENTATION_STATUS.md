@@ -19,6 +19,13 @@ Each dated entry below applies only to its stated inputs. Release authority rema
 | `architecture/claims.json` & `scripts/claim_proof_bundle_checker.py` | `0 / 29` promoted claims | `0` | No claim may promote without a verified on-disk proof bundle & passing `HEAD` receipt |
 | `architecture/release_qualification.json` | `unqualified` | `0` | Multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open |
 
+The [dashboard](docs/dashboard.md#check-a-pending-delivery) reports the journal
+scope beside open deliveries. A missing standing journal cannot establish a zero
+total. A partial journal invalidates a live frame. On one stopped synthetic site,
+the browser observed a pending acceptance and subsequent verification at the same
+ledger head. This local exercise does not establish end-to-end delivery on a real
+site or recovery of an outbox after a storage failure.
+
 The reviewed daemon rejects UVC and Tuya manifest kinds. The installed MCP program
 uses local stdio. Supervised incremental search, a live second verifier and predictive
 twin handoff need evidence from the running programs. The compact reader and producer

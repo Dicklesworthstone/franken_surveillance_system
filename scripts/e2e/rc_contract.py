@@ -148,6 +148,7 @@ def cargo(action, *args, required=(), child_umask=-1):
         ),
     )
     if suite == "t22" and "commissioning_alert_contract" in args:
+        rc_site.verify_commissioning_results(transcript, required)
         reports = re.findall(r"(?m)^RC_T22_SITE (\{[^\n]+\})$", transcript)
         terminal = re.findall(r"(?m)^RC_T22_VERIFIED (\d+) (sha256:[a-f0-9]{64}) "
                               r"(sha256:[a-f0-9]{64}) (sha256:[a-f0-9]{64})$", transcript)

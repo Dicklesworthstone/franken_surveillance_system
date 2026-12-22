@@ -1,28 +1,28 @@
 # FSS Observatory
 
-A local browser workspace for retained evidence. The `fss-dashboard` Rust binary
-embeds its HTML, CSS, JavaScript, icons and explicit demonstration fixture. There
-is no frontend build, npm installation, CDN, hosted account or production Python
-server. It is an operator-local, read-only view, not an agent protocol or control
-surface.
+Use `fss-dashboard` to inspect retained evidence or watch the local daemon. The
+installed Rust program embeds the HTML, styles, scripts, icons and demonstration
+data. The viewer is read-only and runs on this machine.
 
 ## Launch
 
-From the repository with the pinned toolchain installed:
+[Install the CLI and its companion commands](../README.md#install-the-command-line-tools-locally)
+and put the new directory on `PATH`. The installer links `fss-dashboard` to `fss`.
+Start with an isolated demonstration.
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline -p fss-cli --bin fss-dashboard -- --demo
+fss-dashboard --demo
 ```
 
-Open the `http://127.0.0.1:7474` address printed by the binary. The demonstration
-banner stays visible in every view. Demonstration records are illustrative UI
-fixtures, not validated native events, actual capture results or custody proofs.
-No deployment is read in this mode.
+Open the numeric loopback address printed by the binary. The default page
+shows the [property scene](dashboard_spatial.md). Visit `/sensors` for the sensor
+wall or `/evidence` for the event explorer. The synthetic demonstration reads
+no deployment and provides no custody or detection evidence.
 
-For an existing deployment, name its absolute root and exact site lineage:
+For an existing deployment, name its absolute root and exact site lineage.
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline -p fss-cli --bin fss-dashboard -- \
+fss-dashboard \
   --root /absolute/path/to/deployment \
   --site site:your-site \
   --allow-local-metadata yes
@@ -41,7 +41,48 @@ The binary prints the address rather than spawning an external browser process.
 `--snapshot` emits the same bounded metadata projection to stdout and opens no
 listener. It cannot be combined with listener options.
 
-## Explore
+## Check a pending delivery
+
+To inspect the six live panes, use the same inputs with `--live`. Add `--tui`
+for a single terminal report or `--snapshot` for JSON without an HTTP listener.
+
+```sh
+fss-dashboard --live --root /absolute/path/to/deployment --site site:your-site \
+  --allow-local-metadata yes --port 0 --serve-seconds 300
+```
+
+The live page subscribes to the local supervisor. When the supervisor is down,
+the page identifies the retained view. A retained frame cannot establish current
+camera coverage. Compare the site, authority root and commit sequence with
+`fss status --root /absolute/path/to/deployment --json`. Check `standing_alerts`
+separately. An accepted notification can become verified at the **same** ledger
+sequence. Its journal digest changes.
+
+| Standing history | Meaning for the operator |
+|---|---|
+| `verified` | The journal was read and verified. Individual sends can still be pending. Inspect the count and receipts. |
+| `missing` | Earlier delivery is unknown. The observed count covers only the available records. |
+| `separate` | Review the separate history before inferring a total. |
+| Read refused | Obtain a fresh snapshot and inspect the journal. A torn or mismatched history cannot establish delivery. |
+
+The evidence snapshot exposes `integrity.standingCoverage` and
+`integrity.standingDigest`. Incomplete history produces `unknown` totals
+alongside `observedOpenObligations` and `observedIndeterminateOperations`.
+The live pane reports the same distinction under `obligations_and_holds`.
+A failed refresh clears the panes. The stream reports `resnapshot_required`
+and `/api/live` returns 503 until fresh evidence arrives.
+
+**Do not resend an uncertain operation.** Check the independently observed
+receipt and reconcile the existing operation. A workflow shown in the last
+pane is a template. Supply the required identities and preview the result
+outside the dashboard. An event review needs the current revision from
+`fss-review show`. Review does not acknowledge a notification. A hold needs
+`import_identity` from the original `fss-file import` receipt. The manifest
+root displayed by the explorer cannot substitute for it. An alert requires
+explicit relay approval, then separate approvals for preparation and dispatch.
+Never reuse an approval after the underlying evidence changes.
+
+## Explore retained evidence
 
 **Overview:** retained-event and import counts, open obligations, indeterminate
 effects, an interactive event-interval timeline, recent events and an exact
@@ -80,10 +121,10 @@ in browser local storage. Layouts adapt to narrow screens and reduced motion.
 
 ## Read lifecycle and boundaries
 
-`agent_orient::read_deployment` remains the native source of truth. It inspects
-retained committed metadata and verifies event object/revision bindings. The
-dashboard does not use shell commands, parse CLI prose, hydrate media, inspect
-secret files, or create a second persistence system.
+The evidence explorer calls `agent_orient::read_deployment_cancellable`.
+It verifies event object and revision bindings. Its deployment doctor can do
+additional integrity reads. Source footage is absent from this metadata report.
+Opting into [local stills](dashboard_spatial.md) grants a separate disclosure.
 
 Every response contains the selected site, ledger root, retained position,
 counts, journal status, scope and original event records. Native event JSON is
@@ -92,10 +133,10 @@ preserves integer tokens outside JavaScript's safe integer range as decimal
 strings; timeline arithmetic uses signed-128-bit-checked `BigInt`. The inspector
 never reconstructs the canonical JSON from rounded JavaScript numbers.
 
-Reads have explicit bounds: 256 events, 64 revisions per event, 16 MiB per
+The explorer limits each read to 256 events, 64 revisions per event, 16 MiB per
 journal, 2 MiB per event object, 4096 completed-import references and 4 MiB per
-rendered report. The five-second read deadline is cooperative before and after
-the existing bounded native reader, not preemption of a filesystem call. An
+rendered report. The five-second deadline is cooperative. It cannot preempt
+an operating system call. An
 over-limit or damaged deployment refuses instead of silently truncating its
 important facts. No page is presented as the full inventory after a bound fails.
 
@@ -106,6 +147,14 @@ import, graph and inspector contents, displays an error, and waits for explicit
 retry. A real read never falls back to synthetic data. A paused view explicitly
 warns that retained metadata may no longer reflect current custody or privacy.
 
+For a live frame, the canonical inventory and display projection share one
+allowance of 256 MiB and 65,536 read attempts. Sum their two byte counters and
+their two attempt counters. They include repeated reads and directory probes.
+They exclude filesystem metadata calls, rendering, IPC and browser transport.
+Snapshot and write-ahead log reads each have a separate 64 MiB ceiling.
+The pack reader skips media bodies. These limits apply to one read and give
+no sustained polling or deployment-size guarantee.
+
 ## Local threat model
 
 The listener binds only IPv4 loopback. It is **not** an authenticated multi-user
@@ -114,18 +163,18 @@ can read the authorized metadata. Do not reverse-proxy it, forward its port or
 expose it through a tunnel. Use the exact printed numeric-loopback address, not
 `localhost` or another Host alias.
 
-Requests require an exact Host; metadata requests additionally need the custom
-same-origin read header. Cross-origin Origin/Fetch-Metadata values, duplicate
+Requests require an exact Host. Snapshot, spatial and still requests additionally
+need the custom read header. The live JSON and event stream use browser origin
+and fetch metadata checks without the custom header. Cross-origin values, duplicate
 headers, request bodies, transfer encoding and non-GET methods are refused.
 Assets are an embedded allowlist, never arbitrary filesystem paths. There is no
 CORS grant, iframe embedding, external script/font/image fetch or write endpoint.
 The response CSP permits only the embedded same-origin script/style resources;
 metadata is rendered with text nodes, not HTML. Responses are `no-store`.
 
-The server owns one connection at a time, limits headers to 8 KiB and 64 fields,
-and applies absolute two-second read/write deadlines. It has no detached
-producer or unbounded worker queue. These defenses reduce browser-origin and
-resource risks; they do not make a hostile local process trustworthy.
+The retained server handles one connection at a time. Live mode has four
+workers and a queue for sixteen connections. A long-running event stream
+occupies a worker. Both modes limit headers to 8 KiB and 64 fields.
 
 ## Verification
 
@@ -155,7 +204,21 @@ selection/zoom, keyboard navigation, themes, narrow layouts, exact timestamps,
 failed-read clearing, recovery and text injection. It does not test native HTTP,
 CSP enforcement, real capture, field-camera behavior or production qualification.
 
-Current scope is retained evidence metadata. Live camera tiles, native frame
-preview, spatial calibration overlays, historical revision playback and writable
-operator controls require their own source/authority/privacy integration and are
-not claimed by this dashboard.
+For a separate browser check, use **only a stopped synthetic RC-T22 site**
+with one verified lab delivery and the selected install directory. Choose a
+new private path for the retained replay.
+
+```sh
+python3 -B tests/test_dashboard_browser.py --chromium /usr/bin/chromium \
+  --prefix "$prefix" --t22-site "$verified_lab_site" --expected verified \
+  --replay-into "$private_directory/replay"
+```
+
+This check serves the real Rust pages, compares the CLI and MCP views,
+and reconstructs the projection read cost. It replays the recorded journal
+on a fresh offline copy without a vault or manifest. One event stream must
+show unknown history, a pending delivery, an unreadable tail and a verified
+delivery at one ledger head. The harness appends only the original receipt
+bytes on its copy. It cannot deliver an alert or prove a restore.
+For an accepted but unverified lab input use `--expected pending` and omit
+`--replay-into`.

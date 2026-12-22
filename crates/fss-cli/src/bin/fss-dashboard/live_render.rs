@@ -7,10 +7,11 @@
 use std::fmt::Write as _;
 
 use fss_cli::agent_json::{array, object, optional_string, string, strings};
+use fss_reference::agent_orient::StandingCoverage;
 
 use super::live_model::{
     LiveAffordanceItem, LiveAttentionItem, LiveCameraHealth, LiveCockpitFrame, LiveDaemonInfo,
-    LiveDeltaEntry, LiveEventRow, OperatorWorkflowHint,
+    LiveDeltaEntry, LiveEventRow, OperatorWorkflowHint, command_text, standing_fields,
 };
 
 fn render_daemon_info(info: &LiveDaemonInfo) -> String {
@@ -113,8 +114,22 @@ fn render_workflow(w: &OperatorWorkflowHint) -> String {
             "requires_approval_digest",
             w.requires_approval_digest.to_string(),
         ),
-        ("preview_command", string(&w.preview_command)),
-        ("approve_command", string(&w.approve_command)),
+        ("template", "true".to_owned()),
+        ("prerequisites", string(&w.prerequisites)),
+        ("preview_argv", strings(&w.preview_argv)),
+        ("preview_command", string(&command_text(&w.preview_argv))),
+        (
+            "prepare_argv",
+            w.prepare_argv
+                .as_ref()
+                .map_or_else(|| "null".to_owned(), strings),
+        ),
+        (
+            "prepare_command",
+            optional_string(w.prepare_argv.as_deref().map(command_text).as_deref()),
+        ),
+        ("approve_argv", strings(&w.approve_argv)),
+        ("approve_command", string(&command_text(&w.approve_argv))),
     ])
 }
 
@@ -176,27 +191,58 @@ pub fn render_live_frame_json(frame: &LiveCockpitFrame) -> String {
         ("affordances", array(&affordances_json)),
     ]);
 
+    let duties = &frame.obligations_and_holds;
+    let (standing_label, standing_digest) = standing_fields(duties.standing_coverage);
+    let count = |n: Option<usize>| n.map_or_else(|| string("unknown"), |n| n.to_string());
     let obligations_json = object(&[
+        ("standing_coverage", string(standing_label)),
+        (
+            "standing_digest",
+            optional_string(standing_digest.as_deref()),
+        ),
+        (
+            "effect_journal_digest",
+            string(&duties.effect_journal_digest.to_text()),
+        ),
+        (
+            "metadata_read_attempts",
+            duties.metadata_read_attempts.to_string(),
+        ),
+        (
+            "metadata_bytes_debited",
+            duties.metadata_bytes_debited.to_string(),
+        ),
+        (
+            "projection_read_attempts",
+            duties.projection_read_attempts.to_string(),
+        ),
+        (
+            "projection_bytes_debited",
+            duties.projection_bytes_debited.to_string(),
+        ),
+        (
+            "observed_open_obligations",
+            duties.open_obligations.to_string(),
+        ),
+        (
+            "observed_indeterminate_effects",
+            duties.indeterminate_effects.to_string(),
+        ),
         (
             "open_obligations",
-            frame.obligations_and_holds.open_obligations.to_string(),
+            count(standing_digest.as_ref().map(|_| duties.open_obligations)),
         ),
         (
             "indeterminate_effects",
-            frame
-                .obligations_and_holds
-                .indeterminate_effects
-                .to_string(),
+            count(
+                standing_digest
+                    .as_ref()
+                    .map(|_| duties.indeterminate_effects),
+            ),
         ),
-        (
-            "active_holds",
-            frame.obligations_and_holds.active_holds.to_string(),
-        ),
-        (
-            "privacy_masks",
-            frame.obligations_and_holds.privacy_masks.to_string(),
-        ),
-        ("notes", strings(&frame.obligations_and_holds.notes)),
+        ("active_holds", count(duties.active_holds)),
+        ("privacy_masks", count(duties.privacy_masks)),
+        ("notes", strings(&duties.notes)),
     ]);
 
     let storage_json = object(&[
@@ -460,15 +506,40 @@ pub fn render_live_tui(frame: &LiveCockpitFrame, ansi: bool) -> String {
         out,
         "\n{bold}[4] ACTIVE OBLIGATIONS, EFFECTS & LEGAL HOLDS{reset}"
     );
+    let duties = &frame.obligations_and_holds;
+    let observed = |n: usize| match duties.standing_coverage {
+        StandingCoverage::Verified(_) => n.to_string(),
+        _ => format!("unknown (observed {n})"),
+    };
+    let count = |n: Option<usize>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     let _ = writeln!(
         out,
         "  open_obligations={} indeterminate_effects={} active_holds={} privacy_masks={}",
-        frame.obligations_and_holds.open_obligations,
-        frame.obligations_and_holds.indeterminate_effects,
-        frame.obligations_and_holds.active_holds,
-        frame.obligations_and_holds.privacy_masks,
+        observed(duties.open_obligations),
+        observed(duties.indeterminate_effects),
+        count(duties.active_holds),
+        count(duties.privacy_masks),
     );
-    for note in &frame.obligations_and_holds.notes {
+    let _ = writeln!(
+        out,
+        "  standing_coverage={} effect_journal_digest={}",
+        standing_fields(duties.standing_coverage).0,
+        duties.effect_journal_digest.to_text()
+    );
+    if let StandingCoverage::Verified(digest) = duties.standing_coverage {
+        let _ = writeln!(out, "  standing_digest={}", digest.to_text());
+    }
+    let _ = writeln!(
+        out,
+        "  Metadata inventory used {} bytes in {} read attempts.",
+        duties.metadata_bytes_debited, duties.metadata_read_attempts
+    );
+    let _ = writeln!(
+        out,
+        "  Display projection used {} more bytes in {} read attempts.",
+        duties.projection_bytes_debited, duties.projection_read_attempts
+    );
+    for note in &duties.notes {
         let _ = writeln!(out, "  * {note}");
     }
 
@@ -513,14 +584,15 @@ pub fn render_live_tui(frame: &LiveCockpitFrame, ansi: bool) -> String {
     }
     let _ = writeln!(
         out,
-        "{dim}  Operator mutation workflows (explicit approval_digest required):{reset}"
+        "{dim}  Command templates only. Verify the current site and obtain a fresh approval_digest.{reset}"
     );
     for wf in &frame.agent_log.operator_workflows {
-        let _ = writeln!(
-            out,
-            "  - {}: preview=`{}` -> approve=`{}`",
-            wf.action, wf.preview_command, wf.approve_command
-        );
+        let _ = writeln!(out, "  - {}. {}", wf.action, wf.prerequisites);
+        let _ = writeln!(out, "    Preview  {}", command_text(&wf.preview_argv));
+        if let Some(prepare) = &wf.prepare_argv {
+            let _ = writeln!(out, "    Prepare  {}", command_text(prepare));
+        }
+        let _ = writeln!(out, "    Approve  {}", command_text(&wf.approve_argv));
     }
     out
 }
@@ -633,10 +705,18 @@ mod tests {
                 },
             }],
             obligations_and_holds: LiveObligationsHolds {
+                standing_coverage: StandingCoverage::Verified(fss_core::ContentDigest::sha256(
+                    b"standing",
+                )),
+                effect_journal_digest: fss_core::ContentDigest::sha256(b"effects"),
+                metadata_bytes_debited: 512,
+                metadata_read_attempts: 3,
+                projection_bytes_debited: 256,
+                projection_read_attempts: 1,
                 open_obligations: 1,
                 indeterminate_effects: 0,
-                active_holds: 2,
-                privacy_masks: 3,
+                active_holds: Some(2),
+                privacy_masks: Some(3),
                 notes: vec!["2 active holds".to_owned()],
             },
             storage_ring: LiveStorageRingTelemetry {
@@ -667,12 +747,10 @@ mod tests {
                     summary: "corroborated event=event:live:1 clusters=2 rev=1".to_owned(),
                     latency_ms: Some(9),
                 }],
-                operator_workflows: vec![OperatorWorkflowHint {
-                    action: "alert".to_owned(),
-                    requires_approval_digest: true,
-                    preview_command: "fss plan ...".to_owned(),
-                    approve_command: "fss commit --approve <APPROVAL_DIGEST>".to_owned(),
-                }],
+                operator_workflows: super::super::live_model::build_operator_workflows(
+                    std::path::Path::new("/owner's site"),
+                    "site:test-live",
+                ),
             },
         }
     }
@@ -693,10 +771,19 @@ mod tests {
             "\"active_holds\":2",
             "\"scrubber_status\":\"Clean\"",
             "\"requires_approval_digest\":true",
+            "\"template\":true",
+            "\"action\":\"review\"",
+            "--expected-revision",
+            "--import-id",
+            "<PLAN_APPROVAL>",
+            "<DISPATCH_APPROVAL>",
         ] {
             assert!(json.contains(needle), "missing {needle} in {json}");
         }
         let tui = render_live_tui(&live, false);
+        assert!(tui.contains("Acknowledgement is unavailable"));
+        assert!(tui.contains("'/owner'\\''s site'"));
+        assert!(!tui.contains("fss-review prepare"));
         for heading in [
             "[1] CAMERA MESH HEALTH",
             "[2] ACTIVE SITUATION & ATTENTION FRONTIER",

@@ -245,57 +245,131 @@ pub fn has_standalone_help_flag(tokens: &[ArgToken]) -> bool {
 /// Renders structured help for a unified operational domain (`fss <domain> --help`).
 #[must_use]
 pub fn render_domain_help(domain: &DomainSpec) -> String {
+    // Migration is a single flag-only action. Its registry identifier is not
+    // an argument accepted by parse_migrate_args.
+    if domain.name == "migrate"
+        && let [migration] = domain.verbs
+    {
+        return render_verb_help(migration);
+    }
     let mut out = String::new();
     let _ = writeln!(out, "fss {} — {}", domain.name, domain.summary);
     let _ = writeln!(out);
     let _ = writeln!(out, "USAGE:");
-    if domain.name == "migrate" {
-        let _ = writeln!(
-            out,
-            "  fss migrate --from <v1-root> --to <new-v2-root> [--json] [--progress-jsonl] [--help]"
-        );
-    } else {
-        let _ = writeln!(out, "  fss {} <verb> [options]", domain.name);
-    }
+    let _ = writeln!(out, "  fss {} <verb> [options]", domain.name);
     let _ = writeln!(out);
     let _ = writeln!(out, "VERBS:");
     for verb in domain.verbs {
         let _ = writeln!(out, "  {:<16} {}", verb.verb, verb.summary);
     }
     let _ = writeln!(out);
-    let _ = writeln!(out, "STANDARD FLAGS:");
     let _ = writeln!(
         out,
-        "  --root <deployment-dir>  Deployment root directory (never aliased to capture archives)"
+        "  Run fss {} <verb> --help or -h before acting. Options and approvals vary by verb.",
+        domain.name
     );
     let _ = writeln!(
         out,
-        "  --archive <archive-dir>  Capture archive directory (distinct from deployment --root)"
-    );
-    let _ = writeln!(
-        out,
-        "  --site <site-id>         Site lineage identifier (auto-resolved from existing --root when omitted)"
-    );
-    let _ = writeln!(
-        out,
-        "  --approve <sha256>       Exact SHA-256 approval digest from a prior preview"
-    );
-    let _ = writeln!(
-        out,
-        "  --json                   Emit deterministic machine-readable JSON output"
-    );
-    let _ = writeln!(
-        out,
-        "  --help, -h               Print help for this domain or any verb and exit 0"
+        "  --json selects output. Some actions write on the first run."
     );
     out
+}
+
+// A mutation can be immediate, staged, or subject to a separate preview.
+// JSON normalization alone says nothing about when the owner will write.
+fn action_guidance(verb: &VerbSpec) -> &'static str {
+    match (verb.domain, verb.verb) {
+        ("migrate", _) => "Writes directly to a new v2 root. Keep the v1 source for verification.",
+        ("site", "run") => {
+            "Starts the supervisor directly. Review the manifest and its destination before launch."
+        }
+        ("site", "stop") => {
+            "Requests shutdown directly. Check that the supervisor drained and stopped."
+        }
+        ("camera", "capture-onvif" | "capture-tutk") => {
+            "With explicit owner authorization this performs acquisition directly. It can contact a device and retain data."
+        }
+        ("camera", "discover" | "probe-unifi") => {
+            "This operation can contact devices. Use only the authorized scope and the approvals shown above."
+        }
+        ("media", "import") => {
+            "Writes retained media directly and can initialize a new deployment. Check the root and site before importing."
+        }
+        ("media", "decode") => {
+            "Decodes directly. Requested image and receipt files are written during this run."
+        }
+        ("infer", "activity") => {
+            "Retains activity evidence directly. Check for an existing receipt after interrupted output."
+        }
+        ("infer", "profile") => {
+            "Runs analysis directly and writes the requested report. Check the output path first."
+        }
+        ("infer", "package-detect") => {
+            "By default detection reads existing media. --retain yes saves the report directly. --report-out can also write a file."
+        }
+        ("event", "alert") => {
+            "Review the relay and --plaintext-approval. --approve prepares a durable intent. Sending also requires the separate --dispatch digest. Relay acceptance alone leaves delivery unverified."
+        }
+        ("event", "watch" | "corroborate") => {
+            "Review individual proposals before --approve. Coverage retention uses --retain-coverage separately. A requested report can write a file."
+        }
+        ("event", "delete") | ("hold", "policy") => {
+            "Review the matching plan before committing. A commit needs its own approval and may change retained evidence or policy."
+        }
+        ("event", "detect-osd" | "read") => {
+            "Reads retained evidence. Check requested output paths before exporting results."
+        }
+        ("vault", "init" | "set" | "revoke") => {
+            "Changes the selected vault directly. Verify the destination before running."
+        }
+        ("notify", "preview") => {
+            "Review the outgoing notification and approval digest. Sending is a separate action."
+        }
+        ("notify", "dispatch") => {
+            "Requires --approve from fss notify preview for this exact request. This action can send a notification."
+        }
+        ("archive", "copy-root") => {
+            "Copies original objects directly to a new store. Verify the pinned source and destination first."
+        }
+        ("archive", "seal" | "restore") => {
+            "Writes directly. Check all destinations and any remote sources before running."
+        }
+        ("archive", "audit") => {
+            "Can read remote archive data. Check the endpoint and request budget first."
+        }
+        ("observer", "key") => {
+            "Changes the selected observer key directly. Review the action and scope first."
+        }
+        ("observer", "reset") => {
+            "Requests a live session reset directly. Confirm the selected camera first."
+        }
+        ("observer", "probe") => {
+            "The default check is offline. --allow-live-probe permits an external request."
+        }
+        ("site", "probe")
+        | ("camera", "capture-rtsp")
+        | ("media", "import-rtsp" | "import-http" | "export")
+        | ("hold", "place" | "release")
+        | ("privacy", "set-mask" | "review")
+        | ("archive", "upload" | "crypto-erase") => {
+            "Review the exact preview before supplying --approve. A changed request needs fresh review."
+        }
+        _ if verb.mutating => {
+            "This operation may write directly. Review the requested changes before running."
+        }
+        _ => "This result grants no authority to perform a subsequent action.",
+    }
 }
 
 /// Renders structured help for a single unified verb (`fss <domain> <verb> --help`).
 #[must_use]
 pub fn render_verb_help(verb: &VerbSpec) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "fss {} {} — {}", verb.domain, verb.verb, verb.summary);
+    if verb.domain == "migrate" {
+        let _ = writeln!(out, "fss migrate — {}", verb.summary);
+    } else {
+        let _ = writeln!(out, "fss {} {} — {}", verb.domain, verb.verb, verb.summary);
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "USAGE:");
     let _ = writeln!(out, "  {}", verb.usage);
@@ -332,20 +406,8 @@ pub fn render_verb_help(verb: &VerbSpec) -> String {
         if verb.mutating {
             let _ = writeln!(out, "  Review the destination separately. It must be new.");
         }
-    } else if verb.mutating {
-        let _ = writeln!(
-            out,
-            "  Mutating/approval-gated verb: previews write nothing and emit top-level"
-        );
-        let _ = writeln!(
-            out,
-            "  `approval_digest` + `approve_command` JSON keys; rerun with `--approve <sha256>` to commit."
-        );
     } else {
-        let _ = writeln!(
-            out,
-            "  Read-only verb: never mutates deployment authority or grants effect capability."
-        );
+        let _ = writeln!(out, "  {}", action_guidance(verb));
     }
     let _ = writeln!(
         out,

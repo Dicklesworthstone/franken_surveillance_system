@@ -51,6 +51,104 @@ fn scratch() -> TestResult<PrivateSite> {
     Ok(PrivateSite(path))
 }
 
+fn run_dashboard(root: &Path, site: &str, view: &str) -> TestResult<std::process::Output> {
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-dashboard",
+    ))
+    .args(["--live", "--root"])
+    .arg(root)
+    .args(["--site", site, "--allow-local-metadata", "yes", view])
+    .output()?)
+}
+
+fn verify_dashboard(root: &Path, snapshot: &DeploymentSnapshot) -> TestResult {
+    use fss_reference::agent_orient::StandingCoverage;
+
+    let out = run_dashboard(root, &snapshot.site_lineage, "--snapshot")?;
+    assert!(out.status.success(), "dashboard refused the verified site");
+    let frame = json_input::parse(std::str::from_utf8(&out.stdout)?)?;
+    let values = frame.object().ok_or("dashboard frame")?;
+    let pane = values["obligations_and_holds"].object().ok_or("duties")?;
+    let situation = values["situation"].object().ok_or("situation")?;
+    assert_eq!(values["site"].text(), Some(snapshot.site_lineage.as_str()));
+    assert_eq!(
+        situation["authority_root"].text(),
+        Some(snapshot.anchor.state_root.to_text().as_str())
+    );
+    assert_eq!(
+        situation["anchor_commit_sequence"].integer(),
+        Some(i128::from(snapshot.position.commit_sequence))
+    );
+    assert_eq!(
+        pane["effect_journal_digest"].text(),
+        Some(snapshot.effect_journal_digest.to_text().as_str())
+    );
+    let budget = fss_reference::agent_orient::MetadataReadBudget::default();
+    let history = DeploymentHistory::read_metadata_cancellable(
+        root,
+        &OrientLimits::default(),
+        &budget,
+        &|| false,
+    )?;
+    let charged = history.snapshot_at(history.head())?;
+    assert_eq!(charged.anchor, snapshot.anchor);
+    assert_eq!(
+        charged.effect_journal_digest,
+        snapshot.effect_journal_digest
+    );
+    let (bytes, attempts) = budget.consumed();
+    assert!(bytes > 0 && attempts > 0);
+    assert_eq!(
+        pane["metadata_read_attempts"].integer(),
+        Some(i128::from(attempts))
+    );
+    assert_eq!(
+        pane["metadata_bytes_debited"].integer(),
+        Some(i128::from(bytes))
+    );
+    let tui = run_dashboard(root, &snapshot.site_lineage, "--tui")?;
+    assert!(tui.status.success());
+    let tui = String::from_utf8(tui.stdout)?;
+    assert!(tui.contains(&format!("{bytes} bytes in {attempts} read attempts.")));
+    let projected = pane["projection_bytes_debited"]
+        .integer()
+        .ok_or("projection bytes")?;
+    let probes = pane["projection_read_attempts"]
+        .integer()
+        .ok_or("projection attempts")?;
+    assert!(projected >= 0 && probes >= 0);
+    assert!(projected + i128::from(bytes) <= 256 * 1024 * 1024);
+    assert!(probes + i128::from(attempts) <= 65_536);
+    assert!(tui.contains(&format!(
+        "{projected} more bytes in {probes} read attempts."
+    )));
+    match snapshot.standing_coverage {
+        StandingCoverage::Verified(digest) => {
+            let n = snapshot.open_obligations().len();
+            assert_eq!(pane["standing_coverage"].text(), Some("verified"));
+            assert_eq!(
+                pane["standing_digest"].text(),
+                Some(digest.to_text().as_str())
+            );
+            assert_eq!(pane["open_obligations"].integer(), Some(i128::try_from(n)?));
+            assert!(tui.contains(&format!("open_obligations={n} ")));
+            assert!(tui.contains("standing_coverage=verified"));
+            if n > 0 {
+                assert!(tui.contains("do not resend"));
+            }
+        }
+        StandingCoverage::Unavailable => {
+            assert_eq!(pane["standing_coverage"].text(), Some("missing"));
+            assert_eq!(pane["open_obligations"].text(), Some("unknown"));
+            assert!(tui.contains("standing_coverage=missing"));
+            assert!(!tui.contains("open_obligations=0"));
+        }
+        StandingCoverage::Separate => return Err("unexpected legacy fixture".into()),
+    }
+    Ok(())
+}
+
 #[test]
 fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     let temp = scratch()?;
@@ -69,6 +167,13 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     let history = || DeploymentHistory::read(&root, &limits.snapshot);
     let missing = history()?;
     let missing_head = missing.snapshot_at(missing.head())?;
+    verify_dashboard(&root, &missing_head)?;
+    assert!(!path.exists());
+    assert!(
+        !run_dashboard(&root, "other-site", "--snapshot")?
+            .status
+            .success()
+    );
     let absent_token = AnchorToken::parse(&snapshot_anchor_token(&missing_head))
         .ok_or("missing absent journal token")?;
     let pulse = || {
@@ -85,6 +190,9 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     assert!(matches!(read(), Err(StatusError::Corrupt)));
     assert!(history().is_err());
     assert!(missing.snapshot_at(missing.head()).is_err());
+    let torn = run_dashboard(&root, &missing_head.site_lineage, "--snapshot")?;
+    assert!(!torn.status.success());
+    assert!(!String::from_utf8(torn.stdout)?.contains("\"open_obligations\":0"));
     for command in [
         &["orient", "--view", "pulse"][..],
         &["orient", "--view", "brief", "--compact"],
@@ -107,6 +215,7 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     assert_eq!(empty.head(), missing.head());
     assert!(resolve_anchor(&empty, &absent_token).is_err());
     let scoped = empty.snapshot_at(empty.head())?;
+    verify_dashboard(&root, &scoped)?;
     assert_ne!(
         scoped.effect_journal_digest,
         missing_head.effect_journal_digest
@@ -526,6 +635,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(pending.open_obligations().len(), 1);
     assert_eq!(&pending.open_obligations()[0].operation_id, id);
     assert_eq!(pending.operations, vec![accepted.clone()]);
+    verify_dashboard(&root, &pending)?;
     verify_pulse_floors(
         &root,
         &pending,
@@ -614,6 +724,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert!(reconciled.open_obligations().is_empty());
     assert_eq!(reconciled.operations, vec![verified.clone()]);
     assert_ne!(pending.effect_journal_root, reconciled.effect_journal_root);
+    verify_dashboard(&root, &reconciled)?;
     verify_pulse_floors(&root, &reconciled, None)?;
     let reread = inspect_deployment_status(&root, &StatusLimits::default())?;
     assert!(reread.snapshot.operations.is_empty());

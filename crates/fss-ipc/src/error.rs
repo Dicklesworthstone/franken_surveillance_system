@@ -60,12 +60,26 @@ pub fn parse_error_id(id: &str) -> Result<ErrorId, IpcError> {
     ErrorId::parse(id).map_err(IpcError::Contract)
 }
 
-/// Formats canonical operator guidance for starting the local site supervisor daemon.
+/// Give a read-only next step. A deployment path cannot identify a reviewed
+/// manifest or grant permission to start live capture on a copied site.
 #[must_use]
 pub fn daemon_start_guidance(deployment_root: &Path) -> String {
+    let prerequisites = "See fss site run --help before starting a supervisor. Use a reviewed --manifest and confirm its intended --root, especially for a copy.";
+    let Some(path) = deployment_root.to_str().filter(|path| {
+        !path.is_empty() && !path.starts_with('-') && !path.chars().any(char::is_control)
+    }) else {
+        return format!(
+            "{prerequisites} Supply an unambiguous text path for the offline read. See fss status --help"
+        );
+    };
+    let location = if deployment_root.is_absolute() {
+        ""
+    } else {
+        " from the original working directory"
+    };
+    let quoted = path.replace('\'', "'\\''");
     format!(
-        "Start the local supervisor with: fss site run --root {}",
-        deployment_root.display()
+        "{prerequisites} Read retained status{location} with fss status --root '{quoted}' --json"
     )
 }
 

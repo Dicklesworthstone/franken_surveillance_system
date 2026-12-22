@@ -1,12 +1,11 @@
 # Property intelligence and the sensor wall
 
-`fss-dashboard` now opens the spatial workspace at `/`. `/sensors` opens the
-camera/sensor wall; `/evidence` keeps the existing event explorer, evidence graph,
-canonical-record inspector and operations views.
+After [installing the companion commands](../README.md#install-the-command-line-tools-locally),
+run `fss-dashboard` to open the spatial workspace at `/`. Visit `/sensors` for
+the camera and sensor wall or `/evidence` for retained evidence and operations.
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline -p fss-cli \
-  --bin fss-dashboard -- --demo
+fss-dashboard --demo
 ```
 
 The demo is a frozen **synthetic** property with four camera perspectives, three
@@ -17,8 +16,7 @@ renderings, not real camera feeds. A failed real read never selects the demo.
 ## Connect real inputs
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline -p fss-cli \
-  --bin fss-dashboard -- \
+fss-dashboard \
   --root /absolute/deployment --site site:your-site \
   --allow-local-metadata yes \
   --scene /absolute/visualization/scene.json
@@ -36,6 +34,9 @@ readings or localizations. The browser refreshes after fifteen seconds following
 a successful read. This is retained-snapshot visualization, **not an authenticated
 live telemetry subscription or RTSP browser stream**. Status, freshness and
 knowledge describe the supplied data, not an independently measured live state.
+Check **Snapshot integrity** for the standing journal and observed counts.
+An unknown total leaves prior deliveries unresolved. Use the
+[live viewer](dashboard.md#check-a-pending-delivery) to follow changes.
 
 ### Property and coordinates
 

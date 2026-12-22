@@ -44,6 +44,95 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn v2_metadata_reads_charge_even_an_empty_epoch_to_both_limits() -> TestResult {
+    use fss_ledger::{
+        EPOCH_HEADER_LEN, EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger,
+    };
+
+    use crate::agent_orient::{DeploymentHistory, MetadataReadBudget, OrientLimits};
+
+    let tmp = TempDir::new("epoch-budget")?;
+    let root = &tmp.0;
+    let site = "site:epoch-budget";
+    let layout = DeploymentLayoutV2::new(site, DeploymentLimits::standard().canonical_digest()?);
+    let descriptor = layout.to_canonical_text();
+    fs::write(root.join("LAYOUT"), &descriptor)?;
+    let ledger = MerkleEpochLedger::open(
+        root.join(&layout.ledger_relpath),
+        site,
+        EpochLedgerConfig::default(),
+        IncompleteTailPolicy::Reject,
+    )?;
+    let read = |ceiling, budget: &MetadataReadBudget| {
+        DeploymentHistory::read_metadata_cancellable(
+            root,
+            &OrientLimits {
+                max_journal_bytes: ceiling,
+                ..OrientLimits::default()
+            },
+            budget,
+            &|| false,
+        )
+    };
+    let total = descriptor.len() + EPOCH_HEADER_LEN;
+    let exact = MetadataReadBudget::new(total, 16);
+    let history = read(EPOCH_HEADER_LEN, &exact)?;
+    assert_eq!(history.head().commit_sequence, 0);
+    assert_eq!(
+        &history.snapshot_at(history.head())?.anchor,
+        ledger.head_anchor()
+    );
+    let denied = read(EPOCH_HEADER_LEN - 1, &MetadataReadBudget::default())
+        .err()
+        .ok_or("v2 read ignored max_journal_bytes")?;
+    assert_eq!(denied.reason(), "v2 epoch ledger exceeds the journal limit");
+    assert_eq!(exact.consumed().0, total as u64);
+    let short = MetadataReadBudget::new(total - 1, 16);
+    assert!(read(EPOCH_HEADER_LEN, &short).is_err());
+    assert!(short.exhausted());
+    assert!(short.allowance(0).is_err());
+    assert_eq!(short.consumed().0, descriptor.len() as u64);
+    let one_file = MetadataReadBudget::new(total, 1);
+    assert!(read(EPOCH_HEADER_LEN, &one_file).is_err());
+    assert!(one_file.exhausted());
+    assert_eq!(one_file.consumed(), (descriptor.len() as u64, 1));
+
+    let stop = MetadataReadBudget::default();
+    let cancelled = || stop.consumed().0 == total as u64;
+    assert!(
+        DeploymentHistory::read_metadata_cancellable(
+            root,
+            &OrientLimits::default(),
+            &stop,
+            &cancelled,
+        )
+        .is_err()
+    );
+    assert!(stop.was_cancelled());
+    assert!(stop.allowance(1).is_err());
+
+    // The catalog must read the header, but has no reason to open this
+    // payload. Keep the writer alive to exercise the lock-free reader.
+    let store = fss_pack::PackStore::open(root, fss_pack::PackConfig::default())?;
+    let payload = [5; 8192];
+    store.append_batch(&[fss_pack::PackObjectInput::new(
+        fss_pack::PACK_KIND_METADATA,
+        0,
+        &payload,
+    )])?;
+    let with_header = total + fss_pack::PACK_RECORD_HEADER_LEN;
+    let pack_short = MetadataReadBudget::new(with_header - 1, 32);
+    assert!(read(EPOCH_HEADER_LEN, &pack_short).is_err());
+    assert!(pack_short.exhausted());
+    assert_eq!(pack_short.consumed().0, total as u64);
+    let pack_exact = MetadataReadBudget::new(with_header, 32);
+    let _ = read(EPOCH_HEADER_LEN, &pack_exact)?;
+    assert_eq!(pack_exact.consumed().0, with_header as u64);
+    assert_eq!(fs::read_to_string(root.join("LAYOUT"))?, descriptor);
+    Ok(())
+}
+
+#[test]
 fn v2_layout_canonical_roundtrip_and_strict_rejection() -> TestResult {
     let limits_digest = DeploymentLimits::standard().canonical_digest()?;
     let layout = DeploymentLayoutV2::new("site:mig-unit", limits_digest);

@@ -16,7 +16,7 @@ WEB = ROOT / 'crates/fss-cli/src/bin/fss-dashboard/web'
 MODULES = ['model.js', 'spatial-model.js', 'demo-scene.js', 'view3d.js', 'spatial.js']
 
 
-def mount(page):
+def mount(page, initial=None):
     markup = (WEB / 'spatial.html').read_text(encoding='utf-8')
     markup = re.sub(r'<script[^>]*>.*?</script>', '', markup, flags=re.S)
     markup = re.sub(r'<link[^>]*>', '', markup)
@@ -24,10 +24,10 @@ def mount(page):
     page.add_style_tag(content=(WEB / 'spatial.css').read_text(encoding='utf-8'))
     fixture = json.loads((WEB / 'demo.json').read_text(encoding='utf-8'))
     page.evaluate('''metadata => {
-        window.__metadata = metadata;
+        window.__metadata = metadata.stored;
         window.__fail = false;
         window.__calls = 0;
-        window.__override = null;
+        window.__override = metadata.initial;
         window.__modules = {};
         window.fetch = async (url, options) => {
             window.__calls++;
@@ -38,7 +38,7 @@ def mount(page):
                 scene: null, sceneDigest: 'sha256:'+'a'.repeat(64), framesAuthorized: false
             }), {status:window.__fail ? 503 : 200, headers:{'Content-Type':'application/json'}});
         };
-    }''', fixture)
+    }''', dict(stored=fixture, initial=initial))
     # Rebind only module transport. Each file keeps a private scope and its real exports.
     for name in MODULES:
         source = (WEB / name).read_text(encoding='utf-8')

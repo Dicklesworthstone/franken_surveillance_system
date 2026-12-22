@@ -343,10 +343,15 @@ fn offline_direct_fallback_and_daemon_offline_refusal_guidance() -> TestResult {
         }
     }
 
-    let expected_guidance = format!(
-        "Start the local supervisor with: fss site run --root {}",
-        tmp.path().display()
-    );
+    let guidance_text = fss_ipc::daemon_start_guidance(tmp.path());
+    assert!(guidance_text.contains("fss site run --help"));
+    assert!(guidance_text.contains("--manifest"));
+    assert!(guidance_text.contains("reviewed"));
+    assert!(!guidance_text.contains("fss site run --root"));
+    assert!(guidance_text.ends_with(&format!(
+        "fss status --root '{}' --json",
+        tmp.path().display().to_string().replace('\'', "'\\''")
+    )));
     match channel.submit_bounded_control(
         1,
         BoundedControlOp::ReloadManifest,
@@ -355,8 +360,8 @@ fn offline_direct_fallback_and_daemon_offline_refusal_guidance() -> TestResult {
     ) {
         Err(ref offline_err @ IpcError::DaemonOffline { ref guidance, .. }) => {
             assert_eq!(offline_err.error_id(), ERR_DAEMON_OFFLINE_001);
-            assert_eq!(guidance, &expected_guidance);
-            assert!(offline_err.to_string().contains(&expected_guidance));
+            assert_eq!(guidance, &guidance_text);
+            assert!(offline_err.to_string().contains(&guidance_text));
         }
         other => return Err(format!("expected DaemonOffline error, got {other:?}").into()),
     }
@@ -372,7 +377,7 @@ fn offline_direct_fallback_and_daemon_offline_refusal_guidance() -> TestResult {
             assert_eq!(request_id, 1);
             assert_eq!(error_id.as_str(), ERR_DAEMON_OFFLINE_001);
             assert!(retryable);
-            assert!(reason.contains(&expected_guidance));
+            assert!(reason.contains(&guidance_text));
         }
         other => return Err(format!("expected Refused response, got {other:?}").into()),
     }
@@ -405,4 +410,26 @@ fn offline_direct_fallback_and_daemon_offline_refusal_guidance() -> TestResult {
     }
     server.shutdown()?;
     Ok(())
+}
+
+#[test]
+fn offline_guidance_preserves_a_single_root_and_blocks_ambiguous_paths() {
+    use fss_ipc::daemon_start_guidance;
+
+    let hint = daemon_start_guidance(Path::new("/srv/Cam's α & β/$show"));
+    assert!(hint.ends_with("fss status --root '/srv/Cam'\\''s α & β/$show' --json"));
+    let relative = daemon_start_guidance(Path::new("other site"));
+    assert!(relative.contains("original working directory"));
+    assert!(relative.ends_with("fss status --root 'other site' --json"));
+    for path in ["", "name\nsuffix", "\x1B[31m", "--help"] {
+        let blocked = daemon_start_guidance(Path::new(path));
+        assert!(!blocked.contains("fss status --root"));
+        assert!(blocked.contains("fss status --help"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"non-text-\xff"));
+        assert!(!daemon_start_guidance(root).contains("fss status --root"));
+    }
 }

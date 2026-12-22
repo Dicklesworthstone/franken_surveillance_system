@@ -58,6 +58,15 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn live_dashboard(root: &Path) -> Command {
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-dashboard",
+    ));
+    command.args(["--live", "--root"]).arg(root);
+    command
+}
+
 fn as_bool(v: &Value) -> Option<bool> {
     match v {
         Value::Bool(b) => Some(*b),
@@ -255,9 +264,7 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     ctrl_177.set_default_extra_payload_bytes(3);
     let mut dispatcher = StandingAlertDispatcher::default();
     let mut journal = StandingAlertDispatcher::open_journal(dir.path())?;
-    let child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let child = live_dashboard(dir.path())
         .args([
             "--site",
             site,
@@ -443,12 +450,13 @@ fn live_cockpit_subscribes_to_daemon_sub_500ms_and_renders_all_six_panes() -> Te
     let group = obj_field(&deltas[1], "commit_sequence")?
         .integer()
         .ok_or("group")?;
-    for i in 1..=3 {
-        assert_eq!(
-            obj_field(&deltas[i], "commit_sequence")?.integer(),
-            Some(group)
+    for delta in &deltas[1..=3] {
+        assert_eq!(obj_field(delta, "commit_sequence")?.integer(), Some(group));
+        assert!(
+            obj_field(delta, "summary")?
+                .text()
+                .is_some_and(|s| s.starts_with("bocpd_regime_shift "))
         );
-        assert!(summary(i).is_some_and(|s| s.starts_with("bocpd_regime_shift ")));
     }
     let decision = summary(4).ok_or("missing corroboration")?;
     assert!(decision.starts_with("corroborated "));
@@ -498,9 +506,7 @@ fn live_cockpit_headless_tui_and_stopped_daemon_mvcc_fallback_are_readonly() -> 
     let before = inventory(dir.path())?;
 
     // 1. Offline MVCC JSON fallback (`daemon_live == false`).
-    let json_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let json_out = live_dashboard(dir.path())
         .args([
             "--site",
             site,
@@ -548,9 +554,7 @@ fn live_cockpit_headless_tui_and_stopped_daemon_mvcc_fallback_are_readonly() -> 
     }
 
     // 2. Headless `--live --tui` 6-pane terminal cockpit snapshot.
-    let tui_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let tui_out = live_dashboard(dir.path())
         .args(["--site", site, "--allow-local-metadata", "yes", "--tui"])
         .output()?;
     assert!(
@@ -592,9 +596,7 @@ fn live_cockpit_http_api_live_and_sse_stream_push_updates() -> TestResult {
     let t_base: i128 = 1_700_000_000_000_000_000;
     let (mut sup, controls) = start_test_daemon(dir.path(), site, t_base)?;
 
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let mut child = live_dashboard(dir.path())
         .args([
             "--site",
             site,
@@ -737,6 +739,74 @@ fn live_cockpit_http_api_live_and_sse_stream_push_updates() -> TestResult {
         "expected updated deltas_received in SSE push: {second_sse}"
     );
 
+    // No more ticks. Obtaining a verified empty journal and then an unreadable
+    // one must each invalidate the previous answer at the same ledger position.
+    let standing_path = dir.path().join("effects/standing_alerts.fssj");
+    assert!(!standing_path.exists());
+    let prior = obj_field(&second_val, "obligations_and_holds")?;
+    assert_eq!(
+        obj_field(prior, "standing_coverage")?.text(),
+        Some("missing")
+    );
+    assert_eq!(
+        obj_field(prior, "open_obligations")?.text(),
+        Some("unknown")
+    );
+    let anchor = sup.storage().head_snapshot()?.commit_sequence;
+    let started = Instant::now();
+    drop(StandingAlertDispatcher::open_journal(dir.path())?);
+    let intact = loop {
+        let next = parse(&read_sse_event(&mut sse_reader)?)?;
+        let observed = obj_field(&next, "obligations_and_holds")?;
+        if obj_field(observed, "standing_coverage")?.text() == Some("verified") {
+            break next;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+    };
+    assert_eq!(
+        obj_field(obj_field(&intact, "situation")?, "anchor_commit_sequence")?.integer(),
+        Some(i128::from(anchor))
+    );
+    let pane = obj_field(&intact, "obligations_and_holds")?;
+    assert_eq!(obj_field(pane, "open_obligations")?.integer(), Some(0));
+    assert_ne!(
+        obj_field(pane, "effect_journal_digest")?.text(),
+        obj_field(prior, "effect_journal_digest")?.text()
+    );
+    println!(
+        "[METRICS] standing_refresh_ms={}",
+        started.elapsed().as_millis()
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&standing_path)?
+        .write_all(b"torn")?;
+    let changed = Instant::now();
+    loop {
+        let next = parse(&read_sse_event(&mut sse_reader)?)?;
+        if let Ok(reason) = obj_field(&next, "reason") {
+            assert_eq!(reason.text(), Some("resnapshot_required"));
+            assert_eq!(obj_field(&next, "state")?.text(), Some("unavailable"));
+            assert!(obj_field(&next, "obligations_and_holds").is_err());
+            break;
+        }
+        assert!(changed.elapsed() < Duration::from_secs(2));
+    }
+    println!(
+        "[METRICS] standing_invalidation_ms={}",
+        changed.elapsed().as_millis()
+    );
+    let mut check = TcpStream::connect(&host)?;
+    check.set_read_timeout(Some(Duration::from_secs(2)))?;
+    write!(check, "GET /api/live HTTP/1.1\r\nHost: {host}\r\n\r\n")?;
+    let mut refusal = String::new();
+    check.read_to_string(&mut refusal)?;
+    assert!(refusal.starts_with("HTTP/1.1 503"));
+    assert!(refusal.contains("resnapshot_required"));
+    assert!(!refusal.contains("open_obligations"));
+    assert_eq!(fs::read(&standing_path)?, b"torn");
+    assert_eq!(sup.storage().head_snapshot()?.commit_sequence, anchor);
+
     drop(sse_reader);
     let _ = child.kill();
     let _ = child.wait();
@@ -802,9 +872,7 @@ fn offline_mvcc_readonly_loader_replays_post_checkpoint_wal_batches() -> TestRes
     // 3. Run `fss-dashboard --live --json` offline (no daemon.sock -> MVCC read-only fallback)
     //    and verify it observes ALL post-checkpoint WAL commits (`head_after`), not stale `snap_seq`!
     let before = inventory(dir.path())?;
-    let json_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let json_out = live_dashboard(dir.path())
         .args([
             "--site",
             site,
@@ -959,9 +1027,7 @@ fn one_shot_observes_stale_stream_end_after_its_event_target() -> TestResult {
     };
     descriptor.write_atomic(dir.path())?;
 
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-dashboard"))
-        .args(["--live", "--root"])
-        .arg(dir.path())
+    let output = live_dashboard(dir.path())
         .args([
             "--site",
             site,

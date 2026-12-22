@@ -372,9 +372,14 @@ fn handle_live(
         Err(code) => send(stream, code, "text/plain", b"Request refused", lease),
         Ok("/api/live") => {
             let (_, body) = hub.snapshot();
+            let status = if body == live::LIVE_UNAVAILABLE {
+                503
+            } else {
+                200
+            };
             send(
                 stream,
-                200,
+                status,
                 "application/json; charset=utf-8",
                 body.as_bytes(),
                 lease,
@@ -449,7 +454,7 @@ pub(super) fn run_live(options: &Options, lease: &Lease) -> io::Result<()> {
                 let Some(cx) = asupersync::Cx::current() else {
                     return;
                 };
-                while lease.check().is_ok() && !cx.is_cancel_requested() {
+                while !hub.is_shutdown() && lease.check().is_ok() && !cx.is_cancel_requested() {
                     match listener.accept() {
                         Ok((stream, peer)) if peer.ip().is_loopback() => {
                             let _ = tx.try_send(stream);

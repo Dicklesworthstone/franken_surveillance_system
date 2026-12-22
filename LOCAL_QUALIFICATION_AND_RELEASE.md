@@ -115,8 +115,28 @@ privacy     masks, retention, export, deletion closure
 release     all required lanes + reproducibility + artifact custody/publication
 ```
 
-Every invocation writes a versioned receipt to an explicit output directory. Human logs are
-siblings, not the machine contract.
+Use `scripts/qualify.sh --help` for the supported lane names in this checkout.
+Choose a fresh receipt directory and a build volume with capacity for the lane.
+
+```sh
+bash scripts/qualify.sh --lane rust --target-dir "$build_directory" \
+  --receipt-dir "$receipt_directory"
+```
+
+The target selection order is `--target-dir`, `FSS_QUALIFY_TARGET_DIR`,
+`FSS_CAPACITY_PATH`, then `target`. Relative paths start at the repository root.
+The qualifier checks the selected directory, removes inherited Cargo directory
+overrides and passes the checked path to children for both target and build output.
+Compare `capacity-preflight.log` with `cargo-directories.log` on build lanes and
+with `metadata.log` in the Rust lane. A different path is a failed preflight.
+The receipt directory and temporary files can occupy other volumes.
+
+Check the receipt, command log and individual output digests together. A refusal
+before the receipt directory is initialized can leave only a diagnostic and exit
+status. Insufficient space or an invalid measurement stops the lane. A missing
+capacity tool is recorded as unproven. Cargo offline mode alone cannot provide
+OS network isolation. Use `FSS_SEAL_NETWORK=required` on controlled hosts and
+require the namespace test to succeed. A degraded local run cannot qualify them.
 
 CAP- end-to-end scripts (`scripts/e2e/cap_*.sh`, `scripts/e2e/selftest.sh`) are always run
 through the parent runner, `scripts/e2e/run.sh <script> [args]`, by hand, from `qualify.sh` and

@@ -614,12 +614,15 @@ impl DeploymentHistory {
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
-        let inspected = fss_ledger::inspect_epochs_readonly(&ledger_dir, &site)
-            .map_err(|error| corrupt(format!("v2 epoch ledger replay failed: {error}")))?;
+        let inspected = reader.read_epochs(&ledger_dir, &site, limits.max_journal_bytes)?;
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
-        let pack_catalog = ReadonlyPackCatalog::scan(&objects_dir);
+        let pack_catalog = ReadonlyPackCatalog::scan(&objects_dir, reader).map_err(|_| {
+            DeploymentReadError::Unreadable {
+                reason: "native pack catalog unavailable or over budget".to_owned(),
+            }
+        })?;
 
         // Compatibility is a retained metadata dependency, not a permissive retry after a
         // native decoder fails. Read it under the same owner/budget as LAYOUT and require
@@ -1003,7 +1006,13 @@ impl DeploymentHistory {
 fn read_observer_outcomes_readonly(
     root: &Path,
     reader: &mut Reader<'_>,
-) -> Result<(Option<ObserverOutcomeLedger>, Option<ObserverOutcomeStageRecord>), DeploymentReadError> {
+) -> Result<
+    (
+        Option<ObserverOutcomeLedger>,
+        Option<ObserverOutcomeStageRecord>,
+    ),
+    DeploymentReadError,
+> {
     let state_dir = root.join("state");
     reader
         .admit()

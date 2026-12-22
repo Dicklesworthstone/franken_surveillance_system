@@ -99,6 +99,56 @@ def _init_temp_repo(td: Path) -> tuple[Path, str, str]:
     return repo, old_commit, head_commit
 
 
+class TestCommissioningResults(unittest.TestCase):
+    def test_t22_requires_every_receiver_case_before_captured_output(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts/e2e"))
+        try:
+            from rc_site import verify_commissioning_results
+        finally:
+            sys.path.pop(0)
+
+        cases = [
+            "authenticated_one_camera_receipt_survives_restart_and_reconciles",
+            "receiver_refuses_missing_and_changed_inputs_and_only_reports_bounded_stages",
+            "status_never_certifies_a_torn_or_replaced_standing_journal",
+        ]
+
+        def transcript(rows, log="", passed=3):
+            return (
+                f"running {len(rows)} tests\n"
+                + "".join(f"test {name} ... ok\n" for name in rows)
+                + f"\nsuccesses:\n{log}\n"
+                + f"test result: ok. {passed} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            )
+
+        verify_commissioning_results(transcript(cases), cases)
+        verify_commissioning_results(transcript(cases[::-1]), cases)
+        for altered in [
+            transcript(cases + ["unexpected_case"], passed=4),
+            transcript(cases).replace("0 filtered out", "1 filtered out"),
+            transcript(cases).replace("0 measured", "2 measured"),
+            transcript(cases).replace("0 ignored;", "0 ignored; truncated"),
+            transcript(cases, "captured text test result: ok. 8 passed"),
+        ]:
+            with self.subTest(altered=altered), self.assertRaises(RuntimeError):
+                verify_commissioning_results(altered, cases)
+        with self.assertRaises(RuntimeError):
+            verify_commissioning_results(transcript(cases), cases + [cases[-1]])
+        for index, case in enumerate(cases):
+            rest = [name for name in cases if name != case]
+            with self.subTest(case=case):
+                for forged in [
+                    transcript(rest, f"test {case} ... ok", 2),
+                    transcript(rest + [rest[0]]),
+                    transcript(rest + ["other::" + case]),
+                    transcript(cases[:index] + [case, case] + cases[index + 1:], passed=4),
+                ]:
+                    with self.assertRaises(RuntimeError):
+                        verify_commissioning_results(forged, cases)
+        with self.assertRaises(RuntimeError):
+            verify_commissioning_results(transcript(cases, passed=2), cases)
+
+
 class TestRcRunnerGuard(unittest.TestCase):
     def test_01_historical_ref_drift_refused_before_tests(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rc-guard-hist-") as td:

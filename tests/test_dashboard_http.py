@@ -14,9 +14,13 @@ import time
 
 
 @contextlib.contextmanager
-def running(binary, seconds=30):
+def running(binary, seconds=30, *, commissioning_site=None):
+    mode = ['--demo']
+    if commissioning_site is not None:
+        mode = ['--live', '--root', commissioning_site, '--site', 'site:t32',
+                '--allow-local-metadata', 'yes']
     with tempfile.TemporaryFile() as log:
-        child = subprocess.Popen([binary, '--demo', '--port', '0', '--serve-seconds', str(seconds)],
+        child = subprocess.Popen([binary, *mode, '--port', '0', '--serve-seconds', str(seconds)],
                                  stdout=subprocess.DEVNULL, stderr=log)
         try:
             deadline = time.monotonic() + 15
@@ -28,6 +32,8 @@ def running(binary, seconds=30):
                     yield child, int(match.group(1))
                     return
                 if child.poll() is not None:
+                    if commissioning_site is not None:
+                        raise AssertionError('Local commissioning dashboard exited before binding')
                     raise AssertionError('Native dashboard exited before binding: ' + text)
                 time.sleep(.02)
             raise AssertionError('Native dashboard did not bind before the test deadline')

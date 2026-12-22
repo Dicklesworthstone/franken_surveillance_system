@@ -28,7 +28,8 @@
 //!     plane, follow a newer handoff, and a tampered handoff record is refused as corrupt.
 //!
 //! Each case prints one `CAPLOG` record after its assertions pass. Offline fixtures remain in
-//! Cargo's target tmpdir. The live health fixture owns a short private Unix socket directory.
+//! Cargo's target tmpdir. Live health and commissioned site fixtures use short private
+//! Unix socket directories.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -334,12 +335,24 @@ fn parse_value(bytes: &[u8], position: &mut usize) -> TestResult<Json> {
 fn directory(label: &str) -> TestResult<PathBuf> {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(base)?;
+    fresh_directory(base, label)
+}
+
+fn fresh_directory(base: &Path, label: &str) -> TestResult<PathBuf> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
     for attempt in 0..1000_u32 {
         let path = base.join(format!(
             "status-real-root-{label}-{}-{attempt}",
             std::process::id()
         ));
-        match fs::create_dir(&path) {
+        match builder.create(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
@@ -600,7 +613,8 @@ fn only_stream(document: &Json) -> TestResult<(&str, &Json)> {
 }
 
 fn import(root: &Path, input: &Path, sensor: &str, extra: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
+    let file = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file");
+    Ok(Command::new(file)
         .arg("import")
         .arg("--root")
         .arg(root)
@@ -686,7 +700,8 @@ fn lab_scenario_roots_report_their_committed_inventory() -> TestResult {
     let mut observed = Vec::new();
     for scenario in ["quiet", "intrusion"] {
         let root = dir.join(scenario);
-        let ran = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
+        let lab = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab");
+        let ran = Command::new(lab)
             .args(["run", scenario, "--root"])
             .arg(&root)
             .output()?;
@@ -948,6 +963,11 @@ fn assert_refusal(args: &[&str], code: i32, error_id: &str) -> TestResult<Json> 
 }
 
 fn commissioned_site(label: &str) -> TestResult<PathBuf> {
+    // The commissioned site must support its default Unix socket even on a
+    // read-only test. Cargo's build directory alone can exceed that limit.
+    #[cfg(unix)]
+    let root = fresh_directory(Path::new("/tmp"), label)?.join("site");
+    #[cfg(not(unix))]
     let root = directory(label)?.join("site");
     let (code, out, err) = fss(&[
         "quickstart",

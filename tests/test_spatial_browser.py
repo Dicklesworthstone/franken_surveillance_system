@@ -17,10 +17,10 @@ def fixture():
     meta=dict(format='fss.operator_dashboard.v1',demo=True,site='site:observatory-demo',ledgerRoot=digest('demo ledger'),sequence='41',latestEvidenceNs='1789398500000000000',anchorJson='{}',events=events,imports=[],counts=dict(events=9,imports=0,openObligations=2,indeterminateOperations=1,coverageRecords=0,sourceCoverageRecords=0,deletions=0),integrity=dict(doctor='SyntheticFixture',ledgerTailUncommitted=False,effectTailUncommitted=False,effectJournalPresent=True,filesRead='0',bytesRead='0'),families=[],operationStates=[],obligationStates=[],scope='Synthetic browser fixture only')
     return dict(format='fss.spatial_dashboard.v1',metadata=meta,scene=None,sceneDigest=digest('demo scene'),framesAuthorized=False)
 
-def run(artifacts, offline=False):
+def run(artifacts, chromium, offline=False):
  from playwright.sync_api import sync_playwright
  with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
+    browser=p.chromium.launch(executable_path=chromium,headless=True,args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
     page=browser.new_page(viewport={'width':1600,'height':1100},device_scale_factor=1)
     errors=[];external=[];payload=fixture();fail=[False]
     page.on('pageerror',lambda e:errors.append(str(e)))
@@ -39,30 +39,12 @@ def run(artifacts, offline=False):
     page.route('http://127.0.0.1:7744/**',route)
     page.on('request',lambda r:external.append(r.url) if not r.url.startswith('http://127.0.0.1:7744/') else None)
     if offline:
-        import re
-        html=(WEB/'spatial.html').read_text()
-        html=re.sub(r'<script[^>]*>.*?</script>','',html)
-        html=re.sub(r'<link[^>]+>','',html)
-        page.set_content(html)
-        page.add_style_tag(content=(WEB/'spatial.css').read_text())
-        page.evaluate("p=>{window.__payload=p;window.__fail=false;window.fetch=async()=>new Response(JSON.stringify(window.__fail?{}:window.__payload),{status:window.__fail?503:200,headers:{'Content-Type':'application/json'}})}",payload)
-        def code(file):return (WEB/file).read_text().replace('export ','')
-        native=code('model.js')
-        spatial=code('spatial-model.js')
-        renderer='\n'.join(code('view3d.js').splitlines()[1:])
-        demo='\n'.join(code('demo-scene.js').splitlines()[2:])
-        app='\n'.join(code('spatial.js').splitlines()[4:])
-        assembly='const Native=(()=>{'+native+';return {normalizeSnapshot,human,shortDigest};})();'
-        names='add,sub,mul,dot,cross,unit,center,lookAt,project,transform,frustum,cameraMatrix,sceneBounds,validateScene,bindThreats,freshness,MAX_SCENE_BYTES'
-        assembly+='const Spatial=(()=>{'+spatial+';return {'+names+'};})();'
-        assembly+='const Render=(()=>{const {'+names+'}=Spatial;'+renderer+';return {PropertyView};})();'
-        assembly+='const Demo=(()=>{const {lookAt}=Spatial;'+demo+';return {makeDemoScene};})();'
-        assembly+='(()=>{const {normalizeSnapshot,human,shortDigest}=Native; const {validateScene,bindThreats,center,freshness,MAX_SCENE_BYTES}=Spatial;const {PropertyView}=Render;const {makeDemoScene}=Demo;'+app+'})();'
-        page.add_script_tag(content='{'+assembly+'}')
+        from test_observatory_browser import mount
+        mount(page, initial=payload)
     else:
         page.goto('http://127.0.0.1:7744/')
     page.wait_for_selector('#data-workspace:not([hidden])')
-    page.wait_for_function("document.querySelectorAll('#world .world-label').length>5")
+    page.locator('#world .world-label').nth(5).wait_for(state='attached')
     assert page.locator('#threat-list .threat-card').count()==7
     assert page.locator('#camera-dock .camera-tile').count()==4
     assert page.locator('#demo-banner').is_visible()
@@ -73,16 +55,24 @@ def run(artifacts, offline=False):
     page.locator('#top').click();page.wait_for_timeout(100)
     page.screenshot(path=str(artifacts/'property-top.png'),full_page=True)
     page.locator('#orbit').click()
-    page.locator('[data-layer=roof]').uncheck();page.wait_for_timeout(100)
+    roof = page.locator('[data-layer=roof]')
+    roof_label = page.locator('label').filter(has=roof)
+    roof_label.click()
+    assert not roof.is_checked()
+    page.wait_for_timeout(100)
     page.screenshot(path=str(artifacts/'property-cutaway.png'),full_page=True)
-    page.locator('[data-layer=roof]').check()
+    roof_label.click()
+    assert roof.is_checked()
     page.locator('#camera-dock .camera-actions button').first.click()
-    assert page.locator('#camera-perspective').is_visible()
-    assert 'North gate' in page.locator('#perspective-name').inner_text()
+    page.wait_for_selector('#camera-perspective:not([hidden])')
+    label = page.locator('#perspective-name').text_content()
+    assert 'North gate' in label and 'not live' in label, label
     page.screenshot(path=str(artifacts/'camera-viewpoint.png'),full_page=True)
     page.locator('#leave-camera').click()
     page.locator('#threat-list .threat-card').filter(has_text='Unplaced').first.click()
-    assert 'no permitted world coordinates' in page.locator('#selection').inner_text()
+    location = page.locator('#selection .selection-warning').text_content()
+    assert 'Location is not established.' in location, location
+    assert 'No permitted coordinates' in location or 'No world localization retained' in location, location
     page.locator('#nav-sensors').click()
     assert page.locator('#camera-wall .camera-tile').count()==4
     assert page.locator('#sensor-readings .reading-card').count()==3
@@ -107,20 +97,40 @@ def run(artifacts, offline=False):
     page.locator('#retry').click();page.wait_for_selector('#data-workspace:not([hidden])')
     # Missing real geometry remains absent, with events retained as unplaced.
     payload['metadata']['demo']=False
-    if offline:page.evaluate('window.__payload.metadata.demo=false')
+    payload['metadata']['integrity'].update(standingCoverage='missing', standingDigest=None)
+    payload['metadata']['counts'].update(openObligations='unknown', indeterminateOperations='unknown',
+                                       observedOpenObligations=2, observedIndeterminateOperations=1)
+    if offline:page.evaluate('p => window.__override = p', payload)
     page.locator('#refresh').click();page.wait_for_selector('#no-geometry:not([hidden])')
     assert page.locator('#threat-list .threat-card').count()==7
     assert not page.locator('#demo-banner').is_visible()
     assert page.locator('#camera-dock .camera-tile').count()==0
     assert page.locator('#world .world-label').count()==0
+    page.locator('#integrity-open').click()
+    page.wait_for_selector('#detail-dialog[open]')
+    facts = page.locator('#detail-body dl').evaluate(
+        'dl => Object.fromEntries([...dl.querySelectorAll("dt")].map(k => [k.textContent, k.nextElementSibling.textContent]))'
+    )
+    assert facts['Standing journal'] == 'missing', facts
+    assert facts['Open obligations'] == facts['Indeterminate effects'] == 'unknown', facts
+    assert facts['Observed open obligations'] == '2', facts
+    assert facts['Observed indeterminate effects'] == '1', facts
+    assert 'Standing digest' not in facts
+    page.locator('#detail-close').click()
     # Restore the scene after absence: the live canvas must still be attached.
-    payload['metadata']['demo']=True
-    if offline:page.evaluate('window.__payload.metadata.demo=true')
-    page.locator('#refresh').click();page.wait_for_function("document.querySelectorAll('#world .world-label').length>5")
+    payload=fixture()
+    if offline:page.evaluate('p => window.__override = p', payload)
+    page.locator('#refresh').click()
+    page.locator('#world .world-label').nth(5).wait_for(state='attached')
     assert page.locator('#world canvas').count()==1
     assert not external,external
     assert not errors,errors
     browser.close()
  print(('PASS: offline injected modules (CSP/HTTP not exercised)' if offline else 'PASS: routed modules under CSP') + '; 3D render, viewpoint, cutaway, uncertainty states, unplaced events, sensor wall, filters, mobile, failed-read clearing and recovery')
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--artifacts',type=Path,default=Path('/tmp/fss-spatial-previews'));ap.add_argument('--offline',action='store_true');a=ap.parse_args();run(a.artifacts,a.offline)
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--chromium', default='/usr/bin/chromium')
+    ap.add_argument('--artifacts', type=Path, default=Path('/tmp/fss-spatial-previews'))
+    ap.add_argument('--offline', action='store_true')
+    a = ap.parse_args()
+    run(a.artifacts, a.chromium, a.offline)

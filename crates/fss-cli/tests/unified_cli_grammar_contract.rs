@@ -110,6 +110,154 @@ fn write_test_jpeg(path: &PathBuf) -> TestResult<()> {
     Ok(())
 }
 
+fn help_page(args: &[&str]) -> TestResult<String> {
+    let mut page = None;
+    for flag in ["--help", "-h"] {
+        let output = Command::new(fss_bin()).args(args).arg(flag).output()?;
+        assert!(output.stderr.is_empty(), "diagnostic for {args:?} {flag}");
+        let text = require_success(output, "command help")?;
+        if let Some(primary) = &page {
+            assert_eq!(primary, &text, "{args:?}");
+        }
+        page = Some(text);
+    }
+    page.ok_or_else(|| "no help page".into())
+}
+
+fn check_index(text: &str) -> TestResult {
+    let (_, section) = text
+        .split_once("UNIFIED OPERATIONAL DOMAINS")
+        .ok_or("missing command index")?;
+    let rows: Vec<_> = section
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with("  fss "))
+        .collect();
+    if rows.len() != UNIFIED_DOMAINS.len() {
+        return Err("unexpected domain inventory".into());
+    }
+    for (domain, row) in UNIFIED_DOMAINS.iter().zip(rows) {
+        let mut words = row.split_whitespace();
+        if words.next() != Some("fss") || words.next() != Some(domain.name) {
+            return Err(format!("missing domain {}", domain.name).into());
+        }
+        if domain.name == "migrate" {
+            if words.next() != Some("--from") {
+                return Err("migration takes flags directly".into());
+            }
+            continue;
+        }
+        let listed = words
+            .next()
+            .and_then(|s| s.strip_prefix('<'))
+            .and_then(|s| s.strip_suffix('>'))
+            .ok_or("missing verb list")?;
+        if words.next().is_some() || listed.split('|').ne(domain.verbs.iter().map(|v| v.verb)) {
+            return Err(format!("wrong index for {}", domain.name).into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn root_index_and_flag_only_migration_follow_the_parser() -> TestResult {
+    let root = help_page(&[])?;
+    check_index(&root)?;
+    for edited in [
+        root.replace("|copy-root", ""),
+        root.replace("key|probe", "key|key|probe"),
+        root.replace("|audit-egress", "|unexpected"),
+        root.replace("fss migrate --from", "fss migrate v1-to-v2 --from"),
+    ] {
+        assert!(check_index(&edited).is_err());
+    }
+    let migration = help_page(&["migrate"])?;
+    assert!(migration.contains("fss migrate --from"));
+    assert!(!migration.contains("VERBS:"));
+    assert!(!migration.contains("--approve"));
+    assert!(migration.contains("--progress-jsonl"));
+    let refused = Command::new(fss_bin())
+        .args(["migrate", "v1-to-v2", "--json"])
+        .output()?;
+    assert_eq!(refused.status.code(), Some(2));
+    let diagnostic = String::from_utf8(refused.stderr)?;
+    assert!(diagnostic.contains("ERR-CLI-TRAILING-ARGUMENT-001"));
+    assert!(diagnostic.contains("\"effect_started\":false"));
+    Ok(())
+}
+
+fn direct_action_help_is_accurate(page: &str) -> bool {
+    page.split_once("AUTHORITY & OUTPUT:")
+        .is_some_and(|(_, warning)| warning.contains("directly"))
+        && !page.contains("--approve")
+        && !page.contains("previews write nothing")
+        && !page.contains("Read-only verb")
+}
+
+#[test]
+fn direct_actions_never_advertise_an_unavailable_preview() -> TestResult {
+    for (domain, verb) in [
+        ("site", "run"),
+        ("site", "stop"),
+        ("camera", "capture-tutk"),
+        ("camera", "capture-onvif"),
+        ("media", "import"),
+        ("media", "decode"),
+        ("infer", "activity"),
+        ("infer", "profile"),
+        ("vault", "init"),
+        ("vault", "set"),
+        ("vault", "revoke"),
+        ("archive", "copy-root"),
+        ("archive", "seal"),
+        ("archive", "restore"),
+        ("observer", "key"),
+        ("observer", "reset"),
+    ] {
+        let page = help_page(&[domain, verb])?;
+        assert!(direct_action_help_is_accurate(&page), "{domain} {verb}");
+        for changed in [
+            page.replace("directly", "only after approval"),
+            format!("{page}  --approve <sha256>"),
+            format!("{page}  previews write nothing"),
+            format!("{page}  Read-only verb"),
+        ] {
+            assert!(!direct_action_help_is_accurate(&changed), "{domain} {verb}");
+        }
+    }
+    let dispatch = help_page(&["notify", "dispatch"])?;
+    assert!(dispatch.contains("fss notify preview"));
+    assert!(!dispatch.contains("previews write nothing"));
+    let alert = help_page(&["event", "alert"])?;
+    assert!(alert.contains("--dispatch") && alert.contains("--plaintext-approval"));
+    let detector = help_page(&["infer", "package-detect"])?;
+    assert!(detector.contains("--retain yes") && !detector.contains("Read-only verb"));
+    let activity = help_page(&["infer", "activity"])?;
+    for required in [
+        "--sensor",
+        "--stream",
+        "--job",
+        "--interpretation",
+        "--package-digest",
+        "--policy-generation",
+        "--threshold-bits",
+        "--execution-macs",
+        "--execution-bytes",
+    ] {
+        assert!(activity.contains(required), "missing {required}");
+    }
+    let import = help_page(&["media", "import"])?;
+    assert!(import.contains("Required for a new root"));
+    let offline = help_page(&["observer", "probe"])?;
+    assert!(offline.contains("--allow-live-probe") && !offline.contains("Read-only verb"));
+    let backup = help_page(&["backup", "plan"])?;
+    assert!(backup.contains("approve_command is null") && backup.contains("approval_requires"));
+    assert!(backup.contains("--bundle") && !backup.contains("--approve"));
+    let hold = help_page(&["hold", "place"])?;
+    assert!(hold.contains("exact preview") && hold.contains("--approve"));
+    Ok(())
+}
+
 #[test]
 fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -> TestResult {
     // 1. Every registered unified domain and every verb under it.
@@ -135,12 +283,8 @@ fn every_unified_domain_verb_and_fss1_subcommand_accepts_help_and_exits_zero() -
             continue;
         }
         for verb in domain.verbs {
-            let stdout = require_success(
-                Command::new(fss_bin())
-                    .args([domain.name, verb.verb, "--help"])
-                    .output()?,
-                &format!("fss {} {} --help", domain.name, verb.verb),
-            )?;
+            let stdout = help_page(&[domain.name, verb.verb])?;
+            assert!(!stdout.contains("previews write nothing"));
             assert!(
                 stdout.contains("USAGE:"),
                 "fss {} {} --help missing USAGE:\n{stdout}",
@@ -514,6 +658,55 @@ fn fss_file_import_json_and_legacy_kv_and_unified_media_import() -> TestResult {
             .and_then(Value::text),
         Some(import_id.as_str())
     );
+
+    // A fresh root makes the effect of a first unapproved import observable.
+    let fresh = ws.0.join("Pat's α patio");
+    let help = help_page(&["media", "import"])?;
+    assert!(!fresh.exists());
+    let direct = require_success(
+        Command::new(fss_bin())
+            .args(["media", "import", "--root"])
+            .arg(&fresh)
+            .args(["--site", SITE, "--input"])
+            .arg(&jpeg_path)
+            .args([
+                "--sensor",
+                "sensor:front-door",
+                "--stream",
+                "stream:main",
+                "--receive-time-ns",
+                "1000000000",
+                "--media-format",
+                "mjpeg",
+                "--json",
+            ])
+            .output()?,
+        "fss media import",
+    )?;
+    let direct = parse_json(direct.trim())?;
+    let direct = direct.object().ok_or("missing retained import")?;
+    let identity = direct
+        .get("import_identity")
+        .and_then(Value::text)
+        .ok_or("missing retained identity")?;
+    assert!(fresh.is_dir());
+    assert!(!direct.contains_key("approval_digest"));
+    let verified = require_success(
+        Command::new(fss_bin())
+            .args(["media", "verify", "--root"])
+            .arg(&fresh)
+            .args(["--import-id", identity, "--json"])
+            .output()?,
+        "fss media verify after direct import",
+    )?;
+    assert_eq!(
+        parse_json(verified.trim())?
+            .object()
+            .and_then(|v| v.get("import_identity"))
+            .and_then(Value::text),
+        Some(identity)
+    );
+    assert!(help.contains("directly") && !help.contains("--approve"));
     Ok(())
 }
 

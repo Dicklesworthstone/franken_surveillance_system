@@ -182,14 +182,12 @@ fn report_field(output: &Output, key: &str) -> TestResult<String> {
     })
 }
 
-/// A deployment with one corroborated, published event; returns (directory, event id).
-fn corroborated_event(name: &str) -> TestResult<(OwnedDirectory, String)> {
+/// A deployment, a published event and the producing east camera's file import identity.
+fn corroborated_event(name: &str) -> TestResult<(OwnedDirectory, String, String)> {
     let directory = OwnedDirectory::new(name)?;
     let capture_start = now_ns()? - 10_000_000_000;
-    let east = format!(
-        "east:{}",
-        import(&directory, true, "sensor:east", capture_start)?
-    );
+    let east_id = import(&directory, true, "sensor:east", capture_start)?;
+    let east = format!("east:{east_id}");
     let west = format!(
         "west:{}",
         import(&directory, false, "sensor:west", capture_start)?
@@ -225,7 +223,183 @@ fn corroborated_event(name: &str) -> TestResult<(OwnedDirectory, String)> {
     let published = corroborate(&["--approve", &proposal])?;
     success(&published);
     let id = report_field(&published, "event_id")?;
-    Ok((directory, id))
+    Ok((directory, id, east_id))
+}
+
+#[test]
+fn dashboard_templates_match_review_hold_and_alert_owners() -> TestResult {
+    let (directory, event_id, import_id) = corroborated_event("Pat's α patio")?;
+    let root = directory.root();
+    let bin = |name: &str| fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), name);
+    let snapshot = Command::new(bin("fss-dashboard"))
+        .args([
+            "--live",
+            "--snapshot",
+            "--site",
+            SITE,
+            "--allow-local-metadata",
+            "yes",
+            "--root",
+        ])
+        .arg(&root)
+        .output()?;
+    success(&snapshot);
+    let frame = parse(std::str::from_utf8(&snapshot.stdout)?)?;
+    let workflows = field(&frame, &["agent_log", "operator_workflows"])?
+        .array()
+        .ok_or("operator templates")?;
+    let workflow = |name: &str| {
+        workflows
+            .iter()
+            .find(|wf| text(wf, &["action"]).is_ok_and(|value| value == name))
+            .ok_or("missing operator template")
+    };
+    let status = fss_ipc::daemon_start_guidance(&root);
+    let quoted = fss_cli::unified::normalize::quote_cli_arg(root.to_str().ok_or("root")?);
+    assert!(status.ends_with(&format!("fss status --root {quoted} --json")));
+    let invoke = |argv: &[String]| -> TestResult<Output> {
+        assert!(argv.iter().all(|word| !word.starts_with('<')));
+        let mut command = match argv.first().map(String::as_str) {
+            Some("fss") => Command::new(env!("CARGO_BIN_EXE_fss")),
+            Some("fss-review") => Command::new(bin("fss-review")),
+            Some("fss-hold") => Command::new(bin("fss-hold")),
+            _ => return Err("unknown operator template owner".into()),
+        };
+        Ok(command
+            .args(&argv[1..])
+            .current_dir(&directory.0)
+            .output()?)
+    };
+    let mut driver = Driver {
+        root: root.clone(),
+        scratch: directory.0.join("scratch"),
+        transcript: Vec::new(),
+    };
+    fs::create_dir(&driver.scratch)?;
+    let opened = driver.ok(
+        "open",
+        &[
+            "session",
+            "open",
+            "--mission",
+            "Protect the door.",
+            "--objective",
+            "Check an event.",
+            "--view",
+            "epistemic_map",
+            "--budget-tokens",
+            "64000",
+        ],
+    )?;
+    let session = text(&opened, &["sessionId"])?;
+    let relay = Relay::spawn(None)?;
+    let address = relay.address.to_string();
+    let plaintext = plaintext_approval();
+    let snapshot = fss_reference::agent_orient::read_deployment(&root, &Default::default())?;
+    let manifest_root = snapshot
+        .completed_imports
+        .first()
+        .ok_or("retained import")?
+        .to_text();
+    let shown = Command::new(bin("fss-review"))
+        .args(["show", "--root"])
+        .arg(&root)
+        .args(["--site", SITE, "--event-id", &event_id])
+        .output()?;
+    success(&shown);
+    let shown = parse(std::str::from_utf8(&shown.stdout)?)?;
+    assert_eq!(text(&shown, &["result", "status"])?, "read_verified");
+    let revision = text(&shown, &["result", "revision_digest"])?;
+    ContentDigest::parse(revision)?;
+    let journals = || -> TestResult<_> {
+        Ok((
+            fs::read(root.join("ledger/journal.fssj"))?,
+            fs::read(root.join("effects/journal.fssj"))?,
+        ))
+    };
+    let before = journals()?;
+    for action in ["review", "hold", "alert"] {
+        let wf = workflow(action)?;
+        let preview = texts(wf, &["preview_argv"])?;
+        assert!(text(wf, &["preview_command"])?.contains(&quoted));
+        assert!(
+            preview
+                .windows(2)
+                .any(|pair| pair[0] == "--root" && Path::new(&pair[1]) == root)
+        );
+        assert!(!preview.iter().any(|word| word == "--approve"));
+        if action == "review" {
+            assert!(text(wf, &["prerequisites"])?.contains("Acknowledgement is unavailable"));
+        }
+        let fill = |word: &String| {
+            match word.as_str() {
+                "<REVIEW_ACTION>" => "investigate",
+                "<EVENT_ID>" => &event_id,
+                "<REVISION_DIGEST>" => revision,
+                "<REASON>" => "Owner's review of α",
+                "<HOLD_ID>" => "hold:patio",
+                "<IMPORT_IDENTITY>" => &import_id,
+                "<SESSION_ID>" => session,
+                "<IP:PORT>" => &address,
+                "<PLAINTEXT_APPROVAL>" => &plaintext,
+                _ => word.as_str(),
+            }
+            .to_owned()
+        };
+        let args: Vec<_> = preview.iter().map(fill).collect();
+        if action == "hold" {
+            assert!(text(wf, &["prerequisites"])?.contains("import_identity"));
+            assert_ne!(manifest_root, import_id);
+            let mut wrong = args.clone();
+            let slot = wrong
+                .iter_mut()
+                .find(|word| **word == import_id)
+                .ok_or("missing import identity")?;
+            slot.clone_from(&manifest_root);
+            let refused = invoke(&wrong)?;
+            assert!(!refused.status.success());
+            assert!(String::from_utf8(refused.stderr)?.contains("ERR-HOLD-STORAGE-001"));
+            assert_eq!(journals()?, before);
+        }
+        let output = invoke(&args)?;
+        success(&output);
+        let proposal = parse(std::str::from_utf8(&output.stdout)?)?;
+        let mut stale = if action == "alert" {
+            assert!(!text(&proposal, &["payload", "planId"])?.is_empty());
+            let dispatch = texts(wf, &["approve_argv"])?;
+            assert_eq!(dispatch[1], "commit");
+            assert_eq!(dispatch.last().ok_or("dispatch")?, "<DISPATCH_APPROVAL>");
+            texts(wf, &["prepare_argv"])?
+        } else {
+            assert_eq!(text(&proposal, &["result", "status"])?, "proposed");
+            let approval = text(&proposal, &["result", "approval_digest"])?;
+            ContentDigest::parse(approval)?;
+            if action == "hold" {
+                assert_eq!(text(&proposal, &["approval_digest"])?, approval);
+            }
+            texts(wf, &["approve_argv"])?
+        };
+        assert_eq!(&stale[..preview.len()], preview.as_slice());
+        assert_eq!(stale[preview.len()], "--approve");
+        assert_eq!(
+            stale.last().ok_or("approval")?,
+            if action == "alert" {
+                "<PLAN_APPROVAL>"
+            } else {
+                "<APPROVAL_DIGEST>"
+            }
+        );
+        *stale.last_mut().ok_or("approval")? = ContentDigest::sha256(b"stale").to_text();
+        assert!(
+            !invoke(&stale.iter().map(fill).collect::<Vec<_>>())?
+                .status
+                .success()
+        );
+        assert_eq!(journals()?, before);
+    }
+    assert_eq!(relay.connections(), 0);
+    assert_eq!(relay.requests()?, 0);
+    Ok(())
 }
 
 /// Loopback relay: retains every complete request and answers with `reply`, or closes.
@@ -540,7 +714,7 @@ fn case_document() -> String {
 #[test]
 #[allow(clippy::too_many_lines)] // one rehearsal is one ordered transcript
 fn orient_investigate_plan_commit_verify_learn_handoff_rehearsal() -> TestResult {
-    let (directory, event_id) = corroborated_event("rehearsal")?;
+    let (directory, event_id, _) = corroborated_event("rehearsal")?;
     let relay = Relay::spawn(Some(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"))?;
     let scratch = directory.0.join("scratch");
     fs::create_dir_all(&scratch)?;
@@ -1237,7 +1411,7 @@ fn next_moves(envelope: &Value) -> TestResult<Vec<String>> {
 #[allow(clippy::too_many_lines)] // one rehearsal is one ordered transcript
 fn a_lost_acknowledgement_survives_handoff_and_resume_and_is_reconciled_never_resent() -> TestResult
 {
-    let (directory, event_id) = corroborated_event("lost-ack")?;
+    let (directory, event_id, _) = corroborated_event("lost-ack")?;
     let relay = Relay::spawn(None)?;
     let scratch = directory.0.join("scratch");
     fs::create_dir_all(&scratch)?;

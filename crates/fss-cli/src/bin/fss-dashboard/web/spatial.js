@@ -204,6 +204,14 @@ function showEdge(edge){
 function showIntegrity(){
  if(!state)return;$('detail-kicker').textContent='READ-ONLY SNAPSHOT';$('detail-title').textContent='Keep custody and certainty separate.';const body=$('detail-body');body.replaceChildren();const facts=el('dl','detail-fields'),m=state.metadata;
  for(const[label,value]of[['Site',m.site],['Authority root',m.ledgerRoot],['Sequence',m.sequence],['Scene identity',state.sceneDigest],['Open obligations',m.counts.openObligations],['Indeterminate effects',m.counts.indeterminateOperations],['Uncommitted ledger tail',String(m.integrity.ledgerTailUncommitted)],['Uncommitted effect tail',String(m.integrity.effectTailUncommitted)],['Files / bytes read',`${m.integrity.filesRead} / ${m.integrity.bytesRead}`]])fact(facts,label,value);
+ if(!m.demo){
+  fact(facts,'Standing journal',m.integrity.standingCoverage);
+  if(m.integrity.standingDigest)fact(facts,'Standing digest',m.integrity.standingDigest);
+  if(m.counts.openObligations==='unknown'){
+   fact(facts,'Observed open obligations',m.counts.observedOpenObligations);
+   fact(facts,'Observed indeterminate effects',m.counts.observedIndeterminateOperations);
+  }
+ }
  body.append(facts,el('div','source-card',m.scope),button('Copy authority root',()=>copy(m.ledgerRoot),'primary-button','copy'));openDialog('detail-dialog');
 }
 function renderTime(){

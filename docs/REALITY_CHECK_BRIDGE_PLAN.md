@@ -16,6 +16,12 @@ Require the successor to find that duty from the surviving copy alone. Keep exte
 dispatch disabled until it can distinguish an accepted send from one independently verified.
 The [handoff test](#one-acceptance-test-for-the-first-operator-handoff) gives the stop rules.
 
+**Latest checks.** Compare the [second clean build](#which-findings-survived-a-second-clean-build)
+with the [fixed-head dashboard test](#what-a-second-operator-sees-at-a-fixed-ledger-head).
+A reader can show the right ledger sequence and still tell the next operator that no
+delivery is pending. A healthy status can also coexist with a copy whose two daemon
+journals cannot be read. These are separate failure modes. Check both before taking over.
+
 **Would completing the queue as it stood suffice? No.** At
 `4d11620898466b25b7616969e4e5badb795891f1` the [issue export](../.beads/issues.jsonl) had
 1,554 closed, 574 open, 31 in progress, 13 explicitly blocked and one tombstone. That leaves
@@ -961,6 +967,223 @@ THREAT and AGENT need their respective sealed cohorts. PRIVACY and SCALE need th
 profile, including the separate 100-camera, million-commit scale trial. LINUX, MACOS and
 WINDOWS need native asset evidence for linux-x86_64, darwin-arm64 and windows-x86_64.
 RELEASE must bind them all. Extra diagnostic lane names in scripts cannot replace a registry row.
+
+### Which findings survived a second clean build?
+
+The December 22 measurements above describe successive experiments. This table uses
+`b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d`, tree
+`77f9b861393ff422f255dee056008d109323e601`, on shared Linux x86-64 with the pinned
+December 7 nightly. I used a private, short temporary root for local sockets and
+separate targets for the Git checkout and the archive. These are independent checks.
+A pass in one row cannot complete a failed row.
+
+The full archive command `cargo test --workspace --all-targets --locked --offline
+--no-fail-fast -- --test-threads=4` finished after 2 h 21 min 37 s. The 1,415
+test summaries contained 20,693 passes, six failures and 72 ignored tests.
+The separate documentation run passed 38 tests. Three failures concern latency,
+two concern socket path length and one requires Git. The following tests show
+what can still be concluded in these conditions.
+
+| Reproduction | Result | Remaining question |
+|---|---|---|
+| `scripts/e2e/rc_t18_contract.sh` and `rc_t19_contract.sh` with that SHA | T18 passed six tests and 18 observations. Slow and fast cameras dropped 4 and 0 frames. Simulated delivery ages reached 1.65 and 3.30 s. T19 passed 21 cases in four targets and 12 stages. Independent readers refused 19 and 37 altered transcripts. | The times are simulated. Recheck field age, rights and gaps with independent clocks. |
+| `rc_t22_contract.sh` twice with the same Cargo target and a new export per run | 31 cases in ten stages each time. Each run included one acceptance, verification and no duplicate dispatch. T25 passed 20 cases in five stages. | The daemon built before the tests and the daemon used by the receiver have different bytes. Match the hash at the point of use. The repeated campaigns cannot substitute for a field receiver. |
+| `scripts/e2e/fss_235_transcript_equivalence.sh` | All 12 log rows, including the remote comparisons and the local readers, passed. The live command ran with the four installed names and one admission matching the source. | Compare FSS-242 independently. Earlier remote disk and slot refusals supplied no simulator result. A later remote run passed the 11 fault cases and 14-operation checks, then the local source changed during the reader build. The packager refused the comparison. |
+| `scripts/lanes/agent.sh` with Cargo enabled | Ten steps, 660 Rust tests. I checked all 93,271 bytes of step logs against their digests. | This tests the lane script separately. Require the outer qualifier, matching host and bundle, and independent cohort evidence. |
+| `http_wire_replay` at 1, 6 and 17 threads | Eight repetitions of all 17 tests at each width passed, 408 total. | Continue to require the finite read and duration budgets. |
+| Installed Git debug and archive release builds, fresh site, two stops | The originals stayed healthy but backup planning refused after each stop. A byte-identical copy retained the ledger anchor while both daemon journals refused the new namespace. | Preserve the refusal. Prove the positive restore with the original dispatch path unavailable. |
+| `scripts/qualify.sh --lane docs` and `--lane rust` | Eight documentation steps passed. The Rust receipt failed at command 130, formatting. Both used degraded network isolation. | Documentation success has the policy identifier in its receipt. It proves only the named commands. Keep the full release matrix open. |
+
+**Performance remains an operator risk.** The archived debug workspace reported
+42.376 ms warm orientation p99 and 56.044 ms mixed-reader p99 against strict 10 and
+15 ms limits. The million-commit test recorded a 126.863 ms MVCC cold-open p95
+against 15 ms. Three separate debug repeats failed both MCP limits. The release
+lifecycle passed in the five repeated trials. The concurrent test on the same release
+executable measured 10.268, 10.803, 22.028, 37.899 and 33.208 ms. Three failures
+in five trials justify retaining the failure. These samples cannot establish a fleet
+percentile or identify contention as the cause. Use RC-119/T107 on an isolated host
+before selecting an optimization.
+
+**Two different meanings of a failed test.** The release-build receipt test needs
+a Git source, which a `git archive` lacks. Two `status_real_root` cases also failed
+in that archive, before reaching the checks they named. Their socket paths included
+a deep build directory. RC-T113 now uses private, short Unix socket paths for those
+cases. Keep the separate 107-byte acceptance and 108-byte refusal at commissioning.
+All 15 status cases must reach their assertions in a deep target. Keep the archive
+result separate from the Git-only release test.
+
+### What a second operator sees at a fixed ledger head
+
+**A false zero was reproducible.** With both installations above, I compared six
+stopped local sites. For four, `fss status`, the Brief and the ordinary dashboard
+reported one open duty. The live snapshot and terminal reported zero. For the
+two already verified deliveries, all readers returned zero. In each case the
+ledger anchor agreed and the site bytes were unchanged. The discrepancy also
+reached the live page in Chrome. Restarting the browser cannot find a duty that
+the server never included.
+
+The [repair](../crates/fss-cli/src/bin/fss-dashboard/live_readonly_store.rs)
+compares site, sequence, state and history roots before combining the retained
+projection with the canonical journal inventory. The journal has its own witness.
+RC-128/T121 require a repeated read even when the ledger does not move. One
+operation mirrored in both journals counts once. Two distinct operations count
+twice. Conflicting copies refuse the read. The [operator guide](dashboard.md#check-a-pending-delivery)
+distinguishes journal integrity from delivery verification.
+
+Use a stopped, synthetic T22 site and the
+[browser test](../tests/test_dashboard_browser.py). Retain the committed ledger,
+objects and projections. Leave the daemon off and never launch a send. Open one
+stream and append known bytes from the previously recorded receipt sequence.
+
+| Observation at sequence 13 | Expected live page and independent read |
+|---|---|
+| Standing file absent | Unknown total. The overview and spatial inspector also show the observed subtotals. |
+| Three committed records | One pending operation with a journal digest. Preserve the coverage gap, show reconciliation guidance and prohibit resend. |
+| Twelve bytes of the fourth record | Clear every pane, publish `resnapshot_required`, return 503 on the snapshot route. |
+| All five records | On the same subscription show the same operation verified, a new digest and zero remaining duties. Check with fresh status and Brief reads. |
+
+The two complete prefixes used 14,584 and 15,668 canonical metadata bytes in 48
+attempts apiece. The projection added 8,080 bytes in 59 attempts to each read.
+These are debits against one grant, not reconstruction or CPU estimates. A
+separate control changed only the presented frame. Ten examples, including a
+contradictory zero, a missing receipt, a relabelled scope and negative work,
+reached the old display. The revised browser retires the frame and requires a
+fresh read. Consistency checks on a frame cannot authenticate the source.
+
+**The budget must follow the bytes.** At the native metadata entry point,
+an empty epoch with a 90-byte header was readable with an 89-byte limit. A
+different status reader had a precheck. RC-130/T123 apply the canonical ledger
+meter before reading the header or another record, across epochs, with a
+separate cumulative journal limit. Include catalog entries, pack header probes,
+snapshot and WAL attempts. Skip media payloads. Repeat at the exact limit and
+one byte below it and cancel during traversal. A refused read cannot be priced
+as an empty ledger.
+
+**Follow the suggested action unchanged.** The old offline hint lacked a
+manifest. A review suggestion named an unsupported acknowledgement, and a
+manifest digest could be mistaken for the import identity that a hold requires.
+RC-129/T122 exercise the [IPC diagnosis](../crates/fss-ipc/src/error.rs) and
+[command templates](../crates/fss-cli/tests/agent_rehearsal_contract.rs) with a
+quoted destination, actual event and real import receipt. A substituted manifest
+digest yielded `ERR-HOLD-STORAGE-001`. Keep that negative control. Show a
+read-only diagnostic and the prerequisites for each action, with distinct
+preparation and dispatch approval. The page grants no authority.
+
+### Can an operator tell whether the first command writes?
+
+**Do not run a command to find out what it will do.** On the two installations
+of `b05dd4e36`, `fss media import --help` promised a preview without writes.
+Each real import immediately created 36 files under a fresh private destination.
+Neither command included `--approve`. The verifier then read the same import
+identity. On those same sites, `fss backup plan --allow-originals` with a proposed
+bundle returned an approval and left the file inventory and every digest unchanged.
+No bundle appeared. The input was [the 8×8 JPEG](../crates/fss-cli/tests/fixtures/retained_file_8x8.jpg).
+A JSON response is a format choice. It gives no evidence that an invocation is a dry run.
+
+Both help trees agreed, including the mistakes. Of 69 ordinary verb pages, 15
+promised a write-free preview without listing an approval flag. One more listed
+an approval the owner did not accept. The root index missed `archive copy-root`
+and four observer actions. Migration is the seventieth registry entry. Typing
+its descriptive name `v1-to-v2` after `fss migrate` produced
+`ERR-CLI-TRAILING-ARGUMENT-001`, exit 2 and `effect_started=false`. Use
+`fss migrate --from <v1-root> --to <new-v2-root>`.
+
+RC-131/T124 compare the [index](../crates/fss-cli/src/fss_cmd.rs), [domain table](../crates/fss-cli/src/unified/domains.rs)
+and [help](../crates/fss-cli/src/unified/help.rs) with the [real parser](../crates/fss-cli/tests/unified_cli_grammar_contract.rs).
+Treat an import, detection with `--retain yes`, a review, a prepared alert and
+a dispatched alert as different operations. Check explicit network permission
+separately. Keep an unavailable approval unavailable. Compare `-h` with `--help`
+for the root, 15 domains and 69 selectors on each installed build. A match tests
+the published instructions. It cannot confirm every device, optional flag or
+remote action. Keep `fss-x4a.31.5.4` and RC-104/T97 open for that wider claim.
+
+### Did the qualifier use the disk it checked?
+
+On `b05dd4e36`, the Rust preflight accepted a target on a volume with 39.13%
+free. Cargo metadata then reported both output directories under the repository
+on a different volume, below the 14% floor. The explicit build flag covered only
+some commands. Compare `capacity-preflight.log` and `metadata.log` inside one
+receipt before interpreting a successful capacity check.
+
+RC-127/T120 resolve the selected directory once, pass it through the scrubbed
+environment to nested commands, and check Cargo's own two directory reports.
+[The capacity check](../scripts/capacity_check.py) and semantic-plane doctest
+reader run as external commands under the same network policy. Try an explicit
+path with spaces and a conflicting inherited path, then the environment default
+from another directory. Repeat on a volume that refuses admission. The latter
+must stop before any compilation. Retain the original four capacity outcomes.
+An unavailable measurement supplies no positive capacity evidence. This host
+cannot supply a passing required namespace seal.
+
+### What a clean installer actually checks
+
+The December 22 tree checks changed after the baseline. `3bd21cab5` added
+controls for Git status, unlisted archive members, unreadable inputs and three
+program identities. Its [provenance suite](../tests/test_rc_t82_tree_provenance.py)
+passed all 15 original cases. That included an independent program opening a
+stale installation and refusing it. The installation command itself still
+published a destination without asking the three programs which source they used.
+
+Hold the clean source and successful Cargo result fixed. Change a program's
+identity, change them all together, omit the identity or substitute a different
+response schema. Exercise both `--build` and a completed local Cargo message
+file, selecting just the CLI, both readers and the full trio. Count the all-stale
+case only once for a singleton. All six positive paths passed. So did all 22
+paths that should have refused. A separate unchanged reader pair using
+`--root` was rejected because the comparison checked the script's own repository.
+
+[Packaging](../scripts/package_cli.py) now probes the staged copies for
+`--require-clean`. It checks each selected owner's response type, source mode,
+tree, manifest, admission and agreement with the others. It checks the selected
+tree again before publishing. The 22 mismatches left the destination absent.
+Changing the source during the final identity query also prevented publication.
+The 17 provenance, 18 packaging and eight cross-surface tests passed together.
+The controlled substitutions use small executable fixtures. Test real programs
+separately with RC-89/T82. These checks presume trusted local inputs. A self-report
+alone cannot prove the build environment, independent native custody or reliability.
+
+### What the crash tests can and cannot prove
+
+**One failure remains material after 600 successful cuts.** In the `b97cb7055` Linux
+workspace run, `sigkill_crash_cut_recovery_campaign_50_cuts` stopped at `CorruptPack`,
+epoch 1, sequence 10, offset 2,102. The decoder found a length extending beyond the
+available bytes. The [campaign](../crates/fss-projection-store/tests/scale_sigkill_e2e.rs)
+writes its detailed report after the recovery assertions. It did not preserve the
+failed prefix, exact kill position and last independently acknowledged set together.
+There is no evidence here of a lost acknowledgement or of destroyed footage.
+
+I ran that executable again in twelve fresh directories, six on scratch disk and six
+on temporary storage. It reported 120 cuts in each of five phases, with no reported
+losses, partial roots or orphans. The executable SHA-256 was
+`265557568b358ae5cb542ed3f9d1609b1cb1d5c1a98c0f1bcc5c21a235783b73`. The ordered
+JSONL digest was `c1df86522fd53196c691dd71deb620a8958fc7616023feb47305b172fc3529c4`.
+Some summary fields are constants after successful assertions. Those runs cannot
+reconstruct the first failure or establish a field failure rate.
+
+**A repeatable boundary.** Independently of process scheduling, I used `PackStore`
+from the same archive with an 8,192-byte target and `Fsync`. Append two distinct raw
+2,048-byte objects in one batch to a donor pack. For each trial, use a new root,
+append and verify only A, close it and check its bytes against the donor prefix.
+Append the first N bytes of the donor's B record to this fixture, sync and reopen
+twice. Each record has a 50-byte header, a 2,048-byte body and a 4-byte checksum.
+
+| N bytes of B persisted | First open | Second open |
+|---|---|---|
+| 0, 1, 4, 49 | A verified. Discarded exactly N incomplete header bytes. | Only A, no further truncation. |
+| 50, 51, 1,994, 2,097 | Refused at offset 2,102. Bytes unchanged. | Identical refusal. Bytes unchanged. |
+| 2,098, 2,101, 2,102 | A and B verified, including the incomplete checksum cases. | Both verified. |
+
+At 1,994 bytes the file ends at 4,096. This reproduces the **class** of error
+without locating the original crash. There are no published roots in this byte test.
+A stored object alone does not establish a visible incident.
+
+Keep the [recovery guard](../crates/fss-pack/src/packfile/recovery.rs). A damaged
+length in the middle of a file can also extend past its end. Automatically truncating
+there can discard previously acknowledged media. RC-126/T118 must distinguish the
+two histories using independent durable evidence and preserve the failing schedule
+before asserting success. Revisit `fss-x4a.31.1.2` and `.8` with both the byte test
+and the real writer campaign. The earlier Apple Silicon measurements remain evidence
+about that host.
 
 ## December 18 · End-to-end workspace reality check and bridge plan
 

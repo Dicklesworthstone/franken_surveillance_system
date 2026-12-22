@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 //! Human/operator projection; native event records remain unmodified canonical JSON strings.
 
+use super::live_model::standing_fields;
 use super::{Lease, Options};
-use fss_cli::agent_json::{array, evidence_anchor, object, string, strings};
-use fss_reference::agent_orient::{OrientLimits, obligation_state_str, read_deployment};
+use fss_cli::agent_json::{array, evidence_anchor, object, optional_string, string, strings};
+use fss_reference::agent_orient::{
+    OrientLimits, obligation_state_str, read_deployment_cancellable,
+};
 use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, Instant};
@@ -27,7 +30,8 @@ pub(super) fn read(options: &Options, lease: &Lease) -> io::Result<String> {
         max_revisions_per_event: 64,
         ..OrientLimits::default()
     };
-    let snapshot = read_deployment(root, &limits).map_err(|_| refused())?;
+    let cancelled = || lease.check().is_err() || started.elapsed() >= Duration::from_secs(5);
+    let snapshot = read_deployment_cancellable(root, &limits, &cancelled).map_err(|_| refused())?;
     lease.check()?;
     if started.elapsed() >= Duration::from_secs(5)
         || options.site.as_deref() != Some(snapshot.site_lineage.as_str())
@@ -79,6 +83,20 @@ pub(super) fn read(options: &Options, lease: &Lease) -> io::Result<String> {
                 .collect::<Vec<_>>(),
         )
     };
+    let (standing, digest) = standing_fields(snapshot.standing_coverage);
+    let complete = digest.is_some()
+        && snapshot.effect_journal_present
+        && !snapshot.ledger_tail_uncommitted
+        && !snapshot.effect_tail_uncommitted;
+    let total = |observed: usize| {
+        if complete {
+            observed.to_string()
+        } else {
+            string("unknown")
+        }
+    };
+    let open = snapshot.open_obligations().len();
+    let unresolved = snapshot.indeterminate_operations().len();
     let body = object(&[
         ("format", string("fss.operator_dashboard.v1")),
         ("demo", "false".to_owned()),
@@ -103,14 +121,10 @@ pub(super) fn read(options: &Options, lease: &Lease) -> io::Result<String> {
             object(&[
                 ("events", snapshot.events.len().to_string()),
                 ("imports", snapshot.completed_imports.len().to_string()),
-                (
-                    "openObligations",
-                    snapshot.open_obligations().len().to_string(),
-                ),
-                (
-                    "indeterminateOperations",
-                    snapshot.indeterminate_operations().len().to_string(),
-                ),
+                ("openObligations", total(open)),
+                ("indeterminateOperations", total(unresolved)),
+                ("observedOpenObligations", open.to_string()),
+                ("observedIndeterminateOperations", unresolved.to_string()),
                 ("coverageRecords", snapshot.coverage.len().to_string()),
                 (
                     "sourceCoverageRecords",
@@ -123,6 +137,8 @@ pub(super) fn read(options: &Options, lease: &Lease) -> io::Result<String> {
             "integrity",
             object(&[
                 ("doctor", string(&format!("{:?}", snapshot.doctor_verdict))),
+                ("standingCoverage", string(standing)),
+                ("standingDigest", optional_string(digest.as_deref())),
                 (
                     "ledgerTailUncommitted",
                     snapshot.ledger_tail_uncommitted.to_string(),

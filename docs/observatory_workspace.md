@@ -4,18 +4,18 @@ The default `fss-dashboard` view is organized around a property scene, linked ev
 inspection, and camera perspectives. It is still an operator-local, read-only
 projection over the existing native deployment and scene inputs. See
 [`dashboard_spatial.md`](dashboard_spatial.md) for the exact input, camera-frame,
-preview-authorization and privacy contracts; none is replaced by the redesign.
+preview-authorization and privacy contracts. [Install the CLI companions](../README.md#install-the-command-line-tools-locally)
+before running the viewer.
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline \
-  -p fss-cli --bin fss-dashboard -- --demo
+fss-dashboard --demo
 ```
 
-Open the numeric loopback address printed in the terminal. To inspect real inputs:
+Open the numeric loopback address printed in the terminal. To inspect real inputs,
+choose an authorized local site and a matching scene.
 
 ```sh
-cargo +nightly-2026-08-31 run --locked --offline \
-  -p fss-cli --bin fss-dashboard -- \
+fss-dashboard \
   --root /absolute/path/to/deployment --site site:your-site \
   --allow-local-metadata yes --scene /absolute/path/to/scene.json
 ```
